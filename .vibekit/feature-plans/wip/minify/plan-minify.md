@@ -11,9 +11,9 @@ RULES — read before writing or implementing:
 > Daemon-persisted **Compact tool blocks** setting; file/code mutation entry rows default collapsed when on.
 
 **Issue:** _(user request — mobile-friendly Rich Chat density)_
-**Branch:** TBD at implement time
-**Status:** Draft
-**PRD:** `.vibekit/feature-plans/pending/minify/prd-minify.md`
+**Branch:** `feat/minify-compact-tool-blocks`
+**Status:** Verified (sandbox :7188)
+**PRD:** `.vibekit/feature-plans/wip/minify/prd-minify.md`
 
 ---
 
@@ -158,44 +158,44 @@ flowchart LR
 
 ### Phase 1 — Wire type + daemon persist
 
-- [ ] **1.1** `rust/vst-types/src/rest/settings.rs` — add `compact_tool_blocks: Option<bool>` to `Settings` + `PatchSettingsBody`
-- [ ] **1.2** `rust/vst-types/src/ws.rs` + `events.rs` — add optional field on `SettingsUpdated` payload
-- [ ] **1.3** `rust/vst-routes/src/settings.rs` — parse from config (`raw.get("compactToolBlocks").and_then(|v| v.as_bool())`), merge on PATCH, include in GET + broadcast (mirror `file_scroll_map` block ~441-479)
-- [ ] **1.4** `rust/vst-ws/src/broadcaster.rs` — forward field if builder lists explicit fields
-- [ ] **1.5** `web-ui/src/api/types.ts` — mirror `compactToolBlocks?: boolean` on `Settings`, `PatchSettingsBody`, `settings:updated` event
-- [ ] **1.6** `web-ui/src/api/mock.ts` — persist + emit on patch
+- [x] **1.1** `rust/vst-types/src/rest/settings.rs` — add `compact_tool_blocks: Option<bool>` to `Settings` + `PatchSettingsBody`
+- [x] **1.2** `rust/vst-types/src/ws.rs` + `events.rs` — add optional field on `SettingsUpdated` payload
+- [x] **1.3** `rust/vst-routes/src/settings.rs` — parse from config (`raw.get("compactToolBlocks").and_then(|v| v.as_bool())`), merge on PATCH, include in GET + broadcast (mirror `file_scroll_map` block ~441-479)
+- [x] **1.4** `rust/vst-ws/src/broadcaster.rs` — forward field if builder lists explicit fields
+- [x] **1.5** `web-ui/src/api/types.ts` — mirror `compactToolBlocks?: boolean` on `Settings`, `PatchSettingsBody`, `settings:updated` event
+- [x] **1.6** `web-ui/src/api/mock.ts` — persist + emit on patch
 
 **Verify phase 1:**
 
-- [ ] **1.T1** Rust — `utility_routes.rs`: `compact_tool_blocks_persists` (GET default off, PATCH true, re-GET, config.json read)
-- [ ] **1.T2** Rust — `vst-types` serde round-trip `compactToolBlocks: true` camelCase
-- [ ] **1.T3** `api/mock.ts` test or existing settings mock test — patch emits `settings:updated` with field
+- [x] **1.T1** Rust — `utility_routes.rs`: `compact_tool_blocks_persists` (GET default off, PATCH true, re-GET, config.json read)
+- [x] **1.T2** Rust — `vst-types` serde round-trip `compactToolBlocks: true` camelCase
+- [x] **1.T3** `api/mock.ts` test or existing settings mock test — patch emits `settings:updated` with field
 
 ### Phase 2 — Hook + Appearance UI
 
-- [ ] **2.1** Add `web-ui/src/hooks/useCompactToolBlocks.ts` (clone `useFileScrollMap.ts` with bool + default `false`)
-- [ ] **2.2** Add `web-ui/src/hooks/useCompactToolBlocks.test.ts` — seed from getSettings, WS update, revert on failed PATCH
-- [ ] **2.3** `AppearanceSetting.tsx` — new `Row` with label **Compact tool blocks**, helper copy per PRD C1, `Switch` or two-state toggle bound to hook
+- [x] **2.1** Add `web-ui/src/hooks/useCompactToolBlocks.ts` (clone `useFileScrollMap.ts` with bool + default `false`)
+- [x] **2.2** Add `web-ui/src/hooks/useCompactToolBlocks.test.ts` — seed from getSettings, WS update, revert on failed PATCH
+- [x] **2.3** `AppearanceSetting.tsx` — new `Row` with label **Compact tool blocks**, helper copy per PRD C1, `Switch` or two-state toggle bound to hook
 
 **Verify phase 2:**
 
-- [ ] **2.T1** `useCompactToolBlocks.test.ts` green
-- [ ] **2.T2** `AppearanceSetting.test.tsx` — toggle calls `updateSettings({ compactToolBlocks: true })`
+- [x] **2.T1** `useCompactToolBlocks.test.ts` green
+- [x] **2.T2** `AppearanceSetting.test.tsx` — toggle calls `updateSettings({ compactToolBlocks: true })`
 
 ### Phase 3 — ToolRunSummary wiring
 
-- [ ] **3.1** Add `web-ui/src/components/chat/toolEntryDefaults.ts` — export `mutationEntryDefaultOpen({ compactToolBlocks, isBash, isReadOnly, isMutation }): boolean`
-- [ ] **3.2** `toolEntryDefaults.test.ts` — matrix: compact on + mutation → false; compact off + mutation → true; bash always false; read-only always false
-- [ ] **3.3** `ToolRunSummary.tsx` — `ToolRunEntryRow` calls hook + helper for `useRowOpen` default (replace inline `!isBash && !isReadOnly && isMutation`)
-- [ ] **3.4** Update `ToolRunSummary.test.tsx` — existing expanded-edit tests default mock to `false`; new describe `compact tool blocks` with mock `true` asserts diff hidden until click
+- [x] **3.1** Add `web-ui/src/components/chat/toolEntryDefaults.ts` — export `mutationEntryDefaultOpen({ compactToolBlocks, isBash, isReadOnly, isMutation }): boolean`
+- [x] **3.2** `toolEntryDefaults.test.ts` — matrix: compact on + mutation → false; compact off + mutation → true; bash always false; read-only always false
+- [x] **3.3** `ToolRunSummary.tsx` — `ToolRunEntryRow` calls hook + helper for `useRowOpen` default (replace inline `!isBash && !isReadOnly && isMutation`)
+- [x] **3.4** Update `ToolRunSummary.test.tsx` — existing expanded-edit tests default mock to `false`; new describe `compact tool blocks` with mock `true` asserts diff hidden until click
 
 **Verify phase 3:**
 
-- [ ] **3.T1** `toolEntryDefaults.test.ts` green
-- [ ] **3.T2** `ToolRunSummary.test.tsx` — compact on → edit diff collapsed by default; expand click reveals body
-- [ ] **3.T3** `ToolRunSummary.test.tsx` — MCP/other regression (`474-483`) still passes unchanged
-- [ ] **3.T4** `cd web-ui && npm test -- --run ToolRunSummary toolEntryDefaults useCompactToolBlocks AppearanceSetting`
-- [ ] **3.T5** `cd rust && cargo test -p vst-routes compact_tool` (or full utility_routes if no filter)
+- [x] **3.T1** `toolEntryDefaults.test.ts` green
+- [x] **3.T2** `ToolRunSummary.test.tsx` — compact on → edit diff collapsed by default; expand click reveals body
+- [x] **3.T3** `ToolRunSummary.test.tsx` — MCP/other regression (`474-483`) still passes unchanged
+- [x] **3.T4** `cd web-ui && npm test -- --run ToolRunSummary toolEntryDefaults useCompactToolBlocks AppearanceSetting`
+- [x] **3.T5** `cd rust && cargo test -p vst-routes compact_tool` (or full utility_routes if no filter)
 
 ---
 

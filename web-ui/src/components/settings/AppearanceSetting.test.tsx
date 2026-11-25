@@ -7,6 +7,7 @@ import { CodeView } from "@/components/preview/CodeView";
 import { useThemeStore } from "@/hooks/useThemeStore";
 import { useWorkspaceStore } from "@/hooks/useStore";
 import { __resetThemeSyncForTests } from "@/hooks/useTheme";
+import { __resetCompactToolBlocksForTests } from "@/hooks/useCompactToolBlocks";
 import { loadShikiBeforeAll } from "@/test/shikiReady";
 
 loadShikiBeforeAll();
@@ -22,6 +23,7 @@ vi.mock("@/api", () => ({
 
 beforeEach(() => {
   __resetThemeSyncForTests();
+  __resetCompactToolBlocksForTests();
   testApi = createMockApi();
 });
 
@@ -165,5 +167,17 @@ describe("AppearanceSetting file scroll bar", () => {
     const marks = Array.from(group.querySelectorAll('[role="radio"]')).find((r) => r.textContent === "Marks")!;
     fireEvent.click(marks);
     expect(marks.getAttribute("aria-checked")).toBe("true");
+  });
+});
+
+describe("AppearanceSetting compact tool blocks", () => {
+  it("turning compact on PATCHes compactToolBlocks: true", async () => {
+    const patchSpy = vi.spyOn(testApi, "updateSettings");
+    render(<AppearanceSetting />);
+    let group: HTMLElement = screen.getByText("Compact tool blocks");
+    while (!group.querySelector('[role="radio"]')) group = group.parentElement!;
+    const on = Array.from(group.querySelectorAll('[role="radio"]')).find((r) => r.textContent === "On")!;
+    fireEvent.click(on);
+    await waitFor(() => expect(patchSpy).toHaveBeenCalledWith({ compactToolBlocks: true }));
   });
 });
