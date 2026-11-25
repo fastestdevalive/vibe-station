@@ -174,7 +174,7 @@ describe("AppearanceSetting compact tool blocks", () => {
   it("turning compact on PATCHes compactToolBlocks: true", async () => {
     const patchSpy = vi.spyOn(testApi, "updateSettings");
     render(<AppearanceSetting />);
-    let group: HTMLElement = screen.getByText("Compact tool blocks");
+    let group: HTMLElement = screen.getByText("Minimize code changes");
     while (!group.querySelector('[role="radio"]')) group = group.parentElement!;
     const on = Array.from(group.querySelectorAll('[role="radio"]')).find((r) => r.textContent === "On")!;
     fireEvent.click(on);

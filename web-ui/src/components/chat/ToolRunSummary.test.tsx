@@ -485,6 +485,48 @@ describe("toolRunSummaryPropsEqual (rich-chat-perf Phase 1, 1.T1)", () => {
 });
 
 
+describe("ToolRunSummary — edit row diffstat badge", () => {
+  it("shows +N/−N in the edit row header", () => {
+    const tools = [
+      tool({
+        toolName: "Edit",
+        toolKind: "edit",
+        status: "completed",
+        diffs: [{ path: "/app/foo.ts", oldText: "a\nb\nc\n", newText: "a\nB\nd\n" }],
+      }),
+    ];
+    render(<ToolRunSummary tools={tools} live={false} />);
+    const badge = document.querySelector(".chat-tool-entry__diffstat");
+    expect(badge?.textContent).toBe("−2+2");
+    expect(badge?.querySelector(".vcs-graph__del")).toBeTruthy();
+    expect(badge?.querySelector(".vcs-graph__add")).toBeTruthy();
+  });
+
+  it("shows neutral +N only for write (untracked) diffs", () => {
+    const tools = [
+      tool({
+        toolName: "Write",
+        status: "completed",
+        toolInput: { file_path: "/app/new.ts", content: "line1\nline2\n" },
+      }),
+    ];
+    render(<ToolRunSummary tools={tools} live={false} />);
+    const badge = document.querySelector(".chat-tool-entry__diffstat");
+    expect(badge?.textContent).toBe("+2");
+    expect(badge?.classList.contains("chat-tool-entry__diffstat--neutral")).toBe(true);
+    expect(badge?.querySelector(".vcs-graph__add")).toBeNull();
+  });
+
+  it("omits diffstat on bash/read rows", () => {
+    const tools = [
+      tool({ toolName: "Bash", toolInput: { command: "echo hi" }, status: "completed" }),
+      tool({ toolName: "Read", toolKind: "read", toolInput: { file_path: "/a.ts" }, status: "completed" }),
+    ];
+    render(<ToolRunSummary tools={tools} live={false} />);
+    expect(document.querySelector(".chat-tool-entry__diffstat")).toBeNull();
+  });
+});
+
 describe("ToolRunSummary — compact tool blocks", () => {
   it("collapses edit diff rows by default when compact is on", () => {
     mockCompactToolBlocks = true;

@@ -329,8 +329,8 @@ export function AppearanceSetting() {
       />
 
       <Row
-        label="Compact tool blocks"
-        description="Collapse file and code-change blocks in Rich Chat by default — easier to scan long agent turns, especially on mobile."
+        label="Minimize code changes"
+        description="Collapse file-edit blocks in Rich Chat by default so long turns are easier to scan, especially on mobile."
         control={
           <SegmentedControl
             options={[

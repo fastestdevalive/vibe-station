@@ -8,7 +8,7 @@ RULES — read before writing or implementing:
 
 # Plan: Rich Chat tool-block minify
 
-> Daemon-persisted **Compact tool blocks** setting; file/code mutation entry rows default collapsed when on.
+> Daemon-persisted **Minimize code changes** setting (`compactToolBlocks` on wire); file/code mutation entry rows default collapsed when on, with git-style `+N`/`−N` badges on edit headers.
 
 **Issue:** _(user request — mobile-friendly Rich Chat density)_
 **Branch:** `feat/minify-compact-tool-blocks`
@@ -197,6 +197,20 @@ flowchart LR
 - [x] **3.T4** `cd web-ui && npm test -- --run ToolRunSummary toolEntryDefaults useCompactToolBlocks AppearanceSetting`
 - [x] **3.T5** `cd rust && cargo test -p vst-routes compact_tool` (or full utility_routes if no filter)
 
+### Phase 4 — Review follow-up (rename + edit diffstat)
+
+- [x] **4.1** Rename Appearance label to **Minimize code changes** (wire field unchanged)
+- [x] **4.2** Add `toolDiffStats.ts` — aggregate `ToolDiff[]` via `diffLinesToHunks` + `summarizeDiffLines`
+- [x] **4.3** `ToolRunSummary` entry header shows `+N`/`−N` for edit/write diffs (neutral for new files)
+- [x] **4.4** `verify-minify.mjs` + tests updated for new label and diffstat
+
+**Verify phase 4:**
+
+- [x] **4.T1** `toolDiffStats.test.ts` — mixed, write-only, aggregation, capped null
+- [x] **4.T2** `ToolRunSummary.test.tsx` — edit header shows stats; bash/read omit
+- [x] **4.T3** `AppearanceSetting.test.tsx` — new label string
+- [x] **4.T4** `cd web-ui && npm test -- --run ToolRunSummary toolDiffStats AppearanceSetting`
+
 ---
 
 ## Files & Phase Impact
@@ -220,6 +234,9 @@ flowchart LR
 | `web-ui/src/components/chat/toolEntryDefaults.test.ts` | New | 3 | Helper matrix tests |
 | `web-ui/src/components/chat/ToolRunSummary.tsx` | Modified | 3 | Wire hook + helper |
 | `web-ui/src/components/chat/ToolRunSummary.test.tsx` | Modified | 3 | Compact + regression |
+| `web-ui/src/components/chat/toolDiffStats.ts` | New | 4 | Line-stat helper |
+| `web-ui/src/components/chat/toolDiffStats.test.ts` | New | 4 | Helper unit tests |
+| `web-ui/src/styles/chat.css` | Modified | 4 | `.chat-tool-entry__diffstat` |
 
 ---
 

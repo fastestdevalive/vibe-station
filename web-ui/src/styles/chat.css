@@ -1058,6 +1058,25 @@
   font-size: var(--font-size-base);
   color: var(--fg-muted);
 }
+.chat-tool-entry__diffstat {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+  font-size: var(--font-size-xs);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.chat-tool-entry__diffstat--neutral {
+  color: var(--fg-muted);
+}
+.chat-tool-entry__diffstat .vcs-graph__add {
+  color: var(--fg-success);
+}
+.chat-tool-entry__diffstat .vcs-graph__del {
+  color: var(--fg-danger);
+}
 .chat-tool-entry__children {
   margin-left: var(--space-4);
   padding-left: var(--space-2);
