@@ -35,13 +35,13 @@ async function main() {
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
 
   await page.goto(`${BASE}/settings/appearance`, { waitUntil: "networkidle" });
-  await page.getByText("Compact tool blocks").waitFor({ timeout: 30000 });
+  await page.getByText("Minimize code changes").waitFor({ timeout: 30000 });
 
   const offShot = path.join(OUT, "01-appearance-compact-off.png");
   await page.screenshot({ path: offShot, fullPage: false });
   report.steps.push({ step: "appearance_loaded", screenshot: offShot });
 
-  const compactSection = page.locator("div").filter({ hasText: /^Compact tool blocks/ }).first();
+  const compactSection = page.locator("div").filter({ hasText: /^Minimize code changes/ }).first();
   await compactSection.getByRole("radio", { name: "On" }).click();
   await page.waitForTimeout(600);
 

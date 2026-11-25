@@ -7,6 +7,7 @@ import type { ToolDiff } from "@/api/types";
 import { useRowOpen } from "./rowUiState";
 import { useCompactToolBlocks } from "@/hooks/useCompactToolBlocks";
 import { mutationEntryDefaultOpen } from "./toolEntryDefaults";
+import { summarizeToolDiffs, type ToolDiffStats } from "./toolDiffStats";
 import { FindText } from "./find/FindText";
 import { useFindMarks } from "./find/FindMarksContext";
 import { rehypeFindMarks } from "@/lib/rehypeFindMarks";
@@ -175,6 +176,23 @@ function summarizeGroup(tools: ToolCallEntry[]): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
+function ToolEntryDiffStat({ stats }: { stats: ToolDiffStats }) {
+  const neutral = stats.untracked;
+  return (
+    <span
+      className={`chat-tool-entry__diffstat${neutral ? " chat-tool-entry__diffstat--neutral" : ""}`}
+      aria-label={`${stats.additions} additions, ${stats.deletions} deletions`}
+    >
+      {stats.deletions > 0 ? (
+        <span className={neutral ? undefined : "vcs-graph__del"}>−{stats.deletions}</span>
+      ) : null}
+      {stats.additions > 0 ? (
+        <span className={neutral ? undefined : "vcs-graph__add"}>+{stats.additions}</span>
+      ) : null}
+    </span>
+  );
+}
+
 /**
  * One tool call inside an expanded run: a single borderless row (icon + name
  * + inline input) — the call and its result are ONE element, not two. A
@@ -254,6 +272,8 @@ function ToolRunEntryRow({ tool, running, cwd }: { tool: ToolCallEntry; running:
   const hasChildren = !!tool.children && tool.children.length > 0;
   const hasBody = hasInputBody || hasResultBody || hasDiffs || hasChildren;
   const done = tool.status ? tool.status === "completed" : (!hasBody && !!result);
+  const diffStats =
+    hasDiffs && isMutation && !isBash && !isReadOnly ? summarizeToolDiffs(diffs!) : null;
   const findMarks = useFindMarks();
   const findInAll = findMarks?.scope === "all";
 
@@ -301,6 +321,7 @@ function ToolRunEntryRow({ tool, running, cwd }: { tool: ToolCallEntry; running:
             {tool.children!.length} tool{tool.children!.length === 1 ? "" : "s"}
           </span>
         ) : null}
+        {diffStats ? <ToolEntryDiffStat stats={diffStats} /> : null}
         <span className="chat-tool-entry__status">
           {running ? (
             <span className="chat-spinner" aria-label="running" />

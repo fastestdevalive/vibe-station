@@ -42,7 +42,7 @@ RULES — read before writing or implementing:
 
 | ID | Requirement |
 |----|-------------|
-| S1 | Appearance settings exposes one control: **Compact tool blocks** (on/off). |
+| S1 | Appearance settings exposes one control: **Minimize code changes** (on/off; wire `compactToolBlocks`). |
 | S2 | Off = today's behavior (file/code mutations default expanded). |
 | S3 | On = file/code-change tool **entry** rows default collapsed (chevron closed; diff hidden until expand). |
 | S4 | Setting persists via existing `GET/PATCH /settings`; syncs live via `settings:updated`. |
@@ -65,7 +65,7 @@ RULES — read before writing or implementing:
 | ID | Requirement |
 |----|-------------|
 | C1 | Control helper text mentions mobile / long transcripts as the primary benefit. |
-| C2 | UI label uses **Compact tool blocks**, not internal enum names. |
+| C2 | UI label uses **Minimize code changes**, not internal enum names (`compactToolBlocks` on wire). |
 
 ---
 
@@ -92,16 +92,16 @@ RULES — read before writing or implementing:
 
 ## Screen layouts
 
-### Appearance → Compact tool blocks row
+### Appearance → Minimize code changes row
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
 │  Appearance                                                 │
 │  …                                                          │
 │  ┌──────────────────────────────────────┐   ┌─────────────┐ │
-│  │  Compact tool blocks                 │   │  [ OFF|ON ] │ │
-│  │  Collapse file edits in Rich Chat    │   │  toggle     │ │
-│  │  by default (mobile-friendly).       │   └─────────────┘ │
+│  │  Minimize code changes               │   │  [ OFF|ON ] │ │
+│  │  Collapse file-edit blocks in Rich  │   │  toggle     │ │
+│  │  Chat by default (mobile-friendly).  │   └─────────────┘ │
 │  └──────────────────────────────────────┘                   │
 └─────────────────────────────────────────────────────────────┘
 ```
@@ -113,12 +113,22 @@ RULES — read before writing or implementing:
 
 ```
 OFF (default)                         ON (compact)
-┌─ ▾ Edit  foo.ts ─────────┐         ┌─ ▸ Edit  foo.ts ─────────┐
+┌─ ▾ Edit  foo.ts    −1 +2 ┐         ┌─ ▸ Edit  foo.ts  −1 +2 ┐
 │  diff body visible        │         │  (body hidden)            │
 └───────────────────────────┘         └───────────────────────────┘
 ```
 
 - Header line (tool name + basename) always visible in both states.
+- Edit/write rows show git-style `+N`/`−N` diffstat in the header (neutral for new files).
+
+### Rich Chat — review follow-up (Phase 4)
+
+| ID | Requirement | Done |
+|----|-------------|------|
+| R1 | Rename UI label to **Minimize code changes**; keep wire `compactToolBlocks` | [x] |
+| R2 | Edit entry headers show aggregated line stats from `ToolDiff[]` | [x] |
+| R3 | New/untracked writes use muted stats (no red/green) | [x] |
+| R4 | Bash/read/MCP rows show no diffstat badge | [x] |
 
 ---
 
