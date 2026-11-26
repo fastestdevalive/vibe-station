@@ -1,5 +1,6 @@
 use super::*;
-use crate::github_auth::GithubAccount;
+use super::auth::GithubAccount;
+use crate::remote::{RemoteProbeError, ScmRepo};
 use serde_json::json;
 use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt;
@@ -563,10 +564,11 @@ fn not_visible_alone_is_never_no_pr() {
 // ---- remote classification (Decision 9) --------------------------------
 
 fn github(host: &str) -> RemoteClass {
-    RemoteClass::Github(GithubRemote {
+    RemoteClass::Known(ScmRepo {
+        provider: "github",
         host: host.to_string(),
         owner: "acme".to_string(),
-        repo: "repo".to_string(),
+        name: "repo".to_string(),
     })
 }
 
@@ -591,7 +593,8 @@ fn github_enterprise_host_is_unsupported() {
     assert_eq!(
         classify_remote_with_config("https://github.mycorp.com/acme/repo", None, ""),
         RemoteClass::Unsupported {
-            host: "github.mycorp.com".to_string()
+            host: "github.mycorp.com".to_string(),
+            reason: "github enterprise host".to_string(),
         }
     );
 }
@@ -627,24 +630,25 @@ fn ssh_alias_to_non_github_host_is_unsupported() {
     assert_eq!(
         classify_remote_with_config("git@work:acme/repo.git", Some(config), ""),
         RemoteClass::Unsupported {
-            host: "work".to_string()
+            host: "work".to_string(),
+            reason: "github enterprise host".to_string(),
         }
     );
 }
 
 #[test]
-fn non_github_remote_is_not_github() {
+fn non_github_remote_is_unknown() {
     assert_eq!(
         classify_remote_with_config("https://gitlab.com/acme/repo.git", None, ""),
-        RemoteClass::NotGithub
+        RemoteClass::Unknown
     );
     assert_eq!(
         classify_remote_with_config("git@myalias:acme/repo.git", None, ""),
-        RemoteClass::NotGithub
+        RemoteClass::Unknown
     );
     assert_eq!(
         classify_remote_with_config("not a remote url", None, ""),
-        RemoteClass::NotGithub
+        RemoteClass::Unknown
     );
 }
 
@@ -672,7 +676,7 @@ async fn get_remote_url_times_out_promptly() {
     let started = std::time::Instant::now();
     let result = get_remote_url_with(&git, dir.path(), Duration::from_millis(100)).await;
     assert!(
-        matches!(result, Err(GithubError::RemoteProbe(_))),
+        matches!(result, Err(RemoteProbeError::Probe(_))),
         "expected a RemoteProbe timeout error, got {result:?}"
     );
     assert!(

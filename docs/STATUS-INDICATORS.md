@@ -16,6 +16,8 @@ Background/rationale: `.vibekit/reports/2026-08-16-pr-detection-broken-root-caus
 | **Lifecycle** — is the agent busy? | `session.lifecycle.state` (`LifecycleState`) | `not_started, working, idle, waiting_for_human, done, exited, drafting` | `daemon/src/services/lifecycle.ts` poller, 1s |
 | **PR** — what happened to the branch? | `session.pr` (`PrStatus`) | `none, draft, open, merged, closed` | `daemon/src/services/prPoller.ts`, 30s |
 
+GitLab merge requests populate the same `session.pr` axis as GitHub pull requests (UI copy may say MR vs PR; colours and buckets are unchanged).
+
 - **Invariant:** each poller writes **only** its own field. Neither ever touches the other's.
   This is what removed the three-writer clobber race — do not reintroduce cross-writes.
 - `session.pr.prBranch` records the branch the PR was found on. A PR is only ever rendered when

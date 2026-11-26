@@ -264,7 +264,7 @@ async fn pr_returns_unsupported_error_for_a_github_enterprise_host() {
 async fn pr_returns_not_github_without_a_remote() {
     let dir = tempdir().unwrap();
     let repo = tempdir().unwrap();
-    init_repo_with_remote(repo.path(), "https://gitlab.example.com/acme/repo.git");
+    init_repo_with_remote(repo.path(), "https://bitbucket.org/acme/repo.git");
     let store = StoreHandle::open(dir.path().join("test.db")).unwrap();
     seed_project(&store, repo.path(), "feat-a").await;
 
