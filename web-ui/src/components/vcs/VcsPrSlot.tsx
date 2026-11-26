@@ -17,15 +17,28 @@ function prStatus(pr: PrInfo): { Icon: typeof GitPullRequest; label: string; mod
  * nothing while loading or when there's no PR/no GitHub remote, so it never
  * shows a "no PR" placeholder — the commit list is the primary content.
  */
+function forgeLabel(url: string): { noun: string; host: string } {
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    if (host.includes("gitlab")) {
+      return { noun: "MR", host: "GitLab" };
+    }
+  } catch {
+    /* ignore */
+  }
+  return { noun: "PR", host: "GitHub" };
+}
+
 function PrBanner({ pr }: { pr: PrInfo }) {
   const { Icon, label, modifier } = prStatus(pr);
+  const { noun, host } = forgeLabel(pr.url);
   return (
     <a
       className={`vcs-pr vcs-pr--${modifier}`}
       href={pr.url}
       target="_blank"
       rel="noreferrer noopener"
-      title={`Open PR #${pr.number} on GitHub`}
+      title={`Open ${noun} #${pr.number} on ${host}`}
     >
       <Icon size={14} aria-hidden className="vcs-pr__icon" />
       <span className="vcs-pr__title" title={pr.title}>
@@ -59,15 +72,15 @@ export function prStatusMessage(
   }
   switch (prStatus.errorKind) {
     case "no_credentials":
-      return { text: "No GitHub credentials — run gh auth login" };
+      return { text: "No forge credentials — run gh auth login or glab auth login" };
     case "auth":
-      return { text: "GitHub token can't access this repo" };
+      return { text: "Forge token can't access this repo" };
     case "not_found":
       return { text: "Repo not visible to configured accounts" };
     case "transient":
       return { text: "PR lookup failed, retrying…" };
     case "unsupported":
-      return { text: "Unsupported GitHub host — PR status unavailable" };
+      return { text: "Unsupported forge host — PR/MR status unavailable" };
     default:
       return null;
   }

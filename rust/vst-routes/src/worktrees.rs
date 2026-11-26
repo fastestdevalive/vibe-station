@@ -52,8 +52,9 @@ use vst_git::worktree_service::{
 use vst_git::DirectPtyRegistry;
 use vst_lifecycle::channel::resolve_channel;
 use vst_lifecycle::github::{
-    classify_remote, fetch_all, get_remote_url, AccountMergedOutcome, Query, RemoteClass,
+    fetch_all, get_remote_url, AccountMergedOutcome, Query, RemoteClass,
 };
+use vst_lifecycle::Multi;
 use vst_lifecycle::github_auth::{AccountCache, AccountsOutcome};
 use vst_lifecycle::pr_poller::AccountSource;
 use vst_proc::pty::PtyHandle;
@@ -2274,6 +2275,47 @@ impl WorktreeRoutes {
     }
 
     // --- 18. GET /worktrees/:id/pr ---
+
+    fn merged_outcome_to_lookup(
+        outcome: Option<&AccountMergedOutcome>,
+        _branch: &str,
+    ) -> PrLookupResult {
+        match outcome {
+            Some(AccountMergedOutcome::Pr(data)) => PrLookupResult::Pr {
+                pr: PrInfo {
+                    number: data.number,
+                    url: data.url.clone(),
+                    title: data.title.clone(),
+                    state: if data.state == "open" {
+                        PrInfoState::Open
+                    } else {
+                        PrInfoState::Closed
+                    },
+                    merged: data.merged,
+                    draft: data.draft,
+                    author: None,
+                },
+            },
+            Some(AccountMergedOutcome::NoPr) => PrLookupResult::NoPr,
+            Some(AccountMergedOutcome::NotVisible) => PrLookupResult::Error {
+                reason: PrErrorReason::Api,
+                message: "repo not visible to any configured account".to_string(),
+                retry_after_ms: None,
+            },
+            Some(AccountMergedOutcome::Auth) => PrLookupResult::Error {
+                reason: PrErrorReason::Auth,
+                message: "forge token can't access this repo".to_string(),
+                retry_after_ms: None,
+            },
+            Some(AccountMergedOutcome::Unauthorized) => PrLookupResult::NoCredentials,
+            Some(AccountMergedOutcome::Transient) | None => PrLookupResult::Error {
+                reason: PrErrorReason::Api,
+                message: "forge API request failed transiently".to_string(),
+                retry_after_ms: Some(30_000),
+            },
+        }
+    }
+
     //
     // Ad-hoc lookup for one worktree's branch. The PR poller (vst-lifecycle)
     // is the sole writer of `session.pr`; this route only answers "what does
@@ -2292,28 +2334,47 @@ impl WorktreeRoutes {
             Err(_) => return Ok(PrLookupResult::NotGithub),
         };
 
-        // The ssh-config read is blocking — keep it off the async worker.
-        let class = tokio::task::spawn_blocking(move || classify_remote(&remote_url))
+        let multi = std::sync::Arc::new(Multi::from_env());
+        let multi_classify = multi.clone();
+        let class = tokio::task::spawn_blocking(move || multi_classify.classify(&remote_url))
             .await
-            .unwrap_or(RemoteClass::NotGithub);
-        let remote = match class {
-            RemoteClass::Github(remote) => remote,
-            RemoteClass::Unsupported { host } => {
+            .unwrap_or(RemoteClass::Transient);
+        match &class {
+            RemoteClass::Unsupported { host, reason } => {
                 return Ok(PrLookupResult::Error {
                     reason: PrErrorReason::Api,
-                    message: format!("unsupported GitHub host: {host}"),
+                    message: format!("unsupported forge host {host}: {reason}"),
                     retry_after_ms: None,
                 });
             }
-            RemoteClass::NotGithub => return Ok(PrLookupResult::NotGithub),
-            // `classify_remote` never yields this; it exists for the poller's
-            // remote probe. Kept for exhaustiveness.
+            RemoteClass::Unknown => return Ok(PrLookupResult::NotGithub),
             RemoteClass::Transient => {
                 return Err(WorktreeRouteError::ServiceUnavailable(
                     "git remote probe failed".to_string(),
                 ));
             }
+            RemoteClass::Known(repo) if repo.provider == "gitlab" => {
+                let branch = worktree.branch.clone();
+                let provider = multi.provider("gitlab").ok_or_else(|| {
+                    WorktreeRouteError::ServiceUnavailable("gitlab provider unavailable".into())
+                })?;
+                let merged = provider
+                    .fetch_batch(vec![(repo.clone(), branch.clone())])
+                    .await;
+                let key = repo.query_key(&branch);
+                return Ok(Self::merged_outcome_to_lookup(
+                    merged.get(&key),
+                    &branch,
+                ));
+            }
+            RemoteClass::Known(_) => {}
+        }
+        let RemoteClass::Known(remote) = class else {
+            return Ok(PrLookupResult::NotGithub);
         };
+        if remote.provider != "github" {
+            return Ok(PrLookupResult::NotGithub);
+        }
 
         let accounts = match self.resolve_github_accounts().await {
             AccountsOutcome::Accounts(accounts) => accounts,
@@ -2325,7 +2386,7 @@ impl WorktreeRoutes {
             }
         };
 
-        let query = Query::new(remote.owner, remote.repo, worktree.branch.clone());
+        let query = Query::new(remote.owner, remote.name, worktree.branch.clone());
         let merged = fetch_all(&self.github_base, &accounts, std::slice::from_ref(&query)).await;
         let outcome = merged
             .get(&query.key())

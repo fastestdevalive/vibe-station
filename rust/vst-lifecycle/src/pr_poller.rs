@@ -44,10 +44,14 @@ use vst_types::domain::{LifecycleState, PrErrorKind, PrState, PrStatus, SessionR
 use vst_types::events::{Broadcaster, ServerEvent};
 use vst_types::ProjectRecord;
 
-use crate::github::{
-    classify_remote, fetch_all, get_remote_url, merge_account_results, AccountMergedOutcome,
-    GithubError, Query, RemoteClass,
+use vst_scm::gitlab::auth::{
+    list_accounts_with as list_gitlab_accounts, AccountCache as GitlabAccountCache,
+    AccountsOutcome as GitlabAccountsOutcome,
 };
+use vst_scm::outcome::Merged as ScmMerged;
+use vst_scm::remote::{get_remote_url, RemoteProbeError, ScmRepo};
+use vst_scm::{merge_account_results, AccountMergedOutcome, Multi, Query, RemoteClass};
+
 use crate::github_auth::{list_accounts_with, AccountCache, AccountsOutcome, GithubAccount};
 use crate::util::now_iso;
 
@@ -82,7 +86,7 @@ pub const PR_401_RELIST_COOLDOWN_SECS: u64 = 300;
 pub const REMOTE_CACHE_TTL_SECS: u64 = 600;
 
 /// Production GitHub API base URL.
-pub const GITHUB_API_BASE: &str = "https://api.github.com";
+pub const GITHUB_API_BASE: &str = vst_scm::GITHUB_API_BASE;
 
 /// A boxed, `Send` future — the shape of every injectable seam.
 pub type BoxFuture<'a, T> = Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
@@ -252,7 +256,9 @@ pub struct PrPollerHandle {
     notify: Arc<Notify>,
     in_flight: Arc<AtomicBool>,
     account_cache: Arc<AccountCache>,
+    gitlab_account_cache: Arc<GitlabAccountCache>,
     remote_cache: Arc<RemoteCache>,
+    multi: Arc<Multi>,
     accounts: AccountSource,
     remote: RemoteSource,
     fetcher: Fetcher,
@@ -264,6 +270,7 @@ impl PrPollerHandle {
     /// Build the production poller: real `gh` credentials, real `git remote`,
     /// real GitHub GraphQL at [`GITHUB_API_BASE`].
     pub fn new(store: StoreHandle, broadcaster: Broadcaster) -> Self {
+        let multi = Arc::new(Multi::from_env());
         Self {
             store,
             broadcaster,
@@ -275,9 +282,11 @@ impl PrPollerHandle {
             notify: Arc::new(Notify::new()),
             in_flight: Arc::new(AtomicBool::new(false)),
             account_cache: Arc::new(AccountCache::default()),
+            gitlab_account_cache: Arc::new(GitlabAccountCache::default()),
             remote_cache: Arc::new(RemoteCache::new(Duration::from_secs(REMOTE_CACHE_TTL_SECS))),
+            multi: multi.clone(),
             accounts: default_account_source(),
-            remote: default_remote_source(),
+            remote: default_remote_source(multi),
             fetcher: default_fetcher(GITHUB_API_BASE.to_string()),
             last_401_relist: Arc::new(Mutex::new(None)),
         }
@@ -332,6 +341,7 @@ impl PrPollerHandle {
     pub fn hint_worktree(&self) {
         // A deliberate user action: re-check credentials if signed out.
         self.account_cache.invalidate_if_no_credentials();
+        self.gitlab_account_cache.invalidate_if_no_credentials();
         self.mark_dirty(MarkOpts {
             debounce: Some(Duration::from_millis(PR_HINT_DEBOUNCE_MS)),
             priority: u64::MAX,
@@ -512,7 +522,7 @@ impl PrPollerHandle {
             while !set.is_empty() {
                 match tokio::time::timeout_at(deadline, set.join_next()).await {
                     Ok(Some(Ok((project_id, class)))) => {
-                        if class != RemoteClass::Transient {
+                        if class.is_cacheable() {
                             self.remote_cache
                                 .put(&project_id, Instant::now(), class.clone());
                         }
@@ -538,8 +548,6 @@ impl PrPollerHandle {
                 .or_insert(RemoteClass::Transient);
         }
 
-        let queries = build_queries(&targets, &remotes);
-
         // A GHE-like host is permanently unsupported and does not depend on
         // credentials: write that visible state now, then leave those targets
         // out of the credential/fetch path entirely (a signed-out machine must
@@ -561,29 +569,37 @@ impl PrPollerHandle {
                 }
             }
         }
-        let github_targets: Vec<&Target> = targets
-            .iter()
-            .filter(|target| {
-                matches!(
-                    remotes.get(&target.project_id),
-                    Some(RemoteClass::Github(_))
-                )
-            })
-            .collect();
-        if github_targets.is_empty() {
-            return;
-        }
+        let github_targets: Vec<&Target> = provider_targets(&targets, &remotes, "github");
+        let gitlab_targets: Vec<&Target> = provider_targets(&targets, &remotes, "gitlab");
 
+        if !github_targets.is_empty() {
+            self.run_github_pass(&github_targets, &remotes, deadline, &checked_at)
+                .await;
+        }
+        if !gitlab_targets.is_empty() {
+            self.run_gitlab_pass(&gitlab_targets, &remotes, deadline, &checked_at)
+                .await;
+        }
+    }
+
+    async fn run_github_pass(
+        &self,
+        targets: &[&Target],
+        remotes: &HashMap<String, RemoteClass>,
+        deadline: tokio::time::Instant,
+        checked_at: &str,
+    ) {
+        let queries = build_queries(targets, remotes);
         let accounts = match tokio::time::timeout_at(deadline, self.resolve_accounts()).await {
             Ok(AccountsOutcome::Accounts(accounts)) => accounts,
             Ok(other) => {
-                self.apply_accounts_outcome(&github_targets, &other, &checked_at)
+                self.apply_accounts_outcome(targets, &other, checked_at)
                     .await;
                 return;
             }
             Err(_) => {
                 let other = AccountsOutcome::Transient("account resolution timed out".into());
-                self.apply_accounts_outcome(&github_targets, &other, &checked_at)
+                self.apply_accounts_outcome(targets, &other, checked_at)
                     .await;
                 return;
             }
@@ -645,8 +661,8 @@ impl PrPollerHandle {
                         .collect();
                     final_accounts = refreshed;
                 }
-                other @ AccountsOutcome::NoCredentials => {
-                    self.apply_accounts_outcome(&github_targets, &other, &checked_at)
+                other @                 AccountsOutcome::NoCredentials => {
+                    self.apply_accounts_outcome(targets, &other, checked_at)
                         .await;
                     return;
                 }
@@ -664,8 +680,86 @@ impl PrPollerHandle {
 
         let merged = merge_account_results(&queries, &final_accounts, &per_account);
 
-        self.apply_merged(&github_targets, &remotes, &merged, &checked_at)
+        self.apply_merged_legacy(&targets, &remotes, &merged, checked_at)
             .await;
+    }
+
+    async fn run_gitlab_pass(
+        &self,
+        targets: &[&Target],
+        remotes: &HashMap<String, RemoteClass>,
+        deadline: tokio::time::Instant,
+        checked_at: &str,
+    ) {
+        match tokio::time::timeout_at(deadline, self.resolve_gitlab_accounts()).await {
+            Ok(GitlabAccountsOutcome::Accounts(_)) => {}
+            Ok(other) => {
+                self.apply_gitlab_accounts_outcome(targets, &other, checked_at)
+                    .await;
+                return;
+            }
+            Err(_) => {
+                let other = GitlabAccountsOutcome::Transient("account resolution timed out".into());
+                self.apply_gitlab_accounts_outcome(targets, &other, checked_at)
+                    .await;
+                return;
+            }
+        }
+
+        let scm_queries = build_scm_queries(targets, remotes, "gitlab");
+        let Some(provider) = self.multi.provider("gitlab") else {
+            return;
+        };
+        let merged = match tokio::time::timeout_at(deadline, provider.fetch_batch(scm_queries)).await
+        {
+            Ok(map) => map,
+            Err(_) => ScmMerged::new(),
+        };
+        self.apply_merged_scm(targets, remotes, &merged, checked_at, "gitlab")
+            .await;
+    }
+
+    async fn resolve_gitlab_accounts(&self) -> GitlabAccountsOutcome {
+        if let Some(cached) = self.gitlab_account_cache.get(Instant::now()) {
+            return cached;
+        }
+        let outcome =
+            list_gitlab_accounts(std::path::Path::new("glab"), None).await;
+        self.gitlab_account_cache
+            .put(Instant::now(), outcome.clone());
+        outcome
+    }
+
+    async fn apply_gitlab_accounts_outcome(
+        &self,
+        targets: &[&Target],
+        outcome: &GitlabAccountsOutcome,
+        checked_at: &str,
+    ) {
+        match outcome {
+            GitlabAccountsOutcome::NoCredentials => {
+                for target in targets {
+                    let status = error_status(
+                        &target.branch,
+                        checked_at,
+                        PrErrorKind::NoCredentials,
+                        "no GitLab credentials available",
+                    );
+                    self.write(&target.project_id, &target.session, status).await;
+                }
+            }
+            GitlabAccountsOutcome::Transient(_) => {
+                for target in targets {
+                    if let Some(status) =
+                        transient_status(&target.branch, checked_at, target.session.pr.as_ref())
+                    {
+                        self.write(&target.project_id, &target.session, status)
+                            .await;
+                    }
+                }
+            }
+            GitlabAccountsOutcome::Accounts(_) => {}
+        }
     }
 
     /// Write the permanent `unsupported` state for GHE-like hosts.
@@ -676,7 +770,9 @@ impl PrPollerHandle {
         checked_at: &str,
     ) {
         for target in targets {
-            let Some(RemoteClass::Unsupported { host }) = remotes.get(&target.project_id) else {
+            let Some(RemoteClass::Unsupported { host, reason }) =
+                remotes.get(&target.project_id)
+            else {
                 continue;
             };
             tracing::debug!(
@@ -688,7 +784,7 @@ impl PrPollerHandle {
                 &target.branch,
                 checked_at,
                 PrErrorKind::Unsupported,
-                &format!("unsupported GitHub host: {host}"),
+                &format!("unsupported forge host {host}: {reason}"),
             );
             self.write(&target.project_id, &target.session, status)
                 .await;
@@ -739,8 +835,8 @@ impl PrPollerHandle {
         }
     }
 
-    /// Per-key outcomes from the batched fetch (GitHub targets only).
-    async fn apply_merged(
+    /// Per-key outcomes from the batched GitHub GraphQL fetch (legacy key shape).
+    async fn apply_merged_legacy(
         &self,
         targets: &[&Target],
         remotes: &HashMap<String, RemoteClass>,
@@ -748,12 +844,15 @@ impl PrPollerHandle {
         checked_at: &str,
     ) {
         for target in targets {
-            let Some(RemoteClass::Github(remote)) = remotes.get(&target.project_id) else {
+            let Some(RemoteClass::Known(remote)) = remotes.get(&target.project_id) else {
                 continue;
             };
+            if remote.provider != "github" {
+                continue;
+            }
             let key = Query::new(
                 remote.owner.clone(),
-                remote.repo.clone(),
+                remote.name.clone(),
                 target.branch.clone(),
             )
             .key();
@@ -786,6 +885,37 @@ impl PrPollerHandle {
             ) {
                 self.write(&target.project_id, &target.session, status)
                     .await;
+            }
+        }
+    }
+
+    async fn apply_merged_scm(
+        &self,
+        targets: &[&Target],
+        remotes: &HashMap<String, RemoteClass>,
+        merged: &ScmMerged,
+        checked_at: &str,
+        provider: &str,
+    ) {
+        for target in targets {
+            let Some(RemoteClass::Known(remote)) = remotes.get(&target.project_id) else {
+                continue;
+            };
+            if remote.provider != provider {
+                continue;
+            }
+            let key = remote.query_key(&target.branch);
+            let outcome = merged
+                .get(&key)
+                .cloned()
+                .unwrap_or(AccountMergedOutcome::Transient);
+            if let Some(status) = outcome_status(
+                &outcome,
+                &target.branch,
+                checked_at,
+                target.session.pr.as_ref(),
+            ) {
+                self.write(&target.project_id, &target.session, status).await;
             }
         }
     }
@@ -880,20 +1010,67 @@ fn collect_targets(projects: &[ProjectRecord]) -> Vec<Target> {
 }
 
 /// One query per distinct `(owner/repo, branch)` across all GitHub projects.
-fn build_queries(targets: &[Target], remotes: &HashMap<String, RemoteClass>) -> Vec<Query> {
+fn provider_targets<'a>(
+    targets: &'a [Target],
+    remotes: &HashMap<String, RemoteClass>,
+    provider: &str,
+) -> Vec<&'a Target> {
+    targets
+        .iter()
+        .filter(|target| {
+            matches!(
+                remotes.get(&target.project_id),
+                Some(RemoteClass::Known(r)) if r.provider == provider
+            )
+        })
+        .collect()
+}
+
+fn build_queries(targets: &[&Target], remotes: &HashMap<String, RemoteClass>) -> Vec<Query> {
     let mut seen = HashSet::new();
     let mut queries = Vec::new();
     for target in targets {
-        let Some(RemoteClass::Github(remote)) = remotes.get(&target.project_id) else {
+        let Some(RemoteClass::Known(remote)) = remotes.get(&target.project_id) else {
             continue;
         };
+        if remote.provider != "github" {
+            continue;
+        }
         let query = Query::new(
             remote.owner.clone(),
-            remote.repo.clone(),
+            remote.name.clone(),
             target.branch.clone(),
         );
         if seen.insert(query.key()) {
             queries.push(query);
+        }
+    }
+    queries
+}
+
+fn build_scm_queries(
+    targets: &[&Target],
+    remotes: &HashMap<String, RemoteClass>,
+    provider: &str,
+) -> Vec<(ScmRepo, String)> {
+    let mut seen = HashSet::new();
+    let mut queries = Vec::new();
+    for target in targets {
+        let Some(RemoteClass::Known(remote)) = remotes.get(&target.project_id) else {
+            continue;
+        };
+        if remote.provider != provider {
+            continue;
+        }
+        let dedupe = (
+            remote.provider,
+            remote.host.clone(),
+            remote.owner.clone(),
+            remote.name.clone(),
+            target.branch.clone(),
+        );
+        if seen.insert(dedupe) {
+            queries.push((remote.clone(), target.branch.clone()));
         }
     }
     queries
@@ -970,19 +1147,19 @@ fn outcome_status(
             branch,
             checked_at,
             PrErrorKind::NotFound,
-            "repo not visible to any GitHub account",
+            "repo not visible to any configured forge account",
         )),
         AccountMergedOutcome::Auth => Some(error_status(
             branch,
             checked_at,
             PrErrorKind::Auth,
-            "GitHub token lacks the 'repo' scope",
+            "forge token can't access this repo",
         )),
         AccountMergedOutcome::Unauthorized => Some(error_status(
             branch,
             checked_at,
             PrErrorKind::NoCredentials,
-            "GitHub credentials rejected",
+            "forge credentials rejected",
         )),
         AccountMergedOutcome::Transient => transient_status(branch, checked_at, existing),
     }
@@ -1002,15 +1179,19 @@ pub fn default_account_source() -> AccountSource {
 
 /// Production remote source: bounded `git remote get-url` + classification.
 /// The ssh-config read is blocking, so it runs in `spawn_blocking`.
-fn default_remote_source() -> RemoteSource {
-    Arc::new(|project_path: String| {
+fn default_remote_source(multi: Arc<Multi>) -> RemoteSource {
+    Arc::new(move |project_path: String| {
+        let multi = multi.clone();
         Box::pin(async move {
             match get_remote_url(Path::new(&project_path)).await {
-                Ok(url) => tokio::task::spawn_blocking(move || classify_remote(&url))
-                    .await
-                    .unwrap_or(RemoteClass::Transient),
-                Err(GithubError::RemoteProbe(_)) => RemoteClass::Transient,
-                Err(_) => RemoteClass::NotGithub,
+                Ok(url) => {
+                    let multi = multi.clone();
+                    tokio::task::spawn_blocking(move || multi.classify(&url))
+                        .await
+                        .unwrap_or(RemoteClass::Transient)
+                }
+                Err(RemoteProbeError::Probe(_)) => RemoteClass::Transient,
+                Err(_) => RemoteClass::Unknown,
             }
         })
     })
@@ -1020,6 +1201,6 @@ fn default_remote_source() -> RemoteSource {
 fn default_fetcher(base: String) -> Fetcher {
     Arc::new(move |queries: Vec<Query>, accounts: Vec<GithubAccount>| {
         let base = base.clone();
-        Box::pin(async move { fetch_all(&base, &accounts, &queries).await })
+        Box::pin(async move { vst_scm::fetch_all(&base, &accounts, &queries).await })
     })
 }
