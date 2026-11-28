@@ -3428,6 +3428,7 @@ dependencies = [
  "vst-lsp",
  "vst-proc",
  "vst-review",
+ "vst-scm",
  "vst-store",
  "vst-tasks",
  "vst-types",
@@ -3446,7 +3447,7 @@ dependencies = [
 
 [[package]]
 name = "vst-scm"
-version = "0.0.7-beta"
+version = "0.0.8-beta"
 dependencies = [
  "mockito",
  "percent-encoding",

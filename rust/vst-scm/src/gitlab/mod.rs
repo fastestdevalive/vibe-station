@@ -1,4 +1,5 @@
 pub mod auth;
+pub mod probe;
 pub mod fetch;
 pub mod map;
 pub mod provider;

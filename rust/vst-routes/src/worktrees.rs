@@ -524,6 +524,8 @@ pub struct WorktreeRoutes {
     /// Credential source. Production uses [`vst_lifecycle::pr_poller::default_account_source`];
     /// tests inject a fake so no real `gh` runs.
     pub account_source: AccountSource,
+    /// SCM multi-provider dispatch. `None` = [`Multi::from_env`] (production).
+    pub multi: Option<Arc<Multi>>,
     /// Injected diffstat snapshot supplier (GET /worktrees/diffstats).
     pub diffstats_fn: Option<DiffStatsSnapshotFn>,
     /// The accounts registry (multi-account, Decision 11). `None` = every
@@ -565,6 +567,7 @@ impl WorktreeRoutes {
             account_source: vst_lifecycle::pr_poller::default_account_source(),
             diffstats_fn: None,
             accounts: None,
+            multi: None,
         }
     }
 
@@ -589,6 +592,13 @@ impl WorktreeRoutes {
     #[must_use]
     pub fn with_github_base(mut self, base: impl Into<String>) -> Self {
         self.github_base = base.into();
+        self
+    }
+
+    /// Inject SCM provider dispatch (tests — GitLab mockito stack).
+    #[must_use]
+    pub fn with_multi(mut self, multi: Arc<Multi>) -> Self {
+        self.multi = Some(multi);
         self
     }
 
@@ -2334,7 +2344,10 @@ impl WorktreeRoutes {
             Err(_) => return Ok(PrLookupResult::NotGithub),
         };
 
-        let multi = std::sync::Arc::new(Multi::from_env());
+        let multi = self
+            .multi
+            .clone()
+            .unwrap_or_else(|| std::sync::Arc::new(Multi::from_env()));
         let multi_classify = multi.clone();
         let class = tokio::task::spawn_blocking(move || multi_classify.classify(&remote_url))
             .await
@@ -2752,7 +2765,9 @@ impl WorktreeRoutes {
         let mut cmd = Command::new("git");
         cmd.args(["fetch", "origin", base_branch])
             .current_dir(repo_path)
-            .env("GIT_TERMINAL_PROMPT", "0");
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env_remove("GITLAB_TOKEN")
+            .env_remove("VST_GITLAB_TOKEN");
         let _ = cmd.output().await;
         Ok(())
     }

@@ -33,6 +33,14 @@ fn strip_git_suffix(path: &str) -> &str {
     path.strip_suffix(".git").unwrap_or(path)
 }
 
+/// Drop `userinfo@` from `https://user:token@host/...` (common after tokenized clone).
+fn strip_userinfo(authority_and_path: &str) -> &str {
+    authority_and_path
+        .find('@')
+        .map(|i| &authority_and_path[i + 1..])
+        .unwrap_or(authority_and_path)
+}
+
 fn known_repo(host: String, owner: String, name: String) -> RemoteClass {
     RemoteClass::Known(ScmRepo {
         provider: "gitlab",
@@ -97,6 +105,7 @@ pub fn classify_remote(remote_url: &str, config: &GitLabConfig) -> RemoteClass {
         .strip_prefix("https://")
         .or_else(|| trimmed.strip_prefix("http://"))
     {
+        let after = strip_userinfo(after);
         if let Some(slash) = after.find('/') {
             let host = &after[..slash];
             let path = strip_git_suffix(&after[slash + 1..]);
@@ -121,6 +130,22 @@ mod tests {
         assert!(matches!(
             classify_remote("https://gitlab.com/acme/repo.git", &config),
             RemoteClass::Known(r) if r.provider == "gitlab" && r.host == "gitlab.com"
+        ));
+    }
+
+    #[test]
+    fn https_with_embedded_oauth_credentials() {
+        let config = GitLabConfig::default();
+        assert!(matches!(
+            classify_remote(
+                "https://oauth2:abc123@gitlab.com/parth-gupta-group/Test-project.git",
+                &config
+            ),
+            RemoteClass::Known(r)
+                if r.provider == "gitlab"
+                    && r.host == "gitlab.com"
+                    && r.owner == "parth-gupta-group"
+                    && r.name == "Test-project"
         ));
     }
 

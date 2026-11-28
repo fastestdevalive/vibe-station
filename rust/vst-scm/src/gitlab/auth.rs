@@ -1,9 +1,13 @@
 //! GitLab credential resolution — `VST_GITLAB_TOKEN` → `GITLAB_TOKEN` → glab.
+//!
+//! Env tokens are validated with `GET /user` before use; rejected tokens fall through to glab.
 
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
 use tokio::time::Instant;
+
+use super::probe::{probe_gitlab_token, ProbeOutcome, default_api_base};
 
 pub const GLAB_TIMEOUT: Duration = Duration::from_secs(5);
 pub const ACCOUNT_CACHE_TTL: Duration = Duration::from_secs(600);
@@ -35,7 +39,7 @@ pub fn parse_glab_token_line(output: &str) -> Option<String> {
     None
 }
 
-fn env_token() -> Option<String> {
+pub fn env_token() -> Option<String> {
     std::env::var("VST_GITLAB_TOKEN")
         .ok()
         .filter(|t| !t.trim().is_empty())
@@ -65,10 +69,24 @@ pub async fn list_accounts_with(
         }]);
     }
     if let Some(token) = env_token() {
-        return AccountsOutcome::Accounts(vec![GitlabAccount {
-            login: "env".to_string(),
-            token: Some(token),
-        }]);
+        match probe_gitlab_token(&default_api_base(), &token).await {
+            ProbeOutcome::Valid => {
+                return AccountsOutcome::Accounts(vec![GitlabAccount {
+                    login: "env".to_string(),
+                    token: Some(token),
+                }]);
+            }
+            ProbeOutcome::Rejected => {
+                tracing::warn!(
+                    "VST_GITLAB_TOKEN/GITLAB_TOKEN rejected by GitLab API; falling back to glab"
+                );
+            }
+            ProbeOutcome::Transient => {
+                tracing::warn!(
+                    "GitLab env token probe transient; falling back to glab"
+                );
+            }
+        }
     }
 
     match run_glab(glab_path, &["auth", "status", "--show-token"]).await {
