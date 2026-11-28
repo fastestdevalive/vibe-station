@@ -343,10 +343,12 @@ pub fn server_event_to_message(e: ServerEvent) -> ServerMessage {
             theme_id,
             markdown_style,
             file_scroll_map,
+            compact_tool_blocks,
         } => ServerMessage::SettingsThemeUpdated {
             theme_id,
             markdown_style,
             file_scroll_map,
+            compact_tool_blocks,
         },
         ServerEvent::OobeStateUpdated { completed } => {
             ServerMessage::OobeStateUpdated { completed }

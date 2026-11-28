@@ -39,6 +39,8 @@ pub struct Settings {
     /// Mode last used to start a draft agent; preselected on the next draft.
     pub last_mode_id: Option<String>,
     pub file_scroll_map: Option<FileScrollMap>,
+    /// When `true`, file/code-change Rich Chat tool entry rows default collapsed.
+    pub compact_tool_blocks: Option<bool>,
 }
 
 /// `PATCH /settings` request body (all optional).
@@ -64,6 +66,7 @@ pub struct PatchSettingsBody {
     pub default_channel_by_cli: Option<BTreeMap<CliId, Option<Channel>>>,
     pub last_mode_id: Option<String>,
     pub file_scroll_map: Option<FileScrollMap>,
+    pub compact_tool_blocks: Option<bool>,
 }
 
 /// File preview scroll map preference. Default `minimap`; the web UI falls back
