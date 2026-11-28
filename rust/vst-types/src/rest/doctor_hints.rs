@@ -224,7 +224,7 @@ static GITLAB_AUTH: HintSpec = HintSpec {
     why: "Sign in so open merge requests can be read for GitLab worktrees.",
     commands: &[
         (HintOs::Any, "glab auth login"),
-        (HintOs::Any, "# or export GITLAB_TOKEN / VST_GITLAB_TOKEN (same pattern as GITHUB_TOKEN)"),
+        (HintOs::Any, "# or export GITLAB_TOKEN (optional VST_GITLAB_TOKEN overrides GITLAB_TOKEN)"),
     ],
     docs_url: None,
     action: None,

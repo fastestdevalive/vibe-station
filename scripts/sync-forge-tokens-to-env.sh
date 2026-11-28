@@ -48,7 +48,6 @@ cat > "$ENV_FILE" <<EOF
 #   scripts/sync-forge-tokens-to-env.sh
 GITHUB_TOKEN=${GITHUB_T}
 GITLAB_TOKEN=${GITLAB_T}
-VST_GITLAB_TOKEN=${GITLAB_T}
 EOF
 chmod 600 "$ENV_FILE"
 echo "Wrote ${ENV_FILE} (gitlab ${#GITLAB_T} chars, github ${#GITHUB_T} chars)"

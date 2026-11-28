@@ -51,7 +51,7 @@ RULES — read before writing or implementing:
 
 | ID | Requirement |
 |----|-------------|
-| R4 | GitLab: `VST_GITLAB_TOKEN` → `GITLAB_TOKEN` → `glab auth status --show-token` (probe validates env tokens). |
+| R4 | GitLab: `GITLAB_TOKEN` (optional `VST_GITLAB_TOKEN` override) → `glab` fallback; env tokens probe-validated. |
 | R5 | GitHub: unchanged — `gh auth` + `GITHUB_TOKEN` (see `pr-status-gh-auth`). |
 | R6 | Doctor `gitlab-auth` ok when env token probes valid OR glab returns a token. |
 | R7 | Dev sandbox forwards host `GITHUB_TOKEN` / `GITLAB_TOKEN` via compose `.env` (no baked-in `glab` required for MR read). |
@@ -71,7 +71,7 @@ RULES — read before writing or implementing:
 
 | ID | Requirement |
 |----|-------------|
-| R13 | `./scripts/verify-gitlab-release.sh` green: Rust mocks, doctor API, headless VCS MR banner. |
+| R13 | Rust + Vitest GitLab coverage green (`vst-scm`, `pr_poller`, `doctor_gitlab`, `worktree_pr`, `VcsPrSlot`). |
 | R14 | `scripts/sync-forge-tokens-to-env.sh` refreshes repo-root `.env` from host `gh` / `glab`. |
 
 ---

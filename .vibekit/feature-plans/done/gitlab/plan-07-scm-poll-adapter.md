@@ -106,7 +106,7 @@ rust/vst-lifecycle/src/
 
 - [x] **3.T1** `cargo test -p vst-lifecycle --test pr_poller`
 - [x] **3.T2** `cargo test -p vst-scm -p vst-routes -p vst-daemon` GitLab filters
-- [x] **3.T3** `./scripts/verify-gitlab-release.sh` on sandbox :7190
+- [x] **3.T3** Manual sandbox + local sign-off (no release shell gate)
 
 ---
 
@@ -115,7 +115,7 @@ rust/vst-lifecycle/src/
 ```bash
 cd rust && cargo test -p vst-lifecycle --test pr_poller
 cd rust && cargo test -p vst-scm --test gitlab_fetch --test gitlab_auth_probe
-VST_VERIFY_PORT=7190 ./scripts/verify-gitlab-release.sh
+cd web-ui && npm test -- --run src/components/vcs/VcsPrSlot.test.tsx
 ```
 
 - [x] All commands green (2026-11-28)

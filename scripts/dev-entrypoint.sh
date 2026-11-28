@@ -332,7 +332,6 @@ done
 echo "[daemon] starting Rust daemon (/usr/local/bin/vst-daemon-rust)"
 _daemon_env="HOME=/home/vst"
 [ -n "${GITLAB_TOKEN:-}" ] && _daemon_env="${_daemon_env} GITLAB_TOKEN=${GITLAB_TOKEN}"
-[ -n "${VST_GITLAB_TOKEN:-}" ] && _daemon_env="${_daemon_env} VST_GITLAB_TOKEN=${VST_GITLAB_TOKEN}"
 [ -n "${VST_CLAUDE_ACP_BIN:-}" ] && _daemon_env="${_daemon_env} VST_CLAUDE_ACP_BIN=${VST_CLAUDE_ACP_BIN}"
 [ -n "${VST_CODEX_ACP_BIN:-}" ] && _daemon_env="${_daemon_env} VST_CODEX_ACP_BIN=${VST_CODEX_ACP_BIN}"
 su vst -c "${_daemon_env} VST_NO_AUTH_BIND_ALL=1 /usr/local/bin/vst-daemon-rust" &

@@ -104,7 +104,6 @@ services:
       # the image. Unset on host → empty in container (same pattern both forges).
       # Install `gh` / `glab` inside the container when you need push or CLI auth.
       GITHUB_TOKEN: "${GITHUB_TOKEN:-}"
-      VST_GITLAB_TOKEN: "${VST_GITLAB_TOKEN:-}"
       GITLAB_TOKEN: "${GITLAB_TOKEN:-}"
       # No background update checks against the real GitHub releases API from
       # a throwaway sandbox. Manual checks (Settings button,

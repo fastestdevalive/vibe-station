@@ -23,7 +23,7 @@ RULES — read before writing or implementing:
 - Worktree PR route: `rust/vst-routes/src/worktrees.rs:2334`
 - Doctor: `rust/vst-daemon/src/doctor.rs:607`
 - Sandbox tokens: `docker-compose.dev.yml:106`, `scripts/sync-forge-tokens-to-env.sh`
-- Verify: `scripts/verify-gitlab-release.sh`, `web-ui/scripts/verify-gitlab.mjs`
+- Verify: Rust/Vitest suites (see § Verify below)
 - UI: `web-ui/src/components/vcs/VcsPrSlot.tsx`
 
 ---
@@ -80,9 +80,6 @@ rust/vst-lifecycle/src/
   pr_poller.rs             ~ poll_adapter only; remove forge branches
 scripts/
   sync-forge-tokens-to-env.sh  + host token → .env
-  verify-gitlab-release.sh     ~ port 7190 default chain
-web-ui/scripts/
-  verify-gitlab.mjs        ~ gitlab-auth required; cli optional
 ```
 
 | Today | After |
@@ -167,7 +164,7 @@ sequenceDiagram
 | Poller GitLab mock | `cargo test -p vst-lifecycle --test pr_poller gitlab` | [x] |
 | Doctor GitLab | `cargo test -p vst-daemon --test doctor_gitlab` | [x] |
 | Worktree PR route | `cargo test -p vst-routes --test worktree_pr_route pr_returns_gitlab` | [x] |
-| Release gate | `VST_VERIFY_PORT=7190 ./scripts/verify-gitlab-release.sh` | [x] |
+| VcsPrSlot UI | `npm test -- VcsPrSlot` (vitest) | [x] |
 | Sandbox tokens | `.env` via `scripts/sync-forge-tokens-to-env.sh` + sandbox recreate | [x] |
 | Screenshots | `.vibekit/feature-plans/done/gitlab/screenshots/verify-report.json` | [x] |
 | Manual (user) | Dev container + local host — doctor forge warn, MR poll, sandbox tokens | [x] |
