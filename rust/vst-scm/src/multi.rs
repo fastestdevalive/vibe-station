@@ -107,6 +107,10 @@ impl Multi {
             .find(|p| p.key() == key)
             .cloned()
     }
+
+    pub fn provider_keys(&self) -> Vec<&'static str> {
+        self.providers.iter().map(|p| p.key()).collect()
+    }
 }
 
 pub fn default_github_account_source() -> Arc<dyn Fn() -> BoxFuture<'static, AccountsOutcome> + Send + Sync> {

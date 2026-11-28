@@ -44,15 +44,15 @@ use vst_types::domain::{LifecycleState, PrErrorKind, PrState, PrStatus, SessionR
 use vst_types::events::{Broadcaster, ServerEvent};
 use vst_types::ProjectRecord;
 
-use vst_scm::gitlab::auth::{
-    list_accounts_with as list_gitlab_accounts, AccountCache as GitlabAccountCache,
-    AccountsOutcome as GitlabAccountsOutcome,
-};
 use vst_scm::outcome::Merged as ScmMerged;
+use vst_scm::poll_adapter::{
+    default_github_account_source, PollBatchOutcome, ScmPollAdapter,
+    GithubAccountSource, GithubFetcher,
+};
 use vst_scm::remote::{get_remote_url, RemoteProbeError, ScmRepo};
-use vst_scm::{merge_account_results, AccountMergedOutcome, Multi, Query, RemoteClass};
+use vst_scm::{AccountMergedOutcome, Multi, RemoteClass};
 
-use crate::github_auth::{list_accounts_with, AccountCache, AccountsOutcome, GithubAccount};
+use crate::github_auth::AccountCache;
 use crate::util::now_iso;
 
 /// Fixed safety-net tick (Decision 2). Remote-only changes (a merge, a review,
@@ -80,7 +80,7 @@ pub const PR_FETCH_BUDGET_SECS: u64 = 50;
 
 /// Minimum gap between two 401-triggered credential re-lists (R1F-02). A
 /// permanently rejected token must not re-run `gh` on every 45 s tick.
-pub const PR_401_RELIST_COOLDOWN_SECS: u64 = 300;
+pub const PR_401_RELIST_COOLDOWN_SECS: u64 = vst_scm::POLL_401_RELIST_COOLDOWN_SECS;
 
 /// TTL for the per-project remote-URL classification cache (Decision 9).
 pub const REMOTE_CACHE_TTL_SECS: u64 = 600;
@@ -91,15 +91,14 @@ pub const GITHUB_API_BASE: &str = vst_scm::GITHUB_API_BASE;
 /// A boxed, `Send` future — the shape of every injectable seam.
 pub type BoxFuture<'a, T> = Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
 
-/// Per-`(owner/repo, branch)` merged outcome across every account.
+/// Per-`(owner/repo, branch)` merged outcome across every account (legacy tests).
 pub type Merged = HashMap<(String, String), AccountMergedOutcome>;
 
 /// Injectable batched fetch seam (tests replace it with a fake).
-pub type Fetcher =
-    Arc<dyn Fn(Vec<Query>, Vec<GithubAccount>) -> BoxFuture<'static, Merged> + Send + Sync>;
+pub type Fetcher = GithubFetcher;
 
 /// Injectable credential source (tests replace it with a fake).
-pub type AccountSource = Arc<dyn Fn() -> BoxFuture<'static, AccountsOutcome> + Send + Sync>;
+pub type AccountSource = GithubAccountSource;
 
 /// Injectable remote-classification source (tests replace it with a fake).
 pub type RemoteSource = Arc<dyn Fn(String) -> BoxFuture<'static, RemoteClass> + Send + Sync>;
@@ -255,22 +254,17 @@ pub struct PrPollerHandle {
     coalescer: Arc<Mutex<Coalescer<()>>>,
     notify: Arc<Notify>,
     in_flight: Arc<AtomicBool>,
-    account_cache: Arc<AccountCache>,
-    gitlab_account_cache: Arc<GitlabAccountCache>,
+    poll_adapter: Arc<ScmPollAdapter>,
     remote_cache: Arc<RemoteCache>,
-    multi: Arc<Multi>,
-    accounts: AccountSource,
     remote: RemoteSource,
-    fetcher: Fetcher,
-    /// When the last 401-triggered re-list ran (one timestamp; not account memory).
-    last_401_relist: Arc<Mutex<Option<std::time::Instant>>>,
 }
 
 impl PrPollerHandle {
     /// Build the production poller: real `gh` credentials, real `git remote`,
     /// real GitHub GraphQL at [`GITHUB_API_BASE`].
     pub fn new(store: StoreHandle, broadcaster: Broadcaster) -> Self {
-        let multi = Arc::new(Multi::from_env());
+        let poll_adapter = ScmPollAdapter::from_env();
+        let multi = poll_adapter.multi();
         Self {
             store,
             broadcaster,
@@ -281,14 +275,9 @@ impl PrPollerHandle {
             }))),
             notify: Arc::new(Notify::new()),
             in_flight: Arc::new(AtomicBool::new(false)),
-            account_cache: Arc::new(AccountCache::default()),
-            gitlab_account_cache: Arc::new(GitlabAccountCache::default()),
+            poll_adapter: Arc::new(poll_adapter),
             remote_cache: Arc::new(RemoteCache::new(Duration::from_secs(REMOTE_CACHE_TTL_SECS))),
-            multi: multi.clone(),
-            accounts: default_account_source(),
             remote: default_remote_source(multi),
-            fetcher: default_fetcher(GITHUB_API_BASE.to_string()),
-            last_401_relist: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -296,14 +285,20 @@ impl PrPollerHandle {
     /// fixtures). Replaces the default fetcher with one bound to `base`.
     #[must_use]
     pub fn with_github_base(mut self, base: impl Into<String>) -> Self {
-        self.fetcher = default_fetcher(base.into());
+        let adapter = Arc::make_mut(&mut self.poll_adapter)
+            .clone()
+            .with_github_api_base(base);
+        self.poll_adapter = Arc::new(adapter);
         self
     }
 
     /// Replace the credential source (tests).
     #[must_use]
     pub fn with_account_source(mut self, source: AccountSource) -> Self {
-        self.accounts = source;
+        let adapter = Arc::make_mut(&mut self.poll_adapter)
+            .clone()
+            .with_github_account_source(source);
+        self.poll_adapter = Arc::new(adapter);
         self
     }
 
@@ -317,14 +312,30 @@ impl PrPollerHandle {
     /// Replace the batched fetch seam (paused-time tests: no real HTTP).
     #[must_use]
     pub fn with_fetcher(mut self, fetcher: Fetcher) -> Self {
-        self.fetcher = fetcher;
+        let adapter = Arc::make_mut(&mut self.poll_adapter)
+            .clone()
+            .with_github_fetcher(fetcher);
+        self.poll_adapter = Arc::new(adapter);
+        self
+    }
+
+    /// Replace the multi-provider dispatch (tests with mock GitLab/GitHub).
+    #[must_use]
+    pub fn with_multi(mut self, multi: Arc<Multi>) -> Self {
+        let adapter = Arc::make_mut(&mut self.poll_adapter)
+            .clone()
+            .with_multi(multi);
+        self.poll_adapter = Arc::new(adapter);
         self
     }
 
     /// Share an existing account cache (tests that assert TTL behaviour).
     #[must_use]
     pub fn with_account_cache(mut self, cache: Arc<AccountCache>) -> Self {
-        self.account_cache = cache;
+        let adapter = Arc::make_mut(&mut self.poll_adapter)
+            .clone()
+            .with_github_account_cache(cache);
+        self.poll_adapter = Arc::new(adapter);
         self
     }
 
@@ -340,8 +351,7 @@ impl PrPollerHandle {
     /// Client focus hint: the user opened a worktree, so refresh soon.
     pub fn hint_worktree(&self) {
         // A deliberate user action: re-check credentials if signed out.
-        self.account_cache.invalidate_if_no_credentials();
-        self.gitlab_account_cache.invalidate_if_no_credentials();
+        self.poll_adapter.invalidate_account_caches_if_no_credentials();
         self.mark_dirty(MarkOpts {
             debounce: Some(Duration::from_millis(PR_HINT_DEBOUNCE_MS)),
             priority: u64::MAX,
@@ -380,95 +390,6 @@ impl PrPollerHandle {
             ServerEvent::ProjectDeleted { project_id } => self.remote_cache.remove(&project_id),
             _ => {}
         }
-    }
-
-    /// Resolve accounts through the TTL cache (Decision 8).
-    async fn resolve_accounts(&self) -> AccountsOutcome {
-        if let Some(cached) = self.account_cache.get(Instant::now()) {
-            return cached;
-        }
-        let outcome = (self.accounts)().await;
-        self.account_cache.put(Instant::now(), outcome.clone());
-        outcome
-    }
-
-    /// Fetch each token-holding account concurrently through the injectable
-    /// seam, one call per account (so a 401 is attributable), bounded by
-    /// `deadline`. The result is aligned with `accounts`.
-    ///
-    /// A token-holding account that does not answer in time (or whose task
-    /// fails) is filled with `Transient` for EVERY query — never left empty,
-    /// since an empty set merges to `Unauthorized`. Only token-less accounts
-    /// get an empty map (no candidate).
-    async fn fetch_per_account(
-        &self,
-        queries: &[Query],
-        accounts: &[GithubAccount],
-        deadline: tokio::time::Instant,
-    ) -> Vec<Merged> {
-        let transient_map = || -> Merged {
-            queries
-                .iter()
-                .map(|query| (query.key(), AccountMergedOutcome::Transient))
-                .collect()
-        };
-        let mut results: Vec<Merged> = accounts
-            .iter()
-            .map(|account| {
-                if account.token.is_some() {
-                    transient_map()
-                } else {
-                    HashMap::new()
-                }
-            })
-            .collect();
-        if queries.is_empty() {
-            return results;
-        }
-
-        let mut set = tokio::task::JoinSet::new();
-        for (index, account) in accounts.iter().enumerate() {
-            if account.token.is_none() {
-                continue;
-            }
-            let fut = (self.fetcher)(queries.to_vec(), vec![account.clone()]);
-            set.spawn(async move { (index, fut.await) });
-        }
-        loop {
-            match tokio::time::timeout_at(deadline, set.join_next()).await {
-                Ok(Some(Ok((index, mut map)))) => {
-                    for query in queries {
-                        map.entry(query.key())
-                            .or_insert(AccountMergedOutcome::Transient);
-                    }
-                    results[index] = map;
-                }
-                // A failed task keeps its Transient default.
-                Ok(Some(Err(_))) => {}
-                Ok(None) => break,
-                Err(_) => {
-                    set.abort_all();
-                    break;
-                }
-            }
-        }
-        results
-    }
-
-    /// Claim the (single) 401 re-list slot unless the cooldown is running.
-    fn take_relist_slot(&self) -> bool {
-        let now = tokio::time::Instant::now().into_std();
-        let Ok(mut last) = self.last_401_relist.lock() else {
-            return false;
-        };
-        if let Some(at) = *last {
-            if now.saturating_duration_since(at) < Duration::from_secs(PR_401_RELIST_COOLDOWN_SECS)
-            {
-                return false;
-            }
-        }
-        *last = Some(now);
-        true
     }
 
     /// One complete run — public so tests can drive it without the timer.
@@ -569,196 +490,46 @@ impl PrPollerHandle {
                 }
             }
         }
-        let github_targets: Vec<&Target> = provider_targets(&targets, &remotes, "github");
-        let gitlab_targets: Vec<&Target> = provider_targets(&targets, &remotes, "gitlab");
-
-        if !github_targets.is_empty() {
-            self.run_github_pass(&github_targets, &remotes, deadline, &checked_at)
-                .await;
-        }
-        if !gitlab_targets.is_empty() {
-            self.run_gitlab_pass(&gitlab_targets, &remotes, deadline, &checked_at)
-                .await;
-        }
-    }
-
-    async fn run_github_pass(
-        &self,
-        targets: &[&Target],
-        remotes: &HashMap<String, RemoteClass>,
-        deadline: tokio::time::Instant,
-        checked_at: &str,
-    ) {
-        let queries = build_queries(targets, remotes);
-        let accounts = match tokio::time::timeout_at(deadline, self.resolve_accounts()).await {
-            Ok(AccountsOutcome::Accounts(accounts)) => accounts,
-            Ok(other) => {
-                self.apply_accounts_outcome(targets, &other, checked_at)
+        for provider_key in self.poll_adapter.provider_keys() {
+            let provider_targets = provider_targets(&targets, &remotes, provider_key);
+            if provider_targets.is_empty() {
+                continue;
+            }
+            let queries = build_scm_queries(&provider_targets, &remotes, provider_key);
+            match self
+                .poll_adapter
+                .poll_provider(provider_key, queries, deadline)
+                .await
+            {
+                PollBatchOutcome::Merged(merged) => {
+                    self.apply_merged_scm(
+                        &provider_targets,
+                        &remotes,
+                        &merged,
+                        &checked_at,
+                        provider_key,
+                    )
                     .await;
-                return;
-            }
-            Err(_) => {
-                let other = AccountsOutcome::Transient("account resolution timed out".into());
-                self.apply_accounts_outcome(targets, &other, checked_at)
+                }
+                PollBatchOutcome::NoCredentials => {
+                    self.apply_credentials_outcome(
+                        &provider_targets,
+                        provider_key,
+                        &checked_at,
+                        true,
+                    )
                     .await;
-                return;
-            }
-        };
-
-        let mut per_account = self.fetch_per_account(&queries, &accounts, deadline).await;
-        let mut final_accounts = accounts.clone();
-
-        // Decision 8: on ANY 401, invalidate, re-list ONCE and retry only the
-        // 401 accounts (a cooldown keeps a permanently rejected token from
-        // re-running `gh` every tick).
-        let unauthorized: Vec<usize> = accounts
-            .iter()
-            .enumerate()
-            .filter(|(index, account)| {
-                account.token.is_some()
-                    && per_account[*index]
-                        .values()
-                        .any(|outcome| matches!(outcome, AccountMergedOutcome::Unauthorized))
-            })
-            .map(|(index, _)| index)
-            .collect();
-        if !unauthorized.is_empty() && self.take_relist_slot() {
-            self.account_cache.invalidate();
-            let refreshed_outcome =
-                match tokio::time::timeout_at(deadline, self.resolve_accounts()).await {
-                    Ok(outcome) => outcome,
-                    Err(_) => AccountsOutcome::Transient("relist accounts timed out".into()),
-                };
-            match refreshed_outcome {
-                AccountsOutcome::Accounts(refreshed) => {
-                    // Per refreshed account: reuse the first-pass map, or
-                    // re-fetch when it is new / has a different token.
-                    let mut reused: Vec<Option<Merged>> = Vec::with_capacity(refreshed.len());
-                    let mut to_fetch: Vec<GithubAccount> = Vec::new();
-                    for account in &refreshed {
-                        let original = accounts.iter().position(|o| o.login == account.login);
-                        let reuse = match original {
-                            Some(index) if unauthorized.contains(&index) => {
-                                accounts[index].token == account.token
-                            }
-                            Some(_) => true,
-                            None => false,
-                        };
-                        if reuse {
-                            reused.push(original.map(|index| per_account[index].clone()));
-                        } else {
-                            reused.push(None);
-                            to_fetch.push(account.clone());
-                        }
-                    }
-                    let mut fetched = self
-                        .fetch_per_account(&queries, &to_fetch, deadline)
-                        .await
-                        .into_iter();
-                    per_account = reused
-                        .into_iter()
-                        .map(|map| map.or_else(|| fetched.next()).unwrap_or_default())
-                        .collect();
-                    final_accounts = refreshed;
                 }
-                other @                 AccountsOutcome::NoCredentials => {
-                    self.apply_accounts_outcome(targets, &other, checked_at)
-                        .await;
-                    return;
-                }
-                AccountsOutcome::Transient(_) => {
-                    // Keep the good accounts' results; the 401 accounts could
-                    // not be refreshed, so they answer "transient".
-                    for index in &unauthorized {
-                        for outcome in per_account[*index].values_mut() {
-                            *outcome = AccountMergedOutcome::Transient;
-                        }
-                    }
-                }
-            }
-        }
-
-        let merged = merge_account_results(&queries, &final_accounts, &per_account);
-
-        self.apply_merged_legacy(&targets, &remotes, &merged, checked_at)
-            .await;
-    }
-
-    async fn run_gitlab_pass(
-        &self,
-        targets: &[&Target],
-        remotes: &HashMap<String, RemoteClass>,
-        deadline: tokio::time::Instant,
-        checked_at: &str,
-    ) {
-        match tokio::time::timeout_at(deadline, self.resolve_gitlab_accounts()).await {
-            Ok(GitlabAccountsOutcome::Accounts(_)) => {}
-            Ok(other) => {
-                self.apply_gitlab_accounts_outcome(targets, &other, checked_at)
+                PollBatchOutcome::Transient => {
+                    self.apply_credentials_outcome(
+                        &provider_targets,
+                        provider_key,
+                        &checked_at,
+                        false,
+                    )
                     .await;
-                return;
-            }
-            Err(_) => {
-                let other = GitlabAccountsOutcome::Transient("account resolution timed out".into());
-                self.apply_gitlab_accounts_outcome(targets, &other, checked_at)
-                    .await;
-                return;
-            }
-        }
-
-        let scm_queries = build_scm_queries(targets, remotes, "gitlab");
-        let Some(provider) = self.multi.provider("gitlab") else {
-            return;
-        };
-        let merged = match tokio::time::timeout_at(deadline, provider.fetch_batch(scm_queries)).await
-        {
-            Ok(map) => map,
-            Err(_) => ScmMerged::new(),
-        };
-        self.apply_merged_scm(targets, remotes, &merged, checked_at, "gitlab")
-            .await;
-    }
-
-    async fn resolve_gitlab_accounts(&self) -> GitlabAccountsOutcome {
-        if let Some(cached) = self.gitlab_account_cache.get(Instant::now()) {
-            return cached;
-        }
-        let outcome =
-            list_gitlab_accounts(std::path::Path::new("glab"), None).await;
-        self.gitlab_account_cache
-            .put(Instant::now(), outcome.clone());
-        outcome
-    }
-
-    async fn apply_gitlab_accounts_outcome(
-        &self,
-        targets: &[&Target],
-        outcome: &GitlabAccountsOutcome,
-        checked_at: &str,
-    ) {
-        match outcome {
-            GitlabAccountsOutcome::NoCredentials => {
-                for target in targets {
-                    let status = error_status(
-                        &target.branch,
-                        checked_at,
-                        PrErrorKind::NoCredentials,
-                        "no GitLab credentials available",
-                    );
-                    self.write(&target.project_id, &target.session, status).await;
                 }
             }
-            GitlabAccountsOutcome::Transient(_) => {
-                for target in targets {
-                    if let Some(status) =
-                        transient_status(&target.branch, checked_at, target.session.pr.as_ref())
-                    {
-                        self.write(&target.project_id, &target.session, status)
-                            .await;
-                    }
-                }
-            }
-            GitlabAccountsOutcome::Accounts(_) => {}
         }
     }
 
@@ -791,100 +562,51 @@ impl PrPollerHandle {
         }
     }
 
-    /// Credential-level outcomes apply to every tracked GitHub branch.
-    async fn apply_accounts_outcome(
+    /// Credential-level outcomes apply to every tracked branch for one provider.
+    async fn apply_credentials_outcome(
         &self,
         targets: &[&Target],
-        outcome: &AccountsOutcome,
+        provider: &str,
         checked_at: &str,
+        no_credentials: bool,
     ) {
-        match outcome {
-            AccountsOutcome::NoCredentials => {
-                for target in targets {
-                    tracing::debug!(
-                        project_id = %target.project_id,
-                        "pr poller: no_credentials"
-                    );
-                    let status = error_status(
-                        &target.branch,
-                        checked_at,
-                        PrErrorKind::NoCredentials,
-                        "no GitHub credentials available",
-                    );
+        if no_credentials {
+            let message = match provider {
+                "github" => "no GitHub credentials available",
+                "gitlab" => "no GitLab credentials available",
+                other => {
+                    tracing::debug!(provider = %other, "pr poller: unknown provider");
+                    return;
+                }
+            };
+            for target in targets {
+                tracing::debug!(
+                    project_id = %target.project_id,
+                    provider = %provider,
+                    "pr poller: no_credentials"
+                );
+                let status = error_status(
+                    &target.branch,
+                    checked_at,
+                    PrErrorKind::NoCredentials,
+                    message,
+                );
+                self.write(&target.project_id, &target.session, status)
+                    .await;
+            }
+        } else {
+            for target in targets {
+                tracing::debug!(
+                    project_id = %target.project_id,
+                    provider = %provider,
+                    "pr poller: transient (accounts)"
+                );
+                if let Some(status) =
+                    transient_status(&target.branch, checked_at, target.session.pr.as_ref())
+                {
                     self.write(&target.project_id, &target.session, status)
                         .await;
                 }
-            }
-            // Transient: keep the last-known value for this branch (or write
-            // nothing at all when there is none).
-            AccountsOutcome::Transient(_) => {
-                for target in targets {
-                    tracing::debug!(
-                        project_id = %target.project_id,
-                        "pr poller: transient (accounts)"
-                    );
-                    if let Some(status) =
-                        transient_status(&target.branch, checked_at, target.session.pr.as_ref())
-                    {
-                        self.write(&target.project_id, &target.session, status)
-                            .await;
-                    }
-                }
-            }
-            AccountsOutcome::Accounts(_) => {}
-        }
-    }
-
-    /// Per-key outcomes from the batched GitHub GraphQL fetch (legacy key shape).
-    async fn apply_merged_legacy(
-        &self,
-        targets: &[&Target],
-        remotes: &HashMap<String, RemoteClass>,
-        merged: &Merged,
-        checked_at: &str,
-    ) {
-        for target in targets {
-            let Some(RemoteClass::Known(remote)) = remotes.get(&target.project_id) else {
-                continue;
-            };
-            if remote.provider != "github" {
-                continue;
-            }
-            let key = Query::new(
-                remote.owner.clone(),
-                remote.name.clone(),
-                target.branch.clone(),
-            )
-            .key();
-            let outcome = merged
-                .get(&key)
-                .cloned()
-                .unwrap_or(AccountMergedOutcome::Transient);
-            match &outcome {
-                AccountMergedOutcome::Unauthorized => {
-                    tracing::debug!(
-                        project_id = %target.project_id,
-                        branch = %target.branch,
-                        "pr poller: no_credentials (unauthorized)"
-                    );
-                }
-                AccountMergedOutcome::Transient => {
-                    tracing::debug!(
-                        project_id = %target.project_id,
-                        branch = %target.branch,
-                        "pr poller: transient"
-                    );
-                }
-                _ => {}
-            }
-            if let Some(status) = outcome_status(
-                &outcome,
-                &target.branch,
-                checked_at,
-                target.session.pr.as_ref(),
-            ) {
-                self.write(&target.project_id, &target.session, status)
-                    .await;
             }
         }
     }
@@ -1026,28 +748,6 @@ fn provider_targets<'a>(
         .collect()
 }
 
-fn build_queries(targets: &[&Target], remotes: &HashMap<String, RemoteClass>) -> Vec<Query> {
-    let mut seen = HashSet::new();
-    let mut queries = Vec::new();
-    for target in targets {
-        let Some(RemoteClass::Known(remote)) = remotes.get(&target.project_id) else {
-            continue;
-        };
-        if remote.provider != "github" {
-            continue;
-        }
-        let query = Query::new(
-            remote.owner.clone(),
-            remote.name.clone(),
-            target.branch.clone(),
-        );
-        if seen.insert(query.key()) {
-            queries.push(query);
-        }
-    }
-    queries
-}
-
 fn build_scm_queries(
     targets: &[&Target],
     remotes: &HashMap<String, RemoteClass>,
@@ -1170,11 +870,7 @@ fn outcome_status(
 /// Shared by the PR poller and the ad-hoc `GET /worktrees/:id/pr` route so
 /// both resolve credentials identically.
 pub fn default_account_source() -> AccountSource {
-    Arc::new(|| {
-        Box::pin(async {
-            list_accounts_with(Path::new("gh"), |key: &str| std::env::var(key).ok()).await
-        })
-    })
+    default_github_account_source()
 }
 
 /// Production remote source: bounded `git remote get-url` + classification.
@@ -1197,10 +893,3 @@ fn default_remote_source(multi: Arc<Multi>) -> RemoteSource {
     })
 }
 
-/// Production fetcher: ONE batched request per account against `base`.
-fn default_fetcher(base: String) -> Fetcher {
-    Arc::new(move |queries: Vec<Query>, accounts: Vec<GithubAccount>| {
-        let base = base.clone();
-        Box::pin(async move { vst_scm::fetch_all(&base, &accounts, &queries).await })
-    })
-}

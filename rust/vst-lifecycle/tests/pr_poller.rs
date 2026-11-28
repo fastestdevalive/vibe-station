@@ -1554,3 +1554,95 @@ async fn timeout_during_fetch_applies_stale_since_and_broadcasts_once() {
     assert!(broadcasted_sessions.contains(&"s1".to_string()));
     assert!(broadcasted_sessions.contains(&"s2".to_string()));
 }
+
+// ---- GitLab MR pass (mockito — glab httpmock-equivalent) -------------------
+
+struct EnvGuard {
+    key: &'static str,
+    old: Result<String, std::env::VarError>,
+}
+
+impl EnvGuard {
+    fn set(key: &'static str, value: &str) -> Self {
+        let old = std::env::var(key);
+        std::env::set_var(key, value);
+        Self { key, old }
+    }
+}
+
+impl Drop for EnvGuard {
+    fn drop(&mut self) {
+        match &self.old {
+            Ok(v) => std::env::set_var(self.key, v),
+            Err(_) => std::env::remove_var(self.key),
+        }
+    }
+}
+
+fn gitlab_remote_source() -> RemoteSource {
+    Arc::new(|_path: String| {
+        Box::pin(async {
+            RemoteClass::Known(ScmRepo {
+                provider: "gitlab",
+                host: "gitlab.com".into(),
+                owner: "acme".into(),
+                name: "repo".into(),
+            })
+        })
+    })
+}
+
+fn gitlab_only_multi() -> Arc<vst_scm::Multi> {
+    use vst_scm::config::GitLabConfig;
+    use vst_scm::gitlab::provider::GitlabProvider;
+    Arc::new(vst_scm::Multi::with_providers(vec![Arc::new(
+        GitlabProvider::new(GitLabConfig::default()),
+    )]))
+}
+
+#[tokio::test]
+async fn gitlab_remote_writes_open_mr_on_main_session() {
+    let _guard = mockito_guard().await;
+    let api_root = format!("{}/api/v4", mockito::server_url());
+    let _token = EnvGuard::set("GITLAB_TOKEN", "glpat-test");
+    let _api = EnvGuard::set("VST_GITLAB_API_BASE", &api_root);
+
+    let _probe = mockito::mock("GET", "/api/v4/user")
+        .match_header("Authorization", "Bearer glpat-test")
+        .with_status(200)
+        .with_body(r#"{"id":1}"#)
+        .expect(1)
+        .create();
+
+    let body = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../vst-scm/tests/fixtures/gitlab/mr_list_open.json"),
+    )
+    .expect("fixture");
+    let _mock = mockito::mock("GET", "/api/v4/projects/acme%2Frepo/merge_requests")
+        .match_query(mockito::Matcher::Any)
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(body)
+        .expect(1)
+        .create();
+
+    let (_dir, store) = seed_store(vec![project("p1", &[("feat-a", "s1", None)])]).await;
+    let poller = PrPollerHandle::new(store.clone(), Broadcaster::new(64))
+        .with_remote_source(gitlab_remote_source())
+        .with_multi(gitlab_only_multi());
+
+    poller.run_once().await;
+
+    let pr = stored_pr(&store, "p1", "s1")
+        .await
+        .expect("gitlab MR must populate session.pr");
+    assert_eq!(pr.state, PrState::Open);
+    assert_eq!(pr.number, Some(7));
+    assert!(
+        pr.url
+            .as_deref()
+            .is_some_and(|u| u.contains("gitlab.com") && u.contains("merge_requests"))
+    );
+    _mock.assert();
+}

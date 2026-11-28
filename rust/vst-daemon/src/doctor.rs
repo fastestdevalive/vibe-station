@@ -637,20 +637,35 @@ pub async fn check_gitlab_cli() -> DoctorCheck {
     }
 }
 
-/// Check GitLab auth: `VST_GITLAB_TOKEN` / `GITLAB_TOKEN` / `glab auth`.
+/// Check GitLab auth — mirrors `check_github_auth`: env token first, then `glab`.
 pub async fn check_gitlab_auth() -> DoctorCheck {
-    if std::env::var("VST_GITLAB_TOKEN")
-        .ok()
-        .filter(|t| !t.trim().is_empty())
-        .or_else(|| std::env::var("GITLAB_TOKEN").ok().filter(|t| !t.trim().is_empty()))
-        .is_some()
-    {
+    use vst_scm::gitlab::probe::{default_api_base, probe_gitlab_token, ProbeOutcome};
+
+    if let Some(token) = vst_scm::gitlab::auth::env_token() {
+        if matches!(
+            probe_gitlab_token(&default_api_base(), &token).await,
+            ProbeOutcome::Valid
+        ) {
+            return DoctorCheck {
+                name: "gitlab-auth".to_string(),
+                status: DoctorStatus::Ok,
+                required: false,
+                group: CheckGroup::Feature,
+                message: "MR status active via GITLAB_TOKEN env var".to_string(),
+                resolved_path: None,
+                ..Default::default()
+            };
+        }
+    }
+
+    let cli_check = check_gitlab_cli().await;
+    if cli_check.status == DoctorStatus::Error {
         return DoctorCheck {
             name: "gitlab-auth".to_string(),
-            status: DoctorStatus::Ok,
+            status: DoctorStatus::Error,
             required: false,
             group: CheckGroup::Feature,
-            message: "MR status active via GITLAB_TOKEN env var".to_string(),
+            message: "requires glab CLI (see gitlab-cli check)".to_string(),
             resolved_path: None,
             ..Default::default()
         };

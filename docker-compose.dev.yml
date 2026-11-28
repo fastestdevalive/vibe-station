@@ -100,10 +100,12 @@ services:
       DEEPSEEK_LOCAL_API_KEY: "${DEEPSEEK_LOCAL_API_KEY:-none}"
       VST_NO_AUTH_BIND_ALL: "1"
       VITE_DEV_ALLOW_ALL_HOSTS: "1"
-      # Forward host GITHUB_TOKEN into the sandbox so the daemon's PR status
-      # feature can pick it up. The `:-` default makes it optional — unset on
-      # host → empty string in container → env_generic_token() returns None.
+      # Forward host forge tokens so MR/PR status works without baking gh/glab into
+      # the image. Unset on host → empty in container (same pattern both forges).
+      # Install `gh` / `glab` inside the container when you need push or CLI auth.
       GITHUB_TOKEN: "${GITHUB_TOKEN:-}"
+      VST_GITLAB_TOKEN: "${VST_GITLAB_TOKEN:-}"
+      GITLAB_TOKEN: "${GITLAB_TOKEN:-}"
       # No background update checks against the real GitHub releases API from
       # a throwaway sandbox. Manual checks (Settings button,
       # `vst update`) still work; set VST_UPDATE_CHECK=1 on the host to opt in,
