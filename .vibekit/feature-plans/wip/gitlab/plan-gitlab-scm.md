@@ -63,6 +63,7 @@ RULES — read before writing or implementing:
 | 6 | `Multi::provider_keys()` drives poller loop order |
 | 7 | Sandbox: host `.env` supplies forge tokens; `sync-forge-tokens-to-env.sh` regenerates from `gh`/`glab` |
 | 8 | E2E verify accepts `gitlab-auth` ok without `gitlab-cli` ok when env-token path active |
+| 9 | `relax_forge_checks_when_any_auth_ok`: sibling forge `Error` → `Warn` when either auth is ok |
 
 ---
 
@@ -181,3 +182,4 @@ sequenceDiagram
 - [x] **M6** Sandbox forge parity (env tokens, no image `glab`) — sub-plan 06
 - [x] **M7** `ScmPollAdapter` — sub-plan 07
 - [x] **M8** Commit + PR — `f2c206a9` on `feat/gitlab-scm`, [PR #3](https://github.com/parth-bst/vibe-station/pull/3)
+- [x] **M9** Doctor sibling forge checks → Warning when one SCM auth ok (`doctor.rs`)

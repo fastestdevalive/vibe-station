@@ -3,12 +3,12 @@ worktree: /home/parth/Desktop/code/vibe-station
 master:
   prd: complete
   plan: complete
-current_subfeature: root
+current_subfeature: 08-doctor-forge-warn
 subfeatures:
   - id: root
     origin: planned
     mode: done
-    last_completed: M8
+    last_completed: M9
     awaiting_phase: null
     awaiting_artifact: null
     commit: f2c206a9
@@ -31,5 +31,12 @@ subfeatures:
     spawned_from: root
     mode: done
     last_completed: "3.T3"
+    awaiting_phase: null
+    awaiting_artifact: null
+  - id: 08-doctor-forge-warn
+    origin: bug-bundle
+    spawned_from: root
+    mode: done
+    last_completed: M9
     awaiting_phase: null
     awaiting_artifact: null
