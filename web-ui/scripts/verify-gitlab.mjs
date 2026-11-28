@@ -16,7 +16,7 @@ const WORKTREE_ID = process.env.VST_VERIFY_WORKTREE_ID;
 const PROJECT_ID = process.env.VST_VERIFY_PROJECT_ID ?? "gitlab-test-project";
 const OUT = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
-  "../../.vibekit/feature-plans/wip/gitlab/screenshots",
+  "../../.vibekit/feature-plans/done/gitlab/screenshots",
 );
 
 async function ensureOobe() {

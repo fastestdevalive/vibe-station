@@ -3,15 +3,15 @@ worktree: /home/parth/Desktop/code/vibe-station
 master:
   prd: complete
   plan: complete
-current_subfeature: 08-doctor-forge-warn
+current_subfeature: root
 subfeatures:
   - id: root
     origin: planned
     mode: done
-    last_completed: M9
+    last_completed: review
     awaiting_phase: null
     awaiting_artifact: null
-    commit: f2c206a9
+    commit: 05488119
   - id: 05-auth-hardening
     origin: planned
     spawned_from: root

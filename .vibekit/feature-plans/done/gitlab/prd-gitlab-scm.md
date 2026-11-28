@@ -11,7 +11,7 @@ RULES — read before writing or implementing:
 > Multi-forge PR/MR status for vibe-station: classify each project's `origin` as GitHub or GitLab, poll forge APIs on a shared schedule, surface MR/PR state in Doctor, VCS panel, and session `pr` field — without duplicating poller logic per forge.
 
 **Status:** Done
-**Technical plan:** `.vibekit/feature-plans/wip/gitlab/plan-gitlab-scm.md`
+**Technical plan:** `.vibekit/feature-plans/done/gitlab/plan-gitlab-scm.md`
 **Branch:** `feat/gitlab-scm`
 
 ---

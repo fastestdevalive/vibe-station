@@ -13,8 +13,8 @@ RULES — read before writing or implementing:
 **Issue:** gitlab-scm
 **Branch:** `feat/gitlab-scm`
 **Status:** Done
-**PRD:** `.vibekit/feature-plans/wip/gitlab/prd-gitlab-scm.md`
-**Parent:** `.vibekit/feature-plans/wip/gitlab/plan-gitlab-scm.md`
+**PRD:** `.vibekit/feature-plans/done/gitlab/prd-gitlab-scm.md`
+**Parent:** `.vibekit/feature-plans/done/gitlab/plan-gitlab-scm.md`
 
 **Reference files:**
 - New: `rust/vst-scm/src/poll_adapter.rs`
