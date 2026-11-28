@@ -12,8 +12,8 @@ RULES — read before writing or implementing:
 
 **Issue:** gitlab-scm
 **Branch:** `feat/gitlab-scm`
-**Status:** Done
-**PRD:** `.vibekit/feature-plans/wip/gitlab/prd-gitlab-scm.md`
+**Status:** Done (final review CLEAN; user verified dev container + local)
+**PRD:** `.vibekit/feature-plans/done/gitlab/prd-gitlab-scm.md`
 
 **Reference files:**
 - SCM poll adapter: `rust/vst-scm/src/poll_adapter.rs`
@@ -45,8 +45,9 @@ RULES — read before writing or implementing:
 | NN | Slug | Focus | Status |
 |----|------|-------|--------|
 | root | _(this file)_ | Master scope + adapter architecture | done |
-| 05 | `05-auth-hardening` | Env token probe, glab fallback, doctor parity | verify |
-| 06 | `06-sandbox-forge-parity` | Compose token forward, no baked `glab`, entrypoint | verify |
+| 05 | `05-auth-hardening` | Env token probe, glab fallback, doctor parity | done |
+| 06 | `06-sandbox-forge-parity` | Compose token forward, no baked `glab`, entrypoint | done |
+| 08 | `08-doctor-forge-warn` | Sibling forge Doctor Error → Warn when one auth ok | done |
 | 07 | `07-scm-poll-adapter` | `ScmPollAdapter`, poller slim-down | **done** |
 
 ---
@@ -168,7 +169,8 @@ sequenceDiagram
 | Worktree PR route | `cargo test -p vst-routes --test worktree_pr_route pr_returns_gitlab` | [x] |
 | Release gate | `VST_VERIFY_PORT=7190 ./scripts/verify-gitlab-release.sh` | [x] |
 | Sandbox tokens | `.env` via `scripts/sync-forge-tokens-to-env.sh` + sandbox recreate | [x] |
-| Screenshots | `.vibekit/feature-plans/wip/gitlab/screenshots/verify-report.json` | [x] |
+| Screenshots | `.vibekit/feature-plans/done/gitlab/screenshots/verify-report.json` | [x] |
+| Manual (user) | Dev container + local host — doctor forge warn, MR poll, sandbox tokens | [x] |
 
 ---
 
