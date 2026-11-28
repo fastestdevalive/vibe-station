@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 const BASE = process.env.VST_VERIFY_URL ?? "http://localhost:7188";
 const OUT = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
-  "../../.vibekit/feature-plans/wip/minify/screenshots",
+  "../../.vibekit/feature-plans/done/minify/screenshots",
 );
 
 async function main() {

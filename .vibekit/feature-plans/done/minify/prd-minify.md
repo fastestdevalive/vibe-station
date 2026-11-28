@@ -10,8 +10,8 @@ RULES — read before writing or implementing:
 
 > Settings toggle to default-collapse file/code-change tool rows in Rich Chat — same posture as shell commands today — for a denser transcript, especially on mobile.
 
-**Status:** Draft
-**Technical plan:** `.vibekit/feature-plans/pending/minify/plan-minify.md`
+**Status:** Done
+**Technical plan:** `.vibekit/feature-plans/done/minify/plan-minify.md`
 
 ---
 
