@@ -12,8 +12,8 @@ RULES — read before writing or implementing:
 
 **Issue:** _(user request — mobile-friendly Rich Chat density)_
 **Branch:** `feat/minify-compact-tool-blocks`
-**Status:** Verified (sandbox :7188)
-**PRD:** `.vibekit/feature-plans/wip/minify/prd-minify.md`
+**Status:** Done (final review CLEAN; user verified local + sandbox)
+**PRD:** `.vibekit/feature-plans/done/minify/prd-minify.md`
 
 ---
 
@@ -202,7 +202,7 @@ flowchart LR
 - [x] **4.1** Rename Appearance label to **Minimize code changes** (wire field unchanged)
 - [x] **4.2** Add `toolDiffStats.ts` — aggregate `ToolDiff[]` via `diffLinesToHunks` + `summarizeDiffLines`
 - [x] **4.3** `ToolRunSummary` entry header shows `+N`/`−N` for edit/write diffs (neutral for new files)
-- [x] **4.4** `verify-minify.mjs` + tests updated for new label and diffstat
+- [x] **4.4** Tests updated for new label and diffstat
 
 **Verify phase 4:**
 
