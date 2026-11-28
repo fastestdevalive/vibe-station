@@ -12,7 +12,7 @@ RULES — read before writing or implementing:
 
 **Issue:** _(user request — mobile-friendly Rich Chat density)_
 **Branch:** `feat/minify-compact-tool-blocks`
-**Status:** Verified (sandbox :7188)
+**Status:** Done (final review CLEAN)
 **PRD:** `.vibekit/feature-plans/wip/minify/prd-minify.md`
 
 ---

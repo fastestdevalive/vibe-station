@@ -5,8 +5,8 @@ current_subfeature: root
 subfeatures:
   - id: root
     origin: planned
-    mode: verifying
-    last_completed: "3.T5"
+    mode: done
+    last_completed: "review"
     phase_chain: [implement, verify]
-    awaiting_phase: review
-    awaiting_artifact: ".vibekit/feature-plans/wip/minify/plan-minify.md"
+    awaiting_phase: null
+    awaiting_artifact: null
