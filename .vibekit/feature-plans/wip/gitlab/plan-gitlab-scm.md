@@ -12,7 +12,7 @@ RULES — read before writing or implementing:
 
 **Issue:** gitlab-scm
 **Branch:** `feat/gitlab-scm`
-**Status:** WIP
+**Status:** Done
 **PRD:** `.vibekit/feature-plans/wip/gitlab/prd-gitlab-scm.md`
 
 **Reference files:**
@@ -44,7 +44,7 @@ RULES — read before writing or implementing:
 
 | NN | Slug | Focus | Status |
 |----|------|-------|--------|
-| root | _(this file)_ | Master scope + adapter architecture | WIP |
+| root | _(this file)_ | Master scope + adapter architecture | done |
 | 05 | `05-auth-hardening` | Env token probe, glab fallback, doctor parity | verify |
 | 06 | `06-sandbox-forge-parity` | Compose token forward, no baked `glab`, entrypoint | verify |
 | 07 | `07-scm-poll-adapter` | `ScmPollAdapter`, poller slim-down | **done** |
@@ -180,4 +180,4 @@ sequenceDiagram
 - [x] **M5** Auth hardening (env probe → glab fallback) — sub-plan 05
 - [x] **M6** Sandbox forge parity (env tokens, no image `glab`) — sub-plan 06
 - [x] **M7** `ScmPollAdapter` — sub-plan 07
-- [ ] **M8** Commit + PR to `main`
+- [x] **M8** Commit + PR — `f2c206a9` on `feat/gitlab-scm`, [PR #3](https://github.com/parth-bst/vibe-station/pull/3)

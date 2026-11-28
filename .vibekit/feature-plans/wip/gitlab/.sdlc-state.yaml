@@ -1,0 +1,35 @@
+feature: gitlab-scm
+worktree: /home/parth/Desktop/code/vibe-station
+master:
+  prd: complete
+  plan: complete
+current_subfeature: root
+subfeatures:
+  - id: root
+    origin: planned
+    mode: done
+    last_completed: M8
+    awaiting_phase: null
+    awaiting_artifact: null
+    commit: f2c206a9
+  - id: 05-auth-hardening
+    origin: planned
+    spawned_from: root
+    mode: done
+    last_completed: null
+    awaiting_phase: null
+    awaiting_artifact: null
+  - id: 06-sandbox-forge-parity
+    origin: planned
+    spawned_from: root
+    mode: done
+    last_completed: null
+    awaiting_phase: null
+    awaiting_artifact: null
+  - id: 07-scm-poll-adapter
+    origin: planned
+    spawned_from: root
+    mode: done
+    last_completed: "3.T3"
+    awaiting_phase: null
+    awaiting_artifact: null
