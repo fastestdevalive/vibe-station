@@ -40,3 +40,4 @@ subfeatures:
     last_completed: M9
     awaiting_phase: null
     awaiting_artifact: null
+    commit: 67493724
