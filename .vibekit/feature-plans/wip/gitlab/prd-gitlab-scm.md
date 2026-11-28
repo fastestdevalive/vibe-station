@@ -55,6 +55,7 @@ RULES — read before writing or implementing:
 | R5 | GitHub: unchanged — `gh auth` + `GITHUB_TOKEN` (see `pr-status-gh-auth`). |
 | R6 | Doctor `gitlab-auth` ok when env token probes valid OR glab returns a token. |
 | R7 | Dev sandbox forwards host `GITHUB_TOKEN` / `GITLAB_TOKEN` via compose `.env` (no baked-in `glab` required for MR read). |
+| R7a | Doctor: when **either** `github-auth` or `gitlab-auth` is ok, sibling forge Feature checks show **Warning** (not Missing) — only one SCM provider required. |
 
 ### 3. Polling & display
 
@@ -79,7 +80,7 @@ RULES — read before writing or implementing:
 
 | Surface | GitHub remote | GitLab remote |
 |---------|---------------|---------------|
-| Doctor | `github-cli`, `github-auth` | `gitlab-cli`, `gitlab-auth` |
+| Doctor | `github-cli`, `github-auth` (sibling forge → Warning if other auth ok) | `gitlab-cli`, `gitlab-auth` (same) |
 | Session `pr` | PR number, url, state | MR number, url, state |
 | VCS banner | "Open PR #N …" | "Open MR #N on GitLab" |
 | No credentials | `no_credentials` error kind | same |

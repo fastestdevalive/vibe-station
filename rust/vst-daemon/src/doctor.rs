@@ -744,6 +744,29 @@ pub fn passes(status: DoctorStatus) -> bool {
     matches!(status, DoctorStatus::Ok | DoctorStatus::Timeout)
 }
 
+/// SCM forge checks — only one provider is required for PR/MR status.
+const FORGE_CHECK_NAMES: &[&str] = &["github-cli", "github-auth", "gitlab-cli", "gitlab-auth"];
+
+/// When `github-auth` or `gitlab-auth` is OK, downgrade other forge Feature checks
+/// from `Error` → `Warn` so Doctor shows yellow Warning, not red Missing.
+pub fn relax_forge_checks_when_any_auth_ok(checks: &mut [DoctorCheck]) {
+    let any_auth_ok = checks.iter().any(|c| {
+        matches!(c.name.as_str(), "github-auth" | "gitlab-auth")
+            && c.status == DoctorStatus::Ok
+    });
+    if !any_auth_ok {
+        return;
+    }
+    for check in checks.iter_mut() {
+        if !FORGE_CHECK_NAMES.contains(&check.name.as_str()) {
+            continue;
+        }
+        if check.status == DoctorStatus::Error {
+            check.status = DoctorStatus::Warn;
+        }
+    }
+}
+
 pub fn compute_hard_ok(checks: &[DoctorCheck]) -> bool {
     checks
         .iter()
@@ -994,6 +1017,8 @@ pub async fn run_doctor(store: &StoreHandle, tmux: &Tmux, paths: &Paths) -> Vec<
 
     // 14. gitlab-auth (Feature, false)
     checks.push(check_gitlab_auth().await);
+
+    relax_forge_checks_when_any_auth_ok(&mut checks);
 
     // Central hint population for all non-Ok checks: `installHint` (host-OS
     // command, back-compat) and the structured `hint`, both from the one table.
@@ -1270,6 +1295,57 @@ mod tests {
         assert!(!script_needs_bun(&write("c", b"\x7fELF\x02\x01 bun")));
         assert!(!script_needs_bun(&dir.join("missing")));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn relax_forge_checks_downgrades_sibling_errors_when_one_auth_ok() {
+        let mut checks = vec![
+            DoctorCheck {
+                name: "github-auth".to_string(),
+                status: DoctorStatus::Ok,
+                group: CheckGroup::Feature,
+                ..Default::default()
+            },
+            DoctorCheck {
+                name: "gitlab-cli".to_string(),
+                status: DoctorStatus::Error,
+                group: CheckGroup::Feature,
+                message: "glab CLI not installed".to_string(),
+                ..Default::default()
+            },
+            DoctorCheck {
+                name: "gitlab-auth".to_string(),
+                status: DoctorStatus::Error,
+                group: CheckGroup::Feature,
+                message: "requires glab CLI".to_string(),
+                ..Default::default()
+            },
+        ];
+        relax_forge_checks_when_any_auth_ok(&mut checks);
+        assert_eq!(checks[0].status, DoctorStatus::Ok);
+        assert_eq!(checks[1].status, DoctorStatus::Warn);
+        assert_eq!(checks[2].status, DoctorStatus::Warn);
+    }
+
+    #[test]
+    fn relax_forge_checks_keeps_errors_when_no_auth_ok() {
+        let mut checks = vec![
+            DoctorCheck {
+                name: "github-auth".to_string(),
+                status: DoctorStatus::Error,
+                group: CheckGroup::Feature,
+                ..Default::default()
+            },
+            DoctorCheck {
+                name: "gitlab-auth".to_string(),
+                status: DoctorStatus::Error,
+                group: CheckGroup::Feature,
+                ..Default::default()
+            },
+        ];
+        relax_forge_checks_when_any_auth_ok(&mut checks);
+        assert_eq!(checks[0].status, DoctorStatus::Error);
+        assert_eq!(checks[1].status, DoctorStatus::Error);
     }
 
     #[test]
