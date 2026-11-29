@@ -137,6 +137,12 @@ pub enum LifecycleState {
     Drafting,
 }
 
+/// Persisted `SessionLifecycle.reason` of the stale-needs-you demotion
+/// (`waiting_for_human` -> `idle`). A free-text reason, not a state value.
+/// One constant for every writer (`vst-lifecycle` tmux poller, `vst-agents`
+/// Rich Chat) and the daemon sweeper that requests it.
+pub const STALE_LIFECYCLE_REASON: &str = "stale";
+
 /// A session's lifecycle sub-object.
 #[skip_serializing_none]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

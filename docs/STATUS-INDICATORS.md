@@ -13,8 +13,8 @@ Background/rationale: `.vibekit/reports/2026-08-16-pr-detection-broken-root-caus
 
 | Axis | Field | Values | Written by |
 |------|-------|--------|-----------|
-| **Lifecycle** — is the agent busy? | `session.lifecycle.state` (`LifecycleState`) | `not_started, working, idle, waiting_for_human, done, exited, drafting` | `daemon/src/services/lifecycle.ts` poller, 1s |
-| **PR** — what happened to the branch? | `session.pr` (`PrStatus`) | `none, draft, open, merged, closed` | `daemon/src/services/prPoller.ts`, 30s |
+| **Lifecycle** — is the agent busy? | `session.lifecycle.state` (`LifecycleState`) | `not_started, working, idle, waiting_for_human, done, exited, drafting` | tmux agents: `rust/vst-lifecycle/src/lifecycle.rs` poller, 1s. Rich Chat: `reconcile_lifecycle_locked` (`rust/vst-agents/src/json_agent_session/lifecycle.rs`). The stale sweeper (`rust/vst-daemon/src/stale/`) *requests* `idle(stale)` — it never writes (see § Stale demotion) |
+| **PR** — what happened to the branch? | `session.pr` (`PrStatus`) | `none, draft, open, merged, closed` | `rust/vst-lifecycle/src/pr_poller.rs`, 30s |
 
 - **Invariant:** each poller writes **only** its own field. Neither ever touches the other's.
   This is what removed the three-writer clobber race — do not reintroduce cross-writes.
@@ -82,6 +82,45 @@ otherwise `waiting_for_human`. A running drain always owns the lifecycle (reconc
   rows to `waiting_for_human(background-settled)` at boot; `working(background-turn-ended)` rows settle to
   `waiting_for_human(None)` instead, so the parent still hears the child finished.
 - Child `vst` sessions are **not** tasks: they own their lifecycle and report via the notice flow.
+- No new values, colours or glyphs: the matrix below is unchanged.
+
+### Stale demotion (`waiting_for_human` -> `idle`, reason `stale`)
+
+- **Rule:** an agent session (`type == "agent"`, not archived) still `waiting_for_human` for
+  >= **7 days** (`STALE_NEEDS_YOU_DAYS = 7`, `rust/vst-daemon/src/stale/mod.rs`) becomes
+  `idle(reason: "stale")`, `lastTransitionAt = now`.
+- **Cadence:** once at boot (after review/schedule boot recovery), then every 10 min; a run already in
+  flight makes the next one a no-op. Skipped: terminals, `not_started`/`working`/`idle`/`done`/`exited`/
+  `drafting`, archived sessions, and an unparseable/empty/future `lastTransitionAt`.
+- **Requester, not a writer:** the sweeper (`rust/vst-daemon/src/stale/`) decides; each lifecycle owner
+  writes. tmux agents -> `LifecyclePollerHandle::demote_stale` (the poller stays the sole writer);
+  live Rich Chat -> `JsonAgentSession::demote_stale` through `write_lifecycle_locked_if`; unloaded Rich
+  Chat rows -> `demote_stale_unloaded` (`vst-agents`, the stored-row counterpart of `boot_sweep`).
+- **Every demotion is a store compare-and-set** on `(waiting_for_human, the sweeper's lastTransitionAt)`
+  and broadcasts `session:state{state: idle, reason: "stale"}` exactly once. Not demoted (nothing written
+  or broadcast): a row that moved on, a session that started/ended a turn after the snapshot, a released
+  session, a running/queued turn, an open out-of-band window, a held turn, an owed turn end, a live
+  background task, or task grace.
+- **Revival:** tmux: pane output change -> `working`; a stable pane leaves `idle` alone (otherwise the 1 s
+  poller would re-promote it within 4 s). Rich Chat: any `Working` write (a human turn or out-of-band activity) revives it;
+  reconcile holds `idle(stale)` until then, but an owed turn end still writes `waiting_for_human(None)`
+  (and clears the flag) — it is never swallowed.
+- **Bucketing:** `waiting_for_human` with `none`/`draft`/`closed`/unset PR moves from 🔴 **Needs you** to
+  the neutral **Idle** column; with `open`/`merged` it stays in **PR** (colour and bucket unchanged).
+  `idle` rows in the matrix below keep their existing colour/bucket; their two known reasons are
+  `stale` (this sweeper) and `json-restart-reconcile` (boot recovery of a Rich Chat `working` row).
+- **Side effects:** a demotion prunes the child from its parent's subagent notice slot
+  (`rust/vst-lifecycle/src/subagent_notify.rs`) — a week-old child must not wake a parent — and marks
+  the PR poller dirty (`session:state` -> idle), coalesced into one run. A Rich Chat session that loaded
+  *before* the cold CAS holds `last_written == waiting_for_human`, so its next reconcile no-ops (the
+  dedup) until the next human turn rewrites the row.
+- **Limits (tmux only):** a tmux agent blocked on a pending approval/question is not detectable (no stored
+  flag; `terminal_readiness` is a delivery-time pane probe), so it can be demoted while blocked — that is
+  the abandoned case, and demotion is reversible and visible as `idle`. Rich Chat has no such gap: a
+  pending approval happens inside a running turn, so the stored state is not `waiting_for_human` and a
+  loaded session fails the `!running` eligibility check.
+- **tmux caveat:** opening/resizing the terminal can redraw the pane, change the hash and move
+  `idle -> working -> waiting_for_human` with a fresh 7-day clock (same as today's flapping).
 - No new values, colours or glyphs: the matrix below is unchanged.
 
 ## The matrix
@@ -171,7 +210,8 @@ done.
 
 `session.pr` is written **only** by `rust/vst-lifecycle/src/pr_poller.rs` (single writer, unchanged by
 the poller-redesign). The poller is now **event-driven**: `worktree:created`/`worktree:updated`,
-`session:created`, `session:state` → idle/waiting_for_human, `project:updated`/`project:deleted` and
+`session:created`, `session:state` → idle/waiting_for_human (a stale demotion's `idle` counts too),
+`project:updated`/`project:deleted` and
 `POST /api/worktrees/:id/focus` (client opened a worktree) each mark one global key dirty; a burst
 collapses into one run, runs start at least 20 s apart, and a fixed 45 s tick is the safety net for
 remote-only changes (a merge/review that happens on GitHub). One batched GraphQL request per account

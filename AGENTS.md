@@ -506,6 +506,8 @@ A PR that changes behaviour without changing the matrix should be sent back.
 - **JSON (Rich Chat) lifecycle is derived** by `reconcile_lifecycle_locked` (`json_agent_session/lifecycle.rs`)
   from drain · OOB window · `TaskRegistry::hold()`; the only writer is `write_lifecycle_locked`. Never add a
   second prompt-less writer; feed a new input into reconcile instead.
+- **The stale sweeper only requests.** `rust/vst-daemon/src/stale/` finds agents `waiting_for_human` for >= 7 days;
+  each lifecycle owner writes `idle(stale)` by compare-and-set (see `docs/STATUS-INDICATORS.md` § Stale demotion).
 - **Colour and bucket deliberately disagree for `done`/`exited`** — the dot keeps the PR colour
   (blue/green) so you can see the branch landed, but the card stays in **Finished**, because
   `done` is an explicit manual user action. This is intentional; don't "fix" it into agreement.

@@ -48,6 +48,8 @@ use crate::env_setup::{install_harness_skill_dirs, patch_shell_configs, setup_vs
 use crate::lock::release_lock;
 use crate::port::{find_free_port, DEFAULT_PORT};
 use crate::server::{build_state, router_from_state, BuildServerOptions};
+use crate::stale::wiring::DaemonStaleDemoter;
+use crate::stale::StaleSweeperHandle;
 use crate::update::{self, restart};
 
 /// Options controlling how the daemon boots.
@@ -714,6 +716,21 @@ pub async fn run_daemon(_opts: DaemonOptions) -> Result<()> {
     let schedule_handle = schedule_poller.clone().start();
     let limits_handle = limits.start();
 
+    // Stale "Needs you" sweeper: once now, then every 10 min. It only asks each
+    // lifecycle owner to demote; it never writes lifecycle itself. Every write
+    // is a store compare-and-set on (state, lastTransitionAt), so a row that
+    // moved on in between (including one boot recovery touched) is left alone.
+    let stale_sweeper = Arc::new(StaleSweeperHandle::new(
+        store.clone(),
+        Arc::new(DaemonStaleDemoter::new(
+            store.clone(),
+            broadcaster.clone(),
+            json_registry.clone(),
+            lifecycle_poller.clone(),
+        )),
+    ));
+    let stale_handle = stale_sweeper.start();
+
     // ── Graceful shutdown ─────────────────────────────────────────────────────
     // A `watch` (not a one-shot `Notify`) so every waiter — the supervisor's
     // `axum::serve` graceful-shutdown futures and the `NetworkControl::set`
@@ -775,6 +792,7 @@ pub async fn run_daemon(_opts: DaemonOptions) -> Result<()> {
         diffstat_handle.abort();
         schedule_handle.abort();
         draft_text_subscriber.abort();
+        stale_handle.abort();
         // Jobs mid-wait leave their rows `waiting`; the next boot re-arms them.
         terminal_delivery.shutdown();
         limits_handle.abort();

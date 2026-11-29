@@ -36,6 +36,9 @@
 //! - `IDLE_THRESHOLD_MS = 4_000`
 //! - `CAPTURE_LINES = 20`
 //! - `everWorked` seeded `true` → idle-stable always → `WaitingForHuman`
+//! - `idle` is sticky while the pane is unchanged; pane output → `Working`
+//! - `demote_stale`: agent still `waiting_for_human` + unchanged
+//!   `lastTransitionAt` → `idle(stale)` + one `session:state`; otherwise no-op
 //!
 //! ### github_auth.rs / gh CLI credential chain
 //! - Parses `github.com:` users block; excludes GHES hosts
@@ -527,4 +530,216 @@ async fn mutex_different_keys_do_not_block_each_other() {
 fn two_axis_setters_are_private() {
     let t = trybuild::TestCases::new();
     t.compile_fail("tests/compile_fail/*.rs");
+}
+
+// ─── lifecycle stale demotion (stale-needs-you-idle 2.T2) ────────────────────
+
+mod stale_demotion {
+    use vst_lifecycle::lifecycle::LifecyclePollerHandle;
+    use vst_store::StoreHandle;
+    use vst_types::domain::{
+        LifecycleState, SessionLifecycle, SessionRecord, SessionType, WorktreeRecord,
+    };
+    use vst_types::events::{Broadcaster, ServerEvent};
+    use vst_types::{ProjectRecord, STALE_LIFECYCLE_REASON};
+
+    const T1: &str = "2026-01-01T00:00:00.000Z";
+    const T2: &str = "2026-01-02T00:00:00.000Z";
+
+    fn session(
+        id: &str,
+        session_type: SessionType,
+        state: LifecycleState,
+        ts: &str,
+    ) -> SessionRecord {
+        SessionRecord {
+            id: id.into(),
+            worktree_id: Some("w1".into()),
+            project_id: "p1".into(),
+            is_main: true,
+            sort_order: 0.0,
+            r#type: session_type,
+            mode_id: None,
+            mode_icon: None,
+            account_id: None,
+            name: None,
+            name_source: None,
+            tmux_name: format!("vst-{id}"),
+            use_tmux: true,
+            channel: None,
+            lifecycle: SessionLifecycle {
+                state,
+                reason: None,
+                last_transition_at: ts.into(),
+            },
+            transcript_ref: None,
+            agent_chat_id: None,
+            acp_session_id: None,
+            model_override: None,
+            pinned_at: None,
+            initial_prompt: None,
+            archived_at: None,
+            handoff_summary: None,
+            carry_over: None,
+            draft_prompt: None,
+            draft_config: None,
+            parent_session_id: None,
+            superseded_by: None,
+            pr: None,
+            last_activity_at: None,
+            last_line: None,
+            last_tool: None,
+        }
+    }
+
+    fn project(sessions: Vec<SessionRecord>) -> ProjectRecord {
+        ProjectRecord {
+            id: "p1".into(),
+            absolute_path: "/tmp/p1".into(),
+            prefix: "vs".into(),
+            is_git: true,
+            default_branch: Some("main".into()),
+            created_at: T1.into(),
+            hidden: None,
+            direct_sessions: vec![],
+            direct_session_seq: Some(1),
+            worktrees: vec![WorktreeRecord {
+                id: "w1".into(),
+                name: None,
+                branch: "feat".into(),
+                branch_is_placeholder: None,
+                base_branch: "main".into(),
+                base_sha: "a".repeat(40),
+                created_at: T1.into(),
+                pinned_at: None,
+                hidden_at: None,
+                sort_order: 0.0,
+                terminal_seq: Some(0),
+                agent_seq: Some(1),
+                lsp_enabled: None,
+                sessions,
+                open_files: vec![],
+            }],
+            next_worktree_num: Some(2),
+            lsp_enabled: None,
+            open_files: vec![],
+        }
+    }
+
+    async fn seed_store(sessions: Vec<SessionRecord>) -> (tempfile::TempDir, StoreHandle) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = StoreHandle::open(dir.path().join("test.db")).expect("store");
+        store.add_project(project(sessions)).await.expect("add");
+        (dir, store)
+    }
+
+    fn drain_states(
+        rx: &mut tokio::sync::broadcast::Receiver<ServerEvent>,
+    ) -> Vec<(LifecycleState, Option<String>)> {
+        let mut out = vec![];
+        while let Ok(ev) = rx.try_recv() {
+            if let ServerEvent::SessionState { state, reason, .. } = ev {
+                out.push((state, reason));
+            }
+        }
+        out
+    }
+
+    #[tokio::test]
+    async fn demote_stale_writes_idle_stale_and_broadcasts_once() {
+        let snapshot = session(
+            "s1",
+            SessionType::Agent,
+            LifecycleState::WaitingForHuman,
+            T1,
+        );
+        let (_dir, store) = seed_store(vec![snapshot.clone()]).await;
+        let broadcaster = Broadcaster::new(64);
+        let mut rx = broadcaster.subscribe();
+        let poller = LifecyclePollerHandle::new(store.clone(), broadcaster);
+
+        assert!(poller.demote_stale("p1", &snapshot).await);
+
+        let (_, s) = store.find_session("s1").await.expect("session");
+        assert_eq!(s.lifecycle.state, LifecycleState::Idle);
+        assert_eq!(s.lifecycle.reason.as_deref(), Some(STALE_LIFECYCLE_REASON));
+        assert_ne!(s.lifecycle.last_transition_at, T1);
+        assert_eq!(
+            drain_states(&mut rx),
+            vec![(
+                LifecycleState::Idle,
+                Some(STALE_LIFECYCLE_REASON.to_string())
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn demote_stale_on_a_moved_on_state_writes_nothing() {
+        // The snapshot says waiting; the row has already moved to working.
+        let snapshot = session(
+            "s1",
+            SessionType::Agent,
+            LifecycleState::WaitingForHuman,
+            T1,
+        );
+        let row = session("s1", SessionType::Agent, LifecycleState::Working, T2);
+        let (_dir, store) = seed_store(vec![row]).await;
+        let broadcaster = Broadcaster::new(64);
+        let mut rx = broadcaster.subscribe();
+        let poller = LifecyclePollerHandle::new(store.clone(), broadcaster);
+
+        assert!(!poller.demote_stale("p1", &snapshot).await);
+
+        let (_, s) = store.find_session("s1").await.expect("session");
+        assert_eq!(s.lifecycle.state, LifecycleState::Working);
+        assert_eq!(s.lifecycle.last_transition_at, T2);
+        assert!(drain_states(&mut rx).is_empty());
+    }
+
+    #[tokio::test]
+    async fn demote_stale_on_a_changed_timestamp_writes_nothing() {
+        // Same state, newer transition: a turn ran after the sweeper's snapshot.
+        let snapshot = session(
+            "s1",
+            SessionType::Agent,
+            LifecycleState::WaitingForHuman,
+            T1,
+        );
+        let row = session(
+            "s1",
+            SessionType::Agent,
+            LifecycleState::WaitingForHuman,
+            T2,
+        );
+        let (_dir, store) = seed_store(vec![row]).await;
+        let broadcaster = Broadcaster::new(64);
+        let mut rx = broadcaster.subscribe();
+        let poller = LifecyclePollerHandle::new(store.clone(), broadcaster);
+
+        assert!(!poller.demote_stale("p1", &snapshot).await);
+
+        let (_, s) = store.find_session("s1").await.expect("session");
+        assert_eq!(s.lifecycle.state, LifecycleState::WaitingForHuman);
+        assert_eq!(s.lifecycle.last_transition_at, T2);
+        assert!(drain_states(&mut rx).is_empty());
+    }
+
+    #[tokio::test]
+    async fn demote_stale_on_a_terminal_returns_false() {
+        let snapshot = session(
+            "s1",
+            SessionType::Terminal,
+            LifecycleState::WaitingForHuman,
+            T1,
+        );
+        let (_dir, store) = seed_store(vec![snapshot.clone()]).await;
+        let broadcaster = Broadcaster::new(64);
+        let mut rx = broadcaster.subscribe();
+        let poller = LifecyclePollerHandle::new(store.clone(), broadcaster);
+
+        assert!(!poller.demote_stale("p1", &snapshot).await);
+        let (_, s) = store.find_session("s1").await.expect("session");
+        assert_eq!(s.lifecycle.state, LifecycleState::WaitingForHuman);
+        assert!(drain_states(&mut rx).is_empty());
+    }
 }
