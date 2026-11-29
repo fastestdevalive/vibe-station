@@ -28,7 +28,7 @@ use vst_store::StoreHandle;
 use vst_tasks::{Liveness, LivenessProbe, TaskObservation, TASK_END_GRACE_MS};
 use vst_types::{
     Broadcaster, Channel, LifecycleState, NormalizedEvent, NormalizedEventKind, ServerEvent,
-    TaskState, ToolResult, ToolStatus,
+    SessionLifecycle, TaskState, ToolResult, ToolStatus,
 };
 
 const SID: &str = "s1";
@@ -142,6 +142,7 @@ impl LivenessProbe for FakeProbe {
 
 struct H {
     s: JsonAgentSession,
+    store: StoreHandle,
     probe: Arc<FakeProbe>,
     gate: Arc<Notify>,
     rx: broadcast::Receiver<ServerEvent>,
@@ -236,7 +237,7 @@ async fn harness_with(
             model: None,
             mode_id: None,
             mode_name: None,
-            store_handle: store,
+            store_handle: store.clone(),
             broadcaster: Broadcaster(tx),
         },
     )
@@ -245,6 +246,7 @@ async fn harness_with(
     s.set_task_probe_for_test(probe_arc.clone());
     let mut h = H {
         s,
+        store,
         probe: probe_arc,
         gate,
         rx,
@@ -790,4 +792,41 @@ async fn replaced_connection_close_does_not_stale_new_adapters_tasks() {
     io().await;
     let (_, tasks) = h.s.task_snapshot().unwrap();
     assert_eq!(tasks[0].state, TaskState::Stale);
+}
+
+/// 3.T5b (plan `stale-needs-you-idle`) — a live task hold makes the session
+/// ineligible for stale demotion, even when the stored row still says
+/// `waiting_for_human`. The owed-turn-end flag is cleared first so the test
+/// exercises the task-hold branch, not the turn-end branch.
+#[tokio::test(start_paused = true)]
+async fn demote_stale_refuses_a_live_task_hold() {
+    let mut h = harness(false, Liveness::Alive).await;
+    h.start_turn().await;
+    adv(Duration::from_secs(3)).await;
+    assert!(is(&h.last(), WORKING_BG), "{:?}", h.states());
+    let (_, tasks) = h.s.task_snapshot().unwrap();
+    assert_eq!(tasks[0].state, TaskState::Running, "live hold: {tasks:?}");
+
+    h.s.set_turn_end_unannounced_for_test(false);
+    let ts2 = "2026-01-02T00:00:00.000Z";
+    h.store
+        .update_session_lifecycle(
+            "p1",
+            SID,
+            SessionLifecycle {
+                state: LifecycleState::WaitingForHuman,
+                reason: None,
+                last_transition_at: ts2.into(),
+            },
+        )
+        .await
+        .unwrap();
+    let before = h.states().len();
+    assert!(!h.s.demote_stale(ts2).await);
+    let (_, row) = h.store.find_session(SID).await.unwrap();
+    assert_eq!(
+        (row.lifecycle.state, row.lifecycle.reason.clone()),
+        (LifecycleState::WaitingForHuman, None)
+    );
+    assert_eq!(h.states().len(), before, "no write: {:?}", h.states());
 }

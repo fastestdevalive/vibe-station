@@ -17,7 +17,10 @@ use vst_agents::json_agent_chat::{
     BACKGROUND_REASON, BACKGROUND_SETTLED_REASON, SUBAGENT_NOTICE_REASON,
 };
 use vst_agents::json_agent_session::boot_sweep::sweep_stale_background_working;
-use vst_agents::json_agent_session::{JsonAgentSession, JsonAgentSessionOptions};
+use vst_agents::json_agent_session::stale::demote_stale_unloaded;
+use vst_agents::json_agent_session::{
+    HeldTurn, JsonAgentSession, JsonAgentSessionOptions, QueuedTurn,
+};
 use vst_agents::plugin::{
     AgentPlugin, ComposePromptInput, ComposePromptResult, LaunchConfig, ListModelsResult,
     PromptDelivery, ReadySignal, TurnContext, TurnInput,
@@ -25,7 +28,7 @@ use vst_agents::plugin::{
 use vst_store::StoreHandle;
 use vst_types::{
     Broadcaster, Channel, LifecycleState, NormalizedEvent, NormalizedEventKind, ServerEvent,
-    SessionLifecycle, SessionRecord,
+    SessionLifecycle, SessionRecord, SessionType,
 };
 
 const PROJECT_ID: &str = "p1";
@@ -625,4 +628,256 @@ async fn notice_prune_keeps_background_working_child_only() {
     );
     h.gate.notify_one();
     real_wait_idle(&h.session).await;
+}
+
+// ─── stale-needs-you demotion (plan 3.T1-3.T7) ───────────────────────────────
+
+const STALE_TS: &str = "2026-01-01T00:00:00.000Z";
+const NEWER_TS: &str = "2026-01-02T00:00:00.000Z";
+
+fn idle_stale() -> StateEvent {
+    st(LifecycleState::Idle, Some("stale"))
+}
+
+/// 3.T1 — a settled session is demoted: stored `idle(stale)`, one broadcast.
+#[tokio::test]
+async fn demote_stale_writes_idle_stale_and_broadcasts_once() {
+    let mut h = harness(LifecycleState::WaitingForHuman).await;
+    assert!(h.session.demote_stale(STALE_TS).await);
+    assert_eq!(h.stored().await, idle_stale());
+    assert_eq!(h.states(), vec![idle_stale()]);
+}
+
+/// 3.T2 — reconcile holds the demotion: nothing is written.
+#[tokio::test]
+async fn reconcile_holds_a_stale_idle_session() {
+    let mut h = harness(LifecycleState::WaitingForHuman).await;
+    assert!(h.session.demote_stale(STALE_TS).await);
+    h.states();
+
+    h.session.reconcile_lifecycle_for_test().await;
+
+    assert_eq!(h.stored().await, idle_stale());
+    assert!(h.states().is_empty(), "no reconcile write");
+}
+
+/// 3.T3 — an owed turn end is not swallowed: `waiting_for_human(None)` is
+/// written once and the flag is cleared.
+#[tokio::test]
+async fn owed_turn_end_supersedes_the_stale_hold() {
+    let mut h = harness(LifecycleState::WaitingForHuman).await;
+    assert!(h.session.demote_stale(STALE_TS).await);
+    h.states();
+
+    h.session.set_turn_end_unannounced_for_test(true);
+    h.session.reconcile_lifecycle_for_test().await;
+    assert_eq!(
+        h.stored().await,
+        (LifecycleState::WaitingForHuman, None),
+        "owed turn end must be announced"
+    );
+    assert_eq!(h.states(), vec![st(LifecycleState::WaitingForHuman, None)]);
+
+    h.session.reconcile_lifecycle_for_test().await;
+    assert!(h.states().is_empty(), "flag was cleared");
+}
+
+/// 3.T4 — a turn that ran after the sweeper's snapshot fails the CAS.
+#[tokio::test]
+async fn demote_stale_fails_when_the_row_moved_on() {
+    let mut h = harness(LifecycleState::WaitingForHuman).await;
+    h.store
+        .update_session_lifecycle(
+            PROJECT_ID,
+            SESSION_ID,
+            SessionLifecycle {
+                state: LifecycleState::WaitingForHuman,
+                reason: None,
+                last_transition_at: NEWER_TS.into(),
+            },
+        )
+        .await
+        .unwrap();
+
+    assert!(!h.session.demote_stale(STALE_TS).await);
+    assert_eq!(h.stored().await, (LifecycleState::WaitingForHuman, None));
+    assert!(h.states().is_empty());
+}
+
+/// 3.T4b — `last_written` is irrelevant: the store CAS alone decides.
+#[tokio::test]
+async fn demote_stale_ignores_in_memory_last_written() {
+    let mut h = harness(LifecycleState::WaitingForHuman).await;
+    h.session
+        .set_last_written_for_test(LifecycleState::NotStarted);
+
+    assert!(h.session.demote_stale(STALE_TS).await);
+    assert_eq!(h.stored().await, idle_stale());
+    assert_eq!(h.states(), vec![idle_stale()]);
+}
+
+/// Rewrite the row to `waiting_for_human(ts)` after a busy condition was set
+/// up (a turn start / out-of-band window writes `working` to the store), so the
+/// demotion fails for the eligibility reason under test, not the CAS.
+async fn rewrite_row(h: &Harness, ts: &str) {
+    h.store
+        .update_session_lifecycle(
+            PROJECT_ID,
+            SESSION_ID,
+            SessionLifecycle {
+                state: LifecycleState::WaitingForHuman,
+                reason: None,
+                last_transition_at: ts.into(),
+            },
+        )
+        .await
+        .unwrap();
+}
+
+/// 3.T5a — a running turn is not eligible.
+#[tokio::test]
+async fn demote_stale_refuses_a_running_turn() {
+    tokio::time::pause();
+    let mut h = harness(LifecycleState::WaitingForHuman).await;
+    h.session.enqueue("go".into(), vec![], None, None);
+    h.session.write_working_for_human_turn().await;
+    io().await;
+    h.states();
+    rewrite_row(&h, NEWER_TS).await;
+    h.states();
+
+    assert!(!h.session.demote_stale(NEWER_TS).await);
+    assert_eq!(h.stored().await, (LifecycleState::WaitingForHuman, None));
+    assert!(h.states().is_empty());
+    // Leave no running turn behind for the runtime.
+    h.gate.notify_one();
+    io().await;
+    tokio::time::resume();
+    real_wait_idle(&h.session).await;
+}
+
+/// 3.T5a — an open out-of-band window is not eligible.
+#[tokio::test(start_paused = true)]
+async fn demote_stale_refuses_an_open_background_window() {
+    let mut h = harness(LifecycleState::WaitingForHuman).await;
+    h.session
+        .ingest_out_of_band_update(&chunk("a"), "acp", None);
+    io().await;
+    h.states();
+    rewrite_row(&h, NEWER_TS).await;
+    h.states();
+
+    assert!(!h.session.demote_stale(NEWER_TS).await);
+    assert_eq!(h.stored().await, (LifecycleState::WaitingForHuman, None));
+    assert!(h.states().is_empty());
+}
+
+/// 3.T5a — a held turn (review hold) is not eligible.
+#[tokio::test]
+async fn demote_stale_refuses_a_held_turn() {
+    let mut h = harness(LifecycleState::WaitingForHuman).await;
+    h.session.set_held_turn_for_test(HeldTurn {
+        turn: QueuedTurn {
+            turn_id: "held-1".into(),
+            enqueue_order: 0,
+            raw_message: "review".into(),
+            attachments: vec![],
+            fork_from_chat_id: None,
+            silent: false,
+            mentions: vec![],
+            review: None,
+            client_message_id: None,
+        },
+        ahead_ids: vec![],
+    });
+    rewrite_row(&h, NEWER_TS).await;
+    h.states();
+
+    assert!(!h.session.demote_stale(NEWER_TS).await);
+    assert_eq!(h.stored().await, (LifecycleState::WaitingForHuman, None));
+    assert!(h.states().is_empty());
+}
+
+/// 3.T6 — a new human turn revives the demoted session and ends waiting.
+#[tokio::test]
+async fn new_turn_after_stale_demotion_works() {
+    tokio::time::pause();
+    let mut h = harness(LifecycleState::WaitingForHuman).await;
+    assert!(h.session.demote_stale(STALE_TS).await);
+    h.states();
+
+    h.session.enqueue("hello".into(), vec![], None, None);
+    h.session.write_working_for_human_turn().await;
+    io().await;
+    assert_eq!(h.stored().await, (LifecycleState::Working, None));
+
+    h.gate.notify_one();
+    io().await;
+    tokio::time::resume();
+    real_wait_idle(&h.session).await;
+    let seen = h.states();
+    assert_eq!(seen.first(), Some(&st(LifecycleState::Working, None)));
+    assert_eq!(
+        seen.last(),
+        Some(&st(LifecycleState::WaitingForHuman, None))
+    );
+    assert_eq!(h.stored().await, (LifecycleState::WaitingForHuman, None));
+}
+
+/// 3.T7 — the unloaded store-row counterpart: CAS + one broadcast, and every
+/// ineligible case is a silent no-op.
+#[tokio::test]
+async fn demote_stale_unloaded_cas_and_eligibility() {
+    let h = harness(LifecycleState::WaitingForHuman).await;
+    let row = direct_session("s2", LifecycleState::WaitingForHuman, None);
+    let row_for_store = row.clone();
+    h.store
+        .mutate_project(PROJECT_ID, move |p| {
+            p.direct_sessions.push(row_for_store);
+            Ok(p.clone())
+        })
+        .await
+        .unwrap();
+    let mut rx = h.broadcaster.subscribe();
+
+    assert!(demote_stale_unloaded(&h.store, &h.broadcaster, PROJECT_ID, &row).await);
+    let (_, s) = h.store.find_session("s2").await.unwrap();
+    assert_eq!(
+        (s.lifecycle.state, s.lifecycle.reason.clone()),
+        (LifecycleState::Idle, Some("stale".to_string()))
+    );
+    let mut events = 0;
+    while let Ok(ServerEvent::SessionState { session_id, .. }) = rx.try_recv() {
+        if session_id == "s2" {
+            events += 1;
+        }
+    }
+    assert_eq!(events, 1);
+
+    // Already idle: the snapshot no longer matches.
+    assert!(!demote_stale_unloaded(&h.store, &h.broadcaster, PROJECT_ID, &row).await);
+
+    // A stale expected timestamp against a waiting row.
+    rewrite_row_to(&h.store, "s2", NEWER_TS).await;
+    assert!(!demote_stale_unloaded(&h.store, &h.broadcaster, PROJECT_ID, &row).await);
+
+    // A terminal is never demoted.
+    let mut terminal = direct_session("s3", LifecycleState::WaitingForHuman, None);
+    terminal.r#type = SessionType::Terminal;
+    assert!(!demote_stale_unloaded(&h.store, &h.broadcaster, PROJECT_ID, &terminal).await);
+}
+
+async fn rewrite_row_to(store: &StoreHandle, id: &str, ts: &str) {
+    store
+        .update_session_lifecycle(
+            PROJECT_ID,
+            id,
+            SessionLifecycle {
+                state: LifecycleState::WaitingForHuman,
+                reason: None,
+                last_transition_at: ts.into(),
+            },
+        )
+        .await
+        .unwrap();
 }

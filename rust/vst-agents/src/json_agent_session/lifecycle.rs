@@ -16,8 +16,11 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use vst_store::StoreHandle;
 use vst_tasks::{HoldLapse, LapsedTask, TaskHold};
-use vst_types::{LifecycleState, ServerEvent, SessionLifecycle};
+use vst_types::{
+    Broadcaster, LifecycleState, ServerEvent, SessionLifecycle, STALE_LIFECYCLE_REASON,
+};
 
 use super::JsonAgentSession;
 use crate::json_agent_chat::{
@@ -84,6 +87,57 @@ pub(super) fn take_fresh_lapses<'a>(
         .collect()
 }
 
+/// Store compare-and-set for one lifecycle row, then broadcast on success.
+/// Shared by the live Rich Chat demotion ([`JsonAgentSession::write_lifecycle_locked_if`])
+/// and the unloaded stored-row demotion (`stale::demote_stale_unloaded`).
+///
+/// A store error is logged (session id + error, never row bodies) and reads as
+/// "not applied"; no in-memory bookkeeping happens here.
+#[allow(clippy::too_many_arguments)] // every argument is a distinct CAS input; a struct would obscure it
+pub(super) async fn cas_lifecycle_and_broadcast(
+    store: &StoreHandle,
+    broadcaster: &Broadcaster,
+    project_id: &str,
+    session_id: &str,
+    expected_state: LifecycleState,
+    expected_ts: &str,
+    new_state: LifecycleState,
+    reason: Option<&str>,
+) -> bool {
+    let lifecycle = SessionLifecycle {
+        state: new_state,
+        reason: reason.map(str::to_string),
+        last_transition_at: crate::util::now_iso_8601(),
+    };
+    match store
+        .update_session_lifecycle_if(
+            project_id,
+            session_id,
+            expected_state,
+            expected_ts,
+            lifecycle,
+        )
+        .await
+    {
+        Ok(true) => {}
+        Ok(false) => return false,
+        Err(e) => {
+            tracing::warn!(
+                session_id = %session_id,
+                error = %e,
+                "lifecycle compare-and-set failed"
+            );
+            return false;
+        }
+    }
+    broadcaster.send(ServerEvent::SessionState {
+        session_id: session_id.to_string(),
+        state: new_state,
+        reason: reason.map(str::to_string),
+    });
+    true
+}
+
 impl JsonAgentSession {
     /// The single JSON-channel lifecycle writer. Takes `lifecycle_lock`,
     /// then no-ops if released (checked INSIDE the lock).
@@ -102,9 +156,7 @@ impl JsonAgentSession {
             return;
         }
         let (project_id, session_id) = {
-            let mut s = self.0.state.lock().unwrap();
-            s.last_written = new_state;
-            s.last_written_reason = reason.map(str::to_string);
+            let s = self.0.state.lock().unwrap();
             (s.project.id.clone(), s.session.id.clone())
         };
         let lifecycle = SessionLifecycle {
@@ -112,6 +164,11 @@ impl JsonAgentSession {
             reason: reason.map(str::to_string),
             last_transition_at: crate::util::now_iso_8601(),
         };
+        // Set the dedup key BEFORE the store await: `note_background_activity`
+        // reads `last_written` holding only the `state` lock (not
+        // `lifecycle_lock`), so a chunk arriving during the write must already
+        // see the new value to spawn its reconcile.
+        self.remember_lifecycle_write(new_state, reason);
         let _ = self
             .0
             .store_handle
@@ -122,6 +179,57 @@ impl JsonAgentSession {
             state: new_state,
             reason: reason.map(str::to_string),
         });
+    }
+
+    /// Record a write as the in-memory dedup key (`last_written` /
+    /// `last_written_reason`). The caller MUST hold `lifecycle_lock`.
+    /// `write_lifecycle_locked` calls it before its store await (see there);
+    /// the compare-and-set writer calls it only after a successful CAS.
+    fn remember_lifecycle_write(&self, new_state: LifecycleState, reason: Option<&str>) {
+        let mut s = self.0.state.lock().unwrap();
+        s.last_written = new_state;
+        s.last_written_reason = reason.map(str::to_string);
+    }
+
+    /// Compare-and-set variant of [`Self::write_lifecycle_locked`]: persists
+    /// only if the stored row still has `expected_state` and
+    /// `expected_ts` (the snapshot the caller decided on). The caller MUST hold
+    /// `lifecycle_lock` and must already have refused a released session
+    /// (`demote_stale` does). Returns whether the write was applied; on `false`
+    /// nothing was written, `last_written*` is untouched and nothing was
+    /// broadcast.
+    ///
+    /// `last_written` is NOT consulted: a loaded session can hold
+    /// `NotStarted`/`WaitingForHuman` in memory while the row is
+    /// `WaitingForHuman` (e.g. the `ready` write goes straight to the store).
+    /// The store CAS alone proves the row state at the snapshot.
+    pub(super) async fn write_lifecycle_locked_if(
+        &self,
+        expected_state: LifecycleState,
+        expected_ts: &str,
+        new_state: LifecycleState,
+        reason: Option<&str>,
+    ) -> bool {
+        let (project_id, session_id) = {
+            let s = self.0.state.lock().unwrap();
+            (s.project.id.clone(), s.session.id.clone())
+        };
+        let applied = cas_lifecycle_and_broadcast(
+            &self.0.store_handle,
+            &self.0.broadcaster,
+            &project_id,
+            &session_id,
+            expected_state,
+            expected_ts,
+            new_state,
+            reason,
+        )
+        .await;
+        if !applied {
+            return false;
+        }
+        self.remember_lifecycle_write(new_state, reason);
+        true
     }
 
     /// `working` for a human-originated turn (send / chat / resubmit / create /
@@ -182,6 +290,19 @@ impl JsonAgentSession {
             turn_end_unannounced: unann,
         });
         if st == LifecycleState::WaitingForHuman {
+            // A stale-needs-you demotion (`idle(stale)`) is held until a
+            // `Working` write or an owed turn end supersedes it: otherwise this
+            // reconcile would flip the demoted session straight back to red.
+            // `unann` is deliberately excluded — a fast turn that finished
+            // before its `working` write still owes a visible
+            // `waiting_for_human(None)`, which must not be swallowed (and must
+            // clear `turn_end_unannounced`).
+            if last == LifecycleState::Idle
+                && last_reason.as_deref() == Some(STALE_LIFECYCLE_REASON)
+                && !unann
+            {
+                return;
+            }
             // Already waiting and nothing new to announce: leave the stored
             // reason alone (e.g. `ready` on a never-prompted session).
             if last == LifecycleState::WaitingForHuman && !unann {

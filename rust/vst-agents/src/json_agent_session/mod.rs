@@ -1,5 +1,4 @@
-//! `JsonAgentSession` — the JSON agent-chat turn engine (Decision 2/3/8/10/12).
-//! Ports `services/jsonAgent.ts`.
+//! `JsonAgentSession` — the JSON agent-chat turn engine (Decision 2/3/8/10/12); ports `jsonAgent.ts`.
 //!
 //! One long-lived session owning: a FIFO turn queue + sequential runner, transcript
 //! persistence (SQLite via `vst-store`), `SessionMeta` accumulation, the
@@ -26,6 +25,7 @@ pub mod out_of_band;
 pub mod pids;
 pub mod queue;
 pub mod review;
+pub mod stale;
 mod store_lease;
 pub mod task_signals;
 pub mod tasks;

@@ -20,6 +20,7 @@ pub mod review_boot;
 pub mod review_routes;
 pub mod run;
 pub mod server;
+pub mod stale;
 pub mod update;
 pub mod version;
 pub mod wallpaper_routes;
