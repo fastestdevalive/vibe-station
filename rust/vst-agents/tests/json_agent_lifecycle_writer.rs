@@ -881,3 +881,63 @@ async fn rewrite_row_to(store: &StoreHandle, id: &str, ts: &str) {
         .await
         .unwrap();
 }
+
+/// Regression: `write_lifecycle_locked` sets the dedup key (`last_written`)
+/// BEFORE its store await. `note_background_activity` reads it holding only the
+/// `state` lock, so an out-of-band chunk arriving while a `waiting_for_human`
+/// write is parked in the store must still queue a reconcile that ends in
+/// `working(background)`. With the key set after the await, the chunk sees a
+/// stale `Working`, skips the reconcile, and the window shows
+/// `waiting_for_human` until the next quiet-timer settle.
+///
+/// The store write is parked deterministically by holding the store's
+/// connection mutex (the write runs under `spawn_blocking` and needs it).
+/// If a future change makes the runtime thread touch this store synchronously
+/// while the guard is held, this test hangs instead of failing.
+#[allow(clippy::await_holding_lock)] // deliberate: the held guard parks the store write
+#[tokio::test(start_paused = true)]
+async fn chunk_during_parked_waiting_write_still_ends_working() {
+    let mut h = harness(LifecycleState::WaitingForHuman).await;
+    h.session
+        .ingest_out_of_band_update(&chunk("a"), "acp", None);
+    io().await;
+    assert_eq!(
+        h.states(),
+        vec![st(LifecycleState::Working, Some(BACKGROUND_REASON))]
+    );
+
+    // Park the next store write.
+    let store = h.store.clone();
+    let conn_guard = store.raw_conn();
+    // Quiet gap elapses: the timer settles the window and the reconcile's
+    // `waiting_for_human(settled)` write parks on the held connection.
+    advance_secs(61).await;
+    assert!(
+        h.states().is_empty(),
+        "the waiting write is parked: nothing broadcast yet"
+    );
+
+    // New out-of-band content arrives while that write is parked.
+    h.session
+        .ingest_out_of_band_update(&chunk("b"), "acp", None);
+    io().await;
+    assert!(h.states().is_empty(), "still parked");
+
+    drop(conn_guard);
+    io().await;
+    assert_eq!(
+        h.states(),
+        vec![
+            st(
+                LifecycleState::WaitingForHuman,
+                Some(BACKGROUND_SETTLED_REASON)
+            ),
+            st(LifecycleState::Working, Some(BACKGROUND_REASON)),
+        ],
+        "the chunk during the parked write must lead to a working write after it"
+    );
+    assert_eq!(
+        h.stored().await,
+        (LifecycleState::Working, Some(BACKGROUND_REASON.into()))
+    );
+}
