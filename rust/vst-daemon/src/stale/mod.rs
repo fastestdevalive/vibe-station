@@ -33,7 +33,16 @@ pub const STALE_NEEDS_YOU_DAYS: i64 = 7;
 pub const SWEEP_INTERVAL: Duration = Duration::from_secs(10 * 60);
 
 /// Cap on the session ids a sweep logs (the count is always logged).
-const LOGGED_ID_CAP: usize = 20;
+#[doc(hidden)]
+pub const LOGGED_ID_CAP: usize = 20;
+
+/// The ids a sweep puts in its log line: at most [`LOGGED_ID_CAP`] (a big
+/// first boot must not emit one unbounded line; the count is logged apart).
+#[doc(hidden)]
+#[must_use]
+pub fn logged_ids(demoted: &[String]) -> &[String] {
+    &demoted[..demoted.len().min(LOGGED_ID_CAP)]
+}
 
 /// A boxed, `Send` future — the shape of the demoter seam.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -127,9 +136,7 @@ impl StaleSweeperHandle {
             }
         }
         if !demoted.is_empty() {
-            // Count always; at most the first 20 ids (a big first boot must not
-            // emit one unbounded log line).
-            let shown = &demoted[..demoted.len().min(LOGGED_ID_CAP)];
+            let shown = logged_ids(&demoted);
             tracing::info!(
                 demoted = demoted.len(),
                 session_ids = ?shown,

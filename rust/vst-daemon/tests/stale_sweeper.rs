@@ -16,7 +16,9 @@ use vst_agents::plugin::{
     PromptDelivery, ReadySignal,
 };
 use vst_daemon::stale::wiring::DaemonStaleDemoter;
-use vst_daemon::stale::{BoxFuture, StaleDemoter, StaleSweeperHandle};
+use vst_daemon::stale::{
+    logged_ids, BoxFuture, StaleDemoter, StaleSweeperHandle, LOGGED_ID_CAP, SWEEP_INTERVAL,
+};
 use vst_lifecycle::lifecycle::LifecyclePollerHandle;
 use vst_store::StoreHandle;
 use vst_types::domain::{
@@ -529,4 +531,153 @@ async fn daemon_demoter_demotes_a_live_rich_chat_session() {
     );
 
     assert_eq!(sweeper.run_once().await, 0);
+}
+
+// ---- scale / sleep ---------------------------------------------------------
+
+/// Wraps a demoter; the first call parks until released (in-flight probe).
+struct GateFirst {
+    inner: CasDemoter,
+    entered: Arc<Notify>,
+    release: Arc<Notify>,
+    first: std::sync::atomic::AtomicBool,
+}
+
+impl StaleDemoter for GateFirst {
+    fn demote<'a>(
+        &'a self,
+        project_id: &'a str,
+        session: &'a SessionRecord,
+    ) -> BoxFuture<'a, bool> {
+        Box::pin(async move {
+            if !self.first.swap(true, Ordering::SeqCst) {
+                self.entered.notify_one();
+                self.release.notified().await;
+            }
+            self.inner.demote(project_id, session).await
+        })
+    }
+}
+
+#[tokio::test]
+async fn three_hundred_stale_sessions_are_each_demoted_exactly_once() {
+    const N: usize = 300;
+    let sessions = |range: std::ops::Range<usize>, wt: &str| {
+        range
+            .map(|i| {
+                session(
+                    &format!("s{i:03}"),
+                    Some(wt),
+                    SessionType::Agent,
+                    LifecycleState::WaitingForHuman,
+                    STALE_TS,
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let (_dir, store) = store_with(vec![project(
+        "p1",
+        vec![
+            ("a", sessions(0..100, "p1-wt-a")),
+            ("b", sessions(100..N, "p1-wt-b")),
+        ],
+    )])
+    .await;
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let demoter = Arc::new(GateFirst {
+        inner: CasDemoter {
+            store: store.clone(),
+            broadcaster: Broadcaster::new(1024),
+            calls: Mutex::new(Vec::new()),
+        },
+        entered: entered.clone(),
+        release: release.clone(),
+        first: std::sync::atomic::AtomicBool::new(false),
+    });
+    let sweeper = Arc::new(StaleSweeperHandle::new(store.clone(), demoter.clone()));
+
+    let first = {
+        let sweeper = sweeper.clone();
+        tokio::spawn(async move { sweeper.run_once().await })
+    };
+    entered.notified().await;
+    // The in-flight guard holds mid-sweep: an overlapping run does nothing.
+    assert_eq!(sweeper.run_once().await, 0);
+    release.notify_one();
+    assert_eq!(first.await.unwrap(), N);
+
+    let mut calls = demoter.inner.calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), N, "one demote call per session");
+    calls.sort();
+    calls.dedup();
+    assert_eq!(calls.len(), N, "no session demoted twice");
+    for id in &calls {
+        assert_eq!(stored(&store, id).await.0, LifecycleState::Idle);
+    }
+
+    // Nothing is eligible any more; the guard was released after the run.
+    assert_eq!(sweeper.run_once().await, 0);
+    assert_eq!(demoter.inner.calls.lock().unwrap().len(), N);
+
+    // The boot log line stays bounded: count apart, at most LOGGED_ID_CAP ids.
+    let ids: Vec<String> = calls;
+    assert_eq!(logged_ids(&ids).len(), LOGGED_ID_CAP);
+    assert_eq!(logged_ids(&ids[..3]).len(), 3);
+}
+
+/// Counts sweeps; never applies, so the session stays eligible every time.
+struct CountingDemoter(AtomicUsize);
+
+impl StaleDemoter for CountingDemoter {
+    fn demote<'a>(
+        &'a self,
+        _project_id: &'a str,
+        _session: &'a SessionRecord,
+    ) -> BoxFuture<'a, bool> {
+        Box::pin(async move {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            false
+        })
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_long_pause_runs_one_catch_up_sweep_not_a_burst() {
+    let (_dir, store) = store_with(vec![project(
+        "p1",
+        vec![(
+            "feat",
+            vec![session(
+                "stale-agent",
+                Some("p1-wt-feat"),
+                SessionType::Agent,
+                LifecycleState::WaitingForHuman,
+                STALE_TS,
+            )],
+        )],
+    )])
+    .await;
+    let demoter = Arc::new(CountingDemoter(AtomicUsize::new(0)));
+    let handle = Arc::new(StaleSweeperHandle::new(store, demoter.clone())).start();
+    let sweeps = || demoter.0.load(Ordering::SeqCst);
+    let settle = || async {
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+    };
+
+    settle().await;
+    assert_eq!(sweeps(), 1, "boot run");
+
+    // Simulated laptop sleep: 3 h is 18 missed 10-minute ticks.
+    tokio::time::advance(std::time::Duration::from_secs(3 * 3600)).await;
+    settle().await;
+    assert_eq!(sweeps(), 2, "one catch-up sweep, not 18");
+
+    // The cadence resumes afterwards.
+    tokio::time::advance(SWEEP_INTERVAL).await;
+    settle().await;
+    assert_eq!(sweeps(), 3);
+    handle.abort();
 }
