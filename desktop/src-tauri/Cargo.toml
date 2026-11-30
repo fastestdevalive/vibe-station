@@ -1,6 +1,6 @@
 [package]
 name = "vibe-station-desktop"
-version = "0.0.8-beta"
+version = "0.0.9-beta"
 description = "vibe-station desktop shell"
 authors = ["Gaurav Bhola"]
 license = "MIT"
