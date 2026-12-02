@@ -44,7 +44,7 @@ export function ChatDock({ children, after, focusComposer }: ChatDockProps): JSX
       let limit = raw;
       let listMax = 280;
       if (heads.length > 0) {
-        if (rows.some((r) => r.dataset.open === "true")) {
+        if (rows.some((r) => r.dataset.open === "true") || root.querySelector('.task-tray[data-mode="bar"]')) {
           // An open list gets what the limit leaves after every card's bar (the dock scrolls as one beyond that).
           listMax = Math.max(88, Math.min(280, raw - stack));
         } else if (stack > raw) {
@@ -71,6 +71,10 @@ export function ChatDock({ children, after, focusComposer }: ChatDockProps): JSX
     const ro = new ResizeObserver(apply);
     ro.observe(pane);
     ro.observe(footer);
+    // Opening/closing a row or the tray changes the dock's CONTENT (not its own scrolled box), so watch the content too.
+    if (rowsEl) ro.observe(rowsEl);
+    const afterBox = root.querySelector<HTMLElement>(".chat-dock__after");
+    if (afterBox) ro.observe(afterBox);
     return () => ro.disconnect();
   }, []);
 
