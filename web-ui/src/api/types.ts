@@ -2286,6 +2286,12 @@ export interface FileStat {
   inRoot: boolean;
 }
 
+/** `GET .../commits` body. `basePinMissing` is set for a submodule whose base pin is not in its repo (omitted when false). */
+export interface CommitsResult {
+  commits: CommitLogEntry[];
+  basePinMissing?: boolean;
+}
+
 export interface CommitLogEntry {
   sha: string;
   shortSha: string;

@@ -1,14 +1,17 @@
 import { FileText } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ApiInstance } from "@/api";
-import type { ChangedPathEntry, CommitLogEntry, FileScope, PrStatus, SubmoduleInfo } from "@/api/types";
+import type { ChangedPathEntry, CommitLogEntry, FileScope, PrStatus } from "@/api/types";
 import { DockedListLayout } from "@/components/layout/DockedListLayout";
+import { VCS_LIST_DEFAULT_HEIGHT, VCS_LIST_DEFAULT_WIDTH } from "@/lib/layoutSizes";
 import { FilePreviewPane } from "@/components/layout/FilePreviewPane";
 import { ToolActionsHost } from "@/components/layout/TopActionsSlot";
 import { splitOwnCommits } from "@/components/tools/VcsCommitRow";
 import { VcsSubmodules } from "@/components/tools/VcsSubmodules";
-import { VcsCommitList } from "@/components/vcs/VcsCommitList";
+import { VcsEmptyState } from "@/components/vcs/VcsEmptyState";
 import { VcsSidebar } from "@/components/vcs/VcsSidebar";
+import { useSidebarLevel } from "@/components/vcs/useSidebarLevel";
+import { useSubmodules } from "@/components/vcs/useSubmodules";
 import { getShaFiles, setShaFiles, useVcsCacheStore, vcsKey } from "@/components/vcs/vcsCacheStore";
 import { VCS_PAGE_SIZE, useVcsCommits } from "@/components/vcs/useVcsCommits";
 import { HOST_PRIORITY } from "@/context/TopActionsContext";
@@ -41,8 +44,6 @@ interface VcsPanelProps {
   prStatus?: PrStatus | null;
 }
 
-type Level = "commit" | "list";
-
 interface CommitFiles {
   /** `${sha}|${submodule}`: the files belong to this commit only. */
   key: string;
@@ -58,59 +59,68 @@ function baseName(path: string): string {
 }
 
 /**
- * The VCS tab (tools-pane-rework B5). Nothing selected: the commit list fills the pane (its own header, the PR slot,
- * then the rows; submodules below). A commit selected: the list docks on the right as a two-level sidebar
- * (`commit` = details + files, `list` = the compact list with the open commit marked), the file preview stays in
- * the content column. Commit selection lives in the workspace store (`vcsSelectedCommitByWorktree`); the sidebar level
- * is local UI state here (Decision 7). Commit lists come from `vcsCacheStore`; per-sha file lists are cached there too.
+ * The VCS tab. ONE layout: `DockedListLayout` with the commit list always in the right dock. Nothing selected: the
+ * content column is `VcsEmptyState` and the dock shows the compact list (then the Submodules section). A commit
+ * selected: the dock flips to the two-level sidebar (`commit` = details + files, `list` = the compact list with the
+ * open commit marked) and the file preview fills the content column. The dock node is never re-keyed or moved, so
+ * opening the first commit does not remount it. Commit selection lives in the workspace store
+ * (`vcsSelectedCommitByWorktree`); the sidebar level is local UI state here (Decision 7). Commit lists come from
+ * `vcsCacheStore`; per-sha file lists are cached there too. Submodules have ONE fetch owner (`useSubmodules`) and
+ * their expansion state lives here (`useSubmoduleCommits`) so it survives open/Back.
  */
 export function VcsPanel({ api, worktreeId, baseBranch, scope = "worktree", prStatus = null }: VcsPanelProps) {
   const isProject = scope === "project";
   const selected = useWorkspaceStore((s) => s.vcsSelectedCommitByWorktree[worktreeId] ?? null);
   const setSelectedCommitStore = useWorkspaceStore((s) => s.setVcsSelectedCommit);
   const sidebarVisible = useWorkspaceStore((s) => s.vcsSidebarVisibleByWorktree[worktreeId] ?? true);
+  // The one visibility writer: the empty state's Show commits button forwards to it.
+  const setSidebarVisible = useWorkspaceStore((s) => s.setVcsSidebarVisible);
   const { listHostsGlobal, listHostsPane } = useToolsInset();
 
   const sha = selected?.sha ?? null;
   const sub = selected?.submodule;
 
-  const [level, setLevel] = useState<Level>("commit");
   // "since <base>" (true) / "all history" (false): the list's view option, owned here so the sidebar's older/newer
   // steps through the same list the user sees. Project scope never filters (see `VcsCommitList`).
   const [sinceMain, setSinceMain] = useState(true);
-  const [submodules, setSubmodules] = useState<SubmoduleInfo[]>([]);
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [files, setFiles] = useState<CommitFiles>(NO_FILES);
   const sidebarRef = useRef<HTMLDivElement>(null);
+  const showCommitsRef = useRef<HTMLButtonElement>(null);
+  const baseLabel = baseBranch || "main";
 
   const sinceMainEff = !isProject && sinceMain;
+  const submodulesState = useSubmodules(api, worktreeId, scope);
+  const submodules = submodulesState.list;
   const uninitializedPaths = useMemo(
     () => new Set(submodules.filter((s) => s.status === "uninitialized").map((s) => s.path)),
     [submodules],
   );
   const submoduleCommits = useSubmoduleCommits(api, worktreeId, scope, uninitializedPaths);
-  const { reset: resetSubmodules } = submoduleCommits;
+  const { reset: resetSubmodules, expandOnly: expandSubmodule, refresh: refreshSubmoduleCommits } = submoduleCommits;
+  const { refresh: refreshSubmodules, status: submodulesStatus } = submodulesState;
 
-  // A worktree switch resets to the "commit" view level, the since-main option and no open submodule rows.
+  // A worktree switch resets the since-main option and the open submodule rows (the level hook resets itself).
   useEffect(() => {
     setSinceMain(true);
-    setLevel("commit");
     resetSubmodules();
   }, [worktreeId, scope, resetSubmodules]);
 
-  // Submodules: best-effort, never gate the commit list.
+  // The open commit's submodule row expands itself (covers Back and a reload with a submodule commit open).
   useEffect(() => {
-    let live = true;
-    api
-      .listSubmodules(worktreeId, scope)
-      .catch(() => [] as SubmoduleInfo[])
-      .then((list) => {
-        if (live) setSubmodules(list);
-      });
-    return () => {
-      live = false;
-    };
-  }, [api, worktreeId, scope]);
+    if (sub && submodulesStatus === "ready") expandSubmodule(sub);
+  }, [sub, submodulesStatus, expandSubmodule]);
+
+  // A refetched submodule list (worktree:head, focus, refresh) also refreshes the logs of expanded rows.
+  const submoduleList = submodulesState.list;
+  const seenSubmoduleList = useRef(submoduleList);
+  useEffect(() => {
+    if (seenSubmoduleList.current === submoduleList) return;
+    const first = seenSubmoduleList.current.length === 0;
+    seenSubmoduleList.current = submoduleList;
+    // Not on the first load, and not on the reset to [] that a worktree switch does.
+    if (!first && submoduleList.length > 0) refreshSubmoduleCommits();
+  }, [submoduleList, refreshSubmoduleCommits]);
 
   // The open commit's changed files: per-sha cache first, else one fetch (then cached forever).
   useEffect(() => {
@@ -148,21 +158,6 @@ export function VcsPanel({ api, worktreeId, baseBranch, scope = "worktree", prSt
     };
   }, [api, worktreeId, scope, sha, sub]);
 
-  // Focus the first row of the sidebar when it opens or a commit is picked (the old commit view's rule).
-  useEffect(() => {
-    if (!sidebarVisible || sha === null) return;
-    const id = requestAnimationFrame(() => {
-      const el = sidebarRef.current;
-      (el?.querySelector<HTMLElement>("[tabindex='0']") ?? el?.querySelector<HTMLElement>("[tabindex]"))?.focus({
-        preventScroll: true,
-      });
-    });
-    return () => cancelAnimationFrame(id);
-  }, [sidebarVisible, sha]);
-
-  const currentFiles = files.key === `${sha}|${sub ?? ""}` ? files : NO_FILES;
-  const entries = currentFiles.entries;
-
   // The list the sidebar's older/newer steps through: the cached page in the open commit's scope.
   const navKey = vcsKey(scope, worktreeId, sub);
   const cachedEntry = useVcsCacheStore((s) => s.entries[navKey]);
@@ -171,65 +166,96 @@ export function VcsPanel({ api, worktreeId, baseBranch, scope = "worktree", prSt
       cachedEntry ? cachedEntry.commits.slice(0, cachedEntry.pageLimit > 0 ? cachedEntry.pageLimit : VCS_PAGE_SIZE) : [],
     [cachedEntry],
   );
+  const hasRows = useVcsCacheStore((s) => (s.entries[vcsKey(scope, worktreeId)]?.commits.length ?? 0) > 0);
+
+  // The level state machine and every focus move (dock show, open, Back) live in the hook.
+  const sidebarLevel = useSidebarLevel({
+    sha,
+    sub,
+    resetKey: `${worktreeId}|${scope}`,
+    sidebarRef,
+    sidebarVisible,
+    hasRows,
+    showCommitsRef,
+  });
+
+  const currentFiles = files.key === `${sha}|${sub ?? ""}` ? files : NO_FILES;
+  const entries = currentFiles.entries;
+
   const navList = useMemo(() => (sinceMainEff ? splitOwnCommits(pageCommits) : pageCommits), [pageCommits, sinceMainEff]);
+  // "since <base>" cannot be stepped for a submodule whose base pin this checkout does not have: no range, so
+  // older/newer are forced off (not just titled).
+  const pinMissing = !!sub && sinceMainEff && submodules.find((m) => m.path === sub)?.base?.kind === "missing";
+  const navDisabledReason = pinMissing ? `${baseLabel}'s pin missing: range unknown` : undefined;
   const idx = sha === null ? -1 : navList.findIndex((c) => c.sha === sha);
-  const canOlder = idx >= 0 && idx < navList.length - 1;
-  const canNewer = idx > 0;
+  const canOlder = !pinMissing && idx >= 0 && idx < navList.length - 1;
+  const canNewer = !pinMissing && idx > 0;
   const commitMeta = sha === null ? null : (pageCommits.find((c) => c.sha === sha) ?? null);
 
+  const { openCommit: noteOpen, up: levelUp, clear: levelClear, noteStep } = sidebarLevel;
   const openCommit = (nextSha: string, nextSub?: string) => {
-    setLevel("commit");
+    noteOpen();
     setSelectedCommitStore(worktreeId, nextSha, nextSub);
   };
   const step = (delta: 1 | -1) => {
     const next = navList[idx + delta];
-    if (next) setSelectedCommitStore(worktreeId, next.sha, sub);
+    if (!next) return;
+    noteStep(delta === 1 ? "older" : "newer");
+    setSelectedCommitStore(worktreeId, next.sha, sub);
   };
+  const clearSelection = useCallback(() => {
+    levelClear();
+    setSelectedCommitStore(worktreeId, null);
+  }, [worktreeId, setSelectedCommitStore, levelClear]);
+  // Live-region line: only after a user open/step (the hook goes quiet on Back, reload and worktree switch).
+  const announce =
+    sidebarLevel.announcing && sha !== null
+      ? idx >= 0
+        ? `Commit ${idx + 1} of ${navList.length}: ${commitMeta?.subject ?? ""}`
+        : `Commit ${sha.slice(0, 7)}`
+      : "";
+  const refreshAll = useCallback(() => {
+    refreshSubmodules();
+    refreshSubmoduleCommits();
+  }, [refreshSubmodules, refreshSubmoduleCommits]);
 
+  // One mount of the Submodules section, handed to the sidebar as the list's footer.
   const submodulesBlock = (
     <VcsSubmodules
+      status={submodulesState.status}
+      error={submodulesState.error}
+      onRetry={refreshSubmodules}
       submodules={submodules}
       states={submoduleCommits.byPath}
       onToggle={submoduleCommits.toggle}
       onLoadMore={submoduleCommits.loadMore}
+      onRetryCommits={submoduleCommits.retry}
       onOpenDiff={(nextSha, nextSub) => openCommit(nextSha, nextSub)}
-      diffFromMainEff={sinceMainEff}
+      sinceMainEff={sinceMainEff}
+      isProject={isProject}
+      baseLabel={baseLabel}
+      activePath={sub ?? null}
+      activeSha={sub ? sha : null}
+      onSwitchToAllHistory={() => setSinceMain(false)}
     />
   );
 
-  if (sha === null) {
-    return (
-      <div className="vcs-panel">
-        <VcsCommitList
-          key={`${scope}:${worktreeId}`}
-          api={api}
-          id={worktreeId}
-          scope={scope}
-          baseBranch={baseBranch}
-          prStatus={prStatus}
-          onOpen={(nextSha) => openCommit(nextSha)}
-          sinceMain={sinceMain}
-          onSinceMainChange={setSinceMain}
-          fullPane
-        />
-        {submodulesBlock}
-      </div>
-    );
-  }
-
   const fileIndex = selectedPath ? entries.findIndex((e) => e.path === selectedPath) : -1;
+  // The 35px bar is always there (it hosts the pane controls and the chip's reserve); its tab only while a file is open.
   const topbar = (
     <>
       <div className="files-topbar__tabs vcs-topbar__tabs">
-        <span className="files-topbar__tab vcs-topbar__file">
-          <FileText size={13} aria-hidden />
-          <span className="files-topbar__tab-name">{selectedPath ? baseName(selectedPath) : ""}</span>
-          {fileIndex >= 0 ? (
-            <span className="vcs-topbar__pos">
-              {fileIndex + 1} of {entries.length}
-            </span>
-          ) : null}
-        </span>
+        {sha !== null ? (
+          <span className="files-topbar__tab vcs-topbar__file">
+            <FileText size={13} aria-hidden />
+            <span className="files-topbar__tab-name">{selectedPath ? baseName(selectedPath) : ""}</span>
+            {fileIndex >= 0 ? (
+              <span className="vcs-topbar__pos">
+                {fileIndex + 1} of {entries.length}
+              </span>
+            ) : null}
+          </span>
+        ) : null}
       </div>
       {/* Same hosting rule as the Files bar: pane controls here unless the open list's header carries them. */}
       <ToolActionsHost
@@ -246,12 +272,21 @@ export function VcsPanel({ api, worktreeId, baseBranch, scope = "worktree", prSt
       handleLabel="commits"
       topbarClassName="vcs-topbar"
       topbar={topbar}
+      sizeKey="vcs"
+      defaultWidth={VCS_LIST_DEFAULT_WIDTH}
+      defaultHeight={VCS_LIST_DEFAULT_HEIGHT}
       list={
         <div ref={sidebarRef} className="vcs-sidebar">
-          <VcsCommitNavSource api={api} id={worktreeId} scope={scope} submodule={sub} />
+          {sha !== null ? <VcsCommitNavSource api={api} id={worktreeId} scope={scope} submodule={sub} /> : null}
           <VcsSidebar
-            level={level}
+            // With nothing open there is only the list; the dock itself is never re-keyed.
+            level={sidebarLevel.level}
+            tick={sidebarLevel.tick}
+            stepDir={sidebarLevel.stepDir}
+            announce={announce}
             activeSha={sha}
+            footer={submodulesBlock}
+            onClearSelection={clearSelection}
             list={{
               api,
               id: worktreeId,
@@ -261,6 +296,7 @@ export function VcsPanel({ api, worktreeId, baseBranch, scope = "worktree", prSt
               onOpen: (nextSha) => openCommit(nextSha),
               sinceMain,
               onSinceMainChange: setSinceMain,
+              onRefresh: refreshAll,
             }}
             detail={{
               api,
@@ -268,7 +304,7 @@ export function VcsPanel({ api, worktreeId, baseBranch, scope = "worktree", prSt
               scope,
               submodule: sub,
               commit: commitMeta,
-              sha,
+              sha: sha ?? "",
               entries,
               filesLoading: currentFiles.loading,
               filesError: currentFiles.error,
@@ -276,26 +312,36 @@ export function VcsPanel({ api, worktreeId, baseBranch, scope = "worktree", prSt
               onSelectPath: setSelectedPath,
               canOlder,
               canNewer,
+              navDisabledReason,
+              position: idx >= 0 ? { n: idx + 1, total: navList.length } : undefined,
               onOlder: () => step(1),
               onNewer: () => step(-1),
-              onUp: () => setLevel("list"),
+              onUp: levelUp,
             }}
           />
         </div>
       }
     >
-      <FilePreviewPane
-        api={api}
-        worktreeId={worktreeId}
-        scope={scope}
-        controlled={{
-          path: selectedPath,
-          scope: "commit",
-          commitSha: sha,
-          submodule: sub,
-          deleted: entries.find((e) => e.path === selectedPath)?.status === "D",
-        }}
-      />
+      {sha === null ? (
+        <VcsEmptyState
+          ref={showCommitsRef}
+          dockHidden={!sidebarVisible}
+          onShowCommits={() => setSidebarVisible(worktreeId, true)}
+        />
+      ) : (
+        <FilePreviewPane
+          api={api}
+          worktreeId={worktreeId}
+          scope={scope}
+          controlled={{
+            path: selectedPath,
+            scope: "commit",
+            commitSha: sha,
+            submodule: sub,
+            deleted: entries.find((e) => e.path === selectedPath)?.status === "D",
+          }}
+        />
+      )}
     </DockedListLayout>
   );
 }

@@ -1,7 +1,10 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DockedListLayout, desktopListWidth } from "./DockedListLayout";
 import { DEFAULT_WORKTREE_LAYOUT, useWorkspaceStore } from "@/hooks/useStore";
+
+const mobile = vi.hoisted(() => ({ on: false }));
+vi.mock("@/hooks/useIsMobile", () => ({ useIsMobile: () => mobile.on, MOBILE_QUERY: "(max-width: 768px)" }));
 
 function mockPaneRect(width: number, height = 400) {
   return vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
@@ -54,5 +57,87 @@ describe("DockedListLayout on a narrow desktop pane (W1-02)", () => {
     const { container } = renderLayout();
     const pane = container.querySelector(".files-panel") as HTMLElement;
     expect(pane.style.getPropertyValue("--list-pane-w")).toBe("300px");
+  });
+});
+
+describe("DockedListLayout sizeKey", () => {
+  beforeEach(() => {
+    mobile.on = false;
+    useWorkspaceStore.setState({
+      layoutByWorktree: { "wt-1": { ...DEFAULT_WORKTREE_LAYOUT, masterDetailVertical: false } },
+      filesLeftPaneWidthByWorktree: {},
+      filesLeftPaneHeightByWorktree: {},
+      listSizeByContext: {},
+    });
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  function renderKeyed(sizeKey?: string, vertical = false) {
+    useWorkspaceStore.setState({
+      layoutByWorktree: { "wt-1": { ...DEFAULT_WORKTREE_LAYOUT, masterDetailVertical: vertical } },
+    });
+    return render(
+      <DockedListLayout
+        wt="wt-1"
+        open
+        topbar={<span>bar</span>}
+        list={<span>list</span>}
+        handleLabel="commits"
+        sizeKey={sizeKey}
+        defaultWidth={sizeKey ? 280 : undefined}
+        defaultHeight={sizeKey ? 200 : undefined}
+      >
+        <span>content</span>
+      </DockedListLayout>,
+    );
+  }
+  const widthVar = (c: HTMLElement) =>
+    (c.querySelector(".files-panel") as HTMLElement).style.getPropertyValue("--list-pane-w");
+  const heightVar = (c: HTMLElement) =>
+    (c.querySelector(".files-panel") as HTMLElement).style.getPropertyValue("--list-pane-h");
+
+  it("omitted key reads the Files default and writes the Files fields", () => {
+    mockPaneRect(1000);
+    const { container } = renderKeyed();
+    expect(widthVar(container)).toBe("240px");
+    fireEvent.keyDown(screen.getByRole("separator"), { key: "ArrowLeft" });
+    const st = useWorkspaceStore.getState();
+    expect(st.filesLeftPaneWidthByWorktree["wt-1"]).toBe(250);
+    expect(st.listSizeByContext).toEqual({});
+  });
+
+  it("sizeKey=vcs uses its own default, persists in listSizeByContext and leaves Files alone", () => {
+    mockPaneRect(1000);
+    const { container } = renderKeyed("vcs");
+    expect(widthVar(container)).toBe("280px");
+    fireEvent.keyDown(screen.getByRole("separator"), { key: "ArrowLeft" });
+    const st = useWorkspaceStore.getState();
+    expect(st.listSizeByContext["wt-1|vcs"]).toEqual({ w: 290 });
+    expect(st.filesLeftPaneWidthByWorktree).toEqual({});
+  });
+
+  it("a stored Files width never leaks into the vcs dock", () => {
+    mockPaneRect(1000);
+    useWorkspaceStore.setState({ filesLeftPaneWidthByWorktree: { "wt-1": 400 } });
+    const { container } = renderKeyed("vcs");
+    expect(widthVar(container)).toBe("280px");
+  });
+
+  it("width and height persist independently (stacked writes h only)", () => {
+    mockPaneRect(1000, 800);
+    useWorkspaceStore.setState({ listSizeByContext: { "wt-1|vcs": { w: 300 } } });
+    const { container } = renderKeyed("vcs", true);
+    expect(heightVar(container)).toBe("200px");
+    fireEvent.keyDown(screen.getByRole("separator"), { key: "ArrowDown" });
+    expect(useWorkspaceStore.getState().listSizeByContext["wt-1|vcs"]).toEqual({ w: 300, h: 210 });
+  });
+
+  it("overlay carries --open and --stacked classes", () => {
+    mockPaneRect(1000);
+    const { container } = renderKeyed("vcs", true);
+    const overlay = container.querySelector(".files-left-pane-overlay") as HTMLElement;
+    expect(overlay.classList.contains("files-left-pane-overlay--open")).toBe(true);
+    expect(overlay.classList.contains("files-left-pane-overlay--stacked")).toBe(true);
+    expect(overlay.style.background).toBe("");
   });
 });

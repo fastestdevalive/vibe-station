@@ -48,9 +48,7 @@ export function FilesLeftRail({ worktreeId }: FilesLeftRailProps) {
   const fileTreeVisible = useWorkspaceStore((s) => s.fileTreeVisible);
   const toggleFileTree = useWorkspaceStore((s) => s.toggleFileTree);
   const closeFilesLeftPane = useWorkspaceStore((s) => s.closeFilesLeftPane);
-  // VCS rail-icon toggle state (Revision 4): scoped to "a commit is open + its
-  // changed-file sidebar is visible", independent of the Files rail-mode state.
-  const vcsSelectedCommitSha = useWorkspaceStore((s) => s.vcsSelectedCommitByWorktree[worktreeId] ?? null);
+  // The VCS icon's dock visibility, independent of the Files rail-mode state.
   const vcsSidebarVisible = useWorkspaceStore((s) => s.vcsSidebarVisibleByWorktree[worktreeId] ?? true);
   const setVcsSidebarVisible = useWorkspaceStore((s) => s.setVcsSidebarVisible);
 
@@ -77,22 +75,18 @@ export function FilesLeftRail({ worktreeId }: FilesLeftRailProps) {
   };
 
   const isVcsActive = effectiveTab === "vcs";
-  const isVcsCommitOpen = !!vcsSelectedCommitSha;
-  // The VCS icon is a plain active-tool selector in State A (no commit open,
-  // `aria-pressed` = VCS tab active), but becomes an open/closed toggle once a
-  // commit is open (State B/C, `aria-pressed` = changed-file sidebar visible).
-  const vcsPressed = isVcsActive && (!isVcsCommitOpen || vcsSidebarVisible);
+  // Selects the VCS tab; when already there it toggles the commit dock like the Files icons do. Pressed = the VCS
+  // tab is active (as for a Files mode, independent of the dock being open).
+  const vcsPressed = isVcsActive;
 
   const handleVcsClick = () => {
     if (effectiveTab !== "vcs") {
       setToolPanelTab("vcs");
       return;
     }
-    // Already on VCS: with a commit open the rail icon toggles its changed-file
-    // sidebar (State B ↔ C); with no commit open (State A) it's a no-op.
-    if (isVcsCommitOpen) {
-      setVcsSidebarVisible(worktreeId, !vcsSidebarVisible);
-    }
+    // Already on VCS: the icon opens / closes the commit dock exactly like the Files icons, with or without a
+    // commit open (the dock slides away; the content column reflows).
+    setVcsSidebarVisible(worktreeId, !vcsSidebarVisible);
   };
 
   return (
@@ -169,9 +163,9 @@ export function FilesLeftRail({ worktreeId }: FilesLeftRailProps) {
 
         <button
           type="button"
-          aria-label={isVcsActive && isVcsCommitOpen ? "Toggle changed files" : "Version Control"}
+          aria-label="Version Control"
           aria-pressed={vcsPressed}
-          title={isVcsActive && isVcsCommitOpen ? "Toggle changed files" : "Version Control"}
+          title="Version Control"
           className={`files-left-rail__btn${vcsPressed ? " files-left-rail__btn--active" : ""}`}
           onClick={handleVcsClick}
         >

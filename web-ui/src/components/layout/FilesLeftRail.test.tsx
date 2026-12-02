@@ -99,7 +99,7 @@ describe("FilesLeftRail", () => {
       expect(vcsBtn).toHaveAttribute("aria-pressed", "true");
     });
 
-    it("VCS icon becomes a sidebar toggle once a commit is open (State B ↔ C)", async () => {
+    it("VCS icon toggles the commit dock with a commit open", async () => {
       const user = userEvent.setup();
       useWorkspaceStore.setState({
         layoutByWorktree: {
@@ -110,7 +110,7 @@ describe("FilesLeftRail", () => {
       });
       render(<FilesLeftRail worktreeId={WT} />);
 
-      const vcsBtn = screen.getByRole("button", { name: "Toggle changed files" });
+      const vcsBtn = screen.getByRole("button", { name: "Version Control" });
       // Sidebar visible (State B) → pressed
       expect(vcsBtn).toHaveAttribute("aria-pressed", "true");
 
@@ -124,7 +124,7 @@ describe("FilesLeftRail", () => {
       expect(useWorkspaceStore.getState().vcsSidebarVisibleByWorktree[WT]).toBe(true);
     });
 
-    it("VCS icon is a plain no-op radio in State A (no commit open)", async () => {
+    it("VCS icon toggles the commit dock with no commit open, like the Files icons", async () => {
       const user = userEvent.setup();
       useWorkspaceStore.setState({
         layoutByWorktree: {
@@ -137,10 +137,14 @@ describe("FilesLeftRail", () => {
       const vcsBtn = screen.getByRole("button", { name: "Version Control" });
       expect(vcsBtn).toHaveAttribute("aria-pressed", "true");
 
-      // Tapping again in State A is a no-op — stays on VCS, sidebar concept unused.
+      // Tapping again closes the dock (and raises the shared transition hint); the tab stays VCS and the icon stays active.
       await user.click(vcsBtn);
       expect(useWorkspaceStore.getState().layoutByWorktree[WT]?.toolPanelTab).toBe("vcs");
-      expect(useWorkspaceStore.getState().vcsSidebarVisibleByWorktree[WT]).toBeUndefined();
+      expect(useWorkspaceStore.getState().vcsSidebarVisibleByWorktree[WT]).toBe(false);
+      expect(useWorkspaceStore.getState().layoutTransitionHint).toBe("files");
+      expect(vcsBtn).toHaveAttribute("aria-pressed", "true");
+      await user.click(vcsBtn);
+      expect(useWorkspaceStore.getState().vcsSidebarVisibleByWorktree[WT]).toBe(true);
     });
   });
 

@@ -6,8 +6,8 @@ export interface RailHeaderProps {
   /** Files-pane mode of this header (`host="mode"`). Ignored for `host="tool"`. */
   mode?: ListHeaderMode;
   /** `mode`: `ModeHeaderActionsHost` (the list shares the pane with a Files bar). `tool`: plain `ToolActionsHost`
-   *  (a full-pane list, e.g. the VCS commit list when no commit is picked). The host is always the LAST child. */
-  host?: "mode" | "tool";
+   *  (a full-pane list). `none`: an inert (off-screen) header registers no host, so the visible one wins the chip reserve. The host is always the LAST child. */
+  host?: "mode" | "tool" | "none";
   /** Legacy class kept so existing height / gutter rules (`workspace.css`, `artifacts.css`) keep applying. */
   className?: string;
   /** Identity: a title with a muted count, or a view switch. Truncates last. */
@@ -35,7 +35,7 @@ export function RailHeader({ mode, host = "mode", className, left, right }: Rail
       <div className="rail-header__left">{left}</div>
       <span className="rail-header__sp" aria-hidden />
       {right ? <div className="rail-header__right">{right}</div> : null}
-      {host === "tool" || mode === undefined ? <ToolActionsHost /> : <ModeHeaderActionsHost mode={mode} />}
+      {host === "none" ? null : host === "tool" || mode === undefined ? <ToolActionsHost /> : <ModeHeaderActionsHost mode={mode} />}
     </div>
   );
 }

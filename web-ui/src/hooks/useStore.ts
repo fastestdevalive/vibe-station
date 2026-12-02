@@ -358,6 +358,9 @@ export interface WorkspaceState {
   filesLeftPaneWidthByWorktree: Record<string, number>;
   /** Left-pane height (in pixels) for the Files tool stacked overlay, per worktree/direct-context. Defaults to 240. */
   filesLeftPaneHeightByWorktree: Record<string, number>;
+  /** Persisted size of any OTHER docked list (VCS commits, ...), keyed `${contextId}|${sizeKey}`. The Files list keeps
+   *  its own fields above (never renamed or repurposed). A missing entry means the list's own default. */
+  listSizeByContext: Record<string, { w?: number; h?: number }>;
   /** Pending references query handed from hover tooltip's "Find references" button to ReferencesPanel */
   pendingReferencesQuery: PendingReferencesQuery | null;
   /** Consumed (read-once) by the matching context's SearchPanel. */
@@ -508,6 +511,8 @@ export interface WorkspaceState {
   setFilesLeftPaneWidth: (worktreeId: string, width: number) => void;
   /** Set the Files tool's left-pane stacked overlay height (in pixels) for the given resolved context id. */
   setFilesLeftPaneHeight: (worktreeId: string, height: number) => void;
+  /** Writes a non-Files docked list's width and/or height (merged into its `${wt}|${key}` entry). */
+  setListSize: (worktreeId: string, key: string, patch: { w?: number; h?: number }) => void;
   /** Set or clear the pending references query */
   setPendingReferencesQuery: (query: PendingReferencesQuery | null) => void;
   /** Reveal the References panel: sets toolPanelVisible, toolPanelTab="files",
@@ -902,6 +907,7 @@ const initial = {
   filesLeftPaneMode: {} as Record<string, FilesLeftPaneMode>,
   filesLeftPaneWidthByWorktree: {} as Record<string, number>,
   filesLeftPaneHeightByWorktree: {} as Record<string, number>,
+  listSizeByContext: {} as Record<string, { w?: number; h?: number }>,
   pendingReferencesQuery: null as PendingReferencesQuery | null,
   pendingTextSearch: null as PendingTextSearch | null,
   searchFocusSeq: {} as Record<string, number>,
@@ -1711,11 +1717,8 @@ export const useWorkspaceStore = create<WorkspaceState>()(
               ...s.vcsSelectedCommitByWorktree,
               [worktreeId]: sha === null ? null : { sha, submodule },
             },
-            // Opening a commit (sha != null) defaults its changed-file sidebar
-            // to visible (State B). While the commit stays open the rail icon
-            // toggles this flag independently (State B ↔ C) without ever
-            // re-selecting the commit; clearing to null (back to the list,
-            // State A) just leaves the flag for the next open.
+            // Opening a commit (sha != null) makes sure the commit dock is visible. The rail icon / Ctrl+E
+            // toggle the flag independently without re-selecting the commit; clearing to null leaves it as is.
             ...(sha
               ? {
                   vcsSidebarVisibleByWorktree: {
@@ -1725,13 +1728,17 @@ export const useWorkspaceStore = create<WorkspaceState>()(
                 }
               : {}),
           })),
+        // An explicit toggle like `toggleFileTree`: raises the "files" hint so the content column's padding
+        // animates when the dock opens / slides away.
         setVcsSidebarVisible: (worktreeId, visible) =>
-          set((s) => ({
-            vcsSidebarVisibleByWorktree: {
-              ...s.vcsSidebarVisibleByWorktree,
-              [worktreeId]: visible,
-            },
-          })),
+          set((s) =>
+            withTransitionHint("files", {
+              vcsSidebarVisibleByWorktree: {
+                ...s.vcsSidebarVisibleByWorktree,
+                [worktreeId]: visible,
+              },
+            }),
+          ),
         setFileScroll: (worktreeId, filePath, scrollTop) =>
           set((s) => ({
             fileScrollByKey: { ...s.fileScrollByKey, [`${worktreeId}:${filePath}`]: scrollTop },
@@ -1768,6 +1775,11 @@ export const useWorkspaceStore = create<WorkspaceState>()(
           set((s) => ({
             filesLeftPaneHeightByWorktree: { ...s.filesLeftPaneHeightByWorktree, [worktreeId]: height },
           })),
+        setListSize: (worktreeId, key, patch) =>
+          set((s) => {
+            const k = `${worktreeId}|${key}`;
+            return { listSizeByContext: { ...s.listSizeByContext, [k]: { ...s.listSizeByContext[k], ...patch } } };
+          }),
         setPendingReferencesQuery: (query) =>
           set({ pendingReferencesQuery: query }),
         revealReferences: (layoutKey, query) =>
@@ -2519,6 +2531,8 @@ export const useWorkspaceStore = create<WorkspaceState>()(
         filesLeftPaneMode: s.filesLeftPaneMode,
         filesLeftPaneWidthByWorktree: s.filesLeftPaneWidthByWorktree,
         filesLeftPaneHeightByWorktree: s.filesLeftPaneHeightByWorktree,
+        // New field: no `version` bump / migrate needed (a blob without it shallow-merges to the `{}` default).
+        listSizeByContext: s.listSizeByContext,
         previewFontScale: s.previewFontScale,
         previewFontScaleByWorktree: s.previewFontScaleByWorktree,
         fileTreeVisible: s.fileTreeVisible,

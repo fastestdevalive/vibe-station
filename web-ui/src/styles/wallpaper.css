@@ -166,7 +166,7 @@
    docked list side (Files tree, VCS commit list) is ONE chrome-alpha surface with
    blur, exactly like the sidebar — the DockedListLayout overlay paints it and
    every layer inside it is transparent. An OPEN file stays on its own opaque
-   --bg-primary (the generic `.pane` / `.vcs-panel` rules), so code, diffs and the
+   --bg-primary (the generic `.pane` / `.vcs-empty` rules), so code, diffs and the
    terminal are untouched. Every menu these hosts can open is portaled
    (ArtifactPopover — row context menus and the agent picker — WorkspaceActions'
    "..." menu, the tab strip's reset menu), so the overlay's backdrop-filter traps
@@ -175,9 +175,9 @@
 :root[data-wallpaper="on"] .pane.pane-stack:has(> .empty-state) {
   background: transparent;
 }
-/* DockedListLayout sets this inline; the wallpaper override has to outrank it. */
+/* The overlay's own class paints --bg-elevated; the wallpaper override replaces it (!important kept for any inline style). */
 :root[data-wallpaper="on"] .files-left-pane-overlay {
-  background: color-mix(in srgb, var(--bg-sidebar-secondary) var(--wp-chrome-alpha), transparent) !important;
+  background: color-mix(in srgb, var(--bg-elevated) var(--wp-chrome-alpha), transparent) !important;
   backdrop-filter: blur(var(--wp-blur-chrome));
   -webkit-backdrop-filter: blur(var(--wp-blur-chrome));
 }
@@ -185,7 +185,8 @@
 :root[data-wallpaper="on"] .files-left-pane,
 :root[data-wallpaper="on"] .files-left-pane__body,
 :root[data-wallpaper="on"] .files-left-pane .pane,
-:root[data-wallpaper="on"] .vcs-sidebar {
+:root[data-wallpaper="on"] .vcs-sidebar,
+:root[data-wallpaper="on"] .vcs-sidebar__level {
   background: transparent;
 }
 :root[data-wallpaper="on"] .files-topbar,

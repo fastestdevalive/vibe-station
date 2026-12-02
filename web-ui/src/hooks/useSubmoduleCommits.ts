@@ -136,6 +136,29 @@ export function useSubmoduleCommits(
     [loadFor],
   );
 
+  /** Idempotent expand (auto-expand of the submodule whose commit is open): never collapses; fetches lazily. */
+  const expandOnly = useCallback(
+    (path: string) => {
+      const cur = byPathRef.current[path];
+      if (cur?.expanded) return;
+      toggle(path);
+    },
+    [toggle],
+  );
+
+  /** Retry one submodule's failed first page, inside its own row. */
+  const retry = useCallback(
+    (path: string) => {
+      if (uninitializedPaths.has(path)) return;
+      setByPath((prev) => ({
+        ...prev,
+        [path]: { ...(prev[path] ?? INITIAL_STATE), expanded: true, loading: true, error: null, loadMoreError: null },
+      }));
+      void loadFor(path, PAGE_SIZE, "initial");
+    },
+    [loadFor, uninitializedPaths],
+  );
+
   /** Collapse every submodule row (worktree change). */
   const reset = useCallback(() => {
     generation.current += 1;
@@ -160,5 +183,5 @@ export function useSubmoduleCommits(
     }
   }, [loadFor, uninitializedPaths]);
 
-  return { byPath, toggle, loadMore, reset, refresh };
+  return { byPath, toggle, expandOnly, loadMore, retry, reset, refresh };
 }

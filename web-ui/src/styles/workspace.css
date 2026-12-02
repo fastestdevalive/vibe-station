@@ -7666,20 +7666,60 @@ button.dashboard-card {
 }
 
 /* ── VCS tool: vertical commit graph, most-recent first ─────────────────────── */
-.vcs-panel {
-  flex: 1;
-  min-height: 0;
+/* Content column while no commit is open (the commit list is always docked on the right). */
+.vcs-empty {
+  position: relative;
   display: flex;
+  flex: 1;
   flex-direction: column;
-  /* The commit list is a full content page, not a side panel -- content
-     background. (The commit view's own side panel stays secondary.) */
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  height: 100%;
+  padding: var(--space-6);
   background: var(--bg-primary);
+  color: var(--fg-secondary);
+  font-size: var(--fs-ui);
+  text-align: center;
 }
-
-.vcs-panel .vcs-topbar {
-  background: var(--bg-primary);
+.vcs-empty__icon {
+  color: var(--fg-secondary);
 }
-
+.vcs-empty__title {
+  color: var(--fg-primary);
+  font-size: var(--fs-title);
+  line-height: var(--lh-title);
+  font-weight: 600;
+  letter-spacing: var(--ls-title);
+}
+.vcs-empty__hint {
+  font-size: var(--fs-meta);
+  color: var(--fg-secondary);
+}
+.vcs-empty__show {
+  margin-top: var(--space-2);
+  padding: var(--space-1) var(--space-3);
+  border: var(--border-width) solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  color: var(--fg-primary);
+  font: inherit;
+  font-size: var(--fs-meta);
+  cursor: pointer;
+  transition:
+    background-color var(--dur-press) var(--ease-out),
+    color var(--dur-press) var(--ease-out);
+}
+.vcs-empty__show:hover {
+  background: var(--bg-hover);
+}
+.vcs-empty__show:active {
+  background: var(--bg-active);
+}
+.vcs-empty__show:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 1px var(--accent);
+}
 .vcs-panel__spin {
   animation: vcs-spin 0.8s linear infinite;
 }
@@ -7792,6 +7832,22 @@ button.dashboard-card {
  * button — see VcsPanel.tsx CommitRow). Hover/focus treatment mirrors the
  * icon-button convention used by `.project-plus-menu .menu-pop__item`. */
 /* VCS list (tools-pane-rework B5): whole-row buttons, the PR slot, skeleton, refresh bar. Tokens only. */
+/* Count pill: --bg-active fill (visible in light themes), --fg-secondary text. */
+.vcs-list__head .rail-header__count,
+.vcs-submodules__count,
+.vcs-commit-detail__count {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: var(--radius-full);
+  background: var(--bg-active);
+  color: var(--fg-secondary);
+  font: 500 var(--fs-micro) / 1 var(--font-ui);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+  text-transform: none;
+}
 .vcs-list-pane {
   display: flex;
   flex-direction: column;
@@ -7809,32 +7865,91 @@ button.dashboard-card {
   padding: 0;
 }
 .vcs-row {
-  border-bottom: var(--border-width) solid var(--border-subtle);
+  /* Timeline rail: a linear line + node (merges draw straight). The ring masks the line under the node. */
+  --rx: 14px;
+  --ring: var(--bg-elevated);
+  position: relative;
+}
+.vcs-row:hover {
+  --ring: var(--bg-hover);
+}
+.vcs-row--active {
+  --ring: var(--bg-active);
+}
+.vcs-row::after {
+  content: "";
+  position: absolute;
+  left: var(--rx);
+  top: 17px;
+  bottom: -17px;
+  border-left: 1px solid var(--border-strong);
+}
+.vcs-row:has(+ :not(.vcs-row)):not(.vcs-row--skeleton)::after,
+.vcs-row:last-child::after {
+  display: none;
+}
+.vcs-row::before {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  left: calc(var(--rx) - 3px);
+  top: 14px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  box-sizing: border-box;
+  background: var(--fg-secondary);
+  box-shadow: 0 0 0 2px var(--ring);
+}
+.vcs-row--active::before {
+  left: calc(var(--rx) - 4px);
+  top: 13px;
+  width: 9px;
+  height: 9px;
+  background: var(--fg-primary);
+}
+.vcs-row--skeleton::before,
+.vcs-row--skeleton::after {
+  display: none;
 }
 .vcs-row__btn {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   column-gap: var(--space-2);
-  row-gap: 2px;
+  row-gap: 3px;
   align-items: baseline;
   width: 100%;
-  padding: var(--space-2) var(--space-3);
+  padding: 8px 10px 8px 28px;
   border: none;
   background: transparent;
   color: var(--fg-primary);
   font: inherit;
   text-align: left;
   cursor: pointer;
+  transition:
+    background-color var(--dur-press) var(--ease-out),
+    color var(--dur-press) var(--ease-out);
 }
 .vcs-row__btn:hover {
   background: var(--bg-hover);
 }
-.vcs-row__btn:focus-visible {
-  outline: 1px solid var(--border-strong);
-  outline-offset: -1px;
+.vcs-row__btn:active {
+  background: var(--bg-active);
 }
+/* The ring shows on keyboard focus only (a click never leaves a ring). */
+.vcs-row__btn:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+/* One open marker (2px inset), shared with the open commit block, file row and submodule row. */
 .vcs-row--active > .vcs-row__btn {
   background: var(--bg-active);
+  box-shadow: inset 2px 0 0 var(--fg-primary);
+}
+.vcs-row--active > .vcs-row__btn:focus-visible {
+  box-shadow:
+    inset 2px 0 0 var(--fg-primary),
+    inset 0 0 0 1px var(--accent);
 }
 .vcs-row__subject {
   grid-column: 1;
@@ -7843,17 +7958,20 @@ button.dashboard-card {
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: var(--fs-ui);
+  font-weight: 500;
+  line-height: 18px;
 }
 .vcs-row__meta {
   grid-column: 1;
   display: flex;
   align-items: center;
-  gap: var(--space-1);
+  gap: 5px;
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;
-  font-size: var(--font-size-xs);
-  color: var(--fg-muted);
+  font-size: var(--fs-meta);
+  line-height: 16px;
+  color: var(--fg-secondary);
 }
 .vcs-row__author {
   overflow: hidden;
@@ -7861,6 +7979,7 @@ button.dashboard-card {
 }
 .vcs-row__sha {
   font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
 }
 .vcs-row__stats {
   grid-column: 2;
@@ -7868,14 +7987,15 @@ button.dashboard-card {
   display: inline-flex;
   gap: var(--space-1);
   font-family: var(--font-mono);
-  font-size: var(--font-size-xs);
+  font-size: var(--fs-meta);
   white-space: nowrap;
 }
+/* + and - are mixed toward --fg-primary so they pass 4.5:1 on the open row in both themes. */
 .vcs-row__add {
-  color: var(--fg-success);
+  color: color-mix(in srgb, var(--fg-success) 85%, var(--fg-primary));
 }
 .vcs-row__del {
-  color: var(--fg-danger);
+  color: color-mix(in srgb, var(--fg-danger) 85%, var(--fg-primary));
 }
 /* A commit that appeared since the last paint: a brief tint that fades (no animation under reduced motion). */
 .vcs-row--new {
@@ -7895,10 +8015,35 @@ button.dashboard-card {
   }
 }
 .vcs-list__divider {
-  padding: var(--space-1) var(--space-3);
-  font-size: var(--font-size-xs);
-  color: var(--fg-muted);
+  --rx: 14px;
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 26px;
+  padding-left: 28px;
+  font: 500 var(--fs-micro) / 1 var(--font-ui);
+  color: var(--fg-secondary);
   border-bottom: var(--border-width) solid var(--border-subtle);
+}
+.vcs-list__divider::before {
+  content: "";
+  position: absolute;
+  left: var(--rx);
+  top: 0;
+  bottom: 0;
+  border-left: 1px dashed var(--border-strong);
+}
+/* Rows after the divider are upstream commits: dashed rail, hollow node, quieter subject. */
+.vcs-list__divider ~ .vcs-row::after {
+  border-left-style: dashed;
+}
+.vcs-list__divider ~ .vcs-row::before {
+  background: var(--ring);
+  border: 1.5px solid var(--fg-secondary);
+}
+.vcs-list__divider ~ .vcs-row .vcs-row__subject {
+  font-weight: 400;
+  color: var(--fg-secondary);
 }
 .vcs-row--skeleton {
   display: flex;
@@ -7942,15 +8087,23 @@ button.dashboard-card {
 }
 
 /* Docked two-level sidebar (level "commit": details + files; level "list": compact rows). */
+/* The dock overlay owns the surface (incl. wallpaper mode): the sidebar and its levels paint nothing. */
 .vcs-sidebar {
-  display: flex;
-  flex-direction: column;
+  position: relative;
+  flex: 1;
   height: 100%;
   min-height: 0;
   min-width: 0;
-  background: var(--bg-sidebar-secondary);
+  overflow: hidden;
+  background: transparent;
+}
+.vcs-sidebar__stage {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
 }
 .vcs-commit-detail {
+  container: vcs-detail / inline-size;
   display: flex;
   flex-direction: column;
   flex: 1;
@@ -7960,78 +8113,360 @@ button.dashboard-card {
 }
 .vcs-commit-detail__up {
   flex: none;
-  padding: 0 var(--space-1);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px 0 4px;
   border: none;
+  border-radius: var(--radius-sm);
   background: transparent;
-  color: var(--fg-secondary);
+  color: var(--fg-primary);
   font: inherit;
   font-size: var(--fs-ui);
+  font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
+  transition:
+    background-color var(--dur-press) var(--ease-out),
+    color var(--dur-press) var(--ease-out);
 }
-.vcs-commit-detail__body {
+.vcs-commit-detail__up:hover {
+  background: var(--bg-hover);
+}
+.vcs-commit-detail__up:active {
+  background: var(--bg-active);
+}
+.vcs-commit-detail__up:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.vcs-commit-detail__pos {
+  color: var(--fg-secondary);
+  font-size: var(--fs-meta);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+/* Docks under 260px: the back control drops its position; the stepper stays. */
+@container vcs-detail (max-width: 259px) {
+  .vcs-commit-detail__pos {
+    display: none;
+  }
+}
+/* Newer / older as one bordered pair (newer first). Disabled ends stay focusable (`aria-disabled`). */
+.vcs-stepper {
+  display: inline-flex;
+  flex: none;
+  border: var(--border-width) solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+.vcs-stepper .rail-header__ib {
+  width: 24px;
+  height: 22px;
+  border-radius: 0;
+}
+.vcs-stepper .rail-header__ib + .rail-header__ib {
+  border-left: var(--border-width) solid var(--border-strong);
+}
+.vcs-stepper .rail-header__ib[aria-disabled="true"] {
+  color: var(--fg-faint);
+  cursor: default;
+}
+.vcs-stepper .rail-header__ib[aria-disabled="true"]:hover {
+  background: transparent;
+}
+.vcs-stepper .rail-header__ib:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+/* Two stacked levels; only transform/opacity animate (no layout). `visibility` flips per-property: the incoming
+   level turns visible at once (focus can land on it), the outgoing one turns hidden after its fade. */
+.vcs-sidebar__level {
+  position: absolute;
+  inset: 0;
   display: flex;
-  flex: 1;
   flex-direction: column;
-  gap: var(--space-2);
   min-height: 0;
-  padding: var(--space-2) var(--space-3);
-  overflow-y: auto;
+  min-width: 0;
+  background: transparent;
+  transition-property: transform, opacity, visibility;
+  transition-timing-function: var(--ease-out), var(--ease-out), linear;
+}
+/* Visible state (also the Back "incoming" list): no delay, so a mid-push reverse never hitches. */
+.vcs-sidebar__stage[data-level="list"] > .vcs-sidebar__level--list {
+  transform: none;
+  opacity: 1;
+  visibility: visible;
+  transition-duration: var(--dur-back-in), var(--dur-back-in), 0s;
+  transition-delay: 0s, 0s, 0s;
+}
+.vcs-sidebar__stage[data-level="commit"] > .vcs-sidebar__level--commit {
+  transform: none;
+  opacity: 1;
+  visibility: visible;
+  transition-duration: var(--dur-push-in), var(--dur-push-in), 0s;
+  transition-delay: 20ms, 20ms, 0s;
+}
+/* Hidden states: slide away, then drop out of hit-testing / tab order once the fade is done. */
+.vcs-sidebar__stage[data-level="commit"] > .vcs-sidebar__level--list {
+  transform: translateX(-24px);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition-duration: var(--dur-push), var(--dur-push), 0s;
+  transition-delay: 0s, 0s, var(--dur-push);
+}
+.vcs-sidebar__stage[data-level="list"] > .vcs-sidebar__level--commit {
+  transform: translateX(24px);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition-duration: var(--dur-back-out), var(--dur-back-out), 0s;
+  transition-delay: 0s, 0s, var(--dur-back-out);
+}
+[dir="rtl"] .vcs-sidebar__stage[data-level="commit"] > .vcs-sidebar__level--list {
+  transform: translateX(24px);
+}
+[dir="rtl"] .vcs-sidebar__stage[data-level="list"] > .vcs-sidebar__level--commit {
+  transform: translateX(-24px);
+}
+/* Reduced motion and phones: opacity only (no slide). */
+@media (prefers-reduced-motion: reduce) {
+  .vcs-sidebar__stage > .vcs-sidebar__level {
+    transform: none !important;
+    transition-property: opacity, visibility;
+    transition-duration: var(--dur-reduced), 0s;
+    transition-delay: 0s, 0s;
+  }
+  .vcs-sidebar__stage[data-level="commit"] > .vcs-sidebar__level--list,
+  .vcs-sidebar__stage[data-level="list"] > .vcs-sidebar__level--commit {
+    transition-delay: 0s, var(--dur-reduced);
+  }
+}
+/* Same width as MOBILE_QUERY (hooks/useIsMobile.ts). */
+@media (max-width: 768px) {
+  .vcs-sidebar__stage > .vcs-sidebar__level {
+    transform: none !important;
+    transition-property: opacity, visibility;
+    transition-duration: var(--dur-press), 0s;
+    transition-delay: 0s, 0s;
+  }
+  .vcs-sidebar__stage[data-level="commit"] > .vcs-sidebar__level--list,
+  .vcs-sidebar__stage[data-level="list"] > .vcs-sidebar__level--commit {
+    transition-delay: 0s, var(--dur-press);
+  }
+}
+/* Stepping older/newer: the same detail DOM re-renders; the fade restarts by alternating the keyframe name. */
+.vcs-sidebar__stage[data-tick="0"] .vcs-commit-detail__block,
+.vcs-sidebar__stage[data-tick="0"] .vcs-commit-detail__files {
+  animation: vcs-step-in-a var(--dur-step) var(--ease-out);
+}
+.vcs-sidebar__stage[data-tick="1"] .vcs-commit-detail__block,
+.vcs-sidebar__stage[data-tick="1"] .vcs-commit-detail__files {
+  animation: vcs-step-in-b var(--dur-step) var(--ease-out);
+}
+@keyframes vcs-step-in-a {
+  from {
+    opacity: 0;
+    transform: translateX(var(--vcs-step-from, 0));
+  }
+}
+@keyframes vcs-step-in-b {
+  from {
+    opacity: 0;
+    transform: translateX(var(--vcs-step-from, 0));
+  }
+}
+.vcs-sidebar__stage[data-step="older"] {
+  --vcs-step-from: 8px;
+}
+.vcs-sidebar__stage[data-step="newer"] {
+  --vcs-step-from: -8px;
+}
+@media (prefers-reduced-motion: reduce), (max-width: 768px) {
+  .vcs-sidebar__stage[data-tick] .vcs-commit-detail__block,
+  .vcs-sidebar__stage[data-tick] .vcs-commit-detail__files {
+    animation-duration: var(--dur-reduced);
+    --vcs-step-from: 0px;
+  }
+}
+/* Visually hidden live region for the sidebar's announcements. */
+.vcs-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+/* One compact block under the rail header: subject (2-line clamp) + chevron, then the meta line. */
+.vcs-commit-detail__block {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 0 10px 12px;
+  min-width: 0;
+  /* Same open marker as the open row. */
+  box-shadow: inset 2px 0 0 var(--fg-primary);
+  border-bottom: var(--border-width) solid var(--border-default);
+}
+.vcs-commit-detail__subject-row {
+  padding-right: var(--space-3);
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-1);
+  min-width: 0;
 }
 .vcs-commit-detail__subject {
-  font-size: var(--fs-ui);
-  font-weight: 500;
+  flex: 1;
+  min-width: 0;
+  font-size: var(--fs-prose);
+  line-height: 20px;
+  font-weight: 600;
+  letter-spacing: var(--ls-title);
   color: var(--fg-primary);
   overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+}
+.vcs-commit-detail__chev {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--fg-secondary);
+  cursor: pointer;
+}
+.vcs-commit-detail__chev:hover {
+  background: var(--bg-hover);
+  color: var(--fg-primary);
+}
+.vcs-commit-detail__chev-open {
+  transform: rotate(180deg);
 }
 .vcs-commit-detail__meta {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   gap: var(--space-1);
-  font-size: var(--font-size-xs);
-  color: var(--fg-muted);
+  min-width: 0;
+  height: 18px;
+  padding-right: var(--space-3);
+  font-size: var(--fs-meta);
+  color: var(--fg-secondary);
+  white-space: nowrap;
 }
+/* Time, sha and totals never truncate; the author gives way first, then hides below 240px. */
+.vcs-commit-detail__meta > * {
+  flex: none;
+}
+.vcs-commit-detail__meta > .vcs-commit-detail__author {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.vcs-commit-detail__muted {
+  color: var(--fg-secondary);
+}
+/* The one copy control: a --bg-active chip with a small copy icon. */
 .vcs-commit-detail__sha {
-  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 18px;
+  padding: 0 4px 0 5px;
   border: none;
-  background: transparent;
-  color: inherit;
+  border-radius: var(--radius-xs);
+  background: var(--bg-active);
+  color: var(--fg-primary);
   font-family: var(--font-mono);
+  font-size: inherit;
   cursor: pointer;
+}
+.vcs-commit-detail__sha:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 1px var(--accent);
+}
+.vcs-commit-detail__sha-icon {
+  color: var(--fg-secondary);
 }
 .vcs-commit-detail__totals {
   display: inline-flex;
   gap: var(--space-2);
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
+}
+/* The body expands in place under the meta line: 8 mono lines, then its own scroll. */
+.vcs-commit-detail__message {
+  margin: 0 var(--space-3) 0 0;
+  max-height: 136px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   font-family: var(--font-mono);
   font-size: var(--font-size-xs);
-}
-.vcs-commit-detail__message-toggle {
-  padding: 0;
-  border: none;
-  background: transparent;
-  color: var(--fg-secondary);
-  font: inherit;
-  font-size: var(--font-size-xs);
-  cursor: pointer;
-}
-.vcs-commit-detail__message {
-  margin: 0;
-  white-space: pre-wrap;
-  font-size: var(--font-size-xs);
   color: var(--fg-secondary);
 }
+/* The file list's own 26px header: count (or spinner) and, for a submodule commit, its path. */
 .vcs-commit-detail__files-head {
-  padding-top: var(--space-1);
-  font-size: var(--font-size-xs);
-  color: var(--fg-muted);
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  height: 26px;
+  min-height: 26px;
+  box-sizing: border-box;
+  padding: 0 var(--space-3);
+  border-bottom: var(--border-width) solid var(--border-default);
+  font-size: var(--fs-meta);
+  color: var(--fg-secondary);
 }
+.vcs-commit-detail__count {
+  min-width: 18px;
+  justify-content: center;
+}
+.vcs-commit-detail__chip {
+  min-width: 0;
+  margin-left: auto;
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-sm);
+  background: var(--bg-active);
+  color: var(--fg-secondary);
+  font-family: var(--font-mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Only the file list scrolls. */
 .vcs-commit-detail__files {
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
-  min-height: 120px;
+  min-height: 0;
   min-width: 0;
+  overflow-y: auto;
+}
+@container vcs-detail (max-width: 240px) {
+  .vcs-commit-detail__author,
+  .vcs-commit-detail__author-sep {
+    display: none;
+  }
 }
 .vcs-topbar__tabs {
   display: flex;
@@ -8107,17 +8542,39 @@ button.dashboard-card {
 }
 
 .vcs-submodules {
-  margin-top: var(--space-3);
   border-top: var(--border-width) solid var(--border-default);
-  padding-top: var(--space-3);
+  min-width: 0;
 }
 
+/* Sentence case, count pill, sticky at the top AND bottom of the list scroller (it docks at the bottom of a long
+   list so the section is always visible), and it carries the open submodule's path. */
 .vcs-submodules__header {
-  font-size: var(--font-size-xs);
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  color: var(--fg-muted);
-  margin-bottom: var(--space-2);
+  position: sticky;
+  top: 0;
+  bottom: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 26px;
+  box-sizing: border-box;
+  padding: 0 var(--space-3);
+  background: var(--bg-elevated);
+  border-bottom: var(--border-width) solid var(--border-default);
+  font: 500 var(--fs-meta) / 1 var(--font-ui);
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--fg-secondary);
+}
+
+.vcs-submodules__hpath {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-weight: 400;
+  color: var(--fg-primary);
 }
 
 .vcs-submodules__list {
@@ -8129,24 +8586,68 @@ button.dashboard-card {
 .vcs-submodules__row {
   display: flex;
   flex-direction: column;
-  gap: var(--space-1);
-  padding: var(--space-1) 0;
   min-width: 0;
 }
 
 .vcs-submodules__toggle {
   display: flex;
-  align-items: center;
-  gap: var(--space-2);
+  flex-direction: column;
+  gap: 3px;
   min-width: 0;
   width: 100%;
-  padding: 0;
+  padding: 7px 8px 7px 12px;
   background: none;
   border: none;
   color: inherit;
   font: inherit;
   text-align: left;
   cursor: pointer;
+  transition:
+    background-color var(--dur-press) var(--ease-out),
+    color var(--dur-press) var(--ease-out);
+}
+.vcs-submodules__toggle:hover {
+  background: var(--bg-hover);
+}
+.vcs-submodules__toggle:active {
+  background: var(--bg-active);
+}
+.vcs-submodules__toggle:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+/* The submodule that holds the open commit: the same open marker as the open row. */
+.vcs-submodules__toggle[aria-current="true"] {
+  box-shadow: inset 2px 0 0 var(--fg-primary);
+}
+.vcs-submodules__toggle[aria-current="true"]:focus-visible {
+  box-shadow:
+    inset 2px 0 0 var(--fg-primary),
+    inset 0 0 0 1px var(--accent);
+}
+
+.vcs-submodules__line1,
+.vcs-submodules__line2,
+.vcs-submodules__line3 {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.vcs-submodules__line2,
+.vcs-submodules__line3 {
+  padding-left: calc(12px + var(--space-2));
+}
+
+.vcs-submodules__line3 {
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  padding-top: 2px;
+}
+
+.vcs-submodules__line2 {
+  color: var(--fg-secondary);
 }
 
 .vcs-submodules__chevron {
@@ -8160,75 +8661,158 @@ button.dashboard-card {
 }
 
 .vcs-submodules__expanded {
-  padding-left: calc(var(--space-4) + 4px);
   display: flex;
   flex-direction: column;
-  gap: var(--space-1);
+  min-width: 0;
 }
-
-.vcs-submodules__commits-header {
-  font-size: var(--font-size-xs);
-  font-weight: 600;
-  color: var(--fg-secondary);
+/* Submodule history: the same rail one level in (rx 30px, --bg-card ring). */
+.vcs-submodules__commits .vcs-row {
+  --rx: 30px;
+  --ring: var(--bg-card);
+}
+.vcs-submodules__commits .vcs-row:hover {
+  --ring: var(--bg-hover);
+}
+.vcs-submodules__commits .vcs-row--active {
+  --ring: var(--bg-active);
+}
+.vcs-submodules__commits .vcs-row__btn,
+.vcs-submodules__commits .vcs-list__divider {
+  padding-left: 42px;
+}
+.vcs-submodules__commits .vcs-list__divider {
+  --rx: 30px;
 }
 
 .vcs-submodules__not-init,
 .vcs-submodules__loading,
-.vcs-submodules__empty {
-  font-size: var(--font-size-xs);
-  color: var(--fg-muted);
-  font-style: italic;
+.vcs-submodules__empty,
+.vcs-submodules__reason {
+  padding: 6px var(--space-3) 6px 28px;
+  font-size: var(--fs-meta);
+  line-height: 17px;
+  color: var(--fg-secondary);
 }
 
-.vcs-submodules__path {
-  font-family: var(--font-mono);
+.vcs-submodules__reason {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+  color: var(--fg-secondary);
+}
+
+.vcs-submodules__error {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
   font-size: var(--font-size-xs);
-  flex-shrink: 0;
-  max-width: 40%;
+  color: var(--fg-danger);
+  padding: 6px var(--space-3) 6px 28px;
+}
+
+.vcs-submodules__retry,
+.vcs-submodules__copy {
+  font: inherit;
+  font-size: var(--font-size-xs);
+  color: var(--fg-secondary);
+  background: none;
+  border: var(--border-width) solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  padding: 1px var(--space-2);
+  cursor: pointer;
+}
+
+.vcs-submodules__copy {
+  display: block;
+  max-width: 100%;
+  margin-top: var(--space-1);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  text-align: left;
 }
 
-.vcs-submodules__sha {
+/* Head ellipsizes first; the last segment stays readable. */
+.vcs-submodules__path {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 auto;
+  font-family: var(--font-mono);
   font-size: var(--font-size-xs);
-  color: var(--fg-muted);
+}
+
+.vcs-submodules__path--active {
+  font-weight: 600;
+  color: var(--fg-primary);
+}
+
+.vcs-submodules__path-head {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-secondary);
+}
+
+.vcs-submodules__path-last {
+  flex: 0 1 auto;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.vcs-submodules__range {
   flex-shrink: 0;
 }
 
-.vcs-submodules__subject {
-  font-size: var(--font-size-xs);
+/* State chips, one rule: tint fill + icon + text. changed = --fg-secondary 14% fill with --fg-primary text;
+   attention = --fg-warning 12% fill and text; calm = icon + text, no fill. */
+.vcs-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 18px;
+  padding: 0 7px 0 6px;
+  border-radius: var(--radius-full);
+  font: 500 var(--fs-micro) / 1 var(--font-ui);
+  white-space: nowrap;
+}
+.vcs-chip svg {
+  flex: none;
+}
+.vcs-chip--chg {
+  background: color-mix(in srgb, var(--fg-secondary) 14%, transparent);
+  color: var(--fg-primary);
+}
+.vcs-chip--chg svg {
   color: var(--fg-secondary);
-  flex: 1;
+}
+.vcs-chip--warn {
+  background: color-mix(in srgb, var(--fg-warning) 12%, transparent);
+  color: var(--fg-warning);
+}
+.vcs-chip--calm {
+  padding: 0;
+  background: transparent;
+  color: var(--fg-secondary);
+}
+
+.vcs-submodules__branch {
+  font-size: var(--fs-meta);
+  color: var(--fg-secondary);
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.vcs-submodules__badge {
-  font-size: var(--font-size-xs);
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  padding: 1px var(--space-2);
-  border-radius: var(--radius-full);
+.vcs-submodules__sha {
+  margin-left: auto;
+  font-size: var(--fs-meta);
+  color: var(--fg-secondary);
   flex-shrink: 0;
-}
-
-.vcs-submodules__badge--clean {
-  color: var(--success);
-  background: color-mix(in srgb, var(--success) 12%, transparent);
-}
-
-.vcs-submodules__badge--modified,
-.vcs-submodules__badge--out-of-date {
-  color: var(--warning);
-  background: color-mix(in srgb, var(--warning) 12%, transparent);
-}
-
-.vcs-submodules__badge--uninitialized {
-  color: var(--fg-muted);
-  background: var(--bg-tertiary, var(--bg-secondary));
 }
 
 /* Files tool: master-detail (tree + preview) inside one tab. */
@@ -8356,8 +8940,26 @@ button.dashboard-card {
   cursor: not-allowed;
 }
 
+/* Docked list identity (Files + VCS commits): the overlay owns the ONE dock surface, edge and shadow; the layers
+ * inside it paint nothing (so wallpaper mode blurs a single surface). Open state is a class so a closed dock can
+ * never leak a shadow. */
+.files-left-pane-overlay {
+  background: var(--bg-elevated);
+  border-left: var(--border-width) solid var(--border-strong);
+}
+.files-left-pane-overlay--open {
+  box-shadow: var(--shadow-dock);
+}
+.files-left-pane-overlay--stacked {
+  border-left: 0;
+  border-bottom: var(--border-width) solid var(--border-strong);
+}
+.files-left-pane-overlay--stacked.files-left-pane-overlay--open {
+  box-shadow: var(--shadow-dock-stacked);
+}
+
 .files-left-pane {
-  background: var(--bg-sidebar-secondary);
+  background: transparent;
   position: relative;
   width: 100%;
   height: 100%;
@@ -8371,7 +8973,7 @@ button.dashboard-card {
  * FilesLeftPane: the inactive one is CSS-hidden (display:none, never a
  * `hidden` attribute) so neither unmounts on a rail-mode switch. */
 .files-left-pane__body {
-  background: var(--bg-sidebar-secondary);
+  background: transparent;
   width: 100%;
   height: 100%;
   min-height: 0;
@@ -8404,6 +9006,24 @@ button.dashboard-card {
 .files-left-pane-resize-handle[data-dragging="true"],
 .files-left-pane-resize-handle:focus-visible {
   background: var(--border-strong);
+}
+
+/* Grip: a 3px pill centred on the handle, visible at rest (>= 3:1 against the dock edge). */
+.files-left-pane-resize-handle::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 3px;
+  height: 28px;
+  border-radius: 2px;
+  transform: translate(-50%, -50%);
+  background: var(--fg-muted);
+  pointer-events: none;
+}
+.files-left-pane-resize-handle--horizontal::after {
+  width: 28px;
+  height: 3px;
 }
 
 .files-left-pane-resize-handle--horizontal {
@@ -9577,3 +10197,24 @@ body[data-tauri-os="macos"] .sidebar-header {
   }
 }
 
+/* Phones: the docked list is ~170px wide. The name keeps a readable minimum and the range badge wraps onto its own
+   line instead of squeezing the name to "s…" (desktop is unchanged). */
+@media (max-width: 767px) {
+  .vcs-submodules__line1 {
+    flex-wrap: wrap;
+    row-gap: 0;
+  }
+  .vcs-submodules__path {
+    min-width: 4ch;
+  }
+  .vcs-submodules__path-head {
+    display: none;
+  }
+  .vcs-submodules__path-last {
+    min-width: 4ch;
+  }
+  .vcs-submodules__range {
+    flex-shrink: 1;
+    padding-left: calc(12px + var(--space-2));
+  }
+}
