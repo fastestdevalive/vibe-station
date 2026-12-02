@@ -86,8 +86,12 @@ export function useDashboardGrouping(api: ApiInstance, opts?: DashboardGroupingO
 
   useEffect(() => {
     let alive = true;
-    let timer: ReturnType<typeof setTimeout> | undefined;
     let settled = false;
+    const timer = setTimeout(() => {
+      if (!alive || settled) return;
+      setFetchFailed(true);
+      setStatus((s) => (s === "loading" ? "ready" : s));
+    }, GROUPING_FETCH_TIMEOUT_MS);
 
     const fetchOnce = () => {
       api.getDashboardGrouping().then(
@@ -108,11 +112,6 @@ export function useDashboardGrouping(api: ApiInstance, opts?: DashboardGroupingO
       );
     };
 
-    timer = setTimeout(() => {
-      if (!alive || settled) return;
-      setFetchFailed(true);
-      setStatus((s) => (s === "loading" ? "ready" : s));
-    }, GROUPING_FETCH_TIMEOUT_MS);
     fetchOnce();
 
     const offEvent = api.on("dashboard-grouping:changed", (e) => {

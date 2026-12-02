@@ -295,3 +295,17 @@ describe("diff-view-shortcuts-expand-context: inline gap affordance", () => {
     await act(async () => {});
   });
 });
+
+describe("DiffView maxRows", () => {
+  const big = Array.from({ length: 30 }, (_, i) => `line ${i}`).join("\n") + "\n";
+
+  it("renders at most maxRows rows across hunks", () => {
+    render(<DiffView oldText="" newText={big} maxRows={14} />);
+    expect(document.querySelectorAll(".diff-line").length).toBe(14);
+  });
+
+  it("renders everything without maxRows", () => {
+    render(<DiffView oldText="" newText={big} />);
+    expect(document.querySelectorAll(".diff-line").length).toBe(30);
+  });
+});

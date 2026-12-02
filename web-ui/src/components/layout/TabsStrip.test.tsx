@@ -1215,7 +1215,7 @@ describe("TabsStrip", () => {
     });
   });
 
-  it("after a reset, the Previous sessions menu lists the superseded session, it is still not a tab, and picking it sets activeSessionId to the old id", async () => {
+  it("after a reset, the superseded session is still not a tab and no stand-alone history button renders (it moved to Chat options)", async () => {
     const localApi = createMockApi();
     render(
       <MemoryRouter>
@@ -1235,29 +1235,8 @@ describe("TabsStrip", () => {
       expect(tabs).toHaveLength(2);
     });
 
-    // Previous sessions menu button is present
-    const historyBtn = await screen.findByRole("button", { name: "Previous sessions" });
-    expect(historyBtn).toBeInTheDocument();
-
-    // Open menu
-    await act(async () => {
-      fireEvent.click(historyBtn);
-    });
-
-    const menu = screen.getByRole("menu", { name: "Previous sessions" });
-    expect(menu).toBeInTheDocument();
-
-    // It lists the superseded session
-    const oldItem = within(menu).getByRole("button", { name: /agent-2/i });
-    expect(oldItem).toBeInTheDocument();
-
-    // Picking it sets activeSessionId to the old id
-    await act(async () => {
-      fireEvent.click(oldItem);
-    });
-
-    expect(useWorkspaceStore.getState().activeSessionId).toBe("sess-agent2");
-    // And tabs count is still 2
+    // The stand-alone history button is gone: Previous sessions lives in the pane's Chat options button.
+    expect(screen.queryByRole("button", { name: "Previous sessions" })).toBeNull();
     expect(screen.getAllByRole("tab")).toHaveLength(2);
   });
 

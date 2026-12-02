@@ -1,6 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-import { Minus, Plus } from "lucide-react";
-import { FontResetButton } from "./FontResetButton";
 import type { ApiInstance } from "@/api";
 import type { PrStatus, Session } from "@/api/types";
 import { apiErrorText } from "@/lib/apiErrorText";
@@ -9,8 +7,8 @@ import { ScheduleButton } from "@/components/schedule/ScheduleButton";
 import { ScheduleStrip } from "@/components/schedule/ScheduleStrip";
 import { RescheduleHost, type EditingScheduled } from "@/components/schedule/RescheduleHost";
 import { useScheduledSends } from "@/components/schedule/useScheduledSends";
+import { ChatOptionsButton } from "@/components/chat-options/ChatOptionsMenu";
 import { TerminalPane } from "./TerminalPane";
-import { TerminalChannelToggle } from "./TerminalChannelToggle";
 import { SessionAccountSwitch } from "@/components/accounts/SessionAccountSwitch";
 import { sessionCli } from "@/lib/accounts";
 import { useModesStore } from "@/store/modesStore";
@@ -18,7 +16,8 @@ import { TerminalAttachmentUpload } from "./TerminalAttachmentUpload";
 import { ChatPane } from "./ChatPane";
 import { PaneDialogHost } from "./PaneDialogHost";
 import { ResetPendingBar } from "./ResetPendingBar";
-import { SubagentRow, openSubagentSession } from "@/components/chat/SubagentRow";
+import { SubagentRow } from "@/components/chat/SubagentRow";
+import { useOpenSubagent } from "@/components/chat/useOpenSubagent";
 import { sessionStatus } from "@/lib/worktreeStatus";
 import { resolveStatusClass } from "@/lib/statusColor";
 import { useWorkspaceStore } from "@/hooks/useStore";
@@ -70,13 +69,7 @@ interface AgentPaneSlotProps {
  */
 export function AgentPaneSlot({ api, sessionId, session, branch = null, pr = null, canvasMode = false }: AgentPaneSlotProps) {
   const isJson = session?.channel === "json";
-  const bumpTerminalFont = useWorkspaceStore((s) => s.bumpTerminalFont);
-  const layoutByWorktree = useWorkspaceStore((s) => s.layoutByWorktree);
-  const workspaceDocs = useWorkspaceStore((s) => s.workspaceDocs);
-  const insertTileIntoWorkspaceDoc = useWorkspaceStore((s) => s.insertTileIntoWorkspaceDoc);
-  const insertTileIntoScratchCanvas = useWorkspaceStore((s) => s.insertTileIntoScratchCanvas);
-  const setActiveSession = useWorkspaceStore((s) => s.setActiveSession);
-  const setActiveTerminalSession = useWorkspaceStore((s) => s.setActiveTerminalSession);
+  const openSubagent = useOpenSubagent(session);
 
   // `session.state` (not `.lifecycleState`) — the live `session:state` WS
   // handler (useServerSync.ts) only patches `.state` on the session object;
@@ -145,7 +138,7 @@ export function AgentPaneSlot({ api, sessionId, session, branch = null, pr = nul
       />
     ) : null;
 
-  // The font-size buttons and terminal→Rich Chat toggle for exited sessions.
+  // The account switch for exited sessions (text size + the Rich Chat switch live in the pane's Chat options button (`components/chat-options/`)).
   // When the session exits, these are handed to `TerminalPane`, which renders
   // them in-flow BELOW its "Session exited / Resume" banner. The scheduled
   // strip joins them (exited AND done) so a pending or failed row stays
@@ -158,15 +151,8 @@ export function AgentPaneSlot({ api, sessionId, session, branch = null, pr = nul
   const exitedControls = isTerminal && !terminalLive ? (
     <>
     <div className="terminal-font-overlay">
-      <button type="button" className="terminal-font-overlay__btn" aria-label="Decrease agent font" onClick={() => bumpTerminalFont(-0.05)}>
-        <Minus size={11} />
-      </button>
-      <button type="button" className="terminal-font-overlay__btn" aria-label="Increase agent font" onClick={() => bumpTerminalFont(0.05)}>
-        <Plus size={11} />
-      </button>
-      <FontResetButton />
+      <ChatOptionsButton sessionId={sessionId} variant="terminal" />
       {accountSwitch}
-      <TerminalChannelToggle api={api} session={session!} />
     </div>
     {renderScheduleStrip("inline")}
     {scheduleErrorLine}
@@ -211,45 +197,18 @@ export function AgentPaneSlot({ api, sessionId, session, branch = null, pr = nul
               <TerminalAttachmentUpload api={api} session={session!} />
               <div className="agent-pane-header__subagents">
                 <SubagentRow
+                  variant="dock"
                   session={session!}
                   api={api}
-                  onOpen={(target) =>
-                    openSubagentSession(target, session!, {
-                      layoutByWorktree,
-                      workspaceDocs,
-                      insertTileIntoWorkspaceDoc,
-                      insertTileIntoScratchCanvas,
-                      setActiveSession,
-                      setActiveTerminalSession,
-                    })
-                  }
+                  onOpen={openSubagent}
                 />
               </div>
             </div>
             <div className="agent-pane-header__controls">
               <ResetPendingBar api={api} sessionId={sessionId} />
-              <div className="terminal-font-overlay__btns">
-                <button
-                  type="button"
-                  className="terminal-font-overlay__btn"
-                  aria-label="Decrease agent font"
-                  onClick={() => bumpTerminalFont(-0.05)}
-                >
-                  <Minus size={11} />
-                </button>
-                <button
-                  type="button"
-                  className="terminal-font-overlay__btn"
-                  aria-label="Increase agent font"
-                  onClick={() => bumpTerminalFont(0.05)}
-                >
-                  <Plus size={11} />
-                </button>
-                <FontResetButton />
-              </div>
               <ScheduleButton api={api} session={session!} rows={scheduledRows} />
+              <ChatOptionsButton sessionId={sessionId} variant="terminal" />
               {accountSwitch}
-              <TerminalChannelToggle api={api} session={session!} />
             </div>
           </div>
           {renderScheduleStrip("overlay")}

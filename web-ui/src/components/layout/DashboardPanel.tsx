@@ -1,13 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import {
-  AlertCircle,
-  CheckCircle2,
-  Clock,
-  Columns3,
-  GitPullRequest,
-  LayoutList,
-  Play,
-} from "lucide-react";
+import { Columns3, LayoutList } from "lucide-react";
 import { useNavigate, type NavigateFunction } from "react-router-dom";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import type { ApiInstance } from "@/api";
@@ -25,6 +17,14 @@ import { sessionLabel } from "@/lib/sessionLabel";
 import { useModeIcon } from "@/store/modesStore";
 import { AccountBadge } from "@/components/accounts/AccountBadge";
 import { sessionModeId } from "@/lib/modeIcon";
+import { bucketForRollup, type DashboardBucket } from "@/lib/bucketForRollup";
+import { useDashboardGrouping } from "@/hooks/useDashboardGrouping";
+import { DashboardGroupingToggle } from "@/components/dashboard/DashboardGroupingToggle";
+import { DashboardSkeleton } from "@/components/dashboard/DashboardSkeleton";
+import { WorktreeDashboardBody } from "@/components/dashboard/WorktreeDashboardBody";
+import { DashboardProjectsSection } from "@/components/dashboard/DashboardProjectsSection";
+import { BUCKET_BY_KEY } from "@/components/dashboard/buckets";
+import { Toast } from "@/components/ui/Toast";
 
 interface DashboardPanelProps {
   api: ApiInstance;
@@ -32,44 +32,6 @@ interface DashboardPanelProps {
    *  the `/project/:id` single-project view). Undefined renders the full
    *  multi-project dashboard. */
   projectFilter?: string;
-}
-
-/**
- * Dashboard buckets, coarser than the full `WorktreeRolledUpStatus` set.
- * `pr` is checked out-of-band from the session's own lifecycle status (`r`)
- * — it's the orthogonal PR axis (`statusColor.ts`), not a
- * `WorktreeRolledUpStatus` value.
- *
- * Order (D19): `done`/`exited` are checked FIRST and unconditionally bucket
- * to "finished" — a merged PR must never pull a done/exited session back
- * into the PR column (this reverses the earlier "done + merged → PR
- * bucket" behavior). Only then does live lifecycle activity
- * (`working`/`spawning`) win over PR outcome, since active work is the more
- * urgent signal; PR outcome in turn wins over a merely idle/waiting-for-human
- * lifecycle, since a merged/open PR is a more meaningful summary than "idle".
- *  - "finished": `done` or `exited` (D19, checked first) — or no
- *    recognizable state at all. Hidden by default behind "Show finished".
- *  - "working": actively running, or not started yet (`spawning`).
- *  - "pr": this session's branch has an open or merged PR (`session.pr`).
- *  - "needs-you": `waiting_for_human` — the agent is explicitly blocked on a
- *    human. Was previously folded into "waiting" together with `idle`,
- *    which put a neutral, nothing-to-see idle session in a column labeled
- *    "Waiting" with no red indicator — read as a bug (Phase 6, 6.6). Split
- *    out so this column is always the red-`!` "needs you" case.
- *  - "idle": stopped after finishing a turn, nothing flagged. Deliberately
- *    NOT "finished" — an idle session is still open work, just not urgent.
- *    Shown by default (not hidden behind "Show finished").
- */
-export function bucketForRollup(
-  r: WorktreeRolledUpStatus,
-  pr: PrStatus | null,
-): "working" | "needs-you" | "idle" | "pr" | "finished" {
-  if (r === "done" || r === "exited") return "finished";
-  if (r === "working" || r === "spawning") return "working";
-  if (pr?.state === "open" || pr?.state === "merged") return "pr";
-  if (r === "waiting_for_human") return "needs-you";
-  if (r === "idle") return "idle";
-  return "finished";
 }
 
 export interface SessionBuckets {
@@ -224,13 +186,13 @@ function DashboardSessionItem({
   const proj = s.projectId != null ? projectById[s.projectId] : undefined;
   // Activity label: Working / Needs-you cards of Rich Chat agents only —
   // terminal agents have no structured tool events, so their slot stays empty.
-  const showActivity = (bucket === "working" || bucket === "needsYou") && s.channel === "json";
+  const showActivity = (bucket === "working" || bucket === "needs-you") && s.channel === "json";
   const chipActivity = {
     activityAt: sessionActivityAt(s),
     lastTool: showActivity ? s.lastTool : null,
     // Needs-you: the agent has stopped, so its last call reads as done.
     activityIcon: bucket === "working" ? ("progress" as const) : ("kind" as const),
-    activityTense: bucket === "needsYou" ? ("past" as const) : ("present" as const),
+    activityTense: bucket === "needs-you" ? ("past" as const) : ("present" as const),
   } as const;
 
   if (!wt) {
@@ -352,24 +314,12 @@ function DashboardWorktreePrItem({
   );
 }
 
-type KanbanColKey = "working" | "needsYou" | "idle" | "pr" | "finished";
-
-const KANBAN_COLS: Record<
-  KanbanColKey,
-  {
-    label: string;
-    icon: React.ComponentType<{ size?: number; className?: string; "aria-hidden"?: boolean | "true" | "false" }>;
-  }
-> = {
-  working: { label: "working", icon: Play },
-  needsYou: { label: "needs you", icon: AlertCircle },
-  idle: { label: "idle", icon: Clock },
-  pr: { label: "pr created", icon: GitPullRequest },
-  finished: { label: "finished", icon: CheckCircle2 },
-};
+type KanbanColKey = DashboardBucket;
 
 export function DashboardPanel({ api, projectFilter }: DashboardPanelProps) {
   const navigate = useNavigate();
+  const [groupingError, setGroupingError] = useState<string | null>(null);
+  const dashboardGrouping = useDashboardGrouping(api, { onError: setGroupingError });
 
   // ── Header indicators ───────────────────────────────────────────────────────
   const [tunnelEnabled, setTunnelEnabled] = useState(false);
@@ -441,14 +391,6 @@ export function DashboardPanel({ api, projectFilter }: DashboardPanelProps) {
   useSubscription(sessionIdKey ? sessionIdKey.split(",").filter(Boolean) : [], api);
 
   const projectById = useMemo(() => Object.fromEntries(projects.map((p) => [p.id, p])), [projects]);
-  const visibleProjects = useMemo(
-    () =>
-      projects
-        .filter((p) => !p.hidden)
-        .filter((p) => (projectFilter != null ? p.id === projectFilter : true)),
-    [projects, projectFilter],
-  );
-
   /** Live state map (persisted across page loads, refreshed on every ws:open
    *  by useServerSync). The rollup uses it as the primary signal and falls
    *  back to the REST session's `state` field. */
@@ -595,12 +537,12 @@ export function DashboardPanel({ api, projectFilter }: DashboardPanelProps) {
     renderItem: (item: T) => React.ReactNode,
     activityOf: (item: T) => string | null | undefined,
   ) => {
-    const config = KANBAN_COLS[colKey];
+    const config = BUCKET_BY_KEY[colKey];
     const Icon = config.icon;
     return (
       <DashboardCardGroup
         key={colKey}
-        className={`dashboard-kanban__col dashboard-kanban__col--${colKey}`}
+        className={`dashboard-kanban__col dashboard-kanban__col--${config.colClass}`}
         header={
           <div className="dashboard-kanban__col-header">
             <span className="dashboard-kanban__col-title">
@@ -624,6 +566,9 @@ export function DashboardPanel({ api, projectFilter }: DashboardPanelProps) {
   const groupId = (g: PrWorktreeGroup) => g.worktree.id;
   const sessionAt = (s: Session) => sessionActivityAt(s);
   const groupAt = (g: PrWorktreeGroup) => worktreeActivity.get(g.worktree.id);
+
+  const worktreesView =
+    dashboardGrouping.grouping === "worktrees" && dashboardGrouping.status === "ready";
 
   const toggleViewLabel =
     dashboardView === "list" ? "Switch to kanban layout" : "Switch to list layout";
@@ -656,6 +601,13 @@ export function DashboardPanel({ api, projectFilter }: DashboardPanelProps) {
             · {tunnelEnabled ? "◎ tunnel on" : "○ tunnel off"}
           </span>
           <div className="dashboard-header__actions">
+            {dashboardGrouping.status !== "unsupported" ? (
+              <DashboardGroupingToggle
+                value={dashboardGrouping.grouping}
+                onChange={dashboardGrouping.setGrouping}
+                disabled={dashboardGrouping.disabled || dashboardGrouping.status === "loading"}
+              />
+            ) : null}
             <label className="dashboard-header__show-finished">
               <input
                 type="checkbox"
@@ -678,8 +630,24 @@ export function DashboardPanel({ api, projectFilter }: DashboardPanelProps) {
           </div>
         </div>
 
-        {/* On mobile always render the list layout — kanban columns don't work on narrow screens */}
-        {isMobile || dashboardView === "list" ? (
+        {groupingError ? (
+          <Toast onDismiss={() => setGroupingError(null)} autoDismissMs={6000}>
+            {groupingError}
+          </Toast>
+        ) : null}
+
+        {dashboardGrouping.status === "loading" ? (
+          <DashboardSkeleton view={dashboardView} showFinished={showFinished} isMobile={isMobile} />
+        ) : worktreesView ? (
+          <WorktreeDashboardBody
+            api={api}
+            projectFilter={projectFilter}
+            view={dashboardView}
+            showFinished={showFinished}
+            isMobile={isMobile}
+          />
+        ) : /* On mobile always render the list layout — kanban columns don't work on narrow screens */
+        isMobile || dashboardView === "list" ? (
           <>
             {working.length > 0
               ? renderSection("working", "working", working, sessionId, (s) =>
@@ -689,8 +657,8 @@ export function DashboardPanel({ api, projectFilter }: DashboardPanelProps) {
               : null}
 
             {needsYou.length > 0
-              ? renderSection("needsYou", "needs you", needsYou, sessionId, (s) =>
-                  renderDashboardItem(s, "needsYou"),
+              ? renderSection("needs-you", "needs you", needsYou, sessionId, (s) =>
+                  renderDashboardItem(s, "needs-you"),
                 sessionAt,
                 )
               : null}
@@ -730,8 +698,8 @@ export function DashboardPanel({ api, projectFilter }: DashboardPanelProps) {
               renderDashboardItem(s, "working"),
             sessionAt,
             )}
-            {renderKanbanCol("needsYou", needsYou, sessionId, (s) =>
-              renderDashboardItem(s, "needsYou"),
+            {renderKanbanCol("needs-you", needsYou, sessionId, (s) =>
+              renderDashboardItem(s, "needs-you"),
             sessionAt,
             )}
             {renderKanbanCol("idle", idle, sessionId, (s) => renderDashboardItem(s, "idle"), sessionAt)}
@@ -745,48 +713,8 @@ export function DashboardPanel({ api, projectFilter }: DashboardPanelProps) {
           </div>
         )}
 
-        {/* Projects — always shown below worktree sections (hidden projects excluded) */}
-        {visibleProjects.length > 0 ? (
-          <section className="dashboard-section">
-            <div className="dashboard-section__label">projects</div>
-            <div className="dashboard-card-list">
-              {visibleProjects.map((p) => {
-                const wts = worktrees.filter((w) => w.projectId === p.id);
-                const activeCount = wts.filter((w) =>
-                  sessions.some(
-                    (s) =>
-                      s.worktreeId === w.id &&
-                      s.type === "agent" &&
-                      s.archivedAt == null &&
-                      ["working", "idle"].includes(sessionStates[s.id] ?? s.state),
-                  ),
-                ).length;
-                const href = `/project/${p.id}`;
-                return (
-                  <a
-                    key={p.id}
-                    href={href}
-                    className="dashboard-card dashboard-card--project"
-                    onClick={(e) => {
-                      // Same modifier-key guard as SessionChip — let ctrl/cmd/
-                      // shift/middle-click open in a new tab instead of always
-                      // intercepting (found in review).
-                      if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-                      e.preventDefault();
-                      navigate(href);
-                    }}
-                  >
-                    <span className="dashboard-card__primary">{p.name}</span>
-                    <span className="dashboard-card__secondary">
-                      {wts.length} {wts.length === 1 ? "worktree" : "worktrees"}
-                      {activeCount > 0 ? ` · ${activeCount} active` : ""}
-                    </span>
-                  </a>
-                );
-              })}
-            </div>
-          </section>
-        ) : null}
+        {/* Projects — below whichever body (hidden projects excluded). */}
+        <DashboardProjectsSection projectFilter={projectFilter} />
       </div>
 
     </div>

@@ -145,4 +145,23 @@ describe("outline.css", () => {
     expect(reduced).toContain("[data-jump-flash]");
     expect(reduced).toMatch(/\.olp\s*\{[^}]*animation:\s*none !important/);
   });
+
+  it("turn rows are tinted and heavier than step rows; steps are indented at most 10px; one hover/current treatment", () => {
+    expect(rule(".olp__row")).toMatch(/background:\s*var\(--olp-turn-bg\)/);
+    expect(rule(".olp")).toMatch(/--olp-turn-bg:\s*var\(--bg-secondary\)/);
+    expect(rule(".olp__row > .olp__label")).toMatch(/font-weight:\s*600/);
+    expect(rule(".olp__beat")).not.toMatch(/font-weight:\s*[5-9]00/);
+    expect(rule(".olp__beats")).toMatch(/padding-inline-start:\s*var\(--olp-step-indent\)/);
+    expect(rule(".olp")).toMatch(/--olp-step-indent:\s*var\(--space-2\)/);
+    expect(parseInt(readFileSync(resolve(__dirname, "../../../styles/tokens.css"), "utf-8").match(/--space-2:\s*(\d+)px/)![1]!, 10)).toBeLessThanOrEqual(10);
+    // hover and the current ring apply to both row kinds
+    expect(cssContent).toMatch(/\.olp__row:hover,\n\.olp__beat:hover \{\n {2}background: var\(--bg-active\)/);
+    expect(rule(".olp__row.cur")).toMatch(/background:\s*var\(--bg-active\)/);
+    expect(cssContent).toMatch(/\.olp__row \.olp__n,\n\.olp__row \.olp__time[^{]*\{\n {2}color: var\(--fg-secondary\)/);
+    expect(cssContent).toMatch(/\.olp__row\.kfocus,\n\.olp__beat\.kfocus/);
+    expect(cssContent).toMatch(/\.olp__row\.scrub,\n\.olp__beat\.scrub/);
+    // heights unchanged
+    expect(rule(".olp__row")).toMatch(/height:\s*32px/);
+    expect(rule(".olp__beat")).toMatch(/height:\s*26px/);
+  });
 });

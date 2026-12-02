@@ -1,11 +1,47 @@
 #!/usr/bin/env bash
-# demo-seed.sh — Seeds realistic demo data for README screenshots.
+# demo-seed.sh — Seeds realistic demo data for README screenshots and for the
+# "Demo scenes" design board (chat-ui-polish board 7).
 #
-# Creates 3 git repos, 9 worktrees across them, 14 sessions in various states,
-# a populated worktree checkout (for the file-tree screenshot), and tmux
-# sessions pre-loaded with fake agent transcripts.
+# Creates 4 git repos, 19 worktrees, 47 sessions (46 Rich Chat, ONE Terminal),
+# a populated worktree checkout (for the file-tree screenshot) and persisted
+# Rich Chat transcripts with plan rows, tool/diff blocks and subagent links.
+# Runs once inside the container BEFORE the daemon starts (see dev-entrypoint.sh).
 #
-# Runs once inside the container before the daemon starts.
+# How the data gets in: the git repos, modes.json and file trees are written
+# here; the structured rows (projects/worktrees/sessions, scheduled sends and
+# every session's messages.jsonl) are written by scripts/demo-seed/seed_rich.py
+# straight into ~/.vibe-station/vibe-station.db. The daemon imports each
+# messages.jsonl into the session's messages.db the first time its transcript is
+# opened, and derives SessionMeta.plan from the stored `plan` rows. Rich Chat
+# (channel json) sessions are skipped by the 1 s lifecycle poller, so the stored
+# state (working / waiting_for_human / ...) is what the UI shows. No provider is
+# ever called. Times are relative to the moment of seeding.
+#
+# Scenes (project / branch -> session id; board numbers):
+#   1  northstar-api   feat/rate-limiting        napi-2-m   working, plan 3 of 7 (1 running), wide echo line,
+#                                                           10-column table, multi-hunk + long diff
+#   2  northstar-api   feat/auth-middleware      napi-1-m   working, plan with no running step, 2 priorities
+#                                                (+ napi-1-a1 idle, napi-1-a2 working: extra tabs)
+#   3  northstar-api   fix/db-connection-pool    napi-3-m   working, 5 of 5 steps done, turn not over
+#   4  atlas-dashboard feat/data-visualization   atls-1-m   idle, plan 7 of 7, turn over
+#   5  atlas-dashboard feat/search               atls-4-m   needs you, stopped at step 4 of 7
+#   6  atlas-dashboard feat/export-pipeline      atls-3-m   working, plan 3 of 7 from the turn before, no update this turn
+#   7  atlas-dashboard chore/deps                atls-5-m   idle, plan 3 of 7, one user turn ended since the plan
+#   8  atlas-dashboard fix/tooltip               atls-6-m   idle, 25 steps / 18 done / one very long step
+#   8b atlas-dashboard refactor/component-library atls-2-m  idle, plan 25 hours old (the "Plan 8 by time" rule)
+#   9  forge-cli       feat/plugin-system        frge-1-m   RC parent + 4 subagents: working, waiting, idle, done
+#   10 forge-cli       chore/migration           frge-4-m   RC parent + 11 subagents (long names, 1 archived, 2 working
+#                                                           past the overflow), plan, 3 scheduled sends
+#   11 forge-cli       feat/release              frge-3-m   the ONLY Terminal agent + 8 RC subagents (2 working, 1 waiting,
+#                                                           2 idle, 2 done, 1 exited)
+#   12 luminary-docs   docs/guide                ldoc-2-m   idle, no plan, 3 previous sessions (summary / very long
+#                                                           title / nothing carried over)
+#   13 luminary-docs   docs/api                  ldoc-3-m   idle, new, no plan, no transcript, no previous sessions
+#   14 luminary-docs   (no worktree)             ldoc-d1    direct agent, done: new / deleted / renamed / failed edit,
+#                                                           two-hunk edit
+#   15 northstar-api   chore/bump                napi-5-m   working, plan, 2 pending scheduled sends
+# Not reachable from seed alone (runtime state): queued messages (scenes 1, 10, 15), the busy Send/Stop switch,
+# offline.
 
 set -euo pipefail
 
@@ -53,10 +89,6 @@ STUB
   init_repo forge-cli
   init_repo luminary-docs
 
-  NAPI_SHA=$(git -C "$PROJECTS/northstar-api" rev-parse HEAD)
-  ATLS_SHA=$(git -C "$PROJECTS/atlas-dashboard" rev-parse HEAD)
-  FRGE_SHA=$(git -C "$PROJECTS/forge-cli" rev-parse HEAD)
-  LDOC_SHA=$(git -C "$PROJECTS/luminary-docs" rev-parse HEAD)
 
   # ─── 3. modes.json ──────────────────────────────────────────────────────────
   cat >"$VST/modes.json" <<'JSON'
@@ -78,157 +110,38 @@ STUB
 ]
 JSON
 
-  # ─── 4. Project manifests ───────────────────────────────────────────────────
-  write_manifest() {
-    local id=$1
-    local prefix=$2
-    local sha=$3
-    local manifest=$4
-    mkdir -p "$VST/projects/$id"
-    printf '%s' "$manifest" >"$VST/projects/$id/manifest.json"
-  }
+  # ─── 4. Sessions, worktrees, plans, transcripts (Rich Chat scenes) ──────────
+  # Structured rows go straight into vibe-station.db BEFORE the daemon starts
+  # (see scripts/demo-seed/seed_rich.py); the boot-time legacy manifest import
+  # is told these projects are already migrated, so no manifest.json is written.
+  mkdir -p "$VST/projects"
+  command -v python3 >/dev/null || { echo "[seed] FATAL: python3 is required (scripts/demo-seed/seed_rich.py)" >&2; exit 1; }
+  python3 "$(dirname "${BASH_SOURCE[0]}")/demo-seed/seed_rich.py" \
+    --vst-dir "$VST" --projects-dir "$PROJECTS"
 
-  ts() { echo "2025-05-06T${1}.000Z"; }
-
-  # northstar-api ─────────────────────────────────────
-  read -r -d '' NAPI_MANIFEST <<JSON || true
-{
-  "id": "northstar-api",
-  "absolutePath": "$PROJECTS/northstar-api",
-  "prefix": "napi",
-  "isGit": true,
-  "defaultBranch": "main",
-  "createdAt": "2025-05-01T09:00:00.000Z",
-  "nextWorktreeNum": 5,
-  "worktrees": [
-    {
-      "id": "napi-1",
-      "branch": "feat/auth-middleware",
-      "baseBranch": "main",
-      "baseSha": "$NAPI_SHA",
-      "createdAt": "$(ts 09:30:00)",
-      "sessions": [
-        { "id": "napi-1-m",  "slot": "m",  "type": "agent", "modeId": "mode-claude-001", "tmuxName": "vr-napi-1-m",  "useTmux": true,  "lifecycle": { "state": "idle",    "lastTransitionAt": "$(ts 10:14:00)" } },
-        { "id": "napi-1-a1", "slot": "a1", "type": "agent", "modeId": "mode-cursor-001", "tmuxName": "vr-napi-1-a1", "useTmux": true,  "lifecycle": { "state": "idle",    "lastTransitionAt": "$(ts 10:18:00)" } },
-        { "id": "napi-1-a2", "slot": "a2", "type": "agent", "modeId": "mode-claude-001", "tmuxName": "vr-napi-1-a2", "useTmux": true,  "lifecycle": { "state": "working", "lastTransitionAt": "$(ts 10:22:00)" } }
-      ]
-    },
-    {
-      "id": "napi-2",
-      "branch": "feat/rate-limiting",
-      "baseBranch": "main",
-      "baseSha": "$NAPI_SHA",
-      "createdAt": "$(ts 09:40:00)",
-      "sessions": [
-        { "id": "napi-2-m", "slot": "m", "type": "agent", "modeId": "mode-claude-001", "tmuxName": "vr-napi-2-m", "useTmux": true, "lifecycle": { "state": "working", "lastTransitionAt": "$(ts 10:05:00)" } }
-      ]
-    },
-    {
-      "id": "napi-3",
-      "branch": "fix/db-connection-pool",
-      "baseBranch": "main",
-      "baseSha": "$NAPI_SHA",
-      "createdAt": "$(ts 09:50:00)",
-      "sessions": [
-        { "id": "napi-3-m", "slot": "m", "type": "agent", "modeId": "mode-cursor-001", "tmuxName": "vr-napi-3-m", "useTmux": true, "lifecycle": { "state": "idle", "lastTransitionAt": "$(ts 10:02:00)" } }
-      ]
-    },
-    {
-      "id": "napi-4",
-      "branch": "feat/webhooks",
-      "baseBranch": "main",
-      "baseSha": "$NAPI_SHA",
-      "createdAt": "$(ts 08:55:00)",
-      "sessions": [
-        { "id": "napi-4-m", "slot": "m", "type": "agent", "modeId": "mode-claude-001", "tmuxName": "vr-napi-4-m", "useTmux": true, "lifecycle": { "state": "done", "lastTransitionAt": "$(ts 09:35:00)" } }
-      ]
-    }
-  ]
-}
+  # ─── 4b. Real git worktrees + onboarding done ──────────────────────────────
+  # seed_rich.py only creates empty worktree dirs; Files/Changes then show
+  # {"error":"git status failed"}. Turn every still-empty dir into a real linked
+  # worktree on its branch (napi-1 / ldoc-1 are populated and `git init`ed below,
+  # so they are skipped here). Runs as the daemon's user, so no ownership /
+  # safe.directory problem.
+  python3 - "$VST" "$PROJECTS" <<'PY'
+import os, sqlite3, subprocess, sys
+vst, projects = sys.argv[1], sys.argv[2]
+db = sqlite3.connect(os.path.join(vst, "vibe-station.db"))
+for wid, pid, branch in db.execute("SELECT id, projectId, branch FROM worktrees").fetchall():
+    d = os.path.join(vst, "projects", pid, "worktrees", wid)
+    if wid in ("napi-1", "ldoc-1") or (os.path.isdir(d) and os.listdir(d)):
+        continue
+    r = subprocess.run(["git", "-C", os.path.join(projects, pid), "worktree", "add", "-q", "-b", branch, d, "main"],
+                       capture_output=True, text=True)
+    if r.returncode:
+        print(f"[seed] worktree {wid} ({branch}) failed: {r.stderr.strip()}", file=sys.stderr)
+PY
+  # Same file POST /api/oobe/complete writes (rust/vst-routes/src/oobe.rs).
+  cat >"$VST/oobe.json" <<'JSON'
+{"completed": true, "step1_confirmed": true, "step2_confirmed": true, "auto_bundle_created_for": []}
 JSON
-  write_manifest northstar-api napi "$NAPI_SHA" "$NAPI_MANIFEST"
-
-  # atlas-dashboard ───────────────────────────────────
-  read -r -d '' ATLS_MANIFEST <<JSON || true
-{
-  "id": "atlas-dashboard",
-  "absolutePath": "$PROJECTS/atlas-dashboard",
-  "prefix": "atls",
-  "isGit": true,
-  "defaultBranch": "main",
-  "createdAt": "2025-05-01T09:10:00.000Z",
-  "nextWorktreeNum": 4,
-  "worktrees": [
-    {
-      "id": "atls-1",
-      "branch": "feat/data-visualization",
-      "baseBranch": "main",
-      "baseSha": "$ATLS_SHA",
-      "createdAt": "$(ts 09:20:00)",
-      "sessions": [
-        { "id": "atls-1-m", "slot": "m", "type": "agent", "modeId": "mode-claude-001", "tmuxName": "vr-atls-1-m", "useTmux": true, "lifecycle": { "state": "working", "lastTransitionAt": "$(ts 10:00:00)" } }
-      ]
-    },
-    {
-      "id": "atls-2",
-      "branch": "refactor/component-library",
-      "baseBranch": "main",
-      "baseSha": "$ATLS_SHA",
-      "createdAt": "$(ts 09:25:00)",
-      "sessions": [
-        { "id": "atls-2-m", "slot": "m", "type": "agent", "modeId": "mode-cursor-001", "tmuxName": "vr-atls-2-m", "useTmux": true, "lifecycle": { "state": "idle", "lastTransitionAt": "$(ts 09:50:00)" } }
-      ]
-    },
-    {
-      "id": "atls-3",
-      "branch": "feat/export-pipeline",
-      "baseBranch": "main",
-      "baseSha": "$ATLS_SHA",
-      "createdAt": "$(ts 08:30:00)",
-      "sessions": [
-        { "id": "atls-3-m", "slot": "m", "type": "agent", "modeId": "mode-claude-001", "tmuxName": "vr-atls-3-m", "useTmux": true, "lifecycle": { "state": "done", "lastTransitionAt": "$(ts 09:10:00)" } }
-      ]
-    }
-  ]
-}
-JSON
-  write_manifest atlas-dashboard atls "$ATLS_SHA" "$ATLS_MANIFEST"
-
-  # forge-cli ─────────────────────────────────────────
-  read -r -d '' FRGE_MANIFEST <<JSON || true
-{
-  "id": "forge-cli",
-  "absolutePath": "$PROJECTS/forge-cli",
-  "prefix": "frge",
-  "isGit": true,
-  "defaultBranch": "main",
-  "createdAt": "2025-05-01T09:15:00.000Z",
-  "nextWorktreeNum": 3,
-  "worktrees": [
-    {
-      "id": "frge-1",
-      "branch": "feat/plugin-system",
-      "baseBranch": "main",
-      "baseSha": "$FRGE_SHA",
-      "createdAt": "$(ts 09:35:00)",
-      "sessions": [
-        { "id": "frge-1-m", "slot": "m", "type": "agent", "modeId": "mode-claude-001", "tmuxName": "vr-frge-1-m", "useTmux": true, "lifecycle": { "state": "working", "lastTransitionAt": "$(ts 10:08:00)" } }
-      ]
-    },
-    {
-      "id": "frge-2",
-      "branch": "docs/api-reference",
-      "baseBranch": "main",
-      "baseSha": "$FRGE_SHA",
-      "createdAt": "$(ts 08:15:00)",
-      "sessions": [
-        { "id": "frge-2-m", "slot": "m", "type": "agent", "modeId": "mode-claude-001", "tmuxName": "vr-frge-2-m", "useTmux": true, "lifecycle": { "state": "done", "lastTransitionAt": "$(ts 08:50:00)" } }
-      ]
-    }
-  ]
-}
-JSON
-  write_manifest forge-cli frge "$FRGE_SHA" "$FRGE_MANIFEST"
 
   # ─── 5. Populate napi-1 worktree checkout (file tree + preview) ────────────
   WT="$VST/projects/northstar-api/worktrees/napi-1"
@@ -776,143 +689,6 @@ MD
   git -C "$WT" add . >/dev/null
   git -C "$WT" commit -q -m "feat(auth): scaffold middleware + tests + plan"
 
-  # ─── 6. Fake transcripts for tmux sessions ─────────────────────────────────
-  cat >"$TRANSCRIPTS/napi-1-m.txt" <<'TRANS'
-
-╭──────────────────────────────────────────────────────────────────────────────╮
-│ ✻ Welcome to Claude Code!                                                    │
-╰──────────────────────────────────────────────────────────────────────────────╯
-
-  cwd: ~/.vibe-station/projects/northstar-api/worktrees/napi-1
-  mode: Claude Code (sonnet)
-
-> Implement JWT auth middleware for the Northstar API. See docs/PLAN.md.
-
-● I'll work through Phase 1 and Phase 2 of the plan. Let me start by reading the
-  existing route layout.
-
-● Read(src/routes/users.ts)
-  ⎿  Read 23 lines
-
-● Read(src/utils/jwt.ts) — file does not yet exist, will create.
-
-● Write(src/utils/jwt.ts)
-  ⎿  Wrote 41 lines · signAccess / signRefresh / verifyAccess / verifyRefresh
-
-● Write(src/middleware/authMiddleware.ts)
-  ⎿  Wrote 35 lines · Bearer extraction, attaches req.user
-
-● Update(src/routes/users.ts)
-  ⎿  Wired authMiddleware as a preHandler on the /users prefix
-
-● Bash(pnpm test -- jwt auth)
-  ⎿  PASS tests/auth.test.ts
-       jwt
-         ✓ round-trips a payload (4 ms)
-         ✓ rejects garbage (1 ms)
-       authMiddleware
-         ✓ rejects missing bearer (2 ms)
-
-     Tests:       3 passed, 3 total
-     Time:        1.847 s
-
-● Phase 1 + Phase 2 of docs/PLAN.md are complete.
-  Phase 3 (role-based access) is still pending — do you want me to start that now?
-
->
-TRANS
-
-  cat >"$TRANSCRIPTS/napi-1-a1.txt" <<'TRANS'
-
-  ┌─ cursor-agent ─────────────────────────────────────────────────────────────┐
-  │ Branch: feat/auth-middleware  ·  Worktree: napi-1                          │
-  └────────────────────────────────────────────────────────────────────────────┘
-
-> Pair with the main agent — write integration tests for /auth/login and /auth/refresh
-
-  Reading test scaffolding...
-  ✔ found tests/auth.test.ts (unit only)
-  ✔ found tests/users.test.ts
-
-  Plan:
-   1. Add tests/integration/auth.flow.test.ts
-   2. Spin up an in-memory pg instance via pg-mem
-   3. Cover: login → access token → /users/me → refresh → revoked refresh
-
-  ▸ Writing tests/integration/auth.flow.test.ts (118 lines)
-  ▸ Writing tests/integration/setup.ts (34 lines)
-  ▸ Updating package.json — add pg-mem dev dep
-
-  Running the new suite:
-    PASS tests/integration/auth.flow.test.ts (4.2s)
-      ✓ login returns access + refresh tokens
-      ✓ /users/me requires bearer
-      ✓ /users/me succeeds with valid bearer
-      ✓ refresh issues a new access token
-      ✓ revoked refresh token is rejected
-
-  Done. 5 new integration tests, all green. Ready for review.
-
->
-TRANS
-
-  cat >"$TRANSCRIPTS/napi-1-a2.txt" <<'TRANS'
-
-╭──────────────────────────────────────────────────────────────────────────────╮
-│ ✻ Claude Code                                                                │
-╰──────────────────────────────────────────────────────────────────────────────╯
-
-> Add role-based access control on top of the new auth middleware (Phase 3 of PLAN.md)
-
-● Reading current middleware to see the attached req.user shape.
-
-● Read(src/middleware/authMiddleware.ts)
-  ⎿  Read 35 lines · req.user is { sub, roles[] }
-
-● Read(src/models/User.ts)
-  ⎿  Read 24 lines · roles already on the User row
-
-● Plan:
-    1. Add `requireRole(role)` factory in authMiddleware.ts
-    2. Apply to /admin/* routes
-    3. Tests: user-without-role → 403, user-with-role → 200
-
-● Update(src/middleware/authMiddleware.ts)
-  ⎿  +12 lines · added requireRole
-
-● Write(src/routes/admin.ts)
-  ⎿  Wrote 28 lines · /admin/users list (admin role required)
-
-● Bash(pnpm test -- requireRole)
-  ⎿  Running...
-TRANS
-
-  # luminary-docs ─────────────────────────────────────
-  read -r -d '' LDOC_MANIFEST <<JSON || true
-{
-  "id": "luminary-docs",
-  "absolutePath": "$PROJECTS/luminary-docs",
-  "prefix": "ldoc",
-  "isGit": true,
-  "defaultBranch": "main",
-  "createdAt": "2025-05-01T09:20:00.000Z",
-  "nextWorktreeNum": 2,
-  "worktrees": [
-    {
-      "id": "ldoc-1",
-      "branch": "feat/image-rendering-demo",
-      "baseBranch": "main",
-      "baseSha": "$LDOC_SHA",
-      "createdAt": "2025-05-06T09:00:00.000Z",
-      "sessions": [
-        { "id": "ldoc-1-m", "slot": "m", "type": "agent", "modeId": "mode-claude-001", "tmuxName": "vr-ldoc-1-m", "useTmux": true, "lifecycle": { "state": "idle", "lastTransitionAt": "2025-05-06T10:00:00.000Z" } }
-      ]
-    }
-  ]
-}
-JSON
-  write_manifest luminary-docs ldoc "$LDOC_SHA" "$LDOC_MANIFEST"
-
   # ─── 6b. Populate ldoc-1 worktree checkout (image-rendering demo) ──────────
   WT="$VST/projects/luminary-docs/worktrees/ldoc-1"
   mkdir -p "$WT/docs/images" "$WT/screenshots" "$WT/assets"
@@ -1134,28 +910,28 @@ fi
 # so the activity-delta heuristic doesn't flip them to "idle".
 echo "[seed] resetting tmux sessions..."
 ALL_TMUX=(
-  vr-napi-1-m vr-napi-1-a1 vr-napi-1-a2
-  vr-napi-2-m vr-napi-3-m vr-napi-4-m
-  vr-atls-1-m vr-atls-2-m vr-atls-3-m
-  vr-frge-1-m vr-frge-2-m
-  vr-ldoc-1-m
+  vr-frge-3-m   # the ONLY Terminal agent (scene 11)
 )
 for name in "${ALL_TMUX[@]}"; do
   tmux kill-session -t "=$name" 2>/dev/null || true
 done
 
-# Idle session: prints transcript (or banner) once, then a static prompt.
-start_idle_session() {
-  local name=$1
-  local transcript=${2:-}
-  if [ -n "$transcript" ] && [ -f "$transcript" ]; then
-    tmux new-session -d -s "$name" -x 200 -y 50 \
-      "cat '$transcript'; export PS1='> '; exec bash --noprofile --norc -i"
-  else
-    tmux new-session -d -s "$name" -x 200 -y 50 \
-      "printf '\n  [agent paused — waiting for input]\n\n'; export PS1='> '; exec bash --noprofile --norc -i"
-  fi
-}
+# The transcripts dir lives in the container fs, but `.seeded` lives in the persistent data volume: a
+# recreated container with a surviving volume skips the guarded seed above, so the dir and the Terminal
+# agent's transcript must be (re)created here, every start (else `cat >_vr-*.sh` fails: No such file).
+mkdir -p "$TRANSCRIPTS"
+# ─── 6. Terminal transcript for the ONE Terminal agent (scene 11, frge-3-m) ─
+cat >"$TRANSCRIPTS/frge-3-m.txt" <<'TRANS'
+
+● I'll cut the 2.0 release. Eight subagents are doing the pieces in parallel:
+changelog, version bumps, smoke tests, Homebrew formula, docs site,
+tag + sign, release notes and the Windows build.
+
+● Bash(vst session ls --parent $VST_SESSION_ID)
+⎿  8 subagents · 2 working · 1 waiting · 2 idle · 2 done · 1 exited
+
+● Waiting for the smoke tests to report before tagging...
+TRANS
 
 # Working session: prints transcript + a tiny ticker so the pane hash keeps
 # changing and the lifecycle poller keeps it pinned to "working".
@@ -1177,35 +953,11 @@ EOF
   tmux new-session -d -s "$name" -x 200 -y 50 "$script"
 }
 
-# Done session: prints transcript and exits — daemon keeps state from manifest
-# (lifecycle poller skips done/exited).
-start_done_session() {
-  local name=$1
-  tmux new-session -d -s "$name" -x 200 -y 50 \
-    "printf '\n  ✓ task complete — agent has exited\n\n'; export PS1='> '; exec bash --noprofile --norc -i"
-}
-
-# napi-1 — multi-tab worktree (full transcripts)
-start_idle_session    vr-napi-1-m  "$TRANSCRIPTS/napi-1-m.txt"
-start_idle_session    vr-napi-1-a1 "$TRANSCRIPTS/napi-1-a1.txt"
-start_working_session vr-napi-1-a2 "$TRANSCRIPTS/napi-1-a2.txt"
-
-# Other working sessions (kept "working" by the ticker)
-start_working_session vr-napi-2-m
-start_working_session vr-atls-1-m
-start_working_session vr-frge-1-m
-
-# Other idle sessions
-start_idle_session vr-napi-3-m
-start_idle_session vr-atls-2-m
-
-# Done sessions
-start_done_session vr-napi-4-m
-start_done_session vr-atls-3-m
-start_done_session vr-frge-2-m
-
-# luminary-docs idle session
-start_idle_session vr-ldoc-1-m
+# Scene 11 — the one Terminal agent. "Working" is kept alive by the ticker so
+# the 1 s lifecycle poller does not flip it to idle. Every other agent is a
+# Rich Chat (channel json) session seeded by demo-seed/seed_rich.py and needs
+# no tmux session at all.
+start_working_session vr-frge-3-m "$TRANSCRIPTS/frge-3-m.txt"
 
 echo "[seed] tmux sessions ready: $(tmux ls 2>/dev/null | wc -l) running"
 echo "[seed] done."

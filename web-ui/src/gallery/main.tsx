@@ -256,7 +256,7 @@ function StatusBarScene() {
       </div>
       <div className="gallery-label">queued</div>
       <div id="sb-queued" className="gallery-statusbar-wrap">
-        <StatusBar meta={meta("s3", "queued", 2)} queueDepth={2} />
+        <StatusBar meta={meta("s3", "queued", 2)} />
       </div>
     </div>
   );
@@ -279,7 +279,7 @@ function QueuedScene() {
         />
       </div>
       <div className="chat-pane__footer">
-        <StatusBar meta={meta(sid, "queued", 1)} queueDepth={1} />
+        <StatusBar meta={meta(sid, "queued", 1)} />
       </div>
     </Pane>
   );

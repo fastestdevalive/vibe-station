@@ -105,3 +105,5 @@ coverage/
 .vibe-station/
 .opencode/
 .playwright-mcp/
+shots/
+web-ui/.vitest/

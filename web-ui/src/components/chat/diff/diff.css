@@ -1,0 +1,281 @@
+/* Edit blocks. Wide-block geometry (column width) lives in chat.css. */
+.file-edit-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.file-edit-group__header {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  align-self: flex-start;
+  background: none;
+  border: 0;
+  padding: 0;
+  color: var(--fg-secondary);
+  font: inherit;
+  font-size: var(--font-size-sm);
+  cursor: pointer;
+}
+.file-edit-group__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.file-edit {
+  background: var(--bg-card);
+  border: var(--border-width) solid var(--border-default);
+  border-radius: var(--radius-md);
+}
+.file-edit--failed {
+  border-color: var(--border-default);
+}
+.file-edit__header-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  background: var(--bg-card);
+  border-radius: var(--radius-md);
+}
+.file-edit--open.file-edit--long .file-edit__header-row {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+}
+/* One fill for the whole row, both icons included (title bar). */
+@media (hover: hover) {
+  .file-edit__header-row:not(.file-edit__header-row--static):hover {
+    background: var(--bg-hover);
+  }
+}
+/* The whole row is the fold target; Open file sits on top of it. */
+.file-edit__header {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 0 6px 0 12px;
+  background: none;
+  border: 0;
+  border-radius: var(--radius-md);
+  color: var(--fg-primary);
+  text-align: left;
+  cursor: pointer;
+}
+.file-edit__header:active:not(:disabled) {
+  background: var(--bg-active);
+}
+.file-edit__header:disabled {
+  cursor: default;
+}
+.file-edit__header:focus-visible {
+  outline: 2px solid var(--fg-secondary);
+  outline-offset: -2px;
+}
+.file-edit__icon {
+  display: inline-flex;
+  flex-shrink: 0;
+  color: var(--fg-muted);
+}
+.file-edit--failed .file-edit__icon {
+  color: var(--fg-danger);
+}
+.file-edit__name {
+  display: flex;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 60%;
+  font-family: var(--font-mono);
+  font-size: var(--font-size-code);
+  font-weight: 500;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+.file-edit__old-name {
+  flex: 0 100 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--fg-muted);
+  /* The trailing space of "old → " collapses at a flex item's end. */
+  margin-inline-end: 0.5ch;
+}
+.file-edit__new-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.file-edit__name--struck {
+  text-decoration: line-through;
+  color: var(--fg-muted);
+}
+/* The folder takes all free room and loses its START first ("…/http/plugins"). */
+.file-edit__dir {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-family: var(--font-mono);
+  font-size: var(--font-size-sm);
+  line-height: 1.5;
+  color: var(--fg-muted);
+  text-align: left;
+}
+.file-edit__counts {
+  display: inline-flex;
+  gap: var(--space-2);
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: var(--font-size-sm);
+  line-height: 1;
+}
+.file-edit__added {
+  color: var(--fg-success);
+}
+.file-edit__removed {
+  color: var(--fg-danger);
+}
+/* State tag: 18 tall, filled, no outline. */
+.file-edit__tag {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  background: var(--bg-hover);
+  border-radius: 3px;
+  font-size: var(--font-size-xs);
+  font-weight: 500;
+  color: var(--fg-secondary);
+}
+/* Failed is plain text, not a tag. */
+.file-edit__tag--failed {
+  height: auto;
+  padding: 0;
+  background: none;
+  font-size: var(--font-size-sm);
+  color: var(--fg-danger);
+}
+.file-edit__running {
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+}
+.file-edit__open-slot {
+  flex-shrink: 0;
+  width: 22px;
+}
+.file-edit__chevron {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  color: var(--fg-muted);
+}
+/* Sits over the open slot: right edge = 6 (pad) + 22 (chevron) + 8 (gap) from the row end. */
+.file-edit__open-file {
+  position: absolute;
+  top: 50%;
+  right: 36px;
+  translate: 0 -50%;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  background: none;
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: var(--fg-secondary);
+  cursor: pointer;
+}
+/* Hover: same row fill, only the icon changes. No second box. */
+.file-edit__open-file:hover {
+  color: var(--fg-primary);
+}
+.file-edit__open-file:focus-visible {
+  outline: 2px solid var(--fg-secondary);
+  outline-offset: 0;
+}
+/* Muted "N unchanged lines" row between two places of one file. */
+.file-edit__gap {
+  position: sticky;
+  left: 0;
+  box-sizing: border-box;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  margin: 4px 0;
+  padding-left: 62px;
+  font-family: var(--font-sans);
+  font-size: var(--font-size-xs);
+  font-style: normal;
+  line-height: 1;
+  color: var(--fg-secondary);
+  background: var(--bg-secondary);
+  user-select: none;
+}
+/* No hunk line in chat: the body's own padding is 6px, card colour. */
+.file-edit__body .preview-diff-root {
+  font-size: var(--font-size-code);
+  padding: 6px 0;
+  background: var(--bg-card);
+}
+.file-edit__body {
+  border-top: var(--border-width) solid var(--border-subtle);
+  overflow-x: auto;
+  animation: file-edit-unfold 120ms ease-out;
+}
+.file-edit__note {
+  padding: var(--space-2);
+  font-size: var(--font-size-sm);
+  color: var(--fg-muted);
+}
+.file-edit__more {
+  display: block;
+  width: 100%;
+  padding: var(--space-1) var(--space-2);
+  background: none;
+  border: 0;
+  border-top: var(--border-width) solid var(--border-subtle);
+  color: var(--fg-secondary);
+  font-size: var(--font-size-sm);
+  cursor: pointer;
+  text-align: left;
+}
+.file-edit__more:hover {
+  background: var(--bg-hover);
+}
+@keyframes file-edit-unfold {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .file-edit__body { animation: none; }
+}
+@media (max-width: 640px) {
+  .file-edit__header { height: 36px; }
+  .file-edit__dir { display: none; }
+  .file-edit__name { max-width: none; }
+  .file-edit__open-slot { width: 44px; }
+  .file-edit__open-file { width: 44px; height: 36px; }
+  .file-edit__open-file svg { width: 18px; height: 18px; }
+}
+
+/* A run split into edit blocks and muted summaries (ToolRunSummary). */
+.chat-tool-run-segments {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}

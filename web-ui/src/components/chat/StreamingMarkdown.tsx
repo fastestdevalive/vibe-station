@@ -1,6 +1,7 @@
 import { memo, useMemo } from "react";
 import { MarkdownView } from "@/components/preview/MarkdownView";
 import { MermaidView } from "@/components/preview/MermaidView";
+import { ScrollRegion } from "./ScrollRegion";
 import { HtmlBlock } from "./HtmlBlock";
 import { useFindMarks } from "./find/FindMarksContext";
 import { segmentMarkdown } from "@/preview/mdSegments";
@@ -69,6 +70,7 @@ export const StreamingMarkdown = memo(function StreamingMarkdown({
           <MarkdownView
             key={i}
             source={closeUnterminatedFences(seg.content)}
+            scroller={ScrollRegion}
             api={api}
             worktreeId={worktreeId}
             scope={scope}

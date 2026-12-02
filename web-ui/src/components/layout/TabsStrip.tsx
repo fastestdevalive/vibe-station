@@ -36,7 +36,6 @@ import { useDragClickGuard } from "@/hooks/useDragClickGuard";
 import { NewTerminalDialog } from "@/components/dialogs/NewTerminalDialog";
 import { ConfirmDialog } from "@/components/dialogs/ConfirmDialog";
 import { PaneTools } from "@/components/layout/PaneTools";
-import { PreviousSessionsMenu } from "@/components/layout/PreviousSessionsMenu";
 import { createProjectDirectDraft } from "@/lib/projectDraft";
 import { ActionsHost } from "@/components/layout/TopActionsSlot";
 
@@ -960,14 +959,7 @@ export function TabsStrip({ api, worktreeId, kind, scope = "worktree" }: TabsStr
           <Plus size={14} />
         </button>
       </div>
-      {isAgent ? (
-        <PreviousSessionsMenu
-          api={api}
-          sessions={historySessions}
-          activeSession={historySessions.find((s) => s.id === activeSessionId) ?? null}
-          onOpen={(id) => setActiveSession(id)}
-        />
-      ) : null}
+      {/* Previous sessions lives in the pane's Chat options button (`components/chat-options/`). */}
       <PaneTools fsTarget={fsTarget} onCloseDock={!isAgent ? () => toggleTerminalDock() : undefined} />
       {/* Reserve host: the agent row is under the chip when tools are hidden (the
           terminal dock strip never reserves). */}

@@ -294,6 +294,18 @@ describe("hover / focus link and a11y (15, 16)", () => {
 
   it("hovering / focusing a pin or a mark runs no DOM change (no state, no injected node, nothing moves)", async () => {
     await two();
+    // Mount work (pin measurer / gutter roving) lands on requestAnimationFrame, which fires late under CPU load and
+    // would be mistaken for a hover-caused change. Drain it first: frames until two in a row mutate nothing.
+    const settle = new MutationObserver(() => {});
+    settle.observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
+    for (let quiet = 0, n = 0; quiet < 2; n++) {
+      expect(n).toBeLessThan(200);
+      await act(async () => {
+        await new Promise<void>((r) => requestAnimationFrame(() => r()));
+      });
+      quiet = settle.takeRecords().length === 0 ? quiet + 1 : 0;
+    }
+    settle.disconnect();
     const pin = document.querySelector<HTMLElement>('[data-comment-pin="p1"]')!;
     const before = rule();
     const records: MutationRecord[] = [];

@@ -30,6 +30,9 @@ interface AccountChipProps {
   trailing?: ReactNode;
   /** A bare name for a chip with no `account` (the break card only has names). With an `account` the name is `accountName(account)`. */
   name?: string;
+  /** Row only: `compact` drops the plan chip and the email/folder lines (the
+   *  words, name and state still come from `ACCOUNT_WORDS` / `accountName`). */
+  density?: "compact";
   /** Row only: omit the state word (the caller draws it with `AccountStateTag`). */
   hideState?: boolean;
 }
@@ -61,6 +64,7 @@ export function AccountChip({
   trailing,
   name,
   hideState = false,
+  density,
 }: AccountChipProps) {
   const acct = removed ? null : (account ?? null);
   const gone = acct === null;
@@ -102,16 +106,17 @@ export function AccountChip({
   }
 
   const isSystem = acct?.id === "system";
-  const secondary = [
+  const compact = density === "compact";
+  const secondary = compact ? [] : [
     isSystem && displayName.toLowerCase() !== ACCOUNT_WORDS.system.toLowerCase() ? ACCOUNT_WORDS.system : null,
     acct ? accountSecondary(acct) : null,
     acct ? detail : null,
   ].filter((part): part is string => !!part);
-  const plan = acct && showPlan ? planLabel(acct.plan) : null;
-  const apiKey = !!acct && showPlan && acct.method === "api_key";
+  const plan = acct && showPlan && !compact ? planLabel(acct.plan) : null;
+  const apiKey = !!acct && showPlan && !compact && acct.method === "api_key";
 
   return (
-    <span className="account-chip account-chip--row" data-state={state}>
+    <span className="account-chip account-chip--row" data-state={state} data-density={density}>
       {mark}
       <span className="account-chip__text">
         <span className="account-chip__line">

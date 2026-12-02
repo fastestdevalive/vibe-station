@@ -270,7 +270,7 @@ done
 #
 # The two seed scripts have opposite ordering requirements relative to the
 # daemon, so this can't be one `case` block run at a single point:
-#   - demo-seed.sh (scripts/demo-seed.sh) writes project manifests and tmux
+#   - demo-seed.sh (scripts/demo-seed.sh) writes the DB rows, real git worktrees, oobe.json and tmux
 #     sessions DIRECTLY TO DISK, with no daemon API calls at all — it must
 #     run BEFORE the daemon starts so the daemon picks the manifests up at
 #     boot (this is exactly how Dockerfile.screenshots sequences it). Run it

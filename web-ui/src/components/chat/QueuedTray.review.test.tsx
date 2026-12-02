@@ -16,7 +16,11 @@ function renderTray(rows: QueuedTrayRow[], over: Partial<QueuedTrayProps> = {}) 
     onSalvage: vi.fn(),
     ...over,
   };
-  return { props, ...render(<QueuedTray {...props} />) };
+  const utils = render(<QueuedTray {...props} />);
+  // The rows live in the dock row's open list — open it (a no-op for the empty tray).
+  const head = utils.container.querySelector<HTMLButtonElement>("button.chat-dock-row__button");
+  if (head) fireEvent.click(head);
+  return { props, ...utils };
 }
 
 describe("QueuedTray review rows (6.T9 / 6.5)", () => {

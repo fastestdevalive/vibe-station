@@ -33,6 +33,7 @@ vi.mock("@/components/chat/MessageList", async (importOriginal) => {
 });
 
 let latestComposerScheduleSend: ((message: string, ids: string[], fireAt: string) => Promise<void>) | null = null;
+let latestComposerSend: ((message: string, ids: string[], queue: boolean, reviewIds?: string[]) => Promise<void>) | null = null;
 let latestComposerRef: { current: { focus: () => void } | null } | null = null;
 vi.mock("@/components/chat/Composer", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/components/chat/Composer")>();
@@ -40,6 +41,7 @@ vi.mock("@/components/chat/Composer", async (importOriginal) => {
     ...actual,
     Composer: (props: Parameters<typeof actual.Composer>[0]) => {
       latestComposerScheduleSend = props.onScheduleSend ?? null;
+      latestComposerSend = (props.onSend as typeof latestComposerSend) ?? null;
       latestComposerRef = props.textareaRef as never;
       return <actual.Composer {...props} />;
     },
@@ -77,6 +79,12 @@ function jsonSession(id: string): Session {
 
 function ev(id: string, extra: Partial<NormalizedEvent>): NormalizedEvent {
   return { id, sessionId: "js1", ts: "", provider: "claude", kind: "text", ...extra };
+}
+
+/** The queued tray is a dock row: its list renders only once the row is opened. */
+async function openQueuedTray(): Promise<HTMLElement> {
+  fireEvent.click(await screen.findByRole("button", { name: /^Queued messages, / }));
+  return screen.findByRole("list", { name: "Queued messages" });
 }
 
 describe("ChatPane (4.T2)", () => {
@@ -130,7 +138,7 @@ describe("ChatPane (4.T2)", () => {
       });
     });
 
-    const tray = await screen.findByRole("list", { name: "Queued messages" });
+    const tray = await openQueuedTray();
     expect(within(tray).getByText("queued msg")).toBeTruthy();
     expect(within(tray).getByLabelText("Send now")).toBeTruthy();
     expect(within(screen.getByRole("feed")).queryByText("queued msg")).toBeNull();
@@ -154,7 +162,7 @@ describe("ChatPane (4.T2)", () => {
       });
     });
 
-    const tray = await screen.findByRole("list", { name: "Queued messages" });
+    const tray = await openQueuedTray();
     expect(within(tray).getByText("queued from meta")).toBeTruthy();
     expect(within(tray).getByLabelText("Send now")).toBeTruthy();
   });
@@ -176,7 +184,7 @@ describe("ChatPane (4.T2)", () => {
       });
     });
 
-    const tray = await screen.findByRole("list", { name: "Queued messages" });
+    const tray = await openQueuedTray();
     expect(within(tray).getByText("held original text")).toBeTruthy();
     expect(within(tray).getByText("editing…")).toBeTruthy();
   });
@@ -212,17 +220,22 @@ describe("ChatPane (4.T2)", () => {
     }
   });
 
-  it("Reset font size returns the shared terminalFontScale to 1 (disabled at 1)", async () => {
+  it("column/composer width vars are identical at scale 0.85 / 1 / 1.5 (font size never sizes the column)", async () => {
     const api = createMockApi();
-    useWorkspaceStore.setState({ terminalFontScale: 1.3 });
+    const seen: string[] = [];
     try {
-      render(<ChatPane api={api} session={jsonSession("js-reset")} visible />);
-      await screen.findByText("Start chatting");
-      const reset = screen.getByRole("button", { name: /reset font size/i });
-      expect((reset as HTMLButtonElement).disabled).toBe(false);
-      await userEvent.click(reset);
-      expect(useWorkspaceStore.getState().terminalFontScale).toBe(1);
-      expect((screen.getByRole("button", { name: /reset font size/i }) as HTMLButtonElement).disabled).toBe(true);
+      for (const scale of [0.85, 1, 1.5]) {
+        useWorkspaceStore.setState({ terminalFontScale: scale });
+        const { container, unmount } = render(<ChatPane api={api} session={jsonSession(`js-w-${scale}`)} visible />);
+        await screen.findByText("Start chatting");
+        const pane = container.querySelector(".chat-pane") as HTMLElement;
+        expect(pane.style.getPropertyValue("--chat-font-scale")).toBe("");
+        expect(pane.style.getPropertyValue("--chat-col")).toBe("");
+        expect(pane.style.getPropertyValue("--chat-composer-w")).toBe("");
+        seen.push(`${pane.style.getPropertyValue("--chat-col")}|${pane.style.getPropertyValue("--chat-composer-w")}`);
+        unmount();
+      }
+      expect(new Set(seen).size).toBe(1);
     } finally {
       useWorkspaceStore.setState({ terminalFontScale: 1 });
     }
@@ -552,7 +565,9 @@ describe("V3g — silent events excluded from lastUserText and edit-prefill (Cha
       });
     });
 
-    const sendBtn = await screen.findByRole("button", { name: /steers the running turn/i });
+    // With a turn already queued the composer itself says "queue" (sendStopModel), so the
+    // click below is a plain enqueue and no steer-fallback notice may appear.
+    const sendBtn = await screen.findByRole("button", { name: /queues after current turn/i });
     await userEvent.setup().click(sendBtn);
 
     await waitFor(() => expect(api.sendChat).toHaveBeenCalled());
@@ -640,7 +655,7 @@ describe("ChatPane scheduled strip", () => {
     expect(dismiss).toHaveBeenCalledWith("js-fail2", "f1");
   });
 
-  it("8.T4 — DOM order is QueuedTray, StatusBar, SubagentRow, ScheduleStrip, then the composer block", async () => {
+  it("8.T4 — DOM order is StatusBar, then the dock (SubagentRow, QueuedTray, then the non-row ScheduleStrip after the bar), then the composer block", async () => {
     const api = createMockApi();
     const session: Session = { ...jsonSession("js-order"), parentSessionId: "parent-x" };
     const parent: Session = { ...jsonSession("parent-x"), id: "parent-x" };
@@ -661,9 +676,10 @@ describe("ChatPane scheduled strip", () => {
     });
     await screen.findByRole("list", { name: "Scheduled messages" });
     const sel = [
-      ".chat-queued-tray",
       ".chat-statusbar",
+      ".chat-dock",
       ".chat-subagent-row",
+      ".chat-queued-tray",
       ".sched-strip",
       ".chat-pane__composer",
     ].map((q) => container.querySelector(q));
@@ -672,6 +688,60 @@ describe("ChatPane scheduled strip", () => {
       expect(sel[i]!.compareDocumentPosition(sel[i + 1]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     }
     expect(container.querySelector(".chat-pane__composer .sched-strip")).toBeNull();
+    useServerStore.setState({ sessions: [] });
+  });
+
+  it("3.A.6 — the plan tray reads meta.plan inside the dock, above the composer; a finished plan goes when the user turn starts, with no chip", async () => {
+    localStorage.clear();
+    const api = createMockApi();
+    const session = jsonSession("js-plan");
+    useServerStore.setState({ sessions: [session] });
+    const { container } = render(<ChatPane api={api} session={session} visible />);
+    act(() => {
+      api.__test.emit({
+        type: "session:meta",
+        sessionId: "js-plan",
+        meta: meta("js-plan", {
+          plan: {
+            entries: [
+              { content: "one", status: "completed" },
+              { content: "two", status: "completed" },
+            ],
+            eventId: "p1",
+            ts: new Date().toISOString(),
+            turnsSincePlan: 0,
+          },
+        }),
+      });
+    });
+    const row = await screen.findByRole("button", { name: "Plan, 2 of 2 done" });
+    const dock = container.querySelector(".chat-dock")!;
+    expect(dock.contains(row)).toBe(true);
+    expect(dock.compareDocumentPosition(container.querySelector(".chat-pane__composer")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await act(async () => {
+      await latestComposerSend?.("next", [], false);
+    });
+    // The server counts the new user turn on the plan; that takes a finished plan away (no chip).
+    act(() => {
+      api.__test.emit({
+        type: "session:meta",
+        sessionId: "js-plan",
+        meta: meta("js-plan", {
+          plan: {
+            entries: [
+              { content: "one", status: "completed" },
+              { content: "two", status: "completed" },
+            ],
+            eventId: "p1",
+            ts: new Date().toISOString(),
+            turnsSincePlan: 1,
+          },
+        }),
+      });
+    });
+    // The turn starting (its user row lands) takes a finished plan away; a finished plan skips the chip.
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Plan, 2 of 2 done" })).toBeNull());
+    expect(screen.queryByRole("button", { name: /Show plan/ })).toBeNull();
     useServerStore.setState({ sessions: [] });
   });
 
@@ -874,6 +944,15 @@ describe("ChatPane 'started as' mode chip (2.T3)", () => {
 });
 
 describe("ChatPane find-in-chat integration", () => {
+  it("puts Chat options immediately left of the Find button, inside the chat pane", async () => {
+    const { container } = render(<ChatPane api={createMockApi()} session={jsonSession("js1")} visible />);
+    await screen.findByRole("button", { name: "Attach files" });
+    const opts = screen.getByRole("button", { name: "Chat options" });
+    const find = screen.getByRole("button", { name: /^Find in chat/ });
+    expect(opts.nextElementSibling).toBe(find);
+    expect(container.querySelector(".chat-font-overlay")).toContainElement(opts);
+  });
+
   it("Ctrl+F inside the pane opens the bar and prevents default; outside does nothing; Esc focuses composer; Enter in field does not send; footer stays in DOM", async () => {
     const api = createMockApi();
     api.__test.pushChatEvent("js1", ev("u1", { kind: "user", role: "user", text: "testing find", turnId: "turn-1", logSeq: 10 }));
@@ -1280,13 +1359,14 @@ describe("ChatPane account surfaces", () => {
     const banner = await screen.findByTestId("account-banner");
     expect(banner).toHaveAttribute("role", "alert");
     expect(screen.getByTestId("account-banner")).toHaveTextContent("System login is signed out");
-    expect(screen.getByRole("button", { name: /send message/i })).toBeDisabled();
-    expect(document.querySelector("[contenteditable]")).toHaveAttribute("contenteditable", "false");
+    const send = screen.getByRole("button", { name: /send message/i });
+    expect(send).toBeDisabled();
+    expect(send).toHaveAttribute("title", "Signed out");
+    // The editor stays editable so a draft can be kept while signed out.
+    expect(document.querySelector("[contenteditable]")).toHaveAttribute("contenteditable", "true");
 
     act(() => useServerStore.setState({ accounts: [SYSTEM], accountsLoaded: true }));
-    await waitFor(() =>
-      expect(document.querySelector("[contenteditable]")).toHaveAttribute("contenteditable", "true"),
-    );
+    await waitFor(() => expect(screen.getByRole("button", { name: /send message/i })).not.toHaveAttribute("title", "Signed out"));
     expect(screen.queryByTestId("account-banner")).toBeNull();
   });
 
