@@ -345,6 +345,14 @@ pub enum ServerMessage {
         updated_at: String,
         client_id: Option<String>,
     },
+    /// Shared dashboard grouping changed — see `ServerEvent::DashboardGroupingChanged`.
+    #[serde(rename = "dashboard-grouping:changed", rename_all = "camelCase")]
+    DashboardGrouping {
+        grouping: crate::dashboard_grouping::DashboardGrouping,
+        revision: u64,
+        updated_at: String,
+        client_id: Option<String>,
+    },
     #[serde(rename = "session:fork", rename_all = "camelCase")]
     SessionFork {
         session_id: String,

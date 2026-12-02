@@ -58,6 +58,7 @@ fn emit_meta_fans_out_to_meta_listeners() {
         seen2.lock().unwrap().push(meta.session_id.clone());
     }));
     let meta = SessionMeta {
+        plan: None,
         session_id: "sess-1".into(),
         channel: vst_types::Channel::Json,
         mode_id: None,
@@ -103,6 +104,7 @@ fn message_and_meta_channels_are_distinct() {
 
     stream.emit_message(&sample_event("hi"));
     let meta = SessionMeta {
+        plan: None,
         session_id: "sess-1".into(),
         channel: vst_types::Channel::Json,
         mode_id: None,

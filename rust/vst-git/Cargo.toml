@@ -16,6 +16,11 @@ serde_json = { workspace = true }
 regex = "1"
 fancy-regex = "0.19"
 getrandom = "0.4"
+tracing = { workspace = true }
+
+[features]
+# DEV SANDBOX ONLY - never enable for a shipped build (see `src/dev_switch.rs`). Off by default.
+dev-keep-working = []
 
 [dev-dependencies]
 tempfile = "3"

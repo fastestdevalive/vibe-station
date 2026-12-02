@@ -28,6 +28,7 @@
 //! here locally so this crate does not reach outside its own module.
 
 pub mod branch_validator;
+pub mod dev_switch;
 pub mod diff_text;
 pub mod direct_pty;
 pub mod git;

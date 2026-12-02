@@ -776,7 +776,9 @@ impl AgentPlugin for ClaudePlugin {
             "extraArgs": { "chrome": null },
             // claude.ai Artifacts / Claude Design are default-off for SDK entrypoints; this opts in
             // (terminal sessions get them via the interactive entrypoint).
-            "env": { "CLAUDE_CODE_ARTIFACT": "1" },
+            // CLAUDE_CODE_ENABLE_TODO_TOOLS gives SDK sessions the TodoWrite/Task tools whose
+            // ACP `plan` updates feed the plan tray.
+            "env": { "CLAUDE_CODE_ARTIFACT": "1", "CLAUDE_CODE_ENABLE_TODO_TOOLS": "1" },
         });
         if !model_for_acp.is_empty() {
             options["model"] = serde_json::json!(model_for_acp);

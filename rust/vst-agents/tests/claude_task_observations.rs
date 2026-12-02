@@ -480,3 +480,35 @@ fn unexpected_signal_shapes_yield_no_observations() {
         "signal kind without payload"
     );
 }
+
+#[test]
+fn enrich_hook_stamps_stamped_plan_and_skips_unstamped_plan() {
+    use agent_client_protocol::schema::v1::{
+        Plan, PlanEntry, PlanEntryPriority, PlanEntryStatus, SessionUpdate,
+    };
+    let entries = vec![PlanEntry::new(
+        "step",
+        PlanEntryPriority::Medium,
+        PlanEntryStatus::Pending,
+    )];
+    let mut stamped = Plan::new(entries.clone());
+    let mut meta = serde_json::Map::new();
+    meta.insert(
+        "claudeCode".into(),
+        serde_json::json!({ "parentToolUseId": "toolu_sub9" }),
+    );
+    stamped.meta = Some(meta);
+    let base = NormalizedEvent {
+        kind: NormalizedEventKind::Plan,
+        ..NormalizedEvent::default()
+    };
+    let hook = claude_enrich_hook();
+    let out = hook(&SessionUpdate::Plan(stamped), &base).expect("stamped plan enriched");
+    assert_eq!(out.parent_tool_use_id.as_deref(), Some("toolu_sub9"));
+    assert_eq!(out.kind, NormalizedEventKind::Plan);
+
+    assert!(
+        hook(&SessionUpdate::Plan(Plan::new(entries)), &base).is_none(),
+        "an unstamped (top-level) plan keeps no parent"
+    );
+}

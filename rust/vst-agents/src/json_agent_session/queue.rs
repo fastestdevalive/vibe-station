@@ -192,6 +192,7 @@ impl JsonAgentSession {
                     stranded = Some((r.hold_id, *self.0.release_reason.lock().unwrap()));
                 }
             }
+            s.dev_held = false; // a real send replaces the dev-held state
             let order = s.enqueue_counter;
             s.enqueue_counter += 1;
             s.last_busy_at = std::time::Instant::now();
@@ -505,6 +506,7 @@ impl JsonAgentSession {
                 .chain(s.holds.values().map(|h| &h.turn))
                 .filter_map(|t| t.review.as_ref().map(|r| (r.hold_id.clone(), reason)))
                 .collect();
+            s.dev_held = false;
             s.queue.clear();
             s.holds.clear();
             // Kill live PIDs BEFORE aborting — must freeze the process tree
@@ -534,6 +536,18 @@ impl JsonAgentSession {
     /// inadvertently holding back subsequent notice slots.
     pub fn stop_active_turn(&self, expected: Option<&str>) -> bool {
         let mut s = self.0.state.lock().unwrap();
+        if s.dev_held {
+            // Dev-held (seeded `working`, no real turn): Stop just drops the held overlay.
+            s.dev_held = false;
+            // The stored `working` was seeded, never owned by a turn: settle it through the same
+            // decider a real Stop ends in (`reconcile_lifecycle_locked` -> `waiting_for_human`),
+            // announcing the owed turn end like a finished turn. No second lifecycle writer.
+            s.turn_end_unannounced = true;
+            drop(s);
+            self.emit_meta();
+            self.spawn_reconcile();
+            return true;
+        }
         if !s.running {
             return false;
         }
@@ -797,6 +811,10 @@ impl JsonAgentSession {
             self.with_store(|st| st.mark_superseded_from(fork_seq), Vec::new());
         drop(lease);
         self.rebuild_meta_from_transcript();
+        // State.plan was read by nothing above and is untouched by the rebuild,
+        // so `clear_plan` sees the pre-fork plan: it appends an empty row only
+        // when one was set (no prior plan => no row).
+        self.clear_plan();
 
         let agent_chat_id = self.0.state.lock().unwrap().session.agent_chat_id.clone();
         let result = self.enqueue_full(EnqueueSpec {

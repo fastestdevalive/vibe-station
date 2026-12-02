@@ -82,8 +82,11 @@ fn lifecycle(state: LifecycleState, reason: &str) -> SessionLifecycle {
 /// had its turn killed by the restart -> reconcile to `idle`. A fresh
 /// `not_started` JSON session is normal and stays untouched. Returns `None` to
 /// leave the state untouched.
-fn recover_json_session(session: &SessionRecord) -> Option<SessionLifecycle> {
-    if session.lifecycle.state == LifecycleState::Working {
+///
+/// `keep_working` is the dev-sandbox-only `VST_DEV_KEEP_WORKING` switch
+/// ([`crate::dev_switch`]): when set, a stored `working` row is left as seeded.
+fn recover_json_session(session: &SessionRecord, keep_working: bool) -> Option<SessionLifecycle> {
+    if session.lifecycle.state == LifecycleState::Working && !keep_working {
         return Some(lifecycle(LifecycleState::Idle, "json-restart-reconcile"));
     }
     None
@@ -249,6 +252,7 @@ pub async fn recover_not_started_sessions(
 ) {
     sweep_orphan_turn_pids(store, paths).await;
 
+    let keep_working = crate::dev_switch::keep_working();
     let projects = store.get_all_projects().await;
     for project in projects {
         let mut worktree_decisions: HashMap<String, SessionLifecycle> = HashMap::new();
@@ -258,7 +262,7 @@ pub async fn recover_not_started_sessions(
         for wt in &project.worktrees {
             for session in &wt.sessions {
                 if session_is_json(session) {
-                    if let Some(decision) = recover_json_session(session) {
+                    if let Some(decision) = recover_json_session(session, keep_working) {
                         worktree_decisions.insert(session.id.clone(), decision);
                     }
                     continue;
@@ -284,7 +288,7 @@ pub async fn recover_not_started_sessions(
         // Recover direct sessions
         for session in &project.direct_sessions {
             if session_is_json(session) {
-                if let Some(decision) = recover_json_session(session) {
+                if let Some(decision) = recover_json_session(session, keep_working) {
                     direct_decisions.insert(session.id.clone(), decision);
                 }
                 continue;
@@ -367,4 +371,66 @@ fn civil_from_days(z: i64) -> (i64, i64, i64) {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn json_session(state: LifecycleState) -> SessionRecord {
+        SessionRecord {
+            id: "s1".into(),
+            worktree_id: Some("wt".into()),
+            project_id: "p".into(),
+            is_main: false,
+            sort_order: 0.0,
+            r#type: vst_types::SessionType::Agent,
+            mode_id: None,
+            mode_icon: None,
+            account_id: None,
+            name: None,
+            name_source: None,
+            tmux_name: "t".into(),
+            use_tmux: false,
+            channel: Some(Channel::Json),
+            lifecycle: lifecycle(state, "seeded"),
+            transcript_ref: None,
+            agent_chat_id: None,
+            acp_session_id: None,
+            model_override: None,
+            pinned_at: None,
+            initial_prompt: None,
+            archived_at: None,
+            handoff_summary: None,
+            carry_over: None,
+            draft_prompt: None,
+            draft_config: None,
+            parent_session_id: None,
+            superseded_by: None,
+            pr: None,
+            last_activity_at: None,
+            last_line: None,
+            last_tool: None,
+        }
+    }
+
+    #[test]
+    fn working_json_session_is_demoted_by_default() {
+        let d =
+            recover_json_session(&json_session(LifecycleState::Working), false).expect("demoted");
+        assert_eq!(d.state, LifecycleState::Idle);
+        assert_eq!(d.reason.as_deref(), Some("json-restart-reconcile"));
+    }
+
+    #[test]
+    fn dev_keep_working_leaves_working_untouched() {
+        assert!(recover_json_session(&json_session(LifecycleState::Working), true).is_none());
+    }
+
+    #[test]
+    fn non_working_json_session_is_never_touched() {
+        for keep in [false, true] {
+            assert!(recover_json_session(&json_session(LifecycleState::Idle), keep).is_none());
+        }
+    }
 }

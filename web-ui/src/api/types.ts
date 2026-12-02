@@ -526,7 +526,8 @@ export type NormalizedEventKind =
   | "commands_update"
   | "message_generated"
   | "session_break"
-  | "task_signal";
+  | "task_signal"
+  | "plan";
 
 export type SessionBreakKind = "reset" | "switch";
 
@@ -696,6 +697,8 @@ export interface NormalizedEvent {
   parentToolUseId?: string;
   /** `task_signal` only — harness-specific task lifecycle payload (claude: whitelisted raw SDK message). Never rendered. */
   taskSignal?: Record<string, unknown>;
+  /** `plan` only — the full entry list (empty = cleared). Never rendered; the latest top-level one is `SessionMeta.plan`. */
+  planEntries?: PlanEntry[];
 }
 
 /** Background task kinds (mirror of `TaskKind`). `monitor` is reserved. */
@@ -735,6 +738,33 @@ export interface TaskOutput {
 
 /** Which catalog a slash command came from (mirror of `CommandGroup`). */
 export type CommandGroup = "skill" | "agent";
+
+/** Mirror of `PlanEntryState` in `rust/vst-types/src/plan.rs`. */
+export type PlanEntryStatus = "pending" | "in_progress" | "completed" | "cancelled" | "unknown";
+export type PlanPriority = "high" | "medium" | "low";
+export interface PlanEntry {
+  content: string;
+  status: PlanEntryStatus;
+  priority?: PlanPriority;
+}
+/** `SessionMeta.plan` (mirror of `SessionPlan`). */
+export interface SessionPlan {
+  entries: PlanEntry[];
+  eventId: string;
+  turnId?: string;
+  ts: string;
+}
+
+/** Dashboard grouping, server-owned (mirror of `vst-types/src/dashboard_grouping.rs`). */
+export type DashboardGrouping = "agents" | "worktrees";
+export interface DashboardGroupingDoc {
+  grouping: DashboardGrouping;
+  revision: number;
+  updatedAt: string | null;
+  clientId: string | null;
+}
+/** Codes a failed `PUT /dashboard-grouping` returns. */
+export type DashboardGroupingErrorCode = "bad_grouping" | "bad_client_id";
 
 /** A slash command/skill catalog entry (`commands_update`, session meta). */
 export interface Command {
@@ -890,6 +920,8 @@ export interface SessionMeta {
   canSteer?: boolean;
   /** Latest `commands_update` catalog for this session, if any (full-replace). */
   commands?: Command[];
+  /** Latest top-level plan since the newest session break (derived from the `plan` rows; absent = none/cleared). */
+  plan?: SessionPlan;
   /** Populated while a notice slot is pending or running (subagent-ux-v2).
    *  `running: true` while the notice LLM turn is active. */
   noticeSlot?: { children: Record<string, string>; running: boolean };
@@ -1632,6 +1664,15 @@ export type WSEvent =
       type: "draft-text:changed";
       scope: string;
       text: string;
+      revision: number;
+      updatedAt: string;
+      clientId: string | null;
+    }
+  | {
+      /** The server-owned dashboard grouping changed (`PUT /api/dashboard-grouping`).
+       *  Sent only on a real change; keep the highest `revision`, ignore your own `clientId`. */
+      type: "dashboard-grouping:changed";
+      grouping: DashboardGrouping;
       revision: number;
       updatedAt: string;
       clientId: string | null;

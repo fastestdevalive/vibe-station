@@ -92,6 +92,7 @@ import { createTranscriptOutlineClient } from "./transcriptOutlineClient";
 import { randomId } from "@/lib/uuid";
 import { createCommentsClient, parseReviewJson } from "./commentsClient";
 import { createDraftTextClient } from "./draftTextClient";
+import { createDashboardGroupingClient } from "./dashboardGroupingClient";
 
 export function baseUrl() {
   const raw = import.meta.env.VITE_DAEMON_URL ?? "";
@@ -594,6 +595,7 @@ export function createClientApi() {
     ...createCommentsClient({ baseUrl, apiFetch }),
     ...createTranscriptOutlineClient({ baseUrl, apiFetch }),
     ...createDraftTextClient({ baseUrl, apiFetch }),
+    ...createDashboardGroupingClient({ baseUrl, apiFetch }),
 
     async health(): Promise<HealthResponse> {
       const root = baseUrl();

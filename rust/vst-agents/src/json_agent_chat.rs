@@ -1101,8 +1101,17 @@ pub async fn read_session_meta(
         cwd: Some(cwd),
         model_overridden: ctx.session.model_override.is_some(),
     };
-    let meta: TranscriptMeta = read_meta_from_data_dir(&session_data_dir_for(ctx), &ctx.session.id);
-    build_meta_from_store_meta(&opts, &meta)
+    let data_dir = session_data_dir_for(ctx);
+    let meta: TranscriptMeta = read_meta_from_data_dir(&data_dir, &ctx.session.id);
+    let mut built = build_meta_from_store_meta(&opts, &meta);
+    // Dev sandbox only (VST_DEV_KEEP_WORKING): a seeded `working` row with no live turn.
+    crate::json_agent_session::dev_hold::overlay_held_meta(
+        &mut built,
+        ctx.session.lifecycle.state,
+        &data_dir,
+        vst_git::dev_switch::keep_working(),
+    );
+    built
 }
 
 #[cfg(test)]

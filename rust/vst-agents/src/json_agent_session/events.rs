@@ -16,6 +16,12 @@ impl JsonAgentSession {
     /// Handle an in-band stream event from the active ACP turn. Updates
     /// in-memory state and persists to the transcript.
     pub async fn handle_event(&self, ev: &mut NormalizedEvent) {
+        // Plan rows have their own writer (dedupe, projection, no turn state).
+        if ev.kind == NormalizedEventKind::Plan {
+            self.ingest_plan(ev, true);
+            return;
+        }
+
         // Session-init: capture model and agentChatId (write-once for chatId).
         if ev.kind == NormalizedEventKind::SessionInit {
             if let Some(m) = &ev.model {
@@ -72,6 +78,7 @@ impl JsonAgentSession {
         self.note_artifacts(ev);
         self.emit_meta();
         self.0.tasks.observe(ev);
+        self.plan_from_tool_call(ev, true);
     }
 
     /// Merge a usage-bearing event into `state.usage`, preserving the
@@ -116,7 +123,7 @@ impl JsonAgentSession {
     /// `update_turn_state`; the lifecycle axis is driven by
     /// `note_background_activity` (background.rs), never `turn_state`.
     ///
-    /// Content kinds (Text/Thinking/ToolUse/ToolResult/Status-from-Plan) land
+    /// Content kinds (Text/Thinking/ToolUse/ToolResult/Status) land
     /// here; usage and commands updates are classified in
     /// `ingest_out_of_band_update` (Decision 3) and never reach this method.
     ///
@@ -164,6 +171,7 @@ impl JsonAgentSession {
         self.note_background_activity(&ev);
         self.0.tasks.observe_out_of_band(&ev);
         self.note_artifacts(&ev);
+        self.plan_from_tool_call(&ev, false);
     }
 
     /// Create a new `NormalizedEvent` stamped with the session's id, cli, and
@@ -219,6 +227,9 @@ impl JsonAgentSession {
         let mut ev = self.new_event(NormalizedEventKind::User, &mut ev);
         let persisted = self.persist_event_checked(&mut ev);
         self.0.stream.emit_message(&ev);
+        if persisted && vst_types::plan_turn_counts(&ev) {
+            self.note_plan_user_turn(&ev);
+        }
         persisted
     }
 

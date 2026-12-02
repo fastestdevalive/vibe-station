@@ -420,6 +420,30 @@ new/load session.
 Update sections 5–8 when a CLI ships a new ACP version or the daemon wires a
 new capability.
 
+## 9. Plan (todo list)
+
+Every harness's todo list becomes ONE persisted row kind, `plan` (`NormalizedEventKind::Plan`, `planEntries`), so the UI never names a harness. Wire shapes: `docs/API-CONTRACT.md` ("Plan rows", `SessionMeta.plan`). The one writer is `json_agent_session/plan.rs`; the plan text is never logged (ids and counts only).
+
+**Producers per harness** (vendor parsing stays in each harness's own file; we do NOT advertise `clientCapabilities.plan` and do NOT enable `unstable_plan_operations`):
+
+| Harness | Source |
+|---|---|
+| claude | The adapter's ACP `plan` update. `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` is set in `acp_meta` `options.env` (`claude.rs`) so SDK sessions get the todo tools (deferred: the model must `ToolSearch` first). `claude_enrich_hook` stamps `parent_tool_use_id` from `Plan.meta` (`claudeCode.parentToolUseId`). Claude re-sends identical snapshots, hence the dedupe below. |
+| codex, omp | The ACP `plan` update, unchanged (omp's empty plan = clear). |
+| opencode | `experimental.todo = true` in `render_config` (`opencode_config.rs`) enables `todowrite`; `AgentPlugin::plan_from_tool(&MergedToolCall)` (default `None`; `opencode_plan.rs`) reads a FINISHED `todowrite` call's `input.todos` (`cancelled` kept). `plan.rs` feeds its own `ToolCallTracker` and ingests the synthesised plan like an ACP one. |
+| agy | The `vst agy-stream-acp` bridge (`vst-agy-stream-acp/src/map.rs`) pushes a standard ACP `plan` for each finished `update_steps` step (`done` -> `completed`, `title` -> `content`, otherwise `pending`/`in_progress`); the `update_steps` tool card stays. |
+| cursor | **KNOWN GAP** — no capture, no plan (no `cursor/update_todos` guessing). |
+
+**Persistence.** A plan row is persisted only when its entries (content, status, priority) differ from the last persisted plan of the same scope: top level, or one subagent (`parent_tool_use_id`, deduped per parent, bounded memo). Compare + persist + set run under one `PlanCapture` gate. Entries are capped at 200 (text 2,000 chars). An empty list is a clear and is persisted only while a plan is set.
+
+**Projection rule.** `SessionMeta.plan` = `vst_types::plan_projection` of the newest TOP-LEVEL plan row (no `parent_tool_use_id`), used by the live session, `last_meta` and `build_meta_from_transcript` alike, so live == rebuilt. A subagent plan never becomes `meta.plan`. The rebuild stops at the newest live `session_break`, so a reset / account switch starts with no plan (the plan rows themselves stay as history).
+
+**Clear rows.** `clear_plan()` appends an empty top-level `plan` row (no turn id) ONLY when a plan is currently set, and always resets the subagent memo. Called on a fork (`queue.rs`, after the plan was read and before the later rows are superseded) and before a channel toggle imports native history (`sessions.rs`). No row when there was no prior plan.
+
+**Lifecycle.** A plan never touches the lifecycle axis: in-band it counts as activity like any event; out-of-band it only refreshes an already open burst / working window and never opens one (`docs/STATUS-INDICATORS.md`).
+
+**KNOWN GAPS.** cursor (above); a plan made in Terminal is not imported into Rich Chat on a terminal -> Rich Chat toggle (the native history importers read messages, not todo state), so such a session starts with no plan until the agent writes one.
+
 ## Claude / Codex adapters (Rust ports)
 
 Rich Chat for `claude` and `codex` runs the Rust ACP adapters `claude-acp` and `codex-acp` (no bun/node).

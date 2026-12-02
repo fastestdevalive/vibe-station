@@ -37,7 +37,7 @@ otherwise `waiting_for_human`. A running drain always owns the lifecycle (reconc
 |-------|--------|---------|-------------------------------|
 | `working` | `None` | human turn (send / chat / resubmit / create / scheduled) | turn end: reconcile (see below) |
 | `working` | `subagent-notice` | daemon-started "child is waiting" turn | turn end: reconcile |
-| `working` | `background` | out-of-band cycle (adapter autonomous cycle, task-notification wake) | reconcile: quiet timer AND no live task AND grace expired |
+| `working` | `background` | out-of-band cycle (adapter autonomous cycle, task-notification wake; any event except `plan`) | reconcile: quiet timer AND no live task AND grace expired |
 | `working` | `background` | live background task (current adapter) | reconcile: no live task AND grace expired |
 | `working` | `background-turn-ended` | as `background`, but the turn's visible `waiting_for_human(None)` is still owed (persisted so a restart can announce it) | reconcile: settles with `waiting_for_human(None)` |
 
@@ -52,7 +52,7 @@ otherwise `waiting_for_human`. A running drain always owns the lifecycle (reconc
   ~2 s, then every 10 s; two consecutive "no writer" results end it as `Done("Exited")`).
   Holds are bounded: **confirmed or alive command / confirmed subagent 60 min from start (visible
   lapse)**; **unverified command (no output path / probe unknown) 10 min since the agent's last event
-  (any event, in-band or out-of-band), still bounded by the same 60 min-from-start cap**; an
+  (any event except `plan`, in-band or out-of-band), still bounded by the same 60 min-from-start cap**; an
   **unconfirmed background subagent** until its turn's `Result` (`TurnSettled`, kept as a fallback) or the
   10 min nested-inactivity stale bound. A confirmed background subagent ends at its own
   `task_notification`. Stop / Stop-all does **not** release a live command's hold; only closing the
@@ -69,6 +69,7 @@ otherwise `waiting_for_human`. A running drain always owns the lifecycle (reconc
 - **Lapse is visible:** a task whose hold lapsed stays `running` in the tray with a `reason`
   ("Still running after 60 min..." / "No sign of life for 10 min...") and the chat gets one `Status` row.
   The dot then settles to `waiting_for_human`.
+- `plan` is never a lifecycle input (matrix unchanged): a `plan` row extends an already open working window / out-of-band burst (refreshes its heartbeat) and never opens one, writes no "resumed work" marker and does not count as task activity.
 - `background` also keeps the 60 s quiet / 10 min heartbeat heuristic for the *cycle* window only
   (the adapter has no cycle-end signal); it never changes `turn_state`.
 - `ready`, `background`, `background-turn-ended` and `background-settled` are **invisible to subagent-notify**; `subagent-notice`

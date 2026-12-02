@@ -6067,12 +6067,14 @@ impl SessionRoutes {
                     // `history_imported: true` to the caller even though zero
                     // events were imported. See
                     // .vibekit/reports/2026-09-22-opencode-toggle-empty-then-syncs.md (B2/A4).
+                    res.agent.clear_plan();
                     history_imported = res.agent.import_native_history().await.is_some();
                     res.agent.get_meta()
                 }
                 Err(_) => {
                     let cli_str = cli_name(mode.cli);
                     vst_types::SessionMeta {
+                        plan: None,
                         session_id: id.to_string(),
                         channel: new_channel,
                         cli: cli_str.to_string(),
@@ -6112,6 +6114,7 @@ impl SessionRoutes {
         } else {
             let cli_str = cli_name(mode.cli);
             vst_types::SessionMeta {
+                plan: None,
                 session_id: id.to_string(),
                 channel: new_channel,
                 cli: cli_str.to_string(),

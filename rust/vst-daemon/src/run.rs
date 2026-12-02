@@ -447,6 +447,8 @@ pub async fn run_daemon(_opts: DaemonOptions) -> Result<()> {
     // ── Boot recovery ─────────────────────────────────────────────────────────
     let tmux = Tmux::new();
     let direct_pty = DirectPtyRegistry::new();
+    // Dev-sandbox-only switch (VST_DEV_KEEP_WORKING); read once here, warns when active.
+    vst_git::dev_switch::init();
     recover_not_started_sessions(&store, &tmux, &direct_pty, &paths).await;
     sweep_direct_pty_sessions_on_boot(&store, &paths).await;
 

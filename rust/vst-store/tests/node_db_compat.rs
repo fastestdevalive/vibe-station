@@ -85,6 +85,13 @@ fn rust_open_of_node_db_is_a_schema_noop() {
         "CREATE TABLE draft_texts (\n      scope     TEXT PRIMARY KEY,\n      text      TEXT NOT NULL,\n      revision  INTEGER NOT NULL,\n      updatedAt TEXT NOT NULL,\n      clientId  TEXT\n    );\n{expected}"
     );
 
+    // ...and `shared_prefs` (chat-ui-polish), which sorts between `sessions`
+    // and `tunnel_state`.
+    let expected = expected.replace(
+        "CREATE TABLE tunnel_state (",
+        "CREATE TABLE shared_prefs (\n      key       TEXT PRIMARY KEY,\n      value     TEXT NOT NULL,\n      revision  INTEGER NOT NULL,\n      updatedAt TEXT NOT NULL,\n      clientId  TEXT\n    );\nCREATE TABLE tunnel_state (",
+    );
+
     let conn = Connection::open(&copy).unwrap();
     // The migration runner's open pass must be a no-op for the Node schema
     // apart from those additive columns/table: no error, no other drift.

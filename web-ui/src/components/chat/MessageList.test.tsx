@@ -129,6 +129,29 @@ describe("groupEvents task_signal (6.T3)", () => {
   });
 });
 
+describe("groupEvents plan rows", () => {
+  it("renders no item (not even a status line) and does not close an open thinking group", () => {
+    const plan: NormalizedEvent = {
+      id: "plan1",
+      sessionId: "s1",
+      ts: "",
+      provider: "claude",
+      kind: "plan",
+      turnId: "t1",
+      text: "Plan updated \u00b7 1 of 2",
+      planEntries: [
+        { content: "Write it", status: "completed" },
+        { content: "Test it", status: "in_progress" },
+      ],
+    };
+    expect(groupEvents([plan])).toEqual([]);
+    const withPlan = groupEvents([thinkingEvent("th1", "t1", "a"), plan, thinkingEvent("th2", "t1", "b")]);
+    const without = groupEvents([thinkingEvent("th1", "t1", "a"), thinkingEvent("th2", "t1", "b")]);
+    expect(withPlan.map((i) => i.type)).toEqual(without.map((i) => i.type));
+    expect(withPlan.some((i) => i.type === "status")).toBe(false);
+  });
+});
+
 describe("groupEvents status filtering (RA6 — benign rate-limit noise)", () => {
   it("drops benign 'rate limit: unknown'/'allowed' but keeps real throttles + other notes", () => {
     const items = groupEvents([
