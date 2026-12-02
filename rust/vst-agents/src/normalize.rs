@@ -15,6 +15,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use agent_client_protocol::schema::v1 as acp;
 use agent_client_protocol::schema::v1::{
     AudioContent, AvailableCommand, AvailableCommandInput, Content, ContentBlock, ContentChunk,
     CurrentModeUpdate, Diff, EmbeddedResource, ImageContent, Plan, ResourceLink, SessionUpdate,
@@ -23,8 +24,60 @@ use agent_client_protocol::schema::v1::{
 };
 use vst_types::{
     AcpToolKind, ContentBlockType, NormalizedContentBlock, NormalizedEvent, NormalizedEventKind,
-    NormalizedEventProvider, Role, ToolDiff, ToolLocation, ToolStatus, UsageInfo,
+    NormalizedEventProvider, PlanEntryRecord, PlanEntryState, PlanPriority, Role, ToolDiff,
+    ToolLocation, ToolStatus, UsageInfo, MAX_PLAN_ENTRIES, MAX_PLAN_ENTRY_CHARS,
 };
+
+/// Map ACP plan entries to wire records: control chars -> space, trim, drop
+/// empties, truncate on a char boundary, keep at most `MAX_PLAN_ENTRIES`.
+/// Unknown status -> `Unknown`, unknown priority -> `None` (never an error).
+pub fn plan_entry_records(entries: &[acp::PlanEntry]) -> Vec<PlanEntryRecord> {
+    entries
+        .iter()
+        .filter_map(|e| {
+            let cleaned: String = e
+                .content
+                .chars()
+                .map(|c| if c.is_control() { ' ' } else { c })
+                .collect();
+            let trimmed = cleaned.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            let content: String = trimmed.chars().take(MAX_PLAN_ENTRY_CHARS).collect();
+            let status = match e.status {
+                acp::PlanEntryStatus::Pending => PlanEntryState::Pending,
+                acp::PlanEntryStatus::InProgress => PlanEntryState::InProgress,
+                acp::PlanEntryStatus::Completed => PlanEntryState::Completed,
+                _ => PlanEntryState::Unknown,
+            };
+            let priority = match e.priority {
+                acp::PlanEntryPriority::High => Some(PlanPriority::High),
+                acp::PlanEntryPriority::Medium => Some(PlanPriority::Medium),
+                acp::PlanEntryPriority::Low => Some(PlanPriority::Low),
+                _ => None,
+            };
+            Some(PlanEntryRecord {
+                content,
+                status,
+                priority,
+            })
+        })
+        .take(MAX_PLAN_ENTRIES)
+        .collect()
+}
+
+/// `"Plan updated · {done} of {total}"`; `None` for an empty plan.
+pub fn plan_summary_text(entries: &[PlanEntryRecord]) -> Option<String> {
+    if entries.is_empty() {
+        return None;
+    }
+    let done = entries
+        .iter()
+        .filter(|e| e.status == PlanEntryState::Completed)
+        .count();
+    Some(format!("Plan updated · {done} of {}", entries.len()))
+}
 
 /// Per-plugin enrichment hook: given the raw update and the event this module
 /// already produced, optionally return a REPLACEMENT event (e.g. mapping a
@@ -480,19 +533,11 @@ pub fn normalize_session_update(
             base = Some(stamp(NormalizedEventKind::CommandsUpdate, ev));
         }
         SessionUpdate::Plan(Plan { entries, .. }) => {
-            let summary: Vec<String> = entries
-                .iter()
-                .map(|e| e.content.clone())
-                .filter(|c| !c.is_empty())
-                .collect();
-            let text = if summary.is_empty() {
-                "plan updated".to_string()
-            } else {
-                summary.join("; ")
-            };
+            let records = plan_entry_records(entries);
             let mut ev = NormalizedEvent::default();
-            ev.text = Some(text);
-            base = Some(stamp(NormalizedEventKind::Status, ev));
+            ev.text = plan_summary_text(&records);
+            ev.plan_entries = Some(records);
+            base = Some(stamp(NormalizedEventKind::Plan, ev));
         }
         SessionUpdate::UsageUpdate(u) => {
             // Mid-turn context-window snapshot: `used` = tokens in context,

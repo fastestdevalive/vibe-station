@@ -117,6 +117,7 @@ fn model_override_wins_over_transcript_model() {
 #[test]
 fn build_meta_from_store_meta_passthrough() {
     let tail = TranscriptMeta {
+        plan: None,
         model: Some("claude-sonnet-4-6".into()),
         usage: Some(usage(42)),
         commands: None,
@@ -133,6 +134,7 @@ fn assemble_meta_idle_defaults_and_fields() {
     let meta = assemble_meta(
         &base_opts(),
         &TranscriptMeta {
+            plan: None,
             model: None,
             usage: None,
             commands: None,
@@ -160,6 +162,7 @@ fn assemble_meta_includes_cwd() {
     let meta = assemble_meta(
         &opts,
         &TranscriptMeta {
+            plan: None,
             model: None,
             usage: None,
             commands: None,
@@ -172,6 +175,7 @@ fn assemble_meta_includes_cwd() {
 fn session_meta_roundtrips_notice_slot_shape() {
     // Ensure the SessionMeta type carries the noticeSlot field for the live path.
     let mut meta = SessionMeta {
+        plan: None,
         session_id: "sess".into(),
         channel: Channel::Json,
         mode_id: None,
@@ -206,6 +210,7 @@ fn session_meta_roundtrips_notice_slot_shape() {
 #[test]
 fn session_meta_omits_active_turn_id_when_none() {
     let meta = SessionMeta {
+        plan: None,
         session_id: "sess".into(),
         channel: Channel::Json,
         mode_id: None,
@@ -232,6 +237,7 @@ fn session_meta_omits_active_turn_id_when_none() {
     assert!(!json.contains("activeTurnId"));
 
     let with_turn = SessionMeta {
+        plan: None,
         active_turn_id: Some("turn-123".into()),
         ..meta
     };
@@ -246,6 +252,7 @@ fn session_meta_omits_active_turn_id_when_none() {
 #[test]
 fn assemble_meta_no_live_session_has_empty_queued_turns() {
     let bare = TranscriptMeta {
+        plan: None,
         model: None,
         usage: None,
         commands: None,

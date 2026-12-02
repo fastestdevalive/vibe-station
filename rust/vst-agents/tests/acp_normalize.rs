@@ -228,28 +228,96 @@ fn available_commands_update_preserves_hint_as_argument_hint() {
     assert_eq!(cmds[1].description, "Plan mode");
 }
 
-#[test]
-fn maps_plan_to_status_event() {
-    let ev = norm(SessionUpdate::Plan(Plan::new(vec![
-        PlanEntry::new("step 1", PlanEntryPriority::High, PlanEntryStatus::Pending),
-        PlanEntry::new(
-            "step 2",
-            PlanEntryPriority::Medium,
-            PlanEntryStatus::Pending,
-        ),
-    ])))
-    .expect("plan maps to status");
-    assert_eq!(ev.kind, NormalizedEventKind::Status);
-    let text = ev.text.expect("status text present");
-    assert!(text.contains("step 1"));
-    assert!(text.contains("step 2"));
+fn entry(content: &str, prio: PlanEntryPriority, st: PlanEntryStatus) -> PlanEntry {
+    PlanEntry::new(content, prio, st)
 }
 
 #[test]
-fn empty_plan_maps_to_status_with_default_text() {
-    let ev = norm(SessionUpdate::Plan(Plan::new(vec![]))).expect("empty plan maps to status");
-    assert_eq!(ev.kind, NormalizedEventKind::Status);
-    assert_eq!(ev.text.as_deref(), Some("plan updated"));
+fn maps_plan_to_plan_event() {
+    use vst_types::{PlanEntryState, PlanPriority};
+    let ev = norm(SessionUpdate::Plan(Plan::new(vec![
+        entry(
+            "step 1",
+            PlanEntryPriority::High,
+            PlanEntryStatus::Completed,
+        ),
+        entry(
+            "step 2",
+            PlanEntryPriority::Medium,
+            PlanEntryStatus::InProgress,
+        ),
+        entry("step 3", PlanEntryPriority::Low, PlanEntryStatus::Pending),
+    ])))
+    .expect("plan maps to a plan event");
+    assert_eq!(ev.kind, NormalizedEventKind::Plan);
+    assert_eq!(ev.text.as_deref(), Some("Plan updated · 1 of 3"));
+    let entries = ev.plan_entries.expect("entries set");
+    assert_eq!(entries.len(), 3);
+    assert_eq!(entries[0].content, "step 1");
+    assert_eq!(entries[0].status, PlanEntryState::Completed);
+    assert_eq!(entries[0].priority, Some(PlanPriority::High));
+    assert_eq!(entries[1].status, PlanEntryState::InProgress);
+    assert_eq!(entries[2].priority, Some(PlanPriority::Low));
+}
+
+#[test]
+fn plan_entries_are_sanitised_and_capped() {
+    use vst_types::{MAX_PLAN_ENTRIES, MAX_PLAN_ENTRY_CHARS};
+    let long = "é".repeat(MAX_PLAN_ENTRY_CHARS + 50);
+    let ev = norm(SessionUpdate::Plan(Plan::new(vec![
+        entry(
+            "  a\tb\nc\u{7}d  ",
+            PlanEntryPriority::Medium,
+            PlanEntryStatus::Pending,
+        ),
+        entry(
+            "   \n ",
+            PlanEntryPriority::Medium,
+            PlanEntryStatus::Pending,
+        ),
+        entry(&long, PlanEntryPriority::Medium, PlanEntryStatus::Pending),
+    ])))
+    .unwrap();
+    let entries = ev.plan_entries.unwrap();
+    assert_eq!(entries.len(), 2, "blank entry dropped");
+    assert_eq!(entries[0].content, "a b c d");
+    assert_eq!(entries[1].content.chars().count(), MAX_PLAN_ENTRY_CHARS);
+
+    let many: Vec<PlanEntry> = (0..MAX_PLAN_ENTRIES + 25)
+        .map(|i| {
+            entry(
+                &format!("e{i}"),
+                PlanEntryPriority::Low,
+                PlanEntryStatus::Pending,
+            )
+        })
+        .collect();
+    let ev = norm(SessionUpdate::Plan(Plan::new(many))).unwrap();
+    assert_eq!(ev.plan_entries.unwrap().len(), MAX_PLAN_ENTRIES);
+}
+
+#[test]
+fn empty_plan_maps_to_cleared_plan_event() {
+    let ev = norm(SessionUpdate::Plan(Plan::new(vec![]))).expect("empty plan maps to plan");
+    assert_eq!(ev.kind, NormalizedEventKind::Plan);
+    assert_eq!(ev.plan_entries, Some(vec![]));
+    assert_eq!(ev.text, None);
+}
+
+#[test]
+fn plan_decoded_from_wire_json_maps_to_a_plan_event() {
+    use vst_types::PlanEntryState;
+    // Wire shapes a future adapter may send decode through serde; build the
+    // update from JSON so the enum fallbacks are exercised end to end.
+    let raw = serde_json::json!({
+        "sessionUpdate": "plan",
+        "entries": [
+            { "content": "x", "priority": "medium", "status": "pending" },
+        ]
+    });
+    let update: SessionUpdate = serde_json::from_value(raw).expect("plan decodes");
+    let ev = norm(update).unwrap();
+    assert_eq!(ev.plan_entries.unwrap()[0].status, PlanEntryState::Pending);
 }
 
 #[test]

@@ -153,6 +153,7 @@ fn kind_str(kind: NormalizedEventKind) -> &'static str {
         NormalizedEventKind::MessageGenerated => "message_generated",
         NormalizedEventKind::SessionBreak => "session_break",
         NormalizedEventKind::TaskSignal => "task_signal",
+        NormalizedEventKind::Plan => "plan",
     }
 }
 
@@ -405,5 +406,83 @@ async fn live_session_over_carried_store_first_turn_pending() {
     assert!(
         session.is_first_turn_pending(),
         "carried rows must not suppress the system-prompt turn"
+    );
+}
+
+/// Plan rows are history (carried, beats stay) but a plan never survives a
+/// reset / switch: the projection stops at the trailing session break.
+#[tokio::test]
+async fn plan_rows_are_carried_but_meta_plan_is_none_after_the_break() {
+    let dir = tempfile::tempdir().unwrap();
+    let _home = with_home(dir.path().to_path_buf());
+
+    let old_id = "old-plan";
+    let old_dir = dir.path().join("old-plan-dir");
+    {
+        let mut s = open_transcript_store(&old_dir, old_id).unwrap();
+        s.append(&mut ev(NormalizedEventKind::User, old_id, "t1", false));
+        let mut plan = ev(NormalizedEventKind::Plan, old_id, "t1", false);
+        plan.plan_entries = Some(vec![vst_types::PlanEntryRecord {
+            content: "step".into(),
+            status: vst_types::PlanEntryState::InProgress,
+            priority: None,
+        }]);
+        s.append(&mut plan);
+        s.close();
+    }
+
+    let new_id = "s1";
+    let new_dir = Paths::default().direct_session_data_dir("p1", new_id);
+    let n = carry_session_transcript(
+        &old_dir,
+        old_id,
+        &new_dir,
+        new_id,
+        SessionBreakMarker {
+            kind: SessionBreakKind::Reset,
+            from_provider: None,
+            to_provider: None,
+            provider: NormalizedEventProvider::Claude,
+            summary: None,
+            carry_over: Some(CarryOver::Summary),
+            from_mode: None,
+            to_mode: None,
+            ts: "2026-01-02T00:00:00Z".into(),
+            from_account: None,
+            to_account: None,
+        },
+        &[],
+    );
+    assert_eq!(n, 3, "user + plan + break marker");
+
+    let carried = read_transcript_from_data_dir(&new_dir, new_id);
+    let carried_plan = carried
+        .iter()
+        .find(|e| e.kind == NormalizedEventKind::Plan)
+        .expect("plan row carried as history");
+    assert_eq!(carried_plan.plan_entries.as_ref().map(Vec::len), Some(1));
+    assert_eq!(
+        carried.last().unwrap().kind,
+        NormalizedEventKind::SessionBreak
+    );
+
+    let store_handle = vst_store::StoreHandle::open(dir.path().join("test.db")).unwrap();
+    let (tx, _rx) = broadcast::channel(64);
+    let session = JsonAgentSession::new(JsonAgentSessionOptions {
+        project: common::make_project("p1"),
+        worktree: None,
+        session: common::make_session(new_id),
+        plugin: Arc::new(MockTurnPlugin),
+        daemon_port: 0,
+        cli: NormalizedEventProvider::Claude,
+        model: None,
+        mode_id: None,
+        mode_name: None,
+        store_handle,
+        broadcaster: vst_types::Broadcaster(tx),
+    });
+    assert!(
+        session.get_meta().plan.is_none(),
+        "no plan across the reset break"
     );
 }

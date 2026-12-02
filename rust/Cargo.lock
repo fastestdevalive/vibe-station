@@ -3307,6 +3307,7 @@ dependencies = [
  "tempfile",
  "thiserror 1.0.69",
  "tokio",
+ "tracing",
  "vst-proc",
  "vst-store",
  "vst-testkit",

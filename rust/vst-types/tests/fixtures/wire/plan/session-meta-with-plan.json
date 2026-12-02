@@ -1,0 +1,27 @@
+{
+  "channel": "json",
+  "cli": "claude",
+  "editingTurnIds": [],
+  "plan": {
+    "entries": [
+      {
+        "content": "Read the code",
+        "status": "completed"
+      },
+      {
+        "content": "Write the parser",
+        "priority": "high",
+        "status": "in_progress"
+      }
+    ],
+    "eventId": "ev-plan-1",
+    "ts": "2026-12-03T10:00:00.000Z",
+    "turnId": "t1",
+    "turnsSincePlan": 0
+  },
+  "queueDepth": 0,
+  "queuedTurnIds": [],
+  "queuedTurns": [],
+  "sessionId": "s1",
+  "turnState": "idle"
+}

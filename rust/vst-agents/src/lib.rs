@@ -90,6 +90,7 @@ pub mod opencode;
 pub mod opencode_accounts;
 pub mod opencode_config;
 pub mod opencode_import;
+pub mod opencode_plan;
 pub mod paths;
 pub mod pi;
 pub mod pi_accounts;

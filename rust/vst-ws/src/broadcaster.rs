@@ -386,6 +386,17 @@ pub fn server_event_to_message(e: ServerEvent) -> ServerMessage {
             updated_at,
             client_id,
         },
+        ServerEvent::DashboardGroupingChanged {
+            grouping,
+            revision,
+            updated_at,
+            client_id,
+        } => ServerMessage::DashboardGrouping {
+            grouping,
+            revision,
+            updated_at,
+            client_id,
+        },
         ServerEvent::LimitsUpdated { limits } => ServerMessage::LimitsUpdated { limits },
         ServerEvent::ArtifactUpserted {
             scope_kind,

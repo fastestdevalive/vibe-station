@@ -1,0 +1,20 @@
+{
+  "id": "ev-plan-1",
+  "kind": "plan",
+  "planEntries": [
+    {
+      "content": "Read the code",
+      "status": "completed"
+    },
+    {
+      "content": "Write the parser",
+      "priority": "high",
+      "status": "in_progress"
+    }
+  ],
+  "provider": "claude",
+  "sessionId": "s1",
+  "text": "Plan updated · 1 of 2",
+  "ts": "2026-12-03T10:00:00.000Z",
+  "turnId": "t1"
+}

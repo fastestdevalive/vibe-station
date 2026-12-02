@@ -15,6 +15,7 @@ mod backfill;
 pub mod background;
 pub mod boot_sweep;
 pub mod connection;
+pub mod dev_hold;
 pub mod drain;
 pub mod events;
 pub mod idle_reaper;
@@ -23,6 +24,7 @@ pub mod meta;
 pub mod model_race;
 pub mod out_of_band;
 pub mod pids;
+mod plan;
 pub mod queue;
 pub mod review;
 pub mod stale;
@@ -214,6 +216,16 @@ pub(super) struct State {
     pub(super) turn_state: TurnState,
     pub(super) first_turn_done: bool,
     pub(super) commands: Option<Vec<Command>>,
+    /// Projection of the newest top-level plan row (`SessionMeta.plan`);
+    /// written only by `plan.rs`.
+    pub(super) plan: Option<vst_types::SessionPlan>,
+    /// Turn id last counted into `plan.turns_since_plan` (a steer reuses its id).
+    pub(super) plan_last_user_turn: Option<String>,
+    /// Dev sandbox only (`VST_DEV_KEEP_WORKING`, compiled in by the `dev-keep-working` feature): this
+    /// live session was created for a seeded `working` row and has not run a turn yet, so
+    /// `get_meta` keeps reporting the held (`responding` + seeded queue) state. Read-side only;
+    /// cleared by a real send / steer / Stop / cancel. Never set in a build without the feature.
+    pub(super) dev_held: bool,
 
     // ---- queue ----
     pub(super) queue: std::collections::VecDeque<QueuedTurn>,
@@ -299,6 +311,8 @@ pub(super) struct Inner {
     pub(super) release_reason: Mutex<RestoreReason>,
     /// Artifact capture: sink slot + tool-call merge state (see `artifacts.rs`).
     pub(super) artifacts: artifacts::ArtifactCapture,
+    /// Plan capture gate, subagent memo and tool tracker (see `plan.rs`).
+    pub(super) plan: plan::PlanCapture,
     pub(super) state: Mutex<State>,
     /// Serialises EVERY lifecycle write of this session (see
     /// `write_lifecycle`). Async mutex: held across the store write. Lock
@@ -482,6 +496,7 @@ impl JsonAgentSession {
 
         let commands = meta_tail.commands.clone();
         let usage = meta_tail.usage.clone();
+        let plan = meta_tail.plan.clone();
 
         let (drain_tx, _) = watch::channel(true); // true = idle initially
 
@@ -500,6 +515,9 @@ impl JsonAgentSession {
             turn_state: TurnState::Idle,
             first_turn_done,
             commands,
+            plan,
+            plan_last_user_turn: None,
+            dev_held: dev_hold::starts_held(initial_lifecycle, vst_git::dev_switch::keep_working()),
             queue: std::collections::VecDeque::new(),
             holds: HashMap::new(),
             enqueue_counter: 0,
@@ -542,6 +560,7 @@ impl JsonAgentSession {
             review_observer: std::sync::OnceLock::new(),
             release_reason: Mutex::new(RestoreReason::SessionRemoved),
             artifacts: Default::default(),
+            plan: Default::default(),
             state: Mutex::new(state),
             lifecycle_lock: tokio::sync::Mutex::new(()),
             tasks,
@@ -620,7 +639,8 @@ impl JsonAgentSession {
             })
         };
 
-        SessionMeta {
+        let mut meta = SessionMeta {
+            plan: s.plan.clone(),
             session_id: s.session.id.clone(),
             channel: vst_types::Channel::Json,
             mode_id: s.mode_id.clone(),
@@ -666,7 +686,19 @@ impl JsonAgentSession {
             scheduled_sends: None,
             scheduled_turn_ids: None,
             scheduled_failed: None,
+        };
+        // Dev sandbox only: a live session made for a seeded `working` row keeps the held state until a
+        // real turn / Stop. No-op (flag false) in every other case.
+        if s.dev_held && !s.running && s.turn_state == TurnState::Idle {
+            dev_hold::overlay_held_meta(&mut meta, LifecycleState::Working, &self.0.data_dir, true);
         }
+        meta
+    }
+
+    /// Test seam: mark this live session as the dev-held one (the real flag needs the cargo feature + env).
+    #[doc(hidden)]
+    pub fn set_dev_held_for_test(&self, held: bool) {
+        self.0.state.lock().unwrap().dev_held = held;
     }
 
     pub(super) fn emit_meta(&self) {
@@ -1005,6 +1037,7 @@ impl JsonAgentSession {
             model,
             usage,
             commands,
+            ..
         }) = meta
         {
             let mut s = self.0.state.lock().unwrap();
@@ -1383,6 +1416,7 @@ fn carried_kind(kind: NormalizedEventKind) -> bool {
             | NormalizedEventKind::Result
             | NormalizedEventKind::Error
             | NormalizedEventKind::Status
+            | NormalizedEventKind::Plan
             | NormalizedEventKind::MessageGenerated
             | NormalizedEventKind::SessionBreak
     )
@@ -1856,139 +1890,6 @@ mod tests {
         assert_eq!(queued[0].message, "original");
     }
 
-    // ------------------------------------------------------------------
-    // Usage merge (reviewer findings 1–3)
-    // ------------------------------------------------------------------
-
-    fn usage_event(kind: NormalizedEventKind, usage: UsageInfo) -> NormalizedEvent {
-        let mut ev = NormalizedEvent::default();
-        ev.kind = kind;
-        ev.usage = Some(usage);
-        ev
-    }
-
-    fn windowed_usage(total: i64, window: i64) -> UsageInfo {
-        UsageInfo {
-            total_tokens: total,
-            context_window: Some(window),
-            ..Default::default()
-        }
-    }
-
-    /// Finding 1 — a mid-turn `UsageUpdate(used=12000, size=200000)` then an
-    /// end-of-turn `Result` whose total is accumulated across all API calls
-    /// in the turn (500k): the merge keeps the context fill (12000) and the
-    /// window (200000). Letting the breakdown's total win would render
-    /// "250%" on the status bar.
-    #[tokio::test]
-    async fn usage_merge_keeps_context_fill_and_window_over_inflated_total() {
-        let s = session();
-        s.handle_event(&mut usage_event(
-            NormalizedEventKind::Usage,
-            windowed_usage(12_000, 200_000),
-        ))
-        .await;
-
-        let mut result = usage_event(
-            NormalizedEventKind::Result,
-            UsageInfo {
-                input_tokens: 400_000,
-                output_tokens: 100_000,
-                total_tokens: 500_000,
-                ..Default::default()
-            },
-        );
-        s.handle_event(&mut result).await;
-
-        let st = s.0.state.lock().unwrap();
-        let u = st.usage.clone().expect("usage recorded");
-        assert_eq!(
-            u.total_tokens, 12_000,
-            "context fill wins over the accumulated end-of-turn total"
-        );
-        assert_eq!(u.context_window, Some(200_000), "window preserved");
-        assert_eq!(
-            u.input_tokens, 400_000,
-            "breakdown copied from the end-of-turn usage"
-        );
-        assert_eq!(u.output_tokens, 100_000);
-    }
-
-    /// Finding 2 — the merged usage must be what gets persisted, so the
-    /// restart-durable meta rebuild (`build_meta_from_transcript`) sees the
-    /// context window after a restart.
-    #[tokio::test]
-    async fn usage_merge_is_persisted_so_meta_rebuild_keeps_window() {
-        let s = session();
-        s.handle_event(&mut usage_event(
-            NormalizedEventKind::Usage,
-            windowed_usage(12_000, 200_000),
-        ))
-        .await;
-        s.handle_event(&mut usage_event(
-            NormalizedEventKind::Result,
-            UsageInfo {
-                total_tokens: 500_000,
-                ..Default::default()
-            },
-        ))
-        .await;
-
-        let events = s.read_transcript();
-        let meta = build_meta_from_transcript(
-            &MetaOptions {
-                session_id: "s1".into(),
-                cli: "claude".into(),
-                mode_id: None,
-                mode_name: None,
-                model_override: None,
-                cwd: None,
-                model_overridden: false,
-            },
-            &events,
-        );
-        let u = meta.usage.expect("meta carries usage");
-        assert_eq!(
-            u.total_tokens, 12_000,
-            "context fill survives the restart rebuild"
-        );
-        assert_eq!(
-            u.context_window,
-            Some(200_000),
-            "window survives the restart rebuild"
-        );
-    }
-
-    /// Finding 3 — a mid-turn window snapshot with `used == 0` is not a
-    /// slash-command zero; it must pass the `has_real_usage` gate and merge.
-    #[tokio::test]
-    async fn zero_token_usage_with_window_passes_gate_and_merges() {
-        assert!(events::has_real_usage(
-            Some(windowed_usage(0, 200_000)).as_ref()
-        ));
-        assert!(!events::has_real_usage(
-            Some(UsageInfo {
-                total_tokens: 0,
-                context_window: None,
-                ..Default::default()
-            })
-            .as_ref()
-        ));
-
-        let s = session();
-        s.handle_event(&mut usage_event(
-            NormalizedEventKind::Usage,
-            windowed_usage(0, 200_000),
-        ))
-        .await;
-        let st = s.0.state.lock().unwrap();
-        assert_eq!(
-            st.usage.as_ref().and_then(|u| u.context_window),
-            Some(200_000),
-            "window-only snapshot must be recorded, not dropped"
-        );
-    }
-
     // Review turns (plan 04): split out to keep this file under the line limit.
     mod review_turns;
     // Accounts at the ACP spawn site (multi-account A2.T8).
@@ -1997,4 +1898,8 @@ mod tests {
     mod native_break_marker;
     // The idle reaper's skip conditions.
     mod idle_reaper;
+    // Dev-sandbox held-row behaviour (`dev-keep-working`).
+    mod dev_held;
+    // Usage merge (reviewer findings 1-3).
+    mod usage_merge;
 }

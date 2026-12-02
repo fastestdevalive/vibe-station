@@ -398,6 +398,9 @@ export function groupEvents(events: NormalizedEvent[], seqIndex?: Map<number, st
         // Harness task lifecycle payload for the daemon's task registry — never
         // rendered, and not a turn boundary (must not close an open thinking group).
         break;
+      case "plan":
+        // Plan snapshot (read via SessionMeta.plan) — never rendered, never a status line.
+        break;
       case "error":
         closeOpenThinking(ev.turnId, ev.ts);
         items.push({ type: "error", id: ev.id, text: ev.text ?? "", ts: ev.ts });
