@@ -99,16 +99,13 @@ export function ToolPanel({
     }
   }, [toolPanelTab, worktreeId, activeWorktreeId, activeDirectContextId, setToolPanelTab]);
 
-  // The VCS commit view docks its changed-file list exactly like the Files list (right side, same size/handle);
-  // the VCS rail icon owns its visibility (`vcsSidebarVisibleByWorktree`).
-  const vcsCommitOpen = useWorkspaceStore(
-    (s) =>
-      effectiveTab === "vcs" &&
-      !!s.vcsSelectedCommitByWorktree[filesWt] &&
-      (s.vcsSidebarVisibleByWorktree[filesWt] ?? true),
+  // The VCS tab always docks its commit list exactly like the Files list (right side, same size/handle), with or
+  // without a commit open; the VCS rail icon owns its visibility (`vcsSidebarVisibleByWorktree`).
+  const vcsDockOpen = useWorkspaceStore(
+    (s) => effectiveTab === "vcs" && (s.vcsSidebarVisibleByWorktree[filesWt] ?? true),
   );
   const isPanelOpen =
-    vcsCommitOpen || (effectiveTab === "files" && isFilesLeftPaneOpen(fileTreeVisible, filesLeftPaneMode));
+    vcsDockOpen || (effectiveTab === "files" && isFilesLeftPaneOpen(fileTreeVisible, filesLeftPaneMode));
   const stackedList = isPanelOpen && masterDetailVertical;
 
   // One host per panel: `hostScope` selects this panel's host for the pane controls, and
@@ -130,9 +127,9 @@ export function ToolPanel({
       hostScope,
       hostsGlobal,
       listHostsGlobal,
-      filesMode: vcsCommitOpen ? ("commit" as const) : filesLeftPaneMode,
+      filesMode: vcsDockOpen ? ("commit" as const) : filesLeftPaneMode,
     }),
-    [isPanelOpen, listHostsPane, hostScope, hostsGlobal, listHostsGlobal, filesLeftPaneMode, vcsCommitOpen],
+    [isPanelOpen, listHostsPane, hostScope, hostsGlobal, listHostsGlobal, filesLeftPaneMode, vcsDockOpen],
   );
 
   // R16: Escape-key handling order when both expanded panel and fullscreen are
@@ -173,7 +170,7 @@ export function ToolPanel({
   const paneHost = useActionsHost({ scope: hostScope });
   const toolsFullscreen = useWorkspaceStore((s) => s.workspacePaneFullscreen === "tools");
   // Fullscreen row (board Layouts D) shows only Exit fullscreen; Ctrl+/ still toggles layout.
-  const showLayoutToggle = (effectiveTab === "files" || vcsCommitOpen) && !(hostsGlobal && toolsFullscreen);
+  const showLayoutToggle = (effectiveTab === "files" || vcsDockOpen) && !(hostsGlobal && toolsFullscreen);
   // The layout toggle moves the pane controls to another host (the Files bar <-> the list header), which remounts
   // the very button that was clicked. Remember that the toggle had focus and hand it to the new host's toggle.
   // One-shot: armed by the toggle's click, consumed by the next host change (found a button or not). It only moves

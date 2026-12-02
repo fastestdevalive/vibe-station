@@ -149,7 +149,7 @@ export function SettingsPanel({ api }: SettingsPanelProps) {
         aria-label="Settings sections"
         style={{
           // Secondary sidebar tone -- same as the Files/VCS/Artifacts tree
-          // panels (.pane-fill-host .pane, .artifacts-list, .vcs-panel).
+          // panels (.pane-fill-host .pane, .artifacts-list).
           // `--wp-settings-nav-bg` exists only while a wallpaper is drawn
           // (wallpaper.css), so the fallback keeps today's flat look.
           background: "var(--wp-settings-nav-bg, var(--bg-sidebar-secondary))",

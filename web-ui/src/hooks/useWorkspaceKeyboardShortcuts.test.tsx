@@ -232,4 +232,45 @@ describe("useWorkspaceKeyboardShortcuts - DemoEnv event root", () => {
     expect(useWorkspaceStore.getState().searchFocusSeq["proj-1"]).toBe(1);
     host.remove();
   });
+
+  describe("Ctrl+E on the VCS tab", () => {
+    beforeEach(() => {
+      useWorkspaceStore.setState({
+        activeWorktreeId: "wt-1",
+        activeDirectContextId: null,
+        layoutByWorktree: { "wt-1": { ...DEFAULT_WORKTREE_LAYOUT, toolPanelTab: "vcs" } },
+        vcsSelectedCommitByWorktree: {},
+        vcsSidebarVisibleByWorktree: {},
+        fileTreeVisible: true,
+      });
+    });
+
+    it("toggles the commit dock with NO commit open, and leaves the Files tree flag alone", () => {
+      render(<Harness />);
+      expect(useWorkspaceStore.getState().vcsSelectedCommitByWorktree["wt-1"]).toBeUndefined();
+      fireEvent.keyDown(window, { key: "e", ctrlKey: true });
+      expect(useWorkspaceStore.getState().vcsSidebarVisibleByWorktree["wt-1"]).toBe(false);
+      expect(useWorkspaceStore.getState().fileTreeVisible).toBe(true);
+      fireEvent.keyDown(window, { key: "e", ctrlKey: true });
+      expect(useWorkspaceStore.getState().vcsSidebarVisibleByWorktree["wt-1"]).toBe(true);
+      expect(useWorkspaceStore.getState().fileTreeVisible).toBe(true);
+    });
+
+    it("still toggles the commit dock with a commit open", () => {
+      useWorkspaceStore.setState({ vcsSelectedCommitByWorktree: { "wt-1": { sha: "abc1234" } } } as never);
+      render(<Harness />);
+      fireEvent.keyDown(window, { key: "e", ctrlKey: true });
+      expect(useWorkspaceStore.getState().vcsSidebarVisibleByWorktree["wt-1"]).toBe(false);
+      expect(useWorkspaceStore.getState().fileTreeVisible).toBe(true);
+    });
+
+    it("on the Files tab it still toggles the file tree, not the commit dock", () => {
+      useWorkspaceStore.setState({
+        layoutByWorktree: { "wt-1": { ...DEFAULT_WORKTREE_LAYOUT, toolPanelTab: "files" } },
+      });
+      render(<Harness />);
+      fireEvent.keyDown(window, { key: "e", ctrlKey: true });
+      expect(useWorkspaceStore.getState().vcsSidebarVisibleByWorktree["wt-1"]).toBeUndefined();
+    });
+  });
 });

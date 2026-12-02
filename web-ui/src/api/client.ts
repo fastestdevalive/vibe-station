@@ -10,6 +10,7 @@ import type {
   CancelResetResult,
   CliId,
   CommitLogEntry,
+  CommitsResult,
   FileStat,
   AccountFolderBody,
   AddFolderAccountResponse,
@@ -1299,7 +1300,7 @@ export function createClientApi() {
       const q = new URLSearchParams({ limit: String(limit) });
       if (submodule) q.set("submodule", submodule);
       const res = await apiFetch(`${fileBase(fileScope, worktreeId)}/commits?${q}`);
-      const { commits } = await parseJson<{ commits: CommitLogEntry[] }>(res);
+      const { commits } = await parseJson<CommitsResult>(res);
       return commits;
     },
 

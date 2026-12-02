@@ -1,62 +1,135 @@
-import { ChevronRight } from "lucide-react";
+import { AlertTriangle, ArrowUp, ChevronRight, CircleDashed, Equal, GitCompare, Pencil, Pin, Plus } from "lucide-react";
+import { Fragment } from "react";
 import type { SubmoduleInfo } from "@/api/types";
 import { splitOwnCommits } from "@/components/tools/VcsCommitRow";
 import { VcsCommitRow } from "@/components/vcs/VcsCommitList";
+import { describeSubmodule, type FlagIcon, type RangeIcon } from "@/components/vcs/submoduleRowModel";
 import type { SubmoduleCommitState } from "@/hooks/useSubmoduleCommits";
 
-/** Label + modifier class for a submodule's `git submodule status` state. */
-function submoduleStatus(status: SubmoduleInfo["status"]): { label: string; modifier: string } {
-  switch (status) {
-    case "clean":
-      return { label: "Clean", modifier: "clean" };
-    case "modified":
-      return { label: "Modified", modifier: "modified" };
-    case "out-of-date":
-      return { label: "Out of date", modifier: "out-of-date" };
-    case "uninitialized":
-      return { label: "Uninitialized", modifier: "uninitialized" };
-  }
-}
-
-interface VcsSubmodulesProps {
+export interface VcsSubmodulesProps {
+  /** From `useSubmodules`. */
+  status: "loading" | "ready" | "error";
+  error: string | null;
+  onRetry: () => void;
   submodules: SubmoduleInfo[];
   /** Per-path commit-list state, owned by `VcsPanel` via `useSubmoduleCommits`. */
   states: Record<string, SubmoduleCommitState>;
   onToggle: (path: string) => void;
   onLoadMore: (path: string) => void;
+  onRetryCommits: (path: string) => void;
   onOpenDiff: (sha: string, submodule: string) => void;
-  /** "Diff from main" effective flag (already collapsed to false under project
-   *  scope) — ON shows only the submodule's own commits (per the base pin),
-   *  OFF shows the full log. */
-  diffFromMainEff: boolean;
+  /** "since main" effective flag (already false under project scope). */
+  sinceMainEff: boolean;
+  isProject: boolean;
+  /** The worktree's base branch name, for wording ("since main"). */
+  baseLabel: string;
+  /** Submodule path of the commit open in the detail view, if any. */
+  activePath?: string | null;
+  /** Sha of the commit open in the detail view, if any. */
+  activeSha?: string | null;
+  /** Flips the shared range toggle to "all history" (the pin-missing reason's action). */
+  onSwitchToAllHistory: () => void;
+}
+
+const RANGE_ICONS: Record<RangeIcon, typeof ArrowUp> = {
+  "arrow-up": ArrowUp,
+  diff: GitCompare,
+  plus: Plus,
+  alert: AlertTriangle,
+  equal: Equal,
+};
+
+const FLAG_ICONS: Record<FlagIcon, typeof ArrowUp> = {
+  pin: Pin,
+  pencil: Pencil,
+  dashed: CircleDashed,
+};
+
+function FlagGlyph({ icon }: { icon: FlagIcon }) {
+  const Icon = FLAG_ICONS[icon];
+  return <Icon size={11} aria-hidden />;
+}
+
+/** Path whose head ellipsizes while the last segment stays readable. */
+function MiddleTruncatedPath({ path, bold }: { path: string; bold: boolean }) {
+  const i = path.lastIndexOf("/");
+  const head = i >= 0 ? path.slice(0, i + 1) : "";
+  const last = i >= 0 ? path.slice(i + 1) : path;
+  return (
+    <span className={`vcs-submodules__path${bold ? " vcs-submodules__path--active" : ""}`} title={path}>
+      {head ? <span className="vcs-submodules__path-head">{head}</span> : null}
+      <span className="vcs-submodules__path-last">{last}</span>
+    </span>
+  );
 }
 
 /**
- * Top-level `.gitmodules` submodules section, shown below the commit list when
- * the worktree has any. Each row collapses to its one-line summary (exactly as
- * before) and expands inline into the same commit-graph UI the main repo gets:
- * a "Commits (N)" header + `<ol className="vcs-list">` of `VcsCommitRow`, with
- * load-more, inline error, and a "Not initialized" state for uninitialized
- * submodules (no request fired). Purely presentational — commit state and
- * fetching live in `useSubmoduleCommits` (owned by VcsPanel).
+ * Top-level `.gitmodules` submodules, a section that follows the commit list. Presentational: the list
+ * comes from `useSubmodules`, commit state/fetching from `useSubmoduleCommits` (both owned by `VcsPanel`).
+ * Range wording and flags come from `describeSubmodule` — never the legacy `status`.
  */
 export function VcsSubmodules({
+  status,
+  error,
+  onRetry,
   submodules,
   states,
   onToggle,
   onLoadMore,
+  onRetryCommits,
   onOpenDiff,
-  diffFromMainEff,
+  sinceMainEff,
+  isProject,
+  baseLabel,
+  activePath = null,
+  activeSha = null,
+  onSwitchToAllHistory,
 }: VcsSubmodulesProps) {
+  if (status === "error" && submodules.length === 0) {
+    return (
+      <div className="vcs-submodules">
+        <div className="vcs-submodules__header">Submodules</div>
+        <div className="vcs-submodules__error" role="alert">
+          <span>Couldn’t list submodules</span>
+          <button type="button" className="vcs-submodules__retry" onClick={onRetry} title={error ?? undefined}>
+            Retry
+          </button>
+        </div>
+      </div>
+    );
+  }
+  if (status === "loading" && submodules.length === 0) {
+    return (
+      <div className="vcs-submodules">
+        <div className="vcs-submodules__header">Submodules</div>
+        <div className="vcs-submodules__loading">Loading submodules…</div>
+      </div>
+    );
+  }
   if (submodules.length === 0) return null;
+  const sinceMain = sinceMainEff && !isProject;
+  // The header names the submodule whose history is open (expanded) and holds the open commit.
+  const openPath = activePath && states[activePath]?.expanded ? activePath : null;
   return (
     <div className="vcs-submodules">
-      <div className="vcs-submodules__header">Submodules</div>
+      <div className="vcs-submodules__header">
+        <span>Submodules</span>
+        <span className="vcs-submodules__count">{submodules.length}</span>
+        {openPath ? (
+          <span className="vcs-submodules__hpath" title={openPath}>
+            <span aria-hidden="true">·</span> {openPath}
+          </span>
+        ) : null}
+      </div>
       <ul className="vcs-submodules__list">
         {submodules.map((s) => {
           const state = states[s.path];
           const expanded = state?.expanded ?? false;
-          const { label, modifier } = submoduleStatus(s.status);
+          const model = describeSubmodule(s, sinceMain, baseLabel, !isProject);
+          const active = activePath === s.path;
+          const RangeIconCmp = model.range?.icon ? RANGE_ICONS[model.range.icon] : null;
+          const uninit = s.status === "uninitialized";
+          const missing = sinceMain && s.base?.kind === "missing";
           return (
             <li
               key={s.path}
@@ -66,35 +139,89 @@ export function VcsSubmodules({
                 type="button"
                 className="vcs-submodules__toggle"
                 aria-expanded={expanded}
+                aria-current={active ? "true" : undefined}
                 onClick={() => onToggle(s.path)}
               >
-                <ChevronRight
-                  size={12}
-                  aria-hidden
-                  className={`vcs-submodules__chevron${expanded ? " vcs-submodules__chevron--open" : ""}`}
-                />
-                <span className="vcs-submodules__path" title={s.path}>
-                  {s.path}
+                <span className="vcs-submodules__line1">
+                  <ChevronRight
+                    size={12}
+                    aria-hidden
+                    className={`vcs-submodules__chevron${expanded ? " vcs-submodules__chevron--open" : ""}`}
+                  />
+                  <MiddleTruncatedPath path={s.path} bold={active} />
+                  {model.range ? (
+                    <span
+                      className={`vcs-submodules__range vcs-chip vcs-chip--${model.range.kind}`}
+                      title={model.range.title}
+                    >
+                      {RangeIconCmp ? <RangeIconCmp size={11} aria-hidden /> : null}
+                      {model.range.text}
+                    </span>
+                  ) : null}
                 </span>
-                {s.shortSha ? <code className="vcs-submodules__sha">{s.shortSha}</code> : null}
-                <span className="vcs-submodules__subject" title={s.subject ?? undefined}>
-                  {s.subject ?? "—"}
+                <span className="vcs-submodules__line2">
+                  <span className="vcs-submodules__branch" title={model.branch}>
+                    {model.branch}
+                  </span>
+                  {model.sha ? <code className="vcs-submodules__sha">{model.sha}</code> : null}
                 </span>
-                <span className={`vcs-submodules__badge vcs-submodules__badge--${modifier}`}>{label}</span>
+                {model.flags.length > 0 ? (
+                  <span className="vcs-submodules__line3">
+                    {model.flags.map((f) => (
+                      <span key={f.id} className={`vcs-submodules__flag vcs-chip vcs-chip--${f.kind}`} title={f.title}>
+                        <FlagGlyph icon={f.icon} />
+                        {f.text}
+                      </span>
+                    ))}
+                  </span>
+                ) : null}
               </button>
               {expanded ? (
                 <div className="vcs-submodules__expanded">
-                  {s.status === "uninitialized" ? (
-                    <div className="vcs-submodules__not-init">Not initialized</div>
-                  ) : state?.commits == null ? (
-                    <div className="vcs-submodules__loading">
-                      {state?.error ? `Failed to load commits: ${state.error}` : "Loading commits…"}
+                  {uninit ? (
+                    <div className="vcs-submodules__not-init">
+                      <div>Not initialized</div>
+                      <button
+                        type="button"
+                        className="vcs-submodules__copy"
+                        title="Copy command"
+                        onClick={() => {
+                          void navigator.clipboard?.writeText(`git submodule update --init -- ${s.path}`);
+                        }}
+                      >
+                        <code>git submodule update --init -- {s.path}</code>
+                      </button>
                     </div>
+                  ) : missing ? (
+                    <div className="vcs-submodules__reason">
+                      <div>
+                        {baseLabel} pins <code>{(s.base?.pin ?? "").slice(0, 7)}</code>, which this checkout does not
+                        have, so “since {baseLabel}” cannot be worked out. Fetch the submodule, or look at its whole
+                        history.
+                      </div>
+                      <button type="button" className="vcs-submodules__retry" onClick={onSwitchToAllHistory}>
+                        Switch list to all history
+                      </button>
+                    </div>
+                  ) : state?.commits == null ? (
+                    state?.error ? (
+                      <div className="vcs-submodules__error" role="alert">
+                        <span>Couldn’t load commits: {state.error}</span>
+                        <button type="button" className="vcs-submodules__retry" onClick={() => onRetryCommits(s.path)}>
+                          Retry
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="vcs-submodules__loading">Loading commits…</div>
+                    )
                   ) : (
                     <SubmoduleCommitList
                       path={s.path}
                       state={state}
-                      diffFromMainEff={diffFromMainEff}
+                      sinceMain={sinceMain}
+                      baseLabel={baseLabel}
+                      dividerOk={!!s.base && s.base.kind !== "missing" && s.base.kind !== "new"}
+                      activeSha={active ? activeSha : null}
                       onLoadMore={onLoadMore}
                       onOpenDiff={onOpenDiff}
                     />
@@ -112,32 +239,49 @@ export function VcsSubmodules({
 function SubmoduleCommitList({
   path,
   state,
-  diffFromMainEff,
+  sinceMain,
+  baseLabel,
+  dividerOk,
+  activeSha,
   onLoadMore,
   onOpenDiff,
 }: {
   path: string;
   state: SubmoduleCommitState;
-  diffFromMainEff: boolean;
+  sinceMain: boolean;
+  baseLabel: string;
+  dividerOk: boolean;
+  activeSha: string | null;
   onLoadMore: (path: string) => void;
   onOpenDiff: (sha: string, submodule: string) => void;
 }) {
   const commits = state.commits ?? [];
   // Trim the lookahead entry `hasMore` uses, mirroring the main list.
-  const pageCommits = commits.slice(0, state.pageLimit);
-  const displayedCommits = diffFromMainEff ? splitOwnCommits(pageCommits) : pageCommits;
-  const hasMore = commits.length > state.pageLimit;
+  const page = commits.slice(0, state.pageLimit);
+  const own = splitOwnCommits(page);
+  // Under "since <base>" the base boundary ends the list: once a pre-base commit is in the fetched data (the
+  // lookahead entry included), loading more can add no rows.
+  const hasMore =
+    commits.length > state.pageLimit && (!sinceMain || splitOwnCommits(commits).length === commits.length);
+  const shown = sinceMain ? own : page;
+  const dividerAt = !sinceMain && dividerOk && own.length < page.length ? own.length : -1;
   return (
     <>
-      <div className="vcs-submodules__commits-header">
-        Commits ({displayedCommits.length})
-      </div>
-      {displayedCommits.length === 0 ? (
-        <div className="vcs-submodules__empty">No commits on this branch yet</div>
+      {shown.length === 0 ? (
+        <div className="vcs-submodules__empty">
+          {sinceMain ? `No commits since ${baseLabel}` : "No commits"}
+        </div>
       ) : (
-        <ol className="vcs-list">
-          {displayedCommits.map((c) => (
-            <VcsCommitRow key={c.sha} c={c} onOpen={(sha) => onOpenDiff(sha, path)} />
+        <ol className="vcs-list vcs-submodules__commits">
+          {shown.map((c, i) => (
+            <Fragment key={c.sha}>
+              {i === dividerAt ? (
+                <li className="vcs-list__divider" role="presentation">
+                  from {baseLabel}
+                </li>
+              ) : null}
+              <VcsCommitRow c={c} compact active={activeSha === c.sha} onOpen={(sha) => onOpenDiff(sha, path)} />
+            </Fragment>
           ))}
         </ol>
       )}
