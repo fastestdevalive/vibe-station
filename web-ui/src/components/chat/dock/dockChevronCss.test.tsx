@@ -66,7 +66,7 @@ describe("one card gap above the composer", () => {
     expect(sources.fresh).toMatch(/\.chat-pane__composer > \.reset-pending-bar\s*\{[^}]*margin:\s*0;/);
     expect(dockCss).toMatch(/\+ \.chat-pane__composer > :is\(\.account-banner, \.chat-steer-notice, \.reset-pending-bar\):first-child\s*\{\s*margin-top:\s*var\(--chat-card-gap\)/);
   });
-  it("the task tray shell adds no vertical margin of its own", () => {
-    expect(sources.tasks).toMatch(/\.task-tray__shell\s*\{\s*margin:\s*0 var\(--space-3\)/);
+  it("the task tray shell is a full-width dock card and adds no margin of its own", () => {
+    expect(sources.tasks).toMatch(/\.task-tray__shell\s*\{[^}]*margin:\s*0;[^}]*border-radius:\s*var\(--radius-lg\)/);
   });
 });

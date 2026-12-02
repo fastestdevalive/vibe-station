@@ -96,7 +96,7 @@ describe("TaskTray", () => {
     expect(mode()).toBe("bar");
     expect(props.onPrefChange).toHaveBeenCalledTimes(1);
     expect(props.onPrefChange).toHaveBeenCalledWith("bar");
-    fireEvent.click(screen.getByTestId("task-tray-close"));
+    fireEvent.click(screen.getByTestId("task-tray-head"));
     expect(mode()).toBe("strip");
     expect(props.onPrefChange).toHaveBeenLastCalledWith("strip");
   });
@@ -129,7 +129,9 @@ describe("TaskTray", () => {
     const rows = screen.getAllByTestId("task-row");
     expect(rows.map((r) => r.getAttribute("data-task-id"))).toEqual(["live", "done"]);
     expect(screen.getByTestId("task-tray-finished").textContent).toBe("Finished");
-    expect(screen.getByTestId("task-tray-head").textContent).toContain("Background · 1 running");
+    const headText = screen.getByTestId("task-tray-head").textContent ?? "";
+    expect(headText).toContain("Tasks");
+    expect(headText).toContain("1 running");
     fireEvent.click(rows[1]!);
     expect(props.onOpenTask).toHaveBeenCalledWith("done");
   });
@@ -182,13 +184,13 @@ describe("TaskTray", () => {
     fireEvent.click(screen.getByTestId("task-tray-chip"));
     expect(mode()).toBe("bar");
     expect(screen.getAllByTestId("task-row")).toHaveLength(2);
-    const close = screen.getByTestId("task-tray-close");
+    const close = screen.getByTestId("task-tray-head");
     expect(close.getAttribute("aria-expanded")).toBe("true");
     expect(document.getElementById(close.getAttribute("aria-controls")!)).toBe(screen.getByRole("group", { name: "Background tasks" }));
     expect(screen.queryByTestId("task-tray-pin")).toBeNull();
     act(() => void vi.advanceTimersByTime(20_000));
     expect(mode()).toBe("bar");
-    expect(screen.getByTestId("task-tray-close")).toBe(close);
+    expect(screen.getByTestId("task-tray-head")).toBe(close);
   });
 
   it("collapsing the bar goes to the strip, which returns to the dot after 5 s", () => {
@@ -196,7 +198,7 @@ describe("TaskTray", () => {
     renderTray(finished(2));
     fireEvent.click(screen.getByTestId("task-tray-dot"));
     fireEvent.click(screen.getByTestId("task-tray-chip"));
-    fireEvent.click(screen.getByTestId("task-tray-close"));
+    fireEvent.click(screen.getByTestId("task-tray-head"));
     expect(mode()).toBe("strip");
     act(() => void vi.advanceTimersByTime(4999));
     expect(mode()).toBe("strip");
@@ -286,11 +288,49 @@ describe("TaskTray", () => {
     renderTray(finished(2));
     fireEvent.click(screen.getByTestId("task-tray-dot"));
     fireEvent.click(screen.getByTestId("task-tray-chip"));
-    fireEvent.click(screen.getByTestId("task-tray-close"));
+    fireEvent.click(screen.getByTestId("task-tray-head"));
     const wrap = document.querySelector(".task-tray__listwrap")!;
     expect(wrap.hasAttribute("inert")).toBe(true);
     act(() => void vi.advanceTimersByTime(270));
     expect(document.querySelector(".task-tray__listwrap")).toBeNull();
+  });
+});
+
+describe("TaskTray head toggle (dock card restyle)", () => {
+  it("the head is the only toggle: no close button, one chevron slot per view, aria-expanded follows the mode", () => {
+    vi.useFakeTimers();
+    renderTray(finished(2));
+    fireEvent.click(screen.getByTestId("task-tray-dot"));
+    const chip = screen.getByTestId("task-tray-chip");
+    const head = screen.getByTestId("task-tray-head");
+    expect(screen.queryByTestId("task-tray-close")).toBeNull();
+    expect(chip.querySelectorAll(".task-tray__chevron")).toHaveLength(1);
+    expect(head.querySelectorAll(".task-tray__chevron")).toHaveLength(1);
+    expect(head.tagName).toBe("BUTTON");
+    expect(chip.getAttribute("aria-expanded")).toBe("false");
+    expect(head.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(chip);
+    expect(mode()).toBe("bar");
+    expect(head.getAttribute("aria-expanded")).toBe("true");
+    expect(head.getAttribute("aria-label")).toMatch(/^Background tasks, .*Collapse$/);
+    expect(head.hasAttribute("inert")).toBe(false);
+    expect(chip.hasAttribute("inert")).toBe(true);
+    expect(screen.getAllByTestId("task-row")[0]!.querySelector(".lucide-chevron-right")).toBeNull();
+  });
+
+  it("focus follows the active toggle: strip -> bar -> strip", () => {
+    vi.useFakeTimers();
+    renderTray(finished(2));
+    fireEvent.click(screen.getByTestId("task-tray-dot"));
+    const chip = screen.getByTestId("task-tray-chip");
+    chip.focus();
+    fireEvent.click(chip);
+    expect(mode()).toBe("bar");
+    const head = screen.getByTestId("task-tray-head");
+    expect(document.activeElement).toBe(head);
+    fireEvent.click(head);
+    expect(mode()).toBe("strip");
+    expect(document.activeElement).toBe(chip);
   });
 });
 
@@ -350,7 +390,7 @@ describe("tasks.css / components: neutral styling", () => {
     const dot = css.match(/\.task-tray__dot\s*\{([^}]*)\}/)![1]!;
     // Same bottom gap / right edge / diameter as the strip chip, so it never overlaps the composer.
     expect(dot).toMatch(/bottom:\s*0/);
-    expect(dot).toMatch(/right:\s*var\(--space-3\)/);
+    expect(dot).toMatch(/right:\s*0;/);
     expect(dot).toMatch(/width:\s*var\(--task-tray-dot-d\)/);
     expect(dot).toMatch(/height:\s*var\(--task-tray-dot-d\)/);
     expect(dot).not.toMatch(/\btop:|task-tray-lift/);

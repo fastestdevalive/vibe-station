@@ -111,7 +111,7 @@ describe("ChatPane task view (2.T5)", () => {
     localStorage.setItem("vst.taskView.c3", "t1");
     fireEvent.click(screen.getByTestId("task-tray-chip"));
     fireEvent.click(screen.getAllByTestId("task-row")[0]!);
-    fireEvent.click(screen.getByTestId("task-tray-close")); // collapse the bar (footer inert: no focus, state flips)
+    fireEvent.click(screen.getByTestId("task-tray-head")); // collapse the bar (footer inert: no focus, state flips)
     fireEvent.keyDown(screen.getByTestId("task-view"), { key: "Escape" });
     const chip = screen.getByTestId("task-tray-chip");
     expect(chip.getAttribute("data-active")).toBe("true");
@@ -128,7 +128,7 @@ describe("ChatPane task view (2.T5)", () => {
     fireEvent.click(screen.getByTestId("task-tray-chip"));
     fireEvent.click(screen.getAllByTestId("task-row")[0]!);
     expect(screen.getByTestId("task-view")).toBeTruthy();
-    fireEvent.click(screen.getByTestId("task-tray-close")); // bar -> strip
+    fireEvent.click(screen.getByTestId("task-tray-head")); // bar -> strip
     fireEvent.keyDown(screen.getByTestId("task-view"), { key: "Escape" });
     const chip = screen.getByTestId("task-tray-chip");
     expect(chip.getAttribute("data-active")).toBe("true");
@@ -154,7 +154,7 @@ describe("ChatPane task view (2.T5)", () => {
     fireEvent.click(screen.getByTestId("task-back"));
     act(() => void vi.advanceTimersByTime(20_000));
     expect(screen.getByTestId("task-tray").getAttribute("data-mode")).toBe("bar");
-    fireEvent.click(screen.getByTestId("task-tray-close"));
+    fireEvent.click(screen.getByTestId("task-tray-head"));
     act(() => void vi.advanceTimersByTime(4999));
     expect(screen.getByTestId("task-tray").getAttribute("data-mode")).toBe("strip");
     act(() => void vi.advanceTimersByTime(1));
