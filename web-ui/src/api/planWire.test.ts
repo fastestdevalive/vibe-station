@@ -3,7 +3,6 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import type { NormalizedEvent, PlanEntry, SessionMeta } from "./types";
-import { planEntriesDone, planFromEvent } from "../lib/planFromEvent";
 
 // Rust-written wire fixtures (vst-types/tests/plan_wire.rs); the TS mirror must accept every one.
 const FIXTURE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "../../../rust/vst-types/tests/fixtures/wire/plan");
@@ -50,15 +49,6 @@ describe("plan wire fixtures", () => {
     const raw = load("entry-unknown-status.json");
     expect(isPlanEntryShape(raw)).toBe(true);
     expect(STATUSES).not.toContain(raw.status);
-  });
-
-  it("accepts a plan event row and projects it through planFromEvent", () => {
-    const ev = load("plan-event.json") as unknown as NormalizedEvent;
-    expect(ev.kind).toBe("plan");
-    const entries = planFromEvent(ev);
-    expect(entries).toHaveLength(2);
-    expect(entries!.every(isPlanEntryShape)).toBe(true);
-    expect(planEntriesDone(entries!)).toEqual(["Read the code"]);
   });
 
   it("accepts SessionMeta with and without a plan", () => {

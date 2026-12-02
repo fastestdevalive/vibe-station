@@ -1,0 +1,379 @@
+/* Subagent dock row: chips (one line) + `+N` + list rows. Chip and list row are ONE component
+   (`SubagentItem`); only the shape differs. Hover / pressed / focus follow board 2c. */
+
+/* The bar content: chips on ONE line (never wrap/scroll); overflow chips are measured off-flow so
+   `useFitChips` can count them. */
+.chat-subagent-chips {
+  position: relative;
+  flex: 1 1 auto;
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: flex-start;
+  gap: var(--space-1);
+  min-width: 0;
+  padding: 0 var(--space-2);
+  overflow: hidden;
+  white-space: nowrap;
+}
+.chat-subagent-chips [data-overflow="true"] {
+  position: absolute;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+/* Chip: the same element as a row, compact. Same border always; the fill is the state. */
+.chat-dock-row .chat-subagent-row__item[data-variant="chip"] {
+  flex: none;
+  max-width: 160px;
+  box-sizing: border-box;
+  min-height: 22px;
+  padding: 0 var(--space-2);
+  border: var(--border-width) solid var(--border-default);
+  border-radius: var(--radius-md, 6px);
+  background: transparent;
+  color: var(--fg-secondary);
+  font: inherit; /* the dock's own size (12px), not the button default */
+}
+.chat-dock-row .chat-subagent-row__item[data-variant="chip"] .chat-subagent-row__label {
+  padding-right: 0;
+}
+.chat-dock-row .chat-subagent-row__item[data-variant="chip"] {
+  min-width: 64px;
+}
+.chat-subagent-row__parent-word {
+  flex: none;
+  color: var(--fg-muted);
+}
+.chat-subagent-row__parent-arrow { display: none; }
+/* The location hint gives way first: the name keeps at least 12ch (list rows), the hint ellipsizes. */
+.chat-subagent-row__where {
+  flex: 0 100 auto;
+  min-width: 8ch; /* never squeezed to a stub: below 8ch it is hidden (container query below) */
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-muted);
+}
+
+/* A cell = the item + its Detach SIBLING button. */
+.chat-subagent-row__cell {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+}
+.chat-subagent-row__cell[data-variant="chip"] { flex: none; }
+/* Chip Detach: a 24px button over the chip's right end, only on hover / focus, width never changes. */
+.chat-subagent-row__cell[data-variant="chip"] .chat-subagent-row__delink {
+  position: absolute;
+  right: 1px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 24px;
+  height: 20px;
+  padding: 0;
+  opacity: 0;
+  pointer-events: none;
+  box-shadow: none;
+  background: var(--bg-elevated);
+  border-color: transparent;
+}
+.chat-subagent-row__cell[data-variant="chip"]:hover .chat-subagent-row__delink,
+.chat-subagent-row__cell[data-variant="chip"]:focus-within .chat-subagent-row__delink {
+  opacity: 1;
+  pointer-events: auto;
+}
+.chat-subagent-row__cell .chat-subagent-row__delink:hover,
+.chat-subagent-row__cell .chat-subagent-row__delink:focus,
+.chat-subagent-row__cell .chat-subagent-row__delink:active {
+  background: transparent;
+  color: var(--fg-danger);
+}
+.chat-subagent-row__cell[data-variant="chip"] .chat-subagent-row__delink:hover,
+.chat-subagent-row__cell[data-variant="chip"] .chat-subagent-row__delink:focus {
+  background: var(--bg-elevated);
+}
+/* Global `button:hover` paints a fill: the Detach buttons restate transparent (above). The chip/+N/row fill is the board's own hover. */
+.chat-subagent-row__toast {
+  position: fixed;
+  left: 50%;
+  bottom: var(--space-4);
+  transform: translateX(-50%);
+  z-index: 80;
+}
+[data-dock-list="subagents"] .chat-subagent-row__cell[data-variant="row"],
+[data-dock-list="subagents"] .chat-subagent-row__cell[data-variant="header"] {
+  flex: 1 1 auto;
+  display: flex;
+}
+[data-dock-list="subagents"] .chat-subagent-row__cell[data-variant="row"] .chat-subagent-row__delink {
+  position: static;
+  transform: none;
+  order: 1;
+  opacity: 0;
+  box-shadow: none;
+  background: transparent;
+  border-color: transparent;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  margin-left: var(--space-1);
+}
+[data-dock-list="subagents"] .chat-subagent-row__cell[data-variant="row"]:hover .chat-subagent-row__delink,
+[data-dock-list="subagents"] .chat-subagent-row__cell[data-variant="row"]:focus-within .chat-subagent-row__delink {
+  opacity: 1;
+}
+[data-dock-list="subagents"] .chat-subagent-row__cell[data-variant="row"] .chat-subagent-row__delink:hover,
+[data-dock-list="subagents"] .chat-subagent-row__cell[data-variant="row"] .chat-subagent-row__delink:focus {
+  background: transparent;
+}
+
+/* +N: a chip-shaped button. */
+.chat-dock-row__plus {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  box-sizing: border-box;
+  min-height: 22px;
+  padding: 0 var(--space-2);
+  border: var(--border-width) solid var(--border-default);
+  border-radius: var(--radius-md, 6px);
+  background: transparent;
+  color: var(--fg-secondary);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+/* Count form: the red `!` says an agent waits for an answer. */
+.chat-dock-row__plus-alert {
+  color: var(--fg-danger);
+  font-weight: 700;
+}
+.chat-dock-row__plus[aria-expanded="true"] {
+  background: var(--bg-active);
+}
+
+/* Chip / +N / list row share the three fills: rest, hover, pressed. */
+@media (hover: hover) {
+  .chat-dock-row .chat-subagent-row__item:not(.chat-subagent-row__item--disabled):hover,
+  [data-dock-list="subagents"] .chat-subagent-row__item:not(.chat-subagent-row__item--disabled):hover,
+  .chat-dock-row__plus:hover {
+    background: var(--bg-hover);
+    color: var(--fg-primary);
+  }
+}
+.chat-dock-row .chat-subagent-row__item:not(.chat-subagent-row__item--disabled):active,
+[data-dock-list="subagents"] .chat-subagent-row__item:not(.chat-subagent-row__item--disabled):active,
+.chat-dock-row__plus:active {
+  background: var(--bg-active);
+}
+.chat-dock-row .chat-subagent-row__item:focus-visible,
+[data-dock-list="subagents"] .chat-subagent-row__item:focus-visible {
+  outline: 2px solid var(--fg-secondary);
+  outline-offset: -2px;
+}
+
+/* List rows: edge to edge, no card of their own (the row's card holds them). */
+[data-dock-list="subagents"] .chat-subagent-row__list-body {
+  display: flex;
+  flex-direction: column;
+}
+[data-dock-list="subagents"] .chat-subagent-row__group {
+  display: flex;
+  align-items: center;
+  max-width: none;
+  gap: var(--space-2);
+  padding-right: var(--space-3);
+}
+[data-dock-list="subagents"] .chat-subagent-row__group + .chat-subagent-row__group {
+  border-top: var(--border-width) solid var(--border-subtle);
+}
+[data-dock-list="subagents"] .chat-subagent-row__item[data-variant="row"] {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: none;
+  min-height: 32px;
+  box-sizing: border-box;
+  padding: 0 var(--space-3);
+  gap: var(--space-2);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--fg-primary);
+}
+[data-dock-list="subagents"] .chat-subagent-row__item[data-variant="row"] .chat-subagent-row__label {
+  flex: 1 1 auto;
+  min-width: 12ch;
+  max-width: none;
+  padding-right: 0;
+}
+/* The list row is a size container: when it cannot hold name (12ch) + hint (8ch) + status/icons, the hint goes. */
+[data-dock-list="subagents"] .chat-subagent-row__item[data-variant="row"] {
+  container: subrow / inline-size;
+}
+@container subrow (max-width: calc(20ch + 150px)) {
+  .chat-subagent-row__where { display: none; }
+}
+/* Hairline between the parent chip and the subagent chips. */
+.chat-subagent-row__sep {
+  flex: none;
+  align-self: stretch;
+  width: var(--border-width);
+  margin: var(--space-1) 0;
+  background: var(--border-default);
+}
+.chat-subagent-row__cell[data-variant="row"] .chat-subagent-row__item { order: 0; }
+.chat-subagent-row__status {
+  flex: 0 100 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-muted);
+}
+.chat-subagent-row__status[data-state="waiting_for_human"] {
+  color: var(--fg-secondary);
+}
+
+/* Touch / phone: Detach is always there, 44px, at the row end. */
+@media (pointer: coarse), (max-width: 768px) {
+  [data-dock-list="subagents"] .chat-subagent-row__cell[data-variant="row"] .chat-subagent-row__delink {
+    opacity: 1;
+    width: 44px;
+    height: 44px;
+  }
+}
+@media (max-width: 480px) {
+  .chat-subagent-row__parent-text { display: none; }
+  .chat-subagent-row__parent-arrow { display: inline; }
+}
+@media (max-width: 768px) {
+  /* Phone: list rows are 44px; chips are 28px inside a 44px tap area. */
+  [data-dock-list="subagents"] .chat-subagent-row__item[data-variant="row"] {
+    min-height: 44px;
+    font-size: var(--font-size-base);
+  }
+  .chat-dock-row .chat-subagent-row__item[data-variant="chip"],
+  .chat-dock-row__plus {
+    min-height: 28px;
+  }
+}
+
+/* Compact segment ("Subagents ↑ 8 !"): the parent link rides as an arrow. */
+.chat-dock-row__plus-arrow { color: var(--fg-muted); }
+/* A chip answers a long press: no text selection or iOS callout while the finger is down. */
+.chat-subagent-row__item[data-variant="chip"] {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* A list row that asks: the question and its two buttons take the row's right end. */
+.chat-subagent-row__asking {
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 32px;
+  box-sizing: border-box;
+  padding: 0 var(--space-3);
+  gap: var(--space-2);
+  color: var(--fg-primary);
+}
+.chat-subagent-row__asking .chat-subagent-row__label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.chat-subagent-row__asking button { flex: none; }
+
+/* Long-press sheet (phone) / small menu (desktop): Open, Detach; Detach asks in place. */
+.chat-subagent-sheet__backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+}
+.chat-subagent-sheet__backdrop[data-sheet="true"] {
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  background: var(--bg-overlay);
+}
+.chat-subagent-sheet {
+  box-sizing: border-box;
+  min-width: 200px;
+  background: var(--bg-elevated);
+  border: var(--border-width) solid var(--border-default);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-md);
+  color: var(--fg-primary);
+  font-size: var(--font-size-sm);
+  padding: var(--space-1) 0;
+}
+.chat-subagent-sheet__backdrop[data-sheet="true"] .chat-subagent-sheet {
+  width: min(480px, 100%);
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  padding-bottom: var(--space-2);
+}
+.chat-subagent-sheet__head,
+.chat-subagent-sheet__ask,
+.chat-subagent-sheet__note {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 36px;
+  padding: 0 var(--space-3);
+}
+.chat-subagent-sheet__backdrop[data-sheet="true"] .chat-subagent-sheet__head,
+.chat-subagent-sheet__backdrop[data-sheet="true"] .chat-subagent-sheet__ask {
+  min-height: 44px;
+}
+.chat-subagent-sheet__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.chat-subagent-sheet__status,
+.chat-subagent-sheet__note { color: var(--fg-muted); }
+.chat-subagent-sheet__ask { font-weight: 600; }
+.chat-subagent-sheet__row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  min-height: 36px;
+  padding: 0 var(--space-3);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--fg-primary);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.chat-subagent-sheet__backdrop[data-sheet="true"] .chat-subagent-sheet__row { min-height: 44px; }
+.chat-subagent-sheet__row:hover,
+.chat-subagent-sheet__row:focus-visible { background: var(--bg-hover); }
+.chat-subagent-sheet__row:focus-visible,
+.chat-subagent-sheet__btn:focus-visible { outline: 2px solid var(--fg-secondary); outline-offset: -2px; }
+.chat-subagent-sheet__buttons { display: flex; gap: var(--space-2); padding: var(--space-2) var(--space-3); }
+.chat-subagent-sheet__btn {
+  flex: 1;
+  min-height: 36px;
+  border: var(--border-width) solid var(--border-default);
+  border-radius: var(--radius-md, 6px);
+  background: transparent;
+  color: var(--fg-primary);
+  font: inherit;
+  cursor: pointer;
+}
+.chat-subagent-sheet__backdrop[data-sheet="true"] .chat-subagent-sheet__btn { min-height: 44px; }
+.chat-subagent-sheet__btn--danger { color: var(--fg-danger); }
+
+@media (max-width: 768px) {
+  /* The question's buttons are finger-sized on a phone. */
+  .chat-subagent-row__asking { min-height: 44px; }
+  .chat-subagent-row__asking .chat-subagent-row__confirm-btn,
+  .chat-subagent-row__asking .chat-subagent-row__cancel-btn { min-height: 36px; padding: 0 var(--space-3); }
+}

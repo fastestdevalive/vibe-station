@@ -90,7 +90,7 @@
   overflow: hidden;
 }
 .task-tray__shell {
-  margin: var(--space-2) var(--space-3) 0;
+  margin: 0 var(--space-3);
   padding: var(--space-1);
   border: var(--border-width) solid var(--border-default);
   border-radius: var(--radius-xl);
@@ -738,4 +738,13 @@
     width: 40px;
     height: 40px;
   }
+}
+
+/* The dock hosts the tray: in dot mode the circle anchors to the dock's bottom-right (the tray itself has zero flow
+   height), instead of the tray's own box. */
+.chat-dock:has(.task-tray[data-mode="dot"]) .task-tray {
+  position: static;
+}
+.chat-dock:has(.task-tray[data-mode="dot"]) .task-tray__dot {
+  right: var(--chat-gutter-right, var(--space-3));
 }

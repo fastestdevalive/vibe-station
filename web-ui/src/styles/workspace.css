@@ -10218,3 +10218,13 @@ body[data-tauri-os="macos"] .sidebar-header {
     padding-left: calc(12px + var(--space-2));
   }
 }
+
+/* Dock cards above the composer: they scroll inside the dock's own max-height, so a tall stack never pushes the
+   composer out of the pane or changes its layout (the composer is never shrunk or hidden). */
+.chat-pane__footer > .chat-dock {
+  /* --dock-limit is set by ChatDock from the CHAT PANE's own height (45%, whole closed cards, at least one);
+     the fallback is only for the frame before it measures. No viewport units, no focus/IME state. */
+  max-height: var(--dock-limit, 240px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}

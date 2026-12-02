@@ -29,6 +29,7 @@ export function makeApi(sendChatResult: SendChatResponse = { turnId: "t1", queue
     })),
     resubmitQueuedTurn: vi.fn(async (_s: string, turnId: string) => ({ ok: true as const, turnId })),
     promoteQueuedTurn: vi.fn(async (_s: string, turnId: string) => ({ ok: true as const, turnId })),
+    getMeta: vi.fn(async () => ({ queuedTurns: [] }) as never),
     getTranscriptPage: vi.fn(async (): Promise<TranscriptPage> => ({ events: [], hasMore: false })),
     getTranscriptAll: vi.fn(async () => ({ events: [] as NormalizedEvent[] })),
     getTranscriptSince: vi.fn(async (): Promise<TranscriptSincePage> => ({ events: [], hasMore: false })),

@@ -94,11 +94,11 @@ describe("OobeStep2Modes", () => {
     const onStep2Confirmed = vi.fn();
     render(<OobeStep2Modes api={api} onStep2Confirmed={onStep2Confirmed} />);
 
-    await waitFor(() => {
-      expect(screen.getByTestId("oobe-finish")).toBeDisabled();
-    });
-    // The zero-CLI warning with a Re-check button renders.
-    expect(screen.getByText("Re-check")).toBeTruthy();
+    // Finish is ALSO disabled while detection is still loading, so waiting on it
+    // proves nothing. Wait for the zero-CLI warning (only rendered after detect
+    // resolves), then assert the final state.
+    expect(await screen.findByText("Re-check")).toBeTruthy();
+    expect(screen.getByTestId("oobe-finish")).toBeDisabled();
   });
 
   it("4.T3 — with a detected CLI bundle and a matching mode the Next button is enabled, and clicking calls confirmOobeStep2", async () => {

@@ -1302,6 +1302,10 @@ function stubScroller(container: HTMLElement, viewportHeight = 500, scrollHeight
   Object.defineProperty(container, "scrollHeight", { value: scrollHeight, configurable: true });
 }
 
+/** Just over VIRTUALIZE_MIN_ITEMS (100): enough to exercise windowing without a huge jsdom render. */
+const VIRT_SMALL = 130;
+const VIRT_PAGE = 110;
+
 function bulkAssistantEvents(count: number, startIndex = 0): NormalizedEvent[] {
   const events: NormalizedEvent[] = [];
   for (let i = startIndex; i < startIndex + count; i++) {
@@ -1412,7 +1416,7 @@ describe("MessageList virtual list (Phase 2)", () => {
     try {
       // A large list so the key-anchor path (not the height-delta fallback) is
       // what restores the read position.
-      const before = bulkAssistantEvents(500);
+      const before = bulkAssistantEvents(VIRT_SMALL);
       const { rerender } = render(
         <MessageList events={before} pending={[]} hasMore onLoadEarlier={onLoadEarlier} />,
         { container: mountDiv },
@@ -1433,7 +1437,7 @@ describe("MessageList virtual list (Phase 2)", () => {
       // Prepend a page AND append a new event in the same commit, then release.
       // (Unique id ranges so the key-anchor resolves the ORIGINAL a1, which
       // shifts from index 1 to index 600 after the prepend.)
-      const after = [...bulkAssistantEvents(600, 5000), ...before, ...bulkAssistantEvents(1, 9000)];
+      const after = [...bulkAssistantEvents(VIRT_PAGE, 5000), ...before, ...bulkAssistantEvents(1, 9000)];
       const scrollTopBefore = mountDiv.scrollTop;
       rerender(
         <MessageList events={after} pending={[]} hasMore loadingEarlier={false} onLoadEarlier={onLoadEarlier} />,
@@ -1462,7 +1466,7 @@ describe("MessageList virtual list (Phase 2)", () => {
       // A forkable answered user turn as the LAST item — mounted when the list
       // opens at the bottom (initialOffset), so its edit button is clickable.
       const events: NormalizedEvent[] = [
-        ...bulkAssistantEvents(499, 1000),
+        ...bulkAssistantEvents(VIRT_SMALL - 1, 1000),
         { id: "u-fork", sessionId: "s1", ts: "", provider: "claude", kind: "user", text: "edit me", turnId: "tfork" },
       ];
       const { container } = render(

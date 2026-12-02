@@ -38,7 +38,10 @@ function languageFromClassName(className: string | undefined): string | null {
   return null;
 }
 
-export function CodeBlock({ children }: { children?: ReactNode }) {
+/** A host-supplied scroller for wide blocks (the chat's `ScrollRegion`); absent in the file preview. */
+export type WideScroller = (props: { label: string; className?: string; children: ReactNode }) => ReactNode;
+
+export function CodeBlock({ children, scroller: Scroller }: { children?: ReactNode; scroller?: WideScroller }) {
   const portalRoot = usePortalRoot();
   const [copied, setCopied] = useState(false);
   const timerRef = useRef<number | null>(null);
@@ -73,7 +76,13 @@ export function CodeBlock({ children }: { children?: ReactNode }) {
           {copied ? "✓ Copied" : "Copy"}
         </button>
       </div>
-      <pre>{children}</pre>
+      {Scroller ? (
+        <Scroller label={`Code block, ${displayLang}`} className="scroll-region--md scroll-region--code">
+          <pre>{children}</pre>
+        </Scroller>
+      ) : (
+        <pre>{children}</pre>
+      )}
     </div>
   );
 }

@@ -3,7 +3,7 @@ import remarkGfm from "remark-gfm";
 import rehypeHighlight from "rehype-highlight";
 import type { ComponentPropsWithoutRef, ReactNode } from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CodeBlock } from "./CodeBlock";
+import { CodeBlock, type WideScroller } from "./CodeBlock";
 import { ImageZoomOverlay } from "./ImageZoomOverlay";
 import { resolveImagePath } from "@/lib/imageFile";
 import type { ApiInstance } from "@/api";
@@ -181,9 +181,11 @@ interface MarkdownViewProps {
   commentSource?: { startLine: number };
   /** Optional find highlight context (terms + anchor key prefix) */
   find?: { terms: string[]; keyPrefix: string };
+  /** Optional scroller for wide blocks (code, tables). The chat passes its `ScrollRegion`; the file preview omits it. */
+  scroller?: WideScroller;
 }
 
-export function MarkdownView({ source, api = null, worktreeId = null, scope = "worktree", filePath = null, external = false, commentSource, find }: MarkdownViewProps) {
+export function MarkdownView({ source, api = null, worktreeId = null, scope = "worktree", filePath = null, external = false, commentSource, find, scroller: Scroller }: MarkdownViewProps) {
   const cs = useCommentSurface();
   const startLine = commentSource?.startLine;
   const commentsOn = startLine != null && !!cs && cs.enabled && (filePath === cs.path || filePath?.endsWith(`/${cs.path}`) === true);
@@ -237,8 +239,19 @@ export function MarkdownView({ source, api = null, worktreeId = null, scope = "w
 
   const markdownComponents = useMemo(() => ({
     pre({ children }: { children?: ReactNode }) {
-      return <CodeBlock>{children}</CodeBlock>;
+      return <CodeBlock scroller={Scroller}>{children}</CodeBlock>;
     },
+    ...(Scroller
+      ? {
+          table({ children }: { children?: ReactNode }) {
+            return (
+              <Scroller label="Table" className="scroll-region--md">
+                <table>{children}</table>
+              </Scroller>
+            );
+          },
+        }
+      : {}),
     code({ className, children, ...props }: ComponentPropsWithoutRef<"code">) {
       return <code className={className} {...props}>{children}</code>;
     },
@@ -256,7 +269,7 @@ export function MarkdownView({ source, api = null, worktreeId = null, scope = "w
           },
         }
       : {}),
-  }), [api, worktreeId, scope, fileDir, external, rowsByPath]);
+  }), [api, worktreeId, scope, fileDir, external, rowsByPath, Scroller]);
 
   return (
     <div className="workspace-markdown-preview" ref={hostRef}>

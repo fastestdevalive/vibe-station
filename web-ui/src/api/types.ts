@@ -753,6 +753,8 @@ export interface SessionPlan {
   eventId: string;
   turnId?: string;
   ts: string;
+  /** Top-level user turns after this plan row, counted by the daemon (absent on an old daemon). */
+  turnsSincePlan?: number;
 }
 
 /** Dashboard grouping, server-owned (mirror of `vst-types/src/dashboard_grouping.rs`). */

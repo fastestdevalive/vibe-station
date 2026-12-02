@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Clock } from "lucide-react";
+import { Clock, ListEnd } from "lucide-react";
 import type { ApiInstance } from "@/api";
 import type { Attachment, Command, ReviewSummary } from "@/api/types";
 import type { EditingDraft } from "@/hooks/useChat";
@@ -7,6 +7,8 @@ import { plural } from "@/lib/plural";
 import { renderDraftText } from "@/lib/mentions";
 import { QueuedReviewLine } from "@/components/comments/ReviewFooter";
 import { QueuedTurnEditor } from "./QueuedTurnEditor";
+import { DockRow } from "./dock/DockRow";
+import { useChatDock } from "./dock/dockContext";
 
 export type QueuedTrayStatus = "queued" | "editing" | "pending";
 
@@ -87,7 +89,20 @@ export function QueuedTray({
     if (focusedIndex > rows.length - 1) setFocusedIndex(Math.max(0, rows.length - 1));
   }, [rows.length, focusedIndex]);
 
+  // An inline editor lives in the open list — never leave it hidden behind a
+  // closed row. (Without a ChatDock provider the row owns its state; nothing to do.)
+  const dock = useChatDock();
+  const hasEditing = rows.some((r) => r.status === "editing" && r.draft);
+  useEffect(() => {
+    if (hasEditing && dock && dock.openId !== "queued") dock.setOpenId("queued");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hasEditing]);
+
   if (rows.length === 0 && !noticeSlot) return null;
+
+  const queuedCount = rows.length + (noticeSlot && !noticeSlot.running ? 1 : 0);
+  const nextText = rows[0] ? renderDraftText(rows[0].text) : "";
+  const preview = nextText.length > 48 ? `${nextText.slice(0, 47)}…` : nextText;
 
   function moveFocus(delta: number) {
     const next = Math.min(Math.max(focusedIndex + delta, 0), rows.length - 1);
@@ -96,8 +111,17 @@ export function QueuedTray({
   }
 
   return (
-    <div
+    <DockRow
+      id="queued"
       className="chat-queued-tray"
+      icon={<ListEnd size={14} aria-hidden="true" />}
+      title="Queued"
+      label={preview}
+      count={`${queuedCount}`}
+      ariaLabel={`Queued messages, ${queuedCount} queued`}
+    >
+    <div
+      className="chat-queued-tray__list"
       role="list"
       aria-label="Queued messages"
       onKeyDown={(e) => {
@@ -257,5 +281,6 @@ export function QueuedTray({
         );
       })}
     </div>
+    </DockRow>
   );
 }

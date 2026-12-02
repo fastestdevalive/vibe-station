@@ -34,7 +34,7 @@ interface ModelSwitchProps {
 }
 
 /**
- * The composer's one dropdown (Decision B): today's live model list (each row
+ * The composer's one dropdown: today's live model list (each row
  * with its vendor icon), a divider, then the three session actions
  * (Start fresh… / Switch provider & mode… / Previous sessions).
  *

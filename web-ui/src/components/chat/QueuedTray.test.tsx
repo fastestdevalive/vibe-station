@@ -16,10 +16,25 @@ function renderTray(rows: QueuedTrayRow[], over: Partial<QueuedTrayProps> = {}) 
     onSalvage: vi.fn(),
     ...over,
   };
-  return { props, ...render(<QueuedTray {...props} />) };
+  const utils = render(<QueuedTray {...props} />);
+  // The rows live in the dock row's open list — open it (a no-op for the empty tray).
+  const head = utils.container.querySelector<HTMLButtonElement>("button.chat-dock-row__button");
+  if (head) fireEvent.click(head);
+  return { props, ...utils };
 }
 
 describe("QueuedTray", () => {
+  it("row head: clock icon in the 14px slot, visible 'Queued' title, count", () => {
+    const { container } = renderTray([
+      { turnId: "t1", text: "a", status: "queued" },
+      { turnId: "t2", text: "b", status: "queued" },
+    ]);
+    const head = container.querySelector(".chat-dock-row__head")!;
+    expect(head.querySelector(".chat-dock-row__icon svg.lucide-list-end")).not.toBeNull();
+    expect(head.querySelector(".chat-dock-row__title")!.textContent).toBe("Queued");
+    expect(head.querySelector(".chat-dock-row__count")!.textContent).toBe("2");
+  });
+
   it("renders nothing when there are no rows and no noticeSlot", () => {
     const { container } = renderTray([]);
     expect(container.firstChild).toBeNull();
@@ -210,5 +225,29 @@ describe("QueuedTray", () => {
     expect(screen.getByText("Worker")).toBeTruthy();
     expect(screen.getByText("Reviewer")).toBeTruthy();
     expect(screen.getByLabelText("Worker, Reviewer subagents have update, will wake parent when idle")).toBeTruthy();
+  });
+});
+
+describe("QueuedTray — dock row shape", () => {
+  it('renders as DockRow id="queued" with "N queued", a preview and rows only while open', () => {
+    const { container } = renderTray([
+      { turnId: "t1", text: "first up", status: "queued" },
+      { turnId: "t2", text: "second", status: "queued" },
+    ]);
+    const row = container.querySelector('[data-dock-row="queued"]')!;
+    expect(row.classList.contains("chat-queued-tray")).toBe(true);
+    expect(row.querySelector(".chat-dock-row__title")!.textContent).toBe("Queued");
+    expect(row.querySelector(".chat-dock-row__label")!.textContent).toBe("first up");
+    expect(row.querySelector(".chat-dock-row__count")!.textContent).toBe("2");
+    expect(screen.getAllByRole("listitem").length).toBe(2);
+    fireEvent.click(row.querySelector("button.chat-dock-row__button")!);
+    expect(screen.queryAllByRole("listitem").length).toBe(0);
+  });
+
+  it("truncates a long next-turn preview", () => {
+    const { container } = renderTray([{ turnId: "t1", text: "x".repeat(200), status: "queued" }]);
+    const preview = container.querySelector(".chat-dock-row__label")!.textContent!;
+    expect(preview.length).toBeLessThanOrEqual(48);
+    expect(preview.endsWith("…")).toBe(true);
   });
 });

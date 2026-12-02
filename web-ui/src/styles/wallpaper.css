@@ -104,7 +104,7 @@
 /* Sidebar: same chrome blur as the tab strip and status bar (~72% + blur).
    Safe on both the desktop sidebar and the phone drawer because every menu inside
    it is portaled (LeftSidebar's createPortal calls, CollapsedProjectRail,
-   ProjectPlusMenu, PreviousSessionsMenu), so a backdrop-filter traps no fixed
+   ProjectPlusMenu, ChatOptionsButton), so a backdrop-filter traps no fixed
    descendant. The drawer itself slides via `transform`; the blur sits on the inner
    element, so the slide animation is untouched. */
 :root[data-wallpaper="on"] .pane-left-inner {

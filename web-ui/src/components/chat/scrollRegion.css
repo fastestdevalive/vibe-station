@@ -1,0 +1,118 @@
+/* Wide chat content scroller (ScrollRegion.tsx; board WideContent): scrolls inside the column, edge fade where
+   more content exists, visible focus ring. Touch has no bar, only the fade; a sideways drag scrolls the box. */
+.scroll-region {
+  --scroll-fade-bg: var(--bg-card);
+  position: relative;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  border-radius: var(--radius-sm);
+}
+.scroll-region__scroller {
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  min-width: 0;
+}
+.scroll-region__scroller:focus-visible {
+  outline: 2px solid var(--fg-secondary);
+  outline-offset: -2px;
+}
+.scroll-region__fade {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 32px;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 120ms ease-out;
+}
+.scroll-region__fade--start {
+  left: 0;
+  background: linear-gradient(to left, transparent, var(--scroll-fade-bg));
+}
+.scroll-region__fade--end {
+  right: 0;
+  background: linear-gradient(to right, transparent, var(--scroll-fade-bg));
+}
+.scroll-region[data-fade-start="true"] > .scroll-region__fade--start,
+.scroll-region[data-fade-end="true"] > .scroll-region__fade--end {
+  opacity: 1;
+}
+@media (prefers-reduced-motion: reduce) {
+  .scroll-region__fade {
+    transition: none;
+  }
+}
+
+/* Tool output: no wrapping, the block scrolls. The pre keeps its own chrome and takes at least the column. */
+.scroll-region--tool {
+  --scroll-fade-bg: var(--bg-secondary);
+}
+.scroll-region--tool > .scroll-region__scroller > .chat-tool-entry__pre {
+  box-sizing: border-box;
+  width: max-content;
+  min-width: 100%;
+  overflow: visible;
+  white-space: pre;
+  word-break: normal;
+  border-radius: 0;
+}
+/* Chat diffs: rows are one line each (the 100-column floor in chat.css), the region scrolls them together. */
+.scroll-region--diff {
+  --scroll-fade-bg: var(--bg-card);
+}
+.scroll-region--diff > .scroll-region__scroller .preview-diff-root {
+  width: max-content;
+  min-width: 100%;
+  overflow: visible;
+}
+.scroll-region--diff > .scroll-region__scroller .diff-line-text {
+  white-space: pre;
+  overflow-wrap: normal;
+}
+
+/* The line numbers stay put while a long line scrolls sideways: sticky-left inside the one scroller.
+   The row is as wide as the content, so it is the containing block; the cells need an opaque fill
+   (the row tint is translucent), layered over the card colour. Numbers are user-select:none already. */
+.scroll-region--diff .diff-line > .diff-gutter {
+  position: sticky;
+  z-index: 1;
+  background-color: var(--bg-card);
+}
+.scroll-region--diff .diff-line > .diff-gutter:nth-child(1) { left: 0; }
+.scroll-region--diff .diff-line > .diff-gutter:nth-child(2) { left: 48px; }
+.scroll-region--diff .diff-line--added > .diff-gutter {
+  background-image: linear-gradient(color-mix(in srgb, var(--git-added) 12%, transparent), color-mix(in srgb, var(--git-added) 12%, transparent));
+}
+.scroll-region--diff .diff-line--removed > .diff-gutter {
+  background-image: linear-gradient(color-mix(in srgb, var(--ruler-deleted) 12%, transparent), color-mix(in srgb, var(--ruler-deleted) 12%, transparent));
+}
+.scroll-region--diff .diff-line--context > .diff-gutter {
+  background-image: linear-gradient(color-mix(in srgb, var(--fg-muted) 8%, transparent), color-mix(in srgb, var(--fg-muted) 8%, transparent));
+}
+
+/* Markdown code blocks and tables in chat: same region, same fade. The block keeps its own chrome (border, header). */
+.scroll-region--md {
+  border-radius: 0;
+}
+.scroll-region--code {
+  --scroll-fade-bg: var(--md-code-block-bg);
+}
+.scroll-region--md > .scroll-region__scroller > pre {
+  overflow: visible;
+  width: max-content;
+  min-width: 100%;
+  box-sizing: border-box;
+}
+.chat-bubble--assistant .scroll-region--md > .scroll-region__scroller > table {
+  display: table;
+  width: fit-content;
+  margin: 0;
+  overflow: visible;
+}
+.scroll-region--md:has(> .scroll-region__scroller > table) {
+  margin: 14px 0;
+}

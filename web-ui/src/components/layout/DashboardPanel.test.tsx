@@ -5,11 +5,20 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import type { ReactNode } from "react";
 import type { ApiInstance } from "@/api";
 import { createMockApi } from "@/api/mock";
-import { DashboardPanel, bucketForRollup, useSessionBuckets } from "./DashboardPanel";
+import { bucketForRollup } from "@/lib/bucketForRollup";
+import { DashboardPanel, useSessionBuckets } from "./DashboardPanel";
 import { useServerStore } from "@/hooks/useServerStore";
 import { useWorkspaceStore } from "@/hooks/useStore";
 import { useServerSync } from "@/hooks/useServerSync";
 import { useModesStore } from "@/store/modesStore";
+import { GROUPING_CACHE_KEY } from "@/hooks/useDashboardGrouping";
+
+// Track B owns the real body; here only whether the panel mounts it (and with which props) matters.
+vi.mock("@/components/dashboard/WorktreeDashboardBody", () => ({
+  WorktreeDashboardBody: (p: { view: string; showFinished: boolean; isMobile: boolean }) => (
+    <div data-testid="worktree-body" data-view={p.view} data-finished={String(p.showFinished)} />
+  ),
+}));
 
 describe("bucketForRollup (4.T1, inverted by 5.T3/D19, split by 6.T1/6.6)", () => {
   it("5.T3 — done + pr=merged lands in finished, NOT the pr bucket (D19 — done is terminal)", () => {
@@ -1055,3 +1064,128 @@ describe("DashboardPanel", () => {
   });
 });
 
+describe("DashboardPanel grouping (Phase 5 Track A)", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    useServerStore.setState({ projects: [], worktrees: [], sessions: [], loaded: false });
+    useModesStore.getState()._reset();
+  });
+
+  function mount(api: ApiInstance) {
+    return render(
+      <MemoryRouter>
+        <Harness api={api}>
+          <DashboardPanel api={api} />
+        </Harness>
+      </MemoryRouter>,
+    );
+  }
+
+  it("Agents view keeps the previous DOM: list sections, acard cards, projects, no kanban", async () => {
+    const api = createMockApi();
+    const { container } = mount(api);
+    await waitFor(() => expect(screen.getAllByText(/Proj A/i).length).toBeGreaterThan(0));
+    expect(screen.queryByTestId("worktree-body")).toBeNull();
+    expect(screen.queryByTestId("dashboard-skeleton")).toBeNull();
+    expect(container.querySelector(".dashboard-kanban")).toBeNull();
+    const labels = Array.from(container.querySelectorAll(".dashboard-section__label")).map((n) => n.textContent);
+    expect(labels).toEqual(expect.arrayContaining(["working", "idle", "projects"]));
+    expect(container.querySelectorAll(".dashboard-section .acard").length).toBeGreaterThan(0);
+  });
+
+  it("Agents kanban view renders the four columns (five with finished)", async () => {
+    const api = createMockApi();
+    const { container } = mount(api);
+    await waitFor(() => expect(screen.getAllByText(/Proj A/i).length).toBeGreaterThan(0));
+    await userEvent.click(screen.getByRole("button", { name: /kanban layout/i }));
+    expect(container.querySelectorAll(".dashboard-kanban > .dashboard-kanban__col")).toHaveLength(4);
+    await userEvent.click(screen.getByRole("checkbox", { name: /show finished/i }));
+    expect(container.querySelectorAll(".dashboard-kanban > .dashboard-kanban__col")).toHaveLength(5);
+  });
+
+  it("hides the toggle when the daemon does not support grouping", async () => {
+    const api = createMockApi();
+    api.getDashboardGrouping = vi.fn().mockResolvedValue(null);
+    mount(api);
+    await waitFor(() => expect(screen.getAllByText(/Proj A/i).length).toBeGreaterThan(0));
+    expect(screen.queryByRole("radiogroup", { name: /group dashboard/i })).toBeNull();
+  });
+
+  it("shows a skeleton while there is no cached grouping, then the Agents body", async () => {
+    const api = createMockApi();
+    let resolve!: (v: Awaited<ReturnType<ApiInstance["getDashboardGrouping"]>>) => void;
+    api.getDashboardGrouping = vi.fn().mockReturnValue(new Promise((r) => (resolve = r)));
+    mount(api);
+    const skeleton = screen.getByTestId("dashboard-skeleton");
+    expect(skeleton).toHaveAttribute("aria-busy", "true");
+    expect(screen.queryByTestId("worktree-body")).toBeNull();
+    await act(async () => {
+      resolve({ grouping: "agents", revision: 1, updatedAt: null, clientId: null });
+    });
+    await waitFor(() => expect(screen.queryByTestId("dashboard-skeleton")).toBeNull());
+    expect(screen.getAllByText(/Proj A/i).length).toBeGreaterThan(0);
+  });
+
+  it("a cached guess renders at once, then the server value corrects it", async () => {
+    localStorage.setItem(GROUPING_CACHE_KEY, "worktrees");
+    const api = createMockApi();
+    let resolve!: (v: Awaited<ReturnType<ApiInstance["getDashboardGrouping"]>>) => void;
+    api.getDashboardGrouping = vi.fn().mockReturnValue(new Promise((r) => (resolve = r)));
+    mount(api);
+    expect(screen.getByTestId("worktree-body")).toBeInTheDocument();
+    expect(screen.queryByTestId("dashboard-skeleton")).toBeNull();
+    await act(async () => {
+      resolve({ grouping: "agents", revision: 3, updatedAt: null, clientId: null });
+    });
+    await waitFor(() => expect(screen.queryByTestId("worktree-body")).toBeNull());
+    expect(localStorage.getItem(GROUPING_CACHE_KEY)).toBe("agents");
+  });
+
+  it("clicking Worktrees switches optimistically and passes view/showFinished through", async () => {
+    const api = createMockApi();
+    let finish!: () => void;
+    const put = api.putDashboardGrouping.bind(api);
+    api.putDashboardGrouping = vi.fn(
+      (g, c) => new Promise((r) => (finish = () => r(put(g, c)))),
+    ) as unknown as ApiInstance["putDashboardGrouping"];
+    mount(api);
+    await waitFor(() => expect(screen.getAllByText(/Proj A/i).length).toBeGreaterThan(0));
+    await userEvent.click(screen.getByRole("radio", { name: "Worktrees" }));
+    // optimistic: before the PUT resolves
+    expect(screen.getByTestId("worktree-body")).toHaveAttribute("data-view", "list");
+    expect(screen.getByRole("radio", { name: "Worktrees" })).toHaveAttribute("aria-checked", "true");
+    await act(async () => finish());
+    expect(screen.getByTestId("worktree-body")).toBeInTheDocument();
+  });
+
+  it("Worktrees view adds no second projects section from the panel", async () => {
+    localStorage.setItem(GROUPING_CACHE_KEY, "worktrees");
+    const api = createMockApi();
+    api.getDashboardGrouping = vi
+      .fn()
+      .mockResolvedValue({ grouping: "worktrees", revision: 1, updatedAt: null, clientId: null });
+    const { container } = mount(api);
+    await waitFor(() => expect(screen.getByTestId("worktree-body")).toBeInTheDocument());
+    expect(container.querySelectorAll(".dashboard-section__label").length).toBeLessThanOrEqual(1);
+  });
+
+  it("a failed PUT reverts to Agents and shows a toast", async () => {
+    const api = createMockApi();
+    api.putDashboardGrouping = vi.fn().mockRejectedValue(new Error("save failed"));
+    mount(api);
+    await waitFor(() => expect(screen.getAllByText(/Proj A/i).length).toBeGreaterThan(0));
+    await userEvent.click(screen.getByRole("radio", { name: "Worktrees" }));
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("save failed"));
+    expect(screen.queryByTestId("worktree-body")).toBeNull();
+    expect(screen.getByRole("radio", { name: "Agents" })).toHaveAttribute("aria-checked", "true");
+  });
+
+  it("arrow keys move the grouping selection", async () => {
+    const api = createMockApi();
+    mount(api);
+    await waitFor(() => expect(screen.getAllByText(/Proj A/i).length).toBeGreaterThan(0));
+    screen.getByRole("radio", { name: "Agents" }).focus();
+    await userEvent.keyboard("{ArrowLeft}");
+    await waitFor(() => expect(screen.getByRole("radio", { name: "Worktrees" })).toHaveAttribute("aria-checked", "true"));
+  });
+});

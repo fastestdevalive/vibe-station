@@ -1,3 +1,4 @@
+import { ApiError } from "@/api/errors";
 import { StrictMode } from "react";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -464,6 +465,55 @@ describe("useChat queue controls (2.T2/2.T4)", () => {
       attachmentIds: ["a1"],
     });
     expect(result.current.editingDrafts.t1).toBeUndefined();
+  });
+
+  it("queue failure notices map daemon codes to friendly text", async () => {
+    const api = makeApi();
+    api.cancelQueuedTurn.mockRejectedValueOnce(
+      new ApiError(JSON.stringify({ error: "Queued turn 'dev-queued-x' not found", code: "TURN_NOT_FOUND" }), 404, "TURN_NOT_FOUND"),
+    );
+    api.beginEditQueuedTurn.mockRejectedValueOnce(new ApiError(JSON.stringify({ error: "not_queued" }), 409, "TURN_NOT_QUEUED"));
+    api.promoteQueuedTurn.mockRejectedValueOnce(new Error("not_queued"));
+    const { result } = renderHook(() => useChat(api as unknown as ApiInstance, "s1", true));
+    await act(async () => {
+      await result.current.cancelQueued("t1");
+    });
+    expect(result.current.queueNotice).toBe("That message was already sent or removed.");
+    await act(async () => {
+      await result.current.editQueued("t1");
+    });
+    expect(result.current.queueNotice).toBe("That message was already sent or removed.");
+    await act(async () => {
+      await result.current.sendNow("t1");
+    });
+    expect(result.current.queueNotice).not.toMatch(/not_queued|dev-queued/);
+  });
+
+  it("a failed cancel/edit/sendNow sets a notice, re-syncs meta and never rejects", async () => {
+    const api = makeApi();
+    const err = Object.assign(new Error("gone"), { status: 404 });
+    api.cancelQueuedTurn.mockRejectedValueOnce(err);
+    api.beginEditQueuedTurn.mockRejectedValueOnce(err);
+    api.promoteQueuedTurn.mockRejectedValueOnce(err);
+    const { result } = renderHook(() => useChat(api as unknown as ApiInstance, "s1", true));
+    await act(async () => {
+      await result.current.cancelQueued("t1");
+    });
+    expect(result.current.queueNotice).toBeTruthy();
+    expect(api.getMeta).toHaveBeenCalledWith("s1");
+    act(() => result.current.clearQueueNotice());
+    expect(result.current.queueNotice).toBeNull();
+    await act(async () => {
+      await result.current.editQueued("t1");
+    });
+    expect(result.current.editingDrafts.t1).toBeUndefined();
+    expect(result.current.queueNotice).toBeTruthy();
+    act(() => result.current.clearQueueNotice());
+    await act(async () => {
+      await result.current.sendNow("t1");
+    });
+    expect(result.current.queueNotice).toBeTruthy();
+    expect(api.getMeta).toHaveBeenCalledTimes(3);
   });
 
   it("discardEdit resubmits {edited:false} and clears the draft", async () => {

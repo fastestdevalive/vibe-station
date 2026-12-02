@@ -1,0 +1,341 @@
+import type { CSSProperties } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { ArrowLeftRight, ChevronLeft, ChevronRight, EllipsisVertical, History, Minus, Plus, RotateCcw, Type } from "lucide-react";
+import { api } from "@/api";
+import { ChannelToggleButton } from "@/components/chat/ChannelToggleButton";
+import { PreviousSessionsList } from "@/components/layout/PreviousSessionsList";
+import { useDemoEnv, useEventTargets, usePortalRoot, useViewportWidth } from "@/context/DemoEnv";
+import { useIsMobile } from "@/hooks/useIsMobile";
+import { useServerStore } from "@/hooks/useServerStore";
+import { useWorkspaceStore } from "@/hooks/useStore";
+import { listPredecessors, resolveSupersededChain } from "@/lib/sessionVisibility";
+import { sessionLabel } from "@/lib/sessionLabel";
+import { chatFontVars } from "./chatFontVars";
+import { useChannelSwitch, type PaneBusy } from "./useChannelSwitch";
+import "./chat-options.css";
+
+/** Text-size step (shared with the old pane buttons) and the store's clamp (0.75 .. 1.5). */
+export const FONT_STEP = 0.05;
+export const FONT_MIN = 0.75;
+export const FONT_MAX = 1.5;
+
+type View = "menu" | "previous";
+
+interface ChatOptionsButtonProps {
+  /** The agent session of THE pane this button sits in (never "the last active agent"). */
+  sessionId: string | null;
+  /** Trigger look: the pane control it sits beside (find button / Schedule button). */
+  variant: "chat" | "terminal";
+  /** The pane's own turn + queue state (Rich Chat): gates the Terminal switch on a running turn OR queued/edited turns. */
+  paneBusy?: PaneBusy;
+}
+
+/** True while the daemon connection is up (the switch is off, with a reason, otherwise). */
+function useOnline(): boolean {
+  const [state, setState] = useState(() => api.getConnectionState());
+  useEffect(() => api.subscribeConnection(setState), []);
+  return state === "online";
+}
+
+const FOCUSABLE = "[data-co-item]:not([aria-disabled='true']):not(:disabled)";
+
+/**
+ * "Chat options" (three upright dots): text size, the Terminal <-> Rich Chat switch and Previous sessions for the
+ * session of the pane it sits in. Rich Chat: immediately left of the in-chat Find button; Terminal agent:
+ * immediately right of the Schedule button. The menu is portaled to the portal root with `position: fixed`, hung 4px
+ * below the trigger with right edges aligned. Phones get the same content as a bottom sheet. The Previous-sessions
+ * list replaces the menu in the same box; Esc goes back one level before it closes.
+ */
+export function ChatOptionsButton({ sessionId, variant, paneBusy }: ChatOptionsButtonProps) {
+  const isMobile = useIsMobile();
+  const [open, onOpenChange] = useState(false);
+  const [view, setView] = useState<View>("menu");
+  const [pos, setPos] = useState<{ top: number; right: number } | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const switchOpenRef = useRef<(() => void) | null>(null);
+  const demoEnv = useDemoEnv();
+  const portalRoot = usePortalRoot();
+  const viewportW = useViewportWidth();
+  const { doc } = useEventTargets();
+  const online = useOnline();
+
+  const liveState = useWorkspaceStore((s) => (sessionId ? s.sessionStates[sessionId] : undefined));
+  const scale = useWorkspaceStore((s) => s.terminalFontScale);
+  const bumpFont = useWorkspaceStore((s) => s.bumpTerminalFont);
+  const resetFont = useWorkspaceStore((s) => s.resetTerminalFont);
+  const sessions = useServerStore((s) => s.sessions);
+  const session = sessions.find((s) => s.id === sessionId && s.type === "agent") ?? null;
+  const state = session ? (liveState ?? session.state) : undefined;
+
+  const headId = session ? resolveSupersededChain(session.id, sessions) : null;
+  const preds = headId ? listPredecessors(headId, sessions) : [];
+  const viewingEarlier = !!session && headId !== session.id;
+  const channelSwitch = useChannelSwitch({ api, session, state, online, viewingEarlier, paneBusy });
+
+  // The menu is portaled out of the pane, so it carries the pane's scaled font tokens itself.
+  const fontStyle = chatFontVars(scale, false) as CSSProperties;
+  const enabled = session !== null;
+  const percent = Math.round(scale * 100);
+  const atMin = scale <= FONT_MIN + 1e-6;
+  const atMax = scale >= FONT_MAX - 1e-6;
+
+  const close = useCallback(
+    (refocus: boolean) => {
+      onOpenChange(false);
+      setView("menu");
+      if (refocus) triggerRef.current?.focus({ preventScroll: true });
+    },
+    [onOpenChange],
+  );
+
+  // Switching agent (or losing it) closes the menu.
+  const lastSessionId = useRef(session?.id ?? null);
+  useEffect(() => {
+    if (lastSessionId.current !== (session?.id ?? null)) {
+      lastSessionId.current = session?.id ?? null;
+      if (open) close(false);
+    }
+  }, [session?.id, open, close]);
+  useEffect(() => {
+    if (open && !enabled) close(false);
+  }, [open, enabled, close]);
+  useEffect(() => {
+    if (!open) return undefined;
+    let raf: number;
+    const onDown = (e: MouseEvent) => {
+      raf = requestAnimationFrame(() => {
+        const t = e.target as Node;
+        if (!menuRef.current?.contains(t) && !triggerRef.current?.contains(t)) close(false);
+      });
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      // Capture phase: beat the tools-pane Esc handler so one Esc closes only this menu.
+      e.stopPropagation();
+      if (view === "previous") setView("menu");
+      else close(true);
+    };
+    doc.addEventListener("mousedown", onDown as EventListener);
+    doc.addEventListener("keydown", onKey as EventListener, true);
+    return () => {
+      doc.removeEventListener("mousedown", onDown as EventListener);
+      doc.removeEventListener("keydown", onKey as EventListener, true);
+      cancelAnimationFrame(raf);
+    };
+  }, [open, view, doc, close]);
+
+  // Focus the first item when the menu (or its second level) appears.
+  useLayoutEffect(() => {
+    if (!open) return;
+    menuRef.current?.querySelector<HTMLElement>(FOCUSABLE)?.focus({ preventScroll: true });
+  }, [open, view]);
+
+  function toggle() {
+    if (!enabled) return;
+    if (open) {
+      close(false);
+      return;
+    }
+    const rect = triggerRef.current?.getBoundingClientRect();
+    if (rect) {
+      const k = demoEnv.demo && demoEnv.scale > 0 ? demoEnv.scale : 1;
+      setPos({ top: rect.bottom / k + 4, right: viewportW - rect.right / k });
+    }
+    setView("menu");
+    onOpenChange(true);
+  }
+
+  function onMenuKeyDown(e: React.KeyboardEvent) {
+    const keys = ["ArrowDown", "ArrowUp", "Home", "End"];
+    if (!keys.includes(e.key)) return;
+    const items = Array.from(menuRef.current?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? []);
+    if (items.length === 0) return;
+    e.preventDefault();
+    const i = items.indexOf(menuRef.current!.ownerDocument.activeElement as HTMLElement);
+    let next = 0;
+    if (e.key === "ArrowDown") next = i < 0 ? 0 : (i + 1) % items.length;
+    else if (e.key === "ArrowUp") next = i < 0 ? items.length - 1 : (i - 1 + items.length) % items.length;
+    else if (e.key === "End") next = items.length - 1;
+    items[next]?.focus({ preventScroll: true });
+  }
+
+  const switchOff = !channelSwitch || channelSwitch.disabledReason !== null;
+
+  const body =
+    view === "menu" && session ? (
+      <>
+        <div className="chat-options__title" aria-hidden="true">
+          <span className="chat-options__ellip">
+            {sessionLabel(session)}
+            {viewingEarlier ? ", earlier session" : ""}
+          </span>
+        </div>
+        <div className="chat-options__row" role="group" aria-label="Text size">
+          <Type size={14} />
+          <span>Text size</span>
+          <span className="chat-options__stepper">
+            <button
+              type="button"
+              className="icon-btn chat-options__step"
+              data-co-item
+              aria-label="Smaller"
+              title="Smaller"
+              disabled={atMin}
+              onClick={() => bumpFont(-FONT_STEP)}
+            >
+              <Minus size={14} />
+            </button>
+            <span className="chat-options__pct" aria-live="polite">
+              {percent}%
+            </span>
+            <button
+              type="button"
+              className="icon-btn chat-options__step"
+              data-co-item
+              aria-label="Larger"
+              title="Larger"
+              disabled={atMax}
+              onClick={() => bumpFont(FONT_STEP)}
+            >
+              <Plus size={14} />
+            </button>
+            <button
+              type="button"
+              className="icon-btn chat-options__step"
+              data-co-item
+              aria-label="Reset to 100%"
+              title="Reset to 100%"
+              disabled={scale === 1}
+              onClick={resetFont}
+            >
+              <RotateCcw size={14} />
+            </button>
+          </span>
+        </div>
+        {channelSwitch ? (
+          <>
+            <hr className="chat-options__sep" />
+            <button
+              type="button"
+              role="menuitem"
+              className="chat-options__item"
+              data-co-item
+              aria-disabled={switchOff}
+              onClick={() => {
+                if (switchOff) return;
+                close(false);
+                switchOpenRef.current?.();
+              }}
+            >
+              <ArrowLeftRight size={14} />
+              <span>{channelSwitch.label}</span>
+            </button>
+            {channelSwitch.disabledReason ? <div className="chat-options__why">{channelSwitch.disabledReason}</div> : null}
+          </>
+        ) : null}
+        <button type="button" role="menuitem" className="chat-options__item" data-co-item onClick={() => setView("previous")}>
+          <History size={14} />
+          <span>Previous sessions</span>
+          <span className="chat-options__count">
+            {preds.length > 0 ? preds.length : "None"}
+            <ChevronRight size={14} />
+          </span>
+        </button>
+      </>
+    ) : session ? (
+      <>
+        <button
+          type="button"
+          role="menuitem"
+          className="chat-options__item chat-options__item--head"
+          data-co-item
+          onClick={() => setView("menu")}
+        >
+          <ChevronLeft size={14} />
+          <span>Previous sessions</span>
+        </button>
+        <hr className="chat-options__sep" />
+        {preds.length === 0 ? (
+          <div className="chat-options__empty">
+            <div className="chat-options__empty-title">No previous sessions</div>
+            <div className="chat-options__empty-note">
+              When you start fresh or switch provider, the old session is kept here.
+            </div>
+          </div>
+        ) : (
+          <div className="chat-options__list">
+            <PreviousSessionsList
+              api={api}
+              activeSession={session}
+              sessions={sessions}
+              onOpen={(id) => useWorkspaceStore.getState().setActiveSession(id)}
+              onNavigate={() => close(true)}
+            />
+          </div>
+        )}
+      </>
+    ) : null;
+
+  const menu =
+    open && session && (isMobile || pos) ? (
+      isMobile ? (
+        <>
+          <div className="chat-options__scrim" onClick={() => close(false)} />
+          <div
+            className="chat-options chat-options--sheet"
+            role="menu"
+            aria-label="Chat options"
+            ref={menuRef}
+            style={fontStyle}
+            onKeyDown={onMenuKeyDown}
+          >
+            <div className="chat-options__grab" />
+            {body}
+          </div>
+        </>
+      ) : (
+        <div
+          className="chat-options"
+          role="menu"
+          aria-label="Chat options"
+          ref={menuRef}
+          data-view={view}
+          onKeyDown={onMenuKeyDown}
+          style={{ ...fontStyle, position: "fixed", top: pos!.top, right: pos!.right, zIndex: 4000 }}
+        >
+          {body}
+        </div>
+      )
+    ) : null;
+
+  return (
+    <>
+      <button
+        type="button"
+        className={`chat-options-btn chat-options-btn--${variant}${variant === "chat" ? " terminal-font-overlay__btn" : " schedule-button"}${enabled ? "" : " chat-options-btn--dim"}`}
+        aria-label="Chat options"
+        title={enabled ? "Chat options" : "Open an agent first"}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-disabled={!enabled}
+        ref={triggerRef}
+        onClick={toggle}
+      >
+        <EllipsisVertical size={variant === "chat" ? 12 : 14} aria-hidden />
+      </button>
+      {/* The switch's dialogs outlive the menu that opens them. */}
+      {session && channelSwitch ? (
+        <ChannelToggleButton
+          api={api}
+          sessionId={session.id}
+          hideTrigger
+          openRef={switchOpenRef}
+          {...channelSwitch.toggleProps}
+        />
+      ) : null}
+      {menu ? createPortal(menu, portalRoot) : null}
+    </>
+  );
+}

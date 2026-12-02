@@ -49,6 +49,12 @@ describe("SessionAccountSwitch", () => {
     expect(container.firstChild).toBeNull();
   });
 
+  it("a signed-out only account still shows its mark (the banner names a visible account)", () => {
+    useServerStore.setState({ accounts: [{ ...SYSTEM, auth: "signed_out" }] });
+    render(<SessionAccountSwitch api={stubApi()} session={{ id: "s1", channel: "json", accountId: null }} cli="claude" />);
+    expect(screen.getByRole("button", { name: /Account: System login/ })).toBeTruthy();
+  });
+
   it("picking another account calls switchSessionAccount once", async () => {
     const api = stubApi();
     render(<SessionAccountSwitch api={api} session={{ id: "s1", channel: "json", accountId: "acc_work" }} cli="claude" />);
@@ -179,5 +185,25 @@ describe("SessionAccountSwitch", () => {
     );
     expect(useSwitchNotices.getState().notices.s1).toBeUndefined();
     expect(screen.queryByRole("status")).toBeNull();
+  });
+});
+
+describe("SessionAccountSwitch mark trigger", () => {
+  it("is a monogram-only button: no name text, no chevron, state word in the label", () => {
+    useServerStore.setState({ accounts: [SYSTEM, { ...WORK, auth: "signed_out" }] });
+    const { container } = render(
+      <SessionAccountSwitch api={stubApi()} session={{ id: "s1", channel: "json", accountId: "acc_work" }} cli="claude" />,
+    );
+    const btn = screen.getByRole("button", { name: "Account: Work, Signed out" });
+    expect(btn.querySelector(".account-chip--mark")).not.toBeNull();
+    expect(btn.querySelector(".account-chip__name")).toBeNull();
+    expect(container.querySelector("svg")).toBeNull();
+    expect(btn.textContent).toBe("Wo");
+  });
+
+  it("opens the compact menu", () => {
+    render(<SessionAccountSwitch api={stubApi()} session={{ id: "s1", channel: "json", accountId: "acc_work" }} cli="claude" />);
+    fireEvent.click(screen.getByRole("button", { name: "Account: Work" }));
+    expect(document.querySelector(".account-menu--compact")).not.toBeNull();
   });
 });
