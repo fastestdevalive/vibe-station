@@ -211,6 +211,11 @@ pub struct DiffStatsSnapshot {
 #[serde(rename_all = "camelCase")]
 pub struct CommitsResult {
     pub commits: Vec<CommitLogEntry>,
+    /// Submodule scope only: the base's pin for this submodule is not in the
+    /// submodule's object store, so the list is the full log (nothing is
+    /// marked off-branch). Omitted when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub base_pin_missing: bool,
 }
 
 /// Kind of a stat target (`GET .../stat/*path`, `GET .../artifacts/:id/stat`).
@@ -278,7 +283,58 @@ pub struct SubmoduleInfo {
     pub short_sha: Option<String>,
     pub branch: Option<String>,
     pub subject: Option<String>,
+    /// Legacy: compares the checkout with the parent's recorded pin. Kept for
+    /// compatibility; the UI no longer reads it (see `base`).
     pub status: SubmoduleStatus,
+    /// The branch checked out in the submodule (`None` = detached or
+    /// uninitialized). Not the `.gitmodules` `branch` (that is `branch`).
+    pub head_branch: Option<String>,
+    /// The checkout sha equals the parent's index gitlink. `true` when
+    /// uninitialized (nothing to compare).
+    #[serde(default)]
+    pub recorded: bool,
+    /// The parent's index gitlink sha (what the parent records).
+    pub recorded_sha: Option<String>,
+    /// Lines of `git status --porcelain` in the submodule (0 when uninitialized).
+    #[serde(default)]
+    pub dirty: u32,
+    /// The checkout compared with the base branch's pin. `None` = no range
+    /// status (project scope, base unresolvable, uninitialized, conflict, or
+    /// the probe failed; see `probe_failed`).
+    pub base: Option<SubmoduleBase>,
+    /// The probe timed out or errored and no earlier value existed.
+    #[serde(default)]
+    pub probe_failed: bool,
+}
+
+/// A submodule checkout compared with the pin of the worktree's base branch.
+#[skip_serializing_none]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubmoduleBase {
+    pub kind: SubmoduleBaseKind,
+    /// Commits in `pin..checkout` (kinds `ahead` / `differs`).
+    pub ahead: Option<u32>,
+    /// Commits in `checkout..pin` (kind `differs`).
+    pub behind: Option<u32>,
+    /// The base's pin, full sha (absent for `new`).
+    pub pin: Option<String>,
+}
+
+/// `SubmoduleBase.kind`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SubmoduleBaseKind {
+    /// Checkout == the base's pin.
+    Same,
+    /// The base's pin is an ancestor of the checkout.
+    Ahead,
+    /// Neither contains the other (or the checkout is behind the pin).
+    Differs,
+    /// The base has no gitlink at this path (submodule added on the branch).
+    New,
+    /// The base's pin is not in the submodule's object store.
+    Missing,
 }
 
 /// `SubmoduleInfo.status`.
@@ -469,5 +525,76 @@ mod file_stat_tests {
         );
         let back: FileStat = serde_json::from_value(json).expect("round-trip");
         assert_eq!(back, stat);
+    }
+}
+
+#[cfg(test)]
+mod submodule_wire_tests {
+    use super::*;
+
+    #[test]
+    fn old_submodule_body_without_new_fields_deserializes() {
+        let old = serde_json::json!({
+            "path": "vendor/x", "sha": "a".repeat(40), "shortSha": "aaaaaaa",
+            "status": "clean"
+        });
+        let s: SubmoduleInfo = serde_json::from_value(old).expect("old body parses");
+        assert!(!s.recorded && !s.probe_failed);
+        assert_eq!(s.dirty, 0);
+        assert!(s.base.is_none() && s.head_branch.is_none() && s.recorded_sha.is_none());
+    }
+
+    #[test]
+    fn full_submodule_round_trips_camel_case_and_lowercase_kind() {
+        let s = SubmoduleInfo {
+            path: "vendor/x".into(),
+            sha: Some("a".repeat(40)),
+            short_sha: Some("aaaaaaa".into()),
+            branch: None,
+            subject: None,
+            status: SubmoduleStatus::OutOfDate,
+            head_branch: Some("main".into()),
+            recorded: false,
+            recorded_sha: Some("b".repeat(40)),
+            dirty: 2,
+            base: Some(SubmoduleBase {
+                kind: SubmoduleBaseKind::Differs,
+                ahead: Some(1),
+                behind: Some(3),
+                pin: Some("c".repeat(40)),
+            }),
+            probe_failed: false,
+        };
+        let json = serde_json::to_value(&s).unwrap();
+        assert_eq!(json["headBranch"], "main");
+        assert_eq!(json["recordedSha"], "b".repeat(40));
+        assert_eq!(json["probeFailed"], false);
+        assert_eq!(json["base"]["kind"], "differs");
+        assert_eq!(json["base"]["behind"], 3);
+        assert!(json.get("branch").is_none());
+        let back: SubmoduleInfo = serde_json::from_value(json).unwrap();
+        assert_eq!(back, s);
+    }
+
+    #[test]
+    fn commits_result_base_pin_missing_is_omitted_when_false() {
+        let ok = CommitsResult {
+            commits: vec![],
+            base_pin_missing: false,
+        };
+        assert_eq!(
+            serde_json::to_value(&ok).unwrap(),
+            serde_json::json!({ "commits": [] })
+        );
+        let missing = CommitsResult {
+            commits: vec![],
+            base_pin_missing: true,
+        };
+        assert_eq!(
+            serde_json::to_value(&missing).unwrap()["basePinMissing"],
+            true
+        );
+        let parsed: CommitsResult = serde_json::from_str(r#"{"commits":[]}"#).unwrap();
+        assert!(!parsed.base_pin_missing);
     }
 }

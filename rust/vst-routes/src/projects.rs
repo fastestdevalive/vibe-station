@@ -2162,7 +2162,10 @@ impl ProjectRoutes {
         })?;
 
         if !project.is_git {
-            return Ok(CommitsResult { commits: vec![] });
+            return Ok(CommitsResult {
+                commits: vec![],
+                base_pin_missing: false,
+            });
         }
 
         let limit = limit.unwrap_or(200).clamp(1, 1000);
@@ -2199,7 +2202,10 @@ impl ProjectRoutes {
             })
             .collect();
 
-        Ok(CommitsResult { commits: mapped })
+        Ok(CommitsResult {
+            commits: mapped,
+            base_pin_missing: false,
+        })
     }
 
     // ── 14. GET /projects/:projectId/submodules ───────────────────────────

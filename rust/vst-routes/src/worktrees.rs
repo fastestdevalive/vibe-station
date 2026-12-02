@@ -39,13 +39,16 @@ use vst_agents::session_runtime::{release_session_runtime, ReleaseOpts};
 use vst_git::branch_validator::{branch_exists_in_repo, validate_branch};
 use vst_git::direct_pty::PtyKill;
 use vst_git::git::{
-    branch_exists, commit_exists, get_diff_stat, list_commits, list_submodules, parse_numstat_z,
-    resolve_base_sha, resolve_parent_sha, resolve_submodule_dir, rev_parse, submodule_pin_at,
-    worktree_remove, DiffStat as GitDiffStat, PathNumstat, SubmoduleDirError,
+    branch_exists, get_diff_stat, list_commits, parse_numstat_z, resolve_base_sha,
+    resolve_parent_sha, resolve_submodule_dir, rev_parse, submodule_pin_at, worktree_remove,
+    DiffStat as GitDiffStat, PathNumstat, SubmoduleDirError,
 };
 use vst_git::naming::slugify_prompt;
 use vst_git::paths::Paths;
 use vst_git::session_id::{generate_session_id, tmux_name_for_session};
+use vst_git::submodule_range::{
+    classify_pin, list_submodules_ranged, BaseKind, BaseSpec, PinState,
+};
 use vst_git::worktree_service::{
     create_worktree_record, in_worktree_list_scope, CreateWorktreeOpts,
 };
@@ -73,8 +76,9 @@ use vst_types::rest::worktrees::{
     DiskDevice, DiskUsage, FileListResult, FileSearchResult, FileStat, GutterResult, OpenFileBody,
     OpenFilesBody, OpenFilesResult, PatchWorktreeResult, PatchWorktreeToggleBody, PendingFileOpens,
     PrErrorReason, PrInfo, PrInfoState, PrLookupResult, RenameWorktreeBody, RenameWorktreeResult,
-    ReorderWorktreeBody, ReorderWorktreeResult, SearchResult, SubmoduleInfo, SubmoduleStatus,
-    SubmodulesResult, WorktreeDoneResult, WorktreeOrderBody, WorktreeOrderResult, WorktreeUsage,
+    ReorderWorktreeBody, ReorderWorktreeResult, SearchResult, SubmoduleBase, SubmoduleBaseKind,
+    SubmoduleInfo, SubmoduleStatus, SubmodulesResult, WorktreeDoneResult, WorktreeOrderBody,
+    WorktreeOrderResult, WorktreeUsage,
 };
 use vst_types::ws::WatchScope;
 use vst_ws::services::file_list::FileList;
@@ -2188,7 +2192,6 @@ impl WorktreeRoutes {
         // than the worktree root. This request never touches the network: it
         // answers from local refs, and `origin/<base>` is refreshed in the
         // background by `vst-diffstat` (announced as `worktree:head`).
-        let is_submodule = submodule.is_some();
         let git_dir = match resolve_submodule_dir_route(&wt_path, submodule).await {
             Ok(Some(dir)) => dir,
             Ok(None) => wt_path.clone(),
@@ -2196,44 +2199,36 @@ impl WorktreeRoutes {
         };
         let git_dir_str = git_dir.to_string_lossy().to_string();
 
-        let base_sha = if is_submodule {
-            // The submodule's "on branch" base is the gitlink SHA the main
-            // repo's own base pins for this submodule. If the worktree base
-            // can't be resolved, or doesn't pin it as a gitlink (added later),
-            // there is no base and everything is on-branch.
-            let wt_base = resolve_base_sha(
-                &wt_str,
-                Some(&worktree.base_branch),
-                Some(&worktree.base_sha),
-            )
-            .await
-            .ok()
-            .flatten();
-            match wt_base {
-                Some(wt_base) => submodule_pin_at(&wt_str, &wt_base, submodule.unwrap()).await,
-                None => None,
-            }
-        } else {
-            resolve_base_sha(
-                &wt_str,
-                Some(&worktree.base_branch),
-                Some(&worktree.base_sha),
-            )
-            .await
-            .ok()
-            .flatten()
-        };
+        // The worktree's base: the merge-base with its base branch.
+        let wt_base = resolve_base_sha(
+            &wt_str,
+            Some(&worktree.base_branch),
+            Some(&worktree.base_sha),
+        )
+        .await
+        .ok()
+        .flatten();
 
-        // The pin may not exist in the submodule's own object store (it was
-        // only fetched into the main repo). In that case pass no base so
-        // everything stays on-branch (accepted fallback).
-        let base_for_filter = if is_submodule {
-            match base_sha.as_deref() {
-                Some(b) if commit_exists(&git_dir_str, b).await => Some(b.to_string()),
-                _ => None,
+        let mut base_pin_missing = false;
+        let base_for_filter = if let Some(sub) = submodule {
+            // The submodule's "on branch" base is the gitlink SHA the main
+            // repo's own base pins for it. No base, or no gitlink there (added
+            // later), means no base: everything is on-branch. A pin the
+            // submodule's own object store lacks is reported, not hidden.
+            let pin = match wt_base.as_deref() {
+                Some(b) => submodule_pin_at(&wt_str, b, sub).await,
+                None => None,
+            };
+            match classify_pin(&git_dir_str, wt_base.is_some(), pin).await {
+                PinState::Present(p) => Some(p),
+                PinState::Missing(_) => {
+                    base_pin_missing = true;
+                    None
+                }
+                PinState::NoBase | PinState::NoPin => None,
             }
         } else {
-            base_sha.clone()
+            wt_base
         };
 
         let commits = list_commits(&git_dir_str, limit, base_for_filter.as_deref())
@@ -2259,7 +2254,10 @@ impl WorktreeRoutes {
             })
             .collect();
 
-        Ok(CommitsResult { commits: mapped })
+        Ok(CommitsResult {
+            commits: mapped,
+            base_pin_missing,
+        })
     }
 
     // --- 17. GET /worktrees/:id/submodules ---
@@ -2268,7 +2266,23 @@ impl WorktreeRoutes {
         let wt_path = self.paths.worktree_path(&project.id, wt_id);
         let wt_str = wt_path.to_string_lossy().to_string();
 
-        let mapped = map_submodules(list_submodules(&wt_str).await);
+        let worktree = project
+            .worktrees
+            .iter()
+            .find(|w| w.id == wt_id)
+            .ok_or_else(|| WorktreeRouteError::NotFound(format!("Worktree '{wt_id}' not found")))?;
+        let wt_base = resolve_base_sha(
+            &wt_str,
+            Some(&worktree.base_branch),
+            Some(&worktree.base_sha),
+        )
+        .await
+        .ok()
+        .flatten();
+        let spec = wt_base
+            .as_deref()
+            .map_or(BaseSpec::Unresolved, BaseSpec::Rev);
+        let mapped = map_submodules(list_submodules_ranged(&wt_str, spec).await);
 
         Ok(SubmodulesResult { submodules: mapped })
     }
@@ -3165,6 +3179,23 @@ pub fn map_submodules(subs: Vec<vst_git::git::SubmoduleInfo>) -> Vec<SubmoduleIn
                 vst_git::git::SubmoduleStatus::OutOfDate => SubmoduleStatus::OutOfDate,
                 vst_git::git::SubmoduleStatus::Uninitialized => SubmoduleStatus::Uninitialized,
             },
+            head_branch: s.head_branch,
+            recorded: s.recorded,
+            recorded_sha: s.recorded_sha,
+            dirty: s.dirty,
+            base: s.base.map(|b| SubmoduleBase {
+                kind: match b.kind {
+                    BaseKind::Same => SubmoduleBaseKind::Same,
+                    BaseKind::Ahead => SubmoduleBaseKind::Ahead,
+                    BaseKind::Differs => SubmoduleBaseKind::Differs,
+                    BaseKind::New => SubmoduleBaseKind::New,
+                    BaseKind::Missing => SubmoduleBaseKind::Missing,
+                },
+                ahead: b.ahead,
+                behind: b.behind,
+                pin: b.pin,
+            }),
+            probe_failed: s.probe_failed,
         })
         .collect()
 }
