@@ -1,5 +1,19 @@
 import { fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { __resetCompactToolBlocksForTests } from "@/hooks/useCompactToolBlocks";
+
+let mockCompactToolBlocks = false;
+vi.mock("@/hooks/useCompactToolBlocks", () => ({
+  useCompactToolBlocks: () => [mockCompactToolBlocks, vi.fn()],
+  __resetCompactToolBlocksForTests: () => {
+    mockCompactToolBlocks = false;
+  },
+}));
+
+beforeEach(() => {
+  mockCompactToolBlocks = false;
+  __resetCompactToolBlocksForTests();
+});
 import { ToolRunSummary, toolRunSummaryPropsEqual } from "./ToolRunSummary";
 import { summarizeToolInput, type ToolCallEntry } from "./toolFormat";
 import type { ToolDiff } from "@/api/types";
@@ -470,6 +484,67 @@ describe("toolRunSummaryPropsEqual (rich-chat-perf Phase 1, 1.T1)", () => {
   });
 });
 
+
+describe("ToolRunSummary — edit row diffstat badge", () => {
+  it("shows +N/−N in the edit row header", () => {
+    const tools = [
+      tool({
+        toolName: "Edit",
+        toolKind: "edit",
+        status: "completed",
+        diffs: [{ path: "/app/foo.ts", oldText: "a\nb\nc\n", newText: "a\nB\nd\n" }],
+      }),
+    ];
+    render(<ToolRunSummary tools={tools} live={false} />);
+    const badge = document.querySelector(".chat-tool-entry__diffstat");
+    expect(badge?.textContent).toBe("−2+2");
+    expect(badge?.querySelector(".vcs-graph__del")).toBeTruthy();
+    expect(badge?.querySelector(".vcs-graph__add")).toBeTruthy();
+  });
+
+  it("shows neutral +N only for write (untracked) diffs", () => {
+    const tools = [
+      tool({
+        toolName: "Write",
+        status: "completed",
+        toolInput: { file_path: "/app/new.ts", content: "line1\nline2\n" },
+      }),
+    ];
+    render(<ToolRunSummary tools={tools} live={false} />);
+    const badge = document.querySelector(".chat-tool-entry__diffstat");
+    expect(badge?.textContent).toBe("+2");
+    expect(badge?.classList.contains("chat-tool-entry__diffstat--neutral")).toBe(true);
+    expect(badge?.querySelector(".vcs-graph__add")).toBeNull();
+  });
+
+  it("omits diffstat on bash/read rows", () => {
+    const tools = [
+      tool({ toolName: "Bash", toolInput: { command: "echo hi" }, status: "completed" }),
+      tool({ toolName: "Read", toolKind: "read", toolInput: { file_path: "/a.ts" }, status: "completed" }),
+    ];
+    render(<ToolRunSummary tools={tools} live={false} />);
+    expect(document.querySelector(".chat-tool-entry__diffstat")).toBeNull();
+  });
+});
+
+describe("ToolRunSummary — compact tool blocks", () => {
+  it("collapses edit diff rows by default when compact is on", () => {
+    mockCompactToolBlocks = true;
+    const tools = [
+      tool({
+        toolName: "Edit",
+        toolInput: { file_path: "/app/foo.ts", old_string: "a", new_string: "b" },
+        status: "completed",
+        diffs: [{ path: "/app/foo.ts", oldText: "a", newText: "b" }],
+      }),
+    ];
+    render(<ToolRunSummary tools={tools} live={false} />);
+    expect(document.querySelector(".diff-line")).toBeNull();
+    const entryHeader = document.querySelector(".chat-tool-entry__header") as HTMLElement;
+    fireEvent.click(entryHeader);
+    expect(document.querySelector(".diff-line")).toBeTruthy();
+  });
+});
 
 describe("ToolRunSummary — MCP tool rows start collapsed", () => {
   it("does not auto-expand the raw input JSON of an `other`-kind (e.g. Playwright) tool", () => {
