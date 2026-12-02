@@ -32,7 +32,7 @@ use vst_types::events::{Broadcaster, ServerEvent};
 use vst_types::rest::shared::Mode;
 use vst_types::rest::worktrees::{
     CreateWorktreeBody, OpenFileBody, OpenFilesBody, PatchWorktreeToggleBody, PrLookupResult,
-    RenameWorktreeBody, ReorderWorktreeBody, WorktreeOrderBody,
+    RenameWorktreeBody, ReorderWorktreeBody, SubmoduleBaseKind, WorktreeOrderBody,
 };
 use vst_types::{
     Channel, CliId, LifecycleState, ProjectRecord, SessionLifecycle, SessionRecord, SessionType,
@@ -1363,6 +1363,21 @@ async fn test_submodule_commit_scope_routes_and_validation() {
         "base-branch history must not be marked on-branch"
     );
 
+    assert!(!commits.base_pin_missing);
+
+    // 1c. submodules(): the checkout (c2) is one commit past the base's pin
+    // (c1), and the branch recorded that pointer.
+    let subs = routes.submodules(&wt.id).await.unwrap().submodules;
+    assert_eq!(subs.len(), 1);
+    let sub = &subs[0];
+    let base = sub.base.as_ref().expect("range vs the worktree base");
+    assert_eq!(base.kind, SubmoduleBaseKind::Ahead);
+    assert_eq!(base.ahead, Some(1));
+    assert_eq!(base.pin.as_deref(), Some(_c1.as_str()));
+    assert!(sub.recorded);
+    assert_eq!(sub.dirty, 0);
+    assert!(!sub.probe_failed);
+
     // 2. changed_paths commit scope runs inside the submodule.
     let c2_paths = routes
         .changed_paths(&wt.id, Some("commit"), Some(&c2), Some("vendor/widget"))
@@ -1409,6 +1424,103 @@ async fn test_submodule_commit_scope_routes_and_validation() {
         .await
         .unwrap_err();
     assert!(matches!(err, WorktreeRouteError::Unprocessable(_)));
+}
+
+/// The base's pin for a submodule is not in the submodule's own object store:
+/// the commits route reports it (full log, nothing hidden) and the list says
+/// `missing` instead of guessing.
+#[tokio::test]
+async fn test_submodule_base_pin_missing_is_reported() {
+    let temp_home = tempdir().unwrap();
+    let _guard = with_home(temp_home.path().to_path_buf());
+    setup_temp_mode(temp_home.path(), "test-mode", CliId::Claude);
+
+    let (_dir, store, mut routes) = test_env();
+    let git_repo_dir = tempdir().unwrap();
+    let sub_dir = tempdir().unwrap();
+    make_repo_with_submodule(git_repo_dir.path(), sub_dir.path());
+    let vst_data_dir = tempdir().unwrap();
+    routes.paths = vst_git::paths::Paths::with_home(vst_data_dir.path().to_path_buf());
+
+    let proj = ProjectRecord {
+        id: "proj-git".into(),
+        absolute_path: git_repo_dir.path().to_string_lossy().to_string(),
+        prefix: "vs".into(),
+        is_git: true,
+        default_branch: Some("main".into()),
+        created_at: "2026-01-01T00:00:00.000Z".into(),
+        hidden: None,
+        direct_sessions: vec![],
+        direct_session_seq: Some(1),
+        worktrees: vec![],
+        next_worktree_num: Some(1),
+        lsp_enabled: None,
+        open_files: vec![],
+    };
+    store.add_project(proj).await.unwrap();
+    let wt = routes
+        .create_worktree(CreateWorktreeBody {
+            project_id: "proj-git".into(),
+            mode_id: "test-mode".into(),
+            branch: Some("feat/missing".into()),
+            base_branch: Some("main".into()),
+            prompt: None,
+            use_tmux: None,
+            channel: Some(Channel::Json),
+            name: None,
+            source_agent_id: None,
+            skip_auto_turn: Some(true),
+            account_id: None,
+        })
+        .await
+        .unwrap();
+    let wt_path = routes.paths.worktree_path("proj-git", &wt.id);
+    let run = |dir: &Path, args: &[&str]| {
+        let st = Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .status()
+            .unwrap();
+        assert!(st.success(), "git {args:?}");
+    };
+    run(
+        &wt_path,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "update",
+            "--init",
+            "vendor/widget",
+        ],
+    );
+
+    // `main` moves on and pins a commit the submodule has never seen.
+    let bogus = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef";
+    run(
+        git_repo_dir.path(),
+        &[
+            "update-index",
+            "--cacheinfo",
+            &format!("160000,{bogus},vendor/widget"),
+        ],
+    );
+    run(git_repo_dir.path(), &["commit", "-q", "-m", "pin unknown"]);
+    // The worktree takes that commit, so its merge-base with `main` pins it.
+    run(&wt_path, &["merge", "-q", "main"]);
+
+    let commits = routes
+        .commits(&wt.id, Some(50), Some("vendor/widget"))
+        .await
+        .unwrap();
+    assert!(commits.base_pin_missing);
+    assert!(!commits.commits.is_empty(), "the full log is still served");
+    assert!(commits.commits.iter().all(|c| c.is_on_branch));
+
+    let subs = routes.submodules(&wt.id).await.unwrap().submodules;
+    let base = subs[0].base.as_ref().expect("a missing base is a state");
+    assert_eq!(base.kind, SubmoduleBaseKind::Missing);
+    assert_eq!(base.pin.as_deref(), Some(bogus));
 }
 
 #[tokio::test]

@@ -2307,15 +2307,46 @@ export interface CommitLogEntry {
   isOnBranch: boolean;
 }
 
+/** How a submodule's checkout compares with the pin recorded at the worktree's
+ *  base (merge-base with the base branch). Mirrors `SubmoduleBase` in
+ *  `vst-types`. `ahead`/`behind` count commits in P..C / C..P. */
+export interface SubmoduleBase {
+  kind: "same" | "ahead" | "differs" | "new" | "missing";
+  /** Commits in the checkout not in the base pin (kind `ahead` | `differs`). */
+  ahead?: number;
+  /** Commits in the base pin not in the checkout (kind `differs`). */
+  behind?: number;
+  /** The base's pinned commit, full sha (absent for `new`). */
+  pin?: string;
+}
+
 /** One top-level `.gitmodules` submodule, joined with `git submodule
- *  status`'s pinned SHA/dirty-state — see `GET /worktrees/:id/submodules`. */
+ *  status`'s pinned SHA/dirty-state — see `GET /worktrees/:id/submodules`.
+ *  The fields after `status` are new; they are optional so a daemon that
+ *  predates them still parses (the UI then shows only path/branch/sha). */
 export interface SubmoduleInfo {
   path: string;
   sha: string | null;
   shortSha: string | null;
+  /** The `.gitmodules` branch (not the checked-out one — see `headBranch`). */
   branch: string | null;
   subject: string | null;
+  /** Legacy: compares with the PARENT's recorded pin, not the base. The UI no
+   *  longer reads it; use `base` / `recorded` / `dirty`. */
   status: "clean" | "modified" | "out-of-date" | "uninitialized";
+  /** Checked-out branch in the submodule; null/absent = detached or uninitialized. */
+  headBranch?: string | null;
+  /** Checkout sha equals the parent's index gitlink. True when uninitialized. */
+  recorded?: boolean;
+  /** The parent's index gitlink sha (for "Parent records X, checkout is Y"). */
+  recordedSha?: string | null;
+  /** Lines of `git status --porcelain` inside the submodule (0 when uninitialized). */
+  dirty?: number;
+  /** Range vs the base pin; null/absent = no range status (project scope,
+   *  unresolvable base, uninitialized, or the probe failed). */
+  base?: SubmoduleBase | null;
+  /** The probe timed out/errored and no earlier value existed: show "—", never a guess. */
+  probeFailed?: boolean;
 }
 
 export interface PrInfo {

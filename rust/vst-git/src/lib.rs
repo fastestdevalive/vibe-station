@@ -39,6 +39,7 @@ pub mod recover;
 pub mod rollback;
 pub mod session_id;
 pub mod slugify;
+pub mod submodule_range;
 pub mod worktree_service;
 
 pub use branch_validator::{branch_exists_in_repo, validate_branch, ValidationResult};

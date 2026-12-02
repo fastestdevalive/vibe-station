@@ -286,12 +286,12 @@ fn timed_out(args: &[&str]) -> GitError {
 }
 
 /// Run `git <args>` (optionally with `cwd`), returning trimmed stdout.
-async fn run_git(args: &[&str], cwd: Option<&Path>) -> GitResult<String> {
+pub(crate) async fn run_git(args: &[&str], cwd: Option<&Path>) -> GitResult<String> {
     GitRunner::new().run(args, cwd).await
 }
 
 /// Like [`run_git`], but returns raw untrimmed stdout.
-async fn run_git_raw(args: &[&str], cwd: Option<&Path>) -> GitResult<String> {
+pub(crate) async fn run_git_raw(args: &[&str], cwd: Option<&Path>) -> GitResult<String> {
     GitRunner::new().run_raw(args, cwd).await
 }
 
@@ -1053,7 +1053,21 @@ pub struct SubmoduleInfo {
     pub short_sha: Option<String>,
     pub branch: Option<String>,
     pub subject: Option<String>,
+    /// Legacy: the checkout compared with the parent's recorded pin.
     pub status: SubmoduleStatus,
+    /// Branch checked out in the submodule (`None` = detached / uninitialized /
+    /// unknown). Not the `.gitmodules` `branch`.
+    pub head_branch: Option<String>,
+    /// Checkout sha == the parent's index gitlink (`true` when uninitialized).
+    pub recorded: bool,
+    /// The parent's index gitlink sha (`None` when unknown / uninitialized).
+    pub recorded_sha: Option<String>,
+    /// Lines of `git status --porcelain` in the submodule.
+    pub dirty: u32,
+    /// Checkout vs the base branch's pin; see [`crate::submodule_range`].
+    pub base: Option<crate::submodule_range::SubmoduleBaseInfo>,
+    /// The probe failed and no earlier value existed.
+    pub probe_failed: bool,
 }
 
 /// A submodule's working-tree / pin state.
@@ -1066,7 +1080,7 @@ pub enum SubmoduleStatus {
 }
 
 /// Parse `.gitmodules`' `path`/`branch` pairs into `path -> branch`.
-async fn parse_gitmodules_branches(repo_path: &str) -> HashMap<String, Option<String>> {
+pub(crate) async fn parse_gitmodules_branches(repo_path: &str) -> HashMap<String, Option<String>> {
     let mut branch_by_path: HashMap<String, Option<String>> = HashMap::new();
     let text = match tokio::fs::read_to_string(Path::new(repo_path).join(".gitmodules")).await {
         Ok(t) => t,
@@ -1100,7 +1114,7 @@ async fn parse_gitmodules_branches(repo_path: &str) -> HashMap<String, Option<St
 }
 
 /// Parse one `git submodule status` line.
-fn parse_submodule_status_line(line: &str) -> Option<(char, String, String)> {
+pub(crate) fn parse_submodule_status_line(line: &str) -> Option<(char, String, String)> {
     let line = line.trim_end();
     let bytes = line.as_bytes();
     if bytes.len() < 42 {
@@ -1124,100 +1138,14 @@ fn parse_submodule_status_line(line: &str) -> Option<(char, String, String)> {
 }
 
 /// Lists this repo's top-level submodules, joined with `git submodule status`.
+/// No base comparison (`base` is `None` on every row); see
+/// [`crate::submodule_range::list_submodules_ranged`].
 pub async fn list_submodules(repo_path: &str) -> Vec<SubmoduleInfo> {
-    let branch_by_path = parse_gitmodules_branches(repo_path).await;
-    if branch_by_path.is_empty() {
-        return Vec::new();
-    }
-
-    let stdout = match run_git_raw(
-        &["-C", repo_path, "submodule", "status"],
-        Some(Path::new(repo_path)),
+    crate::submodule_range::list_submodules_ranged(
+        repo_path,
+        crate::submodule_range::BaseSpec::None,
     )
     .await
-    {
-        Ok(s) => s,
-        Err(_) => return Vec::new(),
-    };
-
-    let mut result: Vec<SubmoduleInfo> = Vec::new();
-    for raw_line in stdout.split('\n') {
-        let line = raw_line.trim_end();
-        if line.trim().is_empty() {
-            continue;
-        }
-        let Some((flag, sha, path)) = parse_submodule_status_line(line) else {
-            continue;
-        };
-        let short_sha = sha.chars().take(7).collect::<String>();
-        let branch = branch_by_path.get(&path).cloned().flatten();
-
-        if flag == '-' {
-            result.push(SubmoduleInfo {
-                path,
-                sha: Some(sha),
-                short_sha: Some(short_sha),
-                branch,
-                subject: None,
-                status: SubmoduleStatus::Uninitialized,
-            });
-            continue;
-        }
-
-        let submodule_path = Path::new(repo_path).join(&path);
-        let subject = run_git(
-            &[
-                "-C",
-                submodule_path.to_str().unwrap_or(""),
-                "log",
-                "-1",
-                "--format=%s",
-            ],
-            Some(&submodule_path),
-        )
-        .await
-        .ok()
-        .filter(|s| !s.is_empty());
-
-        let status = if flag == 'U' {
-            SubmoduleStatus::Modified
-        } else {
-            // `+` means only "checked-out SHA differs from the pin"; a dirty
-            // working tree at the pin gets flag `" "` and still needs the dirty
-            // check.
-            let mut dirty = false;
-            if let Ok(porcelain) = run_git(
-                &[
-                    "-C",
-                    submodule_path.to_str().unwrap_or(""),
-                    "status",
-                    "--porcelain",
-                ],
-                Some(&submodule_path),
-            )
-            .await
-            {
-                dirty = !porcelain.trim().is_empty();
-            }
-            if flag == '+' {
-                SubmoduleStatus::OutOfDate
-            } else if dirty {
-                SubmoduleStatus::Modified
-            } else {
-                SubmoduleStatus::Clean
-            }
-        };
-
-        result.push(SubmoduleInfo {
-            path,
-            sha: Some(sha),
-            short_sha: Some(short_sha),
-            branch,
-            subject,
-            status,
-        });
-    }
-    result
 }
 
 /// Why a requested submodule path could not be resolved to a checkout dir.

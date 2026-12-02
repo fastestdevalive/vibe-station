@@ -549,6 +549,52 @@ describe("project-scope URL routing (git-status / commits)", () => {
   });
 });
 
+describe("listSubmodules", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const json = (body: unknown) =>
+    vi.fn((_url: RequestInfo | URL) =>
+      Promise.resolve(
+        new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } }),
+      ),
+    );
+
+  it("passes the base-relative fields through unchanged", async () => {
+    const api = createClientApi();
+    const row = {
+      path: "vendor/x",
+      sha: "a".repeat(40),
+      shortSha: "aaaaaaa",
+      branch: "main",
+      subject: "s",
+      status: "clean",
+      headBranch: null,
+      recorded: false,
+      recordedSha: "b".repeat(40),
+      dirty: 2,
+      base: { kind: "differs", ahead: 1, behind: 4, pin: "c".repeat(40) },
+      probeFailed: false,
+    };
+    const fetchMock = json({ submodules: [row] });
+    vi.stubGlobal("fetch", fetchMock);
+    const out = await api.listSubmodules("wt1");
+    expect(String(fetchMock.mock.calls[0]![0])).toContain("/api/worktrees/wt1/submodules");
+    expect(out).toEqual([row]);
+  });
+
+  it("accepts a body from an older daemon without the new fields", async () => {
+    const api = createClientApi();
+    const row = { path: "vendor/x", sha: null, shortSha: null, branch: null, subject: null, status: "uninitialized" };
+    vi.stubGlobal("fetch", json({ submodules: [row] }));
+    const out = await api.listSubmodules("wt1");
+    expect(out).toEqual([row]);
+    expect(out[0]!.base).toBeUndefined();
+    expect(out[0]!.dirty).toBeUndefined();
+  });
+});
+
 describe("pong-liveness timeout (Phase 2)", () => {
   afterEach(() => {
     vi.useRealTimers();
