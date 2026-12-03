@@ -40,6 +40,7 @@ tokio = { workspace = true, features = ["rt", "macros", "time"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 # `WorktreeRoutes::pr` regression tests (fake GraphQL endpoint).
 mockito = "0.31"
+vst-scm = { workspace = true }
 
 [lints]
 workspace = true

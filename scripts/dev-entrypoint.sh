@@ -252,6 +252,8 @@ persist_cli_sessions /home/vst/.omp/agent/sessions /home/vst/.vibe-station/cli-s
 for d in /home/vst/.config /home/vst/.local /home/vst/.local/share /home/vst/.local/state /home/vst/.local/state/opencode; do
   [ -d "$d" ] && chown vst:vst "$d"
 done
+# Forge CLIs (gh, glab) are not baked into the image — install in-shell when needed.
+# GITHUB_TOKEN / GITLAB_TOKEN arrive via docker-compose from the host (same pattern).
 
 
 # VST_SEED_MODE selects what gets seeded into this sandbox:
@@ -328,7 +330,11 @@ for acp in claude codex; do
 done
 
 echo "[daemon] starting Rust daemon (/usr/local/bin/vst-daemon-rust)"
-su vst -c "VST_CLAUDE_ACP_BIN='${VST_CLAUDE_ACP_BIN:-}' VST_CODEX_ACP_BIN='${VST_CODEX_ACP_BIN:-}' VST_NO_AUTH_BIND_ALL=1 /usr/local/bin/vst-daemon-rust" &
+_daemon_env="HOME=/home/vst"
+[ -n "${GITLAB_TOKEN:-}" ] && _daemon_env="${_daemon_env} GITLAB_TOKEN=${GITLAB_TOKEN}"
+[ -n "${VST_CLAUDE_ACP_BIN:-}" ] && _daemon_env="${_daemon_env} VST_CLAUDE_ACP_BIN=${VST_CLAUDE_ACP_BIN}"
+[ -n "${VST_CODEX_ACP_BIN:-}" ] && _daemon_env="${_daemon_env} VST_CODEX_ACP_BIN=${VST_CODEX_ACP_BIN}"
+su vst -c "${_daemon_env} VST_NO_AUTH_BIND_ALL=1 /usr/local/bin/vst-daemon-rust" &
 echo 'Waiting for daemon...'
 timeout=60
 while ! curl -sf http://127.0.0.1:7421/health > /dev/null 2>&1; do

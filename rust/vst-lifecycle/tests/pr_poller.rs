@@ -15,7 +15,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::broadcast::error::TryRecvError;
-use vst_lifecycle::github::{AccountMergedOutcome, GithubRemote, PrData, Query, RemoteClass};
+use vst_lifecycle::github::{
+    AccountMergedOutcome, PrData, Query, RemoteClass, ScmRepo,
+};
 use vst_lifecycle::github_auth::{AccountCache, AccountsOutcome, GithubAccount};
 use vst_lifecycle::pr_poller::{AccountSource, Fetcher, Merged, PrPollerHandle, RemoteSource};
 use vst_store::StoreHandle;
@@ -147,13 +149,23 @@ fn accounts_source(accounts: Vec<GithubAccount>) -> AccountSource {
     })
 }
 
+fn github_known(host: &str, owner: &str, name: &str) -> RemoteClass {
+    RemoteClass::Known(ScmRepo {
+        provider: "github",
+        host: host.into(),
+        owner: owner.into(),
+        name: name.into(),
+    })
+}
+
 fn github_remote_source() -> RemoteSource {
     Arc::new(|_path: String| {
         Box::pin(async {
-            RemoteClass::Github(GithubRemote {
+            RemoteClass::Known(ScmRepo {
+                provider: "github",
                 host: "github.com".into(),
                 owner: "acme".into(),
-                repo: "repo".into(),
+                name: "repo".into(),
             })
         })
     })
@@ -554,6 +566,7 @@ async fn unsupported_host_writes_unsupported() {
             Box::pin(async {
                 RemoteClass::Unsupported {
                     host: "github.mycorp.com".into(),
+                    reason: "github enterprise host".into(),
                 }
             })
         }))
@@ -582,6 +595,7 @@ async fn unsupported_host_is_written_even_when_signed_out() {
             Box::pin(async {
                 RemoteClass::Unsupported {
                     host: "github.mycorp.com".into(),
+                    reason: "github enterprise host".into(),
                 }
             })
         }));
@@ -607,7 +621,7 @@ async fn non_github_remote_gets_nothing_when_signed_out() {
             Box::pin(async { AccountsOutcome::NoCredentials })
         }))
         .with_remote_source(Arc::new(|_path: String| {
-            Box::pin(async { RemoteClass::NotGithub })
+            Box::pin(async { RemoteClass::Unknown })
         }));
 
     poller.run_once().await;
@@ -649,7 +663,7 @@ async fn non_github_remote_writes_nothing() {
     let poller = PrPollerHandle::new(store.clone(), broadcaster)
         .with_account_source(accounts_source(vec![account("acme")]))
         .with_remote_source(Arc::new(|_path: String| {
-            Box::pin(async { RemoteClass::NotGithub })
+            Box::pin(async { RemoteClass::Unknown })
         }))
         .with_fetcher(fixed_outcome_fetcher(
             AccountMergedOutcome::NoPr,
@@ -936,11 +950,7 @@ async fn project_deleted_drops_the_cached_remote_class() {
     let remote: RemoteSource = Arc::new(move |_path: String| {
         counter.fetch_add(1, Ordering::SeqCst);
         Box::pin(async {
-            RemoteClass::Github(GithubRemote {
-                host: "github.com".into(),
-                owner: "acme".into(),
-                repo: "repo".into(),
-            })
+            github_known("github.com", "acme", "repo")
         })
     });
 
@@ -1002,11 +1012,7 @@ fn per_project_remote_source() -> RemoteSource {
         };
         let repo = repo.to_string();
         Box::pin(async move {
-            RemoteClass::Github(GithubRemote {
-                host: "github.com".into(),
-                owner: "acme".into(),
-                repo,
-            })
+            github_known("github.com", "acme", &repo)
         })
     })
 }
@@ -1348,11 +1354,7 @@ async fn transient_remote_probe_is_not_cached_and_keeps_the_value_stale() {
             if call == 0 {
                 RemoteClass::Transient
             } else {
-                RemoteClass::Github(GithubRemote {
-                    host: "github.com".into(),
-                    owner: "acme".into(),
-                    repo: "repo".into(),
-                })
+                github_known("github.com", "acme", "repo")
             }
         })
     });
@@ -1392,11 +1394,7 @@ async fn fetch_budget_covers_slow_remote_probes_and_still_marks_stale() {
     let slow_remote: RemoteSource = Arc::new(|_path: String| {
         Box::pin(async {
             tokio::time::sleep(Duration::from_secs(20)).await;
-            RemoteClass::Github(GithubRemote {
-                host: "github.com".into(),
-                owner: "acme".into(),
-                repo: "repo".into(),
-            })
+            github_known("github.com", "acme", "repo")
         })
     });
     let poller = PrPollerHandle::new(store.clone(), Broadcaster::new(64))
@@ -1461,11 +1459,7 @@ async fn paused_time_ages_account_ttl_and_remote_cache() {
     let remote_src: RemoteSource = Arc::new(move |_path| {
         rc.fetch_add(1, Ordering::SeqCst);
         Box::pin(async move {
-            RemoteClass::Github(GithubRemote {
-                host: "github.com".into(),
-                owner: "acme".into(),
-                repo: "repo".into(),
-            })
+            github_known("github.com", "acme", "repo")
         })
     });
 
@@ -1559,4 +1553,96 @@ async fn timeout_during_fetch_applies_stale_since_and_broadcasts_once() {
     assert_eq!(broadcasted_sessions.len(), 2);
     assert!(broadcasted_sessions.contains(&"s1".to_string()));
     assert!(broadcasted_sessions.contains(&"s2".to_string()));
+}
+
+// ---- GitLab MR pass (mockito — glab httpmock-equivalent) -------------------
+
+struct EnvGuard {
+    key: &'static str,
+    old: Result<String, std::env::VarError>,
+}
+
+impl EnvGuard {
+    fn set(key: &'static str, value: &str) -> Self {
+        let old = std::env::var(key);
+        std::env::set_var(key, value);
+        Self { key, old }
+    }
+}
+
+impl Drop for EnvGuard {
+    fn drop(&mut self) {
+        match &self.old {
+            Ok(v) => std::env::set_var(self.key, v),
+            Err(_) => std::env::remove_var(self.key),
+        }
+    }
+}
+
+fn gitlab_remote_source() -> RemoteSource {
+    Arc::new(|_path: String| {
+        Box::pin(async {
+            RemoteClass::Known(ScmRepo {
+                provider: "gitlab",
+                host: "gitlab.com".into(),
+                owner: "acme".into(),
+                name: "repo".into(),
+            })
+        })
+    })
+}
+
+fn gitlab_only_multi() -> Arc<vst_scm::Multi> {
+    use vst_scm::config::GitLabConfig;
+    use vst_scm::gitlab::provider::GitlabProvider;
+    Arc::new(vst_scm::Multi::with_providers(vec![Arc::new(
+        GitlabProvider::new(GitLabConfig::default()),
+    )]))
+}
+
+#[tokio::test]
+async fn gitlab_remote_writes_open_mr_on_main_session() {
+    let _guard = mockito_guard().await;
+    let api_root = format!("{}/api/v4", mockito::server_url());
+    let _token = EnvGuard::set("GITLAB_TOKEN", "glpat-test");
+    let _api = EnvGuard::set("VST_GITLAB_API_BASE", &api_root);
+
+    let _probe = mockito::mock("GET", "/api/v4/user")
+        .match_header("Authorization", "Bearer glpat-test")
+        .with_status(200)
+        .with_body(r#"{"id":1}"#)
+        .expect(1)
+        .create();
+
+    let body = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../vst-scm/tests/fixtures/gitlab/mr_list_open.json"),
+    )
+    .expect("fixture");
+    let _mock = mockito::mock("GET", "/api/v4/projects/acme%2Frepo/merge_requests")
+        .match_query(mockito::Matcher::Any)
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(body)
+        .expect(1)
+        .create();
+
+    let (_dir, store) = seed_store(vec![project("p1", &[("feat-a", "s1", None)])]).await;
+    let poller = PrPollerHandle::new(store.clone(), Broadcaster::new(64))
+        .with_remote_source(gitlab_remote_source())
+        .with_multi(gitlab_only_multi());
+
+    poller.run_once().await;
+
+    let pr = stored_pr(&store, "p1", "s1")
+        .await
+        .expect("gitlab MR must populate session.pr");
+    assert_eq!(pr.state, PrState::Open);
+    assert_eq!(pr.number, Some(7));
+    assert!(
+        pr.url
+            .as_deref()
+            .is_some_and(|u| u.contains("gitlab.com") && u.contains("merge_requests"))
+    );
+    _mock.assert();
 }

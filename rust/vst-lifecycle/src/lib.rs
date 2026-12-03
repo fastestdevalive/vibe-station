@@ -25,3 +25,5 @@ pub mod subagent_notify;
 pub mod tailscale_serve;
 pub mod tool_result_cap;
 pub mod util;
+
+pub use vst_scm::Multi;
