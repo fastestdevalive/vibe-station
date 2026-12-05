@@ -256,6 +256,50 @@
 .file-edit__more:hover {
   background: var(--bg-hover);
 }
+/* "Show N more lines" of a long block: part of the block, not a footer bar.
+   The clipped diff fades into the row (the fade sits over its last rows) and a
+   centred text button carries the action. */
+.file-edit__more-row {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  justify-content: center;
+  padding: 0 var(--space-2) 6px;
+  background: var(--bg-card);
+}
+.file-edit__more-row::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 100%;
+  height: 36px;
+  background: linear-gradient(to bottom, transparent, var(--bg-card));
+  pointer-events: none;
+}
+.file-edit__show-more {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  background: none;
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: var(--fg-secondary);
+  font: inherit;
+  font-size: var(--font-size-sm);
+  cursor: pointer;
+}
+@media (hover: hover) {
+  .file-edit__show-more:hover {
+    color: var(--fg-primary);
+    background: var(--bg-hover);
+  }
+}
+.file-edit__show-more:focus-visible {
+  outline: 2px solid var(--fg-secondary);
+  outline-offset: 0;
+}
 @keyframes file-edit-unfold {
   from { opacity: 0; }
   to { opacity: 1; }
@@ -270,6 +314,7 @@
   .file-edit__open-slot { width: 44px; }
   .file-edit__open-file { width: 44px; height: 36px; }
   .file-edit__open-file svg { width: 18px; height: 18px; }
+  .file-edit__show-more { min-height: 36px; padding: 0 12px; }
 }
 
 /* A run split into edit blocks and muted summaries (ToolRunSummary). */
