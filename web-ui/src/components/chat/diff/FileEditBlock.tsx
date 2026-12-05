@@ -150,9 +150,13 @@ export function FileEditBlock({ tool, diffs, index = 0, cwd, defaultOpen = true,
             </ScrollRegion>
           )}
           {long && !c.collapsedByDefault && !showAll && omittedBytes === null ? (
-            <button type="button" className="file-edit__more" onClick={() => setShowAll(true)}>
-              {`Show ${c.lineCount - SHOWN_LINES} more lines`}
-            </button>
+            // Inside the block: the diff fades into this row and a text button sits on it.
+            <div className="file-edit__more-row">
+              <button type="button" className="file-edit__show-more" onClick={() => setShowAll(true)}>
+                <span>{`Show ${c.lineCount - SHOWN_LINES} more lines`}</span>
+                <ChevronDown size={13} aria-hidden />
+              </button>
+            </div>
           ) : null}
         </div>
       ) : null}
