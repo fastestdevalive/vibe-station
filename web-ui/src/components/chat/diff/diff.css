@@ -228,7 +228,8 @@
 /* No hunk line in chat: the body's own padding is 6px, card colour. */
 .file-edit__body .preview-diff-root {
   font-size: var(--font-size-code);
-  padding: 6px 0;
+  /* No top padding: the first row sits right under the header's divider. */
+  padding: 0 0 6px;
   background: var(--bg-card);
 }
 .file-edit__body {
