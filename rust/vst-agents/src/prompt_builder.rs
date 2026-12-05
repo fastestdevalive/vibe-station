@@ -268,3 +268,17 @@ mod mention_docs_tests {
         assert!(SKILL_MD.contains("$!"));
     }
 }
+
+#[cfg(test)]
+mod chat_image_docs_tests {
+    use super::SUBAGENT_MD;
+
+    /// The Rich Chat prompt must tell agents how to make an image appear (web-ui `ChatImage`).
+    #[test]
+    fn rich_chat_prompt_documents_chat_images() {
+        assert!(SUBAGENT_MD.contains("## Showing images in chat"));
+        for needle in ["vst artifact add <absolute-path>", "10 MiB", "data:image/"] {
+            assert!(SUBAGENT_MD.contains(needle), "asset missing `{needle}`");
+        }
+    }
+}

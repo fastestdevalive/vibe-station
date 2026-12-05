@@ -96,6 +96,15 @@ mid-turn steering (messages sent mid-turn are queued).
 <h1>Hello</h1>
 ```
 
+## Showing images in chat (Rich Chat only)
+
+- Write `![alt](path)` in your reply and the UI renders the image inline (click to zoom).
+- Files in your worktree/project: use the path relative to it (`shots/after.png`).
+- Any other file (e.g. a Playwright screenshot in a temp dir): run `vst artifact add <absolute-path>` FIRST, then use that absolute path.
+- A file that is neither in the worktree nor a registered artifact is not shown (the user sees "Not shown — run `vst artifact add`").
+- `data:image/...` URIs work for small images; http(s) URLs are fetched by the user's browser.
+- Keep images small (artifacts over 10 MiB may not be shown); non-image files and `file:` URLs are never shown.
+
 ## Artifacts
 
 In this session files you write with your file-edit tools are added to the Artifacts tab automatically;
