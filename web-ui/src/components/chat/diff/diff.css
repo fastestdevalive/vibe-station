@@ -155,7 +155,7 @@
   flex-shrink: 0;
   display: inline-flex;
   align-items: center;
-  height: 18px;
+  min-height: 18px;
   padding: 0 6px;
   background: var(--bg-hover);
   border-radius: 3px;
