@@ -584,7 +584,7 @@ interface MessageListProps {
   api?: ApiInstance;
   sessionId?: string;
   /** Repo-image resolution context — forwarded to markdown in messages so
-   *  relative/root-relative image paths resolve via `getFileBlob`. */
+   *  relative, root-relative and (registered / in-root) absolute image paths resolve through the daemon's read gate (`components/chat/images`). */
   worktreeId?: string | null;
   scope?: FileScope;
   /** Edit an already-answered user turn → fork (R3.1). When provided, answered

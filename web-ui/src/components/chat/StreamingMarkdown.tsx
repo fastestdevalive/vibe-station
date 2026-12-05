@@ -1,8 +1,9 @@
-import { memo, useMemo } from "react";
+import { memo, useCallback, useMemo } from "react";
 import { MarkdownView } from "@/components/preview/MarkdownView";
 import { MermaidView } from "@/components/preview/MermaidView";
 import { ScrollRegion } from "./ScrollRegion";
 import { HtmlBlock } from "./HtmlBlock";
+import { ChatImage } from "./images/ChatImage";
 import { useFindMarks } from "./find/FindMarksContext";
 import { segmentMarkdown } from "@/preview/mdSegments";
 import { useTheme } from "@/hooks/useTheme";
@@ -44,6 +45,7 @@ export const StreamingMarkdown = memo(function StreamingMarkdown({
   worktreeId = null,
   scope = "worktree",
   renderHtml = false,
+  chatImages = false,
   rowKey,
   findKeyPrefix,
 }: {
@@ -54,6 +56,8 @@ export const StreamingMarkdown = memo(function StreamingMarkdown({
   scope?: FileScope;
   /** Render closed ```html fences as sandboxed cards (assistant text only). */
   renderHtml?: boolean;
+  /** Render images through `ChatImage` (artifact-aware, placeholders, zoom). Assistant text only. */
+  chatImages?: boolean;
   /** Message-row key (from MessageList) — persists html card UI state across virtualized remounts. */
   rowKey?: string;
   /** Find-mark key prefix: the row's `MessageNav` anchor (`a:` / `th:`), so the
@@ -62,6 +66,10 @@ export const StreamingMarkdown = memo(function StreamingMarkdown({
 }) {
   const { theme } = useTheme();
   const findMarks = useFindMarks();
+  const renderImage = useCallback(
+    ({ src, alt }: { src?: string; alt?: string }) => <ChatImage src={src} alt={alt} api={api} scopeId={worktreeId} scope={scope} />,
+    [api, worktreeId, scope],
+  );
   const segments = useMemo(() => segmentMarkdown(source, { html: renderHtml }), [source, renderHtml]);
   return (
     <div className="chat-md-segments">
@@ -74,6 +82,7 @@ export const StreamingMarkdown = memo(function StreamingMarkdown({
             api={api}
             worktreeId={worktreeId}
             scope={scope}
+            {...(chatImages ? { renderImage } : {})}
             find={findMarks && findMarks.terms.length > 0 ? { terms: findMarks.terms, keyPrefix: `${findKeyPrefix ?? rowKey ?? "a"}/${i}` } : undefined}
           />
         ) : seg.type === "html" ? (
