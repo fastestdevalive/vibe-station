@@ -1074,8 +1074,10 @@ export function createClientApi() {
       return parseJson<FileStat>(res);
     },
 
-    async getFileBlob(worktreeId: string, filePath: string, scope: FileScope = "worktree"): Promise<Blob> {
-      const path = filePath.replace(/^\/+/, "");
+    /** `absolute: true` sends the whole absolute path as ONE encoded segment (`%2Ftmp%2Fa.png`, proxy-safe):
+     *  the daemon's read gate then serves it only when it is inside the root or a live artifact. */
+    async getFileBlob(worktreeId: string, filePath: string, scope: FileScope = "worktree", opts?: { absolute?: boolean }): Promise<Blob> {
+      const path = opts?.absolute ? encodeURIComponent(filePath) : filePath.replace(/^\/+/, "");
       const url = `${fileBase(scope, worktreeId)}/files/${path}`;
       // Same URL as `getFile`, different body type: the key prefix keeps the two from sharing a result.
       return latestOnly(`blob ${url}`, async () => {

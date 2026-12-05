@@ -1622,7 +1622,7 @@ export function createMockApi(seed: MockSeed = {}) {
       };
     },
 
-    async getFileBlob(_worktreeId: string, _filePath: string, _scope: FileScope = "worktree"): Promise<Blob> {
+    async getFileBlob(_worktreeId: string, _filePath: string, _scope: FileScope = "worktree", _opts?: { absolute?: boolean }): Promise<Blob> {
       return new Blob([], { type: "image/png" });
     },
 
