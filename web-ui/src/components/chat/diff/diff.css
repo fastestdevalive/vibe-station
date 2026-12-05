@@ -1,29 +1,6 @@
-/* Edit blocks. Wide-block geometry (column width) lives in chat.css. */
-.file-edit-group {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  min-width: 0;
-}
-.file-edit-group__header {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  align-self: flex-start;
-  background: none;
-  border: 0;
-  padding: 0;
-  color: var(--fg-secondary);
-  font: inherit;
-  font-size: var(--font-size-sm);
-  cursor: pointer;
-}
-.file-edit-group__list {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-}
-
+/* Edit blocks. Wide-block geometry (column width) lives in chat.css.
+   Type follows the rest of Rich Chat: sans text at --font-size-base (as the run
+   rows), mono text (file name, folder, counts, diff) at --font-size-code. */
 .file-edit {
   background: var(--bg-card);
   border: var(--border-width) solid var(--border-default);
@@ -59,13 +36,44 @@
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  padding: 0 6px 0 12px;
+  /* 3px + the 1px border puts the chevron in the run rows' chevron column
+     (the block itself starts 4px left of it, see .chat-tool-run__body > .file-edit). */
+  padding: 0 6px 0 3px;
   background: none;
   border: 0;
   border-radius: var(--radius-md);
   color: var(--fg-primary);
+  font-family: inherit;
   text-align: left;
   cursor: pointer;
+}
+/* An edit block is a row of its tool run: its bar's chevron lines up with the
+   rows' chevrons, its border sits 4px left of that (the summary's chevron column). */
+.chat-tool-run__body > .file-edit {
+  margin-left: calc(-1 * var(--space-1));
+  /* ...and keeps its right edge on the column's (the 4px moved left is added back). */
+  width: calc(100% + var(--space-1));
+  max-width: calc(100% + var(--space-1));
+}
+/* Same glyph, size and colour as a run row's chevron (.chat-tool-entry__caret). */
+.file-edit__caret {
+  font-size: var(--font-size-base);
+  line-height: 1;
+}
+/* What happened to the file, like a row's verb ("Ran"). */
+.file-edit__verb {
+  flex-shrink: 0;
+  font-size: var(--font-size-base);
+  font-weight: var(--font-weight-medium);
+  line-height: 1.3;
+  color: var(--fg-primary);
+}
+.file-edit__verb--new {
+  color: var(--fg-success);
+}
+.file-edit__verb--delete,
+.file-edit__verb--failed {
+  color: var(--fg-danger);
 }
 .file-edit__header:active:not(:disabled) {
   background: var(--bg-active);
@@ -123,8 +131,8 @@
   white-space: nowrap;
   text-overflow: ellipsis;
   font-family: var(--font-mono);
-  font-size: var(--font-size-sm);
-  line-height: 1.5;
+  font-size: var(--font-size-code);
+  line-height: 1.45;
   color: var(--fg-muted);
   text-align: left;
 }
@@ -133,7 +141,7 @@
   gap: var(--space-2);
   flex-shrink: 0;
   font-family: var(--font-mono);
-  font-size: var(--font-size-sm);
+  font-size: var(--font-size-code);
   line-height: 1;
 }
 .file-edit__added {
@@ -151,17 +159,9 @@
   padding: 0 6px;
   background: var(--bg-hover);
   border-radius: 3px;
-  font-size: var(--font-size-xs);
+  font-size: var(--font-size-base);
   font-weight: 500;
   color: var(--fg-secondary);
-}
-/* Failed is plain text, not a tag. */
-.file-edit__tag--failed {
-  height: auto;
-  padding: 0;
-  background: none;
-  font-size: var(--font-size-sm);
-  color: var(--fg-danger);
 }
 .file-edit__running {
   flex-shrink: 0;
@@ -172,19 +172,11 @@
   flex-shrink: 0;
   width: 22px;
 }
-.file-edit__chevron {
-  flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  color: var(--fg-muted);
-}
-/* Sits over the open slot: right edge = 6 (pad) + 22 (chevron) + 8 (gap) from the row end. */
+/* Sits over the open slot, the bar's last item: right edge = the bar's 6px padding. */
 .file-edit__open-file {
   position: absolute;
   top: 50%;
-  right: 36px;
+  right: 6px;
   translate: 0 -50%;
   z-index: 1;
   display: inline-flex;
@@ -216,9 +208,9 @@
   display: flex;
   align-items: center;
   margin: 4px 0;
-  padding-left: 62px;
+  padding-left: 8px;
   font-family: var(--font-sans);
-  font-size: var(--font-size-xs);
+  font-size: var(--font-size-base);
   font-style: normal;
   line-height: 1;
   color: var(--fg-secondary);
@@ -232,6 +224,20 @@
   padding: 0 0 6px;
   background: var(--bg-card);
 }
+/* Line numbers as far left as they go: each number column is only as wide as the
+   block's largest line number (--file-edit-digits, set by FileEditBlock) plus its
+   8px gap, instead of the preview's 48px + 48px + 16px with 16px row padding. */
+.file-edit__body .diff-line {
+  grid-template-columns:
+    calc(var(--file-edit-digits, 3) * 1ch + 8px)
+    calc(var(--file-edit-digits, 3) * 1ch + 8px)
+    12px 1fr;
+  padding: 0 8px 0 6px;
+}
+/* The second number column sticks right after the first while a line scrolls sideways. */
+.file-edit__body .scroll-region--diff .diff-line > .diff-gutter:nth-child(2) {
+  left: calc(var(--file-edit-digits, 3) * 1ch + 8px);
+}
 .file-edit__body {
   border-top: var(--border-width) solid var(--border-subtle);
   overflow-x: auto;
@@ -239,34 +245,18 @@
 }
 .file-edit__note {
   padding: var(--space-2);
-  font-size: var(--font-size-sm);
+  font-size: var(--font-size-base);
   color: var(--fg-muted);
 }
-.file-edit__more {
-  display: block;
-  width: 100%;
-  padding: var(--space-1) var(--space-2);
-  background: none;
-  border: 0;
-  border-top: var(--border-width) solid var(--border-subtle);
-  color: var(--fg-secondary);
-  font-size: var(--font-size-sm);
-  cursor: pointer;
-  text-align: left;
-}
-.file-edit__more:hover {
-  background: var(--bg-hover);
-}
 /* "Show N more lines" of a long block: part of the block, not a footer bar.
-   The clipped diff fades into the row (the fade sits over its last rows) and a
-   centred text button carries the action. */
+   The clipped diff fades into the row (the fade sits over its last rows); the
+   whole row is the button, so a tap anywhere along the block's bottom works. */
 .file-edit__more-row {
   position: relative;
   z-index: 1;
   display: flex;
-  justify-content: center;
-  padding: 0 var(--space-2) 6px;
   background: var(--bg-card);
+  border-radius: 0 0 var(--radius-md) var(--radius-md);
 }
 .file-edit__more-row::before {
   content: "";
@@ -279,16 +269,18 @@
   pointer-events: none;
 }
 .file-edit__show-more {
-  display: inline-flex;
+  display: flex;
+  flex: 1;
   align-items: center;
+  justify-content: center;
   gap: 4px;
-  padding: 3px 8px;
+  padding: 4px 8px 6px;
   background: none;
   border: 0;
-  border-radius: var(--radius-sm);
+  border-radius: 0 0 var(--radius-md) var(--radius-md);
   color: var(--fg-secondary);
   font: inherit;
-  font-size: var(--font-size-sm);
+  font-size: var(--font-size-base);
   cursor: pointer;
 }
 @media (hover: hover) {
@@ -299,7 +291,7 @@
 }
 .file-edit__show-more:focus-visible {
   outline: 2px solid var(--fg-secondary);
-  outline-offset: 0;
+  outline-offset: -2px;
 }
 @keyframes file-edit-unfold {
   from { opacity: 0; }
@@ -316,12 +308,4 @@
   .file-edit__open-file { width: 44px; height: 36px; }
   .file-edit__open-file svg { width: 18px; height: 18px; }
   .file-edit__show-more { min-height: 36px; padding: 0 12px; }
-}
-
-/* A run split into edit blocks and muted summaries (ToolRunSummary). */
-.chat-tool-run-segments {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-  min-width: 0;
 }

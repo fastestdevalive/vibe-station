@@ -357,10 +357,9 @@ describe("ToolRunSummary structured diffs (Decision 3/4, 4.T2)", () => {
       }),
     ];
     render(<ToolRunSummary tools={tools} live={false} />);
-    // Write tools are edit blocks now: one group outline, no muted "Wrote N files" line.
-    expect(screen.getByText("Edited 2 files")).toBeTruthy();
-    expect(screen.queryByText("Wrote 2 files")).toBeNull();
-    expect(document.querySelectorAll(".file-edit").length).toBe(2);
+    // Write tools are edit blocks, rows of the run under its summary line.
+    expect(document.querySelector(".chat-tool-run")?.textContent).toMatch(/2 files/);
+    expect(document.querySelectorAll(".chat-tool-run__body > .file-edit").length).toBe(2);
   });
 
   it("reconstructs diffs for Edit tool calls from toolInput when diffs is absent and suppresses raw JSON", () => {
@@ -554,19 +553,31 @@ describe("ToolRunSummary — find marks", () => {
   });
 });
 
-describe("ToolRunSummary — edit segments (Decision 14)", () => {
-  it("renders edits as blocks at run top level and keeps the muted summary for the rest", () => {
-    const tools = [
-      tool({ id: "r1", toolName: "Read", toolKind: "read", toolInput: { file_path: "/a.ts" } }),
-      tool({ id: "e1", toolName: "Edit", toolKind: "edit", diffs: [{ path: "/a.ts", oldText: "a\n", newText: "b\n" }] }),
-      tool({ id: "b1", toolName: "Bash", toolKind: "execute", toolInput: { command: "ls" } }),
-    ];
+describe("ToolRunSummary — edit blocks are rows of the run", () => {
+  const tools = [
+    tool({ id: "r1", toolName: "Read", toolKind: "read", toolInput: { file_path: "/a.ts" } }),
+    tool({ id: "e1", toolName: "Edit", toolKind: "edit", diffs: [{ path: "/a.ts", oldText: "a\n", newText: "b\n" }] }),
+    tool({ id: "b1", toolName: "Bash", toolKind: "execute", toolInput: { command: "ls" } }),
+  ];
+
+  it("one run, one summary; the edit block sits in the body in tool order", () => {
     render(<ToolRunSummary tools={tools} live={false} rowKey="k" />);
-    const segs = document.querySelector(".chat-tool-run-segments")!;
-    expect([...segs.children].map((c) => c.className.split(" ")[0])).toEqual(["chat-tool-run", "file-edit-group", "chat-tool-run"]);
-    expect(screen.getByText("Read 1 file")).toBeTruthy();
-    expect(screen.getByText("Ran 1 shell command")).toBeTruthy();
-    // The edit is not inside a collapsed summary body.
-    expect(document.querySelector(".chat-tool-run .file-edit")).toBeNull();
+    expect(document.querySelectorAll(".chat-tool-run").length).toBe(1);
+    const body = document.querySelector(".chat-tool-run__body")!;
+    expect([...body.children].map((c) => c.className.split(" ")[0])).toEqual(["chat-tool-entry", "file-edit", "chat-tool-entry"]);
+  });
+
+  it("the block's bar is the row: chevron first, verb, no right chevron", () => {
+    render(<ToolRunSummary tools={tools} live={false} rowKey="k" />);
+    const header = document.querySelector(".file-edit__header")!;
+    expect(header.children[0]?.classList.contains("chat-tool-entry__caret")).toBe(true);
+    expect(header.querySelector(".file-edit__verb")?.textContent).toBe("Edited");
+    expect(document.querySelector(".file-edit__chevron")).toBeNull();
+  });
+
+  it("folding the run hides the edit block", () => {
+    render(<ToolRunSummary tools={tools} live={false} rowKey="k" />);
+    fireEvent.click(document.querySelector(".chat-tool-run > button")!);
+    expect(document.querySelector(".file-edit")).toBeNull();
   });
 });

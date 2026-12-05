@@ -138,14 +138,20 @@ describe("FileEditBlock", () => {
     expect(document.querySelector(".file-edit__gap")).toBeNull();
   });
 
-  it("title bar: file icon first, chevron last, tag before counts, no outline tag for failed", () => {
+  it("title bar: row chevron, icon, verb, name, then counts at the right", () => {
     render(<FileEditBlock tool={tool({ toolName: "Write" })} diffs={[diff({ oldText: undefined, newText: "x\n" })]} />);
     const header = document.querySelector(".file-edit__header")!;
     const kids = Array.from(header.children).map((e) => e.className.split(" ")[0]);
-    expect(kids[0]).toBe("file-edit__icon");
-    expect(kids[kids.length - 1]).toBe("file-edit__chevron");
-    expect(kids.indexOf("file-edit__tag")).toBeLessThan(kids.indexOf("file-edit__counts"));
-    expect(header.querySelector(".file-edit__chevron svg")).toBeTruthy();
+    expect(kids.slice(0, 4)).toEqual(["chat-tool-entry__caret", "file-edit__icon", "file-edit__verb", "file-edit__name"]);
+    expect(kids[kids.length - 1]).toBe("file-edit__counts");
+    expect(header.querySelector(".file-edit__verb")?.textContent).toBe("Created");
+    expect(header.children[0]?.textContent).toBe("▾");
+  });
+
+  it("the line-number columns size to the largest line number", () => {
+    render(<FileEditBlock tool={tool()} diffs={[diff({ oldText: "a\n", newText: "b\n", oldStart: 1200, newStart: 1200 })]} />);
+    const body = document.querySelector<HTMLElement>(".file-edit__body")!;
+    expect(body.style.getPropertyValue("--file-edit-digits")).toBe("4");
   });
 
   it("Open file is left out for a deleted file and the whole row is the fold button", () => {
