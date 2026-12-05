@@ -37,11 +37,16 @@ const VERB: Record<string, string> = {
   failed: "Edit failed",
 };
 
-/** Digits of the largest line number shown, so the gutter is only as wide as it must be. */
+/**
+ * Digits of the largest line number shown, so the gutter is only as wide as it
+ * must be. Takes the PLACED diffs (the starts DiffView renders with).
+ */
 function gutterDigits(diffs: ToolDiff[]): number {
   let max = 1;
   for (const d of diffs) {
-    max = Math.max(max, (d.oldStart ?? 1) + countLines(d.oldText ?? ""), (d.newStart ?? 1) + countLines(d.newText));
+    const lastOld = (d.oldStart ?? 1) + Math.max(0, countLines(d.oldText ?? "") - 1);
+    const lastNew = (d.newStart ?? 1) + Math.max(0, countLines(d.newText) - 1);
+    max = Math.max(max, lastOld, lastNew);
   }
   return Math.max(2, String(max).length);
 }
@@ -64,7 +69,7 @@ export function FileEditBlock({ tool, diffs, index = 0, cwd, defaultOpen = true,
   const locations = useMemo(() => tool.locations?.map((l) => ({ ...l, path: relativize(l.path, cwd) })), [tool.locations, cwd]);
   const placed = useMemo(() => placeDiffs(rel, locations), [rel, locations]);
   const firstChanged = useMemo(() => firstChangedLine(placed), [placed]);
-  const digits = useMemo(() => gutterDigits(rel), [rel]);
+  const digits = useMemo(() => gutterDigits(placed), [placed]);
 
   // D3: a Find term that appears only in this block's name or diff text opens a
   // folded block through the row key (Decision 14 / CUJ-4), so the match is visible.

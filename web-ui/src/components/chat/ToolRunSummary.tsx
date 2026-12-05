@@ -407,17 +407,6 @@ function ToolDiffList({ diffs, cwd }: { diffs: ToolDiff[]; cwd?: string }) {
 }
 
 /**
- * A run of consecutive tool calls (no text/thinking between them) collapses
- * into one integrated, borderless summary line — matching Claude Code's
- * native terminal transcript (e.g. "Read 1 file, ran 1 shell command")
- * instead of stacking N separately-bordered cards. Collapsed by default,
- * EXCEPT while the run is still live (Change: starts expanded so the user
- * doesn't lose sight of in-progress tool calls mid-turn) — expands into a
- * list of merged, borderless per-tool rows (see ToolRunEntryRow) indented
- * under the summary line; each tool's call and result render as ONE
- * element, not a separate card pair.
- */
-/**
  * A run of consecutive tool calls (no text/thinking between them): the muted
  * summary line + caret and its rows, in order. A file-edit tool's row is its
  * edit block, whose header is the row (chevron, verb, file); every other tool

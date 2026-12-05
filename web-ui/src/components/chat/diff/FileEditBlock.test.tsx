@@ -154,6 +154,23 @@ describe("FileEditBlock", () => {
     expect(body.style.getPropertyValue("--file-edit-digits")).toBe("4");
   });
 
+  it("the gutter counts the start a tool location supplies, not a blind 1", () => {
+    render(
+      <FileEditBlock
+        tool={tool({ locations: [{ path: "/app/src/a.ts", line: 1500 }] })}
+        diffs={[diff({ oldText: "a\nb\n", newText: "c\nd\n" })]}
+      />,
+    );
+    const body = document.querySelector<HTMLElement>(".file-edit__body")!;
+    expect(body.style.getPropertyValue("--file-edit-digits")).toBe("4");
+  });
+
+  it("lines 90-99 keep a two-digit gutter (last line, not one past it)", () => {
+    render(<FileEditBlock tool={tool()} diffs={[diff({ oldText: "x\n".repeat(10), newText: "y\n".repeat(10), oldStart: 90, newStart: 90 })]} />);
+    const body = document.querySelector<HTMLElement>(".file-edit__body")!;
+    expect(body.style.getPropertyValue("--file-edit-digits")).toBe("2");
+  });
+
   it("Open file is left out for a deleted file and the whole row is the fold button", () => {
     render(<FileEditBlock tool={tool({ toolKind: "delete" })} diffs={[diff({ newText: "" })]} worktreeId="w1" />);
     expect(screen.queryByLabelText(/Open file/)).toBeNull();
