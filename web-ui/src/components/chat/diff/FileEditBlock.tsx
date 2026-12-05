@@ -1,5 +1,6 @@
-import { Fragment, useEffect, useMemo, useState } from "react";
-import { AlertTriangle, ChevronDown, ChevronRight, ExternalLink, FileText } from "lucide-react";
+import { Fragment, useEffect, useMemo, useState, type CSSProperties } from "react";
+import { AlertTriangle, ChevronDown, ExternalLink, FileText } from "lucide-react";
+import { countLines } from "@/preview/diffFromTexts";
 import { ScrollRegion } from "../ScrollRegion";
 import { DiffView } from "@/components/preview/DiffView";
 import { useWorkspaceStore } from "@/hooks/useStore";
@@ -26,7 +27,24 @@ export interface FileEditBlockProps {
   worktreeId?: string | null;
 }
 
-const TAG: Record<string, string> = { new: "New", delete: "Deleted", rename: "Renamed", binary: "Binary file", failed: "Edit failed" };
+/** What happened to the file, leading the bar like a run row's verb ("Ran"). */
+const VERB: Record<string, string> = {
+  edit: "Edited",
+  binary: "Edited",
+  new: "Created",
+  delete: "Deleted",
+  rename: "Renamed",
+  failed: "Edit failed",
+};
+
+/** Digits of the largest line number shown, so the gutter is only as wide as it must be. */
+function gutterDigits(diffs: ToolDiff[]): number {
+  let max = 1;
+  for (const d of diffs) {
+    max = Math.max(max, (d.oldStart ?? 1) + countLines(d.oldText ?? ""), (d.newStart ?? 1) + countLines(d.newText));
+  }
+  return Math.max(2, String(max).length);
+}
 
 export function FileEditBlock({ tool, diffs, index = 0, cwd, defaultOpen = true, running = false, worktreeId }: FileEditBlockProps) {
   const rel = useMemo(() => diffs.map((d) => ({ ...d, path: relativize(d.path, cwd) })), [diffs, cwd]);
@@ -46,6 +64,7 @@ export function FileEditBlock({ tool, diffs, index = 0, cwd, defaultOpen = true,
   const locations = useMemo(() => tool.locations?.map((l) => ({ ...l, path: relativize(l.path, cwd) })), [tool.locations, cwd]);
   const placed = useMemo(() => placeDiffs(rel, locations), [rel, locations]);
   const firstChanged = useMemo(() => firstChangedLine(placed), [placed]);
+  const digits = useMemo(() => gutterDigits(rel), [rel]);
 
   // D3: a Find term that appears only in this block's name or diff text opens a
   // folded block through the row key (Decision 14 / CUJ-4), so the match is visible.
@@ -105,15 +124,20 @@ export function FileEditBlock({ tool, diffs, index = 0, cwd, defaultOpen = true,
           disabled={!hasBody}
           onClick={() => hasBody && setOpen((v) => !v)}
         >
+          {/* The same chevron as a run row's, in the same column: the bar IS the row. */}
+          <span className={`chat-tool-entry__caret file-edit__caret${hasBody ? "" : " chat-tool-entry__caret--spacer"}`} aria-hidden>
+            {hasBody ? (open ? "▾" : "▸") : null}
+          </span>
           <span className="file-edit__icon" aria-hidden>
             {c.kind === "failed" ? <AlertTriangle size={14} /> : <FileText size={14} />}
           </span>
+          <span className={`file-edit__verb file-edit__verb--${c.kind}`}>{VERB[c.kind] ?? "Edited"}</span>
           <span className={`file-edit__name${c.kind === "delete" ? " file-edit__name--struck" : ""}`}>
             {c.kind === "rename" && c.oldName ? <span className="file-edit__old-name">{`${c.oldName} → `}</span> : null}
             <span className="file-edit__new-name">{name}</span>
           </span>
           {c.dir ? <span className="file-edit__dir" dir="rtl"><bdi>{c.dir}</bdi></span> : <span className="file-edit__dir" />}
-          {TAG[c.kind] ? <span className={`file-edit__tag file-edit__tag--${c.kind}`}>{TAG[c.kind]}</span> : null}
+          {c.kind === "binary" ? <span className="file-edit__tag file-edit__tag--binary">Binary file</span> : null}
           {running ? (
             <span className="chat-spinner file-edit__running" aria-label="running" />
           ) : hasCounts ? (
@@ -123,9 +147,6 @@ export function FileEditBlock({ tool, diffs, index = 0, cwd, defaultOpen = true,
             </span>
           ) : null}
           {canOpenFile ? <span className="file-edit__open-slot" aria-hidden /> : null}
-          <span className="file-edit__chevron" aria-hidden>
-            {hasBody ? open ? <ChevronDown size={14} /> : <ChevronRight size={14} /> : null}
-          </span>
         </button>
         {canOpenFile ? (
           <button
@@ -140,7 +161,7 @@ export function FileEditBlock({ tool, diffs, index = 0, cwd, defaultOpen = true,
         ) : null}
       </div>
       {open && hasBody ? (
-        <div className="file-edit__body">
+        <div className="file-edit__body" style={{ "--file-edit-digits": digits } as CSSProperties}>
           {c.showFailedNote ? (
             <div className="file-edit__note">The file was not changed</div>
           ) : (

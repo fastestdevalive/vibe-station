@@ -18,8 +18,6 @@ import {
 /** A block longer than this many rows shows only `SHOWN_LINES` until expanded. */
 export const LONG_LINES = 24;
 export const SHOWN_LINES = 14;
-/** A group with more files than this shows "Show N more files". */
-export const MAX_GROUP_FILES = 6;
 
 export type EditKind = "edit" | "new" | "delete" | "rename" | "binary" | "failed";
 

@@ -5,7 +5,7 @@ import { DiffView } from "@/components/preview/DiffView";
 import type { ToolDiff } from "@/api/types";
 import { ScrollRegion } from "./ScrollRegion";
 import { useRowOpen } from "./rowUiState";
-import { FileEditGroup } from "./diff/FileEditGroup";
+import { FileEditTool } from "./diff/FileEditTool";
 import { hiddenLinesBetween, isFileEditTool } from "./diff/editBlockModel";
 import { FindText } from "./find/FindText";
 import { useFindMarks } from "./find/FindMarksContext";
@@ -362,10 +362,9 @@ function ToolRunEntryRow({ tool, running, cwd }: { tool: ToolCallEntry; running:
 
 /**
  * Renders a tool call's structured diffs. This is the legacy renderer: it only
- * runs for a tool row INSIDE a ToolRunSegment, i.e. a tool `isFileEditTool`
- * rejected at the run's top level — a nested child tool of a Task row, or a
- * non-file-edit tool that still carries structured diffs. Top-level file edits
- * render through FileEditGroup instead.
+ * runs for a ToolRunEntryRow, i.e. a tool `isFileEditTool` rejected — a nested
+ * child tool of a Task row, or a non-file-edit tool that still carries
+ * structured diffs. File edits in a run render through FileEditTool instead.
  * A server-trimmed whole-file edit
  * arrives as several hunks of the same path, so consecutive same-path hunks
  * are separated by a non-interactive "N lines hidden" row — the dropped lines
@@ -418,8 +417,15 @@ function ToolDiffList({ diffs, cwd }: { diffs: ToolDiff[]; cwd?: string }) {
  * under the summary line; each tool's call and result render as ONE
  * element, not a separate card pair.
  */
-/** One contiguous run of non-edit tools: the muted summary line + caret and its rows. */
-function ToolRunSegment({ tools, live, cwd, openKey }: { tools: ToolCallEntry[]; live?: boolean; cwd?: string; openKey?: string }) {
+/**
+ * A run of consecutive tool calls (no text/thinking between them): the muted
+ * summary line + caret and its rows, in order. A file-edit tool's row is its
+ * edit block, whose header is the row (chevron, verb, file); every other tool
+ * is a ToolRunEntryRow.
+ */
+export const ToolRunSummary = memo(
+  function ToolRunSummary({ tools, live, cwd, rowKey }: ToolRunSummaryProps) {
+  const openKey = rowKey != null ? `run:${rowKey}` : undefined;
   // A singleton run's summary line is a generic phrase ("Ran 1 shell
   // command") — start it expanded so the actual tool name + inline args
   // (in the entry row below) are visible without a click, matching what a
@@ -455,55 +461,15 @@ function ToolRunSegment({ tools, live, cwd, openKey }: { tools: ToolCallEntry[];
       </button>
       {open ? (
         <div className="chat-tool-run__body">
-          {tools.map((t) => (
-            <ToolRunEntryRow key={t.id} tool={t} running={!!live && isToolPending(t)} cwd={cwd} />
-          ))}
+          {tools.map((t) =>
+            isFileEditTool(t) ? (
+              <FileEditTool key={t.id} tool={t} live={live} cwd={cwd} />
+            ) : (
+              <ToolRunEntryRow key={t.id} tool={t} running={!!live && isToolPending(t)} cwd={cwd} />
+            ),
+          )}
         </div>
       ) : null}
-    </div>
-  );
-}
-
-interface RunSegment {
-  edit: boolean;
-  tools: ToolCallEntry[];
-}
-
-/** Split a run into consecutive edit / non-edit segments, preserving order. */
-function segmentRun(tools: ToolCallEntry[]): RunSegment[] {
-  const out: RunSegment[] = [];
-  for (const t of tools) {
-    const edit = isFileEditTool(t);
-    const last = out[out.length - 1];
-    if (last && last.edit === edit) last.tools.push(t);
-    else out.push({ edit, tools: [t] });
-  }
-  return out;
-}
-
-/**
- * A run of consecutive tool calls (no text/thinking between them). Non-edit
- * tools collapse into a muted, borderless summary line (e.g. "Read 1 file, ran
- * 1 shell command"); file-edit tools render as edit blocks at the run's top
- * level (Decision 14) — never inside the collapsed summary.
- */
-export const ToolRunSummary = memo(
-  function ToolRunSummary({ tools, live, cwd, rowKey }: ToolRunSummaryProps) {
-  const segments = segmentRun(tools);
-  const runKey = (n: number) => (rowKey != null ? (n === 0 ? `run:${rowKey}` : `run:${rowKey}#${n}`) : undefined);
-  if (segments.length === 1 && !segments[0]!.edit) {
-    return <ToolRunSegment tools={tools} live={live} cwd={cwd} openKey={runKey(0)} />;
-  }
-  let other = 0;
-  return (
-    <div className="chat-tool-run-segments">
-      {segments.map((seg, i) =>
-        seg.edit ? (
-          <FileEditGroup key={`e${i}`} tools={seg.tools} live={live} cwd={cwd} />
-        ) : (
-          <ToolRunSegment key={`o${i}`} tools={seg.tools} live={live} cwd={cwd} openKey={runKey(other++)} />
-        ),
-      )}
     </div>
   );
   },
