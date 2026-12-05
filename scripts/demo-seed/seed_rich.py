@@ -397,6 +397,33 @@ def filler(sid: str, s: Seed, topic: str, files: list[str], *, ago: dict, provid
     return c
 
 
+def story_chat_images(s: Seed, sid: str) -> Chat:
+    """Images in an assistant reply: repo-relative, registered outside file, unregistered, missing, data:, table.
+
+    The two /tmp/chat-img files are created by hand after boot (the daemon must be up to register one):
+    docker exec <c> sh -c 'mkdir -p /tmp/chat-img && cp $WT/assets/logo.png /tmp/chat-img/registered.png && cp ... loose.png'
+    then `vst artifact add /tmp/chat-img/registered.png` with VST_SPAWN_TOKEN=ldoc-1-m (see docs/CHAT-IMAGES.md).
+    """
+    c = filler(sid, s, "Show image previews in the docs", ["/docs/images/README.md", "/docs/index.md"], ago={"hours": 8})
+    c.gap(seconds=30)
+    c.user("Show me the screenshots you took.")
+    tiny = ("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAYAAACNMs+9AAAAFUlEQVR42mP8z8BQz0AEYBxVSF+FABJADq"
+            "eqXTcAAAAASUVORK5CYII=")
+    c.say(
+        "Here they are.\n\n"
+        "Repo file: ![Logo](assets/logo.png)\n\n"
+        "Registered outside the repo: ![Probe](/tmp/chat-img/registered.png)\n\n"
+        "Not registered: ![Loose](/tmp/chat-img/loose.png)\n\n"
+        "Missing: ![Gone](shots/missing.png)\n\n"
+        f"Inline data: ![Dot]({tiny})\n\n"
+        "File URL: ![Local](file:///tmp/a.png)\n\n"
+        "| Before | After |\n|---|---|\n"
+        "| ![Before](screenshots/hero.png) | ![After](docs/images/overview.png) |\n"
+    )
+    c.end(9_000)
+    return c
+
+
 def story_rate_limiting(s: Seed, sid: str) -> Chat:
     """Scene 1: working, plan 3 of 7 with one running step, wide content, long diff, multi-hunk edit."""
     path = "/src/middleware/rateLimiter.ts"
@@ -784,8 +811,7 @@ def build(s: Seed) -> None:
     s.worktree(l, "ldoc-2", "docs/guide", sha, {"days": 2}, 1)
     s.worktree(l, "ldoc-3", "docs/api", sha, {"hours": 20}, 2)
     s.session("ldoc-1-m", "ldoc-1", l, name="Image rendering demo", state="idle", main=True, since={"hours": 6},
-              chat=filler("ldoc-1-m", s, "Show image previews in the docs", ["/docs/images/README.md", "/docs/index.md"],
-                          ago={"hours": 8}))
+              chat=story_chat_images(s, "ldoc-1-m"))
 
     # Scene 12: idle, no plan, three previous sessions (summary / very long title / nothing carried over)
     p1, p2, p3 = "ldoc-2-p1", "ldoc-2-p2", "ldoc-2-p3"

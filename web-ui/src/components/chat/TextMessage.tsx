@@ -105,7 +105,7 @@ export const TextMessage = memo(function TextMessage({ role, text, attachments, 
             )}
           </div>
         ) : !isUser ? (
-          <StreamingMarkdown source={text} api={api} worktreeId={worktreeId} scope={scope} renderHtml rowKey={rowKey} findKeyPrefix={findKeyPrefix} />
+          <StreamingMarkdown source={text} api={api} worktreeId={worktreeId} scope={scope} renderHtml chatImages rowKey={rowKey} findKeyPrefix={findKeyPrefix} />
         ) : null}
         {attachments && attachments.length > 0 ? (
           <div className="chat-bubble__attachments">
