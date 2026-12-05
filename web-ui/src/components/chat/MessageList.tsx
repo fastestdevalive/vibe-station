@@ -426,20 +426,10 @@ export function groupEvents(events: NormalizedEvent[], seqIndex?: Map<number, st
         closeOpenThinking(ev.turnId, ev.ts);
         items.push({ type: "status", id: ev.id, text: `Mode changed${ev.modeId ? ` to ${ev.modeId}` : ""}`, ts: ev.ts });
         break;
-      case "commands_update": {
-        closeOpenThinking(ev.turnId, ev.ts);
-        const names = (ev.commands ?? []).map((c) => c.name);
-        const CAP = 8;
-        const shown = names.slice(0, CAP).join(", ");
-        const more = names.length > CAP ? ` (+${names.length - CAP} more)` : "";
-        items.push({
-          type: "status",
-          id: ev.id,
-          text: `${names.length} command${names.length === 1 ? "" : "s"} available${shown ? `: ${shown}${more}` : ""}`,
-          ts: ev.ts,
-        });
+      case "commands_update":
+        // Meta-only: the slash popover reads the catalog from session meta, and
+        // the agent re-announces it on every start/resume, so a row is noise.
         break;
-      }
       case "message_generated": {
         // FIX-B: discriminate annotation pills (ev.text set) from notification
         // pills (ev.text empty — backend sends "" for notification pills so the
