@@ -134,3 +134,66 @@ async fn zero_token_usage_with_window_passes_gate_and_merges() {
         "window-only snapshot must be recorded, not dropped"
     );
 }
+
+#[tokio::test]
+async fn codex_telemetry_rehydrates_and_disabled_project_stays_empty() {
+    let home = tempfile::tempdir().unwrap();
+    let config_dir = home.path().join(".vibe-station");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    std::fs::write(
+        config_dir.join("config.json"),
+        r#"{"cacheAwareHandoff":{"codex":{"p1":true}}}"#,
+    )
+    .unwrap();
+    let plugin: std::sync::Arc<dyn crate::plugin::AgentPlugin> =
+        std::sync::Arc::new(crate::codex::create_codex_plugin());
+    let first = session_with_plugin(home.path(), plugin.clone());
+    first
+        .handle_event(&mut usage_event(
+            NormalizedEventKind::Usage,
+            UsageInfo {
+                total_tokens: 100,
+                input_tokens: 80,
+                context_window: Some(100_000),
+                ..Default::default()
+            },
+        ))
+        .await;
+    assert!(first
+        .with_store(|store| store.codex_telemetry().unwrap(), None)
+        .is_some());
+    drop(first);
+    let second = session_with_plugin(home.path(), plugin.clone());
+    second
+        .handle_event(&mut usage_event(
+            NormalizedEventKind::Result,
+            UsageInfo {
+                total_tokens: 200,
+                input_tokens: 180,
+                ..Default::default()
+            },
+        ))
+        .await;
+    let saved = second
+        .with_store(|store| store.codex_telemetry().unwrap(), None)
+        .unwrap();
+    assert_eq!(saved.context_window, Some(100_000));
+    assert_eq!(saved.input, Some(180));
+    drop(second);
+    let other = tempfile::tempdir().unwrap();
+    let disabled = session_with_plugin(other.path(), plugin);
+    disabled
+        .handle_event(&mut usage_event(
+            NormalizedEventKind::Usage,
+            UsageInfo {
+                total_tokens: 100,
+                context_window: Some(100_000),
+                ..Default::default()
+            },
+        ))
+        .await;
+    assert_eq!(
+        disabled.with_store(|store| store.codex_telemetry().unwrap(), None),
+        None
+    );
+}
