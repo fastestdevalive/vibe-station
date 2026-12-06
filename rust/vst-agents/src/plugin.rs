@@ -564,6 +564,16 @@ pub trait AgentPlugin: Send + Sync {
         default_acp_effects(call)
     }
 
+    /// Plan entries carried by a FINISHED tool call (a harness whose todo feed is
+    /// a tool, not an ACP `plan` update — opencode's `todowrite`).
+    ///
+    /// Contract: pure, tolerant, no I/O; `None` for any other call or one that
+    /// is not finished; unstable vendor parsing lives in that harness's one
+    /// plan file. The default (`None`) means "this harness has no plan tool".
+    fn plan_from_tool(&self, _call: &MergedToolCall) -> Option<Vec<vst_types::PlanEntryRecord>> {
+        None
+    }
+
     /// Run ONE JSON-channel turn (Decision 2). The plugin spawns its CLI (own
     /// process group for orphan safety), drives the turn over the persistent
     /// ACP connection, and pushes each normalized event into the returned

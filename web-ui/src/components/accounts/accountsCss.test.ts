@@ -218,3 +218,31 @@ describe("chat composer toolbar account control", () => {
     expect(block(narrow, ".account-chip__name {")).toMatch(/display:\s*none/);
   });
 });
+
+describe("account mark trigger and compact menu", () => {
+  it("sizes the mark button 28px on desktop and 44px on phones", () => {
+    expect(block(css, ".session-account__btn--mark {")).toMatch(/width:\s*28px/);
+    const phone = block(css, "@media (max-width: 768px) {\n  .session-account__btn--mark");
+    expect(phone).toMatch(/width:\s*var\(--h-touch\)/);
+    expect(phone).toMatch(/height:\s*var\(--h-touch\)/);
+  });
+
+  it("makes the compact menu 240px with 36px rows", () => {
+    expect(block(css, ".account-menu--compact {")).toMatch(/width:\s*240px/);
+    expect(block(css, ".account-menu--compact .account-menu__row {")).toMatch(/min-height:\s*36px/);
+  });
+});
+
+describe("composer account mark", () => {
+  it("outranks chat.css's `height: auto` so the mark stays >= 28x28", () => {
+    const chat = readFileSync(resolve(__dirname, "../../styles/chat.css"), "utf8");
+    // chat.css sets height:auto on the plain button at specificity (0,2,0); the mark rule must beat it.
+    expect(block(chat, ".chat-composer__toolbar .session-account__btn {")).toMatch(/height:\s*auto/);
+    const rule = block(
+      css,
+      ".chat-composer__toolbar .session-account__btn.session-account__btn--mark {",
+    );
+    expect(rule).toMatch(/width:\s*28px/);
+    expect(rule).toMatch(/height:\s*28px/);
+  });
+});

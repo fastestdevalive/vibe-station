@@ -86,6 +86,8 @@ import { ApiError, ReviewApiError } from "./errors";
 import { createMockArtifacts } from "./mockArtifacts";
 import { createMockComments } from "./mockComments";
 import { createMockDraftText } from "./mockDraftText";
+import { createMockDashboardGrouping } from "./mockDashboardGrouping";
+import { createMockDashboardLayout } from "./mockDashboardLayout";
 import {
   accountCapabilitiesFor,
   createMockAccounts,
@@ -671,6 +673,8 @@ export function createMockApi(seed: MockSeed = {}) {
     ...mockComments,
     ...createMockAccounts(emit),
     ...createMockDraftText(emit),
+    ...createMockDashboardGrouping(emit),
+    ...createMockDashboardLayout(emit, { knownWorktreeIds: () => new Set(worktrees.map((w) => w.id)) }),
 
     __test: {
       simulateExit,
@@ -1620,7 +1624,7 @@ export function createMockApi(seed: MockSeed = {}) {
       };
     },
 
-    async getFileBlob(_worktreeId: string, _filePath: string, _scope: FileScope = "worktree"): Promise<Blob> {
+    async getFileBlob(_worktreeId: string, _filePath: string, _scope: FileScope = "worktree", _opts?: { absolute?: boolean }): Promise<Blob> {
       return new Blob([], { type: "image/png" });
     },
 
@@ -1911,6 +1915,11 @@ export function createMockApi(seed: MockSeed = {}) {
             branch: "main",
             subject: "Bump widget renderer to v2",
             status: "clean",
+            headBranch: "main",
+            recorded: true,
+            recordedSha: "a1b2c3d4e5f6789012345678901234567890abcd",
+            dirty: 0,
+            base: { kind: "same", pin: "a1b2c3d4e5f6789012345678901234567890abcd" },
           },
           {
             path: "vendor/legacy",
@@ -1919,6 +1928,82 @@ export function createMockApi(seed: MockSeed = {}) {
             branch: null,
             subject: null,
             status: "uninitialized",
+            headBranch: null,
+            recorded: true,
+            recordedSha: "0011223344556677889900112233445566778899",
+            dirty: 0,
+            base: null,
+          },
+          {
+            // 3 commits ahead of the base pin, pointer not recorded in the parent.
+            path: "vendor/engine",
+            sha: "b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5",
+            shortSha: "b2c3d4e",
+            branch: "main",
+            subject: "Add frame pacing",
+            status: "out-of-date",
+            headBranch: "feature/pacing",
+            recorded: false,
+            recordedSha: "c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f6",
+            dirty: 0,
+            base: { kind: "ahead", ahead: 3, pin: "c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f6" },
+          },
+          {
+            // Detached, diverged from the base pin; 2 uncommitted lines.
+            path: "vendor/codec",
+            sha: "d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f607",
+            shortSha: "d4e5f60",
+            branch: "main",
+            subject: "Fix off-by-one in decoder",
+            status: "modified",
+            headBranch: null,
+            recorded: true,
+            recordedSha: "d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f607",
+            dirty: 2,
+            base: { kind: "differs", ahead: 1, behind: 4, pin: "e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718" },
+          },
+          {
+            // Submodule added on this branch: the base has no gitlink here.
+            path: "vendor/fresh",
+            sha: "f60718293a4b5c6d7e8f90a1b2c3d4e5f6071829",
+            shortSha: "f607182",
+            branch: "main",
+            subject: "Initial import",
+            status: "clean",
+            headBranch: "main",
+            recorded: true,
+            recordedSha: "f60718293a4b5c6d7e8f90a1b2c3d4e5f6071829",
+            dirty: 0,
+            base: { kind: "new" },
+          },
+          {
+            // The base's pinned commit is not in this checkout's object store.
+            path: "vendor/gone",
+            sha: "0718293a4b5c6d7e8f90a1b2c3d4e5f607182930",
+            shortSha: "0718293",
+            branch: "main",
+            subject: "Rework cache",
+            status: "clean",
+            headBranch: "main",
+            recorded: true,
+            recordedSha: "0718293a4b5c6d7e8f90a1b2c3d4e5f607182930",
+            dirty: 0,
+            base: { kind: "missing", pin: "18293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b" },
+          },
+          {
+            // Probe failed and no earlier value existed.
+            path: "vendor/slow",
+            sha: "293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c",
+            shortSha: "293a4b5",
+            branch: "main",
+            subject: null,
+            status: "clean",
+            headBranch: "main",
+            recorded: true,
+            recordedSha: "293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c",
+            dirty: 0,
+            base: null,
+            probeFailed: true,
           },
         ];
       }

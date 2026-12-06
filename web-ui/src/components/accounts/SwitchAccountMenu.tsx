@@ -9,6 +9,7 @@ import { startAlignedPopupPosition } from "@/lib/popupPosition";
 import { AccountChip } from "./AccountChip";
 import "./accounts.css";
 
+const COMPACT_FOOTER = "Switching restarts this agent on the other account.";
 const SWITCH_CAPTION =
   "Switch this agent to another account. It restarts there; its context is handed over where the CLI supports it, otherwise it starts from a transcript.";
 
@@ -23,6 +24,9 @@ interface SwitchAccountMenuProps {
   /** The element that opened the menu — clicks on it must not count as
    *  "outside" (otherwise the trigger's own click would close it again). */
   anchorRef: RefObject<HTMLElement | null>;
+  /** `compact`: 240px popover with 36px rows, a one-line footer instead of the
+   *  caption, and on phones pick-then-"Switch" instead of switching on tap. */
+  density?: "compact";
 }
 
 /**
@@ -43,7 +47,9 @@ export function SwitchAccountMenu({
   onPick,
   onClose,
   anchorRef,
+  density,
 }: SwitchAccountMenuProps) {
+  const compact = density === "compact";
   const accounts = useServerStore((s) => s.accounts);
   const isMobile = useIsMobile();
   const { doc } = useEventTargets();
@@ -57,8 +63,11 @@ export function SwitchAccountMenu({
   // visible (with its word) but `aria-disabled`.
   const navRows = rows.filter((a) => a.auth !== "signed_out").map((a) => ({ path: a.id }));
   // The current account is not a switch target: picking it just closes.
+  const [picked, setPicked] = useState<string | null>(null);
+  const confirmFirst = compact && isMobile;
   const pick = (id: string) => {
     if (id === currentId) onClose();
+    else if (confirmFirst) setPicked(id);
     else onPick(id);
   };
   const nav = useRovingListNav(navRows, {
@@ -127,16 +136,18 @@ export function SwitchAccountMenu({
   const menu = (
     <div
       ref={rootRef}
-      className="account-menu"
+      className={compact ? "account-menu account-menu--compact" : "account-menu"}
       role="menu"
       tabIndex={-1}
       aria-label="Switch account"
       style={isMobile ? undefined : { top: pos?.top ?? 0, left: pos?.left ?? 0, visibility: pos ? "visible" : "hidden" }}
       onKeyDown={onKeyDown}
     >
-      <p className="account-menu__caption" role="presentation">
-        {SWITCH_CAPTION}
-      </p>
+      {compact ? null : (
+        <p className="account-menu__caption" role="presentation">
+          {SWITCH_CAPTION}
+        </p>
+      )}
       {rows.map((acct) => {
         const checked = acct.id === currentId;
         const signedOut = acct.auth === "signed_out";
@@ -145,7 +156,7 @@ export function SwitchAccountMenu({
             key={acct.id}
             type="button"
             role="menuitemradio"
-            aria-checked={checked}
+            aria-checked={confirmFirst && picked ? acct.id === picked : checked}
             aria-disabled={signedOut || undefined}
             tabIndex={nav.isTabbable(acct.id) ? 0 : -1}
             ref={(el) => {
@@ -159,10 +170,30 @@ export function SwitchAccountMenu({
             }}
             onFocus={() => nav.setCursorPath(acct.id)}
           >
-            <AccountChip variant="row" account={acct} showPlan trailing={checked ? "Current" : null} />
+            <AccountChip
+              variant="row"
+              account={acct}
+              trailing={checked ? "Current" : null}
+              {...(compact ? { density: "compact" as const } : { showPlan: true })}
+            />
           </button>
         );
       })}
+      {compact ? (
+        <p className="account-menu__footer" role="presentation">
+          {COMPACT_FOOTER}
+        </p>
+      ) : null}
+      {confirmFirst ? (
+        <button
+          type="button"
+          className="btn btn--primary account-menu__switch"
+          disabled={!picked}
+          onClick={() => picked && onPick(picked)}
+        >
+          Switch
+        </button>
+      ) : null}
     </div>
   );
 

@@ -18,10 +18,13 @@ pub mod accounts;
 pub mod activity;
 pub mod artifacts;
 pub mod coalescer;
+pub mod dashboard_grouping;
+pub mod dashboard_layout;
 pub mod domain;
 pub mod draft_text;
 pub mod events;
 pub mod limits;
+pub mod plan;
 pub mod rest;
 pub mod review;
 pub mod review_format;
@@ -33,10 +36,13 @@ pub use account_folder::*;
 pub use account_port::*;
 pub use accounts::*;
 pub use coalescer::{Coalescer, CoalescerConfig, MarkOpts};
+pub use dashboard_grouping::*;
+pub use dashboard_layout::*;
 pub use domain::*;
 pub use draft_text::*;
 pub use events::{Broadcaster, ServerEvent};
 pub use limits::*;
+pub use plan::*;
 pub use terminal_delivery::{
     FailureKind, PaneSnapshot, TerminalDeliveryCaps, TerminalOutcome, TerminalReadiness,
 };

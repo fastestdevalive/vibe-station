@@ -1,0 +1,48 @@
+/* Stop beside Send (SendStopControls). The slot is always laid out so the
+   toolbar never shifts when a turn starts or ends; hidden = invisible only. */
+.chat-stop-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  flex-shrink: 0;
+  min-width: 28px;
+  height: 28px;
+  padding: 0 var(--space-2);
+  background: transparent;
+  border: var(--border-width) solid var(--border-default);
+  border-radius: var(--radius-sm);
+  color: var(--fg-primary);
+  font: inherit;
+  font-size: var(--font-size-xs);
+  cursor: pointer;
+}
+.chat-stop-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+.chat-stop-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.chat-stop-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.chat-stop-btn[data-hidden="true"] {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+/* Cards stacked above the composer (account banner, steer notice) share the footer's ONE column box
+   (`.chat-pane__footer` padding), so they take the full width of it: no inline margin of their own. */
+.chat-pane__composer > .account-banner:not(.account-banner--compact),
+.chat-pane__composer > .chat-steer-notice {
+  margin-inline: 0;
+  margin-bottom: 0;
+  border-radius: var(--radius-lg);
+}
+/* One 6px gap: the composer's own padding-top is the gap below the last card; cards stacked on each other
+   take it as margin-top. */
+.chat-pane__composer > :is(.account-banner, .chat-steer-notice, .reset-pending-bar) + :is(.account-banner, .chat-steer-notice, .reset-pending-bar) {
+  margin-top: var(--chat-card-gap, 6px);
+}

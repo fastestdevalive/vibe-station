@@ -11,6 +11,9 @@
 //! - every tool step is one `ToolCall` (first sight) plus a terminal
 //!   `ToolCallUpdate`; a tool still open when the turn ends/dies is FAILED,
 //!   never left spinning;
+//! - a finished `update_steps` step additionally pushes ONE ACP `plan` update
+//!   (the tool card is kept): `done` -> completed, `in_progress` -> in
+//!   progress, anything else pending, `title` -> content, priority medium;
 //! - a successful `write_file`/`edit_file` additionally carries a `Diff` when
 //!   the caller resolved one from agy's transcript (see [`EditLookup`]).
 
@@ -18,8 +21,9 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 use agent_client_protocol::schema::v1::{
-    ContentChunk, Diff, SessionUpdate, StopReason, ToolCall, ToolCallContent, ToolCallLocation,
-    ToolCallStatus, ToolCallUpdate, ToolCallUpdateFields, ToolKind, Usage,
+    ContentChunk, Diff, Plan, PlanEntry, PlanEntryPriority, PlanEntryStatus, SessionUpdate,
+    StopReason, ToolCall, ToolCallContent, ToolCallLocation, ToolCallStatus, ToolCallUpdate,
+    ToolCallUpdateFields, ToolKind, Usage,
 };
 use serde_json::Value;
 
@@ -212,6 +216,9 @@ impl TurnMapper {
                             }
                             None => tool_update(&id, ToolCallStatus::Completed, output),
                         });
+                        if let Some(plan) = plan_update(step) {
+                            updates.push(plan);
+                        }
                     }
                     StepState::Error => {
                         self.open_tools.remove(&step.step_index);
@@ -345,6 +352,36 @@ pub fn to_acp_usage(usage: &AgyUsage) -> Usage {
     Usage::new(total, usage.input_tokens, usage.output_tokens)
         .thought_tokens(usage.thinking_tokens)
         .cached_read_tokens(usage.cache_read_tokens)
+}
+
+/// Tool name of agy's todo-like tool.
+const UPDATE_STEPS_TOOL: &str = "update_steps";
+
+/// The ACP `plan` update for a finished `update_steps` step, if it carries a
+/// `steps` array (an empty array is a real, clearing plan).
+fn plan_update(step: &Step) -> Option<SessionUpdate> {
+    if step.tool_name.as_deref() != Some(UPDATE_STEPS_TOOL) {
+        return None;
+    }
+    let steps = step
+        .tool_info
+        .as_ref()?
+        .parameters
+        .get("steps")?
+        .as_array()?;
+    let entries = steps
+        .iter()
+        .filter_map(|s| {
+            let title = s.get("title")?.as_str()?;
+            let status = match s.get("status").and_then(Value::as_str) {
+                Some("done") => PlanEntryStatus::Completed,
+                Some("in_progress") => PlanEntryStatus::InProgress,
+                _ => PlanEntryStatus::Pending,
+            };
+            Some(PlanEntry::new(title, PlanEntryPriority::Medium, status))
+        })
+        .collect();
+    Some(SessionUpdate::Plan(Plan::new(entries)))
 }
 
 fn text_chunk(text: &str) -> SessionUpdate {
@@ -552,6 +589,65 @@ mod tests {
                     .collect::<String>()
             })
             .unwrap_or_default()
+    }
+
+    /// Real agy 1.5.22 `update_steps` calls (the fixture is the ACP-side capture;
+    /// rebuilt here as the agy `step_update` frames that produce it).
+    #[test]
+    fn update_steps_fixture_emits_a_plan_and_keeps_the_card() {
+        let fixture = include_str!("../tests/fixtures/agy-1.5.22-update-steps.jsonl");
+        let mut mapper = TurnMapper::new(CONV, false);
+        let mut plans: Vec<Vec<(String, PlanEntryStatus)>> = Vec::new();
+        let mut cards = 0;
+        for (i, line) in fixture.lines().enumerate() {
+            let v: Value = serde_json::from_str(line).unwrap();
+            let u = &v["update"];
+            if v["dir"] != "in" || u["sessionUpdate"] != "tool_call" || u["title"] != "update_steps"
+            {
+                continue;
+            }
+            let frame = serde_json::json!({"event":"step_update","step_update":{
+                "conversation_id": CONV, "step_index": i, "state": "DONE",
+                "step_type": "tool", "tool_name": "update_steps",
+                "tool_info": {"name": "update_steps", "parameters": u["rawInput"]}}});
+            let Some(Inbound::Step(step)) = crate::wire::parse_line(&frame.to_string()) else {
+                panic!("step frame");
+            };
+            for update in mapper.on_step(&step) {
+                match update {
+                    SessionUpdate::ToolCall(_) => cards += 1,
+                    SessionUpdate::Plan(p) => plans.push(
+                        p.entries
+                            .iter()
+                            .map(|e| {
+                                assert_eq!(e.priority, PlanEntryPriority::Medium);
+                                (e.content.clone(), e.status.clone())
+                            })
+                            .collect(),
+                    ),
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(cards, 2, "the tool card is kept for each call");
+        assert_eq!(plans.len(), 2);
+        assert_eq!(plans[0].len(), 3);
+        assert_eq!(
+            plans[0][0],
+            (
+                "Choose script language and location".into(),
+                PlanEntryStatus::InProgress
+            )
+        );
+        assert_eq!(plans[0][1].1, PlanEntryStatus::Pending);
+        assert_eq!(plans[1][0].1, PlanEntryStatus::Completed);
+        assert_eq!(plans[1][1].1, PlanEntryStatus::InProgress);
+    }
+
+    #[test]
+    fn other_tools_and_missing_steps_emit_no_plan() {
+        let (updates, _) = run_fixture(include_str!("../tests/fixtures/turn_tool.jsonl"), false);
+        assert!(!updates.iter().any(|u| matches!(u, SessionUpdate::Plan(_))));
     }
 
     #[test]

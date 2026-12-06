@@ -127,6 +127,11 @@ services:
       # `scripts/dev-sandbox.sh up --seed=file-search` — see
       # scripts/dev-entrypoint.sh for the branch.
       VST_SEED_MODE: "${VST_SEED_MODE:-demo}"
+      # DEV-ONLY: keep the seeded `working` Rich Chat sessions working across daemon boot (boot recovery would
+      # otherwise reconcile them to idle) and show the seeded queue (`dev-queue.json`). Set only here — never in
+      # release paths, the Tauri app or the CLI default. Warns at boot while active. Override with
+      # VST_DEV_KEEP_WORKING=0 on the host to get the real boot behaviour.
+      VST_DEV_KEEP_WORKING: "${VST_DEV_KEEP_WORKING:-1}"
       # Long-lived claude auth token (`claude setup-token` on the host) —
       # scripts/dev-sandbox.sh reads it from ~/.config/vibe-station/claude-oauth-token
       # when not already in the environment. Without it the sandbox falls back

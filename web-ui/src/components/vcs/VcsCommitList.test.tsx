@@ -121,4 +121,51 @@ describe("VcsCommitList", () => {
     expect(row.querySelector(".vcs-row__add")).toHaveTextContent("+3");
     expect(row.querySelector(".vcs-row__del")).toHaveTextContent("−1");
   });
+
+  it("the header always hosts the mode actions (no full-pane variant): it is a mode rail header", () => {
+    const api = seeded([commit(1, true)]);
+    const { container } = renderList({ api });
+    expect(container.querySelector(".vcs-list-pane > .vcs-list__head")).toHaveClass("actions-row");
+  });
+
+  it("tail renders inside the list scroller after the rows and the Load more row", () => {
+    const many = Array.from({ length: 51 }, (_, i) => commit(i + 1, true));
+    const api = seeded(many);
+    useVcsCacheStore.getState().replace(KEY, many, 50, 0);
+    const { container } = renderList({ api, tail: <div data-testid="tail">Submodules</div> });
+    const body = container.querySelector(".vcs-list-pane__body") as HTMLElement;
+    const tail = screen.getByTestId("tail");
+    expect(body.contains(tail)).toBe(true);
+    expect(body.lastElementChild).toBe(tail);
+    const loadMore = screen.getByRole("button", { name: /Load 50 more/ });
+    expect(loadMore.compareDocumentPosition(tail)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  });
+
+  it("Refresh now calls onRefresh (so the submodule rows refresh too) and so does the refresh bar's Retry", async () => {
+    const onRefresh = vi.fn();
+    const api = seeded([commit(1, true)]);
+    renderList({ api, onRefresh });
+    fireEvent.click(screen.getByRole("button", { name: "View options" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Refresh now" }));
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("the header count is a pill, and the open row carries aria-current", () => {
+    const c = [commit(1, true), commit(2, true)];
+    const api = seeded(c);
+    const { container } = renderList({ api, compact: true, activeSha: c[1]!.sha });
+    expect(container.querySelector(".vcs-list__head .rail-header__count")?.textContent).toBe("2");
+    expect(container.querySelector(".vcs-row--active > .vcs-row__btn")).toHaveAttribute("aria-current", "true");
+    expect(container.querySelectorAll('[aria-current="true"]')).toHaveLength(1);
+  });
+
+  it("all history: the `from main` divider precedes the upstream rows (dashed-rail siblings)", () => {
+    const api = seeded([commit(1, true), commit(2, false), commit(3, false)]);
+    const { container } = renderList({ api, sinceMain: false });
+    const divider = container.querySelector(".vcs-list__divider");
+    expect(divider).not.toBeNull();
+    const after = [...container.querySelectorAll(".vcs-list__divider ~ .vcs-row")];
+    expect(after).toHaveLength(2);
+    expect(container.querySelectorAll(".vcs-list > .vcs-row")).toHaveLength(3);
+  });
 });

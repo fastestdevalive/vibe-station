@@ -68,6 +68,7 @@ fn project() -> ProjectRecord {
 
 fn live_meta() -> SessionMeta {
     SessionMeta {
+        plan: None,
         session_id: "sess-1".into(),
         channel: vst_types::Channel::Json,
         mode_id: None,

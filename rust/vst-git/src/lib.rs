@@ -28,6 +28,7 @@
 //! here locally so this crate does not reach outside its own module.
 
 pub mod branch_validator;
+pub mod dev_switch;
 pub mod diff_text;
 pub mod direct_pty;
 pub mod git;
@@ -39,6 +40,7 @@ pub mod recover;
 pub mod rollback;
 pub mod session_id;
 pub mod slugify;
+pub mod submodule_range;
 pub mod worktree_service;
 
 pub use branch_validator::{branch_exists_in_repo, validate_branch, ValidationResult};

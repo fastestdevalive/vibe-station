@@ -117,6 +117,19 @@
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
   --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.4);
   --shadow-lg: 0 8px 24px rgba(0, 0, 0, 0.5);
+  /* Docked list edge: lifts the dock off the content column (right dock / stacked). Light override under [data-appearance="light"]. */
+  --shadow-dock: -12px 0 24px -14px rgba(0, 0, 0, 0.55);
+  --shadow-dock-stacked: 0 12px 24px -14px rgba(0, 0, 0, 0.55);
+
+  /* Sidebar level motion: one easing, one duration family (same in every theme). Back is a faster mirror of the push. */
+  --ease-out: cubic-bezier(0.2, 0, 0, 1);
+  --dur-press: 120ms;
+  --dur-step: 160ms;
+  --dur-push: 180ms;
+  --dur-push-in: 200ms;
+  --dur-back-out: 160ms;
+  --dur-back-in: 180ms;
+  --dur-reduced: 100ms;
 
   /* Defaults until a valid [data-theme] applies (avoids blank UI if theme attr is missing/invalid) */
   --bg-primary: #0d0d0d;
@@ -229,6 +242,8 @@
   --fg-on-warning: #fafafa;
 }
 [data-appearance="light"] {
+  --shadow-dock: -12px 0 24px -14px rgba(0, 0, 0, 0.18);
+  --shadow-dock-stacked: 0 12px 24px -14px rgba(0, 0, 0, 0.18);
   /* Dark text on a pale ground: a touch less ink keeps syntax colours readable under the span, the hover link still reads clearly. */
   --comment-row: color-mix(in srgb, var(--comment) 12%, transparent);
   --comment-hl-active: color-mix(in srgb, var(--comment) 30%, transparent);

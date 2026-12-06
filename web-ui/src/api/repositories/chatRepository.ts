@@ -23,6 +23,7 @@ export function createChatRepository(api: ApiInstance) {
     beginEditQueuedTurn: api.beginEditQueuedTurn,
     resubmitQueuedTurn: api.resubmitQueuedTurn,
     promoteQueuedTurn: api.promoteQueuedTurn,
+    getMeta: api.getMeta,
     forkChat: api.forkChat,
     setSessionModel: api.setSessionModel,
     setSessionChannel: api.setSessionChannel,

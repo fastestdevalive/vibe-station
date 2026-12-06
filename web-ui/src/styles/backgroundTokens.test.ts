@@ -151,6 +151,7 @@ describe("wallpaper surfaces", () => {
       ".files-left-pane__body",
       ".files-left-pane .pane",
       ".vcs-sidebar",
+      ".vcs-sidebar__level",
     ]) {
       expect(on(sel).background, sel).toBe("transparent");
     }
@@ -196,9 +197,9 @@ describe("wallpaper surfaces", () => {
 
   it("code/diff/terminal views stay opaque", () => {
     // The generic pane rule still paints --bg-primary, so an open file (and the VCS
-    // commit list) stays opaque even though the tools frame is transparent.
+    // empty state in the content column) stays opaque even though the tools frame is transparent.
     expect(layout.decls(".pane").background).toBe("var(--bg-primary)");
-    expect(layout.decls(".vcs-panel").background).toBe("var(--bg-primary)");
+    expect(layout.decls(".vcs-empty").background).toBe("var(--bg-primary)");
     for (const sel of wallpaper.selectors()) {
       expect(sel, sel).not.toMatch(/\.(terminal-|code-view|diff-|preview-body)/);
     }

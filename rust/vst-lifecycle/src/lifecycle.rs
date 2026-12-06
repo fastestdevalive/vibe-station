@@ -10,6 +10,10 @@
 //!   `WaitingForHuman`, never plain `Idle`.
 //! - Idle detection: SHA-1 of the captured pane content.
 //! - `stableSince` resets whenever the hash changes.
+//! - `idle` stays idle until pane output changes: a stable pane never
+//!   re-promotes `Idle` to `WaitingForHuman` (the stale-needs-you sweeper
+//!   demotes a week-old `WaitingForHuman` agent to `Idle`), and only a pane
+//!   hash change revives `Idle` to `Working`.
 //! - Skipped states: `NotStarted`, `Done`, `Exited`, `Drafting`, plus `Json`-channel.
 //! - Plain terminal sessions (`SessionType::Terminal`) get liveness only: a vanished
 //!   tmux session still goes `Exited`, but there is no idle detection — no pane
@@ -30,7 +34,9 @@ use sha1::{Digest, Sha1};
 use vst_proc::tmux::{CapturePaneOptions, Tmux};
 use vst_store::StoreHandle;
 use vst_types::activity::ActivitySink;
-use vst_types::domain::{Channel, LifecycleState, SessionLifecycle, SessionRecord, SessionType};
+use vst_types::domain::{
+    Channel, LifecycleState, SessionLifecycle, SessionRecord, SessionType, STALE_LIFECYCLE_REASON,
+};
 use vst_types::events::{Broadcaster, ServerEvent};
 
 use crate::util::{now_iso, now_ms};
@@ -60,7 +66,10 @@ fn sha1_of(s: &str) -> [u8; 20] {
 }
 
 /// Whether the poller observes this session's tmux pane at all.
-fn polls_tmux_pane(session: &SessionRecord) -> bool {
+///
+/// Also the daemon stale sweeper's routing rule (`stale::wiring::route`): a
+/// tmux-backed non-JSON session is owned by this poller.
+pub fn polls_tmux_pane(session: &SessionRecord) -> bool {
     session.use_tmux && session.channel != Some(Channel::Json)
 }
 
@@ -90,14 +99,27 @@ fn should_skip(session: &SessionRecord) -> bool {
 
 /// Idle-detection decision for an agent session, given whether the pane hash
 /// changed this tick and how long it has been stable.
+///
+/// `Idle` is sticky (stale-needs-you demotion): a stable pane leaves it alone,
+/// and only pane output revives it to `Working`. Otherwise the next 1 s tick
+/// would re-promote a demoted agent to `WaitingForHuman` within 4 s.
 fn agent_next_state(
     current: LifecycleState,
     hash_changed: bool,
     stable_age_ms: u64,
 ) -> Option<LifecycleState> {
     if hash_changed {
-        (current == LifecycleState::WaitingForHuman).then_some(LifecycleState::Working)
-    } else if stable_age_ms >= IDLE_THRESHOLD_MS && current != LifecycleState::WaitingForHuman {
+        matches!(
+            current,
+            LifecycleState::WaitingForHuman | LifecycleState::Idle
+        )
+        .then_some(LifecycleState::Working)
+    } else if stable_age_ms >= IDLE_THRESHOLD_MS
+        && !matches!(
+            current,
+            LifecycleState::WaitingForHuman | LifecycleState::Idle
+        )
+    {
         // ever_worked is always true → always WaitingForHuman
         Some(LifecycleState::WaitingForHuman)
     } else {
@@ -245,6 +267,58 @@ impl LifecyclePollerHandle {
             .expect("idle tracks poisoned")
             .0
             .remove(tmux_name);
+    }
+
+    /// Stale-needs-you demotion for a tmux agent: compare-and-set the stored
+    /// row from the sweeper's snapshot to `idle(stale)`, and broadcast once on
+    /// success. Returns `false` (nothing written or broadcast) unless the
+    /// session is an agent still at `waiting_for_human` and the row still
+    /// carries the snapshot's `lastTransitionAt`.
+    ///
+    /// The sweeper is the requester; this module remains the sole writer of a
+    /// tmux agent's lifecycle (`set_lifecycle_state` stays private).
+    pub async fn demote_stale(&self, project_id: &str, session: &SessionRecord) -> bool {
+        if session.r#type != SessionType::Agent
+            || session.lifecycle.state != LifecycleState::WaitingForHuman
+        {
+            return false;
+        }
+        let lifecycle = SessionLifecycle {
+            state: LifecycleState::Idle,
+            reason: Some(STALE_LIFECYCLE_REASON.to_string()),
+            last_transition_at: now_iso(),
+        };
+        let applied = match self
+            .store
+            .update_session_lifecycle_if(
+                project_id,
+                &session.id,
+                LifecycleState::WaitingForHuman,
+                &session.lifecycle.last_transition_at,
+                lifecycle,
+            )
+            .await
+        {
+            Ok(applied) => applied,
+            Err(e) => {
+                // Never the row body: the id and the store error only.
+                tracing::warn!(
+                    session_id = %session.id,
+                    error = %e,
+                    "stale demotion compare-and-set failed"
+                );
+                return false;
+            }
+        };
+        if !applied {
+            return false;
+        }
+        self.broadcaster.send(ServerEvent::SessionState {
+            session_id: session.id.clone(),
+            state: LifecycleState::Idle,
+            reason: Some(STALE_LIFECYCLE_REASON.to_string()),
+        });
+        true
     }
 
     /// The snapshot says `session`'s pane is dead. Re-read it fresh, record the
@@ -609,6 +683,10 @@ mod next_state_tests {
         assert_eq!(agent_next_state(WaitingForHuman, true, 0), Some(Working));
         // Output changed while already working → no change.
         assert_eq!(agent_next_state(Working, true, 0), None);
+        // Stale-idle stays idle while the pane is unchanged...
+        assert_eq!(agent_next_state(Idle, false, IDLE_THRESHOLD_MS), None);
+        // ...and pane output revives it to working.
+        assert_eq!(agent_next_state(Idle, true, 0), Some(Working));
     }
 }
 

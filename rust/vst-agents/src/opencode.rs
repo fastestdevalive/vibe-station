@@ -589,6 +589,13 @@ impl AgentPlugin for OpencodePlugin {
         })
     }
 
+    fn plan_from_tool(
+        &self,
+        call: &crate::tool_call_tracker::MergedToolCall,
+    ) -> Option<Vec<vst_types::PlanEntryRecord>> {
+        crate::opencode_plan::plan_from_todowrite(call)
+    }
+
     fn supports_json(&self) -> bool {
         true
     }

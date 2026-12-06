@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, ChevronRight, ChevronUp, ListChecks } from "lucide-react";
+import { Check, ChevronRight, Layers } from "lucide-react";
 import type { TaskSummary } from "@/api/types";
 import { useRovingListNav } from "@/hooks/useRovingListNav";
 import { TaskIcon } from "./TaskIcon";
@@ -104,17 +104,35 @@ export function TaskTray({ sessionId, groups, total, known, pref, onPrefChange, 
         onFocus={() => nav.setCursorPath(t.id)}
         onClick={() => onOpenTask(t.id)}
       >
-        <TaskIcon state={t.state} quiet={quiet} size={12} label={false} />
+        <span className="task-tray__row-glyph">
+          <TaskIcon state={t.state} quiet={quiet} size={14} label={false} />
+        </span>
         <span className={`task-tray__row-label${t.kind === "command" ? " task-tray__row-label--mono" : ""}`}>{t.label}</span>
         <span className="task-tray__row-kind">{t.kind === "command" ? "command" : t.kind}</span>
         {t.reason ? <span className="task-tray__row-reason">{t.reason}</span> : null}
         <span className="task-tray__row-meta">{rowMeta(t, now)}</span>
-        <ChevronRight size={12} aria-hidden />
       </button>
     );
   };
 
-  const title = `Background${summary ? ` · ${summary}` : ""}`;
+  // One head for strip and bar (board 2f): icon, title, mark, summary, labels, count, one chevron slot.
+  const headContent = (
+    <>
+      <span className="task-tray__icon">
+        <Layers size={14} aria-hidden />
+      </span>
+      <span className="task-tray__title">Tasks</span>
+      <span className="task-tray__mark">
+        {hasAccent ? <TaskIcon state="running" quiet={false} size={14} label={false} /> : g.live.length === 0 ? <Check size={14} aria-hidden /> : null}
+      </span>
+      <span className="task-tray__chip-count">{summary}</span>
+      <span className="task-tray__chip-labels">{chipLabels(g.live.length ? g.live : g.finished, now)}</span>
+      <span className="task-tray__count">{rows.length}</span>
+      <span className="task-tray__chevron">
+        <ChevronRight size={14} aria-hidden />
+      </span>
+    </>
+  );
 
   return (
     <div className="task-tray" data-testid="task-tray" data-mode={mode} ref={rootRef} {...rootHandlers}>
@@ -126,7 +144,7 @@ export function TaskTray({ sessionId, groups, total, known, pref, onPrefChange, 
         aria-label={`Background tasks, ${summary}. Show`}
         onClick={() => dispatch({ type: "tapDot" })}
       >
-        <ListChecks size={14} aria-hidden />
+        <Layers size={14} aria-hidden />
       </button>
       <div className="task-tray__reveal">
         <div className="task-tray__clip">
@@ -140,36 +158,20 @@ export function TaskTray({ sessionId, groups, total, known, pref, onPrefChange, 
               aria-label={`Background tasks, ${summary}. Expand`}
               onClick={() => dispatch({ type: "tapStrip" })}
             >
-              <span className="task-tray__lead">{hasAccent ? <TaskIcon state="running" quiet={false} size={14} label={false} /> : null}</span>
-              <span className="task-tray__chip-count">{summary}</span>
-              <span className="task-tray__chip-labels">{chipLabels(g.live.length ? g.live : g.finished, now)}</span>
-              <ChevronUp size={14} aria-hidden />
+              {headContent}
             </button>
-            <div
+            <button
+              type="button"
               className="task-tray__head"
               data-testid="task-tray-head"
-              data-active={isBar ? "true" : "false"}
-              {...(isBar ? {} : { inert: true, "aria-hidden": true })}
+              {...toggle(isBar)}
+              aria-expanded={isBar}
+              {...(isBar && listMounted ? { "aria-controls": panelId } : {})}
+              aria-label={`Background tasks, ${summary}. Collapse`}
+              onClick={() => dispatch({ type: "tapHeader" })}
             >
-              <span className="task-tray__lead">
-                {hasAccent ? <TaskIcon state="running" quiet={false} size={14} label={false} /> : null}
-              </span>
-              <span className="task-tray__head-title">{title}</span>
-              <button
-                type="button"
-                className="task-tray__close"
-                data-testid="task-tray-close"
-                data-tray-toggle=""
-                data-active={isBar ? "true" : "false"}
-                aria-expanded
-                {...(isBar && listMounted ? { "aria-controls": panelId } : {})}
-                aria-label="Collapse background tasks"
-                tabIndex={isBar ? 0 : -1}
-                onClick={() => dispatch({ type: "tapHeader" })}
-              >
-                <ChevronDown size={14} aria-hidden />
-              </button>
-            </div>
+              {headContent}
+            </button>
             {listMounted ? (
               <div className="task-tray__listwrap" ref={wrapRef} data-open={isBar && entered ? "true" : "false"} {...(isBar ? {} : { inert: true })}>
                 <div

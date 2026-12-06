@@ -28,11 +28,14 @@ use tokio::fs;
 struct OpenCodeConfig<'a> {
     instructions: &'a [String],
     permission: serde_json::Value,
+    /// `experimental.todo` turns on the `todowrite` tool (off by default); the
+    /// plan tray is fed from its calls (`opencode_plan.rs`).
+    experimental: serde_json::Value,
     #[serde(skip_serializing_if = "Option::is_none")]
     model: Option<&'a str>,
 }
 
-/// Render `{ instructions: [<paths>], permission: {"*":{"*":"allow"}}[, model] }`.
+/// Render `{ instructions: [<paths>], permission: {"*":{"*":"allow"}}, experimental: {todo: true}[, model] }`.
 ///
 /// `model` is how opencode **v2** selects a session's model (its top-level
 /// `-m/--model` flag was removed — see
@@ -42,6 +45,7 @@ fn render_config(instruction_files: &[String], model: Option<&str>) -> String {
     let config = OpenCodeConfig {
         instructions: instruction_files,
         permission: json!({ "*": { "*": "allow" } }),
+        experimental: json!({ "todo": true }),
         model: model.filter(|m| !m.is_empty()),
     };
     let pretty = serde_json::to_string_pretty(&config).unwrap_or_else(|_| "{}".to_string());
@@ -65,4 +69,26 @@ pub fn write_opencode_config_blocking(
     model: Option<&str>,
 ) {
     let _ = std::fs::write(config_path, render_config(instruction_files, model));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn render_enables_experimental_todo() {
+        let v: serde_json::Value =
+            serde_json::from_str(&render_config(&["a.md".to_string()], Some("m"))).unwrap();
+        assert_eq!(v["experimental"]["todo"], true);
+        assert_eq!(v["permission"]["*"]["*"], "allow");
+        assert_eq!(v["instructions"][0], "a.md");
+        assert_eq!(v["model"], "m");
+    }
+
+    #[test]
+    fn empty_model_is_omitted() {
+        let v: serde_json::Value = serde_json::from_str(&render_config(&[], Some(""))).unwrap();
+        assert!(v.get("model").is_none());
+        assert_eq!(v["experimental"]["todo"], true);
+    }
 }

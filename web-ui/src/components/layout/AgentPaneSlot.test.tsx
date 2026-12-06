@@ -43,12 +43,6 @@ vi.mock("./ChatPane", () => ({
   ),
 }));
 
-// The channel toggle fetches modes on its own; stub it out — this suite only
-// asserts the terminal/chat remount invariant.
-vi.mock("./TerminalChannelToggle", () => ({
-  TerminalChannelToggle: () => <div data-testid="channel-toggle" />,
-}));
-
 // Same reasoning: the terminal upload control (item 3) also fetches modes on
 // its own — stub it out too.
 vi.mock("./TerminalAttachmentUpload", () => ({
@@ -125,11 +119,10 @@ describe("AgentPaneSlot remount invariant (4.T5 / Decision 14)", () => {
     expect(container.querySelector('[data-testid="chatpane"]')?.getAttribute("data-visible")).toBe("false");
   });
 
-  it("hands the channel toggle to TerminalPane and shows the upload overlay for a live terminal session", () => {
+  it("shows the upload overlay for a live terminal session", () => {
     const { container } = render(
       <AgentPaneSlot api={api} sessionId="tty1" session={session("tty1", "tmux")} />,
     );
-    expect(container.querySelector('[data-testid="channel-toggle"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="attachment-upload"]')).not.toBeNull();
   });
 
@@ -172,6 +165,16 @@ describe("AgentPaneSlot remount invariant (4.T5 / Decision 14)", () => {
     expect(header?.querySelector(".agent-pane-header__subagents")).not.toBeNull();
   });
 
+  it("puts Chat options immediately right of the Schedule button in the terminal header", async () => {
+    useModesStore.setState({ modes: new Map([["mode-1", { id: "mode-1", cli: "claude" } as never]]), loaded: true });
+    const { container } = render(
+      <AgentPaneSlot api={api} sessionId="tty1" session={session("tty1", "tmux")} />,
+    );
+    const header = container.querySelector(".agent-pane-header") as HTMLElement;
+    const schedule = await within(header).findByRole("button", { name: /^Schedule message/ });
+    expect(schedule.nextElementSibling).toBe(within(header).getByRole("button", { name: "Chat options" }));
+  });
+
   it("does not render the SubagentRow header for a JSON (Rich Chat) session", () => {
     const { container } = render(
       <AgentPaneSlot api={api} sessionId="js1" session={session("js1", "json")} />,
@@ -185,11 +188,10 @@ describe("AgentPaneSlot remount invariant (4.T5 / Decision 14)", () => {
     const done: Session = { ...session("tty1", "tmux"), state: "done", lifecycleState: "done" };
     const { container } = render(<AgentPaneSlot api={api} sessionId="tty1" session={done} />);
     expect(container.querySelector('[data-testid="terminal"]')).not.toBeNull();
-    expect(container.querySelector('[data-testid="channel-toggle"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="attachment-upload"]')).toBeNull();
   });
 
-  it("keeps handing TerminalPane the channel toggle when exited, but hides the upload overlay (Resume banner bug)", () => {
+  it("hides the upload overlay when exited (Resume banner bug)", () => {
     // The channel toggle now lives inside TerminalPane, which renders it in
     // normal flow BELOW its own "Session exited / Resume" banner (no overlap),
     // so AgentPaneSlot keeps passing it even when exited. The upload overlay is
@@ -198,7 +200,6 @@ describe("AgentPaneSlot remount invariant (4.T5 / Decision 14)", () => {
     const { container } = render(<AgentPaneSlot api={api} sessionId="tty1" session={exited} />);
     expect(terminalMounts).toBe(1);
     expect(container.querySelector('[data-testid="terminal"]')).not.toBeNull();
-    expect(container.querySelector('[data-testid="channel-toggle"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="attachment-upload"]')).toBeNull();
   });
 

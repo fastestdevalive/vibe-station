@@ -1052,6 +1052,7 @@ mod tests {
             to_mode: None,
             parent_tool_use_id: None,
             task_signal: None,
+            plan_entries: None,
             review: None,
             client_message_id: None,
         }

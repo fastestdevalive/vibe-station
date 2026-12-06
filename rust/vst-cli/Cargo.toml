@@ -28,6 +28,7 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 [features]
 embed-ui = ["vst-daemon/embed-ui"]
 insecure-no-auth = ["vst-daemon/insecure-no-auth"]
+dev-keep-working = ["vst-daemon/dev-keep-working"]
 
 [dev-dependencies]
 vst-testkit = { workspace = true }

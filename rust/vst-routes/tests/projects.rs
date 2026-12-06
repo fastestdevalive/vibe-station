@@ -1872,6 +1872,16 @@ async fn test_submodule_commit_scope_project() {
     assert_eq!(result.commits.len(), 2);
     assert!(result.commits.iter().all(|c| c.is_on_branch));
     assert_eq!(result.commits[0].sha, c2);
+    assert!(!result.base_pin_missing);
+
+    // 1b. The project's submodule list has no base, so no range status.
+    let subs = routes.submodules("sub-proj").await.unwrap().submodules;
+    assert_eq!(subs.len(), 1);
+    assert!(subs[0].base.is_none());
+    assert!(!subs[0].probe_failed);
+    assert!(subs[0].recorded);
+    assert_eq!(subs[0].dirty, 0);
+    assert!(subs[0].head_branch.is_some());
 
     // 2. changed_paths commit scope runs inside the submodule.
     let paths = routes

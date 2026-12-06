@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type MutableRefObject } from "react";
 import type { ApiInstance } from "@/api";
 import type { Channel, Mode } from "@/api/types";
 import { ApiError } from "@/api/errors";
@@ -71,6 +71,12 @@ interface ChannelToggleButtonProps {
    * the default explanation must not promise a backfill. Defaults to `true`.
    */
   importsHistory?: boolean;
+  /**
+   * Chat options menu: render no trigger of its own (the menu item is the trigger) and publish the click
+   * handler (mode picker or confirm dialog) through `openRef`, so the dialogs outlive the closing menu.
+   */
+  hideTrigger?: boolean;
+  openRef?: MutableRefObject<(() => void) | null>;
 }
 
 interface DirectionCopy {
@@ -146,7 +152,7 @@ const COPY: Record<ChannelToggleDirection, DirectionCopy> = {
  * Shared channel-toggle affordance (json-mode-followups item 4, Decision 6):
  * the top-right overlay trigger button + `ConfirmDialog` shell used by BOTH
  * toggle directions, so json→terminal (`StatusBar`) and terminal→json
- * (`TerminalChannelToggle`) can never drift apart in placement or behavior
+ * (`ChatOptionsButton`) can never drift apart in placement or behavior
  * again — they already diverged once (that divergence IS item 4).
  *
  * Explicitly NOT the same component as item 3's terminal upload control
@@ -164,6 +170,8 @@ export function ChannelToggleButton({
   needsMode,
   filterMode,
   importsHistory = true,
+  hideTrigger = false,
+  openRef,
 }: ChannelToggleButtonProps) {
   const copy = COPY[direction];
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -212,19 +220,23 @@ export function ChannelToggleButton({
     }
   };
 
+  if (openRef) openRef.current = handleTriggerClick;
+
   return (
     <>
-      <button
-        type="button"
-        className="channel-toggle-button"
-        onClick={handleTriggerClick}
-        disabled={triggerDisabled}
-        title={triggerDisabled ? copy.busyTriggerTitle : copy.idleTriggerTitle}
-        aria-label={copy.label}
-      >
-        <span className="channel-toggle-button__icon">⇄</span>
-        <span className="channel-toggle-button__text">{copy.text}</span>
-      </button>
+      {hideTrigger ? null : (
+        <button
+          type="button"
+          className="channel-toggle-button"
+          onClick={handleTriggerClick}
+          disabled={triggerDisabled}
+          title={triggerDisabled ? copy.busyTriggerTitle : copy.idleTriggerTitle}
+          aria-label={copy.label}
+        >
+          <span className="channel-toggle-button__icon">⇄</span>
+          <span className="channel-toggle-button__text">{copy.text}</span>
+        </button>
+      )}
       {direction === "toJson" && (
         <ResetModeDialog
           open={pickerOpen}

@@ -137,6 +137,12 @@ pub enum LifecycleState {
     Drafting,
 }
 
+/// Persisted `SessionLifecycle.reason` of the stale-needs-you demotion
+/// (`waiting_for_human` -> `idle`). A free-text reason, not a state value.
+/// One constant for every writer (`vst-lifecycle` tmux poller, `vst-agents`
+/// Rich Chat) and the daemon sweeper that requests it.
+pub const STALE_LIFECYCLE_REASON: &str = "stale";
+
 /// A session's lifecycle sub-object.
 #[skip_serializing_none]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -257,6 +263,9 @@ pub enum NormalizedEventKind {
     /// Harness task-lifecycle signal (claude: whitelisted raw SDK `task_*` message).
     /// Persisted + broadcast, never rendered; consumed only by the task registry.
     TaskSignal,
+    /// A todo/plan snapshot from any harness (`plan_entries`; empty = cleared).
+    /// Persisted + broadcast, never rendered as a row; see `crate::plan`.
+    Plan,
 }
 
 /// What kind of session break a `session_break` event represents.
@@ -559,6 +568,10 @@ pub struct NormalizedEvent {
     pub parent_tool_use_id: Option<String>,
     /// task_signal only: harness-specific task lifecycle payload (claude: whitelisted raw SDK message).
     pub task_signal: Option<serde_json::Value>,
+    /// plan only: the full entry list (`Some(vec![])` = cleared). `text` is
+    /// `Plan updated · {done} of {total}`; `parent_tool_use_id` marks a subagent plan.
+    #[serde(default)]
+    pub plan_entries: Option<Vec<crate::plan::PlanEntryRecord>>,
     /// user only: the review comments this turn carried (snapshot; `None` on
     /// cancelled rows). Rendered into the message at run time, restorable from here.
     #[serde(default)]
@@ -617,6 +630,7 @@ impl Default for NormalizedEvent {
             to_account: None,
             parent_tool_use_id: None,
             task_signal: None,
+            plan_entries: None,
             review: None,
             client_message_id: None,
         }
@@ -842,6 +856,9 @@ pub struct SessionMeta {
     pub scheduled_turn_ids: Option<Vec<String>>,
     /// Scheduled sends that failed to deliver (retry / dismiss in the UI).
     pub scheduled_failed: Option<Vec<ScheduledFailedMeta>>,
+    /// Derived plan projection (`crate::plan::plan_projection`); `None` = no plan.
+    #[serde(default)]
+    pub plan: Option<crate::plan::SessionPlan>,
 }
 
 /// The `noticeSlot` sub-object of `SessionMeta`.

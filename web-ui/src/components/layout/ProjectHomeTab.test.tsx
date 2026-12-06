@@ -1,6 +1,11 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  _bindDashboardLayoutApi,
+  resetDashboardLayoutStore,
+  seedDashboardLayoutStore,
+} from "@/store/dashboardLayoutStore";
 import { createMockApi } from "@/api/mock";
 import type { Project, PrStatus, Session, Worktree } from "@/api/types";
 import { useServerStore } from "@/hooks/useServerStore";
@@ -92,6 +97,7 @@ function renderTab(props: Partial<ProjectHomeTabProps> = {}) {
 const NEW_WORKTREE = "New agent in worktree";
 const NEW_DIRECT = "New direct agent";describe("ProjectHomeTab — Phase 2 (git status, quick actions, empty state)", () => {
   beforeEach(() => {
+    resetDashboardLayoutStore();
     // Seed the store's project so applyProjectUpdated (git-init) has a record to
     // update — Workspace re-derives `project` from this store.
     useServerStore.setState({ projects: [makeProject()], worktrees: [], sessions: [], loaded: false });
@@ -297,6 +303,16 @@ const NEW_DIRECT = "New direct agent";describe("ProjectHomeTab — Phase 2 (git 
 
 describe("ProjectHomeTab — Phase 3 (bucketed sections + Direct agents list)", () => {
   beforeEach(() => {
+    localStorage.clear();
+    resetDashboardLayoutStore();
+    seedDashboardLayoutStore({
+      grouping: "worktrees",
+      groupingStatus: "ready",
+      hasDoc: true,
+      layoutStatus: "ready",
+      expandedWorktrees: ["wt-1", "wt-2"],
+      directAgentsOpen: true,
+    });
     useServerStore.setState({ projects: [], worktrees: [], sessions: [], loaded: false });
     useWorkspaceStore.setState({ sessionStates: {} });
     useModesStore.getState()._reset();
@@ -323,17 +339,14 @@ describe("ProjectHomeTab — Phase 3 (bucketed sections + Direct agents list)", 
   }
 
   it("3.T3 — a direct agent with a live sessionStates override renders the working dot", () => {
-    // session.state is stale (idle) but the live sessionStates map says working.
     const direct = makeSession({ id: "d1", name: "Direct One", state: "idle", lifecycleState: "idle" });
     useWorkspaceStore.setState({ sessionStates: { d1: "working" } });
 
     renderTab({ sessions: [direct] });
 
-    const section = screen.getByText("Direct agents").closest("section");
-    expect(section).not.toBeNull();
-    const dot = within(section!).getByLabelText("status: working");
-    expect(dot).toBeInTheDocument();
-    expect(screen.getByText("Direct One")).toBeInTheDocument();
+    const section = screen.getByRole("region", { name: "Direct agents" });
+    expect(within(section).getAllByLabelText("status: working").length).toBeGreaterThanOrEqual(1);
+    expect(within(section).getByText("Direct One")).toBeInTheDocument();
   });
 
   it("3.T4 — a waiting_for_human worktree session renders under Needs you; a direct agent with the same status under Direct agents", () => {
@@ -358,12 +371,10 @@ describe("ProjectHomeTab — Phase 3 (bucketed sections + Direct agents list)", 
     const needsYou = screen.getByText("needs you").closest("section");
     expect(needsYou).not.toBeNull();
     expect(within(needsYou!).getByText("Worktree Agent")).toBeInTheDocument();
-    // The direct agent must NOT appear under "needs you".
     expect(within(needsYou!).queryByText("Direct One")).toBeNull();
 
-    const directSection = screen.getByText("Direct agents").closest("section");
-    expect(directSection).not.toBeNull();
-    expect(within(directSection!).getByText("Direct One")).toBeInTheDocument();
+    const directSection = screen.getByRole("region", { name: "Direct agents" });
+    expect(within(directSection).getByText("Direct One")).toBeInTheDocument();
   });
 
   it("3.T5 — a worktree session on a branch with an open PR renders under pr created", () => {
@@ -384,7 +395,7 @@ describe("ProjectHomeTab — Phase 3 (bucketed sections + Direct agents list)", 
 
     const prSection = screen.getByText("pr created").closest("section");
     expect(prSection).not.toBeNull();
-    expect(within(prSection!).getByText("wt-1")).toBeInTheDocument();
+    expect(within(prSection!).getByRole("link", { name: "wt-1" })).toBeInTheDocument();
   });
 
   it("3.T1 — a worktree with 2 sessions both in the pr bucket shows exactly 1 card in pr created", () => {
@@ -414,9 +425,8 @@ describe("ProjectHomeTab — Phase 3 (bucketed sections + Direct agents list)", 
 
     const prSection = screen.getByText("pr created").closest("section");
     expect(prSection).not.toBeNull();
-    const chips = within(prSection!).getAllByRole("button");
-    expect(chips.length).toBe(1);
-    expect(within(prSection!).getByText("feature-pr")).toBeInTheDocument();
+    expect(within(prSection!).getByRole("link", { name: "feature-pr" })).toBeInTheDocument();
+    expect(within(prSection!).getAllByRole("link", { name: "feature-pr" })).toHaveLength(1);
   });
 
   it("3.4 — hides the Direct agents header entirely when there are no direct agents", () => {
@@ -433,6 +443,21 @@ describe("ProjectHomeTab — Phase 3 (bucketed sections + Direct agents list)", 
     renderTab({ sessions: [], worktrees: [wt] });
 
     expect(screen.queryByText("Direct agents")).toBeNull();
+  });
+
+  it("with direct agents but no worktree cards, the body never says 'No agent sessions yet'", () => {
+    const direct = makeSession({ id: "d1", name: "Direct One", state: "idle", lifecycleState: "idle" });
+    seedServer({ sessions: [direct], worktrees: [] });
+
+    renderTab({ sessions: [direct], worktrees: [] });
+    expect(screen.getByRole("button", { name: /Direct agents/i })).toBeInTheDocument();
+    expect(screen.getByText("No worktree agents yet.")).toBeInTheDocument();
+    expect(screen.queryByText(/No agent sessions yet/)).toBeNull();
+
+    act(() => seedDashboardLayoutStore({ grouping: "agents", groupingStatus: "ready" }));
+    expect(screen.getByRole("radio", { name: "Agents" })).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByText("No worktree agents yet.")).toBeInTheDocument();
+    expect(screen.queryByText(/No agent sessions yet/)).toBeNull();
   });
 
   it("excludes drafting direct sessions from the Direct agents list and from the empty state (regression)", () => {
@@ -454,7 +479,27 @@ describe("ProjectHomeTab — Phase 3 (bucketed sections + Direct agents list)", 
     expect(screen.getByText(/no worktrees or direct agents yet/i)).toBeTruthy();
   });
 
-  it("item 1 — clicking a worktree bucket row calls onOpenAgent with { worktreeId, sessionId }", async () => {
+  it("item 1 — clicking a worktree agent row selects worktree + session and navigates", async () => {
+    const wt = makeWorktree({ id: "wt-1" });
+    const wtSess = makeSession({
+      id: "wt-sess",
+      name: "Worktree Agent",
+      worktreeId: "wt-1",
+      state: "idle",
+      lifecycleState: "idle",
+    });
+    seedServer({ sessions: [wtSess], worktrees: [wt] });
+
+    renderTab({ sessions: [], worktrees: [wt] });
+
+    await userEvent.click(screen.getByRole("button", { name: /Worktree Agent/ }));
+    expect(useWorkspaceStore.getState().activeWorktreeId).toBe("wt-1");
+    expect(useWorkspaceStore.getState().activeSessionId).toBe("wt-sess");
+    expect(mockNavigate).toHaveBeenCalledWith("/worktree/wt-1");
+  });
+
+  it("item 1 — Agents mode: clicking a worktree agent row calls onOpenAgent with { worktreeId, sessionId }", async () => {
+    seedDashboardLayoutStore({ grouping: "agents", groupingStatus: "ready" });
     const wt = makeWorktree({ id: "wt-1" });
     const wtSess = makeSession({
       id: "wt-sess",
@@ -467,7 +512,7 @@ describe("ProjectHomeTab — Phase 3 (bucketed sections + Direct agents list)", 
 
     const { onOpenAgent } = renderTab({ sessions: [], worktrees: [wt] });
 
-    await userEvent.click(screen.getByRole("button", { name: /Worktree Agent/ }));
+    await userEvent.click(screen.getByRole("link", { name: "Worktree Agent" }));
     expect(onOpenAgent).toHaveBeenCalledWith({ worktreeId: "wt-1", sessionId: "wt-sess" });
   });
 
@@ -492,7 +537,112 @@ describe("ProjectHomeTab — Phase 3 (bucketed sections + Direct agents list)", 
 
     renderTab({ sessions: [], worktrees: [wtNamed, wtUnnamed] });
 
-    expect(screen.getByText("Fix login")).toBeInTheDocument();
-    expect(screen.getByText("feat/y")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Fix login" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "feat/y" })).toBeInTheDocument();
+  });
+
+  it("Phase 4 — toggle labels Worktrees|Agents, Agents mode excludes direct agents, and Collapse all is scoped", async () => {
+    const wt = makeWorktree({ id: "wt-1" });
+    const wtSess = makeSession({ id: "wt-sess", name: "WT Agent", worktreeId: "wt-1", state: "working" });
+    const direct = makeSession({ id: "d1", name: "Direct One", state: "waiting_for_human" });
+    seedServer({ sessions: [wtSess, direct], worktrees: [wt] });
+
+    renderTab({ sessions: [wtSess, direct], worktrees: [wt] });
+    expect(screen.getByRole("radio", { name: "Worktrees" })).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByRole("radio", { name: "Agents" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Collapse all worktrees" })).toBeInTheDocument();
+    // "Needs you" counts the Direct agents section (+1) as elsewhere.
+    const jumpBtn = screen.getByRole("button", { name: "0, and 1 elsewhere" });
+    const directBtn = screen.getByRole("button", { name: /Direct agents/i });
+    let scrolled = false;
+    directBtn.scrollIntoView = () => {
+      scrolled = true;
+    };
+    await userEvent.click(jumpBtn);
+    expect(scrolled).toBe(true);
+
+    // Switch to Agents mode: Collapse all hides, direct agents are not repeated in AgentsDashboardBody.
+    seedDashboardLayoutStore({ grouping: "agents", groupingStatus: "ready" });
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: "Collapse all worktrees" })).toBeNull();
+    });
+    expect(screen.getAllByRole("button", { name: /Direct One/ })).toHaveLength(1);
+  });
+
+  it("phone Overview keeps both Collapse all and Expand all buttons", () => {
+    const original = window.matchMedia;
+    window.matchMedia = ((query: string) => ({
+      matches: true,
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    })) as typeof window.matchMedia;
+    try {
+      const wt = makeWorktree({ id: "wt-1" });
+      const wtSess = makeSession({ id: "wt-sess", name: "WT Agent", worktreeId: "wt-1", state: "working" });
+      seedServer({ sessions: [wtSess], worktrees: [wt] });
+      renderTab({ sessions: [wtSess], worktrees: [wt] });
+      expect(screen.getByRole("button", { name: "Collapse all worktrees" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Expand all worktrees" })).toBeInTheDocument();
+    } finally {
+      window.matchMedia = original;
+    }
+  });
+
+  it("narrow Overview pane forces the list whatever was picked and hides the layout switch; a wide pane keeps the pick", () => {
+    const desc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
+    const wt = makeWorktree({ id: "wt-1" });
+    const wtSess = makeSession({ id: "wt-sess", name: "WT Agent", worktreeId: "wt-1", state: "working" });
+    localStorage.setItem("dashboard:view", "kanban");
+    try {
+      Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => 500 });
+      seedServer({ sessions: [wtSess], worktrees: [wt] });
+      renderTab({ sessions: [wtSess], worktrees: [wt] });
+      expect(screen.queryByRole("button", { name: /Switch to (list|kanban) layout/ })).toBeNull();
+      expect(document.querySelector(".dashboard-kanban")).toBeNull();
+      cleanup();
+
+      Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => 700 });
+      renderTab({ sessions: [wtSess], worktrees: [wt] });
+      expect(screen.getByRole("button", { name: "Switch to list layout" })).toBeInTheDocument();
+      expect(document.querySelector(".dashboard-kanban")).not.toBeNull();
+      // The stored pick was never overwritten by the forced list.
+      expect(localStorage.getItem("dashboard:view")).toBe("kanban");
+    } finally {
+      if (desc) Object.defineProperty(HTMLElement.prototype, "clientWidth", desc);
+      else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth;
+      localStorage.removeItem("dashboard:view");
+    }
+  });
+
+  it("offline: the grouping radiogroup is titled Offline with both radios disabled; online has no title", () => {
+    renderTab({ sessions: [], worktrees: [] });
+    expect(screen.getByRole("radiogroup", { name: "Group dashboard by" })).not.toHaveAttribute("title");
+    act(() => seedDashboardLayoutStore({ online: false }));
+    const group = screen.getByRole("radiogroup", { name: "Group dashboard by" });
+    expect(group).toHaveAttribute("title", "Offline");
+    for (const r of within(group).getAllByRole("radio")) expect(r).toBeDisabled();
+  });
+
+  it("Phase 4 — failed chevron PUT shows DashboardPrefsToast in ProjectHomeTab", async () => {
+    const wt = makeWorktree({ id: "wt-1" });
+    const wtSess = makeSession({ id: "wt-sess", name: "WT Agent", worktreeId: "wt-1", state: "working" });
+    seedServer({ sessions: [wtSess], worktrees: [wt] });
+
+    const api = createMockApi();
+    vi.spyOn(api, "putDashboardLayout").mockRejectedValue(new Error("boom"));
+    _bindDashboardLayoutApi(api);
+    render(
+      <ProjectHomeTab api={api} project={makeProject()} sessions={[wtSess]} worktrees={[wt]} onOpenAgent={vi.fn()} />,
+    );
+
+    await userEvent.click(screen.getByRole("button", { name: "Collapse worktree wt-1" }));
+    await waitFor(() =>
+      expect(screen.getByRole("status")).toHaveTextContent("Could not save the dashboard layout"),
+    );
   });
 });

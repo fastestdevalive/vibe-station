@@ -94,6 +94,20 @@ describe("StreamingMarkdown (4.T3)", () => {
   });
 });
 
+describe("StreamingMarkdown wide blocks share ScrollRegion", () => {
+  it("wraps code blocks and tables in the one ScrollRegion", () => {
+    const { container } = render(
+      <StreamingMarkdown source={"```ts\nconst a = 1;\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |\n"} />,
+    );
+    const code = screen.getByRole("region", { name: /^Code block/ });
+    expect(code.closest(".scroll-region")).not.toBeNull();
+    expect(code.querySelector("pre")).not.toBeNull();
+    const table = screen.getByRole("region", { name: "Table" });
+    expect(table.querySelector("table")).not.toBeNull();
+    expect(container.querySelectorAll(".scroll-region__fade--end").length).toBe(2);
+  });
+});
+
 describe("StreamingMarkdown renderHtml (4.T2)", () => {
   it("renders a closed html fence as a sandboxed iframe when renderHtml is true", () => {
     const { container } = render(

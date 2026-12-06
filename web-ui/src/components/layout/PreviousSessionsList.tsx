@@ -41,7 +41,7 @@ export interface PreviousSessionsListProps {
 
 /**
  * The Previous sessions body, shared by the tab-strip popover
- * (`PreviousSessionsMenu`) and the pane-scoped dialog (`PaneDialogHost`).
+ * (`ChatOptionsButton`) and the pane-scoped dialog (`PaneDialogHost`).
  *
  * Each entry shows the predecessor's CLI chip, whether it was switched away
  * from or started fresh (compared against the successor's MODE, Decision 2),

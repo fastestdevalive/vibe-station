@@ -478,9 +478,9 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
-  padding: var(--space-2) var(--space-3);
+  padding: var(--space-2) 6px var(--space-2) 12px;
   border: var(--border-width) solid var(--border-default);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-lg);
   background: var(--bg-secondary);
   font-size: var(--font-size-sm);
   color: var(--fg-primary);
@@ -494,11 +494,13 @@
   border-color: var(--border-strong);
 }
 
+/* ONE banner design everywhere (Rich Chat, Terminal, phone): the Terminal
+ * agent's strip-side banner is the same card in its short form (no hint). */
 .account-banner--compact {
-  padding: var(--space-1) var(--space-2);
-  font-size: var(--font-size-xs);
-  border-radius: 0;
-  border-width: 0 0 var(--border-width) 0;
+  margin: var(--space-1) var(--space-2);
+}
+.account-banner--compact .account-banner__hint {
+  display: none;
 }
 
 .account-banner__text {
@@ -510,7 +512,7 @@
 }
 
 .account-banner__hint {
-  font-size: var(--font-size-xs);
+  font-size: var(--font-size-sm);
   color: var(--fg-muted);
 }
 
@@ -1065,7 +1067,7 @@
   background: var(--bg-tertiary);
   border: var(--border-width) solid var(--border-default);
   color: var(--fg-secondary);
-  font-size: 8px;
+  font-size: calc(var(--font-size-xs) * 0.75);
   font-weight: var(--font-weight-medium);
   line-height: 1;
   letter-spacing: 0;
@@ -1085,7 +1087,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: var(--fs-ui);
+  font-size: var(--font-size-base);
   font-weight: var(--font-weight-medium);
   color: var(--fg-primary);
 }
@@ -1148,7 +1150,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: var(--fs-meta);
+  font-size: var(--font-size-sm);
   line-height: var(--lh-meta);
   color: var(--fg-muted);
 }
@@ -1156,7 +1158,7 @@
 .account-chip__state {
   flex: none;
   align-self: flex-start;
-  font-size: var(--fs-meta);
+  font-size: var(--font-size-sm);
   line-height: var(--account-band, var(--space-6));
   color: var(--fg-muted);
 }
@@ -1172,7 +1174,7 @@
   display: inline-flex;
   align-items: center;
   min-height: var(--account-band, var(--space-6));
-  font-size: var(--fs-meta);
+  font-size: var(--font-size-sm);
   color: var(--fg-muted);
 }
 
@@ -1189,7 +1191,7 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
-  font-size: var(--fs-meta);
+  font-size: var(--font-size-sm);
   line-height: var(--lh-meta);
   color: var(--fg-muted);
 }
@@ -1221,4 +1223,91 @@
 .account-meter__pct {
   min-width: 3ch;
   font-variant-numeric: tabular-nums;
+}
+
+/* ── Composer account mark + compact switch menu (plan Decision 13) ───────── */
+
+/* The trigger is the monogram alone: a >= 28px button, 44px on phones. */
+.session-account__btn--mark {
+  justify-content: center;
+  width: 28px;
+  min-width: 28px;
+  height: 28px;
+  padding: 0;
+}
+
+/* Doubled class: must outrank `.chat-composer__toolbar .session-account__btn { height: auto }`
+   in chat.css regardless of stylesheet order. */
+.chat-composer__toolbar .session-account__btn.session-account__btn--mark {
+  width: 28px;
+  min-width: 28px;
+  height: 28px;
+  padding: 0;
+}
+
+.account-menu--compact {
+  width: 240px;
+  min-width: 0;
+  max-width: calc(100vw - 2 * var(--space-3));
+}
+
+.account-menu--compact .account-menu__row {
+  min-height: 36px;
+  padding-block: var(--space-1);
+}
+
+.account-menu__footer {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border-top: var(--border-width) solid var(--border-subtle);
+  font-size: var(--font-size-xs);
+  color: var(--fg-muted);
+}
+
+.account-menu__switch {
+  display: block;
+  width: calc(100% - 2 * var(--space-3));
+  margin: var(--space-1) var(--space-3) var(--space-2);
+}
+
+@media (max-width: 768px) {
+  .session-account__btn--mark,
+  .chat-composer__toolbar .session-account__btn--mark {
+    width: var(--h-touch);
+    min-width: var(--h-touch);
+    height: var(--h-touch);
+    min-height: var(--h-touch);
+  }
+
+  .account-menu--compact {
+    width: auto;
+  }
+
+  .account-menu--compact .account-menu__row,
+  .account-menu__switch {
+    min-height: var(--h-touch);
+  }
+}
+
+/* Phone: the short form (board .bnr.cpt): one ellipsised line, no hint, the
+ * buttons at the end. Width query only. */
+@media (max-width: 640px) {
+  .account-banner {
+    flex-wrap: nowrap;
+  }
+  .account-banner__hint {
+    display: none;
+  }
+  .account-banner__text {
+    flex: 1 1 auto;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .account-banner__actions {
+    flex: none;
+    flex-wrap: nowrap;
+    margin-left: auto;
+  }
 }

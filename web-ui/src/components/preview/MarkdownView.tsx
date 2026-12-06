@@ -1,9 +1,9 @@
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown, { defaultUrlTransform, type UrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeHighlight from "rehype-highlight";
 import type { ComponentPropsWithoutRef, ReactNode } from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CodeBlock } from "./CodeBlock";
+import { CodeBlock, type WideScroller } from "./CodeBlock";
 import { ImageZoomOverlay } from "./ImageZoomOverlay";
 import { resolveImagePath } from "@/lib/imageFile";
 import type { ApiInstance } from "@/api";
@@ -163,6 +163,10 @@ function MarkdownImage({ src, alt, api, worktreeId, scope, fileDir, external = f
   );
 }
 
+/** Default sanitising, except `data:image/*` on an image `src` (a chat image the agent inlined). */
+const chatUrlTransform: UrlTransform = (url, key, node) =>
+  key === "src" && node.tagName === "img" && /^data:image\//i.test(url) ? url : defaultUrlTransform(url);
+
 interface MarkdownViewProps {
   source: string;
   api?: ApiInstance | null;
@@ -181,9 +185,16 @@ interface MarkdownViewProps {
   commentSource?: { startLine: number };
   /** Optional find highlight context (terms + anchor key prefix) */
   find?: { terms: string[]; keyPrefix: string };
+  /**
+   * Opt-in image renderer (the Rich Chat transcript). Must be referentially stable. When set, `data:image/*`
+   * image sources survive react-markdown's URL transform; every other URL keeps the default sanitising.
+   */
+  renderImage?: (p: { src?: string; alt?: string }) => ReactNode;
+  /** Optional scroller for wide blocks (code, tables). The chat passes its `ScrollRegion`; the file preview omits it. */
+  scroller?: WideScroller;
 }
 
-export function MarkdownView({ source, api = null, worktreeId = null, scope = "worktree", filePath = null, external = false, commentSource, find }: MarkdownViewProps) {
+export function MarkdownView({ source, api = null, worktreeId = null, scope = "worktree", filePath = null, external = false, commentSource, find, scroller: Scroller, renderImage }: MarkdownViewProps) {
   const cs = useCommentSurface();
   const startLine = commentSource?.startLine;
   const commentsOn = startLine != null && !!cs && cs.enabled && (filePath === cs.path || filePath?.endsWith(`/${cs.path}`) === true);
@@ -237,12 +248,24 @@ export function MarkdownView({ source, api = null, worktreeId = null, scope = "w
 
   const markdownComponents = useMemo(() => ({
     pre({ children }: { children?: ReactNode }) {
-      return <CodeBlock>{children}</CodeBlock>;
+      return <CodeBlock scroller={Scroller}>{children}</CodeBlock>;
     },
+    ...(Scroller
+      ? {
+          table({ children }: { children?: ReactNode }) {
+            return (
+              <Scroller label="Table" className="scroll-region--md">
+                <table>{children}</table>
+              </Scroller>
+            );
+          },
+        }
+      : {}),
     code({ className, children, ...props }: ComponentPropsWithoutRef<"code">) {
       return <code className={className} {...props}>{children}</code>;
     },
     img({ src, alt }: ComponentPropsWithoutRef<"img">) {
+      if (renderImage) return <>{renderImage({ src, alt })}</>;
       return <MarkdownImage src={src} alt={alt} api={api} worktreeId={worktreeId} scope={scope} fileDir={fileDir} external={external} />;
     },
     ...(external
@@ -256,7 +279,7 @@ export function MarkdownView({ source, api = null, worktreeId = null, scope = "w
           },
         }
       : {}),
-  }), [api, worktreeId, scope, fileDir, external, rowsByPath]);
+  }), [api, worktreeId, scope, fileDir, external, rowsByPath, Scroller, renderImage]);
 
   return (
     <div className="workspace-markdown-preview" ref={hostRef}>
@@ -264,6 +287,7 @@ export function MarkdownView({ source, api = null, worktreeId = null, scope = "w
         remarkPlugins={[remarkGfm]}
         rehypePlugins={rehypePlugins}
         components={markdownComponents}
+        {...(renderImage ? { urlTransform: chatUrlTransform } : {})}
       >
         {source}
       </ReactMarkdown>

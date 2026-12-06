@@ -796,6 +796,62 @@ const SHOTS = [
       return clip;
     },
   },
+  // ── v0.0.10-beta ──
+  {
+    release: "v0.0.10-beta",
+    file: "01-plan-tray.png",
+    title: "plan",
+    async run(browser) {
+      // The seeded "Rate limiting" agent (napi-2-m) is a real working Rich Chat session with a stored plan (3 of 7, one
+      // running) and edit diffs; the sandbox's dev-keep-working build keeps it working, so Stop and Send both show.
+      const { ctx, page } = await openApp(browser, { path: "/worktree/napi-2", theme: LIGHT, hideTools: true });
+      const plan = page.locator(".plan-tray").first();
+      await plan.waitFor({ timeout: 30_000 });
+      await page.locator(".chat-stop-btn").first().waitFor();
+      if ((await page.locator(".plan-list").count()) === 0) await plan.locator(".chat-dock-row__head, .chat-dock-row__button").first().click();
+      await page.locator(".plan-list").first().waitFor();
+      await page.mouse.move(5, 400);
+      await page.waitForTimeout(1200);
+      if (process.env.FULL) await page.screenshot({ path: join(RAW_DIR, `full-${this.file}`) });
+      // The centred chat column: from the last edit block's (sticky) header down to the composer's hint line.
+      const pane = await box(page.locator(".agent-pane-slot").first());
+      const head = await box(page.locator(".file-edit__header-row").last());
+      const dock = await box(page.locator(".chat-dock").first());
+      const c = await box(page.locator(".chat-composer").first());
+      const top = Math.max(pane.y + 1, head.y + 1); // the header is sticky: rows scrolled under it must not peek above
+      const x = Math.min(dock.x, c.x) - 24;
+      const right = Math.max(dock.x + dock.width, c.x + c.width) + 24;
+      const clip = inView({ x, y: top, width: right - x, height: c.y + c.height + 2 - top });
+      await page.screenshot({ path: join(RAW_DIR, this.file), clip });
+      await closeCtx(ctx);
+      return clip;
+    },
+  },
+  {
+    release: "v0.0.10-beta",
+    file: "02-vcs-submodules.png",
+    title: "source control",
+    async run(browser) {
+      // napi-5 (chore/bump) in a THROWAWAY sandbox, prepared by hand inside the container: main gained three
+      // submodules, the branch bumped two of them and left an uncommitted file in one. Nothing is mocked.
+      const { ctx, page } = await openApp(browser, { path: "/worktree/napi-5", theme: LIGHT });
+      await page.getByRole("button", { name: "Version Control" }).first().click();
+      await page.locator(".vcs-submodules__list").first().waitFor({ timeout: 30_000 });
+      await page.mouse.move(5, 400);
+      await page.waitForTimeout(1500);
+      if (process.env.FULL) await page.screenshot({ path: join(RAW_DIR, `full-${this.file}`) });
+      // The tools pane (empty content column + the docked commit list with its submodules), from the top bar down to
+      // just below the "Pick a commit" empty state.
+      const pane = await box(page.locator(".agent-pane-slot").first());
+      const list = await box(page.locator(".vcs-submodules__list").first());
+      const empty = await box(page.locator(".vcs-empty__hint").first());
+      const x = pane.x + pane.width + 2;
+      const clip = inView({ x, y: 0, width: VIEW.w - x, height: Math.max(list.y + list.height, empty.y + empty.height) + 36 });
+      await page.screenshot({ path: join(RAW_DIR, this.file), clip });
+      await closeCtx(ctx);
+      return clip;
+    },
+  },
   {
     release: "v0.0.4-beta",
     file: "01-start-fresh.png",

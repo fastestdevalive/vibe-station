@@ -59,6 +59,8 @@ pub struct TranscriptMeta {
     pub model: Option<String>,
     pub usage: Option<vst_types::UsageInfo>,
     pub commands: Option<Vec<vst_types::Command>>,
+    /// Derived plan projection (`vst_types::plan_projection`); filled by `last_meta`.
+    pub plan: Option<vst_types::SessionPlan>,
 }
 
 /// A bounded backward window plus its keyset cursor.
@@ -102,6 +104,7 @@ fn kind_str(kind: NormalizedEventKind) -> &'static str {
         NormalizedEventKind::MessageGenerated => "message_generated",
         NormalizedEventKind::SessionBreak => "session_break",
         NormalizedEventKind::TaskSignal => "task_signal",
+        NormalizedEventKind::Plan => "plan",
     }
 }
 
@@ -810,6 +813,10 @@ impl TranscriptStore {
         let mut have_model = false;
         let mut have_usage = false;
         let mut have_commands = false;
+        // Newest top-level plan row wins; no plan is looked for past the first
+        // (newest) live session break, and a clear row yields `None`.
+        let mut plan_done = false;
+        let mut plan_seq: Option<i64> = None;
         let rows: Vec<(i64, String)> = (|| -> rusqlite::Result<Vec<(i64, String)>> {
             let mut stmt = self.conn.prepare(
                 "SELECT seq, payload FROM message WHERE session_id = ?1 AND superseded = 0 ORDER BY seq DESC",
@@ -839,9 +846,24 @@ impl TranscriptStore {
                 meta.commands = ev.commands.clone();
                 have_commands = true;
             }
-            if have_model && have_usage && have_commands {
+            if !plan_done {
+                if ev.kind == NormalizedEventKind::SessionBreak {
+                    plan_done = true;
+                } else if let Some(projected) = vst_types::plan_projection(&ev) {
+                    meta.plan = projected;
+                    plan_seq = Some(*seq);
+                    plan_done = true;
+                }
+            }
+            if have_model && have_usage && have_commands && plan_done {
                 break;
             }
+        }
+        if let (Some(plan), Some(seq)) = (meta.plan.as_mut(), plan_seq) {
+            plan.turns_since_plan = self
+                .top_level_user_turns_after(seq)
+                .map(|n| n.clamp(0, u32::MAX as i64) as u32)
+                .unwrap_or(0);
         }
         meta
     }
