@@ -1,6 +1,6 @@
 //! Local CPU inference using sherpa-onnx's Moonshine and Silero VAD APIs.
 //! Paths must refer to artifacts verified by the model pack loader before use.
-use crate::{EngineFuture, Health, Transcript, VoiceEngine, MAX_AUDIO_BYTES};
+use crate::{tts::PiperEngine, EngineFuture, Health, Transcript, VoiceEngine, MAX_AUDIO_BYTES};
 use sherpa_onnx::{
     OfflineRecognizer, OfflineRecognizerConfig, VadModelConfig, VoiceActivityDetector,
 };
@@ -38,6 +38,7 @@ pub struct OnnxEngine {
     model_id: String,
     manifest_id: String,
     gate: Arc<tokio::sync::Semaphore>,
+    piper: Option<Arc<PiperEngine>>,
 }
 fn path(path: &std::path::Path) -> Result<String, String> {
     if !path.is_file() {
@@ -98,7 +99,14 @@ impl OnnxEngine {
             model_id: config.model_id,
             manifest_id: config.manifest_id,
             gate: Arc::new(tokio::sync::Semaphore::new(1)),
+            piper: None,
         })
+    }
+    /// Enable short status synthesis with a validated Piper model.
+    #[must_use]
+    pub fn with_piper(mut self, piper: PiperEngine) -> Self {
+        self.piper = Some(Arc::new(piper));
+        self
     }
 }
 const SAMPLE_RATE: usize = 16_000;
@@ -197,8 +205,19 @@ impl VoiceEngine for OnnxEngine {
             .map_err(|_| "inference task failed".to_owned())?
         })
     }
-    fn speak(&self, _: String) -> EngineFuture<'_, Vec<u8>> {
-        Box::pin(async { Err("speech synthesis is not configured".into()) })
+    fn speak(&self, text: String) -> EngineFuture<'_, Vec<u8>> {
+        let piper = self.piper.clone();
+        let permit = Arc::clone(&self.gate).try_acquire_owned();
+        Box::pin(async move {
+            let piper = piper.ok_or("speech synthesis is not configured")?;
+            let permit = permit.map_err(|_| "voice engine busy")?;
+            tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                piper.generate(&text)
+            })
+            .await
+            .map_err(|_| "speech synthesis task failed".to_owned())?
+        })
     }
 }
 

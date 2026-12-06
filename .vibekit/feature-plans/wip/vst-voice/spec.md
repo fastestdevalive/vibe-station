@@ -7,7 +7,7 @@
 | GET /voice/health | JSON with `ok` and `models_loaded` booleans and opaque `manifest_id` string. Both booleans must be true before recording. |
 | POST /voice/transcribe | JSON `{audio_b64: string}` containing mono signed PCM16LE at 16 kHz, without a WAV header. Returns `{text: string, confidence: number or null, model_id: string, is_draft: true}`. |
 | GET /voice/stream | WebSocket binary Opus frames in, JSON partial, final and error events out. Reserved until supported. |
-| POST /voice/speak | JSON `{text: string}` and an `audio/wav` response for bounded status phrases. |
+| POST /voice/speak | JSON `{text: string}` up to 512 UTF-8 bytes and an `audio/wav` response for short status phrases. |
 
 - Clamp confidence to the range 0–1 only for models with a supported score. Report the lowest chunk score when all chunks provide one.
 - Reject oversized payloads and utterances, invalid base64 and odd-length PCM. Empty transcription leaves the draft unchanged.
@@ -33,7 +33,25 @@
 - The 16.7-second sample returned 48 words in 1.65 seconds with its beginning and ending present. Accuracy parity and the 800 ms target remain open.
 - Readiness and inference succeeded with model downloads routed through an unreachable proxy after the cache was populated.
 - The upstream Moonshine Tiny Streaming distribution uses ORT artifacts. Preserve ONNX-only production weights while evaluating a compatible export.
-- Piper synthesis still needs a compatible phonemizer with sherpa-onnx 2.0.3. The inspected upstream Lessac low ONNX artifact is about 63 MB, so recompute the base-pack budget when choosing the production voice.
+- The opt-in Piper development pack uses sherpa-onnx’s English lexicon frontend and downloads a 63 MB ONNX model plus a 6.3 MB lexicon. Recompute the base-pack budget before choosing the production voice.
 
 - The pause-aware backend kept empty silence and returned 47 words from the 16.7-second sample in 847 ms on one repeat. This is a smoke measurement.
 - The workspace suite stopped at vst-diff::tests::one_megabyte_file_still_trims. The same test failed from the PR base, 83ae60c8, and the focused voice tests passed.
+
+
+## Phase 2 comparison
+
+- Loopback HTTP on the development Linux host, with verified cached weights and downloads disabled.
+- The command fixture was generated with Piper. The speech samples were human recordings from the Moonshine publisher.
+- Word edits are insertions, deletions and substitutions after case and punctuation normalization.
+
+| Fixture | Moonshine Tiny v1 | Zipformer INT8 |
+|---|---|---|
+| 10 seconds of silence | Empty, 114 ms | Empty, 110 ms |
+| Three-word synthetic command | 0 edits, 70 ms | 3 edits, 170 ms |
+| 18-word recording | 0 edits, 349 ms | 1 edit, 733 ms |
+| 48-word, 16.7-second recording | 3 edits, 900 ms | 2 edits, 2.14 s |
+| Piper short status WAV | 230 ms | 188 ms |
+
+- A second Tiny v1 run took 64 ms and substituted “filling” for “failing” on a newly synthesized command. The long recording took 886 ms with 3 edits and preserved its final words.
+- Keep Moonshine Tiny v1 available for development. Zipformer work is deferred. The production streaming ONNX export, project hotwords and browser streaming remain open.

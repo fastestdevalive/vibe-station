@@ -33,10 +33,12 @@ fn configured_engine() -> Result<Arc<dyn VoiceEngine>, Box<dyn std::error::Error
     {
         let cache = std::env::var_os("VST_VOICE_CACHE")
             .ok_or("VST_VOICE_CACHE must point to a dedicated model cache directory")?;
-        Ok(Arc::new(models::load(
-            std::path::Path::new(&manifest),
-            std::path::Path::new(&cache),
-        )?))
+        let cache = std::path::Path::new(&cache);
+        let mut engine = models::load(std::path::Path::new(&manifest), cache)?;
+        if let Some(piper) = std::env::var_os("VST_VOICE_PIPER_MANIFEST") {
+            engine = engine.with_piper(models::load_piper(std::path::Path::new(&piper), cache)?);
+        }
+        Ok(Arc::new(engine))
     }
     #[cfg(not(feature = "onnx"))]
     {

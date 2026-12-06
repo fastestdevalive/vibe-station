@@ -5,7 +5,7 @@ use reqwest::{
     StatusCode,
 };
 use std::{
-    fs::{self, OpenOptions},
+    fs::{self, File, OpenOptions},
     io,
     path::{Path, PathBuf},
     time::Duration,
@@ -14,6 +14,7 @@ use vst_voice::{
     loader::{self, Response, Transport},
     model::Manifest,
     onnx::{Moonshine, OnnxConfig, OnnxEngine},
+    tts::{PiperConfig, PiperEngine},
 };
 
 struct Https(Client);
@@ -48,57 +49,96 @@ impl Transport for Https {
     }
 }
 
-pub fn load(manifest_path: &Path, cache: &Path) -> Result<OnnxEngine, Box<dyn std::error::Error>> {
-    let manifest = Manifest::parse(&fs::read_to_string(manifest_path)?)?;
-    let manifest_id = manifest
-        .manifest_id
-        .ok_or("model manifest requires manifest_id")?;
-    let model_id = manifest
-        .model_id
-        .ok_or("model manifest requires model_id")?;
-    fs::create_dir_all(cache)?;
-    let lock = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(cache.join(".download.lock"))?;
-    lock.try_lock_exclusive()
-        .map_err(|error| io::Error::other(format!("model cache is busy: {error}")))?;
-    let transport = Https(
-        Client::builder()
-            .https_only(true)
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(600))
-            .build()?,
-    );
-    let path = |name| -> io::Result<PathBuf> {
-        let file = manifest
+struct CachedPack<'a> {
+    manifest: Manifest,
+    cache: &'a Path,
+    transport: Https,
+    _lock: File,
+}
+
+impl<'a> CachedPack<'a> {
+    fn open(manifest_path: &Path, cache: &'a Path) -> Result<Self, Box<dyn std::error::Error>> {
+        let manifest = Manifest::parse(&fs::read_to_string(manifest_path)?)?;
+        fs::create_dir_all(cache)?;
+        let lock = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(cache.join(".download.lock"))?;
+        lock.try_lock_exclusive()
+            .map_err(|error| io::Error::other(format!("model cache is busy: {error}")))?;
+        let transport = Https(
+            Client::builder()
+                .https_only(true)
+                .connect_timeout(Duration::from_secs(10))
+                .timeout(Duration::from_secs(600))
+                .build()?,
+        );
+        Ok(Self {
+            manifest,
+            cache,
+            transport,
+            _lock: lock,
+        })
+    }
+
+    fn file(&self, name: &str) -> io::Result<PathBuf> {
+        let file = self
+            .manifest
             .files
             .iter()
             .find(|file| file.name == name)
             .ok_or_else(|| io::Error::other(format!("missing model file {name}")))?;
-        loader::load(cache, file, &transport)
-    };
-    let moonshine = match manifest.moonshine_version {
+        loader::load(self.cache, file, &self.transport)
+    }
+}
+
+pub fn load(manifest_path: &Path, cache: &Path) -> Result<OnnxEngine, Box<dyn std::error::Error>> {
+    let pack = CachedPack::open(manifest_path, cache)?;
+    let manifest_id = pack
+        .manifest
+        .manifest_id
+        .clone()
+        .ok_or("model manifest requires manifest_id")?;
+    let model_id = pack
+        .manifest
+        .model_id
+        .clone()
+        .ok_or("model manifest requires model_id")?;
+    let moonshine = match pack.manifest.moonshine_version {
         Some(1) => Moonshine::V1 {
-            preprocessor: path("preprocessor.onnx")?,
-            encoder: path("encoder.onnx")?,
-            cached_decoder: path("cached_decoder.onnx")?,
-            uncached_decoder: path("uncached_decoder.onnx")?,
+            preprocessor: pack.file("preprocessor.onnx")?,
+            encoder: pack.file("encoder.onnx")?,
+            cached_decoder: pack.file("cached_decoder.onnx")?,
+            uncached_decoder: pack.file("uncached_decoder.onnx")?,
         },
         Some(2) => Moonshine::V2 {
-            encoder: path("encoder.onnx")?,
-            merged_decoder: path("decoder.onnx")?,
+            encoder: pack.file("encoder.onnx")?,
+            merged_decoder: pack.file("decoder.onnx")?,
         },
         _ => return Err("unsupported or missing moonshine_version".into()),
     };
     let config = OnnxConfig {
         moonshine,
-        tokens: path("tokens.txt")?,
-        vad: path("vad.onnx")?,
+        tokens: pack.file("tokens.txt")?,
+        vad: pack.file("vad.onnx")?,
         model_id,
         manifest_id,
     };
-    drop(lock);
+    drop(pack);
     Ok(OnnxEngine::new(config)?)
+}
+
+pub fn load_piper(
+    manifest_path: &Path,
+    cache: &Path,
+) -> Result<PiperEngine, Box<dyn std::error::Error>> {
+    let pack = CachedPack::open(manifest_path, cache)?;
+    let config = PiperConfig {
+        model: pack.file("model.onnx")?,
+        tokens: pack.file("tokens.txt")?,
+        lexicon: pack.file("lexicon-en-us.txt")?,
+    };
+    drop(pack);
+    Ok(PiperEngine::new(&config)?)
 }

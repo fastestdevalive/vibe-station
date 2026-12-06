@@ -3,6 +3,8 @@ pub mod loader;
 pub mod model;
 #[cfg(feature = "onnx")]
 pub mod onnx;
+#[cfg(feature = "onnx")]
+pub mod tts;
 
 use axum::{
     body::Body,
@@ -18,6 +20,7 @@ use std::{future::Future, net::SocketAddr, pin::Pin, sync::Arc, time::Duration};
 
 pub const MAX_AUDIO_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_TEXT_BYTES: usize = 16 * 1024;
+const MAX_SPEAK_BYTES: usize = 512;
 pub const MAX_WAV_BYTES: usize = 8 * 1024 * 1024;
 const MAX_AUDIO_BASE64_BYTES: usize = MAX_AUDIO_BYTES.div_ceil(3) * 4;
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -102,7 +105,7 @@ async fn speak(
     if !engine.health().models_loaded {
         return error(StatusCode::SERVICE_UNAVAILABLE, "voice models unavailable");
     }
-    if req.text.trim().is_empty() || req.text.len() > MAX_TEXT_BYTES {
+    if req.text.trim().is_empty() || req.text.len() > MAX_SPEAK_BYTES || req.text.contains('\0') {
         return error(StatusCode::BAD_REQUEST, "invalid text");
     }
     match tokio::time::timeout(TIMEOUT, engine.speak(req.text)).await {

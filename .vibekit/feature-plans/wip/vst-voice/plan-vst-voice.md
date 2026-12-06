@@ -107,7 +107,7 @@ flowchart LR
 | Item | Acceptance decision |
 |---|---|
 | Production streaming weights | Select a verified ONNX export or approve a temporary ONNX model before setting a default. |
-| Piper | Verify a compatible phonemizer and actual model size before accepting the pack. |
+| Piper | Validate status vocabulary coverage and recompute the production pack size. |
 | Latency and long dictation | Measure against the target on reference hardware with command and bug-report fixtures. |
 
 ## Implementation Phases
@@ -127,14 +127,17 @@ flowchart LR
 ### Phase 2 — Production inference
 
 - [ ] **2.1** Verify and pin the production Silero, Moonshine Streaming and Piper pack.
-- [ ] **2.2** Implement native streaming, per-stream vocabulary and status synthesis.
+- [x] **2.2a** Verify the development Piper Lessac Low manifest and short status synthesis.
+- [x] **2.2b** Compare Moonshine Tiny v1 with an exploratory English Zipformer candidate.
+- [ ] **2.2c** Verify the production native streaming model and per-stream project vocabulary.
 - [x] **2.3** Prefer a quiet boundary between five and eight seconds when VAD emits a long speech segment.
 - [ ] **2.4** Validate confidence aggregation and punctuation across chunks.
 
 **Verify Phase 2**
 
 - [ ] **2.T1** Check short and long latency, dictation accuracy, accent, noise and domain terms.
-- [ ] **2.T2** Check partials, final ordering and spoken status on the reference desktop.
+- [ ] **2.T2** Check production partials, final ordering and spoken status on the reference desktop.
+- [x] **2.T3** Smoke Moonshine Tiny v1 and Piper through loopback using verified cached artifacts.
 
 ### Phase 3 — Composer and phone
 
@@ -179,5 +182,6 @@ flowchart LR
 | `rust/vst-voice/src/bin_support/models.rs` | New | 1.2 | Own HTTPS range requests and cache locking. |
 | `rust/vst-voice/data/models.toml` | New | 1.3 | Pin the development-only Tiny INT8 and Silero artifacts. |
 | `rust/vst-voice/src/onnx.rs` | New | 1.3, 2.2 | Own recognizer and VAD state and serialize inference. |
+| `rust/vst-voice/src/tts.rs`, `rust/vst-voice/data/piper-dev.toml` | New | 2.2a | Verify and synthesize short status messages. |
 | `rust/vst-daemon/src/server.rs` | Modified | 3.1 | Mount the future voice forwarding routes through existing auth. |
 | `web-ui/src/components/chat/Composer.tsx` | Modified | 3.2 | Mount the future voice draft controls. |
