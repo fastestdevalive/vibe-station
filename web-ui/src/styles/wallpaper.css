@@ -161,6 +161,47 @@
 :root[data-wallpaper="on"] .dashboard-card--project:hover {
   background: color-mix(in srgb, var(--bg-hover) var(--wp-card-alpha), transparent);
 }
+:root[data-wallpaper="on"] .wcard {
+  background: color-mix(in srgb, var(--bg-card) var(--wp-card-alpha), transparent);
+  text-shadow: none;
+}
+:root[data-wallpaper="on"] .wcard:hover {
+  background: color-mix(in srgb, var(--bg-elevated) var(--wp-card-alpha), transparent);
+}
+:root[data-wallpaper="on"] .wcard--project .wcard__head {
+  background: color-mix(in srgb, var(--fg-primary) 6%, transparent);
+}
+:root[data-wallpaper="on"] .wcard__time,
+:root[data-wallpaper="on"] .wcard__path,
+:root[data-wallpaper="on"] .wcard__word,
+:root[data-wallpaper="on"] .wcard__more {
+  color: var(--fg-secondary);
+}
+:root[data-wallpaper="on"] .wcard__chev:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--fg-primary) 10%, transparent);
+}
+:root[data-wallpaper="on"] .dsec {
+  background: color-mix(in srgb, var(--bg-primary) var(--wp-card-alpha), transparent);
+  backdrop-filter: blur(var(--wp-blur-chrome));
+  -webkit-backdrop-filter: blur(var(--wp-blur-chrome));
+  text-shadow: none;
+}
+:root[data-wallpaper="on"] .dashboard-panel,
+:root[data-wallpaper="on"] .project-home-scroll {
+  background: transparent;
+}
+:root[data-wallpaper="on"] .dashboard-kanban__col-title,
+:root[data-wallpaper="on"] .dashboard-section__label,
+:root[data-wallpaper="on"] .wbody__elsewhere,
+:root[data-wallpaper="on"] .wbody__empty,
+:root[data-wallpaper="on"] .dashboard-empty,
+:root[data-wallpaper="on"] .dashboard-header__wordmark {
+  color: var(--fg-secondary);
+  text-shadow: var(--wp-text-halo);
+}
+:root[data-wallpaper="on"] .wbody__elsewhere:hover {
+  color: var(--fg-primary);
+}
 
 /* Tools pane: the frame and the empty file viewer let the image through; the
    docked list side (Files tree, VCS commit list) is ONE chrome-alpha surface with

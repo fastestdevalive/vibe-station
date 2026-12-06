@@ -21,6 +21,7 @@ import { AttachmentChip } from "@/components/chat/AttachmentChip";
 import { AttachmentPicker } from "@/components/chat/AttachmentPicker";
 import { TabsStrip } from "@/components/layout/TabsStrip";
 import { useServerSync } from "@/hooks/useServerSync";
+import { useDashboardLayoutSync } from "@/hooks/useDashboardLayoutSync";
 import { DraftComposer } from "@/components/draft/DraftComposer";
 import { DashboardPanel } from "@/components/layout/DashboardPanel";
 import { SessionChip } from "@/components/layout/SessionChip";
@@ -495,6 +496,7 @@ function DashboardScene() {
     return a;
   }, []);
   useServerSync(api);
+  useDashboardLayoutSync(api);
   return (
     <BrowserRouter>
       <div style={{ width: "100%", maxWidth: 1200 }}>

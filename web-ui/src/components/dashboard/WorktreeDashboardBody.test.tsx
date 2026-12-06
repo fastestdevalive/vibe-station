@@ -4,6 +4,12 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it } from "vitest";
+import {
+  resetDashboardLayoutStore,
+  seedDashboardLayoutStore,
+  useDashboardLayoutStore,
+} from "@/store/dashboardLayoutStore";
+import { CollapseAllButtons } from "./CollapseAllButtons";
 import { createMockApi } from "@/api/mock";
 import type { Project, Session, Worktree } from "@/api/types";
 import { useServerStore } from "@/hooks/useServerStore";
@@ -64,6 +70,7 @@ const titles = (root: HTMLElement) =>
 
 describe("WorktreeDashboardBody", () => {
   beforeEach(() => {
+    resetDashboardLayoutStore();
     useServerStore.setState({ projects: [], worktrees: [], sessions: [], loaded: false });
     useWorkspaceStore.setState({ sessionStates: {} });
   });
@@ -77,7 +84,7 @@ describe("WorktreeDashboardBody", () => {
     const { container, rerender } = renderBody();
     const working = container.querySelector("section.dashboard-section")!;
     expect(within(working as HTMLElement).getByText("working")).toBeInTheDocument();
-    expect(titles(container)).toEqual(["feat/a", "Helper"]);
+    expect(titles(container)).toEqual(["feat/a", "Proj"]);
     expect(screen.queryByText("finished")).toBeNull();
     expect(screen.getByText("idle")).toBeInTheDocument();
 
@@ -115,7 +122,7 @@ describe("WorktreeDashboardBody", () => {
       sess("b", { worktreeId: "wt2", state: "waiting_for_human" }),
     ]);
     const { container } = renderBody();
-    const btn = screen.getByRole("button", { name: "1, and 1 in other columns" });
+    const btn = screen.getByRole("button", { name: "1, and 1 elsewhere" });
     const target = container.querySelector<HTMLElement>('[data-needs-you-elsewhere="true"]')!;
     expect(target).not.toBeNull();
     let scrolled = false;
@@ -130,7 +137,7 @@ describe("WorktreeDashboardBody", () => {
     seed([sess("b", { worktreeId: "wt2", state: "waiting_for_human" })]);
     renderBody();
     expect(screen.getByText("needs you")).toBeInTheDocument();
-    expect(screen.queryByText(/in other columns/)).toBeNull();
+    expect(screen.queryByText(/elsewhere/)).toBeNull();
   });
 
   it("hidden projects' cards are excluded; the projects section is DashboardPanel's, not the body's", () => {
@@ -195,5 +202,68 @@ describe("WorktreeDashboardBody", () => {
     renderBody();
     await userEvent.click(screen.getByRole("link", { name: "feat/a" }));
     expect(useWorkspaceStore.getState().activeWorktreeId).toBe("wt1");
+  });
+
+  it("collapses cards with chevrons hidden while loading, expands on ready, and shows all expanded when unsupported", () => {
+    seed([
+      sess("a", { worktreeId: "wt1", state: "working" }),
+      sess("d", { worktreeId: null, state: "idle" }),
+    ]);
+    // Loading (hasDoc: false) => worktree collapsed, chevron hidden, project card open.
+    const { container, rerender } = renderBody();
+    expect(container.querySelectorAll(".wcard--collapsed")).toHaveLength(1);
+    expect(container.querySelectorAll(".wcard__chev")).toHaveLength(0);
+    expect(container.querySelectorAll(".wcard--project button.wcard__row")).toHaveLength(1);
+
+    // Ready with wt1 expanded => rows shown and chevron visible.
+    seedDashboardLayoutStore({ hasDoc: true, layoutStatus: "ready", expandedWorktrees: ["wt1"] });
+    rerender(
+      <MemoryRouter>
+        <WorktreeDashboardBody api={createMockApi()} view="list" showFinished={false} isMobile={false} />
+      </MemoryRouter>,
+    );
+    expect(container.querySelectorAll(".wcard--collapsed")).toHaveLength(0);
+    expect(container.querySelectorAll(".wcard__chev")).toHaveLength(1);
+
+    // Unsupported => expanded, no chevrons.
+    resetDashboardLayoutStore();
+    seedDashboardLayoutStore({ layoutStatus: "unsupported", hasDoc: false });
+    rerender(
+      <MemoryRouter>
+        <WorktreeDashboardBody api={createMockApi()} view="list" showFinished={false} isMobile={false} />
+      </MemoryRouter>,
+    );
+    expect(container.querySelectorAll(".wcard--collapsed")).toHaveLength(0);
+    expect(container.querySelectorAll(".wcard__chev")).toHaveLength(0);
+  });
+
+  it("a doc that becomes unsupported after loading expands cards, drops chevrons and Collapse all", () => {
+    seed([sess("a", { worktreeId: "wt1", state: "working" })]);
+    seedDashboardLayoutStore({ hasDoc: true, layoutStatus: "ready", expandedWorktrees: ["wt1"] });
+    const { container } = renderBody();
+    expect(container.querySelectorAll(".wcard__chev")).toHaveLength(1);
+    act(() => {
+      useDashboardLayoutStore.getState().adoptLayoutDoc(null);
+    });
+    expect(container.querySelectorAll(".wcard--collapsed")).toHaveLength(0);
+    expect(container.querySelectorAll(".wcard__chev")).toHaveLength(0);
+    const buttons = render(<CollapseAllButtons scopeIds={["wt1"]} />);
+    expect(buttons.container.firstChild).toBeNull();
+  });
+
+  it("a failed first layout fetch shows every card expanded with no chevron", () => {
+    seed([sess("a", { worktreeId: "wt1", state: "working" })]);
+    seedDashboardLayoutStore({ layoutStatus: "error", hasDoc: false });
+    const { container } = renderBody();
+    expect(container.querySelectorAll(".wcard--collapsed")).toHaveLength(0);
+    expect(container.querySelectorAll(".wcard__chev")).toHaveLength(0);
+    expect(container.querySelectorAll(".wcard button.wcard__row")).toHaveLength(1);
+  });
+
+  it("disables chevrons when offline", () => {
+    seed([sess("a", { worktreeId: "wt1", state: "working" })]);
+    seedDashboardLayoutStore({ hasDoc: true, layoutStatus: "ready", online: false });
+    renderBody();
+    expect(screen.getByRole("button", { name: "Expand worktree feat/a" })).toBeDisabled();
   });
 });

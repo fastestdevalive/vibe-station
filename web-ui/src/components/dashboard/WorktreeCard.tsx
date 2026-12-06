@@ -1,3 +1,5 @@
+import { useEffect, useId, useRef } from "react";
+import { ChevronDown, ChevronRight } from "lucide-react";
 import type { ApiInstance } from "@/api";
 import type { Session } from "@/api/types";
 import { AccountBadge } from "@/components/accounts/AccountBadge";
@@ -11,6 +13,7 @@ import { toolActivityLabel } from "@/lib/toolActivityLabel";
 import type { WorktreeCardModel } from "@/lib/worktreeCards";
 import { sessionStatus } from "@/lib/worktreeStatus";
 import { useModeIcon } from "@/store/modesStore";
+import { WorktreeIcon } from "./WorktreeIcon";
 import "./worktreeCard.css";
 
 /** Agent rows shown before the "N more agents" row. */
@@ -19,10 +22,18 @@ export const WORKTREE_CARD_ROW_CAP = 3;
 export interface WorktreeCardProps {
   card: WorktreeCardModel;
   api: ApiInstance;
-  /** Title link: open the worktree (or the direct agent). */
+  /** Title link: open the worktree. */
   onOpenWorktree: (card: WorktreeCardModel) => void;
   /** Row button: open that agent's tab. */
   onOpenAgent: (card: WorktreeCardModel, session: Session) => void;
+  collapsed?: boolean;
+  showChevron?: boolean;
+  chevronDisabled?: boolean;
+  /** Tooltip for a disabled chevron (set only when the cause is being offline). */
+  chevronDisabledTitle?: string;
+  onToggleCollapsed?: (worktreeId: string) => void;
+  /** Show "project / branch" (true, Home) or only "branch" (false, Overview). */
+  showProject?: boolean;
 }
 
 /** Row word for a lifecycle state; a working Rich Chat agent shows its last tool instead. */
@@ -53,16 +64,14 @@ function rowWord(s: Session): string {
   return stateWord(s);
 }
 
-function AgentRow({
-  card,
+export function AgentRow({
   session,
   api,
-  onOpenAgent,
+  onClick,
 }: {
-  card: WorktreeCardModel;
   session: Session;
   api: ApiInstance;
-  onOpenAgent: WorktreeCardProps["onOpenAgent"];
+  onClick: () => void;
 }) {
   const modeIconKey = useModeIcon(sessionModeId(session), api, session.modeIcon);
   const word = rowWord(session);
@@ -74,9 +83,9 @@ function AgentRow({
         className="wcard__row"
         data-state={session.state}
         title={`${label} · ${word}`}
-        onClick={() => onOpenAgent(card, session)}
+        onClick={onClick}
       >
-        {/* Lifecycle only: the card's PR rides on the footer chip. */}
+        {/* Lifecycle only: the card's PR rides on the chip. */}
         <StatusDot status={sessionStatus(session.state)} pr={null} />
         <span className={`wcard__agent${session.channel !== "json" ? " wcard__agent--tty" : ""}`}>
           <ModeIcon iconKey={modeIconKey ?? undefined} channel={session.channel} size={14} />
@@ -90,32 +99,76 @@ function AgentRow({
 }
 
 /**
- * One Worktrees-view card. The root is a plain `div`: a title link and one
- * `button` per agent row are siblings, so no interactive element nests in
- * another. Colour and bucket come from the model (`worktreeCards.ts`); this
- * component only draws it.
+ * Whole-card tap target. Ignores clicks that land on (or inside) an interactive
+ * child (title link, chevron, agent rows, "more", PR chip) so each keeps its own
+ * action; keyboard users keep the title link, so the root needs no role.
  */
-export function WorktreeCard({ card, api, onOpenWorktree, onOpenAgent }: WorktreeCardProps) {
-  const direct = card.kind === "direct";
+export function openOnCardClick(open: () => void) {
+  return (e: React.MouseEvent<HTMLElement>) => {
+    if (e.defaultPrevented || e.button !== 0) return;
+    // A modified click keeps its browser meaning (new tab/window, selection);
+    // the title link is the one carrier of that semantic.
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    const t = e.target as HTMLElement | null;
+    if (t?.closest("a, button, [role='link'], input, select, textarea")) return;
+    if (window.getSelection()?.toString()) return;
+    open();
+  };
+}
+
+/**
+ * One Worktree card. The root is a plain `div`: a title link, optional sibling
+ * chevron button, and one `button` per agent row are siblings, so no
+ * interactive element nests in another.
+ */
+export function WorktreeCard({
+  card,
+  api,
+  onOpenWorktree,
+  onOpenAgent,
+  collapsed = false,
+  showChevron = false,
+  chevronDisabled = false,
+  chevronDisabledTitle,
+  onToggleCollapsed,
+  showProject = true,
+}: WorktreeCardProps) {
+  const rowsId = useId();
+  const chevRef = useRef<HTMLButtonElement>(null);
+  const focusInsideRef = useRef(false);
+  const prevCollapsedRef = useRef(collapsed);
+
+  useEffect(() => {
+    if (!prevCollapsedRef.current && collapsed && focusInsideRef.current) {
+      focusInsideRef.current = false;
+      chevRef.current?.focus();
+    }
+    prevCollapsedRef.current = collapsed;
+  }, [collapsed]);
+
   const shown = card.agents.slice(0, WORKTREE_CARD_ROW_CAP);
   const hidden = card.agents.length - shown.length;
   const needsYou = card.agents.filter((a) => a.state === "waiting_for_human").length;
-  const showPr = !direct && hasPrChip(card.pr);
-  // A card in Working still tells you an agent in it is waiting on you.
-  const showNeedsYou = card.bucket === "working" && needsYou > 0;
-  const href = direct
-    ? card.agents[0]?.projectId
-      ? `/project/${card.agents[0].projectId}/${card.agents[0].id}`
-      : `/session/${card.agents[0]?.id ?? ""}`
-    : `/worktree/${card.worktree?.id ?? ""}`;
+  const showPr = hasPrChip(card.pr);
+  // "N needs you" shows in Working and PR created (any bucket except Needs you).
+  const showNeedsYou = card.bucket !== "needs-you" && needsYou > 0;
+  const wtId = card.worktree?.id ?? "";
+  const href = `/worktree/${wtId}`;
+  const line2 = showProject ? card.subtitle : (card.worktree?.branch ?? card.subtitle);
+  const chevLabel = `${collapsed ? "Expand" : "Collapse"} worktree ${card.title}`;
 
   return (
-    <div className={`wcard${direct ? " wcard--direct" : ""}`} data-bucket={card.bucket}>
+    <div
+      className={`wcard${collapsed ? " wcard--collapsed" : ""}`}
+      data-bucket={card.bucket}
+      onClick={openOnCardClick(() => onOpenWorktree(card))}
+    >
       <div className="wcard__head">
+        <WorktreeIcon size={14} className="wcard__icon" />
         <a
           className="wcard__title"
           href={href}
-          title={card.subtitle}
+          title={line2}
           onClick={(e) => {
             if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
             e.preventDefault();
@@ -124,34 +177,68 @@ export function WorktreeCard({ card, api, onOpenWorktree, onOpenAgent }: Worktre
         >
           {card.title}
         </a>
-        {direct ? (
-          <span className="dtag" title="Direct agent: runs in the project's own checkout, no worktree">
-            direct
-          </span>
-        ) : null}
+        {collapsed ? <StatusDot status={card.rolled} pr={card.pr} /> : null}
         <RelativeTime at={card.activityAt} className="wcard__time" />
+        {showChevron && wtId ? (
+          <button
+            ref={chevRef}
+            type="button"
+            className="wcard__chev"
+            aria-expanded={!collapsed}
+            aria-controls={rowsId}
+            aria-label={chevLabel}
+            title={chevronDisabled && chevronDisabledTitle ? chevronDisabledTitle : chevLabel}
+            disabled={chevronDisabled}
+            onClick={() => onToggleCollapsed?.(wtId)}
+          >
+            {collapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
+          </button>
+        ) : null}
       </div>
-      <div className="wcard__path" title={card.subtitle}>
-        {card.subtitle}
+      <div className="wcard__path" title={line2}>
+        <span className="wcard__path-text">{line2}</span>
+        {collapsed && showNeedsYou ? (
+          <span className="wcard__needs">{needsYou} needs you</span>
+        ) : null}
+        {collapsed && showPr ? <PrChip pr={card.pr} className="wcard__pr" /> : null}
       </div>
-      <ul className="wcard__rows">
-        {shown.map((s) => (
-          <AgentRow key={s.id} card={card} session={s} api={api} onOpenAgent={onOpenAgent} />
-        ))}
-      </ul>
-      {hidden > 0 ? (
-        <button
-          type="button"
-          className="wcard__more"
-          onClick={() => onOpenWorktree(card)}
+      {!collapsed ? (
+        <div
+          id={rowsId}
+          onFocusCapture={() => {
+            focusInsideRef.current = true;
+          }}
+          onBlurCapture={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+              focusInsideRef.current = false;
+            }
+          }}
         >
-          {hidden} more {hidden === 1 ? "agent" : "agents"}
-        </button>
-      ) : null}
-      {showPr || showNeedsYou ? (
-        <div className="wcard__foot">
-          {showNeedsYou ? <span className="wcard__needs">{needsYou} needs you</span> : <span />}
-          {showPr ? <PrChip pr={card.pr} /> : null}
+          <ul className="wcard__rows">
+            {shown.map((s) => (
+              <AgentRow
+                key={s.id}
+                session={s}
+                api={api}
+                onClick={() => onOpenAgent(card, s)}
+              />
+            ))}
+          </ul>
+          {hidden > 0 ? (
+            <button
+              type="button"
+              className="wcard__more"
+              onClick={() => onOpenWorktree(card)}
+            >
+              {hidden} more {hidden === 1 ? "agent" : "agents"}
+            </button>
+          ) : null}
+          {showPr || showNeedsYou ? (
+            <div className="wcard__foot">
+              {showNeedsYou ? <span className="wcard__needs">{needsYou} needs you</span> : <span />}
+              {showPr ? <PrChip pr={card.pr} className="wcard__pr" /> : null}
+            </div>
+          ) : null}
         </div>
       ) : null}
     </div>

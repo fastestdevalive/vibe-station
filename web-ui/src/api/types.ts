@@ -768,6 +768,32 @@ export interface DashboardGroupingDoc {
 /** Codes a failed `PUT /dashboard-grouping` returns. */
 export type DashboardGroupingErrorCode = "bad_grouping" | "bad_client_id";
 
+/** Dashboard layout, server-owned (mirror of `vst-types/src/dashboard_layout.rs`). */
+export interface DashboardLayoutDoc {
+  expandedWorktrees: string[];
+  directAgentsOpen: boolean;
+  revision: number;
+  updatedAt: string | null;
+  clientId: string | null;
+}
+
+/** `PUT /api/dashboard-layout` body (mirror of `PutDashboardLayoutBody`). */
+export interface PutDashboardLayoutBody {
+  clientId: string;
+  expandWorktrees?: string[];
+  collapseWorktrees?: string[];
+  directAgentsOpen?: boolean;
+}
+
+/** Codes a failed `PUT /dashboard-layout` returns. */
+export type DashboardLayoutErrorCode =
+  | "bad_client_id"
+  | "empty_patch"
+  | "conflicting_ids"
+  | "too_many_ids"
+  | "bad_id"
+  | "store_error";
+
 /** A slash command/skill catalog entry (`commands_update`, session meta). */
 export interface Command {
   name: string;
@@ -1675,6 +1701,16 @@ export type WSEvent =
        *  Sent only on a real change; keep the highest `revision`, ignore your own `clientId`. */
       type: "dashboard-grouping:changed";
       grouping: DashboardGrouping;
+      revision: number;
+      updatedAt: string;
+      clientId: string | null;
+    }
+  | {
+      /** The server-owned dashboard layout changed (`PUT /api/dashboard-layout` or GC).
+       *  Sent only on a real change; keep the highest `revision`, ignore your own `clientId`. */
+      type: "dashboard-layout:changed";
+      expandedWorktrees: string[];
+      directAgentsOpen: boolean;
       revision: number;
       updatedAt: string;
       clientId: string | null;
