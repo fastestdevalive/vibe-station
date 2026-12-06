@@ -505,6 +505,9 @@ pub struct NormalizedEvent {
     pub tool_result: Option<ToolResult>,
     /// usage | result
     pub usage: Option<UsageInfo>,
+    /// In-process marker set only by a typed ACP usage update.
+    #[serde(skip)]
+    pub context_tokens_used: Option<i64>,
     pub model: Option<String>,
     /// set on user + every event of that turn
     pub turn_id: Option<String>,
@@ -600,6 +603,7 @@ impl Default for NormalizedEvent {
             tool_input: None,
             tool_result: None,
             usage: None,
+            context_tokens_used: None,
             model: None,
             turn_id: None,
             log_seq: None,

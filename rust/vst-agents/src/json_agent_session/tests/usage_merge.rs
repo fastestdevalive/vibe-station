@@ -179,6 +179,40 @@ async fn codex_telemetry_rehydrates_and_disabled_project_stays_empty() {
         .unwrap();
     assert_eq!(saved.context_window, Some(100_000));
     assert_eq!(saved.input, Some(180));
+    let update = agent_client_protocol::schema::v1::SessionUpdate::UsageUpdate(
+        agent_client_protocol::schema::v1::UsageUpdate::new(12_000, 100_000),
+    );
+    let mut typed = crate::normalize::normalize_session_update(
+        &update,
+        "acp",
+        NormalizedEventProvider::Codex,
+        None,
+    )
+    .unwrap();
+    second.handle_event(&mut typed).await;
+    second
+        .handle_event(&mut usage_event(
+            NormalizedEventKind::Result,
+            UsageInfo {
+                total_tokens: 90_000,
+                ..Default::default()
+            },
+        ))
+        .await;
+    let saved = second
+        .with_store(|store| store.codex_telemetry().unwrap(), None)
+        .unwrap();
+    assert_eq!(saved.remaining, Some(88_000));
+    let update = agent_client_protocol::schema::v1::SessionUpdate::UsageUpdate(
+        agent_client_protocol::schema::v1::UsageUpdate::new(13_000, 100_000),
+    );
+    second.ingest_out_of_band_update(&update, "acp", None);
+    let saved = second
+        .with_store(|store| store.codex_telemetry().unwrap(), None)
+        .unwrap();
+    assert_eq!(saved.remaining, Some(87_000));
+    assert_eq!(saved.burn, None);
+    assert_eq!(saved.projected_turns, None);
     drop(second);
     let other = tempfile::tempdir().unwrap();
     let disabled = session_with_plugin(other.path(), plugin);
@@ -192,6 +226,11 @@ async fn codex_telemetry_rehydrates_and_disabled_project_stays_empty() {
             },
         ))
         .await;
+    assert_eq!(
+        disabled.with_store(|store| store.codex_telemetry().unwrap(), None),
+        None
+    );
+    disabled.ingest_out_of_band_update(&update, "acp", None);
     assert_eq!(
         disabled.with_store(|store| store.codex_telemetry().unwrap(), None),
         None

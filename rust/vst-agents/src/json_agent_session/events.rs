@@ -77,8 +77,7 @@ impl JsonAgentSession {
             if has_real_usage(telemetry_usage.as_ref()) {
                 if self.0.plugin.codex_telemetry() {
                     if let Some(usage) = telemetry_usage.as_ref() {
-                        // ACP total tokens are not proven to be context occupancy.
-                        let used = None;
+                        let used = ev.context_tokens_used;
                         let mut state = self.0.state.lock().unwrap();
                         if state.codex_telemetry_enabled {
                             state.token_ledger.observe(usage, used);
@@ -103,36 +102,7 @@ impl JsonAgentSession {
                 }
             }
 
-            if self.0.plugin.codex_telemetry() {
-                let snapshot = {
-                    let state = self.0.state.lock().unwrap();
-                    state.codex_telemetry_enabled.then(|| {
-                        let ledger = &state.token_ledger;
-                        vst_store::transcript::CodexTelemetry {
-                            input: ledger.input,
-                            cached_read: ledger.cached_read,
-                            cached_write: ledger.cached_write,
-                            output: ledger.output,
-                            context_window: ledger.context_window,
-                            remaining: ledger.remaining,
-                            burn: ledger.burn,
-                            projected_turns: ledger.projected_turns,
-                            hit_rate: ledger.hit_rate,
-                            diagnostic: state.codex_diagnostic,
-                        }
-                    })
-                };
-                if let Some(snapshot) = snapshot {
-                    self.with_store(
-                        |store| {
-                            if let Err(error) = store.set_codex_telemetry(&snapshot) {
-                                tracing::warn!(%error, "telemetry write failed");
-                            }
-                        },
-                        (),
-                    );
-                }
-            }
+            self.persist_codex_telemetry();
         }
         self.0.stream.emit_message(ev);
         self.update_turn_state(ev.kind);
@@ -141,6 +111,39 @@ impl JsonAgentSession {
         self.emit_meta();
         self.0.tasks.observe(ev);
         self.plan_from_tool_call(ev, true);
+    }
+
+    pub(super) fn persist_codex_telemetry(&self) {
+        if self.0.plugin.codex_telemetry() {
+            let snapshot = {
+                let state = self.0.state.lock().unwrap();
+                state.codex_telemetry_enabled.then(|| {
+                    let ledger = &state.token_ledger;
+                    vst_store::transcript::CodexTelemetry {
+                        input: ledger.input,
+                        cached_read: ledger.cached_read,
+                        cached_write: ledger.cached_write,
+                        output: ledger.output,
+                        context_window: ledger.context_window,
+                        remaining: ledger.remaining,
+                        burn: ledger.burn,
+                        projected_turns: ledger.projected_turns,
+                        hit_rate: ledger.hit_rate,
+                        diagnostic: state.codex_diagnostic,
+                    }
+                })
+            };
+            if let Some(snapshot) = snapshot {
+                self.with_store(
+                    |store| {
+                        if let Err(error) = store.set_codex_telemetry(&snapshot) {
+                            tracing::warn!(%error, "telemetry write failed");
+                        }
+                    },
+                    (),
+                );
+            }
+        }
     }
 
     /// Merge a usage-bearing event into `state.usage`, preserving the
