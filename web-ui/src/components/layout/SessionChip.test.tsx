@@ -158,14 +158,14 @@ describe("SessionChip (agent card, option E)", () => {
     expect(path.querySelector(".dtag")).toBeNull();
   });
 
-  it("direct agent: project + neutral 'direct' pill, no glyph/slash, never a PR chip", () => {
+  it("direct agent: project + neutral 'project' pill, no glyph/slash, never a PR chip", () => {
     const { container } = render(
       <SessionChip {...wtProps} isDirect pr={openPr} sessionLabel="Agent Direct" worktreeLabel={null} />,
     );
     const path = container.querySelector(".acard__path") as HTMLElement;
     expect(path).toHaveClass("acard__path--direct");
     expect(path.querySelector(".acard__project")?.textContent).toBe("Project Zero");
-    expect(path.querySelector(".dtag")?.textContent).toBe("direct");
+    expect(path.querySelector(".dtag")?.textContent).toBe("project");
     expect(path.querySelector(".acard__glyph, .acard__sep")).toBeNull();
     expect(container.querySelector(".pr-chip")).toBeNull();
     expect(container.firstElementChild).toHaveClass("acard--direct");

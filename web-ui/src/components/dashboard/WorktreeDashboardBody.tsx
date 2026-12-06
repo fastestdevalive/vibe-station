@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 import type { ApiInstance } from "@/api";
 import type { Session } from "@/api/types";
 import { DashboardCardGroup } from "@/components/layout/DashboardCardGroup";
+import { useDashboardLayout } from "@/hooks/useDashboardLayout";
 import { useServerStore } from "@/hooks/useServerStore";
 import { useWorkspaceStore } from "@/hooks/useStore";
 import {
@@ -13,6 +14,7 @@ import {
   type CardBucket,
   type WorktreeCardModel,
 } from "@/lib/worktreeCards";
+import { ProjectCard } from "./ProjectCard";
 import { WorktreeCard } from "./WorktreeCard";
 import { BUCKETS, BUCKET_BY_KEY } from "./buckets";
 import "./worktreeCard.css";
@@ -23,6 +25,14 @@ export interface WorktreeDashboardBodyProps {
   view: "list" | "kanban";
   showFinished: boolean;
   isMobile: boolean;
+  /** Include project cards for direct agents (default true; Overview passes false). */
+  includeProjectCards?: boolean;
+  /** Show "project / branch" (true, Home) or only "branch" (false, Overview). */
+  showProject?: boolean;
+  /** Extra elsewhere waiting count + jump target (Overview Direct agents section). */
+  extraElsewhere?: { count: number; onJump: () => void };
+  /** Empty-state copy (Overview passes its own when it already lists direct agents). */
+  emptyText?: string;
 }
 
 /** How long after the last touch the order stays frozen. */
@@ -30,13 +40,12 @@ const TOUCH_FREEZE_MS = 2000;
 
 const cardId = (c: WorktreeCardModel) => c.key;
 
+const DEFAULT_EMPTY_TEXT = "No agent sessions yet. Add a project with the CLI.";
+
 /**
- * Worktrees-grouping dashboard body (Decision 12): one card per worktree and
- * per direct agent, bucketed by the rolled-up status. Reads the same stores as
- * `useSessionBuckets`; the card model is `lib/worktreeCards.ts`.
- *
- * Order freezes while the pointer is over a group (`DashboardCardGroup`) and,
- * here only, while focus is inside the body or a touch is in progress.
+ * Worktrees-grouping dashboard body: one card per worktree (and, on Home,
+ * one project card per project with >=1 live direct agent), bucketed by the
+ * rolled-up status.
  */
 export function WorktreeDashboardBody({
   api,
@@ -44,6 +53,10 @@ export function WorktreeDashboardBody({
   view,
   showFinished,
   isMobile,
+  includeProjectCards = true,
+  showProject = true,
+  extraElsewhere,
+  emptyText = DEFAULT_EMPTY_TEXT,
 }: WorktreeDashboardBodyProps) {
   const navigate = useNavigate();
   const projects = useServerStore((s) => s.projects);
@@ -52,13 +65,30 @@ export function WorktreeDashboardBody({
   const sessionStates = useWorkspaceStore((s) => s.sessionStates);
   const setActiveWorktree = useWorkspaceStore((s) => s.setActiveWorktree);
   const setActiveSession = useWorkspaceStore((s) => s.setActiveSession);
+  const {
+    status: layoutStatus,
+    hasDoc,
+    disabled: layoutDisabled,
+    offline: layoutOffline,
+    isExpanded,
+    toggleWorktree,
+  } = useDashboardLayout();
 
   const cards = useMemo(
-    () => buildWorktreeCards({ projects, worktrees, sessions, sessionStates, projectFilter }),
-    [projects, worktrees, sessions, sessionStates, projectFilter],
+    () =>
+      buildWorktreeCards({
+        projects,
+        worktrees,
+        sessions,
+        sessionStates,
+        projectFilter,
+        includeProjectCards,
+      }),
+    [projects, worktrees, sessions, sessionStates, projectFilter, includeProjectCards],
   );
   const byBucket = useMemo(() => bucketCards(cards), [cards]);
   const elsewhere = useMemo(() => needsYouElsewhere(cards), [cards]);
+  const totalElsewhere = elsewhere + (extraElsewhere?.count ?? 0);
 
   // ── Focus-within / touch freeze ─────────────────────────────────────────
   const [frozen, setFrozen] = useState(false);
@@ -84,15 +114,13 @@ export function WorktreeDashboardBody({
     [],
   );
 
-  // While frozen a card keeps the activity time it had at freeze start, so the
-  // group's activity ordering cannot move it; cards that appear later sort live.
   const activityOf = useCallback(
     (c: WorktreeCardModel) =>
       frozen && frozenAt.current?.has(c.key) ? frozenAt.current.get(c.key) : c.activityAt,
     [frozen],
   );
 
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [moreOpen, setMoreOpen] = useState<Record<string, boolean>>({});
 
   const openWorktree = useCallback(
     (card: WorktreeCardModel) => {
@@ -106,8 +134,7 @@ export function WorktreeDashboardBody({
         navigate(`/worktree/${wt.id}`);
         return;
       }
-      const s = card.agents[0];
-      if (s) navigate(s.projectId ? `/project/${s.projectId}/${s.id}` : `/session/${s.id}`);
+      navigate(`/project/${card.project.id}`);
     },
     [navigate, sessions, setActiveWorktree],
   );
@@ -125,37 +152,76 @@ export function WorktreeDashboardBody({
         navigate(`/worktree/${wt.id}`);
         return;
       }
-      openWorktree(card);
+      setActiveSession(session.id);
+      navigate(`/project/${card.project.id}/${session.id}`);
     },
-    [navigate, openWorktree, sessions, setActiveSession, setActiveWorktree],
+    [navigate, sessions, setActiveSession, setActiveWorktree],
   );
 
   const bodyRef = useRef<HTMLDivElement>(null);
   const scrollToElsewhere = () => {
-    const el = bodyRef.current?.querySelector<HTMLElement>('[data-needs-you-elsewhere="true"]');
-    el?.scrollIntoView?.({ block: "center", behavior: "smooth" });
-    el?.querySelector<HTMLElement>("a, button")?.focus({ preventScroll: true });
+    if (elsewhere > 0) {
+      const el = bodyRef.current?.querySelector<HTMLElement>('[data-needs-you-elsewhere="true"]');
+      el?.scrollIntoView?.({ block: "center", behavior: "smooth" });
+      el?.querySelector<HTMLElement>("a, button")?.focus({ preventScroll: true });
+      return;
+    }
+    extraElsewhere?.onJump();
   };
 
-  const renderCard = (c: WorktreeCardModel) => (
-    <div
-      className="dashboard-card-shell"
-      data-needs-you-elsewhere={isNeedsYouElsewhere(c) ? "true" : undefined}
-    >
-      <WorktreeCard card={c} api={api} onOpenWorktree={openWorktree} onOpenAgent={openAgent} />
-    </div>
-  );
+  const renderCard = (c: WorktreeCardModel) => {
+    if (c.kind === "project") {
+      return (
+        <div
+          className="dashboard-card-shell"
+          data-needs-you-elsewhere={isNeedsYouElsewhere(c) ? "true" : undefined}
+        >
+          <ProjectCard
+            card={c}
+            api={api}
+            onOpenProject={openWorktree}
+            onOpenAgent={openAgent}
+          />
+        </div>
+      );
+    }
+    const wtId = c.worktree?.id ?? "";
+    // No layout doc we can ever toggle (daemon without the route, or the first
+    // fetch failed) => every card expanded, no chevron, so rows stay reachable.
+    // While still loading, cards start collapsed until the doc lands.
+    const noLayout = layoutStatus === "unsupported" || (layoutStatus === "error" && !hasDoc);
+    const collapsed = noLayout ? false : hasDoc ? !isExpanded(wtId) : true;
+    return (
+      <div
+        className="dashboard-card-shell"
+        data-needs-you-elsewhere={isNeedsYouElsewhere(c) ? "true" : undefined}
+      >
+        <WorktreeCard
+          card={c}
+          api={api}
+          onOpenWorktree={openWorktree}
+          onOpenAgent={openAgent}
+          collapsed={collapsed}
+          showChevron={hasDoc && !noLayout}
+          chevronDisabled={layoutDisabled}
+          chevronDisabledTitle={layoutOffline ? "Offline" : undefined}
+          onToggleCollapsed={toggleWorktree}
+          showProject={showProject}
+        />
+      </div>
+    );
+  };
 
   const countOf = (k: CardBucket) => byBucket[k].length;
 
-  /** Header text of a bucket; "needs you" also reports what waits in other columns. */
+  /** Header text of a bucket; "needs you" also reports what waits elsewhere. */
   const headerText = (k: CardBucket, label: string) =>
     k === "needs-you" ? (
       <>
         <span>{label}</span>
-        {elsewhere > 0 ? (
+        {totalElsewhere > 0 ? (
           <button type="button" className="wbody__elsewhere" onClick={scrollToElsewhere}>
-            {countOf(k)}, and {elsewhere} in other columns
+            {countOf(k)}, and {totalElsewhere} elsewhere
           </button>
         ) : null}
       </>
@@ -163,11 +229,7 @@ export function WorktreeDashboardBody({
       <span>{label}</span>
     );
 
-  const group = (
-    k: CardBucket,
-    label: string,
-    mode: "list" | "kanban",
-  ) => {
+  const group = (k: CardBucket, label: string, mode: "list" | "kanban") => {
     const { icon: Icon, empty, colClass } = BUCKET_BY_KEY[k];
     const items = byBucket[k];
     const isList = mode === "list";
@@ -200,8 +262,8 @@ export function WorktreeDashboardBody({
         idOf={cardId}
         activityOf={activityOf}
         renderItem={renderCard}
-        expanded={!!expanded[k]}
-        onExpand={() => setExpanded((prev) => ({ ...prev, [k]: true }))}
+        expanded={!!moreOpen[k]}
+        onExpand={() => setMoreOpen((prev) => ({ ...prev, [k]: true }))}
       />
     );
   };
@@ -209,7 +271,7 @@ export function WorktreeDashboardBody({
   const listKeys = BUCKETS.filter(
     (b) =>
       (b.key !== "finished" || showFinished) &&
-      (countOf(b.key) > 0 || (b.key === "needs-you" && elsewhere > 0)),
+      (countOf(b.key) > 0 || (b.key === "needs-you" && totalElsewhere > 0)),
   );
   const kanbanBuckets = BUCKETS.filter((b) => b.key !== "finished" || showFinished);
 
@@ -240,7 +302,7 @@ export function WorktreeDashboardBody({
         <>
           {listKeys.map((b) => group(b.key, b.label, "list"))}
           {listKeys.length === 0 ? (
-            <p className="dashboard-empty">No agent sessions yet. Add a project with the CLI.</p>
+            <p className="dashboard-empty">{emptyText}</p>
           ) : null}
         </>
       ) : (

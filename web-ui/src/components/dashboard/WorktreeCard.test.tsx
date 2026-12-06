@@ -61,16 +61,27 @@ function cardOf(sessions: Session[], direct = false): WorktreeCardModel {
   return cards[0]!;
 }
 
-function renderCard(card: WorktreeCardModel) {
+function renderCard(
+  card: WorktreeCardModel,
+  extra: Partial<React.ComponentProps<typeof WorktreeCard>> = {},
+) {
   const onOpenWorktree = vi.fn();
   const onOpenAgent = vi.fn();
+  const onToggleCollapsed = vi.fn();
   const api = createMockApi();
   const utils = render(
     <MemoryRouter>
-      <WorktreeCard card={card} api={api} onOpenWorktree={onOpenWorktree} onOpenAgent={onOpenAgent} />
+      <WorktreeCard
+        card={card}
+        api={api}
+        onOpenWorktree={onOpenWorktree}
+        onOpenAgent={onOpenAgent}
+        onToggleCollapsed={onToggleCollapsed}
+        {...extra}
+      />
     </MemoryRouter>,
   );
-  return { ...utils, onOpenWorktree, onOpenAgent };
+  return { ...utils, onOpenWorktree, onOpenAgent, onToggleCollapsed };
 }
 
 describe("WorktreeCard", () => {
@@ -135,13 +146,123 @@ describe("WorktreeCard", () => {
     expect(screen.getByText("1 needs you")).toBeInTheDocument();
   });
 
-  it("direct card: 'direct' label, no PR chip, links to the project session", () => {
-    const { container } = renderCard(
-      cardOf([sess("d", { worktreeId: null, name: "Helper", pr })], true),
+  it("chevron is a sibling button of the title link, toggles without navigating, and supports keyboard", async () => {
+    const { onToggleCollapsed, onOpenWorktree } = renderCard(
+      cardOf([sess("a", { name: "Alpha" })]),
+      { collapsed: true, showChevron: true },
     );
-    expect(container.querySelector(".dtag")?.textContent).toBe("direct");
-    expect(container.querySelector(".pr-chip")).toBeNull();
-    expect(screen.getByRole("link", { name: "Helper" })).toHaveAttribute("href", "/project/p1/d");
+    const link = screen.getByRole("link", { name: "feat/a" });
+    const chev = screen.getByRole("button", { name: "Expand worktree feat/a" });
+    expect(chev).toHaveAttribute("aria-expanded", "false");
+    expect(link.contains(chev)).toBe(false);
+    expect(chev.contains(link)).toBe(false);
+
+    await userEvent.click(chev);
+    expect(onToggleCollapsed).toHaveBeenCalledWith("wt1");
+    expect(onOpenWorktree).not.toHaveBeenCalled();
+
+    chev.focus();
+    await userEvent.keyboard("{Enter}");
+    expect(onToggleCollapsed).toHaveBeenCalledTimes(2);
+  });
+
+  it("tapping the card body opens the worktree; chevron and agent rows keep their own action", async () => {
+    const { container, onOpenWorktree, onOpenAgent, onToggleCollapsed } = renderCard(
+      cardOf([sess("a", { name: "Alpha" })]),
+      { showChevron: true },
+    );
+    const root = container.querySelector(".wcard") as HTMLElement;
+    await userEvent.click(container.querySelector(".wcard__path") as HTMLElement);
+    expect(onOpenWorktree).toHaveBeenCalledTimes(1);
+    await userEvent.click(root);
+    expect(onOpenWorktree).toHaveBeenCalledTimes(2);
+
+    // A modified click on the body is left alone (browser / title-link semantic).
+    for (const mod of ["metaKey", "ctrlKey", "shiftKey", "altKey"] as const) {
+      fireEvent.click(root, { [mod]: true });
+    }
+    expect(onOpenWorktree).toHaveBeenCalledTimes(2);
+
+    await userEvent.click(screen.getByRole("button", { name: /^Collapse worktree/ }));
+    expect(onToggleCollapsed).toHaveBeenCalledTimes(1);
+    expect(onOpenWorktree).toHaveBeenCalledTimes(2);
+
+    await userEvent.click(screen.getByRole("button", { name: /Alpha/ }));
+    expect(onOpenAgent).toHaveBeenCalledTimes(1);
+    expect(onOpenWorktree).toHaveBeenCalledTimes(2);
+  });
+
+  it("draws the worktree icon (Material account_tree, as on mobile), not the lucide branch", () => {
+    const { container } = renderCard(cardOf([sess("a", { name: "Alpha" })]));
+    const icon = container.querySelector("svg.wcard__icon");
+    expect(icon).not.toBeNull();
+    expect(icon?.querySelector("path")?.getAttribute("d")).toMatch(/^M22 11V3h-7v3H9V3H2v8h7V8h2v10/);
+    expect(container.querySelector(".lucide-git-branch")).toBeNull();
+  });
+
+  it("disabled chevron titles itself 'Offline' only when told the cause is offline", () => {
+    const { unmount } = renderCard(cardOf([sess("a")]), {
+      collapsed: true,
+      showChevron: true,
+      chevronDisabled: true,
+    });
+    expect(screen.getByRole("button", { name: "Expand worktree feat/a" })).toHaveAttribute(
+      "title",
+      "Expand worktree feat/a",
+    );
+    unmount();
+    renderCard(cardOf([sess("a")]), {
+      collapsed: true,
+      showChevron: true,
+      chevronDisabled: true,
+      chevronDisabledTitle: "Offline",
+    });
+    expect(screen.getByRole("button", { name: "Expand worktree feat/a" })).toHaveAttribute("title", "Offline");
+  });
+
+  it("collapsed head shows line 2, 'N needs you' in Working/PR (not Needs you), and non-ellipsized PR chip", () => {
+    const { container } = renderCard(
+      cardOf([sess("w", { state: "working", isMain: true, pr }), sess("n", { state: "waiting_for_human" })]),
+      { collapsed: true, showChevron: true },
+    );
+    expect(container.firstElementChild).toHaveClass("wcard--collapsed");
+    expect(container.querySelectorAll("button.wcard__row")).toHaveLength(0);
+    expect(screen.getByText("1 needs you")).toBeInTheDocument();
+    expect(container.querySelector(".wcard__pr")).not.toBeNull();
+  });
+
+  it("moves focus to the chevron when a focused row's card collapses", async () => {
+    const card = cardOf([sess("a", { name: "Alpha" })]);
+    const api = createMockApi();
+    const { rerender } = render(
+      <MemoryRouter>
+        <WorktreeCard
+          card={card}
+          api={api}
+          onOpenWorktree={vi.fn()}
+          onOpenAgent={vi.fn()}
+          collapsed={false}
+          showChevron
+        />
+      </MemoryRouter>,
+    );
+    const row = screen.getByRole("button", { name: /Alpha/ });
+    row.focus();
+    expect(document.activeElement).toBe(row);
+
+    rerender(
+      <MemoryRouter>
+        <WorktreeCard
+          card={card}
+          api={api}
+          onOpenWorktree={vi.fn()}
+          onOpenAgent={vi.fn()}
+          collapsed={true}
+          showChevron
+        />
+      </MemoryRouter>,
+    );
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Expand worktree feat/a" }));
   });
 
   it("Terminal agent rows carry the framed terminal icon class", () => {

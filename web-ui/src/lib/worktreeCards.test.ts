@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { PrStatus, Project, Session, SessionState, Worktree } from "@/api/types";
-import { bucketCards, buildWorktreeCards, needsYouElsewhere } from "./worktreeCards";
+import {
+  bucketCards,
+  buildWorktreeCards,
+  directAgentsOf,
+  needsYouElsewhere,
+  needsYouElsewhereAgents,
+} from "./worktreeCards";
 
 const project = (o: Partial<Project> = {}): Project => ({
   id: "p1",
@@ -93,23 +99,53 @@ describe("buildWorktreeCards", () => {
     expect(cards).toEqual([]);
   });
 
-  it("makes each direct agent its own card with no PR and a direct key", () => {
+  it("groups all live direct agents of a project into ONE project card with no PR", () => {
     const cards = build(
       [
         session("d1", { worktreeId: null, state: "waiting_for_human", name: "Helper" }),
-        session("d2", { worktreeId: null, state: "idle", isMain: true, pr: openPr("main") }),
+        session("d2", { worktreeId: null, state: "working", isMain: true, pr: openPr("main") }),
+        session("d3", { worktreeId: null, state: "drafting" }),
+        session("d4", { worktreeId: null, type: "terminal", state: "working" }),
       ],
       { worktrees: [] },
     );
-    expect(cards.map((c) => c.key).sort()).toEqual(["direct:d1", "direct:d2"]);
-    for (const c of cards) {
-      expect(c.kind).toBe("direct");
-      expect(c.pr).toBeNull();
-      expect(c.worktree).toBeUndefined();
-      expect(c.subtitle).toBe("Proj");
+    expect(cards).toHaveLength(1);
+    const c = cards[0]!;
+    expect(c.key).toBe("proj:p1");
+    expect(c.kind).toBe("project");
+    expect(c.pr).toBeNull();
+    expect(c.worktree).toBeUndefined();
+    expect(c.subtitle).toBe("Proj");
+    expect(c.agents.map((a) => a.id)).toEqual(["d1", "d2"]);
+    expect(c.bucket).toBe("working");
+  });
+
+  it("project card roll-up table matches worktreeRolledUpStatus without PR", () => {
+    const cases: Array<[SessionState[], string]> = [
+      [["working", "waiting_for_human"], "working"],
+      [["waiting_for_human", "idle"], "needs-you"],
+      [["idle"], "idle"],
+      [["not_started", "idle"], "working"],
+      [["done", "exited"], "finished"],
+    ];
+    for (const [states, expected] of cases) {
+      const sessions = states.map((st, idx) =>
+        session(`s${idx}`, { worktreeId: null, state: st, isMain: idx === 0, pr: openPr("main") }),
+      );
+      const [c] = build(sessions, { worktrees: [] });
+      expect(c!.bucket).toBe(expected);
+      expect(c!.pr).toBeNull();
     }
-    expect(cards.find((c) => c.key === "direct:d1")!.bucket).toBe("needs-you");
-    expect(cards.find((c) => c.key === "direct:d2")!.bucket).toBe("idle");
+    // Project with only drafts/terminals gets no card.
+    expect(
+      build(
+        [
+          session("d", { worktreeId: null, state: "drafting" }),
+          session("t", { worktreeId: null, type: "terminal", state: "working" }),
+        ],
+        { worktrees: [] },
+      ),
+    ).toEqual([]);
   });
 
   it("orders agents needs-you first, then working, then the rest newest first, beyond a 3-row cap", () => {
@@ -193,7 +229,7 @@ describe("bucketCards / needsYouElsewhere", () => {
     });
     const by = bucketCards(cards);
     expect(by.idle.map((c) => c.key)).toEqual(["wt:wt2", "wt:wt1"]);
-    expect(by.finished.map((c) => c.key)).toEqual(["direct:c"]);
+    expect(by.finished.map((c) => c.key)).toEqual(["proj:p1"]);
     expect(by.working).toEqual([]);
   });
 
@@ -214,5 +250,23 @@ describe("bucketCards / needsYouElsewhere", () => {
     });
     expect(needsYouElsewhere(cards)).toBe(1);
     expect(bucketCards(cards)["needs-you"].map((c) => c.key)).toEqual(["wt:wt2"]);
+  });
+
+  it("directAgentsOf filters and orders direct agents; needsYouElsewhereAgents counts non-needsYou waiters", () => {
+    const ss = [
+      session("i", { worktreeId: null, state: "idle", lastActivityAt: "2026-01-01T02:00:00Z" }),
+      session("w", { worktreeId: null, state: "working", lastActivityAt: "2026-01-01T01:00:00Z" }),
+      session("n", { worktreeId: null, state: "waiting_for_human", lastActivityAt: "2026-01-01T00:00:00Z" }),
+      session("draft", { worktreeId: null, state: "drafting" }),
+      session("term", { worktreeId: null, type: "terminal", state: "waiting_for_human" }),
+    ];
+    expect(directAgentsOf(ss, {}, "p1").map((s) => s.id)).toEqual(["n", "w", "i"]);
+    expect(
+      needsYouElsewhereAgents(
+        { working: [ss[2]!], needsYou: [], idle: [], pr: [], finished: [ss[4]!] },
+        {},
+        false,
+      ),
+    ).toBe(1);
   });
 });

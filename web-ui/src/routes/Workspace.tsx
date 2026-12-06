@@ -25,6 +25,7 @@ import { useWorkspaceStore, removeTileFromCanvas } from "@/hooks/useStore";
 import { useLayout } from "@/hooks/useLayout";
 import { useServerStore } from "@/hooks/useServerStore";
 import { useServerSync } from "@/hooks/useServerSync";
+import { useDashboardLayoutSync } from "@/hooks/useDashboardLayoutSync";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { useWorkspaceUrlSync } from "@/hooks/useWorkspaceUrlSync";
 import { useProjectWorkspaceUrlSync } from "@/hooks/useProjectWorkspaceUrlSync";
@@ -66,6 +67,7 @@ export function Workspace() {
   // the snapshot here keeps the existing prop API for TopBar etc. intact
   // and gives us the `bundleLoaded` boundary used by URL sync.
   useServerSync(api);
+  useDashboardLayoutSync(api);
   useArtifactsSync(api);
   useCommentsSync(api);
   useVcsSync(api);

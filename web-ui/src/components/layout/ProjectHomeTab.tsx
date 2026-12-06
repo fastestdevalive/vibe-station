@@ -1,19 +1,23 @@
-import { buildWorktreeActivityMap, sessionActivityAt } from "@/lib/sessionActivity";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { GitBranch, GitCommitHorizontal, Sparkles } from "lucide-react";
+import { Columns3, GitBranch, GitCommitHorizontal, LayoutList, Sparkles } from "lucide-react";
 import type { ApiInstance } from "@/api";
 import type { Project, Session, Worktree } from "@/api/types";
+import { AgentsDashboardBody } from "@/components/dashboard/AgentsDashboardBody";
+import { CollapseAllButtons } from "@/components/dashboard/CollapseAllButtons";
+import { DashboardGroupingToggle } from "@/components/dashboard/DashboardGroupingToggle";
+import { DashboardPrefsToast } from "@/components/dashboard/DashboardPrefsToast";
+import { DashboardSkeleton } from "@/components/dashboard/DashboardSkeleton";
+import { DirectAgentsSection } from "@/components/dashboard/DirectAgentsSection";
+import { useDashboardViewState } from "@/components/dashboard/useDashboardViewState";
+import { useNarrowContainer } from "@/components/dashboard/useNarrowContainer";
+import { WorktreeDashboardBody } from "@/components/dashboard/WorktreeDashboardBody";
+import { useDashboardGrouping } from "@/hooks/useDashboardGrouping";
+import { useIsMobile } from "@/hooks/useIsMobile";
 import { useServerStore } from "@/hooks/useServerStore";
 import { useWorkspaceStore } from "@/hooks/useStore";
 import { createProjectDirectDraft, createProjectWorktreeDraft } from "@/lib/projectDraft";
-import { useSessionBuckets } from "@/components/layout/DashboardPanel";
-import { SessionChip } from "@/components/layout/SessionChip";
-import { StatusDot } from "@/components/layout/StatusDot";
-import { sessionStatus } from "@/lib/worktreeStatus";
-import { sessionLabel, worktreeLabel } from "@/lib/sessionLabel";
-import { worktreePrStatus } from "@/lib/statusColor";
-import { rollupPrSessionsByWorktree, type PrWorktreeGroup } from "@/lib/prWorktreeRollup";
+import { buildWorktreeCards, directAgentsOf } from "@/lib/worktreeCards";
 
 export interface ProjectHomeTabProps {
   api: ApiInstance;
@@ -21,75 +25,97 @@ export interface ProjectHomeTabProps {
   sessions: Session[];
   worktrees: Worktree[];
   /**
-   * Called when a bucket-row worktree agent is clicked (item 1). Reuses
+   * Called when an Agents-mode worktree agent row is clicked. Reuses
    * Workspace.tsx's `handleAgentCreated`, which selects the target worktree
-   * in the store before navigating — sidestepping the one-shot worktree
-   * URL-sync gap rather than hand-rolling `navigate('/worktree/:wt/:sid')`.
+   * (and session) in the store before navigating — sidestepping the one-shot
+   * worktree URL-sync gap rather than hand-rolling `navigate('/worktree/:wt/:sid')`.
    */
   onOpenAgent: (result: { worktreeId?: string; sessionId?: string }) => void;
 }
 
+/** Empty-state copy when the Direct agents section already lists agents. */
+const OVERVIEW_EMPTY_TEXT = "No worktree agents yet.";
+/** Below this content width the Overview forces the list: four kanban columns no longer fit. */
+const OVERVIEW_KANBAN_MIN_PX = 640;
+
 /**
- * The pinned "Overview" tab of the project workspace. Shows the project's git
- * status, quick actions ("New agent in worktree" / "New direct agent"), and an empty
- * state that foregrounds those two actions (R11).
+ * The pinned "Overview" tab of the project workspace. Shows the project's
+ * header, Direct agents section, Worktrees|Agents toggle row with git status
+ * and Collapse all controls, and either WorktreeDashboardBody or
+ * AgentsDashboardBody (worktreeOnly).
  */
-export function ProjectHomeTab({ api, project, sessions, worktrees, onOpenAgent }: ProjectHomeTabProps) {
+export function ProjectHomeTab({
+  api,
+  project,
+  sessions,
+  worktrees,
+  onOpenAgent,
+}: ProjectHomeTabProps) {
   const [gitInitError, setGitInitError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [creating, setCreating] = useState<"worktree" | "direct" | null>(null);
   const navigate = useNavigate();
+  const isMobile = useIsMobile();
+  const directHeaderRef = useRef<HTMLButtonElement | null>(null);
+  const homeRef = useRef<HTMLDivElement | null>(null);
 
-  // `isGit`/`defaultBranch` come straight off the `project` prop. Workspace.tsx
-  // re-derives `project` from the projects store each render (and keyed
-  // ProjectHomeTab by project.id), so git-init's `applyProjectUpdated` update
-  // flows back through the prop on the next render — no local git-status
-  // override needed.
+  const dashboardGrouping = useDashboardGrouping();
+  const { dashboardView: selectedView, setDashboardView, showFinished, setShowFinished } = useDashboardViewState();
+  // Like Home on a phone, a narrow Overview is always the list whatever was picked (the pick is kept, not
+  // overwritten). The Overview is a pane, so its own width counts as well as the viewport's.
+  const paneNarrow = useNarrowContainer(homeRef, OVERVIEW_KANBAN_MIN_PX);
+  const listForced = isMobile || paneNarrow;
+  const dashboardView: "list" | "kanban" = listForced ? "list" : selectedView;
+
+  const storeProjects = useServerStore((s) => s.projects);
+  const storeWorktrees = useServerStore((s) => s.worktrees);
+  const storeSessions = useServerStore((s) => s.sessions);
+  const sessionStates = useWorkspaceStore((s) => s.sessionStates);
+
+  // `isGit`/`defaultBranch` come straight off the `project` prop: Workspace.tsx
+  // re-derives `project` from the projects store each render, so git-init's
+  // `applyProjectUpdated` flows back through the prop on the next render.
   const isGit = project.isGit;
   const defaultBranch = project.defaultBranch;
 
-  // Direct agents only — excludes drafting sessions, matching
-  // `projectTabIds` and the sidebar (both treat drafts separately,
-  // as draft rows, never as live direct agents). This also keeps `isEmpty`
-  // consistent: a project with only a draft still shows the empty state.
-  const directAgents = sessions.filter(
-    (s) =>
-      s.projectId === project.id &&
-      s.worktreeId === null &&
-      s.type === "agent" &&
-      s.archivedAt == null &&
-      s.state !== "drafting",
+  const directAgents = useMemo(
+    () => directAgentsOf(sessions, sessionStates, project.id),
+    [sessions, sessionStates, project.id],
   );
-
   const isEmpty = worktrees.length === 0 && directAgents.length === 0;
 
-  // Decision 6 — reuse the dashboard's bucketing logic verbatim (worktree-only,
-  // so direct agents are excluded from every bucket and rendered in their own
-  // "Direct agents" list below). `bucketForRollup` is untouched, so no
-  // docs/STATUS-INDICATORS.md update is needed.
-  const { working, needsYou, idle, pr, finished } = useSessionBuckets(project.id, { worktreeOnly: true });
-
-  const worktreeById = useMemo(() => {
-    const map = new Map<string, Worktree>();
-    for (const wt of worktrees) {
-      map.set(wt.id, wt);
-    }
-    return map;
-  }, [worktrees]);
-
-  const rolledUpPr = useMemo(
-    () => rollupPrSessionsByWorktree(pr, worktreeById),
-    [pr, worktreeById],
+  const directWaitingCount = useMemo(
+    () => directAgents.filter((s) => (sessionStates[s.id] ?? s.state) === "waiting_for_human").length,
+    [directAgents, sessionStates],
   );
 
-  const sessionStates = useWorkspaceStore((s) => s.sessionStates);
+  const openAgentRow = useCallback(
+    (s: Session) => onOpenAgent({ worktreeId: s.worktreeId ?? undefined, sessionId: s.id }),
+    [onOpenAgent],
+  );
 
-  // Mirror DashboardPanel's default: the "finished" section is collapsed
-  // (hidden) by default, matching the dashboard's `showFinished` default.
-  const [showFinished, setShowFinished] = useState(false);
+  const jumpToDirectAgents = useCallback(() => {
+    directHeaderRef.current?.scrollIntoView?.({ block: "center", behavior: "smooth" });
+    directHeaderRef.current?.focus({ preventScroll: true });
+  }, []);
 
-  // Mirrors DraftComposer.tsx:698-709's gitInitAndApply — apply THIS client's
-  // own HTTP response to the store immediately rather than waiting on our own
+  const scopeIds = useMemo(
+    () =>
+      buildWorktreeCards({
+        projects: storeProjects,
+        worktrees: storeWorktrees,
+        sessions: storeSessions,
+        sessionStates,
+        projectFilter: project.id,
+        includeProjectCards: false,
+      })
+        .map((c) => c.worktree?.id)
+        .filter((id): id is string => Boolean(id)),
+    [storeProjects, storeWorktrees, storeSessions, sessionStates, project.id],
+  );
+
+  // Mirrors DraftComposer.tsx's gitInitAndApply — apply THIS client's own HTTP
+  // response to the store immediately rather than waiting on our own
   // `project:updated` WS echo. The store update re-derives `project` in the
   // parent, so the header flips on the next render without local state.
   const gitInitAndApply = useCallback(async () => {
@@ -133,12 +159,11 @@ export function ProjectHomeTab({ api, project, sessions, worktrees, onOpenAgent 
     }
   };
 
-  // Item 3 (DECIDED, human-confirmed): opens a DRAFT direct-agent tab —
-  // same path as the tab-strip "+" button (`createProjectDirectDraft`) —
-  // instead of creating a live agent immediately, for consistency between
-  // the two "new direct agent" entry points. `DraftComposer` (rendered by
-  // `Workspace.tsx`'s drafting branch once the tab is active) resolves its
-  // own default mode, so this no longer needs a `resolveDefaultModeId` gate.
+  // Opens a DRAFT direct-agent tab — same path as the tab-strip "+" button
+  // (`createProjectDirectDraft`) — instead of creating a live agent
+  // immediately, for consistency between the two "new direct agent" entry
+  // points. `DraftComposer` (rendered by `Workspace.tsx`'s drafting branch once
+  // the tab is active) resolves its own default mode.
   const handleNewDirectAgent = async () => {
     setActionError(null);
     try {
@@ -154,104 +179,85 @@ export function ProjectHomeTab({ api, project, sessions, worktrees, onOpenAgent 
 
   const newWorktreeDisabled = !isGit || creating !== null;
   const newDirectDisabled = creating !== null;
-
-  // A worktree-attached session row in one of the 5 bucket sections. The dot
-  // reflects the live lifecycle status (`sessionStates` override first); PR is
-  // not shown on these rows — bucketing above already placed the session by PR,
-  // and this list is a summary, not the full dashboard card. Item 1: tappable,
-  // opening the row's worktree + agent tab via `onOpenAgent` (`handleAgentCreated`,
-  // which selects the worktree before navigating — sidesteps the one-shot
-  // worktree URL-sync gap). Item 2: shows the owning worktree's label as a
-  // chip before the session name, since "main"/"Agent" alone doesn't say
-  // which worktree a row belongs to.
-  const renderSessionRow = (s: Session) => {
-    const wt = s.worktreeId != null ? worktreeById.get(s.worktreeId) : undefined;
-    return (
-      <SessionChip
-        key={s.id}
-        status={sessionStatus(sessionStates[s.id] ?? s.state)}
-        pr={null}
-        sessionLabel={sessionLabel(s)}
-        worktreeLabel={wt ? worktreeLabel(wt) : "direct"}
-        projectLabel={project.name}
-        groupLabel={wt ? worktreeLabel(wt) : project.name}
-        isDirect={!wt}
-        channel={s.channel}
-        activityAt={sessionActivityAt(s)}
-        onClick={() => onOpenAgent({ worktreeId: s.worktreeId ?? undefined, sessionId: s.id })}
-      />
-    );
-  };
-
-  // `prSessions` is the pr-bucket group's own sessions (from
-  // `rollupPrSessionsByWorktree`) — NOT every session on the worktree, so a
-  // `working` sibling outside the pr bucket can never win this row's status
-  // dot (found in review). `worktreePrStatus` still needs the FULL
-  // per-worktree session list (it reads the `isMain` session specifically,
-  // per its own branch-guard contract), so that one keeps using `sessions`.
-  const renderWorktreePrRow = ({ worktree: wt, sessions: prSessions }: PrWorktreeGroup) => {
-    const sessionsForWt = sessions.filter((s) => s.worktreeId === wt.id);
-    const mainSession = prSessions.find((s) => s.isMain) ?? prSessions[0];
-    const liveState = mainSession ? (sessionStates[mainSession.id] ?? mainSession.state) : "idle";
-    const status = sessionStatus(liveState);
-    const prStatus = worktreePrStatus(sessionsForWt, wt.branch);
-
-    const agentLabel = mainSession ? sessionLabel(mainSession) : "main";
-    return (
-      <SessionChip
-        key={wt.id}
-        status={status}
-        pr={prStatus}
-        sessionLabel={agentLabel}
-        worktreeLabel={wt.branch}
-        projectLabel={project.name}
-        groupLabel={project.name}
-        isDirect={false}
-        channel={mainSession?.channel}
-        activityAt={buildWorktreeActivityMap(sessionsForWt).get(wt.id) ?? mainSession?.createdAt ?? wt.createdAt}
-        onClick={() => onOpenAgent({ worktreeId: wt.id, sessionId: mainSession?.id })}
-      />
-    );
-  };
+  const worktreesView =
+    dashboardGrouping.grouping === "worktrees" && dashboardGrouping.status === "ready";
+  const toggleViewLabel =
+    dashboardView === "list" ? "Switch to kanban layout" : "Switch to list layout";
 
   return (
-    // Item 2 (round 2): `.project-home` used to own both the scroll and the
-    // `max-width` centering on the same box, so the scrollbar rendered at
-    // the edge of the (narrower, centered) content instead of the true
-    // right edge of the available pane, and the content itself hugged the
-    // left edge with no `margin-inline: auto` to center it. Split into an
-    // outer full-width scroll container (`.project-home-scroll`, owns
-    // `overflow`, scrollbar sits flush against the pane's real edge) and an
-    // inner centered content box (`.project-home`, keeps `max-width` +
-    // gains `margin-inline: auto`).
     <div className="project-home-scroll">
-      <div className="project-home">
-      <header className="project-home__header">
-        <div className="project-home__title">
-          <h1 className="project-home__name">{project.name}</h1>
-          <span className="project-home__path">{project.path}</span>
-        </div>
+      <div className="project-home" ref={homeRef}>
+        <header className="project-home__header">
+          <div className="project-home__title">
+            <h1 className="project-home__name">{project.name}</h1>
+            <span className="project-home__path">{project.path}</span>
+          </div>
 
-        <div className="project-home__actions">
-          <button
-            type="button"
-            className="project-home__action"
-            onClick={handleNewWorktreeAgent}
-            disabled={newWorktreeDisabled}
-            title={!isGit ? "Run git init first" : undefined}
-          >
-            <GitBranch size={14} />
-            New agent in worktree
-          </button>
-          <button
-            type="button"
-            className="project-home__action"
-            onClick={handleNewDirectAgent}
-            disabled={newDirectDisabled}
-          >
-            <Sparkles size={14} />
-            New direct agent
-          </button>
+          <div className="project-home__actions">
+            <button
+              type="button"
+              className="project-home__action"
+              onClick={handleNewWorktreeAgent}
+              disabled={newWorktreeDisabled}
+              title={!isGit ? "Run git init first" : undefined}
+            >
+              <GitBranch size={14} />
+              New agent in worktree
+            </button>
+            <button
+              type="button"
+              className="project-home__action"
+              onClick={handleNewDirectAgent}
+              disabled={newDirectDisabled}
+            >
+              <Sparkles size={14} />
+              New direct agent
+            </button>
+          </div>
+        </header>
+
+        <DirectAgentsSection
+          api={api}
+          projectId={project.id}
+          sessions={sessions}
+          headerRef={directHeaderRef}
+        />
+
+        <div className="project-home__toggle-row">
+          {dashboardGrouping.status !== "unsupported" ? (
+            <DashboardGroupingToggle
+              variant="project"
+              value={dashboardGrouping.grouping}
+              onChange={dashboardGrouping.setGrouping}
+              disabled={dashboardGrouping.disabled || dashboardGrouping.status === "loading"}
+              disabledTitle={dashboardGrouping.offline ? "Offline" : undefined}
+            />
+          ) : null}
+
+          <div className="project-home__git-status">
+            {isGit ? (
+              <span className="project-home__git-ok">
+                <GitCommitHorizontal size={14} />
+                ✓ {defaultBranch}
+              </span>
+            ) : (
+              <>
+                <span className="project-home__git-warn">⚠ Not a git repo</span>
+                <button
+                  type="button"
+                  className="project-home__git-init"
+                  onClick={handleGitInit}
+                  disabled={creating !== null}
+                >
+                  Run git init
+                </button>
+              </>
+            )}
+            {gitInitError && <span className="project-home__error">{gitInitError}</span>}
+          </div>
+
+          <span className="project-home__spacer" />
+
           <label className="project-home__show-finished">
             <input
               type="checkbox"
@@ -260,116 +266,63 @@ export function ProjectHomeTab({ api, project, sessions, worktrees, onOpenAgent 
             />
             Show finished
           </label>
-        </div>
-      </header>
-
-      <div className="project-home__git-status">
-        {isGit ? (
-          <span className="project-home__git-ok">
-            <GitCommitHorizontal size={14} />
-            ✓ {defaultBranch}
-          </span>
-        ) : (
-          <>
-            <span className="project-home__git-warn">⚠ Not a git repo</span>
+          {!listForced ? (
             <button
               type="button"
-              className="project-home__git-init"
-              onClick={handleGitInit}
-              disabled={creating !== null}
+              className="icon-btn dashboard-header__view-toggle"
+              aria-label={toggleViewLabel}
+              title={toggleViewLabel}
+              onClick={() => setDashboardView((v) => (v === "list" ? "kanban" : "list"))}
             >
-              Run git init
+              {dashboardView === "list" ? <Columns3 size={18} /> : <LayoutList size={18} />}
             </button>
-          </>
-        )}
-        {gitInitError && <span className="project-home__error">{gitInitError}</span>}
-      </div>
-
-      {actionError && <div className="project-home__error">{actionError}</div>}
-
-      {isEmpty && (
-        <div className="project-home__empty">
-          <p className="project-home__empty-text">
-            This project has no worktrees or direct agents yet. Create a worktree to start on a branch, or spin up a
-            direct agent in this directory.
-          </p>
+          ) : null}
+          {worktreesView ? <CollapseAllButtons scopeIds={scopeIds} /> : null}
         </div>
-      )}
 
-      {!isEmpty && (
-        <div className="project-home__buckets">
-          {working.length > 0 ? (
-            <section className="dashboard-section">
-              <div className="dashboard-section__label">working</div>
-              <div className="project-home__card-list">
-                {working.map((s) => renderSessionRow(s))}
-              </div>
-            </section>
-          ) : null}
+        <DashboardPrefsToast />
 
-          {needsYou.length > 0 ? (
-            <section className="dashboard-section">
-              <div className="dashboard-section__label">needs you</div>
-              <div className="project-home__card-list">
-                {needsYou.map((s) => renderSessionRow(s))}
-              </div>
-            </section>
-          ) : null}
+        {actionError && <div className="project-home__error">{actionError}</div>}
 
-          {idle.length > 0 ? (
-            <section className="dashboard-section">
-              <div className="dashboard-section__label">idle</div>
-              <div className="project-home__card-list">
-                {idle.map((s) => renderSessionRow(s))}
-              </div>
-            </section>
-          ) : null}
-
-          {rolledUpPr.length > 0 ? (
-            <section className="dashboard-section">
-              <div className="dashboard-section__label">pr created</div>
-              <div className="project-home__card-list">
-                {rolledUpPr.map((group) => renderWorktreePrRow(group))}
-              </div>
-            </section>
-          ) : null}
-
-          {showFinished && finished.length > 0 ? (
-            <section className="dashboard-section">
-              <div className="dashboard-section__label">finished</div>
-              <div className="project-home__card-list">
-                {finished.map((s) => renderSessionRow(s))}
-              </div>
-            </section>
-          ) : null}
-        </div>
-      )}
-
-      {directAgents.length > 0 && (
-        <section className="dashboard-section project-home__direct-agents">
-          <div className="dashboard-section__label">Direct agents</div>
-          <div className="project-home__card-list">
-            {directAgents.map((s) => (
-              <button
-                key={s.id}
-                type="button"
-                className="project-home__direct-row"
-                onClick={() => {
-                  // Item 1: a direct agent has no worktree — open/activate its
-                  // own tab directly, same pair the "New direct agent" handler
-                  // uses (the URL-sync write effect then syncs the URL).
-                              useWorkspaceStore.getState().setActiveSession(s.id);
-                }}
-              >
-                <StatusDot status={sessionStatus(sessionStates[s.id] ?? s.state)} pr={null} />
-                <span className="project-home__direct-name" title={sessionLabel(s)}>
-                  {sessionLabel(s)}
-                </span>
-              </button>
-            ))}
+        {isEmpty ? (
+          <div className="project-home__empty">
+            <p className="project-home__empty-text">
+              This project has no worktrees or direct agents yet. Create a worktree to start on a branch, or spin up a
+              direct agent in this directory.
+            </p>
           </div>
-        </section>
-      )}
+        ) : dashboardGrouping.status === "loading" ? (
+          <DashboardSkeleton view={dashboardView} showFinished={showFinished} isMobile={isMobile} />
+        ) : worktreesView ? (
+          <WorktreeDashboardBody
+            api={api}
+            projectFilter={project.id}
+            view={dashboardView}
+            showFinished={showFinished}
+            isMobile={isMobile}
+            includeProjectCards={false}
+            showProject={false}
+            emptyText={directAgents.length > 0 ? OVERVIEW_EMPTY_TEXT : undefined}
+            extraElsewhere={
+              directWaitingCount > 0 ? { count: 1, onJump: jumpToDirectAgents } : undefined
+            }
+          />
+        ) : (
+          <AgentsDashboardBody
+            api={api}
+            projectFilter={project.id}
+            worktreeOnly
+            view={dashboardView}
+            showFinished={showFinished}
+            onOpenAgent={openAgentRow}
+            emptyText={directAgents.length > 0 ? OVERVIEW_EMPTY_TEXT : undefined}
+            extraElsewhere={
+              directWaitingCount > 0
+                ? { count: directWaitingCount, onJump: jumpToDirectAgents }
+                : undefined
+            }
+          />
+        )}
       </div>
     </div>
   );

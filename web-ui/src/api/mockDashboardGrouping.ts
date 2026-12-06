@@ -4,7 +4,7 @@ import type { DashboardGrouping, DashboardGroupingDoc, WSEvent } from "./types";
  *  behaves like an old daemon (GET resolves `null`). */
 export function createMockDashboardGrouping(emit: (ev: WSEvent) => void, opts?: { supported?: boolean }) {
   const supported = opts?.supported ?? true;
-  let row: DashboardGroupingDoc = { grouping: "agents", revision: 0, updatedAt: null, clientId: null };
+  let row: DashboardGroupingDoc = { grouping: "worktrees", revision: 0, updatedAt: null, clientId: null };
 
   return {
     async getDashboardGrouping(): Promise<DashboardGroupingDoc | null> {

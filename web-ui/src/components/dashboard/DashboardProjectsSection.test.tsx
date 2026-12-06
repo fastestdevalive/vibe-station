@@ -1,6 +1,7 @@
 import { render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it } from "vitest";
+import { resetDashboardLayoutStore } from "@/store/dashboardLayoutStore";
 import type { Project } from "@/api/types";
 import { useServerStore } from "@/hooks/useServerStore";
 import { useWorkspaceStore } from "@/hooks/useStore";
@@ -20,6 +21,7 @@ const project = (o: Partial<Project> = {}): Project => ({
 
 describe("DashboardProjectsSection", () => {
   beforeEach(() => {
+    resetDashboardLayoutStore();
     useServerStore.setState({ projects: [], worktrees: [], sessions: [], loaded: true });
     useWorkspaceStore.setState({ sessionStates: {} });
   });

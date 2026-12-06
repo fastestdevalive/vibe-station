@@ -30,6 +30,7 @@ import { __resetForDemo as resetTabsStrip } from "@/components/layout/TabsStrip"
 import * as chatSnapshotCache from "@/hooks/chatSnapshotCache";
 import { useUpdateStore } from "@/hooks/useUpdateStore";
 import { useScopePickerStore } from "@/components/background/scopePickerStore";
+import { useDashboardLayoutStore, resetDashboardLayoutStore } from "@/store/dashboardLayoutStore";
 import { defaultThemeId } from "@/theme/registry";
 
 export { setThemeRoot, getThemeRoot, setStyleHost, getStyleHost } from "./demoRoots";
@@ -55,6 +56,7 @@ export const APP_STORES = [
   useVcsCacheStore,
   useSwitchNotices,
   useScopePickerStore,
+  useDashboardLayoutStore,
 ] as const;
 
 /** Return every module-level singleton to its freshly-imported state (persisted stores re-read the storage). */
@@ -72,6 +74,7 @@ export function resetAppSingletons(): void {
   chatSnapshotCache.clear();
   resetVcsRevalidation();
   resetVcsCache();
+  resetDashboardLayoutStore();
   // zustand `persist` writes through on every `setState` — resetting would overwrite the freshly seeded
   // storage with the initial state. Snapshot the persisted keys first and put them back before rehydrating.
   const persistedKeys = [useWorkspaceStore, useGlobalDraftStore].map((st) => st.persist.getOptions().name as string);

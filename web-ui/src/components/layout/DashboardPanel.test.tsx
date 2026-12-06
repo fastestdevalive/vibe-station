@@ -4,12 +4,26 @@ import { MemoryRouter } from "react-router-dom";
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import type { ReactNode } from "react";
 import type { ApiInstance } from "@/api";
-import { createMockApi } from "@/api/mock";
+import { createMockApi as createBaseMockApi } from "@/api/mock";
 import { bucketForRollup } from "@/lib/bucketForRollup";
-import { DashboardPanel, useSessionBuckets } from "./DashboardPanel";
+
+function createMockApi(opts?: Parameters<typeof createBaseMockApi>[0]) {
+  const api = createBaseMockApi(opts);
+  api.getDashboardGrouping = vi.fn().mockResolvedValue({
+    grouping: "agents",
+    revision: 0,
+    updatedAt: null,
+    clientId: null,
+  });
+  return api;
+}
+import { useSessionBuckets } from "@/hooks/useSessionBuckets";
+import { DashboardPanel } from "./DashboardPanel";
 import { useServerStore } from "@/hooks/useServerStore";
 import { useWorkspaceStore } from "@/hooks/useStore";
 import { useServerSync } from "@/hooks/useServerSync";
+import { useDashboardLayoutSync } from "@/hooks/useDashboardLayoutSync";
+import { resetDashboardLayoutStore, seedDashboardLayoutStore } from "@/store/dashboardLayoutStore";
 import { useModesStore } from "@/store/modesStore";
 import { GROUPING_CACHE_KEY } from "@/hooks/useDashboardGrouping";
 
@@ -71,6 +85,7 @@ function cardLink(root: HTMLElement, text: RegExp): HTMLElement {
 
 function Harness({ api, children }: { api: ApiInstance; children: ReactNode }) {
   useServerSync(api);
+  useDashboardLayoutSync(api);
   return <>{children}</>;
 }
 
@@ -1067,6 +1082,7 @@ describe("DashboardPanel", () => {
 describe("DashboardPanel grouping (Phase 5 Track A)", () => {
   beforeEach(() => {
     localStorage.clear();
+    resetDashboardLayoutStore();
     useServerStore.setState({ projects: [], worktrees: [], sessions: [], loaded: false });
     useModesStore.getState()._reset();
   });
@@ -1103,6 +1119,17 @@ describe("DashboardPanel grouping (Phase 5 Track A)", () => {
     expect(container.querySelectorAll(".dashboard-kanban > .dashboard-kanban__col")).toHaveLength(5);
   });
 
+  it("offline: the grouping radiogroup is titled Offline with both radios disabled; online has no title", async () => {
+    const api = createMockApi();
+    mount(api);
+    await waitFor(() => expect(screen.getAllByText(/Proj A/i).length).toBeGreaterThan(0));
+    expect(screen.getByRole("radiogroup", { name: "Group dashboard by" })).not.toHaveAttribute("title");
+    act(() => seedDashboardLayoutStore({ online: false }));
+    const group = screen.getByRole("radiogroup", { name: "Group dashboard by" });
+    expect(group).toHaveAttribute("title", "Offline");
+    for (const r of within(group).getAllByRole("radio")) expect(r).toBeDisabled();
+  });
+
   it("hides the toggle when the daemon does not support grouping", async () => {
     const api = createMockApi();
     api.getDashboardGrouping = vi.fn().mockResolvedValue(null);
@@ -1128,6 +1155,7 @@ describe("DashboardPanel grouping (Phase 5 Track A)", () => {
 
   it("a cached guess renders at once, then the server value corrects it", async () => {
     localStorage.setItem(GROUPING_CACHE_KEY, "worktrees");
+    resetDashboardLayoutStore();
     const api = createMockApi();
     let resolve!: (v: Awaited<ReturnType<ApiInstance["getDashboardGrouping"]>>) => void;
     api.getDashboardGrouping = vi.fn().mockReturnValue(new Promise((r) => (resolve = r)));
@@ -1150,10 +1178,10 @@ describe("DashboardPanel grouping (Phase 5 Track A)", () => {
     ) as unknown as ApiInstance["putDashboardGrouping"];
     mount(api);
     await waitFor(() => expect(screen.getAllByText(/Proj A/i).length).toBeGreaterThan(0));
-    await userEvent.click(screen.getByRole("radio", { name: "Worktrees" }));
+    await userEvent.click(screen.getByRole("radio", { name: "Projects & worktrees" }));
     // optimistic: before the PUT resolves
     expect(screen.getByTestId("worktree-body")).toHaveAttribute("data-view", "list");
-    expect(screen.getByRole("radio", { name: "Worktrees" })).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByRole("radio", { name: "Projects & worktrees" })).toHaveAttribute("aria-checked", "true");
     await act(async () => finish());
     expect(screen.getByTestId("worktree-body")).toBeInTheDocument();
   });
@@ -1174,8 +1202,8 @@ describe("DashboardPanel grouping (Phase 5 Track A)", () => {
     api.putDashboardGrouping = vi.fn().mockRejectedValue(new Error("save failed"));
     mount(api);
     await waitFor(() => expect(screen.getAllByText(/Proj A/i).length).toBeGreaterThan(0));
-    await userEvent.click(screen.getByRole("radio", { name: "Worktrees" }));
-    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("save failed"));
+    await userEvent.click(screen.getByRole("radio", { name: "Projects & worktrees" }));
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Could not save the dashboard grouping"));
     expect(screen.queryByTestId("worktree-body")).toBeNull();
     expect(screen.getByRole("radio", { name: "Agents" })).toHaveAttribute("aria-checked", "true");
   });
@@ -1186,6 +1214,6 @@ describe("DashboardPanel grouping (Phase 5 Track A)", () => {
     await waitFor(() => expect(screen.getAllByText(/Proj A/i).length).toBeGreaterThan(0));
     screen.getByRole("radio", { name: "Agents" }).focus();
     await userEvent.keyboard("{ArrowLeft}");
-    await waitFor(() => expect(screen.getByRole("radio", { name: "Worktrees" })).toHaveAttribute("aria-checked", "true"));
+    await waitFor(() => expect(screen.getByRole("radio", { name: "Projects & worktrees" })).toHaveAttribute("aria-checked", "true"));
   });
 });

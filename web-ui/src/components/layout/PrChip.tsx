@@ -26,7 +26,7 @@ export function hasPrChip(pr: PrStatus | null | undefined): pr is PrStatus & { u
  * covers it (it sits above via z-index) and a nested anchor is invalid HTML; activating it opens the PR and does not
  * trigger the card.
  */
-export function PrChip({ pr }: { pr: PrStatus | null | undefined }) {
+export function PrChip({ pr, className }: { pr: PrStatus | null | undefined; className?: string }) {
   if (!hasPrChip(pr)) return null;
   const state = pr.state as ChipState;
   const Icon = ICON[state];
@@ -42,7 +42,7 @@ export function PrChip({ pr }: { pr: PrStatus | null | undefined }) {
     <span
       role="link"
       tabIndex={0}
-      className={`pr-chip pr-chip--${state}`}
+      className={`pr-chip pr-chip--${state}${className ? ` ${className}` : ""}`}
       aria-label={`Open pull request #${pr.number} (${state})`}
       title={`Open pull request #${pr.number} (${state})`}
       onClick={open}
