@@ -128,7 +128,8 @@ flowchart LR
 
 - [ ] **2.1** Verify and pin the production Silero, Moonshine Streaming and Piper pack.
 - [ ] **2.2** Implement native streaming, per-stream vocabulary and status synthesis.
-- [ ] **2.3** Validate pause boundaries, confidence aggregation and punctuation.
+- [x] **2.3** Prefer a quiet boundary between five and eight seconds when VAD emits a long speech segment.
+- [ ] **2.4** Validate confidence aggregation and punctuation across chunks.
 
 **Verify Phase 2**
 

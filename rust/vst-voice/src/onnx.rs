@@ -101,8 +101,38 @@ impl OnnxEngine {
         })
     }
 }
-fn speech_chunks(samples: &[f32]) -> std::slice::Chunks<'_, f32> {
-    samples.chunks(8 * 16_000)
+const SAMPLE_RATE: usize = 16_000;
+const MIN_SPLIT_SAMPLES: usize = 5 * SAMPLE_RATE;
+const MAX_CHUNK_SAMPLES: usize = 8 * SAMPLE_RATE;
+const PAUSE_WINDOW: usize = 512;
+// Sum-of-squares threshold for a 32 ms window at -40 dBFS RMS.
+const QUIET_WINDOW_ENERGY: f32 = 0.0512;
+
+/// VAD supplies the outer speech boundaries. For an unusually long segment,
+/// move the forced split to a quiet region if one occurs after five seconds.
+fn speech_chunks(mut remaining: &[f32]) -> impl Iterator<Item = &[f32]> {
+    std::iter::from_fn(move || {
+        if remaining.is_empty() {
+            return None;
+        }
+        let mut cut = remaining.len().min(MAX_CHUNK_SAMPLES);
+        if remaining.len() > MAX_CHUNK_SAMPLES {
+            let mut quietest = QUIET_WINDOW_ENERGY;
+            for (index, window) in remaining[MIN_SPLIT_SAMPLES..MAX_CHUNK_SAMPLES]
+                .chunks_exact(PAUSE_WINDOW)
+                .enumerate()
+            {
+                let power = window.iter().map(|sample| sample * sample).sum::<f32>();
+                if power <= quietest {
+                    quietest = power;
+                    cut = MIN_SPLIT_SAMPLES + index * PAUSE_WINDOW + PAUSE_WINDOW / 2;
+                }
+            }
+        }
+        let (chunk, tail) = remaining.split_at(cut);
+        remaining = tail;
+        Some(chunk)
+    })
 }
 
 impl VoiceEngine for OnnxEngine {
@@ -184,6 +214,18 @@ mod tests {
             parts.iter().map(|p| p.len()).collect::<Vec<_>>(),
             [128_000, 23]
         );
+        assert_eq!(parts.concat(), samples);
+    }
+
+    #[test]
+    fn split_prefers_a_pause_without_dropping_samples() {
+        let mut samples = vec![0.4; 11 * SAMPLE_RATE];
+        let pause = MIN_SPLIT_SAMPLES + 24 * PAUSE_WINDOW;
+        samples[pause..pause + PAUSE_WINDOW].fill(0.0);
+
+        let parts: Vec<_> = speech_chunks(&samples).collect();
+        assert_eq!(parts[0].len(), pause + PAUSE_WINDOW / 2);
+        assert!(parts.iter().all(|part| part.len() <= MAX_CHUNK_SAMPLES));
         assert_eq!(parts.concat(), samples);
     }
 

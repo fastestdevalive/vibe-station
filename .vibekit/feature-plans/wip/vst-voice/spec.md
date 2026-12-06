@@ -34,3 +34,6 @@
 - Readiness and inference succeeded with model downloads routed through an unreachable proxy after the cache was populated.
 - The upstream Moonshine Tiny Streaming distribution uses ORT artifacts. Preserve ONNX-only production weights while evaluating a compatible export.
 - Piper synthesis still needs a compatible phonemizer with sherpa-onnx 2.0.3. The inspected upstream Lessac low ONNX artifact is about 63 MB, so recompute the base-pack budget when choosing the production voice.
+
+- The pause-aware backend kept empty silence and returned 47 words from the 16.7-second sample in 847 ms on one repeat. This is a smoke measurement.
+- The workspace suite stopped at vst-diff::tests::one_megabyte_file_still_trims. The same test failed from the PR base, 83ae60c8, and the focused voice tests passed.
