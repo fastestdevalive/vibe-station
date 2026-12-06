@@ -1,0 +1,13 @@
+feature: vst-voice
+master: {prd: skipped, plan: complete}
+current_subfeature: root
+subfeatures:
+  - id: root
+    origin: planned
+    spawned_from: null
+    mode: implementing
+    last_completed: "1.T3"
+    awaiting_phase: null
+    awaiting_artifact: null
+    impl_turn: {phase: 2, of: 5}
+    phase_chain: [turn-implement]

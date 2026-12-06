@@ -1,0 +1,182 @@
+---
+feature: vst-voice
+status: wip
+---
+
+<!--
+RULES — read before writing or implementing:
+1. FORMAT: Bullets, tables, code, diagrams ONLY
+2. REQUIREMENTS: One crisp line each
+3. CHECKLIST: Mark items [x] as you complete them
+4. READING TIME: Optimize for fast human scanning
+-->
+
+# Plan: VST Voice
+
+- **Branch** `feat/vst-voice` from upstream `main`
+- **Status** WIP
+- **Specification** [Interface contracts and verification evidence](spec.md)
+
+## Problem & Concept
+
+- Remote users need a hands-free way to dictate agent prompts on phones and desktops.
+- Fast short commands and readable long dictation should share one local voice engine.
+- The backend runs as a separate process and hands editable text to the existing composer.
+
+## Out of Scope
+
+- Wake words, always-on capture, diarization and multilingual recognition.
+- Cloud inference, public endpoints and automatic agent sends.
+- Tailscale-specific setup before Phase 4.
+
+## Requirements
+
+| ID | Requirement |
+|---|---|
+| R1 | Offer accessible push-to-talk, recording feedback and editable English transcription. |
+| R2 | Use Silero VAD to discard silence and split long utterances into ordered chunks. |
+| R3 | Keep inference in one opt-in Rust ONNX sidecar and distribute one default manifest. |
+| R4 | Verify exact model lengths and SHA-256 before loading or caching models. |
+| R5 | Support project vocabulary, short status playback and streaming partials. |
+| R6 | Keep mobile thin-client mode free of STT and TTS model downloads. |
+| R7 | Keep audio on user-controlled devices and support cached offline inference. |
+| R8 | Target a ~149 MB base pack, <150 ms short-command STT and <800 ms long-dictation STT on the reference desktop. |
+
+## Change Map
+
+```text
+rust/vst-voice/src/
+  main.rs                       + Loopback process entry
+  lib.rs                        + Voice HTTP contract
+  onnx.rs                       + Native VAD and STT
+  model.rs                      + Pinned manifest schema
+  loader.rs                     + Verified model cache
+  bin_support/models.rs         + HTTPS model transport
+web-ui/src/components/chat/
+  Composer.tsx                  ~ Editable voice drafts
+```
+
+| Today | After this plan |
+|---|---|
+| Prompts are composed with text input. | Voice adds editable text through the existing composer. |
+| Agent status is visual. | Users can play short spoken status messages. |
+
+## Research
+
+- `rust/vst-daemon/src/draft_text/routes.rs` owns authenticated draft-text writes and revisioned sync.
+- `rust/vst-voice/src/onnx.rs` uses sherpa-onnx for Moonshine and Silero without adding native dependencies to the daemon.
+- Moonshine's published Tiny Streaming bundle uses ORT artifacts. [Upstream model formats](https://github.com/moonshine-ai/moonshine/blob/main/docs/models/available-models.md)
+- Sherpa provides an offline Tiny v1 INT8 ONNX set for development verification. [Sherpa model documentation](https://k2-fsa.github.io/sherpa/onnx/moonshine/models.html)
+
+## Architecture Diagram
+
+```mermaid
+flowchart LR
+    Browser["Desktop or phone composer"] -->|"Authenticated same-origin voice requests"| Host["Vibe-station HTTP boundary"]
+    Host -->|"Loopback voice API"| Sidecar["Rust voice sidecar"]
+    Sidecar -->|"Verified pins and cache"| Models["ONNX models"]
+    Sidecar -->|"Editable result"| Browser
+    Browser -->|"Existing draft-text sync"| Host
+```
+
+## Design Details
+
+### System Boundaries
+
+| Boundary | Fields and types | Failure behavior | Owner |
+|---|---|---|---|
+| Browser → sidecar | PCM16LE base64 or Opus frames → draft text, nullable confidence, model ID | Preserve existing draft on error, silence or stale response | Sidecar owns inference and returns results |
+| Browser → draft-text API | Scope and revisioned editable text | Use existing sync and scope handling | Draft-text service |
+| Sidecar → cache | HTTPS URL, byte length, SHA-256 and model-file name | Retry incomplete downloads and reject corrupt artifacts | Sidecar cache loader |
+| Sidecar → ONNX engine | Verified model paths and bounded PCM windows | Report unavailable models or bounded engine failure | Voice engine |
+
+- [Versioned request shapes, endpoint status and readiness semantics](spec.md)
+- User journey. Open composer → toggle recording → review draft → edit → send manually.
+- Recovery. A denied microphone, interrupted capture or model failure leaves the existing draft available.
+
+### Key Decisions
+
+1. Keep audio and ONNX inference in a local sidecar. The daemon owns authentication and draft sync.
+2. Keep the final composer draft editable. Partial text is recording feedback.
+3. Use one model manifest per deployment. The verified Tiny v1 manifest is a development aid.
+4. Keep phone thin-client mode as the first browser path. Evaluate the standalone worker behind explicit opt-in.
+5. Keep Tailscale Serve and relay testing in hardening.
+
+## Risks & Open Questions
+
+| Item | Acceptance decision |
+|---|---|
+| Production streaming weights | Select a verified ONNX export or approve a temporary ONNX model before setting a default. |
+| Piper | Verify a compatible phonemizer and actual model size before accepting the pack. |
+| Latency and long dictation | Measure against the target on reference hardware with command and bug-report fixtures. |
+
+## Implementation Phases
+
+### Phase 1 — Backend foundations
+
+- [x] **1.1** Add the loopback HTTP sidecar and injectable engine.
+- [x] **1.2** Implement the manifest, pinned HTTPS download and atomic cache publication.
+- [x] **1.3** Run Silero VAD and bounded Moonshine transcription with the development manifest.
+
+**Verify Phase 1**
+
+- [x] **1.T1** Test wire shape, readiness, payload bounds and loopback binding.
+- [x] **1.T2** Test resume, cache reuse and corruption rejection.
+- [x] **1.T3** Smoke real-model speech, silence and cached inference on Linux loopback.
+
+### Phase 2 — Production inference
+
+- [ ] **2.1** Verify and pin the production Silero, Moonshine Streaming and Piper pack.
+- [ ] **2.2** Implement native streaming, per-stream vocabulary and status synthesis.
+- [ ] **2.3** Validate pause boundaries, confidence aggregation and punctuation.
+
+**Verify Phase 2**
+
+- [ ] **2.T1** Check short and long latency, dictation accuracy, accent, noise and domain terms.
+- [ ] **2.T2** Check partials, final ordering and spoken status on the reference desktop.
+
+### Phase 3 — Composer and phone
+
+- [ ] **3.1** Mount authenticated same-origin forwarding and reuse existing draft sync.
+- [ ] **3.2** Add accessible push-to-talk, recording feedback and editable draft insertion.
+- [ ] **3.3** Add thin-client Opus streaming, playback and optional re-transcription.
+- [ ] **3.4** Validate an opt-in standalone worker with the same ONNX weights and OPFS cache.
+
+**Verify Phase 3**
+
+- [ ] **3.T1** Verify launch, permissions, editing and manual send on desktop and phone browsers.
+- [ ] **3.T2** Measure mobile memory, prove thin-client model downloads are zero and test cached standalone inference.
+
+### Phase 4 — Network and model swaps
+
+- [ ] **4.1** Document Tailscale Serve HTTPS for tailnet access.
+- [ ] **4.2** Validate desktop and heavy model swaps against the same interface.
+
+**Verify Phase 4**
+
+- [ ] **4.T1** Verify direct and relayed voice connections and recovery from a five-second interruption.
+- [ ] **4.T2** Run the same fixtures through the approved alternate manifests.
+
+### Phase 5 — Release
+
+- [ ] **5.1** Document opt-in installation, verified model downloads, voice vocabulary and troubleshooting.
+- [ ] **5.2** Record final model sizes, latency and device support.
+
+**Verify Phase 5**
+
+- [ ] **5.T1** Test the documented first-run workflow from a clean setup and verify offline reuse.
+
+## Files & Phase Impact
+
+| File | Status | Phase | Contract or responsibility |
+|---|---|---|---|
+| `rust/Cargo.toml`, `rust/Cargo.lock` | Modified | 1.1 | Register the isolated sidecar and resolve its optional feature dependencies. |
+| `rust/vst-voice/src/main.rs` | New | 1.1 | Bind the service to loopback and load an explicitly chosen manifest. |
+| `rust/vst-voice/src/lib.rs` | New | 1.1 | `VoiceEngine` and bounded `/voice` routes. |
+| `rust/vst-voice/src/model.rs` | New | 1.2 | Validate manifest fields and model-file pins. |
+| `rust/vst-voice/src/loader.rs` | New | 1.2 | Resume and verify cache entries before publishing. |
+| `rust/vst-voice/src/bin_support/models.rs` | New | 1.2 | Own HTTPS range requests and cache locking. |
+| `rust/vst-voice/data/models.toml` | New | 1.3 | Pin the development-only Tiny INT8 and Silero artifacts. |
+| `rust/vst-voice/src/onnx.rs` | New | 1.3, 2.2 | Own recognizer and VAD state and serialize inference. |
+| `rust/vst-daemon/src/server.rs` | Modified | 3.1 | Mount the future voice forwarding routes through existing auth. |
+| `web-ui/src/components/chat/Composer.tsx` | Modified | 3.2 | Mount the future voice draft controls. |
