@@ -254,8 +254,10 @@ Server-owned, revisioned dashboard preference (`vst-daemon/src/dashboard_groupin
 
 | Method | Path | Query / Body | Returns | Notes |
 |---|---|---|---|---|
-| GET | `/dashboard-grouping` | — | `DashboardGroupingDoc { grouping: "agents" \| "worktrees", revision, updatedAt, clientId }` | An absent row reads as `agents` / `0` / `null` / `null` (nulls are always serialized). A daemon without the route answers the SPA HTML (200) or 404: clients treat a non-OK or non-JSON reply as "unsupported". |
+| GET | `/dashboard-grouping` | — | `DashboardGroupingDoc { grouping: "agents" \| "worktrees", revision, updatedAt, clientId }` | An absent row reads as `worktrees` / `0` / `null` / `null` (nulls are always serialized). A daemon without the route answers the SPA HTML (200) or 404: clients treat a non-OK or non-JSON reply as "unsupported". |
 | PUT | `/dashboard-grouping` | `{ grouping, clientId }` | `DashboardGroupingDoc` | `revision` +1 only on a real change (an equal value changes nothing and broadcasts nothing). 400 `{ code: "bad_grouping" \| "bad_client_id", message }` (`grouping` must be `agents`/`worktrees`; `clientId` 1..=64 bytes); 500 `store_error`. |
+| GET | `/dashboard-layout` | — | `DashboardLayoutDoc { expandedWorktrees: string[], directAgentsOpen: boolean, revision, updatedAt, clientId }` | An absent row reads as `[]` / `true` / `0` / `null` / `null` (nulls are always serialized). Clients treat a non-OK or non-JSON reply as "unsupported". |
+| PUT | `/dashboard-layout` | `{ clientId, expandWorktrees?: string[], collapseWorktrees?: string[], directAgentsOpen?: boolean }` | `DashboardLayoutDoc` | PATCH-style merge under one owner lock; prunes against live worktree ids on every write (unknown `expandWorktrees` ids ignored). `revision` +1 only on a real change (no-op patch = same doc, no event). 400 `{ code: "bad_client_id" \| "empty_patch" \| "conflicting_ids" \| "too_many_ids" \| "bad_id", message }`; 500 `store_error`. |
 
 ### Modes
 
@@ -359,6 +361,7 @@ Coalescing: server debounces rapid changes (~200ms) so 5 saves in a burst → 1 
 | `comments:changed` | `{ scopeKind, scopeId, upserted: ReviewComment[], deleted: { id, reason: "deleted" \| "sent" \| "scheduled" }[] }` (coalesced ~250 ms per scope; refetch on `ws:open` / `ws:resync`) |
 | `terminal-delivery:updated` | `{ delivery: TerminalDelivery }` (`state`: `waiting` \| `pasting` \| `sent` \| `timed_out` \| `failed` \| `cancelled`; global, not subscription-gated) |
 | `dashboard-grouping:changed` | `{ grouping, revision, updatedAt, clientId }` (all connections, only on a real change; clients keep the highest `revision` and ignore their own `clientId` echo) |
+| `dashboard-layout:changed` | `{ expandedWorktrees, directAgentsOpen, revision, updatedAt, clientId }` (all connections, only on a real change; GC writes carry `clientId: null`; clients keep the highest `revision` and ignore their own `clientId` echo) |
 | `ws:resync` | — (event fan-out lagged: refetch every loaded artifact scope) |
 | `pong` | — |
 

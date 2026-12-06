@@ -257,6 +257,16 @@ pub enum ServerEvent {
         updated_at: String,
         client_id: Option<String>,
     },
+    /// The shared dashboard layout changed. Sent only on a real change;
+    /// clients keep the highest `revision` and ignore their own `client_id`.
+    #[serde(rename = "dashboard-layout:changed", rename_all = "camelCase")]
+    DashboardLayoutChanged {
+        expanded_worktrees: Vec<String>,
+        direct_agents_open: bool,
+        revision: u64,
+        updated_at: String,
+        client_id: Option<String>,
+    },
     /// Cached harness limits changed (or the pinned slots changed). Full
     /// snapshot, replace-not-diff.
     #[serde(rename = "limits:updated", rename_all = "camelCase")]

@@ -11,7 +11,7 @@ fn absent_doc_serializes_nulls() {
     let v = serde_json::to_value(DashboardGroupingDoc::default()).unwrap();
     assert_eq!(
         v,
-        json!({"grouping": "agents", "revision": 0, "updatedAt": null, "clientId": null})
+        json!({"grouping": "worktrees", "revision": 0, "updatedAt": null, "clientId": null})
     );
 }
 

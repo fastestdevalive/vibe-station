@@ -781,4 +781,10 @@ Mentions inside the editor, drafts, and all UI components below `useChat` use **
 - **Overlay hierarchy:** find bar/results and turn chain mount inside `.chat-pane__viewport`; the find trigger button lives in `.chat-font-overlay`, never in the workspace actions chip.
 - **Beats / chain:** beats are a pure client-only second level (`outline/buildTurnBeats.ts`, cap 12 via `mergeBeats`); the chain is one SVG exactly as tall as the viewport, each turn and step at its flat-list position (`chainGeometry.ts`: y↔row, density rule), never one DOM node per turn; every turn's steps are always listed (nothing folds: no chevrons, ←→ or Collapse all) and every row shows its time at the right edge; the open list sits right of the chain, which stays on top, visible and pressable; jumps go through `MessageNav.scrollToAnchor` + `flashAnchor` (`jumpFlash.ts`, the one flash owner); no server or wire change.
 
+---
+
+## Dashboard layout pref
+
+`rust/vst-daemon/src/dashboard_layout/` (`DashboardLayoutHandle`) is the single writer of `shared_prefs` key `dashboardLayout`: every PUT runs a locked read-merge-prune against `StoreHandle::worktree_id_set()`, and `spawn_worktree_deleted_subscriber()` prunes deleted worktrees (GC writes carry `clientId: null`). On the client, `dashboardLayoutStore` + `useDashboardLayoutSync` (mounted once in `Workspace.tsx` and `gallery/main.tsx`) is the single source for both `dashboardLayout` and `dashboardGrouping`.
+
 

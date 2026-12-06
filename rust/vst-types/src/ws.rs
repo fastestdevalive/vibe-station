@@ -353,6 +353,15 @@ pub enum ServerMessage {
         updated_at: String,
         client_id: Option<String>,
     },
+    /// Shared dashboard layout changed — see `ServerEvent::DashboardLayoutChanged`.
+    #[serde(rename = "dashboard-layout:changed", rename_all = "camelCase")]
+    DashboardLayout {
+        expanded_worktrees: Vec<String>,
+        direct_agents_open: bool,
+        revision: u64,
+        updated_at: String,
+        client_id: Option<String>,
+    },
     #[serde(rename = "session:fork", rename_all = "camelCase")]
     SessionFork {
         session_id: String,

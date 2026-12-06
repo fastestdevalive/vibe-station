@@ -209,6 +209,20 @@ impl StoreHandle {
             .any(|p| p.worktrees.iter().any(|w| w.id == id))
     }
 
+    /// Snapshot of all worktree ids currently in the store, without cloning
+    /// projects. Used by `dashboard_layout` to prune deleted worktree ids on
+    /// write.
+    pub async fn worktree_id_set(&self) -> std::collections::HashSet<String> {
+        self.ensure_loaded().await;
+        self.0
+            .cache
+            .read()
+            .unwrap()
+            .values()
+            .flat_map(|p| p.worktrees.iter().map(|w| w.id.clone()))
+            .collect()
+    }
+
     /// Whether a session with `id` exists — worktree sessions AND direct
     /// sessions — without cloning any project. Same hot-path rationale and
     /// `ensure_loaded()` requirement as `worktree_exists`.

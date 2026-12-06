@@ -9,6 +9,7 @@ pub mod agy_stream_acp_cmd;
 pub mod artifact_boot;
 pub mod artifact_routes;
 pub mod dashboard_grouping;
+pub mod dashboard_layout;
 pub mod doctor;
 pub mod draft_text;
 pub mod env_setup;
