@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DashboardGrouping {
-    #[default]
     Agents,
+    #[default]
     Worktrees,
 }
 
@@ -33,7 +33,7 @@ impl DashboardGrouping {
 }
 
 /// `GET`/`PUT /api/dashboard-grouping` response. An absent row reads as
-/// `agents` / 0 / null / null; `updatedAt` and `clientId` are always
+/// `worktrees` / 0 / null / null; `updatedAt` and `clientId` are always
 /// serialized (null is meaningful).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -47,7 +47,7 @@ pub struct DashboardGroupingDoc {
 impl Default for DashboardGroupingDoc {
     fn default() -> Self {
         Self {
-            grouping: DashboardGrouping::Agents,
+            grouping: DashboardGrouping::Worktrees,
             revision: 0,
             updated_at: None,
             client_id: None,

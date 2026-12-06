@@ -49,7 +49,7 @@ impl DashboardGroupingHandle {
         Self { store, broadcaster }
     }
 
-    /// The current doc (an absent row reads as agents / 0 / null / null).
+    /// The current doc (an absent row reads as worktrees / 0 / null / null).
     pub async fn get(&self) -> Result<DashboardGroupingDoc, DashboardGroupingError> {
         match self.store.get_shared_pref(PREF_KEY).await {
             Ok(Some(row)) => Ok(doc_of(row)),

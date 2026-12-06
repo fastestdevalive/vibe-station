@@ -109,8 +109,19 @@ async fn get_default_doc() {
     assert_eq!(st, StatusCode::OK, "{doc}");
     assert_eq!(
         doc,
-        json!({"grouping": "agents", "revision": 0, "updatedAt": null, "clientId": null})
+        json!({"grouping": "worktrees", "revision": 0, "updatedAt": null, "clientId": null})
     );
+}
+
+#[tokio::test]
+async fn stored_agents_row_still_reads_agents() {
+    let h = H::new().await;
+    let (st, _) = h.put("agents", "client-a").await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, doc) = h.get().await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(doc["grouping"], "agents");
+    assert_eq!(doc["revision"], 1);
 }
 
 #[tokio::test]
