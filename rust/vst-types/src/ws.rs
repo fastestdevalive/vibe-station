@@ -277,8 +277,6 @@ pub enum ServerMessage {
         markdown_style: Option<MarkdownStyle>,
         #[serde(skip_serializing_if = "Option::is_none")]
         file_scroll_map: Option<FileScrollMap>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        compact_tool_blocks: Option<bool>,
     },
     #[serde(rename = "oobe:state-updated", rename_all = "camelCase")]
     OobeStateUpdated { completed: bool },

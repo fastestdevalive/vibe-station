@@ -1743,8 +1743,6 @@ export type WSEvent =
       themeId?: string;
       markdownStyle?: MarkdownStyle;
       fileScrollMap?: FileScrollMap;
-      /** Rich Chat: file/code-change tool entry rows default collapsed when true. */
-      compactToolBlocks?: boolean;
     }
   | {
       /** Broadcast after `POST /api/oobe/complete` succeeds. */
@@ -2513,8 +2511,6 @@ export interface Settings {
   lastModeId?: string;
   /** Absent -> `minimap` (see `effectiveScrollMapMode` for when marks are shown anyway). */
   fileScrollMap?: FileScrollMap;
-  /** When true, file/code-change Rich Chat tool entry rows default collapsed. */
-  compactToolBlocks?: boolean;
 }
 
 /** A directory-scanned skill catalog entry from GET /skills (Settings panel only). */

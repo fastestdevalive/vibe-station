@@ -209,8 +209,6 @@ pub enum ServerEvent {
         markdown_style: Option<MarkdownStyle>,
         #[serde(skip_serializing_if = "Option::is_none")]
         file_scroll_map: Option<FileScrollMap>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        compact_tool_blocks: Option<bool>,
     },
     /// OOBE onboarding state changed.
     #[serde(rename = "oobe:state-updated", rename_all = "camelCase")]

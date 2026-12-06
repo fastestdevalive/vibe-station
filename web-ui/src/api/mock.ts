@@ -340,7 +340,6 @@ export function createMockApi(seed: MockSeed = {}) {
     markdownStyle?: MarkdownStyle;
     defaultChannelByCli?: Record<string, "tmux" | "json">;
     fileScrollMap?: FileScrollMap;
-    compactToolBlocks?: boolean;
   } = {};
   let connState: ConnectionState = "online";
   const connListeners = new Set<(s: ConnectionState) => void>();
@@ -685,7 +684,6 @@ export function createMockApi(seed: MockSeed = {}) {
         if (patch.themeId !== undefined) mockSettings.themeId = patch.themeId;
         if (patch.markdownStyle !== undefined) mockSettings.markdownStyle = patch.markdownStyle;
         if (patch.fileScrollMap !== undefined) mockSettings.fileScrollMap = patch.fileScrollMap;
-        if (patch.compactToolBlocks !== undefined) mockSettings.compactToolBlocks = patch.compactToolBlocks;
       },
       /** Push an event into a mock transcript (for chat:replay in tests). */
       pushChatEvent(sessionId: string, event: NormalizedEvent) {
@@ -2241,9 +2239,6 @@ export function createMockApi(seed: MockSeed = {}) {
         themeId: mockSettings.themeId,
         ...(mockSettings.markdownStyle ? { markdownStyle: mockSettings.markdownStyle } : {}),
         fileScrollMap: mockSettings.fileScrollMap ?? "minimap",
-        ...(mockSettings.compactToolBlocks !== undefined
-          ? { compactToolBlocks: mockSettings.compactToolBlocks }
-          : {}),
       };
     },
 
@@ -2258,7 +2253,6 @@ export function createMockApi(seed: MockSeed = {}) {
       if (body.themeId !== undefined) mockSettings.themeId = body.themeId;
       if (body.markdownStyle !== undefined) mockSettings.markdownStyle = body.markdownStyle;
       if (body.fileScrollMap !== undefined) mockSettings.fileScrollMap = body.fileScrollMap;
-      if (body.compactToolBlocks !== undefined) mockSettings.compactToolBlocks = body.compactToolBlocks;
       // Per-key merge for defaultChannelByCli (mirrors the Rust route): set or
       // clear one CLI's override at a time, never a whole-map replace.
       if (body.defaultChannelByCli !== undefined) {
@@ -2280,18 +2274,12 @@ export function createMockApi(seed: MockSeed = {}) {
           markdownStyle: undefined,
         });
       }
-      if (
-        body.themeId !== undefined
-        || body.markdownStyle !== undefined
-        || body.fileScrollMap !== undefined
-        || body.compactToolBlocks !== undefined
-      ) {
+      if (body.themeId !== undefined || body.markdownStyle !== undefined || body.fileScrollMap !== undefined) {
         emit({
           type: "settings:updated",
           ...(body.themeId !== undefined ? { themeId: body.themeId } : {}),
           ...(body.markdownStyle !== undefined ? { markdownStyle: body.markdownStyle } : {}),
           ...(body.fileScrollMap !== undefined ? { fileScrollMap: body.fileScrollMap } : {}),
-          ...(body.compactToolBlocks !== undefined ? { compactToolBlocks: body.compactToolBlocks } : {}),
         });
       }
       return { ok: true };
