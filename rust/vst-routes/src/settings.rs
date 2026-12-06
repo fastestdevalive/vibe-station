@@ -262,6 +262,9 @@ impl SettingsRoutes {
         let file_scroll_map = parse_file_scroll_map(&raw);
 
         Settings {
+            cache_aware_handoff: raw
+                .get("cacheAwareHandoff")
+                .and_then(|v| serde_json::from_value(v.clone()).ok()),
             default_projects_dir: Some(default_projects_dir),
             skill_paths: Some(skill_paths),
             theme_id: Some(theme_id),
@@ -338,6 +341,22 @@ impl SettingsRoutes {
 
         if let Some(dir) = body.default_projects_dir {
             raw["defaultProjectsDir"] = serde_json::Value::String(dir);
+        }
+        if let Some(projects) = body.cache_aware_handoff {
+            let entry = raw
+                .as_object_mut()
+                .unwrap()
+                .entry("cacheAwareHandoff")
+                .or_insert_with(|| serde_json::json!({}));
+            if !entry.is_object() {
+                *entry = serde_json::json!({});
+            }
+            if !entry.get("codex").is_some_and(|v| v.is_object()) {
+                entry["codex"] = serde_json::json!({});
+            }
+            for (id, enabled) in projects.codex {
+                entry["codex"][&id] = serde_json::Value::Bool(enabled);
+            }
         }
 
         // Computed here (validated + deduped) but not applied to the live

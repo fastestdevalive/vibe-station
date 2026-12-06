@@ -13,6 +13,7 @@ use crate::domain::{Channel, CliId};
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
+    pub cache_aware_handoff: Option<CacheAwareHandoffSettings>,
     pub default_projects_dir: Option<String>,
     pub skill_paths: Option<Vec<String>>,
     pub theme_id: Option<String>,
@@ -46,6 +47,7 @@ pub struct Settings {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PatchSettingsBody {
+    pub cache_aware_handoff: Option<CacheAwareHandoffSettings>,
     pub default_projects_dir: Option<String>,
     pub skill_paths: Option<Vec<String>>,
     pub theme_id: Option<String>,
@@ -64,6 +66,13 @@ pub struct PatchSettingsBody {
     pub default_channel_by_cli: Option<BTreeMap<CliId, Option<Channel>>>,
     pub last_mode_id: Option<String>,
     pub file_scroll_map: Option<FileScrollMap>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CacheAwareHandoffSettings {
+    #[serde(default)]
+    pub codex: BTreeMap<String, bool>,
 }
 
 /// File preview scroll map preference. Default `minimap`; the web UI falls back

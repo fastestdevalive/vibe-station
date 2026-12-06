@@ -1,0 +1,16 @@
+feature: cache-aware-handoff
+master: {prd: skipped, plan: complete}
+current_subfeature: root
+subfeatures:
+  - id: root
+    origin: planned
+    spawned_from: null
+    mode: implementing
+    last_completed: plan
+    awaiting_phase: build
+    awaiting_artifact: .vibekit/feature-plans/wip/cache-aware-handoff/plan-cache-aware-handoff.md
+    impl_turn: {phase: 1, of: 4}
+    phase_chain: [plan, build, validate, verify]
+    superseded_reason: null
+    parked_reason: null
+    handoff: {next_item: "0.1", returned_at: null, verified_by: null}
