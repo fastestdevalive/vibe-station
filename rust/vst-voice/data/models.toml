@@ -1,0 +1,43 @@
+# Development only: Moonshine v1 Tiny English INT8, offline ASR with Silero v5.
+# The shipped streaming pack requires a separately verified ONNX export.
+format_version = 1
+production_ready = false
+manifest_id = "sherpa-moonshine-v1-tiny-en-int8-dev"
+model_id = "moonshine-v1-tiny-en-int8"
+moonshine_version = 1
+
+[[files]]
+name = "encoder.onnx"
+url = "https://huggingface.co/csukuangfj/sherpa-onnx-moonshine-tiny-en-int8/resolve/bf2b762c076d8ea61e2af0b3851c9564fb77552e/encode.int8.onnx"
+sha256 = "8774dfba578de027ec6595c2c654a0836434489bc963a0db124a7f181f571acb"
+length = 18249187
+
+[[files]]
+name = "preprocessor.onnx"
+url = "https://huggingface.co/csukuangfj/sherpa-onnx-moonshine-tiny-en-int8/resolve/bf2b762c076d8ea61e2af0b3851c9564fb77552e/preprocess.onnx"
+sha256 = "f33addce61a143460fe753b5ee5b7db255e5140b5b779c065b94f6c83ff0bf4e"
+length = 6800738
+
+[[files]]
+name = "cached_decoder.onnx"
+url = "https://huggingface.co/csukuangfj/sherpa-onnx-moonshine-tiny-en-int8/resolve/bf2b762c076d8ea61e2af0b3851c9564fb77552e/cached_decode.int8.onnx"
+sha256 = "2aff28bba6a03d8dcf5c9feac45462629bae37317442299f28115ad09da773f6"
+length = 45264830
+
+[[files]]
+name = "uncached_decoder.onnx"
+url = "https://huggingface.co/csukuangfj/sherpa-onnx-moonshine-tiny-en-int8/resolve/bf2b762c076d8ea61e2af0b3851c9564fb77552e/uncached_decode.int8.onnx"
+sha256 = "216737000dd5881a17aa043f6bbd286add33e4c3b0ae257153e2ec15438bdc41"
+length = 53216096
+
+[[files]]
+name = "tokens.txt"
+url = "https://huggingface.co/csukuangfj/sherpa-onnx-moonshine-tiny-en-int8/resolve/bf2b762c076d8ea61e2af0b3851c9564fb77552e/tokens.txt"
+sha256 = "1165c2aeb9f72f457a83be2d459a09054f27490acd9b41bd43794dfd25e296ea"
+length = 436688
+
+[[files]]
+name = "vad.onnx"
+url = "https://raw.githubusercontent.com/snakers4/silero-vad/v5.0/files/silero_vad.onnx"
+sha256 = "6b99cbfd39246b6706f98ec13c7c50c6b299181f2474fa05cbc8046acc274396"
+length = 2313101

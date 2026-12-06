@@ -1,0 +1,28 @@
+[package]
+name = "vst-voice"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+axum.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+base64 = "0.22"
+sha2 = "0.11"
+toml = "1.1"
+sherpa-onnx = { version = "=2.0.3", optional = true }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"], optional = true }
+fs2 = { version = "0.4", optional = true }
+
+[features]
+onnx = ["dep:sherpa-onnx", "dep:reqwest", "dep:fs2"]
+
+[dev-dependencies]
+tempfile = "3"
+tower = { version = "0.5", features = ["util"] }
+
+[lints]
+workspace = true

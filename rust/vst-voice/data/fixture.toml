@@ -1,0 +1,9 @@
+# Test fixture only. This is not a production model pack.
+format_version = 1
+production_ready = false
+
+[[files]]
+name = "fixture.bin"
+url = "https://example.invalid/fixture.bin"
+sha256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+length = 3
