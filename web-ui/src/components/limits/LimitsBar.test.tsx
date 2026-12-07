@@ -142,6 +142,37 @@ function chipButtons(): [HTMLElement, HTMLElement] {
 }
 
 describe("LimitsBar", () => {
+  it("selects and displays both Grok plan and capped spend windows", () => {
+    const reset = new Date(Date.now() + 3 * 60 * 60 * 1000).toISOString();
+    const grok: LimitsResult = {
+      harness: "grok", status: "ok", message: null, asOf: new Date().toISOString(),
+      windows: [
+        win({ harness: "grok", windowId: "plan", label: "Weekly plan", cadenceMinutes: 10080, usedPct: 37, resetsAt: reset }),
+        win({ harness: "grok", windowId: "pay_as_you_go", label: "Pay as you go", cadenceMinutes: null, usedPct: 25, dollars: { used: 1.25, limit: 5, remaining: null } }),
+      ],
+    };
+    mocks.snapshot = snapshot({ harnesses: [claudeHarness(), grok] });
+    const { rerender } = render(<LimitsBar />);
+    fireEvent.click(chipButtons()[0]);
+    let dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByText("Grok Build")).toBeInTheDocument();
+    const plan = within(dialog).getByText(/Weekly plan/).closest('[role="menuitemradio"]')!;
+    expect(plan.textContent).toMatch(/resets in/);
+    fireEvent.click(plan);
+    expect(mocks.assignSlot).toHaveBeenCalledWith(0, { harness: "grok", windowId: "plan" });
+    mocks.snapshot = snapshot({ slots: [{ harness: "grok", windowId: "plan" }, SLOTS[1]], harnesses: [claudeHarness(), grok] });
+    rerender(<LimitsBar />);
+    expect(chipButtons()[0]).toHaveAttribute("aria-label", expect.stringContaining("37 percent used"));
+    fireEvent.click(chipButtons()[1]);
+    dialog = screen.getByRole("dialog");
+    const spend = within(dialog).getByText(/Pay as you go/).closest('[role="menuitemradio"]')!;
+    expect(spend.textContent).toContain("$1.25 of $5");
+    fireEvent.click(spend);
+    expect(mocks.assignSlot).toHaveBeenCalledWith(1, { harness: "grok", windowId: "pay_as_you_go" });
+    mocks.snapshot = snapshot({ slots: [{ harness: "grok", windowId: "plan" }, { harness: "grok", windowId: "pay_as_you_go" }], harnesses: [claudeHarness(), grok] });
+    rerender(<LimitsBar />);
+    expect(chipButtons()[1]).toHaveAttribute("aria-label", expect.stringContaining("25 percent used"));
+  });
   it("renders the two chips in slot order", () => {
     render(<LimitsBar />);
     const chips = chipButtons();

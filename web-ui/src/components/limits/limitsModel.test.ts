@@ -355,3 +355,11 @@ describe("rowTitle", () => {
     expect(rowTitle("agy", "gemini_5h", null, 300)).toBe("Gemini · 5h");
   });
 });
+
+describe("Grok limits", () => {
+  it("labels the provider and its separate windows", () => {
+    expect(harnessLabel("grok")).toBe("Grok Build");
+    expect(windowLabel("grok", "plan", "Weekly plan")).toBe("Weekly plan");
+    expect(windowLabel("grok", "pay_as_you_go", "Pay as you go")).toBe("Pay as you go");
+  });
+});
