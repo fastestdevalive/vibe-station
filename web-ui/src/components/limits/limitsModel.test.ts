@@ -335,3 +335,11 @@ describe("chipView tiny values", () => {
     expect(chipView({ ...base, usedPct: 1.4 }, now).pctText).toBe("1%");
   });
 });
+
+describe("Grok limits", () => {
+  it("labels the provider and its separate windows", () => {
+    expect(harnessLabel("grok")).toBe("Grok Build");
+    expect(windowLabel("grok", "plan", "Weekly plan")).toBe("Weekly plan");
+    expect(windowLabel("grok", "pay_as_you_go", "Pay as you go")).toBe("Pay as you go");
+  });
+});

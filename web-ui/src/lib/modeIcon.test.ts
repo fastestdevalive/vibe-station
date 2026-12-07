@@ -2,12 +2,13 @@ import { describe, it, expect } from "vitest";
 import { deriveModeIcon, isSessionModeMissing, sessionModeId } from "./modeIcon";
 
 describe("deriveModeIcon (mirrors daemon default_mode_icon)", () => {
-  it("uses the CLI's own icon for claude/cursor/agy/codex/pi/omp", () => {
+  it("uses the CLI's own icon for claude/cursor/agy/codex/pi/omp/grok", () => {
     expect(deriveModeIcon("claude", "opus")).toBe("claude");
     expect(deriveModeIcon("cursor", null)).toBe("cursor");
     expect(deriveModeIcon("agy", "Gemini 3.5 Flash")).toBe("agy");
     expect(deriveModeIcon("codex", null)).toBe("codex");
     expect(deriveModeIcon("pi", null)).toBe("pi");
+    expect(deriveModeIcon("grok", "grok-4")).toBe("grok");
   });
   it("omp is model-aware like opencode: deepseek (case-insensitive) else omp", () => {
     expect(deriveModeIcon("omp", "deepseek-local/DeepSeek-V4.1-Flash-1017")).toBe("deepseek");

@@ -1,4 +1,5 @@
 import type { LimitDollars, LimitSlotRef, LimitStatus, LimitWindow, LimitsResult } from "@/api/types";
+import { cliDisplayName } from "@/lib/cliNames";
 
 export type SlotIndex = 0 | 1;
 
@@ -236,8 +237,7 @@ export function isResetImminent(
 }
 
 export function harnessLabel(harness: string): string {
-  if (harness === "claude") return "Claude";
-  if (harness === "codex") return "Codex";
+  if (harness === "grok") return cliDisplayName(harness);
   return harness.charAt(0).toUpperCase() + harness.slice(1);
 }
 
