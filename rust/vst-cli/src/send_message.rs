@@ -23,7 +23,8 @@ pub struct SendOptions {
     pub timeout: Option<String>,
 }
 
-fn encode_component(s: &str) -> String {
+/// Percent-encode one URL path component (RFC 3986 unreserved kept).
+pub(crate) fn encode_component(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for byte in s.bytes() {
         match byte {

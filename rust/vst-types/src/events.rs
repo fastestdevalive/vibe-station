@@ -353,6 +353,30 @@ pub enum ServerEvent {
     },
 }
 
+impl ServerEvent {
+    /// `session:updated` carrying only a name change (every other field "no change").
+    #[must_use]
+    pub fn session_renamed(session_id: &str, name: Option<String>) -> Self {
+        Self::SessionUpdated {
+            session_id: session_id.to_string(),
+            pinned_at: None,
+            channel: None,
+            name,
+            archived_at: None,
+            sort_order: None,
+            pr: None,
+            superseded_by: None,
+            is_main: None,
+            parent_session_id: None,
+            worktree_id: None,
+            draft_prompt: None,
+            draft_config: None,
+            mode_id: None,
+            mode_icon: None,
+        }
+    }
+}
+
 /// Sender-side handle for broadcasting `ServerEvent`s.
 ///
 /// The canonical handle convention for `vst-types::events`: a

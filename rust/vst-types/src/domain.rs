@@ -212,12 +212,23 @@ pub enum SessionType {
     Terminal,
 }
 
-/// How a session's `name` was set.
+/// How a session's `name` was set: `auto` = heuristic, `user` = explicit
+/// rename, `agent` = set by the agent via `vst agent name`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionNameSource {
     Auto,
     User,
+    Agent,
+}
+
+impl SessionNameSource {
+    /// A name someone chose on purpose (the user, or the agent via
+    /// `vst agent name`): never overwritten by a heuristic or a stale copy.
+    #[must_use]
+    pub fn is_explicit(self) -> bool {
+        matches!(self, Self::User | Self::Agent)
+    }
 }
 
 /// Execution channel for a session.
@@ -989,6 +1000,24 @@ pub struct SessionRecord {
     pub last_tool: Option<crate::activity::ToolActivity>,
 }
 
+impl SessionRecord {
+    /// Replace this record with `src` (a spawn job's clone taken before the
+    /// spawn awaited), but keep a name the agent set meanwhile via
+    /// `vst agent name` or the user set meanwhile — the clone still carries the
+    /// placeholder.
+    pub fn overwrite_preserving_explicit_name(&mut self, src: SessionRecord) {
+        let kept = self
+            .name_source
+            .is_some_and(SessionNameSource::is_explicit)
+            .then(|| (self.name.take(), self.name_source));
+        *self = src;
+        if let Some((name, source)) = kept {
+            self.name = name;
+            self.name_source = source;
+        }
+    }
+}
+
 /// Transcript reference.
 #[skip_serializing_none]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1177,5 +1206,45 @@ mod tests {
             json!("transcript")
         );
         assert_eq!(CarryOver::default(), CarryOver::Nothing);
+    }
+
+    fn legacy_session(name: &str, source: Option<SessionNameSource>) -> SessionRecord {
+        let mut r: SessionRecord = serde_json::from_str(LEGACY_SESSION).unwrap();
+        r.name = Some(name.into());
+        r.name_source = source;
+        r
+    }
+
+    #[test]
+    fn overwrite_preserving_explicit_name_keeps_explicit_names() {
+        // User-named target keeps its name even when the stale clone differs.
+        let mut user = legacy_session("User chosen name", Some(SessionNameSource::User));
+        let stale = legacy_session("placeholder words", Some(SessionNameSource::Auto));
+        user.overwrite_preserving_explicit_name(stale);
+        assert_eq!(user.name.as_deref(), Some("User chosen name"));
+        assert_eq!(user.name_source, Some(SessionNameSource::User));
+
+        // Agent-named target keeps its name too.
+        let mut agent = legacy_session("Agent picked title", Some(SessionNameSource::Agent));
+        let stale = legacy_session("placeholder words", Some(SessionNameSource::Auto));
+        agent.overwrite_preserving_explicit_name(stale);
+        assert_eq!(agent.name.as_deref(), Some("Agent picked title"));
+        assert_eq!(agent.name_source, Some(SessionNameSource::Agent));
+    }
+
+    #[test]
+    fn overwrite_preserving_explicit_name_takes_src_for_placeholder() {
+        // Auto placeholder target is overwritten by the clone.
+        let mut auto = legacy_session("placeholder words", Some(SessionNameSource::Auto));
+        let src = legacy_session("resumed name", Some(SessionNameSource::User));
+        auto.overwrite_preserving_explicit_name(src);
+        assert_eq!(auto.name.as_deref(), Some("resumed name"));
+        assert_eq!(auto.name_source, Some(SessionNameSource::User));
+
+        // No source at all is likewise overwritten.
+        let mut none = legacy_session("placeholder words", None);
+        let src = legacy_session("resumed name", None);
+        none.overwrite_preserving_explicit_name(src);
+        assert_eq!(none.name.as_deref(), Some("resumed name"));
     }
 }

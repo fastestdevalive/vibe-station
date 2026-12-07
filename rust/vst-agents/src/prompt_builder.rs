@@ -13,11 +13,14 @@
 
 use std::sync::Mutex;
 
-use vst_types::{LifecycleState, ProjectRecord, SessionType, WorktreeRecord};
+use vst_types::{
+    LifecycleState, ProjectRecord, SessionNameSource, SessionRecord, SessionType, WorktreeRecord,
+};
 
 // The agent prompt asset files, embedded once at compile time.
 const SKILL_MD: &str = include_str!("../assets/agent-system-prompt.md");
 const SUBAGENT_MD: &str = include_str!("../assets/agent-subagent-richchat.md");
+const SELF_NAME_MD: &str = include_str!("../assets/agent-self-name.md");
 
 static CACHED_SKILL_MD: Mutex<Option<String>> = Mutex::new(None);
 static CACHED_SUBAGENT_MD: Mutex<Option<String>> = Mutex::new(None);
@@ -56,6 +59,7 @@ pub struct BuildPromptInput {
     pub mode_context: Option<String>,
     pub user_prompt: Option<String>,
     pub rich_chat: bool,
+    pub self_name: bool,
 }
 
 /// Input to `build_direct_prompt` (direct context, no worktree).
@@ -65,6 +69,7 @@ pub struct BuildDirectPromptInput {
     pub mode_context: Option<String>,
     pub user_prompt: Option<String>,
     pub rich_chat: bool,
+    pub self_name: bool,
 }
 
 /// Output of either builder.
@@ -72,6 +77,22 @@ pub struct BuildDirectPromptInput {
 pub struct BuiltPrompt {
     pub system_prompt: String,
     pub task_prompt: Option<String>,
+}
+
+/// True when the agent should be told to name itself: a fresh top-level Agent
+/// session whose name is still a placeholder (heuristic or "Agent N").
+///
+/// - Subagents are excluded: the parent's `--prompt` already describes them.
+/// - "Fresh" = no native or ACP conversation yet. A restored or reconnected
+///   session is mid-task; renaming it (and its worktree) then would rename
+///   something the user already recognises.
+#[must_use]
+pub fn wants_self_name(s: &SessionRecord) -> bool {
+    s.r#type == SessionType::Agent
+        && s.parent_session_id.is_none()
+        && s.agent_chat_id.is_none()
+        && s.acp_session_id.is_none()
+        && !s.name_source.is_some_and(SessionNameSource::is_explicit)
 }
 
 /// Build the layered prompt for a worktree agent spawn.
@@ -132,6 +153,10 @@ pub fn build_prompt(input: &BuildPromptInput) -> BuiltPrompt {
     let mut system_prompt = l1;
     system_prompt.push('\n');
     system_prompt.push_str(&l2);
+    if input.self_name {
+        system_prompt.push('\n');
+        system_prompt.push_str(SELF_NAME_MD);
+    }
     if let Some(rules) = l3 {
         system_prompt.push('\n');
         system_prompt.push_str(&rules);
@@ -192,6 +217,10 @@ pub fn build_direct_prompt(input: &BuildDirectPromptInput) -> BuiltPrompt {
     let mut system_prompt = l1;
     system_prompt.push('\n');
     system_prompt.push_str(&l2);
+    if input.self_name {
+        system_prompt.push('\n');
+        system_prompt.push_str(SELF_NAME_MD);
+    }
     if let Some(rules) = l3 {
         system_prompt.push('\n');
         system_prompt.push_str(&rules);

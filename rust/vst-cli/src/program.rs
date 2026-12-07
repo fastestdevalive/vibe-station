@@ -15,7 +15,7 @@ Commands:
   project    add | create | rm | ls | info
   worktree   create | rm | done | ls | info | rename
   agent      create | ls | info | terminate | attach | restore | output |
-             transcript | reset | handoff | rename | send | stop
+             transcript | reset | handoff | rename | name | send | stop
   terminal   create | ls | info | terminate | attach | output | rename
   mode       ls | add | rm
   file       open
@@ -196,6 +196,11 @@ pub enum AgentCommand {
         args: Vec<String>,
     },
     Rename {
+        args: Vec<String>,
+    },
+    /// `vst agent name <title> [--session=<id>]` — an agent names its own
+    /// session (idempotent; never clobbers a user/agent name).
+    Name {
         args: Vec<String>,
     },
     Send {
@@ -381,6 +386,7 @@ where
                 Some("previous") => Command::Agent(AgentCommand::Previous { args: rest }),
                 Some("handoff") => Command::Agent(AgentCommand::Handoff { args: rest }),
                 Some("rename") => Command::Agent(AgentCommand::Rename { args: rest }),
+                Some("name") => Command::Agent(AgentCommand::Name { args: rest }),
                 Some("send") => Command::Agent(AgentCommand::Send { args: rest }),
                 Some("stop") => Command::Agent(AgentCommand::Stop { args: rest }),
                 Some(other) => {

@@ -21,7 +21,7 @@ use vst_agents::home::home_dir;
 use vst_agents::json_agent_registry::JsonAgentRegistry;
 use vst_agents::json_agent_session::JsonAgentSession;
 use vst_agents::prompt_builder::{
-    build_direct_prompt, build_prompt, BuildDirectPromptInput, BuildPromptInput,
+    build_direct_prompt, build_prompt, wants_self_name, BuildDirectPromptInput, BuildPromptInput,
 };
 use vst_agents::registry::resolve_plugin;
 use vst_agents::session_runtime::{release_session_runtime, ReleaseOpts};
@@ -1261,6 +1261,7 @@ impl ProjectRoutes {
             mode_context: Some(mode.context.clone()),
             user_prompt: prompt,
             rich_chat: false,
+            self_name: wants_self_name(&main_session),
         });
 
         let direct_ptys_map = std::sync::RwLock::new(HashMap::new());
@@ -1300,7 +1301,7 @@ impl ProjectRoutes {
                             if w.id == wt_id {
                                 for s in &mut w.sessions {
                                     if s.id == ms_clone.id {
-                                        *s = ms_clone.clone();
+                                        s.overwrite_preserving_explicit_name(ms_clone.clone());
                                     }
                                 }
                             }
@@ -1329,7 +1330,7 @@ impl ProjectRoutes {
                             if w.id == wt_id {
                                 for s in &mut w.sessions {
                                     if s.id == ms_clone.id {
-                                        *s = ms_clone.clone();
+                                        s.overwrite_preserving_explicit_name(ms_clone.clone());
                                     }
                                 }
                             }
@@ -1362,6 +1363,7 @@ impl ProjectRoutes {
             mode_context: Some(mode.context.clone()),
             user_prompt: prompt,
             rich_chat: false,
+            self_name: wants_self_name(&session_record),
         });
 
         let direct_ptys_map = std::sync::RwLock::new(HashMap::new());
@@ -1398,7 +1400,7 @@ impl ProjectRoutes {
                     .mutate_project(&fresh_project.id, move |p| {
                         for s in &mut p.direct_sessions {
                             if s.id == s_clone.id {
-                                *s = s_clone.clone();
+                                s.overwrite_preserving_explicit_name(s_clone.clone());
                             }
                         }
                         Ok(p.clone())
@@ -1422,7 +1424,7 @@ impl ProjectRoutes {
                     .mutate_project(&fresh_project.id, move |p| {
                         for s in &mut p.direct_sessions {
                             if s.id == s_clone.id {
-                                *s = s_clone.clone();
+                                s.overwrite_preserving_explicit_name(s_clone.clone());
                             }
                         }
                         Ok(p.clone())

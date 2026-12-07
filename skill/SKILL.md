@@ -57,6 +57,9 @@ vst agent ls --worktree=<worktreeId> --json
 # Get details on a specific session (id, state, type, modeId, isMain, …)
 vst agent info <sessionId> --json
 
+# Name your own session (once; replaces the placeholder taken from your prompt)
+vst agent name "<title>"
+
 # List available modes (each mode binds a CLI + system-prompt context)
 vst mode ls --json
 ```

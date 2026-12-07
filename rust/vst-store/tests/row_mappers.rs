@@ -524,3 +524,26 @@ fn session_row_maps_account_id() {
         None
     );
 }
+
+#[test]
+fn agent_name_source_round_trips_as_text() {
+    let mut row = base_row();
+    row.name = Some("Fix tab draft badge".into());
+    row.name_source = Some("agent".into());
+    let session = row_to_session(&row);
+    assert_eq!(
+        session.name_source,
+        Some(SessionNameSource::Agent),
+        "TEXT \"agent\" parses to the Agent variant"
+    );
+    let back = session_to_row(&session, "proj-1", Some("vs-1"));
+    assert_eq!(
+        back.name_source.as_deref(),
+        Some("agent"),
+        "the Agent variant persists as TEXT \"agent\""
+    );
+    // Unknown/legacy text still maps to None (tolerant read).
+    let mut unknown = base_row();
+    unknown.name_source = Some("something-new".into());
+    assert_eq!(row_to_session(&unknown).name_source, None);
+}

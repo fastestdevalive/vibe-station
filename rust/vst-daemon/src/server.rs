@@ -181,6 +181,9 @@ pub struct AppState {
     /// Draft-text owner (server-owned composer draft text). Built here so the
     /// routes reach it; `run.rs` starts its `SessionDeleted` subscriber.
     pub draft_text: crate::draft_text::DraftTextHandle,
+    /// Self-name owner (an agent naming its own session/worktree). Built here
+    /// so the route reaches it; no background task to start.
+    pub self_name: crate::self_name::SelfNameHandle,
     pub dashboard_grouping: crate::dashboard_grouping::DashboardGroupingHandle,
     pub dashboard_layout: crate::dashboard_layout::DashboardLayoutHandle,
 
@@ -468,6 +471,9 @@ pub fn build_state(opts: BuildServerOptions) -> AppState {
     );
     let draft_text =
         crate::draft_text::DraftTextHandle::new(opts.store.clone(), opts.broadcaster.clone());
+    // Self-name owner: same store/broadcaster, no background task.
+    let self_name =
+        crate::self_name::SelfNameHandle::new(opts.store.clone(), opts.broadcaster.clone());
 
     // Diffstat poller: built here off the same store/broadcaster/paths.
     let hub_for_ds = ws_hub.clone();
@@ -767,6 +773,7 @@ pub fn build_state(opts: BuildServerOptions) -> AppState {
         wallpapers,
         review,
         draft_text,
+        self_name,
         dashboard_grouping,
         dashboard_layout,
         accounts: None,
@@ -1212,6 +1219,8 @@ pub fn router_from_state(state: AppState) -> Router {
         .merge(crate::review_routes::routes())
         // Draft text (thin handlers in draft_text/routes.rs)
         .merge(crate::draft_text::routes::routes())
+        // Agent self-name (thin handler in self_name/routes.rs)
+        .merge(crate::self_name::routes::routes())
         .merge(crate::dashboard_grouping::routes::routes())
         .merge(crate::dashboard_layout::routes::routes())
         // `/api/health` alias for the web UI's restart poll (auth-exempt).

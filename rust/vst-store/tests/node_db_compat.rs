@@ -92,6 +92,16 @@ fn rust_open_of_node_db_is_a_schema_noop() {
         "CREATE TABLE shared_prefs (\n      key       TEXT PRIMARY KEY,\n      value     TEXT NOT NULL,\n      revision  INTEGER NOT NULL,\n      updatedAt TEXT NOT NULL,\n      clientId  TEXT\n    );\nCREATE TABLE tunnel_state (",
     );
 
+    // ...and the one deliberate rebuild (agent self-naming): the Node-era
+    // `nameSource` CHECK is widened to accept 'agent'. SQLite cannot alter a
+    // CHECK in place, so the table is rebuilt and renamed, and the stored DDL
+    // then names it with SQLite's quoted `"sessions"`.
+    let expected = expected
+        .replace(
+            "nameSource IN ('auto','user')",
+            "nameSource IN ('auto','user','agent')",
+        )
+        .replace("CREATE TABLE sessions (", "CREATE TABLE \"sessions\" (");
     let conn = Connection::open(&copy).unwrap();
     // The migration runner's open pass must be a no-op for the Node schema
     // apart from those additive columns/table: no error, no other drift.

@@ -33,7 +33,7 @@ use tokio::process::Command;
 use vst_agents::json_agent_chat::{start_json_create_turn, StartJsonCreateTurnOpts};
 use vst_agents::json_agent_registry::JsonAgentRegistry;
 use vst_agents::json_agent_session::JsonAgentSession;
-use vst_agents::prompt_builder::{build_prompt, BuildPromptInput};
+use vst_agents::prompt_builder::{build_prompt, wants_self_name, BuildPromptInput};
 use vst_agents::resolve_plugin;
 use vst_agents::session_runtime::{release_session_runtime, ReleaseOpts};
 use vst_git::branch_validator::{branch_exists_in_repo, validate_branch};
@@ -996,6 +996,7 @@ impl WorktreeRoutes {
             mode_context: Some(mode.context.clone()),
             user_prompt: prompt,
             rich_chat: false,
+            self_name: wants_self_name(&main_session),
         });
 
         let direct_ptys_map = std::sync::RwLock::new(HashMap::new());
@@ -1035,7 +1036,7 @@ impl WorktreeRoutes {
                             if w.id == wt_id {
                                 for s in &mut w.sessions {
                                     if s.id == ms_clone.id {
-                                        *s = ms_clone.clone();
+                                        s.overwrite_preserving_explicit_name(ms_clone.clone());
                                     }
                                 }
                             }
@@ -1064,7 +1065,7 @@ impl WorktreeRoutes {
                             if w.id == wt_id {
                                 for s in &mut w.sessions {
                                     if s.id == ms_clone.id {
-                                        *s = ms_clone.clone();
+                                        s.overwrite_preserving_explicit_name(ms_clone.clone());
                                     }
                                 }
                             }

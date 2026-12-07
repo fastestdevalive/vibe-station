@@ -5,11 +5,12 @@
 use std::path::PathBuf;
 
 use vst_agents::prompt_builder::{
-    build_direct_prompt, build_prompt, reset_skill_cache_for_test, BuildDirectPromptInput,
-    BuildPromptInput,
+    build_direct_prompt, build_prompt, reset_skill_cache_for_test, wants_self_name,
+    BuildDirectPromptInput, BuildPromptInput,
 };
 use vst_types::{
-    LifecycleState, ProjectRecord, SessionLifecycle, SessionRecord, SessionType, WorktreeRecord,
+    LifecycleState, ProjectRecord, SessionLifecycle, SessionNameSource, SessionRecord, SessionType,
+    WorktreeRecord,
 };
 
 fn make_project(path: &str) -> ProjectRecord {
@@ -112,6 +113,7 @@ fn build_prompt_contains_l1_and_l2() {
         mode_context: None,
         user_prompt: None,
         rich_chat: false,
+        self_name: false,
     });
     assert!(r.system_prompt.len() > 50);
     assert!(r.system_prompt.contains("my-project"));
@@ -129,6 +131,7 @@ fn build_prompt_includes_mode_context_when_provided() {
         mode_context: Some("You are fixing a bug. Open a PR when done.".into()),
         user_prompt: None,
         rich_chat: false,
+        self_name: false,
     });
     assert!(r.system_prompt.contains("You are fixing a bug"));
     assert!(r.system_prompt.contains("## Mode Instructions"));
@@ -144,6 +147,7 @@ fn build_prompt_omits_mode_when_absent() {
         mode_context: None,
         user_prompt: None,
         rich_chat: false,
+        self_name: false,
     });
     assert!(!r.system_prompt.contains("## Mode Instructions"));
 }
@@ -158,6 +162,7 @@ fn build_prompt_sets_task_prompt() {
         mode_context: None,
         user_prompt: Some("Fix the login bug".into()),
         rich_chat: false,
+        self_name: false,
     });
     assert_eq!(r.task_prompt.as_deref(), Some("Fix the login bug"));
 }
@@ -172,6 +177,7 @@ fn build_prompt_task_prompt_absent_without_user_prompt() {
         mode_context: None,
         user_prompt: None,
         rich_chat: false,
+        self_name: false,
     });
     assert!(r.task_prompt.is_none());
 }
@@ -191,6 +197,7 @@ fn build_prompt_reads_agents_md_l3() {
         mode_context: None,
         user_prompt: None,
         rich_chat: false,
+        self_name: false,
     });
     assert!(r.system_prompt.contains("Always write tests."));
 }
@@ -210,6 +217,7 @@ fn build_prompt_falls_back_to_rules_md() {
         mode_context: None,
         user_prompt: None,
         rich_chat: false,
+        self_name: false,
     });
     assert!(r.system_prompt.contains("Custom rule: no console.log."));
 }
@@ -224,6 +232,7 @@ fn build_prompt_works_without_rules() {
         mode_context: None,
         user_prompt: None,
         rich_chat: false,
+        self_name: false,
     });
     assert!(r.system_prompt.len() > 50);
 }
@@ -240,6 +249,7 @@ fn build_prompt_includes_sibling_sessions() {
         mode_context: None,
         user_prompt: None,
         rich_chat: false,
+        self_name: false,
     });
     assert!(r.system_prompt.contains("sess-1"));
 }
@@ -256,6 +266,7 @@ fn rich_chat_splits_subagent_section() {
         mode_context: None,
         user_prompt: None,
         rich_chat: true,
+        self_name: false,
     });
     let without = build_prompt(&BuildPromptInput {
         project,
@@ -263,6 +274,7 @@ fn rich_chat_splits_subagent_section() {
         mode_context: None,
         user_prompt: None,
         rich_chat: false,
+        self_name: false,
     });
     assert!(with.system_prompt.contains("Subagents (Rich Chat only)"));
     assert!(!without.system_prompt.contains("Subagents (Rich Chat only)"));
@@ -284,6 +296,7 @@ fn rich_chat_html_section_states_constraints() {
         mode_context: None,
         user_prompt: None,
         rich_chat: true,
+        self_name: false,
     });
     assert!(with.system_prompt.contains("data: URIs"));
     assert!(with.system_prompt.contains("No JavaScript"));
@@ -302,6 +315,7 @@ fn rich_chat_default_equals_explicit_false() {
         mode_context: None,
         user_prompt: None,
         rich_chat: false,
+        self_name: false,
     });
     let explicit = build_prompt(&BuildPromptInput {
         project,
@@ -309,6 +323,7 @@ fn rich_chat_default_equals_explicit_false() {
         mode_context: None,
         user_prompt: None,
         rich_chat: false,
+        self_name: false,
     });
     assert_eq!(default.system_prompt, explicit.system_prompt);
 
@@ -318,12 +333,14 @@ fn rich_chat_default_equals_explicit_false() {
         mode_context: None,
         user_prompt: None,
         rich_chat: false,
+        self_name: false,
     });
     let de = build_direct_prompt(&BuildDirectPromptInput {
         project: dproject,
         mode_context: None,
         user_prompt: None,
         rich_chat: false,
+        self_name: false,
     });
     assert_eq!(dd.system_prompt, de.system_prompt);
 }
@@ -337,12 +354,14 @@ fn build_direct_prompt_rich_chat() {
         mode_context: None,
         user_prompt: None,
         rich_chat: true,
+        self_name: false,
     });
     let without = build_direct_prompt(&BuildDirectPromptInput {
         project: make_project(tmp.path().to_str().unwrap()),
         mode_context: None,
         user_prompt: None,
         rich_chat: false,
+        self_name: false,
     });
     assert!(with.system_prompt.contains("Subagents (Rich Chat only)"));
     assert!(!without.system_prompt.contains("Subagents (Rich Chat only)"));
@@ -359,6 +378,7 @@ fn artifacts_hint_depends_on_channel() {
             mode_context: None,
             user_prompt: None,
             rich_chat,
+            self_name: false,
         })
         .system_prompt
     };
@@ -387,6 +407,7 @@ fn system_prompt_forbids_killing_by_name_for_tty_and_rich_chat() {
             mode_context: None,
             user_prompt: None,
             rich_chat,
+            self_name: false,
         });
         assert!(
             r.system_prompt
@@ -394,4 +415,87 @@ fn system_prompt_forbids_killing_by_name_for_tty_and_rich_chat() {
             "rich_chat={rich_chat}"
         );
     }
+}
+
+#[test]
+fn self_name_section_present_when_flag_true() {
+    reset_skill_cache_for_test();
+    let tmp = tempfile::tempdir().unwrap();
+    let wt = build_prompt(&BuildPromptInput {
+        project: make_project(tmp.path().to_str().unwrap()),
+        worktree: make_worktree(),
+        mode_context: Some("mode".into()),
+        user_prompt: None,
+        rich_chat: false,
+        self_name: true,
+    });
+    assert!(wt.system_prompt.contains("vst agent name"), "build_prompt");
+    assert!(wt.system_prompt.contains("## Name this session"));
+    let direct = build_direct_prompt(&BuildDirectPromptInput {
+        project: make_project(tmp.path().to_str().unwrap()),
+        mode_context: None,
+        user_prompt: None,
+        rich_chat: false,
+        self_name: true,
+    });
+    assert!(
+        direct.system_prompt.contains("vst agent name"),
+        "build_direct_prompt"
+    );
+}
+
+#[test]
+fn self_name_section_absent_when_flag_false() {
+    reset_skill_cache_for_test();
+    let tmp = tempfile::tempdir().unwrap();
+    let wt = build_prompt(&BuildPromptInput {
+        project: make_project(tmp.path().to_str().unwrap()),
+        worktree: make_worktree(),
+        mode_context: None,
+        user_prompt: None,
+        rich_chat: false,
+        self_name: false,
+    });
+    assert!(!wt.system_prompt.contains("vst agent name"));
+    let direct = build_direct_prompt(&BuildDirectPromptInput {
+        project: make_project(tmp.path().to_str().unwrap()),
+        mode_context: None,
+        user_prompt: None,
+        rich_chat: false,
+        self_name: false,
+    });
+    assert!(!direct.system_prompt.contains("vst agent name"));
+}
+
+#[test]
+fn wants_self_name_matches_placeholder_sources() {
+    // Agent + no source → placeholder.
+    assert!(wants_self_name(&session("s1")));
+    // Agent + auto → heuristic placeholder.
+    let mut auto = session("s2");
+    auto.name_source = Some(SessionNameSource::Auto);
+    assert!(wants_self_name(&auto));
+    // User-named → never.
+    let mut user = session("s3");
+    user.name_source = Some(SessionNameSource::User);
+    assert!(!wants_self_name(&user));
+    // Agent-named → never.
+    let mut agent = session("s4");
+    agent.name_source = Some(SessionNameSource::Agent);
+    assert!(!wants_self_name(&agent));
+    // Plain terminal → never.
+    let mut terminal = session("s5");
+    terminal.r#type = SessionType::Terminal;
+    assert!(!wants_self_name(&terminal));
+    // Subagent → never (the parent's --prompt already names it).
+    let mut subagent = session("s6");
+    subagent.parent_session_id = Some("parent".into());
+    assert!(!wants_self_name(&subagent));
+    // Restored / reconnected (a conversation already exists) → never: it is mid-task.
+    let mut resumed = session("s7");
+    resumed.agent_chat_id = Some("chat".into());
+    assert!(!wants_self_name(&resumed));
+    let mut acp = session("s8");
+    acp.acp_session_id = Some("acp".into());
+    assert!(!wants_self_name(&acp));
 }

@@ -59,6 +59,7 @@ fn parse_name_source(s: &str) -> Option<SessionNameSource> {
     match s {
         "auto" => Some(SessionNameSource::Auto),
         "user" => Some(SessionNameSource::User),
+        "agent" => Some(SessionNameSource::Agent),
         _ => None,
     }
 }
@@ -66,6 +67,7 @@ fn name_source_str(s: SessionNameSource) -> &'static str {
     match s {
         SessionNameSource::Auto => "auto",
         SessionNameSource::User => "user",
+        SessionNameSource::Agent => "agent",
     }
 }
 

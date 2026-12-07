@@ -21,6 +21,7 @@ pub mod port;
 pub mod review_boot;
 pub mod review_routes;
 pub mod run;
+pub mod self_name;
 pub mod server;
 pub mod stale;
 pub mod update;
