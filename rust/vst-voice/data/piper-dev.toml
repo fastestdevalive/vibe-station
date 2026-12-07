@@ -1,0 +1,21 @@
+format_version = 1
+production_ready = false
+manifest_id = "sherpa-piper-lessac-low-en-us-dev"
+
+[[files]]
+name = "model.onnx"
+url = "https://huggingface.co/csukuangfj/vits-piper-en_US-lessac-low/resolve/7f5edb341cadf35daab356f857ed5ae8545d22bf/en_US-lessac-low.onnx"
+sha256 = "7552bd58d49baaee47628e945f5045b6876a6af0aa3bb5605efcaa755ea9640f"
+length = 63201425
+
+[[files]]
+name = "tokens.txt"
+url = "https://huggingface.co/csukuangfj/vits-piper-en_US-lessac-low/resolve/7f5edb341cadf35daab356f857ed5ae8545d22bf/tokens.txt"
+sha256 = "87c8ef66eae5473ed0cc0366b3964c736ca6c5f676c979522ea31234e47430b9"
+length = 921
+
+[[files]]
+name = "lexicon-en-us.txt"
+url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/lexicon-en-us.txt"
+sha256 = "8b67ae549a465eee78f92ecb74644ad90c3c58ce65f19c68baf85878a10ef73a"
+length = 6305773

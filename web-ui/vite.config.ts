@@ -18,6 +18,11 @@ export default defineConfig({
     port: Number(process.env.PORT ?? 5173),
     strictPort: !!process.env.PORT,
     proxy: {
+      "/api/voice/stream": {
+        target: "ws://127.0.0.1:7421",
+        ws: true,
+        xfwd: true,
+      },
       "/api": {
         target: "http://127.0.0.1:7421",
         // No changeOrigin: the daemon's origin policy compares Origin to Host, so

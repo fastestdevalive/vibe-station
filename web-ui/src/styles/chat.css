@@ -2268,6 +2268,21 @@
   opacity: 0.4;
   cursor: not-allowed;
 }
+.chat-composer__voice-btn {
+  width: 34px;
+  height: 34px;
+}
+.chat-composer__voice-btn[aria-pressed="true"] {
+  color: var(--fg-primary);
+  background: color-mix(in srgb, var(--accent) 25%, var(--bg-elevated));
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+@media (pointer: coarse) {
+  .chat-composer__voice-btn {
+    width: 44px;
+    height: 44px;
+  }
+}
 /* Rich Chat ⇄ Terminal switch (draft composer toolbar). ON = Rich Chat. */
 .chat-composer__channel-toggle {
   display: inline-flex;
