@@ -1,19 +1,5 @@
 import { fireEvent, render, screen } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import { __resetCompactToolBlocksForTests } from "@/hooks/useCompactToolBlocks";
-
-let mockCompactToolBlocks = false;
-vi.mock("@/hooks/useCompactToolBlocks", () => ({
-  useCompactToolBlocks: () => [mockCompactToolBlocks, vi.fn()],
-  __resetCompactToolBlocksForTests: () => {
-    mockCompactToolBlocks = false;
-  },
-}));
-
-beforeEach(() => {
-  mockCompactToolBlocks = false;
-  __resetCompactToolBlocksForTests();
-});
+import { describe, expect, it } from "vitest";
 import { ToolRunSummary, toolRunSummaryPropsEqual } from "./ToolRunSummary";
 import { summarizeToolInput, type ToolCallEntry } from "./toolFormat";
 import type { ToolDiff } from "@/api/types";
@@ -72,9 +58,9 @@ describe("ToolRunSummary shows a file name for a location-only tool call", () =>
       }),
     ];
     render(<ToolRunSummary tools={tools} live={false} />);
-    // The bright basename leads the header; the directory lives in the body.
-    expect(screen.getByText("README.md")).toBeTruthy();
-    expect(document.querySelector(".chat-tool-entry__inline--path")?.textContent).toBe("README.md");
+    // An edit with a known path is an edit block: bold name, folder beside it.
+    expect(document.querySelector(".file-edit__name")?.textContent).toBe("README.md");
+    expect(document.querySelector(".file-edit__dir")?.textContent).toBe("/app/");
   });
 
   it("does not expand into a useless empty {} body when toolInput is {} and locations cover it", () => {
@@ -96,10 +82,11 @@ describe("ToolRunSummary — bright basename in header, dir in body (ui-file-ell
       }),
     ];
     render(<ToolRunSummary tools={tools} live={false} />);
-    // Write rows start expanded — the header shows the basename, the body's
-    // first line carries the full directory + basename path.
-    expect(document.querySelector(".chat-tool-entry__inline--path")?.textContent).toBe("hello.ts");
-    expect(document.querySelector(".chat-tool-entry__dir")?.textContent).toBe("/app/src/hello.ts");
+    // Write is an edit block: the header shows the basename, the folder beside
+    // it, and the full path as the tooltip.
+    expect(document.querySelector(".file-edit__name")?.textContent).toBe("hello.ts");
+    expect(document.querySelector(".file-edit__dir")?.textContent).toBe("/app/src/");
+    expect(document.querySelector(".file-edit__header")?.getAttribute("title")).toBe("/app/src/hello.ts");
   });
 
   it("a root-level file shows only the basename (no directory line)", () => {
@@ -242,6 +229,25 @@ describe("ToolRunSummary structured diffs (Decision 3/4, 4.T2)", () => {
     expect(screen.queryByText("not a unified diff at all")).toBeTruthy();
   });
 
+  it("several diffs share ONE scroller with one label (one tab stop)", () => {
+    const tools = [
+      tool({
+        status: "completed",
+        diffs: [
+          { path: "/a.ts", oldText: "a", newText: "b" },
+          { path: "/c.ts", oldText: "x", newText: "y" },
+        ],
+        result: { content: "r" },
+      }),
+    ];
+    render(<ToolRunSummary tools={tools} live={false} />);
+    fireEvent.click(document.querySelector(".chat-tool-entry__header") as HTMLElement);
+    const regions = screen.getAllByRole("region", { name: /^Diff of / });
+    expect(regions).toHaveLength(1);
+    expect(regions[0]!.getAttribute("aria-label")).toBe("Diff of /a.ts and 1 more");
+    expect(regions[0]!.querySelectorAll(".diff-line").length).toBeGreaterThan(1);
+  });
+
   it("suppresses raw toolInput JSON when structured diffs are present (ACP Edit path)", () => {
     // ACP sends both rawInput ({file_path, old_string, new_string}) AND content diffs.
     // Only the diff view should show — the JSON is redundant and was leaking through.
@@ -276,6 +282,10 @@ describe("ToolRunSummary structured diffs (Decision 3/4, 4.T2)", () => {
     fireEvent.click(entryHeader);
     // The input JSON body block must be visible.
     expect(document.querySelector(".chat-tool-entry__pre")).toBeTruthy();
+    // Tool output scrolls inside a focusable named region (edge fade), never wraps the column.
+    const region = screen.getByRole("region", { name: "Tool input" });
+    expect(region.hasAttribute("tabindex")).toBe(true);
+    expect(region.querySelector(".chat-tool-entry__pre")).toBeTruthy();
   });
 
   it("shows raw toolInput JSON for Bash even when result looks like a unified diff", () => {
@@ -347,7 +357,9 @@ describe("ToolRunSummary structured diffs (Decision 3/4, 4.T2)", () => {
       }),
     ];
     render(<ToolRunSummary tools={tools} live={false} />);
-    expect(screen.getByText("Wrote 2 files")).toBeTruthy();
+    // Write tools are edit blocks, rows of the run under its summary line.
+    expect(document.querySelector(".chat-tool-run")?.textContent).toMatch(/2 files/);
+    expect(document.querySelectorAll(".chat-tool-run__body > .file-edit").length).toBe(2);
   });
 
   it("reconstructs diffs for Edit tool calls from toolInput when diffs is absent and suppresses raw JSON", () => {
@@ -389,11 +401,13 @@ describe("ToolRunSummary — server-trimmed edit diffs (whole-file-edit-diffs)",
 
   it("numbers each hunk from its own starts and separates it with a non-clickable hidden-lines row", () => {
     renderDiffs([hunk(), hunk({ oldStart: 20, newStart: 20 })]);
+    // 28 rows is a long block: it shows 14 until expanded.
+    fireEvent.click(screen.getByText("Show 14 more lines"));
 
-    // Both hunks render (2 hunks × 7 lines) and the row sits between them.
+    // Both hunks render (2 hunks × 14 rows) and the row sits between them.
     expect(document.querySelectorAll(".preview-diff-hunk").length).toBe(2);
-    expect(screen.getByText("⋯ 3 lines hidden").tagName).toBe("DIV");
-    expect(document.querySelector(".chat-diff-trimmed-gap button")).toBeNull();
+    expect(screen.getByText("3 unchanged lines").tagName).toBe("DIV");
+    expect(document.querySelector(".file-edit__gap button")).toBeNull();
 
     // Gutters continue from the real file lines, not from 1.
     const gutters = [...document.querySelectorAll(".preview-diff-hunk")].map(
@@ -404,24 +418,27 @@ describe("ToolRunSummary — server-trimmed edit diffs (whole-file-edit-diffs)",
 
   it("renders no hidden-lines row for a single hunk", () => {
     renderDiffs([hunk()]);
-    expect(document.querySelector(".chat-diff-trimmed-gap")).toBeNull();
+    expect(document.querySelector(".file-edit__gap")).toBeNull();
   });
 
   it("renders no hidden-lines row between hunks of different files", () => {
     renderDiffs([hunk(), hunk({ path: "/b.ts", oldStart: 20, newStart: 20 })]);
-    expect(document.querySelector(".chat-diff-trimmed-gap")).toBeNull();
+    expect(document.querySelector(".file-edit__gap")).toBeNull();
   });
 
-  it("renders no hidden-lines row when the old and new gaps disagree (different file versions)", () => {
+  it("renders a bare ellipsis row when the old and new gaps disagree (different file versions)", () => {
     // A cross-version pair has no single honest "lines hidden" count.
+    // The row says only "⋯" (board 3): the size is not certain.
     renderDiffs([hunk(), hunk({ oldStart: 20, newStart: 19 })]);
-    expect(document.querySelector(".chat-diff-trimmed-gap")).toBeNull();
+    fireEvent.click(screen.getByText("Show 14 more lines"));
+    expect(document.querySelector(".file-edit__gap")?.textContent).toBe("⋯");
   });
 
-  it("renders no hidden-lines row when either side lacks starts (untrimmed diff)", () => {
+  it("renders a bare ellipsis row when either side lacks starts (untrimmed diff)", () => {
     const untrimmed = hunk({ oldStart: undefined, newStart: undefined });
     renderDiffs([hunk(), { ...untrimmed, path: "/a.ts" }]);
-    expect(document.querySelector(".chat-diff-trimmed-gap")).toBeNull();
+    fireEvent.click(screen.getByText("Show 14 more lines"));
+    expect(document.querySelector(".file-edit__gap")?.textContent).toBe("⋯");
   });
 
   it("renders no hidden-lines row when the previous hunk was replaced by the size cap", () => {
@@ -435,7 +452,7 @@ describe("ToolRunSummary — server-trimmed edit diffs (whole-file-edit-diffs)",
       newStart: 10,
     });
     renderDiffs([capped, hunk({ oldStart: 20, newStart: 20 })]);
-    expect(document.querySelector(".chat-diff-trimmed-gap")).toBeNull();
+    expect(document.querySelector(".file-edit__gap")).toBeNull();
   });
 
   it("counts an EOF hunk with no trailing newline exactly", () => {
@@ -445,7 +462,7 @@ describe("ToolRunSummary — server-trimmed edit diffs (whole-file-edit-diffs)",
       hunk({ oldText: noTrailingNewline, newText: noTrailingNewline }),
       hunk({ oldStart: 20, newStart: 20 }),
     ]);
-    expect(screen.getByText("⋯ 3 lines hidden")).toBeTruthy();
+    expect(screen.getByText("3 unchanged lines")).toBeTruthy();
   });
 });
 
@@ -484,67 +501,6 @@ describe("toolRunSummaryPropsEqual (rich-chat-perf Phase 1, 1.T1)", () => {
   });
 });
 
-
-describe("ToolRunSummary — edit row diffstat badge", () => {
-  it("shows +N/−N in the edit row header", () => {
-    const tools = [
-      tool({
-        toolName: "Edit",
-        toolKind: "edit",
-        status: "completed",
-        diffs: [{ path: "/app/foo.ts", oldText: "a\nb\nc\n", newText: "a\nB\nd\n" }],
-      }),
-    ];
-    render(<ToolRunSummary tools={tools} live={false} />);
-    const badge = document.querySelector(".chat-tool-entry__diffstat");
-    expect(badge?.textContent).toBe("−2+2");
-    expect(badge?.querySelector(".vcs-graph__del")).toBeTruthy();
-    expect(badge?.querySelector(".vcs-graph__add")).toBeTruthy();
-  });
-
-  it("shows neutral +N only for write (untracked) diffs", () => {
-    const tools = [
-      tool({
-        toolName: "Write",
-        status: "completed",
-        toolInput: { file_path: "/app/new.ts", content: "line1\nline2\n" },
-      }),
-    ];
-    render(<ToolRunSummary tools={tools} live={false} />);
-    const badge = document.querySelector(".chat-tool-entry__diffstat");
-    expect(badge?.textContent).toBe("+2");
-    expect(badge?.classList.contains("chat-tool-entry__diffstat--neutral")).toBe(true);
-    expect(badge?.querySelector(".vcs-graph__add")).toBeNull();
-  });
-
-  it("omits diffstat on bash/read rows", () => {
-    const tools = [
-      tool({ toolName: "Bash", toolInput: { command: "echo hi" }, status: "completed" }),
-      tool({ toolName: "Read", toolKind: "read", toolInput: { file_path: "/a.ts" }, status: "completed" }),
-    ];
-    render(<ToolRunSummary tools={tools} live={false} />);
-    expect(document.querySelector(".chat-tool-entry__diffstat")).toBeNull();
-  });
-});
-
-describe("ToolRunSummary — compact tool blocks", () => {
-  it("collapses edit diff rows by default when compact is on", () => {
-    mockCompactToolBlocks = true;
-    const tools = [
-      tool({
-        toolName: "Edit",
-        toolInput: { file_path: "/app/foo.ts", old_string: "a", new_string: "b" },
-        status: "completed",
-        diffs: [{ path: "/app/foo.ts", oldText: "a", newText: "b" }],
-      }),
-    ];
-    render(<ToolRunSummary tools={tools} live={false} />);
-    expect(document.querySelector(".diff-line")).toBeNull();
-    const entryHeader = document.querySelector(".chat-tool-entry__header") as HTMLElement;
-    fireEvent.click(entryHeader);
-    expect(document.querySelector(".diff-line")).toBeTruthy();
-  });
-});
 
 describe("ToolRunSummary — MCP tool rows start collapsed", () => {
   it("does not auto-expand the raw input JSON of an `other`-kind (e.g. Playwright) tool", () => {
@@ -594,5 +550,34 @@ describe("ToolRunSummary — find marks", () => {
     marks = container.querySelectorAll("mark.find-hit");
     expect(marks.length).toBeGreaterThanOrEqual(1);
     expect(marks[0]?.textContent).toBe("target");
+  });
+});
+
+describe("ToolRunSummary — edit blocks are rows of the run", () => {
+  const tools = [
+    tool({ id: "r1", toolName: "Read", toolKind: "read", toolInput: { file_path: "/a.ts" } }),
+    tool({ id: "e1", toolName: "Edit", toolKind: "edit", diffs: [{ path: "/a.ts", oldText: "a\n", newText: "b\n" }] }),
+    tool({ id: "b1", toolName: "Bash", toolKind: "execute", toolInput: { command: "ls" } }),
+  ];
+
+  it("one run, one summary; the edit block sits in the body in tool order", () => {
+    render(<ToolRunSummary tools={tools} live={false} rowKey="k" />);
+    expect(document.querySelectorAll(".chat-tool-run").length).toBe(1);
+    const body = document.querySelector(".chat-tool-run__body")!;
+    expect([...body.children].map((c) => c.className.split(" ")[0])).toEqual(["chat-tool-entry", "file-edit", "chat-tool-entry"]);
+  });
+
+  it("the block's bar is the row: chevron first, verb, no right chevron", () => {
+    render(<ToolRunSummary tools={tools} live={false} rowKey="k" />);
+    const header = document.querySelector(".file-edit__header")!;
+    expect(header.children[0]?.classList.contains("chat-tool-entry__caret")).toBe(true);
+    expect(header.querySelector(".file-edit__verb")?.textContent).toBe("Edited");
+    expect(document.querySelector(".file-edit__chevron")).toBeNull();
+  });
+
+  it("folding the run hides the edit block", () => {
+    render(<ToolRunSummary tools={tools} live={false} rowKey="k" />);
+    fireEvent.click(document.querySelector(".chat-tool-run > button")!);
+    expect(document.querySelector(".file-edit")).toBeNull();
   });
 });

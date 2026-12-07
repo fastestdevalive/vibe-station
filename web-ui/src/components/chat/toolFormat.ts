@@ -270,6 +270,13 @@ const WRITE_TOOL_NAMES = new Set([
   "new_file",
 ]);
 
+/** A result already arrived, or a terminal status was set — never spin, even
+ *  if an adapter's terminal update omitted a fresh `status` field (per ACP's
+ *  "only changed fields need to be included", a stale `status:"pending"`
+ *  could otherwise outlive an already-arrived result). */
+export const isToolPending = (t: ToolCallEntry): boolean =>
+  t.result ? false : t.status ? t.status === "pending" || t.status === "in_progress" : true;
+
 export function isWriteToolName(name: string): boolean {
   const lower = name.toLowerCase().replace(/[^a-z0-9_]/g, "");
   return WRITE_TOOL_NAMES.has(lower) || lower.startsWith("write_") || lower.endsWith("_write");
@@ -347,4 +354,9 @@ export function extractToolDiffs(tool: ToolCallEntry): ToolDiff[] | undefined {
 export function omittedDiffBytes(diff: ToolDiff): number | null {
   const m = /^\(diff omitted — (\d+) bytes\)$/.exec(diff.newText);
   return m ? Number(m[1]) : null;
+}
+
+/** True when `text` looks like binary content (a NUL byte), which has no useful line diff. */
+export function looksBinary(text: string | undefined): boolean {
+  return !!text && text.includes("\0");
 }

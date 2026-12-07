@@ -1,0 +1,10 @@
+{
+  "channel": "json",
+  "cli": "claude",
+  "editingTurnIds": [],
+  "queueDepth": 0,
+  "queuedTurnIds": [],
+  "queuedTurns": [],
+  "sessionId": "s1",
+  "turnState": "idle"
+}

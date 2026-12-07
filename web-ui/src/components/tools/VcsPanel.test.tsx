@@ -169,22 +169,29 @@ beforeEach(() => {
   useWorkspaceStore.setState({ vcsSelectedCommitByWorktree: {}, vcsSidebarVisibleByWorktree: {} });
 });
 
-describe("VcsPanel — full-pane commit list", () => {
+describe("VcsPanel — commit list in the dock (nothing open)", () => {
   it("Requirement 1 — fewer than a page of commits: no Load button, header count matches, no Refresh button in the header", async () => {
     const { api } = apiFor({ "wt-1": makeCommits(12) });
     render(<VcsPanel api={api} worktreeId="wt-1" baseBranch="main" />);
     await waitFor(() => expect(rows()).toHaveLength(12));
-    expect(screen.getByText("Commits").parentElement?.querySelector(".rail-header__count")).toHaveTextContent("12");
+    expect(document.querySelector(".vcs-sidebar__level--list .rail-header__count")).toHaveTextContent("12");
     expect(screen.queryByRole("button", { name: /Load 50 more/ })).toBeNull();
     expect(screen.queryByRole("button", { name: "Refresh commits" })).toBeNull();
   });
 
-  it("no commit selected: the list fills the pane and no docked sidebar is mounted", async () => {
+  it("no commit selected: the VCS tab is still the docked layout — the list sits in the dock, the empty state in the content column", async () => {
     const { api } = apiFor({ "wt-1": makeCommits(3) });
     const { container } = render(<VcsPanel api={api} worktreeId="wt-1" baseBranch="main" />);
     await waitFor(() => expect(rows()).toHaveLength(3));
-    expect(container.querySelector(".vcs-sidebar")).toBeNull();
-    expect(container.querySelector(".vcs-list-pane > .rail-header")).not.toBeNull();
+    const dock = container.querySelector(".files-left-pane-overlay") as HTMLElement;
+    expect(dock).not.toBeNull();
+    expect(dock.querySelector(".vcs-sidebar .vcs-list-pane > .rail-header")).not.toBeNull();
+    expect(screen.getByRole("separator", { name: "Resize commits side panel" })).toBeInTheDocument();
+    const content = container.querySelector(".files-panel__content") as HTMLElement;
+    expect(content.querySelector(".vcs-empty")).toHaveTextContent("Pick a commit");
+    expect(content.querySelector(".vcs-topbar")).not.toBeNull(); // the 35px bar is always there
+    expect(container.querySelector(".vcs-commit-detail")).toBeNull();
+    expect(container.querySelector(".preview-pane")).toBeNull();
   });
 
   it("Requirement 2 — more than a page of commits: exactly 50 rows and a Load 50 more button", async () => {
@@ -323,7 +330,7 @@ describe("VcsPanel — full-pane commit list", () => {
     render(<VcsPanel api={api} worktreeId="wt-1" baseBranch="main" />);
     expect(document.querySelectorAll(".vcs-list--skeleton .vcs-row--skeleton")).toHaveLength(6);
     expect(screen.queryByText("Loading commits…")).toBeNull();
-    expect(screen.getByText("Commits").parentElement?.querySelector(".rail-header__count")).toBeNull();
+    expect(document.querySelector(".vcs-sidebar__level--list .rail-header__count")).toBeNull();
     await act(async () => {
       pending.resolve(makeCommits(2));
       await pending.promise;
@@ -392,6 +399,8 @@ describe("VcsPanel — full-pane commit list", () => {
 describe("VcsPanel — docked two-level sidebar", () => {
   /** The docked sidebar's own DOM: the tab, the strip and the tree also show file names, so scope every lookup. */
   const sidebar = () => document.querySelector<HTMLElement>(".vcs-sidebar") ?? document.body;
+  /** Both levels stay mounted: subject text appears in the row AND the detail, so scope to the one you mean. */
+  const detailLevel = () => document.querySelector<HTMLElement>(".vcs-sidebar__level--commit") as HTMLElement;
   const SHA = "a".repeat(40);
   const SHA2 = "b".repeat(40);
   const commitsWithShas = (): CommitLogEntry[] => {
@@ -417,10 +426,10 @@ describe("VcsPanel — docked two-level sidebar", () => {
     const { api } = apiFor({ "wt-1": commitsWithShas() });
     selectCommit("wt-1", SHA);
     render(<VcsPanel api={api} worktreeId="wt-1" baseBranch="main" />);
-    await waitFor(() => expect(within(sidebar()).getByText("first commit")).toBeInTheDocument());
+    await waitFor(() => expect(within(detailLevel()).getByText("first commit")).toBeInTheDocument());
     expect(within(sidebar()).getByText("Ada Lovelace")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "aaaaaaa" })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "aaaaaaa" }));
+    expect(screen.getByRole("button", { name: "Copy full sha" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Copy full sha" }));
     expect(vi.mocked(copyText)).toHaveBeenCalledWith(SHA);
   });
 
@@ -428,8 +437,8 @@ describe("VcsPanel — docked two-level sidebar", () => {
     const { api } = apiFor({ "wt-1": commitsWithShas() });
     selectCommit("wt-1", SHA);
     render(<VcsPanel api={api} worktreeId="wt-1" baseBranch="main" />);
-    await waitFor(() => expect(within(sidebar()).getByText("first commit")).toBeInTheDocument());
-    fireEvent.click(screen.getByRole("button", { name: /Commits$/ }));
+    await waitFor(() => expect(within(detailLevel()).getByText("first commit")).toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: /^Commits/ }));
     await waitFor(() => expect(document.querySelector(".vcs-row--active")).toBeTruthy());
     expect(document.querySelector(".vcs-row--active button")).toHaveAttribute("aria-current", "true");
     expect(document.querySelector(".vcs-row--active")).toHaveTextContent("first commit");
@@ -446,18 +455,30 @@ describe("VcsPanel — docked two-level sidebar", () => {
     await waitFor(() => expect(document.querySelector(".vcs-row--active")).toBeTruthy());
   });
 
+  it("Esc in the files list moves focus to the active row so a second Esc clears the selection", async () => {
+    const { api, listChangedPaths } = apiFor({ "wt-1": commitsWithShas() });
+    listChangedPaths.mockResolvedValue([{ path: "src/App.tsx", status: "M" }]);
+    selectCommit("wt-1", SHA);
+    render(<VcsPanel api={api} worktreeId="wt-1" baseBranch="main" />);
+    await waitFor(() => expect(within(sidebar()).getByText("App.tsx")).toBeInTheDocument());
+    fireEvent.keyDown(within(sidebar()).getByText("App.tsx"), { key: "Escape" });
+    await waitFor(() => expect(document.activeElement).toHaveAttribute("aria-current", "true"));
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    await waitFor(() => expect(useWorkspaceStore.getState().vcsSelectedCommitByWorktree["wt-1"]?.sha ?? null).toBeNull());
+  });
+
   it("older / newer step through the list order, disable at the ends, and ] / [ do the same", async () => {
     const { api } = apiFor({ "wt-1": commitsWithShas() });
     selectCommit("wt-1", SHA2);
     render(<VcsPanel api={api} worktreeId="wt-1" baseBranch="main" />);
-    await waitFor(() => expect(within(sidebar()).getByText("commit #1")).toBeInTheDocument());
+    await waitFor(() => expect(within(detailLevel()).getByText("commit #1")).toBeInTheDocument());
     const older = screen.getByRole("button", { name: "Older commit" });
     const newer = screen.getByRole("button", { name: "Newer commit" });
-    expect(newer).not.toBeDisabled();
-    expect(older).not.toBeDisabled();
+    expect(newer).not.toHaveAttribute("aria-disabled");
+    expect(older).not.toHaveAttribute("aria-disabled");
     fireEvent.click(newer);
     await waitFor(() => expect(useWorkspaceStore.getState().vcsSelectedCommitByWorktree["wt-1"]?.sha).toBe(SHA));
-    expect(screen.getByRole("button", { name: "Newer commit" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Newer commit" })).toHaveAttribute("aria-disabled", "true");
     fireEvent.keyDown(document.querySelector(".vcs-commit-detail")!, { key: "]" });
     await waitFor(() => expect(useWorkspaceStore.getState().vcsSelectedCommitByWorktree["wt-1"]?.sha).toBe(SHA2));
     fireEvent.keyDown(document.querySelector(".vcs-commit-detail")!, { key: "[" });
@@ -498,6 +519,365 @@ describe("VcsPanel — docked two-level sidebar", () => {
     selectCommit("wt-1", SHA);
     render(<VcsPanel api={api} worktreeId="wt-1" baseBranch="main" />);
     await waitFor(() => expect(within(sidebar()).getByText("src/B.tsx".split("/").pop()!)).toBeInTheDocument());
-    expect(within(document.querySelector(".vcs-commit-detail")!).getByText("Files 2")).toBeInTheDocument();
+    const head = document.querySelector(".vcs-commit-detail__files-head")!;
+    expect(head).toHaveTextContent("Files");
+    expect(head.querySelector(".vcs-commit-detail__count")).toHaveTextContent("2");
+  });
+
+  it("hiding then re-showing the dock with a commit open re-focuses the sidebar", async () => {
+    const { api, listChangedPaths } = apiFor({ "wt-1": commitsWithShas() });
+    listChangedPaths.mockResolvedValue([{ path: "src/App.tsx", status: "M" }]);
+    selectCommit("wt-1", SHA);
+    render(<VcsPanel api={api} worktreeId="wt-1" baseBranch="main" />);
+    await waitFor(() => expect(within(sidebar()).getByText("App.tsx")).toBeInTheDocument());
+    await waitFor(() => expect(sidebar().contains(document.activeElement)).toBe(true));
+    act(() => useWorkspaceStore.setState({ vcsSidebarVisibleByWorktree: { "wt-1": false } }));
+    (document.activeElement as HTMLElement | null)?.blur();
+    act(() => useWorkspaceStore.setState({ vcsSidebarVisibleByWorktree: { "wt-1": true } }));
+    await waitFor(() => expect(sidebar().contains(document.activeElement)).toBe(true));
+  });
+});
+
+/** `listCommits` that also answers per submodule: pools keyed `wt` or `wt:path`. */
+function withSubPools(
+  listCommits: ReturnType<typeof apiFor>["listCommits"],
+  pools: Record<string, CommitLogEntry[]>,
+) {
+  listCommits.mockImplementation((async (wt: string, limit = 200, _scope?: string, sub?: string) =>
+    (pools[sub ? `${wt}:${sub}` : wt] ?? []).slice(0, limit)) as unknown as ApiInstance["listCommits"]);
+}
+
+function subInfo(over: Partial<SubmoduleInfo> = {}): SubmoduleInfo {
+  return {
+    path: "vendor/x",
+    sha: "c".repeat(40),
+    shortSha: "ccccccc",
+    branch: null,
+    subject: "init",
+    status: "clean",
+    headBranch: "main",
+    recorded: true,
+    dirty: 0,
+    base: { kind: "ahead", ahead: 2, pin: "p".repeat(40) },
+    ...over,
+  };
+}
+
+describe("VcsPanel — always-docked shell", () => {
+  const SUB_SHA = "d".repeat(40);
+  const SUB_OLD = "e".repeat(40);
+  const MAIN_SHA = "a".repeat(40);
+  const subCommits = (): CommitLogEntry[] =>
+    makeCommits(3, { isOnBranch: (i) => i < 2 }).map((c, i) => ({
+      ...c,
+      sha: i === 0 ? SUB_SHA : i === 1 ? "f".repeat(40) : SUB_OLD,
+      subject: `sub commit ${i}`,
+    }));
+  const mainCommits = () => makeCommits(3).map((c, i) => (i === 0 ? { ...c, sha: MAIN_SHA, subject: "main commit" } : c));
+  const sidebar = () => document.querySelector<HTMLElement>(".vcs-sidebar") as HTMLElement;
+  const dockOf = (c: HTMLElement) => c.querySelector(".files-left-pane-overlay") as HTMLElement;
+
+  it("dock hidden + nothing open: the empty state says so, Show commits sets the one visibility flag", async () => {
+    useWorkspaceStore.setState({ vcsSidebarVisibleByWorktree: { "wt-1": false } });
+    const { api } = apiFor({ "wt-1": makeCommits(2) });
+    render(<VcsPanel api={api} worktreeId="wt-1" baseBranch="main" />);
+    expect(screen.getByText("The commit list is hidden.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Show commits" }));
+    expect(useWorkspaceStore.getState().vcsSidebarVisibleByWorktree["wt-1"]).toBe(true);
+    await screen.findByText("Choose one from the commit list.");
+    expect(screen.queryByRole("button", { name: "Show commits" })).toBeNull();
+  });
+
+  it("the dock (and the whole layout) is the same DOM node before and after the first commit opens", async () => {
+    const { api } = apiFor({ "wt-1": mainCommits() });
+    const { container } = render(<VcsPanel api={api} worktreeId="wt-1" baseBranch="main" />);
+    await waitFor(() => expect(rows()).toHaveLength(3));
+    const layout = container.querySelector(".files-panel");
+    const dock = dockOf(container);
+    const side = sidebar();
+    fireEvent.click(screen.getByTitle("main commit"));
+    await waitFor(() => expect(container.querySelector(".vcs-commit-detail")).not.toBeNull());
+    expect(container.querySelector(".files-panel")).toBe(layout);
+    expect(dockOf(container)).toBe(dock);
+    expect(sidebar()).toBe(side);
+    expect(container.querySelector(".vcs-empty")).toBeNull();
+  });
+
+  it("the dock shows the first row focused when nothing is open", async () => {
+    const { api } = apiFor({ "wt-1": mainCommits() });
+    render(<VcsPanel api={api} worktreeId="wt-1" baseBranch="main" />);
+    await waitFor(() => expect(rows()).toHaveLength(3));
+    await waitFor(() => expect(document.activeElement).toBe(document.querySelector(".vcs-row__btn")));
+  });
+
+  it("the dock does not steal focus from an element outside the tool panel (e.g. the terminal)", async () => {
+    const outside = document.createElement("input");
+    document.body.appendChild(outside);
+    outside.focus();
+    const { api } = apiFor({ "wt-1": mainCommits() });
+    render(<VcsPanel api={api} worktreeId="wt-1" baseBranch="main" />);
+    await waitFor(() => expect(rows()).toHaveLength(3));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(document.activeElement).toBe(outside);
+    outside.remove();
+  });
+
+  it("dock hidden + nothing open: Show commits takes focus", async () => {
+    useWorkspaceStore.setState({ vcsSidebarVisibleByWorktree: { "wt-1": false } });
+    const { api } = apiFor({ "wt-1": mainCommits() });
+    render(<VcsPanel api={api} worktreeId="wt-1" baseBranch="main" />);
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Show commits" })));
+  });
+
+  it("submodules follow the commits in the dock's scroll at the list level, and a single fetch owns the list", async () => {
+    const { api, listSubmodules } = apiFor({ "wt-1": mainCommits() }, { submodules: [subInfo()] });
+    render(<VcsPanel api={api} worktreeId="wt-1" baseBranch="main" />);
+    await screen.findByText("Submodules");
+    const body = document.querySelector(".vcs-list-pane__body") as HTMLElement;
+    expect(body.lastElementChild).toHaveClass("vcs-submodules");
+    expect(body.querySelector(".vcs-list")!.compareDocumentPosition(body.querySelector(".vcs-submodules")!)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    expect(listSubmodules).toHaveBeenCalledTimes(1);
+  });
+
+  it("a failed submodule list shows a Retry line (not 'no submodules') and Retry refetches", async () => {
+    const { api, listSubmodules } = apiFor({ "wt-1": mainCommits() });
+    listSubmodules.mockRejectedValueOnce(new Error("boom"));
+    render(<VcsPanel api={api} worktreeId="wt-1" baseBranch="main" />);
+    await screen.findByText("Couldn’t list submodules");
+    listSubmodules.mockResolvedValueOnce([subInfo()]);
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(document.querySelector(".vcs-submodules__row")).not.toBeNull());
+  });
+
+  it("submodules stay visible after opening a commit and pressing ‹ Commits, and the expanded row keeps its state", async () => {
+    const { api, listCommits } = apiFor({ "wt-1": mainCommits() }, { submodules: [subInfo()] });
+    withSubPools(listCommits, { "wt-1": mainCommits(), "wt-1:vendor/x": subCommits() });
+    render(<VcsPanel api={api} worktreeId="wt-1" baseBranch="main" />);
+    await screen.findByText("Submodules");
+    fireEvent.click(document.querySelector<HTMLElement>(".vcs-submodules__toggle")!);
+    await screen.findByTitle("sub commit 0");
+    const subFetches = () => listCommits.mock.calls.filter((c) => c[3] === "vendor/x").length;
+    const before = subFetches();
+
+    fireEvent.click(screen.getByTitle("main commit"));
+    await waitFor(() => expect(document.querySelector(".vcs-commit-detail")).not.toBeNull());
+    expect(document.querySelector(".vcs-sidebar__level--list")).toHaveAttribute("inert"); // the commit level shows details only (the list stays mounted, inert)
+    fireEvent.click(screen.getByRole("button", { name: /^Commits/ }));
+    await screen.findByText("Submodules");
+    expect(document.querySelector(".vcs-submodules__row--expanded")).not.toBeNull();
+    expect(screen.getByTitle("sub commit 0")).toBeInTheDocument();
+    expect(subFetches()).toBe(before); // nothing refetched: the expansion state lived in VcsPanel
+  });
+
+  it("opening a submodule commit then Back leaves its row expanded and marked; Esc at list level clears the selection", async () => {
+    const { api, listCommits, listChangedPaths } = apiFor({ "wt-1": mainCommits() }, { submodules: [subInfo()] });
+    withSubPools(listCommits, { "wt-1": mainCommits(), "wt-1:vendor/x": subCommits() });
+    render(<VcsPanel api={api} worktreeId="wt-1" baseBranch="main" />);
+    await screen.findByText("Submodules");
+    fireEvent.click(document.querySelector<HTMLElement>(".vcs-submodules__toggle")!);
+    fireEvent.click(await screen.findByTitle("sub commit 0"));
+    await waitFor(() => expect(listChangedPaths).toHaveBeenCalledWith("wt-1", "commit", SUB_SHA, "worktree", "vendor/x"));
+    expect(useWorkspaceStore.getState().vcsSelectedCommitByWorktree["wt-1"]).toEqual({ sha: SUB_SHA, submodule: "vendor/x" });
+    expect(document.querySelector(".vcs-commit-detail__chip")).toHaveTextContent("vendor/x");
+
+    fireEvent.click(screen.getByRole("button", { name: /^Commits/ }));
+    await screen.findByText("Submodules");
+    const toggle = document.querySelector<HTMLElement>(".vcs-submodules__toggle")!;
+    expect(toggle).toHaveAttribute("aria-current", "true");
+    expect(toggle.closest("li")).toHaveClass("vcs-submodules__row--expanded");
+    expect(document.querySelector(".vcs-row--active")).toHaveTextContent("sub commit 0");
+
+    fireEvent.keyDown(toggle, { key: "Escape" });
+    await waitFor(() => expect(useWorkspaceStore.getState().vcsSelectedCommitByWorktree["wt-1"]).toBeNull());
+    await screen.findByText("Pick a commit");
+    expect(document.querySelector(".vcs-commit-detail")).toBeNull();
+  });
+
+  it("Back from a submodule commit focuses and scrolls to the active commit row, not the submodule toggle", async () => {
+    const { api, listCommits } = apiFor({ "wt-1": mainCommits() }, { submodules: [subInfo()] });
+    withSubPools(listCommits, { "wt-1": mainCommits(), "wt-1:vendor/x": subCommits() });
+    const scrolled: Element[] = [];
+    const orig = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function (this: Element) {
+      scrolled.push(this);
+    };
+    try {
+      render(<VcsPanel api={api} worktreeId="wt-1" baseBranch="main" />);
+      await screen.findByText("Submodules");
+      fireEvent.click(document.querySelector<HTMLElement>(".vcs-submodules__toggle")!);
+      fireEvent.click(await screen.findByTitle("sub commit 0"));
+      await waitFor(() => expect(document.querySelector(".vcs-commit-detail__chip")).toBeTruthy());
+      scrolled.length = 0;
+      fireEvent.click(screen.getByRole("button", { name: /^Commits/ }));
+      await waitFor(() => expect(document.activeElement).toHaveClass("vcs-row__btn"));
+      expect(document.activeElement).toHaveAttribute("aria-current", "true");
+      expect(document.activeElement).toHaveTextContent("sub commit 0");
+      await waitFor(() => expect(scrolled.some((el) => el.classList.contains("vcs-row__btn"))).toBe(true));
+      expect(scrolled.some((el) => el.classList.contains("vcs-submodules__toggle"))).toBe(false);
+    } finally {
+      Element.prototype.scrollIntoView = orig;
+    }
+  });
+
+  it("Esc with nothing open is left alone (the tools pane's own Esc ladder still sees it)", async () => {
+    const { api } = apiFor({ "wt-1": mainCommits() });
+    const outer = vi.fn();
+    render(
+      <div onKeyDown={outer}>
+        <VcsPanel api={api} worktreeId="wt-1" baseBranch="main" />
+      </div>,
+    );
+    await waitFor(() => expect(rows()).toHaveLength(3));
+    fireEvent.keyDown(document.querySelector(".vcs-row__btn")!, { key: "Escape" });
+    expect(outer).toHaveBeenCalled();
+  });
+
+  it("a reload with a submodule commit open auto-expands that submodule's row", async () => {
+    selectCommit("wt-1", SUB_SHA, "vendor/x");
+    const { api, listCommits } = apiFor({ "wt-1": mainCommits() }, { submodules: [subInfo()] });
+    withSubPools(listCommits, { "wt-1": mainCommits(), "wt-1:vendor/x": subCommits() });
+    render(<VcsPanel api={api} worktreeId="wt-1" baseBranch="main" />);
+    await screen.findByText("Commit " + SUB_SHA.slice(0, 7)).catch(() => undefined);
+    fireEvent.click(await screen.findByRole("button", { name: /^Commits/ }));
+    await screen.findByText("Submodules");
+    await waitFor(() => expect(document.querySelector(".vcs-submodules__row--expanded")).not.toBeNull());
+    await waitFor(() => expect(document.querySelector(".vcs-row--active")).toHaveTextContent("sub commit 0"));
+  });
+
+  it("a submodule commit whose base pin is missing: older/newer are disabled (not just titled) with the reason", async () => {
+    selectCommit("wt-1", SUB_SHA, "vendor/x");
+    const missing = subInfo({ base: { kind: "missing", pin: "9".repeat(40) } });
+    const { api, listCommits } = apiFor({ "wt-1": mainCommits() }, { submodules: [missing] });
+    // The submodule's own log is cached and steppable; only the missing pin stops the stepping.
+    withSubPools(listCommits, { "wt-1": mainCommits(), "wt-1:vendor/x": makeCommits(4).map((c, i) => ({ ...c, sha: i === 1 ? SUB_SHA : c.sha })) });
+    render(<VcsPanel api={api} worktreeId="wt-1" baseBranch="main" />);
+    await screen.findByText("Submodules").catch(() => undefined);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Older commit" })).toHaveAttribute("aria-disabled", "true"));
+    expect(screen.getByRole("button", { name: "Older commit" })).toHaveAttribute("title", "main's pin missing: range unknown");
+    expect(screen.getByRole("button", { name: "Newer commit" })).toHaveAttribute("aria-disabled", "true");
+    fireEvent.keyDown(document.querySelector(".vcs-commit-detail")!, { key: "]" });
+    expect(useWorkspaceStore.getState().vcsSelectedCommitByWorktree["wt-1"]?.sha).toBe(SUB_SHA);
+  });
+
+  it("a submodule commit with a resolvable base pin steps through its log as usual", async () => {
+    selectCommit("wt-1", SUB_SHA, "vendor/x");
+    const { api, listCommits } = apiFor({ "wt-1": mainCommits() }, { submodules: [subInfo()] });
+    withSubPools(listCommits, { "wt-1": mainCommits(), "wt-1:vendor/x": subCommits() });
+    render(<VcsPanel api={api} worktreeId="wt-1" baseBranch="main" />);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Older commit" })).not.toHaveAttribute("aria-disabled"));
+    expect(screen.getByRole("button", { name: "Older commit" })).toHaveAttribute("title", "Older commit ( ] )");
+    fireEvent.click(screen.getByRole("button", { name: "Older commit" }));
+    await waitFor(() =>
+      expect(useWorkspaceStore.getState().vcsSelectedCommitByWorktree["wt-1"]).toEqual({
+        sha: "f".repeat(40),
+        submodule: "vendor/x",
+      }),
+    );
+  });
+
+  it("the shared since-main toggle flips the submodule list: since main drops the pre-base commits, all history shows the divider", async () => {
+    const { api, listCommits } = apiFor({ "wt-1": mainCommits() }, { submodules: [subInfo()] });
+    withSubPools(listCommits, { "wt-1": mainCommits(), "wt-1:vendor/x": subCommits() });
+    render(<VcsPanel api={api} worktreeId="wt-1" baseBranch="main" />);
+    await screen.findByText("Submodules");
+    fireEvent.click(document.querySelector<HTMLElement>(".vcs-submodules__toggle")!);
+    await screen.findByTitle("sub commit 0");
+    expect(screen.queryByTitle("sub commit 2")).toBeNull();
+    expect(document.querySelector(".vcs-submodules .vcs-list__divider")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Commit range" }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "all history" }));
+    await screen.findByTitle("sub commit 2");
+    expect(document.querySelector(".vcs-submodules .vcs-list__divider")).toHaveTextContent("from main");
+  });
+
+  it("the commit list's Refresh now also refetches the submodule list and the expanded rows", async () => {
+    const { api, listCommits, listSubmodules } = apiFor({ "wt-1": mainCommits() }, { submodules: [subInfo()] });
+    withSubPools(listCommits, { "wt-1": mainCommits(), "wt-1:vendor/x": subCommits() });
+    render(<VcsPanel api={api} worktreeId="wt-1" baseBranch="main" />);
+    await screen.findByText("Submodules");
+    fireEvent.click(document.querySelector<HTMLElement>(".vcs-submodules__toggle")!);
+    await screen.findByTitle("sub commit 0");
+    const subCalls = () => listCommits.mock.calls.filter((c) => c[3] === "vendor/x").length;
+    const listBefore = listSubmodules.mock.calls.length;
+    const logsBefore = subCalls();
+    fireEvent.click(screen.getByRole("button", { name: "View options" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Refresh now" }));
+    await waitFor(() => expect(listSubmodules.mock.calls.length).toBeGreaterThan(listBefore));
+    await waitFor(() => expect(subCalls()).toBeGreaterThan(logsBefore));
+  });
+});
+
+describe("VcsPanel — sidebar levels (stage)", () => {
+  const SHA = "a".repeat(40);
+  const SHA2 = "b".repeat(40);
+  const withShas = (): CommitLogEntry[] =>
+    makeCommits(4, { isOnBranch: () => true }).map((c, i) => ({ ...c, sha: i === 0 ? SHA : i === 1 ? SHA2 : c.sha }));
+  const stage = () => document.querySelector<HTMLElement>(".vcs-sidebar__stage") as HTMLElement;
+  const live = () => document.querySelector<HTMLElement>(".vcs-sidebar .vcs-sr-only[role='status']") as HTMLElement;
+
+  it("opening a commit flips data-level without remounting the dock or the list; Back flips it back; the live line speaks only after a user action", async () => {
+    const { api } = apiFor({ "wt-1": withShas() });
+    const user = userEvent.setup();
+    const { container } = render(<VcsPanel api={api} worktreeId="wt-1" baseBranch="main" />);
+    await waitFor(() => expect(rows()).toHaveLength(4));
+    const dock = container.querySelector(".files-left-pane-overlay");
+    const list = document.querySelector(".vcs-sidebar__level--list");
+    const commitWrap = document.querySelector(".vcs-sidebar__level--commit");
+    expect(stage().dataset.level).toBe("list");
+    expect(live().textContent).toBe("");
+    await user.click(screen.getByTitle("commit #1"));
+    await waitFor(() => expect(stage().dataset.level).toBe("commit"));
+    expect(container.querySelector(".files-left-pane-overlay")).toBe(dock);
+    expect(document.querySelector(".vcs-sidebar__level--list")).toBe(list);
+    expect(document.querySelector(".vcs-sidebar__level--commit")).toBe(commitWrap);
+    expect(list).toHaveAttribute("inert");
+    expect(commitWrap).not.toHaveAttribute("inert");
+    await waitFor(() => expect(live().textContent).toMatch(/^Commit \d+ of \d+: /));
+    fireEvent.click(screen.getByRole("button", { name: /^Commits/ }));
+    expect(stage().dataset.level).toBe("list");
+    expect(live().textContent).toBe("");
+  });
+
+  it("opening focuses inside the commit level (never the inert list); Back focuses the open commit's row", async () => {
+    const { api, listChangedPaths } = apiFor({ "wt-1": withShas() });
+    listChangedPaths.mockResolvedValue([{ path: "src/App.tsx", status: "M" }]);
+    const user = userEvent.setup();
+    render(<VcsPanel api={api} worktreeId="wt-1" baseBranch="main" />);
+    await waitFor(() => expect(rows()).toHaveLength(4));
+    await user.click(screen.getByTitle("commit #1"));
+    await waitFor(() => expect(document.activeElement?.closest(".vcs-sidebar__level--commit")).not.toBeNull());
+    expect(document.activeElement?.closest(".vcs-sidebar__level--list")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /^Commits/ }));
+    await waitFor(() => expect(document.activeElement).toHaveAttribute("aria-current", "true"));
+    expect(document.activeElement?.closest(".vcs-sidebar__level--list")).not.toBeNull();
+  });
+
+  it("a persisted selection on first mount does not announce, and stepping keeps focus put and bumps the step counter", async () => {
+    const { api } = apiFor({ "wt-1": withShas() });
+    useWorkspaceStore.getState().setVcsSelectedCommit("wt-1", SHA2);
+    render(<VcsPanel api={api} worktreeId="wt-1" baseBranch="main" />);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Older commit" })).toBeInTheDocument());
+    expect(live().textContent).toBe("");
+    const newer = screen.getByRole("button", { name: "Newer commit" });
+    newer.focus();
+    fireEvent.click(newer);
+    await waitFor(() => expect(useWorkspaceStore.getState().vcsSelectedCommitByWorktree["wt-1"]?.sha).toBe(SHA));
+    expect(stage().dataset.level).toBe("commit");
+    expect(stage().dataset.tick).toBe("0");
+    expect(stage().dataset.step).toBe("newer");
+    await waitFor(() => expect(live().textContent).toMatch(/^Commit 1 of \d+: /));
+  });
+
+  it("the stage is not remounted on the first open", async () => {
+    const { api } = apiFor({ "wt-1": withShas() });
+    const user = userEvent.setup();
+    render(<VcsPanel api={api} worktreeId="wt-1" baseBranch="main" />);
+    await waitFor(() => expect(rows()).toHaveLength(4));
+    const before = stage();
+    await user.click(screen.getByTitle("commit #1"));
+    await waitFor(() => expect(stage().dataset.level).toBe("commit"));
+    expect(stage()).toBe(before);
   });
 });

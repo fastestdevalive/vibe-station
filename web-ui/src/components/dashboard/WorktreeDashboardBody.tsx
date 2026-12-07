@@ -1,0 +1,315 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import type { ApiInstance } from "@/api";
+import type { Session } from "@/api/types";
+import { DashboardCardGroup } from "@/components/layout/DashboardCardGroup";
+import { useDashboardLayout } from "@/hooks/useDashboardLayout";
+import { useServerStore } from "@/hooks/useServerStore";
+import { useWorkspaceStore } from "@/hooks/useStore";
+import {
+  bucketCards,
+  buildWorktreeCards,
+  isNeedsYouElsewhere,
+  needsYouElsewhere,
+  type CardBucket,
+  type WorktreeCardModel,
+} from "@/lib/worktreeCards";
+import { ProjectCard } from "./ProjectCard";
+import { WorktreeCard } from "./WorktreeCard";
+import { BUCKETS, BUCKET_BY_KEY } from "./buckets";
+import "./worktreeCard.css";
+
+export interface WorktreeDashboardBodyProps {
+  api: ApiInstance;
+  projectFilter?: string;
+  view: "list" | "kanban";
+  showFinished: boolean;
+  isMobile: boolean;
+  /** Include project cards for direct agents (default true; Overview passes false). */
+  includeProjectCards?: boolean;
+  /** Show "project / branch" (true, Home) or only "branch" (false, Overview). */
+  showProject?: boolean;
+  /** Extra elsewhere waiting count + jump target (Overview Direct agents section). */
+  extraElsewhere?: { count: number; onJump: () => void };
+  /** Empty-state copy (Overview passes its own when it already lists direct agents). */
+  emptyText?: string;
+}
+
+/** How long after the last touch the order stays frozen. */
+const TOUCH_FREEZE_MS = 2000;
+
+const cardId = (c: WorktreeCardModel) => c.key;
+
+const DEFAULT_EMPTY_TEXT = "No agent sessions yet. Add a project with the CLI.";
+
+/**
+ * Worktrees-grouping dashboard body: one card per worktree (and, on Home,
+ * one project card per project with >=1 live direct agent), bucketed by the
+ * rolled-up status.
+ */
+export function WorktreeDashboardBody({
+  api,
+  projectFilter,
+  view,
+  showFinished,
+  isMobile,
+  includeProjectCards = true,
+  showProject = true,
+  extraElsewhere,
+  emptyText = DEFAULT_EMPTY_TEXT,
+}: WorktreeDashboardBodyProps) {
+  const navigate = useNavigate();
+  const projects = useServerStore((s) => s.projects);
+  const worktrees = useServerStore((s) => s.worktrees);
+  const sessions = useServerStore((s) => s.sessions);
+  const sessionStates = useWorkspaceStore((s) => s.sessionStates);
+  const setActiveWorktree = useWorkspaceStore((s) => s.setActiveWorktree);
+  const setActiveSession = useWorkspaceStore((s) => s.setActiveSession);
+  const {
+    status: layoutStatus,
+    hasDoc,
+    disabled: layoutDisabled,
+    offline: layoutOffline,
+    isExpanded,
+    toggleWorktree,
+  } = useDashboardLayout();
+
+  const cards = useMemo(
+    () =>
+      buildWorktreeCards({
+        projects,
+        worktrees,
+        sessions,
+        sessionStates,
+        projectFilter,
+        includeProjectCards,
+      }),
+    [projects, worktrees, sessions, sessionStates, projectFilter, includeProjectCards],
+  );
+  const byBucket = useMemo(() => bucketCards(cards), [cards]);
+  const elsewhere = useMemo(() => needsYouElsewhere(cards), [cards]);
+  const totalElsewhere = elsewhere + (extraElsewhere?.count ?? 0);
+
+  // ── Focus-within / touch freeze ─────────────────────────────────────────
+  const [frozen, setFrozen] = useState(false);
+  const frozenAt = useRef<Map<string, string | null> | null>(null);
+  const touchTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cardsRef = useRef(cards);
+  cardsRef.current = cards;
+
+  const freeze = useCallback(() => {
+    if (frozenAt.current == null) {
+      frozenAt.current = new Map(cardsRef.current.map((c) => [c.key, c.activityAt]));
+    }
+    setFrozen(true);
+  }, []);
+  const thaw = useCallback(() => {
+    frozenAt.current = null;
+    setFrozen(false);
+  }, []);
+  useEffect(
+    () => () => {
+      if (touchTimer.current) clearTimeout(touchTimer.current);
+    },
+    [],
+  );
+
+  const activityOf = useCallback(
+    (c: WorktreeCardModel) =>
+      frozen && frozenAt.current?.has(c.key) ? frozenAt.current.get(c.key) : c.activityAt,
+    [frozen],
+  );
+
+  const [moreOpen, setMoreOpen] = useState<Record<string, boolean>>({});
+
+  const openWorktree = useCallback(
+    (card: WorktreeCardModel) => {
+      const wt = card.worktree;
+      if (wt) {
+        setActiveWorktree(
+          wt.projectId,
+          wt.id,
+          sessions.filter((s) => s.worktreeId === wt.id),
+        );
+        navigate(`/worktree/${wt.id}`);
+        return;
+      }
+      navigate(`/project/${card.project.id}`);
+    },
+    [navigate, sessions, setActiveWorktree],
+  );
+
+  const openAgent = useCallback(
+    (card: WorktreeCardModel, session: Session) => {
+      const wt = card.worktree;
+      if (wt) {
+        setActiveWorktree(
+          wt.projectId,
+          wt.id,
+          sessions.filter((s) => s.worktreeId === wt.id),
+        );
+        setActiveSession(session.id);
+        navigate(`/worktree/${wt.id}`);
+        return;
+      }
+      setActiveSession(session.id);
+      navigate(`/project/${card.project.id}/${session.id}`);
+    },
+    [navigate, sessions, setActiveSession, setActiveWorktree],
+  );
+
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const scrollToElsewhere = () => {
+    if (elsewhere > 0) {
+      const el = bodyRef.current?.querySelector<HTMLElement>('[data-needs-you-elsewhere="true"]');
+      el?.scrollIntoView?.({ block: "center", behavior: "smooth" });
+      el?.querySelector<HTMLElement>("a, button")?.focus({ preventScroll: true });
+      return;
+    }
+    extraElsewhere?.onJump();
+  };
+
+  const renderCard = (c: WorktreeCardModel) => {
+    if (c.kind === "project") {
+      return (
+        <div
+          className="dashboard-card-shell"
+          data-needs-you-elsewhere={isNeedsYouElsewhere(c) ? "true" : undefined}
+        >
+          <ProjectCard
+            card={c}
+            api={api}
+            onOpenProject={openWorktree}
+            onOpenAgent={openAgent}
+          />
+        </div>
+      );
+    }
+    const wtId = c.worktree?.id ?? "";
+    // No layout doc we can ever toggle (daemon without the route, or the first
+    // fetch failed) => every card expanded, no chevron, so rows stay reachable.
+    // While still loading, cards start collapsed until the doc lands.
+    const noLayout = layoutStatus === "unsupported" || (layoutStatus === "error" && !hasDoc);
+    const collapsed = noLayout ? false : hasDoc ? !isExpanded(wtId) : true;
+    return (
+      <div
+        className="dashboard-card-shell"
+        data-needs-you-elsewhere={isNeedsYouElsewhere(c) ? "true" : undefined}
+      >
+        <WorktreeCard
+          card={c}
+          api={api}
+          onOpenWorktree={openWorktree}
+          onOpenAgent={openAgent}
+          collapsed={collapsed}
+          showChevron={hasDoc && !noLayout}
+          chevronDisabled={layoutDisabled}
+          chevronDisabledTitle={layoutOffline ? "Offline" : undefined}
+          onToggleCollapsed={toggleWorktree}
+          showProject={showProject}
+        />
+      </div>
+    );
+  };
+
+  const countOf = (k: CardBucket) => byBucket[k].length;
+
+  /** Header text of a bucket; "needs you" also reports what waits elsewhere. */
+  const headerText = (k: CardBucket, label: string) =>
+    k === "needs-you" ? (
+      <>
+        <span>{label}</span>
+        {totalElsewhere > 0 ? (
+          <button type="button" className="wbody__elsewhere" onClick={scrollToElsewhere}>
+            {countOf(k)}, and {totalElsewhere} elsewhere
+          </button>
+        ) : null}
+      </>
+    ) : (
+      <span>{label}</span>
+    );
+
+  const group = (k: CardBucket, label: string, mode: "list" | "kanban") => {
+    const { icon: Icon, empty, colClass } = BUCKET_BY_KEY[k];
+    const items = byBucket[k];
+    const isList = mode === "list";
+    return (
+      <DashboardCardGroup
+        key={k}
+        as={isList ? "section" : "div"}
+        className={
+          isList
+            ? "dashboard-section"
+            : `dashboard-kanban__col dashboard-kanban__col--${colClass}`
+        }
+        header={
+          isList ? (
+            <div className="dashboard-section__label">{headerText(k, label)}</div>
+          ) : (
+            <>
+              <div className="dashboard-kanban__col-header">
+                <span className="dashboard-kanban__col-title">
+                  <Icon size={13} className="dashboard-kanban__col-icon" aria-hidden="true" />
+                  {headerText(k, label)}
+                </span>
+                <span className="dashboard-kanban__col-count">{items.length}</span>
+              </div>
+              {items.length === 0 ? <p className="wbody__empty">{empty}</p> : null}
+            </>
+          )
+        }
+        items={items}
+        idOf={cardId}
+        activityOf={activityOf}
+        renderItem={renderCard}
+        expanded={!!moreOpen[k]}
+        onExpand={() => setMoreOpen((prev) => ({ ...prev, [k]: true }))}
+      />
+    );
+  };
+
+  const listKeys = BUCKETS.filter(
+    (b) =>
+      (b.key !== "finished" || showFinished) &&
+      (countOf(b.key) > 0 || (b.key === "needs-you" && totalElsewhere > 0)),
+  );
+  const kanbanBuckets = BUCKETS.filter((b) => b.key !== "finished" || showFinished);
+
+  return (
+    <div
+      ref={bodyRef}
+      className="wbody"
+      data-frozen={frozen ? "true" : undefined}
+      onFocusCapture={freeze}
+      onBlurCapture={(e) => {
+        const next = e.relatedTarget as Node | null;
+        if (!next || !e.currentTarget.contains(next)) thaw();
+      }}
+      onTouchStart={() => {
+        if (touchTimer.current) clearTimeout(touchTimer.current);
+        freeze();
+      }}
+      onTouchEnd={() => {
+        if (touchTimer.current) clearTimeout(touchTimer.current);
+        touchTimer.current = setTimeout(thaw, TOUCH_FREEZE_MS);
+      }}
+      onTouchCancel={() => {
+        if (touchTimer.current) clearTimeout(touchTimer.current);
+        touchTimer.current = setTimeout(thaw, TOUCH_FREEZE_MS);
+      }}
+    >
+      {isMobile || view === "list" ? (
+        <>
+          {listKeys.map((b) => group(b.key, b.label, "list"))}
+          {listKeys.length === 0 ? (
+            <p className="dashboard-empty">{emptyText}</p>
+          ) : null}
+        </>
+      ) : (
+        <div className={`dashboard-kanban${showFinished ? " dashboard-kanban--with-finished" : ""}`}>
+          {kanbanBuckets.map((b) => group(b.key, b.label, "kanban"))}
+        </div>
+      )}
+    </div>
+  );
+}

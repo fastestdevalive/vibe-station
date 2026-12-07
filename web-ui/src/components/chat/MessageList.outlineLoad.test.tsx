@@ -53,6 +53,11 @@ function loadFromOutline() {
   fireEvent.click(screen.getByRole("button", { name: "Load earlier turns" }));
 }
 
+// Just over the list's virtualization threshold (100 items): the restore logic is
+// identical at any size, but rendering/measuring ~1100 rows made this test
+// CPU-bound (2s idle, >5s under load = the default test timeout).
+const VIRTUAL_ROWS = 150;
+
 const recent = [userEvent("t3", "third"), userEvent("t4", "fourth"), userEvent("t5", "fifth")];
 
 describe("MessageList: earlier turns loaded from the outline", () => {
@@ -107,12 +112,10 @@ describe("MessageList: earlier turns loaded from the outline", () => {
     document.body.append(overlayHost, mountDiv);
     stubScroller(mountDiv);
     try {
-      const before = [...recent, ...replies(500, 0)];
+      const before = [...recent, ...replies(VIRTUAL_ROWS, 0)];
       const props = { pending: [], hasMore: true, onLoadEarlier, overlayHost };
       const { rerender } = render(<MessageList events={before} {...props} />, { container: mountDiv });
-      await act(async () => {
-        await new Promise((r) => setTimeout(r, 0));
-      });
+      await act(async () => {}); // flush microtasks (no real timers)
       // Reading mid-list; no scroll happens between this and the outline's load.
       mountDiv.scrollTop = 5000;
       fireEvent.scroll(mountDiv);
@@ -121,11 +124,9 @@ describe("MessageList: earlier turns loaded from the outline", () => {
       rerender(<MessageList events={before} {...props} loadingEarlier />);
       // A page prepended AND a live event appended in one commit: scrollHeight
       // does not change, so only the key anchor can move the view down.
-      rerender(<MessageList events={[...replies(600, 5000), ...before, ...replies(1, 9000)]} {...props} />);
+      rerender(<MessageList events={[...replies(VIRTUAL_ROWS, 5000), ...before, ...replies(1, 9000)]} {...props} />);
       resolveLoad?.();
-      await act(async () => {
-        await new Promise((r) => setTimeout(r, 0));
-      });
+      await act(async () => {}); // flush microtasks (no real timers)
       expect(mountDiv.scrollTop).toBeGreaterThan(5000 + 1000);
     } finally {
       mountDiv.remove();

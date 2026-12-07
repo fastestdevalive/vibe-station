@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { Clock, SendHorizontal, Square } from "lucide-react";
+import { Clock } from "lucide-react";
 import type { ApiInstance } from "@/api";
 import type { Attachment, Command, UsageInfo } from "@/api/types";
 import { useAttachmentDrafts } from "@/hooks/useAttachmentDrafts";
@@ -7,9 +7,12 @@ import { COMPOSER_DRAFT_EXTERNAL_EVENT, useComposerDraft } from "@/hooks/useComp
 import { apiErrorText } from "@/lib/apiErrorText";
 import { vibeCommandFromText, withVibeStationCommands } from "@/lib/composerCommands";
 import { migrateV1Draft } from "@/lib/skillInvocation";
+import { toWire } from "@/lib/mentions";
 import { ContextMeter } from "./ContextMeter";
 import { ComposerHint, ComposerShell, type HintItem } from "./ComposerShell";
 import { ModelSwitch, type ModelAction } from "./ModelSwitch";
+import { SendStopControls } from "./SendStopControls";
+import { sendStopState } from "./sendStopModel";
 import { ScheduleSendPopover } from "./ScheduleSendPopover";
 import { SkillEditor, useSoftKeyboardVisible, type SkillEditorHandle } from "./SkillEditor";
 import { useMentionConfig } from "@/components/mentions/useMentionConfig";
@@ -18,10 +21,6 @@ import { ReviewAttachButton, ReviewChip } from "@/components/comments/ReviewAtta
 import { reviewErrorText } from "@/components/comments/reviewActions";
 import { useCommentStore } from "@/components/comments/useCommentStore";
 import { useComposerReview } from "@/components/comments/useComposerReview";
-
-/** How long the Send button is held (disabled) at its position after OUR OWN
- *  send emptied the box while a turn is still running — see `justSent`. */
-const SEND_SETTLE_MS = 700;
 
 interface ComposerProps {
   api: ApiInstance;
@@ -43,8 +42,13 @@ interface ComposerProps {
   stopPending?: boolean;
   /** When true and busy, the send button label indicates steering instead of queuing. */
   canSteer?: boolean;
-  /** Disable input entirely (e.g. session not ready). */
+  /** Disable input entirely (e.g. reset in progress). */
   disabled?: boolean;
+  /** Why sending is blocked while the editor stays editable (signed-out or
+   *  removed account). Disables Send and is shown as its tooltip. */
+  sendBlockedReason?: string;
+  /** The session's account is rate-limited: Send stays enabled, tooltip notes it. */
+  accountLimited?: boolean;
   /** Prefill text (e.g. salvaged from a failed queued-turn edit, A9). */
   initialText?: string;
   /** Prefill attachment chips (salvaged from a failed edit, A9). */
@@ -84,7 +88,7 @@ interface ComposerProps {
   accountControl?: ReactNode;
   /** Overrides the idle "Ready" label (e.g. "⚠ Error" after a failed turn). */
   statusLabel?: string;
-  /** Turns waiting in the queue — shown next to "Working…" while busy. */
+  /** Turns waiting in the queue (a queued turn stops Send from steering). */
   queuedCount?: number;
   /** Session usage — drives the context-window meter in the status row. */
   usage?: UsageInfo;
@@ -104,6 +108,8 @@ export function Composer({
   stopPending,
   canSteer,
   disabled,
+  sendBlockedReason,
+  accountLimited = false,
   initialText,
   initialAttachments,
   textareaRef,
@@ -186,29 +192,21 @@ export function Composer({
   }, [sessionId]);
 
   const hasAnyContent = hasContent || readyAttachments.length > 0 || hasReview;
-  const canSend = !disabled && !sending && hasAnyContent;
-
-  // A successful send CLEARS the box while the turn may still be busy —
-  // hold the Send branch, disabled, for a short settle window after our own
-  // send so the same screen position can't flip to Stop under the user's
-  // still-descending click.
-  const [justSent, setJustSent] = useState(false);
-  // Show the working affordances (label, Stop) — not for the settle window right
-  // after our own send, so the control under a descending click can't flip.
-  const working = !!busy && !justSent;
-  const workingLabel = working
-    ? queuedCount > 0
-      ? `Working… · ${queuedCount} queued`
-      : "Working…"
-    : undefined;
-  // The idle "Ready" label is gone with the status row; only non-idle states
-  // (working / queued / error) take toolbar space.
-  const stateLabel = workingLabel ?? statusLabel;
-  useEffect(() => {
-    if (!justSent) return;
-    const id = window.setTimeout(() => setJustSent(false), SEND_SETTLE_MS);
-    return () => window.clearTimeout(id);
-  }, [justSent]);
+  const sendStop = sendStopState({
+    busy: !!busy,
+    stopPending: !!stopPending,
+    hasContent: hasAnyContent,
+    canSteer: !!canSteer,
+    hasAttachments: readyAttachments.length > 0,
+    hasMentions: toWire(text).mentions.length > 0,
+    hasReview,
+    queuedCount,
+    sending,
+    disabled: !!disabled,
+    sendBlockedReason,
+    accountLimited,
+  });
+  const canSend = sendStop.send.enabled;
 
   // Auto-focus the composer on mount (mirrors term.focus() in TerminalPane).
   // Composer is re-keyed on sessionId in ChatPane so this fires on every
@@ -227,8 +225,10 @@ export function Composer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  async function handleSend(queue: boolean) {
+  async function handleSend(forceQueue: boolean) {
     if (!canSend) return;
+    // While a stop is pending a steer is meaningless: the model reports it via `stop.pending`.
+    const queue = forceQueue || sendStop.stop.pending;
     review.clearError(); // a stale refusal must not outlive this attempt
     const message = internalEditorRef.current?.getText().trim() ?? text.trim();
     // A typed `/start-fresh` or `/switch` opens the pane dialog and sends
@@ -260,7 +260,6 @@ export function Composer({
       setHasContent(false);
       draft.clear();
       reset();
-      setJustSent(true);
     } catch (e) {
       // A review refusal (comments changed elsewhere, over the limit, lease lost) keeps the text and says why;
       // the chip re-derives from the refreshed store. Any other failure behaves as before.
@@ -372,14 +371,9 @@ export function Composer({
       toolbarEnd={
         <>
           {accountControl}
-          {stateLabel ? (
-            <span
-              // Plain "Working…" is redundant with the Stop icon in the top-right
-              // cluster, so narrow composers hide it; queued / error labels stay.
-              className={`chat-composer__state-label${stateLabel === workingLabel && queuedCount === 0 ? " chat-composer__state-label--working" : ""}`}
-              role="status"
-            >
-              {stateLabel}
+          {statusLabel ? (
+            <span className="chat-composer__state-label" role="status">
+              {statusLabel}
             </span>
           ) : null}
           {onScheduleSend ? (
@@ -410,29 +404,7 @@ export function Composer({
               />
             </>
           ) : null}
-          <button
-            type="button"
-            className="btn btn--primary chat-composer__send"
-            aria-label={
-              busy && canSteer
-                ? "Interrupts and steers the running turn"
-                : busy
-                  ? "Send message (queues after current turn)"
-                  : "Send message"
-            }
-            title={
-              busy && canSteer
-                ? "Interrupts and steers the running turn"
-                : busy
-                  ? "Sends after the current turn finishes"
-                  : undefined
-            }
-            disabled={!canSend}
-            onClick={() => void handleSend(false)}
-          >
-            <SendHorizontal size={13} />
-            <span className="chat-composer__send-label">Send</span>
-          </button>
+          <SendStopControls state={sendStop} onStop={onStop} onSend={() => void handleSend(false)} />
         </>
       }
       hint={
@@ -462,18 +434,6 @@ export function Composer({
           <>
             <ReviewAttachButton review={review} />
             <ContextMeter usage={usage} />
-            {/* Always rendered (dimmed + disabled when nothing is running) so the
-                meter beside it never shifts when a turn starts or ends. */}
-            <button
-              type="button"
-              className="chat-composer__stop-btn"
-              onClick={onStop}
-              aria-label="Stop turn"
-              title={working ? "Stop" : "Stop (nothing is running)"}
-              disabled={!working || stopPending}
-            >
-              <Square size={10} fill="currentColor" />
-            </button>
           </>
         }
         ariaLabel="Message"

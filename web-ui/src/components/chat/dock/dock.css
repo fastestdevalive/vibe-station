@@ -1,0 +1,238 @@
+/* Chat dock: the stack of rows above the composer. Uses (does not define) the layout tokens on `.chat-pane`. */
+.chat-dock {
+  position: relative;
+  box-sizing: border-box;
+  width: 100%;
+  margin-inline: 0;
+  padding-inline: 0;
+  display: flex;
+  flex-direction: column;
+}
+.chat-dock__rows {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dock-card-gap);
+}
+.chat-dock__rows:empty,
+.chat-dock__after:empty {
+  display: none;
+}
+.chat-dock__after {
+  display: flex;
+  flex-direction: column;
+  gap: var(--dock-card-gap);
+  margin-top: var(--dock-card-gap);
+}
+.chat-dock__after:empty,
+.chat-dock__rows:empty + .chat-dock__after {
+  margin-top: 0;
+}
+/* Below the dock: the first composer-side card (banner / steer notice / reset bar) keeps the same gap. */
+.chat-dock:has(.chat-dock__rows:not(:empty), .chat-dock__after:not(:empty)) + .chat-pane__composer > :is(.account-banner, .chat-steer-notice, .reset-pending-bar):first-child {
+  margin-top: var(--chat-card-gap);
+}
+
+/* The ROW is the card (one outline, one radius, one fill); an open list is part of it, joined by a
+   hairline (board 2c). Rows stay `gap: --space-1` apart; lists carry no margin of their own. */
+.chat-dock-row {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  overflow: hidden;
+  border: var(--border-width) solid var(--border-default);
+  border-radius: var(--radius-lg);
+  background: var(--bg-card);
+  color: var(--fg-primary);
+  font-size: var(--font-size-sm);
+}
+.chat-dock-row__head {
+  display: flex;
+  align-items: center;
+  padding-inline-end: var(--dock-chevron-pad);
+  min-height: 32px;
+  box-sizing: border-box;
+  background: transparent;
+}
+.chat-dock-row__button {
+  align-self: stretch;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 30px;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 0 var(--space-1) 0 var(--space-3);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+/* The global `button:hover` (0,1,1) outranks a bare class, so every in-row control restates a
+   transparent background for every state: only the head paints hover/press. */
+.chat-dock-row__button,
+.chat-dock-row__button:hover,
+.chat-dock-row__button:focus,
+.chat-dock-row__button:active,
+.chat-dock-row .plan-tray__dismiss:hover,
+.chat-dock-row .plan-tray__dismiss:focus,
+.chat-dock-row .plan-tray__dismiss:active {
+  background: transparent;
+}
+/* Hover / pressed / focus: ONE treatment on the whole bar (board 2c). The colour is set on the head
+   and nowhere else; the button, icon, count, chevron and Dismiss have no background of their own.
+   Hover exists only where a pointer can hover, so a tap leaves nothing shaded; there is no
+   transition, so leaving is the rest state at once. */
+@media (hover: hover) {
+  .chat-dock-row__head[data-interactive="true"]:hover {
+    background: var(--bg-hover);
+  }
+  /* Hovering a chip or `+N` hands the hover to it: the bar stays at rest. */
+  .chat-dock-row__head[data-custom-head]:has(.chat-subagent-row__item:hover, .chat-dock-row__plus:hover) {
+    background: transparent;
+  }
+}
+.chat-dock-row__head[data-interactive="true"]:has(> .chat-dock-row__button:active) {
+  background: var(--bg-active);
+}
+.chat-dock-row__head[data-interactive="false"] .chat-dock-row__button {
+  cursor: default;
+}
+.chat-dock-row__head[data-custom-head][data-interactive="true"] {
+  cursor: pointer;
+}
+/* Mark slot: fixed box, centred on the same line as icon and title. */
+.chat-dock-row__mark {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  line-height: 0;
+}
+.chat-dock-row__mark > svg {
+  display: block;
+  width: 14px;
+  height: 14px;
+}
+/* Shared chevron slot (board 2d; every dock row, plain or custom head): the LAST child of the head, a
+   fixed --dock-chevron-slot (20px) wide with the 14px glyph centred, then --dock-chevron-pad (6px: centre 16px from the edge) of
+   head padding to the card edge. Its x never depends on the count, Dismiss, chips or `+N` (they all sit
+   left of it; an empty slot is kept when a row has no list). Pinned by dockChevronCss.test.ts. */
+.chat-dock,
+.chat-dock-row,
+.agent-pane-header__subagents {
+  --dock-chevron-slot: 20px;
+  --dock-chevron-pad: 6px;
+  /* ONE vertical gap between every card stacked above the composer: dock rows, plan, subagents, queued,
+     task tray, scheduled strip, account banner, steer notice, reset bar (board 2d: 6px). */
+  --dock-card-gap: var(--chat-card-gap);
+}
+/* The token lives on the footer so the cards below the dock (banner, steer notice, reset bar) read it too. */
+.chat-pane__footer {
+  --chat-card-gap: 6px;
+}
+.chat-dock-row__chevron {
+  flex: none;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--dock-chevron-slot);
+  align-self: stretch;
+  color: var(--fg-muted);
+}
+.chat-dock-row__chevron > svg {
+  transition: transform 120ms ease-out;
+}
+.chat-dock-row[data-open="true"] .chat-dock-row__chevron > svg {
+  transform: rotate(90deg);
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-dock-row__chevron > svg { transition: none; }
+}
+.chat-dock-row__icon {
+  flex: none;
+  display: inline-flex;
+  width: 14px;
+  height: 14px;
+  color: var(--fg-muted);
+}
+.chat-dock-row__title {
+  flex: none;
+  color: var(--fg-primary);
+  font-weight: 500;
+  white-space: nowrap;
+}
+.chat-dock-row__head[data-custom-head] > .chat-dock-row__icon {
+  margin-inline-start: var(--space-3);
+}
+.chat-dock-row__head[data-custom-head] > .chat-dock-row__title {
+  margin-inline-start: var(--space-2);
+}
+.chat-dock-row__label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-dock-row__count {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--fg-muted);
+  font-variant-numeric: tabular-nums;
+}
+.chat-dock-row__list {
+  box-sizing: border-box;
+  max-height: var(--dock-list-max, 280px);
+  overflow-y: auto;
+  border-top: var(--border-width) solid var(--border-subtle);
+}
+.chat-dock-row__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-3);
+  border-bottom: var(--border-width) solid var(--border-subtle);
+}
+.chat-dock-row__button:focus-visible,
+.chat-dock-row__plus:focus-visible {
+  outline: 2px solid var(--fg-secondary);
+  outline-offset: -2px;
+}
+
+/* The dismissed Plan chip is a chip, not a card. */
+.chat-dock-row.plan-restore {
+  border: 0;
+  background: none;
+  overflow: visible;
+}
+
+@media (max-width: 768px) {
+  .chat-dock-row__head {
+    min-height: 44px;
+  }
+  .chat-dock-row__button {
+    min-height: 44px;
+  }
+}
+
+/* 320px: text is 11px and the plan's progress mark goes (boards 2a-2c). */
+@media (max-width: 340px) {
+  .chat-dock-row { font-size: var(--font-size-xs); }
+  .chat-dock-row .chat-dock-row__mark { display: none; }
+}
+
+/* Short panes (a phone held sideways): the cards stay separate and keep their size; the DOCK yields. The
+   footer takes at most 75% of the pane so the transcript keeps >= 25%, the dock scrolls inside itself and
+   its children never shrink (a shrunk card would collapse to 0px). */
+.chat-dock > * {
+  flex-shrink: 0;
+}

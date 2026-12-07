@@ -154,3 +154,47 @@ describe("SwitchAccountMenu", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("SwitchAccountMenu compact density", () => {
+  it("shows the restart footer instead of the caption, with compact rows", () => {
+    render(
+      <SwitchAccountMenu anchorRef={anchorRef()} cli="claude" currentAccountId="acc_work" density="compact" onPick={vi.fn()} onClose={vi.fn()} />,
+    );
+    expect(document.querySelector(".account-menu--compact")).not.toBeNull();
+    expect(screen.getByText("Switching restarts this agent on the other account.")).toBeInTheDocument();
+    expect(screen.queryByText(/Switch this agent to another account/)).toBeNull();
+    expect(screen.queryByText("gaurav@acme.io")).toBeNull();
+    expect(screen.getByText("Signed out")).toBeInTheDocument();
+  });
+
+  it("desktop: one click switches", () => {
+    const onPick = vi.fn();
+    render(
+      <SwitchAccountMenu anchorRef={anchorRef()} cli="claude" currentAccountId="acc_work" density="compact" onPick={onPick} onClose={vi.fn()} />,
+    );
+    fireEvent.click(screen.getByRole("menuitemradio", { name: /System login/ }));
+    expect(onPick).toHaveBeenCalledWith("system");
+  });
+
+  it("phone: pick, then press Switch", () => {
+    mobile.value = true;
+    const onPick = vi.fn();
+    render(
+      <SwitchAccountMenu anchorRef={anchorRef()} cli="claude" currentAccountId="acc_work" density="compact" onPick={onPick} onClose={vi.fn()} />,
+    );
+    const sw = screen.getByRole("button", { name: "Switch" });
+    expect(sw).toBeDisabled();
+    fireEvent.click(screen.getByRole("menuitemradio", { name: /System login/ }));
+    expect(onPick).not.toHaveBeenCalled();
+    expect(screen.getByRole("menuitemradio", { name: /System login/ })).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(sw);
+    expect(onPick).toHaveBeenCalledWith("system");
+  });
+
+  it("the default (non-compact) menu keeps the caption and no Switch button on phones", () => {
+    mobile.value = true;
+    render(<SwitchAccountMenu anchorRef={anchorRef()} cli="claude" currentAccountId="acc_work" onPick={vi.fn()} onClose={vi.fn()} />);
+    expect(screen.getByText(/Switch this agent to another account/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Switch" })).toBeNull();
+  });
+});

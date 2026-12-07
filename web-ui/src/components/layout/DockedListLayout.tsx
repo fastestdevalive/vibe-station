@@ -58,6 +58,14 @@ interface DockedListLayoutProps {
   list: ReactNode;
   /** Accessible noun for the resize handle ("files" -> "Resize files side panel"). */
   handleLabel: string;
+  /** Persistence key within the context. Omitted (or "files") reads/writes the existing per-worktree Files fields
+   *  unchanged; any other key persists in `listSizeByContext["<wt>|<key>"]`. Only selects storage + defaults. */
+  sizeKey?: string;
+  /** Defaults for this list; omitted = the Files defaults. */
+  defaultWidth?: number;
+  defaultHeight?: number;
+  /** Desktop width floor; omitted = FILES_LEFT_PANE_MIN_WIDTH_DESKTOP (keeps the header clear of the actions chip). */
+  minWidthDesktop?: number;
 }
 
 /**
@@ -65,7 +73,7 @@ interface DockedListLayoutProps {
  * full width underneath, and the list is an overlay docked on the RIGHT of it (left of the window rail), padded
  * for by the content. Its resize handle is on the list's LEFT edge (dragging left grows it); stacked
  * (`masterDetailVertical`) keeps a top overlay. On phones the size is clamped to the measured pane so the content
- * keeps >=144px wide / >=96px tall. The size persists per context in `filesLeftPane{Width,Height}ByWorktree`.
+ * keeps >=144px wide / >=96px tall. The size persists per context in `filesLeftPane{Width,Height}ByWorktree` (Files) or `listSizeByContext` (`sizeKey`).
  */
 export function DockedListLayout({
   wt,
@@ -75,16 +83,42 @@ export function DockedListLayout({
   children,
   list,
   handleLabel,
+  sizeKey = "files",
+  defaultWidth = FILES_LEFT_PANE_DEFAULT_WIDTH,
+  defaultHeight = FILES_LEFT_PANE_DEFAULT_HEIGHT,
+  minWidthDesktop = FILES_LEFT_PANE_MIN_WIDTH_DESKTOP,
 }: DockedListLayoutProps) {
   const env = useDemoEnv();
   const isMobile = useIsMobile();
   const masterDetailVertical = useWorkspaceStore(
     (s) => !!(s.layoutByWorktree[wt] ?? DEFAULT_WORKTREE_LAYOUT).masterDetailVertical,
   );
-  const rawStoredWidth = useWorkspaceStore((s) => s.filesLeftPaneWidthByWorktree[wt]);
-  const rawStoredHeight = useWorkspaceStore((s) => s.filesLeftPaneHeightByWorktree[wt]);
-  const storedWidth = rawStoredWidth ?? FILES_LEFT_PANE_DEFAULT_WIDTH;
-  const storedHeight = rawStoredHeight ?? FILES_LEFT_PANE_DEFAULT_HEIGHT;
+  const isFilesKey = sizeKey === "files";
+  const rawStoredWidth = useWorkspaceStore((s) =>
+    isFilesKey ? s.filesLeftPaneWidthByWorktree[wt] : s.listSizeByContext[`${wt}|${sizeKey}`]?.w,
+  );
+  const rawStoredHeight = useWorkspaceStore((s) =>
+    isFilesKey ? s.filesLeftPaneHeightByWorktree[wt] : s.listSizeByContext[`${wt}|${sizeKey}`]?.h,
+  );
+  const storedWidth = rawStoredWidth ?? defaultWidth;
+  const storedHeight = rawStoredHeight ?? defaultHeight;
+  // The one write path for the persisted size (Files fields for the Files list, `listSizeByContext` otherwise).
+  const writeWidth = useCallback(
+    (w: number) => {
+      const st = useWorkspaceStore.getState();
+      if (isFilesKey) st.setFilesLeftPaneWidth(wt, w);
+      else st.setListSize(wt, sizeKey, { w });
+    },
+    [isFilesKey, wt, sizeKey],
+  );
+  const writeHeight = useCallback(
+    (h: number) => {
+      const st = useWorkspaceStore.getState();
+      if (isFilesKey) st.setFilesLeftPaneHeight(wt, h);
+      else st.setListSize(wt, sizeKey, { h });
+    },
+    [isFilesKey, wt, sizeKey],
+  );
   const [localDragWidth, setLocalDragWidth] = useState<number | null>(null);
   const [localDragHeight, setLocalDragHeight] = useState<number | null>(null);
   const [isDragging, setIsDragging] = useState(false);
@@ -92,7 +126,7 @@ export function DockedListLayout({
   // ~300ms) — never derived from open/orientation/width changing, which a worktree switch also does.
   const animatePadding = useWorkspaceStore((s) => s.layoutTransitionHint === "files");
   // Desktop floor keeps the open list's header clear of the actions chip (see FILES_LEFT_PANE_MIN_WIDTH_DESKTOP); phones have no chip.
-  const minWidth = isMobile ? FILES_LEFT_PANE_MIN_WIDTH : FILES_LEFT_PANE_MIN_WIDTH_DESKTOP;
+  const minWidth = isMobile ? FILES_LEFT_PANE_MIN_WIDTH : minWidthDesktop;
   const activeWidth = isMobile ? (localDragWidth ?? storedWidth) : Math.max(minWidth, localDragWidth ?? storedWidth);
   const activeHeight = localDragHeight ?? storedHeight;
 
@@ -146,7 +180,7 @@ export function DockedListLayout({
           min: FILES_LEFT_PANE_MIN_WIDTH,
           floor: MOBILE_MIN_LIST_W,
           minPreview: MOBILE_MIN_PREVIEW_W,
-          def: FILES_LEFT_PANE_DEFAULT_WIDTH,
+          def: defaultWidth,
         })
       : null;
   // Desktop: cap the (>=224) list to the measured pane so a narrow tools pane keeps its content column.
@@ -158,7 +192,7 @@ export function DockedListLayout({
           min: FILES_LEFT_PANE_MIN_HEIGHT,
           floor: MOBILE_MIN_LIST_H,
           minPreview: MOBILE_MIN_PREVIEW_H,
-          def: FILES_LEFT_PANE_DEFAULT_HEIGHT,
+          def: defaultHeight,
         })
       : null;
 
@@ -215,11 +249,11 @@ export function DockedListLayout({
         const currentPos = masterDetailVertical ? ev.clientY : ev.clientX;
         const finalDim = clampDim(startDim + sign * (currentPos - startPos));
         if (masterDetailVertical) {
-          useWorkspaceStore.getState().setFilesLeftPaneHeight(wt, finalDim);
+          writeHeight(finalDim);
           setIsDragging(false);
           setLocalDragHeight(null);
         } else {
-          useWorkspaceStore.getState().setFilesLeftPaneWidth(wt, finalDim);
+          writeWidth(finalDim);
           setIsDragging(false);
           setLocalDragWidth(null);
         }
@@ -230,7 +264,7 @@ export function DockedListLayout({
       window.addEventListener("pointerup", onUp);
       window.addEventListener("pointercancel", onUp);
     },
-    [masterDetailVertical, shownHeight, shownWidth, wt, clampDim, env.demo],
+    [masterDetailVertical, shownHeight, shownWidth, writeWidth, writeHeight, clampDim, env.demo],
   );
 
   const onHandleKeyDown = (e: React.KeyboardEvent) => {
@@ -238,14 +272,14 @@ export function DockedListLayout({
       if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
       e.preventDefault();
       const next = clampDim(shownHeight + (e.key === "ArrowUp" ? -10 : 10));
-      useWorkspaceStore.getState().setFilesLeftPaneHeight(wt, next);
+      writeHeight(next);
       return;
     }
     // Handle is on the left edge: ArrowLeft grows, ArrowRight shrinks.
     if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
     e.preventDefault();
     const next = clampDim(shownWidth + (e.key === "ArrowLeft" ? 10 : -10));
-    useWorkspaceStore.getState().setFilesLeftPaneWidth(wt, next);
+    writeWidth(next);
   };
 
   return (
@@ -304,7 +338,9 @@ export function DockedListLayout({
       </div>
       {/* List overlay docked right of the content (R4, R10; rendered AFTER the content for R12 DOM order). Always mounted (R16), display:none when closed */}
       <div
-        className={`files-left-pane-overlay${open ? " files-left-pane-overlay--open" : ""}`}
+        className={`files-left-pane-overlay${open ? " files-left-pane-overlay--open" : ""}${
+          masterDetailVertical ? " files-left-pane-overlay--stacked" : ""
+        }`}
         style={{
           position: "absolute",
           top: 0,
@@ -315,9 +351,6 @@ export function DockedListLayout({
           width: masterDetailVertical ? undefined : LIST_PANE_W,
           height: masterDetailVertical ? LIST_PANE_H : undefined,
           zIndex: 20,
-          background: "var(--bg-sidebar-secondary)",
-          borderLeft: masterDetailVertical ? undefined : "var(--border-width) solid var(--border-default)",
-          borderBottom: masterDetailVertical ? "var(--border-width) solid var(--border-default)" : undefined,
           display: open ? "flex" : "none",
           flexDirection: "column",
           overflow: "visible",

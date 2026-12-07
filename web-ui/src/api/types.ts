@@ -526,7 +526,8 @@ export type NormalizedEventKind =
   | "commands_update"
   | "message_generated"
   | "session_break"
-  | "task_signal";
+  | "task_signal"
+  | "plan";
 
 export type SessionBreakKind = "reset" | "switch";
 
@@ -696,6 +697,8 @@ export interface NormalizedEvent {
   parentToolUseId?: string;
   /** `task_signal` only — harness-specific task lifecycle payload (claude: whitelisted raw SDK message). Never rendered. */
   taskSignal?: Record<string, unknown>;
+  /** `plan` only — the full entry list (empty = cleared). Never rendered; the latest top-level one is `SessionMeta.plan`. */
+  planEntries?: PlanEntry[];
 }
 
 /** Background task kinds (mirror of `TaskKind`). `monitor` is reserved. */
@@ -735,6 +738,61 @@ export interface TaskOutput {
 
 /** Which catalog a slash command came from (mirror of `CommandGroup`). */
 export type CommandGroup = "skill" | "agent";
+
+/** Mirror of `PlanEntryState` in `rust/vst-types/src/plan.rs`. */
+export type PlanEntryStatus = "pending" | "in_progress" | "completed" | "cancelled" | "unknown";
+export type PlanPriority = "high" | "medium" | "low";
+export interface PlanEntry {
+  content: string;
+  status: PlanEntryStatus;
+  priority?: PlanPriority;
+}
+/** `SessionMeta.plan` (mirror of `SessionPlan`). */
+export interface SessionPlan {
+  entries: PlanEntry[];
+  eventId: string;
+  turnId?: string;
+  ts: string;
+  /** Top-level user turns after this plan row, counted by the daemon (absent on an old daemon). */
+  turnsSincePlan?: number;
+}
+
+/** Dashboard grouping, server-owned (mirror of `vst-types/src/dashboard_grouping.rs`). */
+export type DashboardGrouping = "agents" | "worktrees";
+export interface DashboardGroupingDoc {
+  grouping: DashboardGrouping;
+  revision: number;
+  updatedAt: string | null;
+  clientId: string | null;
+}
+/** Codes a failed `PUT /dashboard-grouping` returns. */
+export type DashboardGroupingErrorCode = "bad_grouping" | "bad_client_id";
+
+/** Dashboard layout, server-owned (mirror of `vst-types/src/dashboard_layout.rs`). */
+export interface DashboardLayoutDoc {
+  expandedWorktrees: string[];
+  directAgentsOpen: boolean;
+  revision: number;
+  updatedAt: string | null;
+  clientId: string | null;
+}
+
+/** `PUT /api/dashboard-layout` body (mirror of `PutDashboardLayoutBody`). */
+export interface PutDashboardLayoutBody {
+  clientId: string;
+  expandWorktrees?: string[];
+  collapseWorktrees?: string[];
+  directAgentsOpen?: boolean;
+}
+
+/** Codes a failed `PUT /dashboard-layout` returns. */
+export type DashboardLayoutErrorCode =
+  | "bad_client_id"
+  | "empty_patch"
+  | "conflicting_ids"
+  | "too_many_ids"
+  | "bad_id"
+  | "store_error";
 
 /** A slash command/skill catalog entry (`commands_update`, session meta). */
 export interface Command {
@@ -890,6 +948,8 @@ export interface SessionMeta {
   canSteer?: boolean;
   /** Latest `commands_update` catalog for this session, if any (full-replace). */
   commands?: Command[];
+  /** Latest top-level plan since the newest session break (derived from the `plan` rows; absent = none/cleared). */
+  plan?: SessionPlan;
   /** Populated while a notice slot is pending or running (subagent-ux-v2).
    *  `running: true` while the notice LLM turn is active. */
   noticeSlot?: { children: Record<string, string>; running: boolean };
@@ -1637,6 +1697,25 @@ export type WSEvent =
       clientId: string | null;
     }
   | {
+      /** The server-owned dashboard grouping changed (`PUT /api/dashboard-grouping`).
+       *  Sent only on a real change; keep the highest `revision`, ignore your own `clientId`. */
+      type: "dashboard-grouping:changed";
+      grouping: DashboardGrouping;
+      revision: number;
+      updatedAt: string;
+      clientId: string | null;
+    }
+  | {
+      /** The server-owned dashboard layout changed (`PUT /api/dashboard-layout` or GC).
+       *  Sent only on a real change; keep the highest `revision`, ignore your own `clientId`. */
+      type: "dashboard-layout:changed";
+      expandedWorktrees: string[];
+      directAgentsOpen: boolean;
+      revision: number;
+      updatedAt: string;
+      clientId: string | null;
+    }
+  | {
       /** JSON agent chat: an edit-a-sent-message fork truncated these turns —
        *  other tabs drop the superseded bubbles and re-sync (P4/R3.6). */
       type: "session:fork";
@@ -1743,8 +1822,6 @@ export type WSEvent =
       themeId?: string;
       markdownStyle?: MarkdownStyle;
       fileScrollMap?: FileScrollMap;
-      /** Rich Chat: file/code-change tool entry rows default collapsed when true. */
-      compactToolBlocks?: boolean;
     }
   | {
       /** Broadcast after `POST /api/oobe/complete` succeeds. */
@@ -2288,6 +2365,12 @@ export interface FileStat {
   inRoot: boolean;
 }
 
+/** `GET .../commits` body. `basePinMissing` is set for a submodule whose base pin is not in its repo (omitted when false). */
+export interface CommitsResult {
+  commits: CommitLogEntry[];
+  basePinMissing?: boolean;
+}
+
 export interface CommitLogEntry {
   sha: string;
   shortSha: string;
@@ -2309,15 +2392,46 @@ export interface CommitLogEntry {
   isOnBranch: boolean;
 }
 
+/** How a submodule's checkout compares with the pin recorded at the worktree's
+ *  base (merge-base with the base branch). Mirrors `SubmoduleBase` in
+ *  `vst-types`. `ahead`/`behind` count commits in P..C / C..P. */
+export interface SubmoduleBase {
+  kind: "same" | "ahead" | "differs" | "new" | "missing";
+  /** Commits in the checkout not in the base pin (kind `ahead` | `differs`). */
+  ahead?: number;
+  /** Commits in the base pin not in the checkout (kind `differs`). */
+  behind?: number;
+  /** The base's pinned commit, full sha (absent for `new`). */
+  pin?: string;
+}
+
 /** One top-level `.gitmodules` submodule, joined with `git submodule
- *  status`'s pinned SHA/dirty-state — see `GET /worktrees/:id/submodules`. */
+ *  status`'s pinned SHA/dirty-state — see `GET /worktrees/:id/submodules`.
+ *  The fields after `status` are new; they are optional so a daemon that
+ *  predates them still parses (the UI then shows only path/branch/sha). */
 export interface SubmoduleInfo {
   path: string;
   sha: string | null;
   shortSha: string | null;
+  /** The `.gitmodules` branch (not the checked-out one — see `headBranch`). */
   branch: string | null;
   subject: string | null;
+  /** Legacy: compares with the PARENT's recorded pin, not the base. The UI no
+   *  longer reads it; use `base` / `recorded` / `dirty`. */
   status: "clean" | "modified" | "out-of-date" | "uninitialized";
+  /** Checked-out branch in the submodule; null/absent = detached or uninitialized. */
+  headBranch?: string | null;
+  /** Checkout sha equals the parent's index gitlink. True when uninitialized. */
+  recorded?: boolean;
+  /** The parent's index gitlink sha (for "Parent records X, checkout is Y"). */
+  recordedSha?: string | null;
+  /** Lines of `git status --porcelain` inside the submodule (0 when uninitialized). */
+  dirty?: number;
+  /** Range vs the base pin; null/absent = no range status (project scope,
+   *  unresolvable base, uninitialized, or the probe failed). */
+  base?: SubmoduleBase | null;
+  /** The probe timed out/errored and no earlier value existed: show "—", never a guess. */
+  probeFailed?: boolean;
 }
 
 export interface PrInfo {
@@ -2513,8 +2627,6 @@ export interface Settings {
   lastModeId?: string;
   /** Absent -> `minimap` (see `effectiveScrollMapMode` for when marks are shown anyway). */
   fileScrollMap?: FileScrollMap;
-  /** When true, file/code-change Rich Chat tool entry rows default collapsed. */
-  compactToolBlocks?: boolean;
 }
 
 /** A directory-scanned skill catalog entry from GET /skills (Settings panel only). */

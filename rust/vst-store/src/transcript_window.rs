@@ -32,6 +32,20 @@ pub(crate) const USER_TURN_ROWS_SQL: &str = "superseded = 0
        AND COALESCE(json_extract(payload, '$.silent'), 0) = 0";
 
 impl TranscriptStore {
+    /// Distinct top-level user turns strictly after `seq` (`SessionPlan.turns_since_plan`):
+    /// one primary-key range count; silent and nested (`parentToolUseId`) rows never count.
+    pub fn top_level_user_turns_after(&self, seq: i64) -> rusqlite::Result<i64> {
+        self.conn.query_row(
+            &format!(
+                "SELECT COUNT(DISTINCT {TURN_KEY_SQL}) FROM message
+                 WHERE session_id = ?1 AND seq > ?2 AND {USER_TURN_ROWS_SQL}
+                   AND json_extract(payload, '$.parentToolUseId') IS NULL"
+            ),
+            params![self.session_id, seq],
+            |r| r.get(0),
+        )
+    }
+
     /// Number of distinct user turns strictly before `seq`.
     pub fn user_turns_before(&self, seq: i64) -> rusqlite::Result<i64> {
         self.conn.query_row(

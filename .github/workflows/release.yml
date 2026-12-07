@@ -226,6 +226,11 @@ jobs:
             exit 1
           fi
           echo "Confirmed: release binary does not contain insecure-no-auth."
+          if grep -qaF "DEV-ONLY dev-keep-working feature" "$BIN"; then
+            echo "ERROR: release binary contains the dev-keep-working feature!" >&2
+            exit 1
+          fi
+          echo "Confirmed: release binary does not contain dev-keep-working."
           # These names are compiled in only with the TEST-ONLY `test-seams` feature
           # (replace the pinned key / shorten the rollback window).
           for marker in VST_TEST_RELEASE_PUBKEYS VST_RESTART_WATCH_WINDOW_MS; do

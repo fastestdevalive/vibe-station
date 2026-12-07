@@ -126,6 +126,8 @@
 
 /* Panel: beside the chain, below the pane's floating controls, as tall as its content. */
 .olp {
+  --olp-turn-bg: var(--bg-secondary);
+  --olp-step-indent: var(--space-2);
   position: absolute;
   left: 24px;
   top: 40px;
@@ -357,7 +359,8 @@
   padding: 0 var(--space-2);
   border: 0;
   border-radius: var(--radius-md);
-  background: transparent;
+  /* Turn rows sit on a quiet tint so they read apart from the steps under them. */
+  background: var(--olp-turn-bg);
   color: var(--fg-primary);
   font: inherit;
   text-align: left;
@@ -366,7 +369,7 @@
 }
 
 .olp__row > .olp__label {
-  font-weight: 500;
+  font-weight: 600;
 }
 
 /* Number pill; the steps' glyph column below it is the same width, so the rail runs under it. */
@@ -438,6 +441,7 @@
 
 .olp__beats {
   min-width: 0;
+  padding-inline-start: var(--olp-step-indent);
 }
 
 /* Steps hang on a 1px rail under the turn number. */
@@ -460,6 +464,11 @@
   cursor: pointer;
   box-sizing: border-box;
   transition: background-color 300ms ease;
+}
+
+.olp__beats .olp__beat {
+  /* The indent lives on .olp__beats so the fill and rail move in with the glyph. */
+  padding-left: var(--space-2);
 }
 
 .olp__gl {
@@ -509,12 +518,20 @@
 /* States: hover tints; the turn in view keeps a quiet band and a filled number; focus is a ring. */
 .olp__row:hover,
 .olp__beat:hover {
-  background: var(--bg-hover);
+  background: var(--bg-active);
   color: var(--fg-primary);
 }
 
+/* Hover and in-view share ONE fill (board TurnChain). */
 .olp__row.cur {
-  background: var(--band-bg);
+  background: var(--bg-active);
+}
+
+/* Turn rows and hovered steps: number and time read at --fg-secondary. */
+.olp__row .olp__n,
+.olp__row .olp__time,
+.olp__beat:hover .olp__time {
+  color: var(--fg-secondary);
 }
 
 .olp__row.cur .olp__n {
@@ -614,7 +631,7 @@
 @media (max-width: 640px) {
   .olp__row {
     height: 44px;
-    font-size: 15px;
+    font-size: var(--fs-ui);
   }
   .olp__beat {
     height: 44px;

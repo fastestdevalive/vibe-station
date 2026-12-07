@@ -40,7 +40,23 @@ pub fn build_meta_from_transcript(opts: &MetaOptions, events: &[NormalizedEvent]
     let mut model = opts.model_override.clone();
     let mut usage: Option<UsageInfo> = None;
     let mut commands: Option<Vec<vst_types::Command>> = None;
+    let mut plan: Option<vst_types::SessionPlan> = None;
+    let mut counted_turns: std::collections::HashSet<String> = Default::default();
     for ev in events {
+        if let Some(p) = plan.as_mut() {
+            if vst_types::plan_turn_counts(ev)
+                && counted_turns.insert(ev.turn_id.clone().unwrap_or_else(|| ev.id.clone()))
+            {
+                p.turns_since_plan = p.turns_since_plan.saturating_add(1);
+            }
+        }
+        if ev.kind == NormalizedEventKind::SessionBreak {
+            // No plan across a reset / account switch.
+            plan = None;
+        } else if let Some(projected) = vst_types::plan_projection(ev) {
+            plan = projected;
+            counted_turns.clear();
+        }
         if let Some(m) = &ev.model {
             model = Some(m.clone());
         }
@@ -59,6 +75,7 @@ pub fn build_meta_from_transcript(opts: &MetaOptions, events: &[NormalizedEvent]
             model,
             usage,
             commands,
+            plan,
         },
     )
 }
@@ -102,5 +119,6 @@ pub fn assemble_meta(opts: &MetaOptions, found: &TranscriptMeta) -> SessionMeta 
         scheduled_sends: None,
         scheduled_turn_ids: None,
         scheduled_failed: None,
+        plan: found.plan.clone(),
     }
 }

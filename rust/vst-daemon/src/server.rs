@@ -181,6 +181,8 @@ pub struct AppState {
     /// Draft-text owner (server-owned composer draft text). Built here so the
     /// routes reach it; `run.rs` starts its `SessionDeleted` subscriber.
     pub draft_text: crate::draft_text::DraftTextHandle,
+    pub dashboard_grouping: crate::dashboard_grouping::DashboardGroupingHandle,
+    pub dashboard_layout: crate::dashboard_layout::DashboardLayoutHandle,
 
     /// The accounts registry (`vst-accounts`). `run.rs` builds it and calls
     /// [`AppState::install_accounts`] before serving; `None` means every
@@ -456,6 +458,14 @@ pub fn build_state(opts: BuildServerOptions) -> AppState {
 
     // Draft-text owner: built here off the same store/broadcaster (no new
     // `BuildServerOptions` field, so every test's struct literal stays valid).
+    let dashboard_grouping = crate::dashboard_grouping::DashboardGroupingHandle::new(
+        opts.store.clone(),
+        opts.broadcaster.clone(),
+    );
+    let dashboard_layout = crate::dashboard_layout::DashboardLayoutHandle::new(
+        opts.store.clone(),
+        opts.broadcaster.clone(),
+    );
     let draft_text =
         crate::draft_text::DraftTextHandle::new(opts.store.clone(), opts.broadcaster.clone());
 
@@ -757,6 +767,8 @@ pub fn build_state(opts: BuildServerOptions) -> AppState {
         wallpapers,
         review,
         draft_text,
+        dashboard_grouping,
+        dashboard_layout,
         accounts: None,
         pr_poller,
         diffstat_poller,
@@ -1200,6 +1212,8 @@ pub fn router_from_state(state: AppState) -> Router {
         .merge(crate::review_routes::routes())
         // Draft text (thin handlers in draft_text/routes.rs)
         .merge(crate::draft_text::routes::routes())
+        .merge(crate::dashboard_grouping::routes::routes())
+        .merge(crate::dashboard_layout::routes::routes())
         // `/api/health` alias for the web UI's restart poll (auth-exempt).
         .route("/health", get(handle_health))
         .merge(crate::update::routes::router())

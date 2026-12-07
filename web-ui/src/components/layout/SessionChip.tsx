@@ -89,7 +89,7 @@ export function SessionChip({
   href,
   onClick,
 }: SessionChipProps) {
-  const direct = isDirect ?? (worktreeLabel === "direct");
+  const direct = Boolean(isDirect);
   const statusText = (resolveStatusClass(status, pr) ?? status).replace(/_/g, " ");
   const activity = toolActivityLabel(lastTool, activityTense);
   const ActivityGlyph = activity ? ACTIVITY_GLYPH[activity.kind] : null;
@@ -99,7 +99,7 @@ export function SessionChip({
   const showBand = activity != null || showPrChip;
 
   const pathTitle = direct
-    ? (projectLabel ? `${projectLabel} · direct` : "direct")
+    ? (projectLabel ? `${projectLabel} · project` : "project")
     : worktreeLabel && projectLabel
       ? `${projectLabel} / ${worktreeLabel}`
       : (worktreeLabel ?? groupLabel ?? projectLabel ?? "");
@@ -108,7 +108,7 @@ export function SessionChip({
     <div className="acard__path acard__path--direct" title={pathTitle}>
       {projectLabel ? <span className="acard__project">{projectLabel}</span> : null}
       <span className="dtag" title="Direct agent: runs in the project's own checkout, no worktree">
-        direct
+        project
       </span>
       {accountMark}
     </div>

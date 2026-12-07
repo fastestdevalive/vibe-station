@@ -1,0 +1,73 @@
+      };
+      if (i.length > 0) {
+        s.content = i;
+      const c = W(n.result, e.cwd);
+      if (c.length > 0) {
+        s.locations = c;
+      const u = [l(t, s)];
+      const d = V(n);
+      if (d) {
+        u.push(l(t, d));
+      return u;
+    case "todo_reminder": {
+      const o = n.todos.map((r) => ({
+        content: r.content,
+        priority: "medium",
+        status: L(r.status)
+      }));
+      return [l(t, { sessionUpdate: "plan", entries: o })];
+    case "todo_auto_clear":
+      return [l(t, { sessionUpdate: "plan", entries: [] })];
+    default:
+      return [];
+function F(n, t, e) {
+function l(n, t) {
+  return { sessionId: n, update: t };
+var J = {
+  pending: "pending",
+  in_progress: "in_progress",
+  completed: "completed",
+  abandoned: "completed"
+function L(n) {
+  return J[n];
+function V(n) {
+  if (n.toolName !== "todo" || n.isError) {
+    return;
+  const t = K(n.result);
+  if (!Array.isArray(t)) {
+    return;
+  return {
+    sessionUpdate: "plan",
+    entries: q(t).map((e) => ({
+      content: e.content,
+      priority: "medium",
+      status: L(e.status)
+function K(n) {
+  if (typeof n !== "object" || n === null || !("details" in n)) {
+    return;
+  const t = n.details;
+  if (typeof t !== "object" || t === null || !("phases" in t)) {
+    return;
+  return t.phases;
+function q(n) {
+  const t = [];
+  for (const e of n) {
+    if (typeof e !== "object" || e === null || !("tasks" in e)) {
+      continue;
+    const o = e.tasks;
+    if (!Array.isArray(o)) {
+      continue;
+    for (const r of o) {
+      if (typeof r !== "object" || r === null || !("content" in r)) {
+        continue;
+      const i = r.content;
+      if (typeof i !== "string" || i.length === 0) {
+        continue;
+      const s = r.status;
+      t.push({ content: i, status: Q(s) ? s : "pending" });
+  return t;
+function Q(n) {
+  return n === "pending" || n === "in_progress" || n === "completed" || n === "abandoned";
+function s9t(n) {
+  const t = {
+    sessionUpdate: "tool_call",

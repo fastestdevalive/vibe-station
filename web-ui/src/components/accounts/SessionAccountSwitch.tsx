@@ -1,7 +1,6 @@
 import { useRef, useState } from "react";
-import { ChevronDown } from "lucide-react";
 import type { ApiInstance } from "@/api";
-import { accountOf, sessionAccountName, showsAccount, isAccountRemoved } from "@/lib/accounts";
+import { accountOf, accountStateWord, sessionAccountName, showsAccount, isAccountRemoved } from "@/lib/accounts";
 import { useServerStore } from "@/hooks/useServerStore";
 import { AccountChip } from "./AccountChip";
 import { SwitchAccountMenu } from "./SwitchAccountMenu";
@@ -17,8 +16,8 @@ interface SessionAccountSwitchProps {
 }
 
 /**
- * The one account control of an agent pane (R1F-12): the inline account chip
- * plus a chevron, opening the switch menu. Chat and Terminal panes mount the
+ * The one account control of an agent pane (R1F-12): the account mark as a
+ * button (no name, no chevron), opening the compact switch menu. Chat and Terminal panes mount the
  * same component. Hidden for a single-account CLI unless the session's own
  * account was removed.
  */
@@ -29,11 +28,18 @@ export function SessionAccountSwitch({ api, session, cli }: SessionAccountSwitch
   const triggerRef = useRef<HTMLButtonElement>(null);
   const { switchTo, error, fallback, clearError } = useAccountSwitch(api, session);
 
-  if (!cli || !showsAccount(accounts, accountsLoaded, cli, session.accountId)) return null;
+  if (!cli) return null;
   const acct = accountOf(accounts, cli, session.accountId);
+  // A signed-out account always shows its mark, so the banner above names a
+  // visible account even when it is the only one.
+  const signedOut = acct?.auth === "signed_out";
+  if (!signedOut && !showsAccount(accounts, accountsLoaded, cli, session.accountId)) return null;
   const removed = isAccountRemoved(accounts, accountsLoaded, cli, session.accountId);
   const name = sessionAccountName(accounts, cli, session.accountId);
   if (!name) return null;
+
+  const stateWord = acct && !removed ? accountStateWord(acct) : null;
+  const label = `Account: ${name}${stateWord ? `, ${stateWord}` : ""}`;
 
   const close = () => {
     setMenuOpen(false);
@@ -46,20 +52,20 @@ export function SessionAccountSwitch({ api, session, cli }: SessionAccountSwitch
         <button
           ref={triggerRef}
           type="button"
-          className="session-account__btn"
+          className="session-account__btn session-account__btn--mark"
           aria-haspopup="menu"
           aria-expanded={menuOpen}
-          aria-label={`Account: ${name}`}
+          aria-label={label}
           onClick={() => (menuOpen ? close() : setMenuOpen(true))}
         >
-          <AccountChip variant="inline" account={acct} removed={removed} />
-          <ChevronDown size={10} aria-hidden />
+          <AccountChip variant="mark" account={acct} removed={removed} />
         </button>
         {menuOpen ? (
           <SwitchAccountMenu
             cli={cli}
             currentAccountId={session.accountId}
             anchorRef={triggerRef}
+            density="compact"
             onPick={(id) => {
               setMenuOpen(false);
               const target = accountOf(accounts, cli, id);

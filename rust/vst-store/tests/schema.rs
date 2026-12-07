@@ -253,6 +253,7 @@ fn all_expected_tables_present() {
         "user_ordered_lists",
         "tunnel_state",
         "global_drafts",
+        "shared_prefs",
     ] {
         assert!(tables(&conn).iter().any(|x| x == t), "missing table {t}");
     }

@@ -103,3 +103,21 @@ describe("AccountChip", () => {
     expect(document.querySelector(".account-chip__state")).toBeNull();
   });
 });
+
+describe("AccountChip compact row", () => {
+  it("drops plan, email and the secondary line; the name and state word stay", () => {
+    render(
+      <AccountChip
+        variant="row"
+        density="compact"
+        showPlan
+        account={acct({ displayName: "Work", email: "me@acme.io", plan: "pro", auth: "signed_out" })}
+      />,
+    );
+    expect(screen.getByText("Work")).toBeInTheDocument();
+    expect(screen.getByText("Signed out")).toBeInTheDocument();
+    expect(screen.queryByText("me@acme.io")).toBeNull();
+    expect(document.querySelector(".account-chip__secondary")).toBeNull();
+    expect(document.querySelector(".chip")).toBeNull();
+  });
+});

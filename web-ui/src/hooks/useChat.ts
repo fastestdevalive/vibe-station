@@ -5,6 +5,8 @@ import type { Attachment, NormalizedEvent, ReviewSummary, SessionMeta } from "@/
 import { createChatRepository } from "@/api/repositories/chatRepository";
 import { ensureTaskSubscription } from "@/hooks/useTaskStore";
 import { fromWire, toWire } from "@/lib/mentions";
+import { apiErrorText } from "@/lib/apiErrorText";
+import { ApiError } from "@/api/errors";
 import { randomId } from "@/lib/uuid";
 import * as chatSnapshotCache from "./chatSnapshotCache";
 import { countUserTurns } from "@/lib/chatTurns";
@@ -94,6 +96,10 @@ export interface UseChatResult {
   stop: () => Promise<void>;
   /** True while a stop request is in flight for the active turn. */
   stopPending: boolean;
+  /** Non-blocking notice after a queued-turn action (cancel / edit / send now) failed; the
+   *  queue was re-synced. `null` when there is nothing to show. */
+  queueNotice: string | null;
+  clearQueueNotice: () => void;
   /** Cancel one queued (not-yet-started) turn. */
   cancelQueued: (turnId: string) => Promise<void>;
   /** Withdraw a queued turn for editing (opens the inline editor). */
@@ -843,20 +849,60 @@ export function useChat(
     }
   }, [chatRepo, meta?.activeTurnId, sessionId]);
 
+  // A queued-turn action can fail on a race or a row the daemon doesn't own
+  // (404 TURN_NOT_FOUND / TURN_NOT_QUEUED): show a notice and re-read the queue
+  // instead of leaving an uncaught rejection and a stale tray row.
+  const [queueNotice, setQueueNotice] = useState<string | null>(null);
+  const clearQueueNotice = useCallback(() => setQueueNotice(null), []);
+  useEffect(() => {
+    setQueueNotice(null);
+  }, [sessionId]);
+  const failQueueAction = useCallback(
+    async (err: unknown, turnId: string, fallback: string) => {
+      setQueueNotice(queueFailureText(err, fallback));
+      setPending((prev) => prev.filter((p) => p.turnId !== turnId));
+      setEditingDrafts((prev) => dropKey(prev, turnId));
+      if (!sessionId || !chatRepo.getMeta) return;
+      try {
+        const fresh = await chatRepo.getMeta(sessionId);
+        setMeta((prev) => ({
+          ...fresh,
+          scheduledSends: fresh.scheduledSends ?? prev?.scheduledSends,
+          scheduledTurnIds: fresh.scheduledTurnIds ?? prev?.scheduledTurnIds,
+          scheduledFailed: fresh.scheduledFailed ?? prev?.scheduledFailed,
+        }));
+      } catch {
+        /* best effort: the next session:meta event re-syncs */
+      }
+    },
+    [chatRepo, sessionId],
+  );
+
   const cancelQueued = useCallback(
     async (turnId: string) => {
       if (!sessionId) return;
-      await chatRepo.cancelQueuedTurn(sessionId, turnId);
+      try {
+        await chatRepo.cancelQueuedTurn(sessionId, turnId);
+      } catch (err) {
+        await failQueueAction(err, turnId, "Couldn't cancel that queued message.");
+        return;
+      }
       setPending((prev) => prev.filter((p) => p.turnId !== turnId));
       setEditingDrafts((prev) => dropKey(prev, turnId));
     },
-    [chatRepo, sessionId],
+    [chatRepo, sessionId, failQueueAction],
   );
 
   const editQueued = useCallback(
     async (turnId: string) => {
       if (!sessionId) return;
-      const res = await chatRepo.beginEditQueuedTurn(sessionId, turnId);
+      let res;
+      try {
+        res = await chatRepo.beginEditQueuedTurn(sessionId, turnId);
+      } catch (err) {
+        await failQueueAction(err, turnId, "Couldn't edit that queued message.");
+        return;
+      }
       setEditingDrafts((prev) => ({
         ...prev,
         [turnId]: {
@@ -866,7 +912,7 @@ export function useChat(
         },
       }));
     },
-    [chatRepo, sessionId],
+    [chatRepo, sessionId, failQueueAction],
   );
 
   const saveEdit = useCallback(
@@ -903,9 +949,13 @@ export function useChat(
   const sendNow = useCallback(
     async (turnId: string) => {
       if (!sessionId) return;
-      await chatRepo.promoteQueuedTurn(sessionId, turnId);
+      try {
+        await chatRepo.promoteQueuedTurn(sessionId, turnId);
+      } catch (err) {
+        await failQueueAction(err, turnId, "Couldn't send that queued message now.");
+      }
     },
-    [chatRepo, sessionId],
+    [chatRepo, sessionId, failQueueAction],
   );
 
   const forkTurn = useCallback(
@@ -1111,6 +1161,8 @@ export function useChat(
     send,
     stop,
     stopPending,
+    queueNotice,
+    clearQueueNotice,
     cancelQueued,
     editQueued,
     saveEdit,
@@ -1148,6 +1200,18 @@ function mergeEvents(events: NormalizedEvent[]): NormalizedEvent[] {
 }
 
 /** Return a copy of `obj` without `key` (immutable delete). */
+/** Friendly text for a failed queue action: raw daemon strings carry ids and codes. */
+const QUEUE_GONE = "That message was already sent or removed.";
+export function queueFailureText(err: unknown, fallback: string): string {
+  const code = err instanceof ApiError ? err.code : (err as { code?: unknown } | null)?.code;
+  const status = (err as { status?: unknown } | null)?.status;
+  if (code === "TURN_NOT_FOUND" || code === "TURN_NOT_QUEUED" || status === 404 || status === 409) return QUEUE_GONE;
+  const raw = apiErrorText(err, fallback);
+  // Never surface an internal id or error code; keep other server sentences.
+  if (/^[a-z_]+$/.test(raw) || /Queued turn '[^']*' not found/.test(raw)) return QUEUE_GONE;
+  return raw;
+}
+
 function dropKey<T>(obj: Record<string, T>, key: string): Record<string, T> {
   if (!(key in obj)) return obj;
   const next = { ...obj };

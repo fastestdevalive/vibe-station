@@ -129,6 +129,29 @@ describe("groupEvents task_signal (6.T3)", () => {
   });
 });
 
+describe("groupEvents plan rows", () => {
+  it("renders no item (not even a status line) and does not close an open thinking group", () => {
+    const plan: NormalizedEvent = {
+      id: "plan1",
+      sessionId: "s1",
+      ts: "",
+      provider: "claude",
+      kind: "plan",
+      turnId: "t1",
+      text: "Plan updated \u00b7 1 of 2",
+      planEntries: [
+        { content: "Write it", status: "completed" },
+        { content: "Test it", status: "in_progress" },
+      ],
+    };
+    expect(groupEvents([plan])).toEqual([]);
+    const withPlan = groupEvents([thinkingEvent("th1", "t1", "a"), plan, thinkingEvent("th2", "t1", "b")]);
+    const without = groupEvents([thinkingEvent("th1", "t1", "a"), thinkingEvent("th2", "t1", "b")]);
+    expect(withPlan.map((i) => i.type)).toEqual(without.map((i) => i.type));
+    expect(withPlan.some((i) => i.type === "status")).toBe(false);
+  });
+});
+
 describe("groupEvents status filtering (RA6 — benign rate-limit noise)", () => {
   it("drops benign 'rate limit: unknown'/'allowed' but keeps real throttles + other notes", () => {
     const items = groupEvents([
@@ -1279,6 +1302,10 @@ function stubScroller(container: HTMLElement, viewportHeight = 500, scrollHeight
   Object.defineProperty(container, "scrollHeight", { value: scrollHeight, configurable: true });
 }
 
+/** Just over VIRTUALIZE_MIN_ITEMS (100): enough to exercise windowing without a huge jsdom render. */
+const VIRT_SMALL = 130;
+const VIRT_PAGE = 110;
+
 function bulkAssistantEvents(count: number, startIndex = 0): NormalizedEvent[] {
   const events: NormalizedEvent[] = [];
   for (let i = startIndex; i < startIndex + count; i++) {
@@ -1389,7 +1416,7 @@ describe("MessageList virtual list (Phase 2)", () => {
     try {
       // A large list so the key-anchor path (not the height-delta fallback) is
       // what restores the read position.
-      const before = bulkAssistantEvents(500);
+      const before = bulkAssistantEvents(VIRT_SMALL);
       const { rerender } = render(
         <MessageList events={before} pending={[]} hasMore onLoadEarlier={onLoadEarlier} />,
         { container: mountDiv },
@@ -1410,7 +1437,7 @@ describe("MessageList virtual list (Phase 2)", () => {
       // Prepend a page AND append a new event in the same commit, then release.
       // (Unique id ranges so the key-anchor resolves the ORIGINAL a1, which
       // shifts from index 1 to index 600 after the prepend.)
-      const after = [...bulkAssistantEvents(600, 5000), ...before, ...bulkAssistantEvents(1, 9000)];
+      const after = [...bulkAssistantEvents(VIRT_PAGE, 5000), ...before, ...bulkAssistantEvents(1, 9000)];
       const scrollTopBefore = mountDiv.scrollTop;
       rerender(
         <MessageList events={after} pending={[]} hasMore loadingEarlier={false} onLoadEarlier={onLoadEarlier} />,
@@ -1439,7 +1466,7 @@ describe("MessageList virtual list (Phase 2)", () => {
       // A forkable answered user turn as the LAST item — mounted when the list
       // opens at the bottom (initialOffset), so its edit button is clickable.
       const events: NormalizedEvent[] = [
-        ...bulkAssistantEvents(499, 1000),
+        ...bulkAssistantEvents(VIRT_SMALL - 1, 1000),
         { id: "u-fork", sessionId: "s1", ts: "", provider: "claude", kind: "user", text: "edit me", turnId: "tfork" },
       ];
       const { container } = render(

@@ -82,4 +82,11 @@ describe("find.css", () => {
     expect(ruleBody).toContain("cqh");
     expect(ruleBody).not.toMatch(/scroll-margin-top:[^;]*%/);
   });
+
+  it("keeps Chat options reachable while find is open: the overlay stays, only Find hides, parked below the bar", () => {
+    const stripped = cssContent.replace(/\/\*[\s\S]*?\*\//g, "");
+    expect(stripped).not.toMatch(/\.chat-pane\[data-find-open\] \.chat-font-overlay \{\s*display: none/);
+    expect(stripped).toMatch(/\.chat-pane\[data-find-open\] \.chat-font-overlay \{\s*top: calc\(8px \+ 44px \+ 8px\)/);
+    expect(stripped).toMatch(/\.chat-find-trigger \{\s*display: none/);
+  });
 });

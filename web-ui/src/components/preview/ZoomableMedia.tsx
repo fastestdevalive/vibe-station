@@ -159,6 +159,7 @@ export function ZoomableMedia({ src, alt, className, fullscreen = false, onOpenF
         src={src}
         alt={alt ?? ""}
         draggable={false}
+        referrerPolicy="no-referrer"
         className="zoomable-media__img"
         style={{ transform: `translate(${t.tx}px, ${t.ty}px) scale(${t.scale})` }}
       />

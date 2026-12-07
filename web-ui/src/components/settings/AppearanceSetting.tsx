@@ -1,7 +1,6 @@
 import { useState } from "react";
 import { useTheme } from "@/hooks/useTheme";
 import { useFileScrollMap } from "@/hooks/useFileScrollMap";
-import { useCompactToolBlocks } from "@/hooks/useCompactToolBlocks";
 import { useWorkspaceStore } from "@/hooks/useStore";
 import { themes, type ThemeRegistryEntry } from "@/theme/registry";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
@@ -225,7 +224,6 @@ function ThemeGroup({
 export function AppearanceSetting() {
   const { themeId, font, setTheme, toggleFont } = useTheme();
   const [fileScrollMap, setFileScrollMap] = useFileScrollMap();
-  const [compactToolBlocks, setCompactToolBlocks] = useCompactToolBlocks();
   const showAgentStatusBorders = useWorkspaceStore((s) => s.showAgentStatusBorders);
   const toggleAgentStatusBorders = useWorkspaceStore((s) => s.toggleAgentStatusBorders);
   const terminalLineHeight = useWorkspaceStore((s) => s.terminalLineHeight);
@@ -324,21 +322,6 @@ export function AppearanceSetting() {
             ]}
             value={fileScrollMap}
             onChange={(v) => setFileScrollMap(v as "marks" | "minimap")}
-          />
-        }
-      />
-
-      <Row
-        label="Minimize code changes"
-        description="Collapse file-edit blocks in Rich Chat by default so long turns are easier to scan, especially on mobile."
-        control={
-          <SegmentedControl
-            options={[
-              { value: "off", label: "Off" },
-              { value: "on", label: "On" },
-            ]}
-            value={compactToolBlocks ? "on" : "off"}
-            onChange={(v) => setCompactToolBlocks(v === "on")}
           />
         }
       />

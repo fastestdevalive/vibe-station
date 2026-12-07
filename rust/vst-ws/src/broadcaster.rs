@@ -343,12 +343,10 @@ pub fn server_event_to_message(e: ServerEvent) -> ServerMessage {
             theme_id,
             markdown_style,
             file_scroll_map,
-            compact_tool_blocks,
         } => ServerMessage::SettingsThemeUpdated {
             theme_id,
             markdown_style,
             file_scroll_map,
-            compact_tool_blocks,
         },
         ServerEvent::OobeStateUpdated { completed } => {
             ServerMessage::OobeStateUpdated { completed }
@@ -384,6 +382,30 @@ pub fn server_event_to_message(e: ServerEvent) -> ServerMessage {
         } => ServerMessage::DraftText {
             scope,
             text,
+            revision,
+            updated_at,
+            client_id,
+        },
+        ServerEvent::DashboardGroupingChanged {
+            grouping,
+            revision,
+            updated_at,
+            client_id,
+        } => ServerMessage::DashboardGrouping {
+            grouping,
+            revision,
+            updated_at,
+            client_id,
+        },
+        ServerEvent::DashboardLayoutChanged {
+            expanded_worktrees,
+            direct_agents_open,
+            revision,
+            updated_at,
+            client_id,
+        } => ServerMessage::DashboardLayout {
+            expanded_worktrees,
+            direct_agents_open,
             revision,
             updated_at,
             client_id,

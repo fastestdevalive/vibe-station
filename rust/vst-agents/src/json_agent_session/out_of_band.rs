@@ -8,7 +8,7 @@
 //! persisted + broadcast under a `notif-*` turn (via
 //! `events::handle_out_of_band_event`), usage and commands updates mutate
 //! session meta only, everything else is dropped. No lifecycle / `turn_state`
-//! change, no timers.
+//! change, no timers. A `plan` update has its own path (`plan.rs`).
 
 use std::sync::Arc;
 
@@ -51,6 +51,8 @@ impl JsonAgentSession {
             | NormalizedEventKind::Status => {
                 self.handle_out_of_band_event(ev);
             }
+            // Plan — own writer; heartbeat-only (never opens a burst/window).
+            NormalizedEventKind::Plan => self.ingest_plan(&mut ev, false),
             // Usage / commands — session meta only, never persisted as rows.
             NormalizedEventKind::Usage => {
                 self.merge_usage_into_state(&mut ev);

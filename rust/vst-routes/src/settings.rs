@@ -173,12 +173,6 @@ fn parse_file_scroll_map(raw: &serde_json::Value) -> FileScrollMap {
         .unwrap_or_default()
 }
 
-fn parse_compact_tool_blocks(raw: &serde_json::Value) -> bool {
-    raw.get("compactToolBlocks")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false)
-}
-
 impl SettingsRoutes {
     pub fn new(paths: Paths, broadcaster: Broadcaster) -> Self {
         Self {
@@ -266,7 +260,6 @@ impl SettingsRoutes {
             .map(|s| s.to_string());
 
         let file_scroll_map = parse_file_scroll_map(&raw);
-        let compact_tool_blocks = parse_compact_tool_blocks(&raw);
 
         Settings {
             default_projects_dir: Some(default_projects_dir),
@@ -282,7 +275,6 @@ impl SettingsRoutes {
             home_dir: home_dir().to_string_lossy().to_string(),
             last_mode_id,
             file_scroll_map: Some(file_scroll_map),
-            compact_tool_blocks: Some(compact_tool_blocks),
             search_case_sensitive: Some(search_case_sensitive),
             search_regex: Some(search_regex),
             search_whole_word: Some(search_whole_word),
@@ -454,13 +446,6 @@ impl SettingsRoutes {
             None
         };
 
-        let effective_compact_tool_blocks = if let Some(v) = body.compact_tool_blocks {
-            raw["compactToolBlocks"] = serde_json::Value::Bool(v);
-            Some(v)
-        } else {
-            None
-        };
-
         let vst_home = self.paths.vst_home();
         tokio::fs::create_dir_all(vst_home)
             .await
@@ -492,7 +477,6 @@ impl SettingsRoutes {
             theme_id: result_theme_id,
             markdown_style: result_markdown_style,
             file_scroll_map: effective_file_scroll_map,
-            compact_tool_blocks: effective_compact_tool_blocks,
         });
 
         Ok(PatchSettingsResult { ok: true })

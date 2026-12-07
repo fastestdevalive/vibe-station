@@ -1,5 +1,4 @@
-import { Minus, Plus, Search } from "lucide-react";
-import { FontResetButton } from "./FontResetButton";
+import { Search } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { ApiInstance } from "@/api";
 import type { Attachment, FileScope, ReviewSummary, Session } from "@/api/types";
@@ -19,18 +18,24 @@ import { Composer } from "@/components/chat/Composer";
 import { RescheduleHost, type EditingScheduled } from "@/components/schedule/RescheduleHost";
 import { ScheduleStrip } from "@/components/schedule/ScheduleStrip";
 import { useScheduledSends } from "@/components/schedule/useScheduledSends";
-import { TodoStrip } from "@/components/chat/TodoStrip";
+import { ChatDock } from "@/components/chat/dock/ChatDock";
+import { PlanTray } from "@/components/chat/plan/PlanTray";
+import { wouldSteer } from "@/components/chat/sendStopModel";
+import { usePlanView } from "@/components/chat/plan/usePlanUi";
 import type { SkillEditorHandle } from "@/components/chat/SkillEditor";
 import { usePaneDialogs } from "@/hooks/usePaneDialogs";
 import { useResetProgress } from "@/hooks/useResetProgress";
 import { useModesStore, iconForMode } from "@/store/modesStore";
+import { ChatOptionsButton } from "@/components/chat-options/ChatOptionsMenu";
+import { chatFontVars as buildChatFontVars } from "@/components/chat-options/chatFontVars";
 import { StatusBar, turnLabel } from "@/components/chat/StatusBar";
 import { AccountBanner } from "@/components/accounts/AccountBanner";
 import { SessionAccountSwitch } from "@/components/accounts/SessionAccountSwitch";
-import { accountOf, isAccountRemoved, sessionCli } from "@/lib/accounts";
+import { ACCOUNT_WORDS, accountOf, isAccountRemoved, sessionCli } from "@/lib/accounts";
 import { ResetPendingBar } from "./ResetPendingBar";
 import type { ModelAction } from "@/components/chat/ModelSwitch";
-import { SubagentRow, openSubagentSession } from "@/components/chat/SubagentRow";
+import { SubagentRow } from "@/components/chat/SubagentRow";
+import { useOpenSubagent } from "@/components/chat/useOpenSubagent";
 import { OfflineOverlay } from "./OfflineOverlay";
 import { SpawningPlaceholder } from "./SpawningPlaceholder";
 import { attachPinchZoom } from "@/lib/pinchZoom";
@@ -50,28 +55,6 @@ import { ChatFindResults } from "@/components/chat/find/ChatFindResults";
 import { registerFindPane, updateFindPaneFocus } from "@/components/chat/find/findRegistry";
 import { shortcutHints } from "@/lib/shortcutHints";
 import { countUserTurns } from "@/lib/chatTurns";
-
-// Desktop bases for the --font-size-* tokens (tokens.css), scaled by the same
-// PaneTools "Aa −/+" control that zooms TerminalPane's xterm font (14 * scale
-// there). Chat's font-size rules read the shared --font-size-* custom
-// properties, which are otherwise fixed, app-wide tokens — overriding them
-// here (inline style) scopes the zoom to just this pane's subtree instead of
-// resizing the whole app.
-const CHAT_FONT_BASE_PX: Record<string, number> = {
-  "--font-size-xs": 11,
-  "--font-size-sm": 12,
-  "--font-size-code": 13, // monospace text (code blocks, tool output) in chat
-  "--font-size-lg": 16,
-  "--font-size-xl": 18,
-  "--font-size-2xl": 22,
-  "--font-size-3xl": 28,
-};
-
-/** Chat prose base on phones (≤640px) — the inline vars below override the
- *  tokens.css media query, so the phone value has to be chosen here. */
-const PHONE_CHAT_BASE_PX = 16;
-/** Mirrors `--fs-body-sans` in tokens.css (re-declared scaled on the pane). */
-const CHAT_BODY_SANS_PX = 14;
 
 interface ChatPaneProps {
   api: ApiInstance;
@@ -132,28 +115,13 @@ export function ChatPane({ api, session, visible, focusOnMount = true }: ChatPan
   // pop up over the pane for no reason). Reactive to the device's pointer
   // capability; see `useIsTouch`.
   const isTouch = useIsTouch();
+  const openSubagent = useOpenSubagent(session);
   const terminalFontScale = useWorkspaceStore((s) => s.terminalFontScale);
   const bumpTerminalFont = useWorkspaceStore((s) => s.bumpTerminalFont);
-  const layoutByWorktree = useWorkspaceStore((s) => s.layoutByWorktree);
-  const workspaceDocs = useWorkspaceStore((s) => s.workspaceDocs);
-  const insertTileIntoWorkspaceDoc = useWorkspaceStore((s) => s.insertTileIntoWorkspaceDoc);
-  const insertTileIntoScratchCanvas = useWorkspaceStore((s) => s.insertTileIntoScratchCanvas);
-  const setActiveSession = useWorkspaceStore((s) => s.setActiveSession);
-  const setActiveTerminalSession = useWorkspaceStore((s) => s.setActiveTerminalSession);
   const isPhone = useMediaQuery("(max-width: 640px)");
   const chatFontVars = useMemo(() => {
-    const vars: Record<string, string> = {};
-    for (const [name, base] of Object.entries(CHAT_FONT_BASE_PX)) {
-      vars[name] = `${Math.round(base * terminalFontScale)}px`;
-    }
-    // Chat is always Sans, so its body size is the fixed --fs-body-sans token
-    // (tokens.css). Re-declare it here scaled by the zoom so everything reading
-    // it (transcript rows, composer controls) zooms with the prose. Phones keep
-    // their 16px iOS no-zoom floor for the prose base.
-    vars["--fs-body-sans"] = `${Math.round(CHAT_BODY_SANS_PX * terminalFontScale)}px`;
-    vars["--font-size-base"] = isPhone
-      ? `${Math.round(PHONE_CHAT_BASE_PX * terminalFontScale)}px`
-      : "var(--fs-body-sans)";
+    // Shared with the (portaled) Chat options menu so its text scales identically.
+    const vars = buildChatFontVars(terminalFontScale, isPhone);
     return vars as CSSProperties;
   }, [terminalFontScale, isPhone]);
 
@@ -227,6 +195,8 @@ export function ChatPane({ api, session, visible, focusOnMount = true }: ChatPan
     send,
     stop,
     stopPending,
+    queueNotice,
+    clearQueueNotice,
     cancelQueued,
     editQueued,
     saveEdit,
@@ -510,12 +480,27 @@ export function ChatPane({ api, session, visible, focusOnMount = true }: ChatPan
   useEffect(() => {
     setSteerNotice(null);
   }, [sessionId]);
+  // A failed cancel / edit / send-now of a queued turn (useChat re-synced the queue).
+  useEffect(() => {
+    if (!queueNotice) return;
+    setSteerNotice(queueNotice);
+    clearQueueNotice();
+  }, [queueNotice, clearQueueNotice]);
   const { lostNotice, ackLostNotice } = tasks;
   useEffect(() => {
     if (!lostNotice) return;
     setSteerNotice(lostNotice);
     ackLostNotice();
   }, [lostNotice, ackLostNotice]);
+  // The one plan view: passed to PlanTray and used to dismiss an all-done plan on send.
+  const planView = usePlanView({
+    sessionId: sessionId ?? "",
+    channel: session?.channel,
+    live: liveState === "working",
+    events,
+    ...(meta?.activeTurnId ? { activeTurnId: meta.activeTurnId } : {}),
+    ...(meta?.plan ? { plan: meta.plan } : {}),
+  });
   const [displayTurnState, setDisplayTurnState] = useState(meta?.turnState);
   const [editingScheduled, setEditingScheduled] = useState<EditingScheduled | null>(null);
   const editScheduledAnchorRef = useRef<HTMLButtonElement | null>(null);
@@ -891,41 +876,6 @@ export function ChatPane({ api, session, visible, focusOnMount = true }: ChatPan
       </div>
       <div className="chat-pane__footer" inert={taskViewOpen} aria-hidden={taskViewOpen || undefined}>
         {sessionId ? (
-          <QueuedTray
-            api={api}
-            sessionId={sessionId}
-            rows={trayRows}
-            onEdit={(turnId) => void editQueued(turnId)}
-            onSendNow={(turnId) => void sendNow(turnId)}
-            onCancel={(turnId) => void cancelQueued(turnId)}
-            onSave={(turnId, message, attachmentIds, keepReview) => saveEdit(turnId, message, attachmentIds, keepReview)}
-            onDiscard={(turnId) => void discardEdit(turnId)}
-            onSalvage={onSalvage}
-            focusComposer={() => composerRef.current?.focus()}
-            commands={meta?.commands}
-            noticeSlot={noticeSlot}
-            onDismissNotice={() => {
-              if (sessionId) void api.dismissNotice(sessionId);
-            }}
-            onSendNoticeNow={() => {
-              if (sessionId) void api.promoteNotice(sessionId);
-            }}
-          />
-        ) : null}
-        {sessionId ? (
-          <TaskTray
-            sessionId={sessionId}
-            groups={tasks}
-            total={tasks.tasks?.length ?? 0}
-            known={tasks.tasks !== undefined}
-            pref={tasks.expanded ? "bar" : "strip"}
-            onPrefChange={(v) => tasks.setExpanded(v === "bar")}
-            taskViewOpen={taskViewOpen}
-            onOpenTask={tasks.open}
-            focusComposer={() => composerRef.current?.focus()}
-          />
-        ) : null}
-        {sessionId ? (
           <RescheduleHost
             api={api}
             sessionId={sessionId}
@@ -936,14 +886,13 @@ export function ChatPane({ api, session, visible, focusOnMount = true }: ChatPan
         ) : null}
         <StatusBar
           meta={meta}
-          queueDepth={trayRows.length}
-          api={api}
-          {...(sessionId ? { sessionId } : {})}
           trailingControls={
             sessionId ? (
+              <>
+              <ChatOptionsButton sessionId={sessionId} variant="chat" paneBusy={{ turn: turnActive, queued: trayRows.length }} />
               <button
                 type="button"
-                className="terminal-font-overlay__btn"
+                className="terminal-font-overlay__btn chat-find-trigger"
                 aria-label={`Find in chat (${shortcutHints().find})`}
                 aria-expanded={find.open}
                 onClick={() => {
@@ -957,51 +906,79 @@ export function ChatPane({ api, session, visible, focusOnMount = true }: ChatPan
               >
                 <Search size={11} />
               </button>
+              </>
             ) : null
           }
-          fontControls={
-            <div className="chat-font-overlay__btns">
-              <button type="button" className="terminal-font-overlay__btn" aria-label="Decrease chat font" onClick={() => bumpTerminalFont(-0.05)}>
-                <Minus size={11} />
-              </button>
-              <button type="button" className="terminal-font-overlay__btn" aria-label="Increase chat font" onClick={() => bumpTerminalFont(0.05)}>
-                <Plus size={11} />
-              </button>
-              <FontResetButton />
-            </div>
-          }
         />
-        {session ? (
-          <SubagentRow
-            session={session}
-            api={api}
-            onOpen={(target) =>
-              openSubagentSession(target, session, {
-                layoutByWorktree,
-                workspaceDocs,
-                insertTileIntoWorkspaceDoc,
-                insertTileIntoScratchCanvas,
-                setActiveSession,
-                setActiveTerminalSession,
-              })
-            }
-          />
-        ) : null}
-        {sessionId ? (
-          <ScheduleStrip
-            variant="chat"
-            rows={scheduledRows}
-            api={api}
-            sessionId={sessionId}
-            sessionLive={liveState !== "exited" && liveState !== "done" && !archived}
-            onHideSent={hideScheduledSent}
-            onError={reportScheduleError}
-            onEdit={(id, row, anchor) => {
-              editScheduledAnchorRef.current = anchor;
-              setEditingScheduled({ id, row });
-            }}
-          />
-        ) : null}
+        <ChatDock
+          focusComposer={() => composerRef.current?.focus()}
+          after={
+            <>
+              {sessionId ? (
+                <TaskTray
+                  sessionId={sessionId}
+                  groups={tasks}
+                  total={tasks.tasks?.length ?? 0}
+                  known={tasks.tasks !== undefined}
+                  pref={tasks.expanded ? "bar" : "strip"}
+                  onPrefChange={(v) => tasks.setExpanded(v === "bar")}
+                  taskViewOpen={taskViewOpen}
+                  onOpenTask={tasks.open}
+                  focusComposer={() => composerRef.current?.focus()}
+                />
+              ) : null}
+              {sessionId ? (
+                <ScheduleStrip
+                  variant="chat"
+                  rows={scheduledRows}
+                  api={api}
+                  sessionId={sessionId}
+                  sessionLive={liveState !== "exited" && liveState !== "done" && !archived}
+                  onHideSent={hideScheduledSent}
+                  onError={reportScheduleError}
+                  onEdit={(id, row, anchor) => {
+                    editScheduledAnchorRef.current = anchor;
+                    setEditingScheduled({ id, row });
+                  }}
+                />
+              ) : null}
+            </>
+          }
+        >
+          {sessionId ? (
+            <PlanTray sessionId={sessionId} live={liveState === "working"} view={planView} />
+          ) : null}
+          {session ? (
+            <SubagentRow
+              variant="dock"
+              session={session}
+              api={api}
+              onOpen={openSubagent}
+            />
+          ) : null}
+          {sessionId ? (
+            <QueuedTray
+              api={api}
+              sessionId={sessionId}
+              rows={trayRows}
+              onEdit={(turnId) => void editQueued(turnId)}
+              onSendNow={(turnId) => void sendNow(turnId)}
+              onCancel={(turnId) => void cancelQueued(turnId)}
+              onSave={(turnId, message, attachmentIds, keepReview) => saveEdit(turnId, message, attachmentIds, keepReview)}
+              onDiscard={(turnId) => void discardEdit(turnId)}
+              onSalvage={onSalvage}
+              focusComposer={() => composerRef.current?.focus()}
+              commands={meta?.commands}
+              noticeSlot={noticeSlot}
+              onDismissNotice={() => {
+                if (sessionId) void api.dismissNotice(sessionId);
+              }}
+              onSendNoticeNow={() => {
+                if (sessionId) void api.promoteNotice(sessionId);
+              }}
+            />
+          ) : null}
+        </ChatDock>
         {sessionId && archived ? (
           // Decision 4 / CUJ 3: an archived session is read-only in place — no
           // new turns can be sent. Exact copy from the original F5 mockup.
@@ -1025,7 +1002,6 @@ export function ChatPane({ api, session, visible, focusOnMount = true }: ChatPan
               </div>
             ) : null}
             <ResetPendingBar api={api} sessionId={sessionId} />
-            <TodoStrip events={events} liveState={liveState} />
             <Composer
             key={`${sessionId}:${composerKey}`}
             api={api}
@@ -1043,7 +1019,14 @@ export function ChatPane({ api, session, visible, focusOnMount = true }: ChatPan
             {...(session
               ? { accountControl: <SessionAccountSwitch api={api} session={session} cli={sessionCliName ?? meta?.cli} /> }
               : {})}
-            {...(resetPending || accountUnusable ? { disabled: true } : {})}
+            {...(resetPending ? { disabled: true } : {})}
+            {...(accountUnusable
+              ? {
+                  sendBlockedReason:
+                    sessionAccount?.auth === "signed_out" ? ACCOUNT_WORDS.signedOut : ACCOUNT_WORDS.removed,
+                }
+              : {})}
+            accountLimited={!!sessionAccount?.limited}
             usage={meta?.usage}
             onScheduleSend={async (message, ids, fireAt, reviewIds) => {
               if (reviewIds?.length) await api.scheduleMessage(sessionId, toPlainText(message), fireAt, ids, reviewIds);
@@ -1060,12 +1043,14 @@ export function ChatPane({ api, session, visible, focusOnMount = true }: ChatPan
               // prompt-in-flight (daemon `can_steer_now`).
               const expectedSteer =
                 turnActive &&
-                (meta?.canSteer ?? false) &&
                 !queue &&
-                ids.length === 0 &&
-                (meta?.queueDepth ?? 0) === 0 &&
-                !reviewIds?.length &&
-                toWire(message).mentions.length === 0;
+                wouldSteer({
+                  canSteer: meta?.canSteer ?? false,
+                  hasAttachments: ids.length > 0,
+                  hasMentions: toWire(message).mentions.length > 0,
+                  hasReview: !!reviewIds?.length,
+                  queuedCount: meta?.queueDepth ?? 0,
+                });
               const requestSessionId = sessionId;
               // A turn carrying comments always queues: the card shows "N review comments · M files · queued".
               const review = reviewIds?.length

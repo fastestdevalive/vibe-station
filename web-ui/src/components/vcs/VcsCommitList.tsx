@@ -1,5 +1,5 @@
 import { RefreshCw } from "lucide-react";
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { ApiInstance } from "@/api";
 import type { CommitLogEntry, FileScope, PrStatus } from "@/api/types";
 import { RailHeader } from "@/components/layout/RailHeader";
@@ -93,8 +93,13 @@ export interface VcsCommitListProps {
   activeSha?: string | null;
   /** Sidebar level "list": no author, active row marked. */
   compact?: boolean;
-  /** The list fills the pane (no commit open): its header hosts the tool actions, not the mode actions. */
-  fullPane?: boolean;
+  /** False while this level is hidden (inert): its header must not register the chip reserve / pane controls. */
+  hostActive?: boolean;
+  /** Rendered inside the list's scroller after the Load-more row (the Submodules section follows the commits in
+   *  the same scroll). */
+  tail?: ReactNode;
+  /** Called by every refresh the list offers (Refresh now, the Retry buttons), so rows living in `tail` refresh too. */
+  onRefresh?: () => void;
 }
 
 /**
@@ -113,15 +118,30 @@ export function VcsCommitList({
   onSinceMainChange,
   activeSha = null,
   compact = false,
-  fullPane = false,
+  hostActive = true,
+  tail = null,
+  onRefresh,
 }: VcsCommitListProps) {
   const isProject = scope === "project";
   const base = baseBranch || "main";
-  const { commits, hasMore, status, refreshing, error, staleAgeMs, refresh, loadMore } = useVcsCommits({
+  const {
+    commits,
+    hasMore,
+    status,
+    refreshing,
+    error,
+    staleAgeMs,
+    refresh: refreshCommits,
+    loadMore,
+  } = useVcsCommits({
     api,
     id,
     scope,
   });
+  const refresh = () => {
+    refreshCommits();
+    onRefresh?.();
+  };
   const diffFromMainEff = !isProject && sinceMain;
   const own = useMemo(() => splitOwnCommits(commits), [commits]);
   const shown = diffFromMainEff ? own : commits;
@@ -166,7 +186,7 @@ export function VcsCommitList({
   const header = (
     <RailHeader
       mode="commit"
-      host={fullPane ? "tool" : "mode"}
+      host={hostActive ? "mode" : "none"}
       className="vcs-list__head"
       left={
         <>
@@ -320,6 +340,7 @@ export function VcsCommitList({
             </span>
           </div>
         ) : null}
+        {tail}
       </div>
     </div>
   );

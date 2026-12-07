@@ -28,7 +28,7 @@ export function scheduledBadgeCount(rows: ScheduleRowData[]): number {
 /**
  * Terminal header "Schedule message" button + its compose popover. Hidden unless
  * the session is a tmux agent whose mode still exists (same gate as
- * `TerminalChannelToggle`); shown disabled with a reason when its CLI can't take
+ * `ChatOptionsButton`); shown disabled with a reason when its CLI can't take
  * a Terminal delivery (`supportsTerminalDelivery`, the daemon's plugin capability).
  */
 export function ScheduleButton({ api, session, rows }: ScheduleButtonProps) {

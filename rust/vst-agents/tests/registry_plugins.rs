@@ -259,6 +259,7 @@ mod claude_plugin {
                 "extraArgs.chrome must be present and null (boolean flag) for model {model:?}"
             );
             assert_eq!(options["env"]["CLAUDE_CODE_ARTIFACT"], "1");
+            assert_eq!(options["env"]["CLAUDE_CODE_ENABLE_TODO_TOOLS"], "1");
         }
     }
 

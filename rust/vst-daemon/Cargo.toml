@@ -75,6 +75,9 @@ embed-ui = ["dep:rust-embed"]
 # Compile-time opt-in to allow VST_NO_AUTH=1 to disable daemon authentication.
 # Must never be enabled for release builds. Off by default.
 insecure-no-auth = []
+# DEV SANDBOX ONLY (scripts/dev-sandbox.sh): honours VST_DEV_KEEP_WORKING=1. Must never be enabled for release
+# builds (prep-sidecar.sh / release.yml assert the marker string is absent). Off by default.
+dev-keep-working = ["vst-git/dev-keep-working"]
 # TEST ONLY — never enable for a shipped build. The ONE gate for every test seam in
 # this crate: `pinned_keys()` reads VST_TEST_RELEASE_PUBKEYS (throwaway signing key for
 # end-to-end tests), `UpdateService::{for_tests, with_env_for_tests,

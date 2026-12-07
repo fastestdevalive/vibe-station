@@ -545,7 +545,7 @@ describe("FilesPanel (post docked-list extraction)", () => {
       expect(overlay.style.right).toBe("0px");
       expect(overlay.style.left).toBe("");
       expect(overlay.style.width).toBe("var(--list-pane-w, 240px)");
-      expect(overlay.style.borderLeft).toBe("var(--border-width) solid var(--border-default)");
+      expect(overlay.classList.contains("files-left-pane-overlay--open")).toBe(true);
       expect(overlay.style.borderRight).toBe("");
 
       const content = container.querySelector(".files-panel__content") as HTMLElement;
@@ -761,7 +761,7 @@ describe("FilesPanel (post docked-list extraction)", () => {
       expect(overlay.style.left).toBe("0px");
       expect(overlay.style.right).toBe("0px");
       expect(overlay.style.height).toBe("var(--list-pane-h, 240px)");
-      expect(overlay.style.borderBottom).toBe("var(--border-width) solid var(--border-default)");
+      expect(overlay.classList.contains("files-left-pane-overlay--stacked")).toBe(true);
       expect(overlay.style.borderRight).toBe("");
 
       const handle = screen.getByRole("separator", { name: "Resize files top panel" });

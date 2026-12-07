@@ -209,8 +209,6 @@ pub enum ServerEvent {
         markdown_style: Option<MarkdownStyle>,
         #[serde(skip_serializing_if = "Option::is_none")]
         file_scroll_map: Option<FileScrollMap>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        compact_tool_blocks: Option<bool>,
     },
     /// OOBE onboarding state changed.
     #[serde(rename = "oobe:state-updated", rename_all = "camelCase")]
@@ -246,6 +244,25 @@ pub enum ServerEvent {
     DraftTextChanged {
         scope: String,
         text: String,
+        revision: u64,
+        updated_at: String,
+        client_id: Option<String>,
+    },
+    /// The shared dashboard grouping changed. Sent only on a real change;
+    /// clients keep the highest `revision` and ignore their own `client_id`.
+    #[serde(rename = "dashboard-grouping:changed", rename_all = "camelCase")]
+    DashboardGroupingChanged {
+        grouping: crate::dashboard_grouping::DashboardGrouping,
+        revision: u64,
+        updated_at: String,
+        client_id: Option<String>,
+    },
+    /// The shared dashboard layout changed. Sent only on a real change;
+    /// clients keep the highest `revision` and ignore their own `client_id`.
+    #[serde(rename = "dashboard-layout:changed", rename_all = "camelCase")]
+    DashboardLayoutChanged {
+        expanded_worktrees: Vec<String>,
+        direct_agents_open: bool,
         revision: u64,
         updated_at: String,
         client_id: Option<String>,

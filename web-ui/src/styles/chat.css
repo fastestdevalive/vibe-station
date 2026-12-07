@@ -107,13 +107,35 @@
 .agent-pane-header__subagents {
   flex: 1;
   min-width: 0;
+  position: relative;
+}
+/* The Parent/Subagents row is a card in the header; its open list floats below it (never grows the
+   header, never lets terminal text show through). */
+.agent-pane-header__subagents .chat-dock-row {
+  background: var(--bg-card);
+  overflow: visible;
+}
+.agent-pane-header__subagents .chat-dock-row__list[data-flip="up"] {
+  top: auto;
+  bottom: calc(100% + var(--space-1));
+}
+.agent-pane-header__subagents .chat-dock-row__list {
+  position: absolute;
+  top: calc(100% + var(--space-1));
+  left: 0;
+  right: 0;
+  z-index: 30;
+  background: var(--bg-card);
+  border: var(--border-width) solid var(--border-default);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-md, 0 4px 16px rgba(0, 0, 0, 0.3));
 }
 /* The SubagentRow already carries its own padding + top border for the chat
    footer; in the header that would double up the chrome, so neutralize it. */
 .agent-pane-header__subagents .chat-subagent-row {
   padding: 0;
-  border-top: none;
-  background: transparent;
+  border: var(--border-width) solid var(--border-default);
+  background: var(--bg-card);
 }
 .agent-pane-header__controls {
   display: flex;
@@ -121,10 +143,32 @@
   gap: var(--space-2);
   flex-shrink: 0;
 }
-.agent-pane-header__controls .terminal-font-overlay__btns {
-  display: flex;
+/* Board 6: 24x24 icon buttons on desktop; on phones 36x36 inside a 44px header (44px tap area). */
+.agent-pane-header__controls > button {
+  box-sizing: border-box;
+  width: 24px;
+  height: 24px;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  display: inline-flex;
   align-items: center;
-  gap: 2px;
+  justify-content: center;
+}
+@media (max-width: 768px) {
+  .agent-pane-header {
+    min-height: 44px;
+    box-sizing: border-box;
+    padding-block: 0; /* the 44px card head is the tap row; no extra padding around it */
+  }
+  .agent-pane-header__controls > button {
+    width: 36px;
+    height: 36px;
+  }
+  /* Count form of the Subagents card: icon + count only (board DockPhone). */
+  .agent-pane-header__subagents .chat-dock-row__head:has(.chat-dock-row__plus[data-form="count"]) > .chat-dock-row__title {
+    display: none;
+  }
 }
 /* The attachment upload button and channel-toggle-button absolute positioning
    is neutralized when hosted inside this unified top overlay. */
@@ -222,29 +266,10 @@
   align-items: center;
   gap: 2px;
 }
-.chat-font-overlay .channel-toggle-button {
-  position: static;
-  top: auto;
-  right: auto;
-}
-.chat-font-overlay__btns {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-}
 @media (max-width: 640px) {
   .chat-font-overlay .terminal-font-overlay__btn {
     width: 40px;
     height: 40px;
-  }
-  .chat-font-overlay .channel-toggle-button {
-    width: 40px;
-    height: 40px;
-    min-width: 40px;
-    padding: 0;
-  }
-  .chat-font-overlay .channel-toggle-button__text {
-    display: none;
   }
 }
 
@@ -259,11 +284,6 @@
   display: flex;
   align-items: center;
   gap: 2px;
-}
-.terminal-font-overlay .channel-toggle-button {
-  position: static;
-  top: auto;
-  right: auto;
 }
 .terminal-font-overlay__btn {
   display: inline-flex;
@@ -299,7 +319,6 @@
   gap: var(--space-2);
   padding: var(--space-2);
 }
-.terminal-exited-toggle .channel-toggle-button,
 .terminal-exited-toggle .terminal-font-overlay {
   position: static;
   top: auto;
@@ -360,6 +379,21 @@
 }
 
 .chat-pane {
+  /* Centred reading column layout tokens (consumed by dock.css and the column rules below). */
+  /* ONE visible column for transcript, dock, banners and composer; never a function of the font size.
+     `--chat-col-w` is the only width token. Every consumer (message list, footer stack) takes its left
+     edge from `--chat-col-l` and its right edge from `--chat-col-pad-r`, both computed from the PANE width
+     (`cqw`) so a scrollbar in the transcript never shifts them. */
+  --chat-col-w: 744px;
+  --chat-msg-inset: 12px;
+  /* Equal 16px side gutters. The turn chain (beads) is an overlay at the pane's left edge and reserves no
+     space: it never pushes the transcript. */
+  --chat-gutter-left: 16px;
+  --chat-gutter-right: 16px;
+  --chat-col-l: max(var(--chat-gutter-left), calc((100cqw - var(--chat-col-w)) / 2));
+  --chat-col-vis: min(var(--chat-col-w), calc(100cqw - var(--chat-gutter-left) - var(--chat-gutter-right)));
+  /* `100%` here resolves against the containing block of the element that uses it (its own parent's width). */
+  --chat-col-pad-r: max(0px, calc(100% - var(--chat-col-l) - var(--chat-col-vis)));
   flex: 1;
   min-height: 0;
   display: flex;
@@ -405,6 +439,14 @@
      host or the whole window. Width equals the pane's, so the existing
      `@container (max-width: 420px)` rules resolve the same. */
   container-type: size;
+}
+/* Phones: reserve the top-right find/overlay buttons' own room (8px + 40px) so a short transcript beside a tall
+   footer (dock + composer) never lets them sit over the dock's count. */
+@media (max-width: 640px) {
+  /* ...the transcript starts below the pair so the first (right-aligned) bubble / table caption is never under it. */
+  .chat-pane__body .chat-message-list {
+    padding-top: calc(var(--space-2) + 40px + var(--space-2));
+  }
 }
 
 .chat-pane__body {
@@ -462,15 +504,17 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
-  padding: var(--space-4);
-  padding-left: 32px;
+  padding-block: var(--space-4);
+  /* Centred reading column. The side padding is the larger of the
+     fixed gutter and half of what the column leaves free, so the left edge never
+     sits under `--chat-gutter-left`. */
+  box-sizing: border-box;
+  /* Messages 720 inside the 744 column: inset 12px each side; composer/dock keep 744. */
+  padding-left: calc(var(--chat-col-l) + var(--chat-msg-inset));
+  padding-right: calc(var(--chat-col-pad-r) + var(--chat-msg-inset));
   min-width: 0;
-}
-
-@media (max-width: 640px) {
-  .chat-message-list {
-    padding-left: 20px;
-  }
+  font-size: var(--font-size-base);
+  line-height: 1.57;
 }
 
 /* Virtualized chat (≥ VIRTUALIZE_MIN_ITEMS): rows are absolutely positioned
@@ -515,7 +559,9 @@
    sits just above the footer at every footer height. */
 .chat-jump-to-bottom {
   position: absolute;
-  right: var(--space-3);
+  /* Centred on the reading column, not the pane edge. */
+  left: 50%;
+  translate: -50% 0;
   bottom: var(--space-3);
   z-index: 5;
   width: 32px;
@@ -695,6 +741,10 @@
   border-radius: 0;
   padding: 0;
   max-width: 100%;
+  /* Wide blocks (code, tables) keep the column width and scroll themselves
+     (Decision 9); min-width: 0 stops a long line widening the bubble. */
+  min-width: 0;
+  overflow: visible;
 }
 .chat-bubble__text {
   white-space: pre-wrap;
@@ -1058,25 +1108,6 @@
   font-size: var(--font-size-base);
   color: var(--fg-muted);
 }
-.chat-tool-entry__diffstat {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  flex-shrink: 0;
-  font-size: var(--font-size-xs);
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-.chat-tool-entry__diffstat--neutral {
-  color: var(--fg-muted);
-}
-.chat-tool-entry__diffstat .vcs-graph__add {
-  color: var(--fg-success);
-}
-.chat-tool-entry__diffstat .vcs-graph__del {
-  color: var(--fg-danger);
-}
 .chat-tool-entry__children {
   margin-left: var(--space-4);
   padding-left: var(--space-2);
@@ -1380,17 +1411,12 @@
 
 /* ── Queued-message tray (above the composer) ──────────────────────────────── */
 
-.chat-queued-tray {
+/* The row chrome (button, hairlines, card) is DockRow's (`dock/dock.css`); the
+   tray only styles its open list. Padding lives at `.chat-dock` scope. */
+.chat-queued-tray .chat-queued-tray__list {
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
-  padding: var(--space-2) var(--space-3);
-  border-top: var(--border-width) solid var(--border-subtle);
-}
-/* The tray renders first in the footer, which already draws its own top border —
-   suppress the tray's so the two don't stack into a double rule. */
-.chat-pane__footer > .chat-queued-tray:first-child {
-  border-top: none;
 }
 .chat-queued-tray__row {
   display: flex;
@@ -1400,6 +1426,11 @@
   border-radius: var(--radius-sm);
   border: var(--border-width) solid var(--border-subtle);
   background: var(--bg-elevated);
+}
+@media (max-width: 768px) {
+  .chat-queued-tray__row {
+    min-height: 44px;
+  }
 }
 .chat-queued-tray__row:focus-visible {
   outline: 2px solid var(--chat-accent);
@@ -1509,7 +1540,8 @@
 
 /* ── Subagent row (parent link + live children, above the composer) ────────── */
 
-.chat-subagent-row {
+/* Header variant only (AgentPaneSlot); the dock variant is a `.chat-dock-row`. */
+.chat-subagent-row:not(.chat-dock-row) {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -1517,7 +1549,7 @@
   padding: var(--space-2) var(--space-3);
   border-top: var(--border-width) solid var(--border-subtle);
 }
-.chat-pane__footer > .chat-subagent-row:first-child {
+.chat-pane__footer > .chat-subagent-row:not(.chat-dock-row):first-child {
   border-top: none;
 }
 .chat-subagent-row__item {
@@ -1535,7 +1567,7 @@
      @media (max-width: 640px) so chips narrow alongside the tabs. */
   max-width: var(--agent-surface-max-width);
 }
-.chat-subagent-row__item:hover:not(:disabled):not(.chat-subagent-row__item--disabled) {
+.chat-subagent-row__item:not([data-variant]):hover:not(:disabled):not(.chat-subagent-row__item--disabled) {
   color: var(--fg-primary);
   background: var(--bg-card);
 }
@@ -1948,7 +1980,8 @@
      `bottom: calc(100% + 4px)`) — without this it resolves against
      `.chat-pane` instead and renders off-screen. */
   position: relative;
-  padding: var(--space-2) var(--space-3) var(--space-3);
+  box-sizing: border-box;
+  padding: var(--chat-card-gap, 6px) 0 var(--space-3);
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
@@ -1956,7 +1989,7 @@
 
 /* ── Persistent TODO strip (agent plan above the composer) ─────────────────── */
 /* One live list per session, shown only while the agent is working/idle and
-   removed once it yields back to the human (see TodoStrip lifecycle gate). */
+   removed once it yields back to the human (see the PlanTray lifecycle gate). */
 .chat-pane__composer {
   display: flex;
   flex-direction: column;
@@ -1966,109 +1999,37 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
-  padding: var(--space-1) var(--space-3);
-  font-size: var(--font-size-xs);
+  box-sizing: border-box;
+  min-height: 32px;
+  padding: 0 6px 0 12px;
+  font-size: var(--font-size-sm);
   color: var(--fg-warning);
-  background: var(--bg-elevated);
-  border-top: var(--border-width) solid var(--border-subtle);
+  background: var(--bg-card);
+  border: var(--border-width) solid var(--border-default);
+  border-radius: var(--radius-lg);
 }
 .chat-steer-notice__dismiss {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
   background: none;
   border: none;
   color: var(--fg-muted);
   cursor: pointer;
-  padding: 0 var(--space-1);
+  padding: 0;
   font-size: var(--font-size-xs);
   line-height: 1;
+}
+@media (max-width: 768px) {
+  .chat-steer-notice { min-height: 36px; }
+  .chat-steer-notice__dismiss { width: 36px; height: 36px; }
 }
 .chat-steer-notice__dismiss:hover {
   color: var(--fg-primary);
 }
-.chat-todo-strip {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--space-2);
-  padding: var(--space-1) var(--space-3) 0;
-  font-size: var(--fs-body-sans);
-}
-.chat-todo-strip__label {
-  flex-shrink: 0;
-  font-weight: var(--font-weight-medium);
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-  color: var(--fg-muted);
-  padding-top: 2px;
-}
-.chat-todo-strip__list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-1) var(--space-3);
-  flex: 1;
-  min-width: 0;
-}
-.chat-todo-strip__item {
-  display: inline-flex;
-  align-items: baseline;
-  gap: var(--space-1);
-  max-width: 100%;
-  min-width: 0;
-}
-.chat-todo-strip__marker {
-  flex-shrink: 0;
-  color: var(--fg-muted);
-}
-.chat-todo-strip__text {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.chat-todo-strip__item--done {
-  color: var(--fg-muted);
-  text-decoration: line-through;
-}
-.chat-todo-strip__item--active {
-  color: var(--fg-primary);
-  font-weight: var(--font-weight-medium);
-}
-.chat-todo-strip__item--active .chat-todo-strip__marker {
-  color: var(--chat-accent);
-}
-.chat-todo-strip__item--pending {
-  color: var(--fg-muted);
-  opacity: 0.7;
-}
-.chat-todo-strip__progress {
-  flex-shrink: 0;
-  color: var(--fg-muted);
-  font-variant-numeric: tabular-nums;
-  padding-top: 2px;
-}
-.chat-todo-strip__close {
-  flex-shrink: 0;
-  align-self: flex-start;
-  margin-left: var(--space-1);
-  background: none;
-  border: none;
-  color: var(--fg-muted);
-  cursor: pointer;
-  font-size: var(--font-size-base);
-  line-height: 1;
-  padding: 2px var(--space-1);
-  border-radius: var(--radius-sm);
-}
-.chat-todo-strip__close:hover {
-  color: var(--fg-primary);
-  background: var(--bg-hover);
-}
-/* Focus cue: the border picks up a trace of the muted foreground — present
-   (so keyboard focus is visible) but deliberately barely there. Declared
-   BEFORE the drag-over rule so a file drag-over still wins. */
-.chat-composer__shell:focus-within {
-  border-color: color-mix(in srgb, var(--border-default) 75%, var(--fg-muted));
-}
+/* No focus cue on the shell: the caret is the only one (board ComposerIME). */
 /* Drag-over state lives on the SHELL — the outer `.chat-composer` stays
    frameless (no background/border) in every state. */
 .chat-composer--dragover .chat-composer__shell {
@@ -2098,12 +2059,12 @@
   font-size: var(--font-size-sm);
   font-style: italic;
   text-align: center;
-  padding-top: var(--space-3);
-  padding-bottom: var(--space-3);
+  padding: var(--space-3);
 }
 /* Shell: single outer wrapper that carries the border/bg/radius. */
 .chat-composer__shell {
   position: relative;
+  box-sizing: border-box;
   /* Toolbar density follows the COMPOSER's width (a narrow split pane on a big
      screen), not the viewport — see the `@container composer` rules below. */
   container: composer / inline-size;
@@ -2199,8 +2160,7 @@
   }
 }
 @container composer (max-width: 380px) {
-  .chat-composer__mode-chip,
-  .chat-composer__state-label--working {
+  .chat-composer__mode-chip {
     display: none;
   }
 }
@@ -2233,27 +2193,6 @@
   .chat-composer__toolbar .session-account .account-chip__name {
     display: none;
   }
-}
-/* Icon-only Stop — last item of the top-right cluster; always rendered (dimmed
-   and disabled while nothing is running) so the meter beside it never shifts. */
-.chat-composer__stop-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  padding: 3px;
-  background: transparent;
-  border: var(--border-width) solid var(--border-default);
-  border-radius: var(--radius-sm);
-  color: var(--fg-primary);
-  cursor: pointer;
-}
-.chat-composer__stop-btn:hover:not(:disabled) {
-  background: var(--bg-hover);
-}
-.chat-composer__stop-btn:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
 }
 .chat-composer__chips {
   display: flex;
@@ -2780,6 +2719,8 @@
 .chat-tool-entry__body .preview-diff-root,
 .chat-tool-card__body .preview-diff-root {
   overflow-x: auto;
+  /* Chat diffs use the code size (like code blocks), not the prose size the preview root would inherit. */
+  font-size: var(--font-size-code);
 }
 .chat-tool-entry__body .diff-line,
 .chat-tool-card__body .diff-line {
@@ -2787,4 +2728,66 @@
 }
 .chat-tool-entry__body .preview-diff-hunk-header {
   min-width: calc(100ch + 46px);
+}
+
+@media (max-width: 640px) {
+  .chat-pane {
+    --chat-msg-inset: 0px;
+  }
+}
+
+/* ── Centred column: footer cap and wide blocks (Decision 9) ──────────────── */
+
+/* The dock, status bar and composer share one width and centre under the column.
+   Overlays that position themselves absolutely keep their own box. */
+.chat-pane__footer {
+  box-sizing: border-box;
+  padding-left: var(--chat-col-l);
+  padding-right: var(--chat-col-pad-r);
+}
+.chat-pane__footer > *:not(.channel-toggle-button) {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: none;
+  margin-inline: 0;
+}
+@media (max-width: 640px) {
+  /* Phone: composer and cards sit 8px from each pane edge . */
+  .chat-pane__footer {
+    padding-left: 8px;
+    padding-right: 8px;
+  }
+}
+
+/* Wide blocks never leave the column (Decision 9): they keep the column width and
+   a long line scrolls INSIDE the block. `min-width: 0` lets a block shrink inside a
+   flex/grid ancestor instead of stretching it to its longest line. */
+.chat-bubble--assistant .workspace-md-code-block,
+.chat-bubble--assistant .workspace-markdown-preview table,
+.chat-tool-entry__body .chat-tool-entry__pre,
+.chat-tool-entry__body .preview-diff-root,
+.html-block,
+.file-edit {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+}
+.chat-bubble--assistant .workspace-markdown-preview table {
+  display: block;
+  width: fit-content;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+/* Cells keep a readable width (no wrapping below 12 characters); a wide
+   table scrolls inside its block instead of breaking words letter by letter. */
+.chat-bubble--assistant .workspace-markdown-preview table th,
+.chat-bubble--assistant .workspace-markdown-preview table td {
+  min-width: 12ch;
+  overflow-wrap: normal;
+}
+.chat-bubble--assistant .workspace-md-code-block > pre,
+.chat-tool-entry__body .chat-tool-entry__pre,
+.chat-tool-entry__body .preview-diff-root {
+  overflow-x: auto;
 }

@@ -21,6 +21,7 @@ import { AttachmentChip } from "@/components/chat/AttachmentChip";
 import { AttachmentPicker } from "@/components/chat/AttachmentPicker";
 import { TabsStrip } from "@/components/layout/TabsStrip";
 import { useServerSync } from "@/hooks/useServerSync";
+import { useDashboardLayoutSync } from "@/hooks/useDashboardLayoutSync";
 import { DraftComposer } from "@/components/draft/DraftComposer";
 import { DashboardPanel } from "@/components/layout/DashboardPanel";
 import { SessionChip } from "@/components/layout/SessionChip";
@@ -256,7 +257,7 @@ function StatusBarScene() {
       </div>
       <div className="gallery-label">queued</div>
       <div id="sb-queued" className="gallery-statusbar-wrap">
-        <StatusBar meta={meta("s3", "queued", 2)} queueDepth={2} />
+        <StatusBar meta={meta("s3", "queued", 2)} />
       </div>
     </div>
   );
@@ -279,7 +280,7 @@ function QueuedScene() {
         />
       </div>
       <div className="chat-pane__footer">
-        <StatusBar meta={meta(sid, "queued", 1)} queueDepth={1} />
+        <StatusBar meta={meta(sid, "queued", 1)} />
       </div>
     </Pane>
   );
@@ -495,6 +496,7 @@ function DashboardScene() {
     return a;
   }, []);
   useServerSync(api);
+  useDashboardLayoutSync(api);
   return (
     <BrowserRouter>
       <div style={{ width: "100%", maxWidth: 1200 }}>

@@ -13,8 +13,8 @@ Background/rationale: `.vibekit/reports/2026-08-16-pr-detection-broken-root-caus
 
 | Axis | Field | Values | Written by |
 |------|-------|--------|-----------|
-| **Lifecycle** — is the agent busy? | `session.lifecycle.state` (`LifecycleState`) | `not_started, working, idle, waiting_for_human, done, exited, drafting` | `daemon/src/services/lifecycle.ts` poller, 1s |
-| **PR** — what happened to the branch? | `session.pr` (`PrStatus`) | `none, draft, open, merged, closed` | `daemon/src/services/prPoller.ts`, 30s |
+| **Lifecycle** — is the agent busy? | `session.lifecycle.state` (`LifecycleState`) | `not_started, working, idle, waiting_for_human, done, exited, drafting` | tmux agents: `rust/vst-lifecycle/src/lifecycle.rs` poller, 1s. Rich Chat: `reconcile_lifecycle_locked` (`rust/vst-agents/src/json_agent_session/lifecycle.rs`). The stale sweeper (`rust/vst-daemon/src/stale/`) *requests* `idle(stale)` — it never writes (see § Stale demotion) |
+| **PR** — what happened to the branch? | `session.pr` (`PrStatus`) | `none, draft, open, merged, closed` | `rust/vst-lifecycle/src/pr_poller.rs`, 30s |
 
 - **Invariant:** each poller writes **only** its own field. Neither ever touches the other's.
   This is what removed the three-writer clobber race — do not reintroduce cross-writes.
@@ -37,7 +37,7 @@ otherwise `waiting_for_human`. A running drain always owns the lifecycle (reconc
 |-------|--------|---------|-------------------------------|
 | `working` | `None` | human turn (send / chat / resubmit / create / scheduled) | turn end: reconcile (see below) |
 | `working` | `subagent-notice` | daemon-started "child is waiting" turn | turn end: reconcile |
-| `working` | `background` | out-of-band cycle (adapter autonomous cycle, task-notification wake) | reconcile: quiet timer AND no live task AND grace expired |
+| `working` | `background` | out-of-band cycle (adapter autonomous cycle, task-notification wake; any event except `plan`) | reconcile: quiet timer AND no live task AND grace expired |
 | `working` | `background` | live background task (current adapter) | reconcile: no live task AND grace expired |
 | `working` | `background-turn-ended` | as `background`, but the turn's visible `waiting_for_human(None)` is still owed (persisted so a restart can announce it) | reconcile: settles with `waiting_for_human(None)` |
 
@@ -52,7 +52,7 @@ otherwise `waiting_for_human`. A running drain always owns the lifecycle (reconc
   ~2 s, then every 10 s; two consecutive "no writer" results end it as `Done("Exited")`).
   Holds are bounded: **confirmed or alive command / confirmed subagent 60 min from start (visible
   lapse)**; **unverified command (no output path / probe unknown) 10 min since the agent's last event
-  (any event, in-band or out-of-band), still bounded by the same 60 min-from-start cap**; an
+  (any event except `plan`, in-band or out-of-band), still bounded by the same 60 min-from-start cap**; an
   **unconfirmed background subagent** until its turn's `Result` (`TurnSettled`, kept as a fallback) or the
   10 min nested-inactivity stale bound. A confirmed background subagent ends at its own
   `task_notification`. Stop / Stop-all does **not** release a live command's hold; only closing the
@@ -69,6 +69,7 @@ otherwise `waiting_for_human`. A running drain always owns the lifecycle (reconc
 - **Lapse is visible:** a task whose hold lapsed stays `running` in the tray with a `reason`
   ("Still running after 60 min..." / "No sign of life for 10 min...") and the chat gets one `Status` row.
   The dot then settles to `waiting_for_human`.
+- `plan` is never a lifecycle input (matrix unchanged): a `plan` row extends an already open working window / out-of-band burst (refreshes its heartbeat) and never opens one, writes no "resumed work" marker and does not count as task activity.
 - `background` also keeps the 60 s quiet / 10 min heartbeat heuristic for the *cycle* window only
   (the adapter has no cycle-end signal); it never changes `turn_state`.
 - `ready`, `background`, `background-turn-ended` and `background-settled` are **invisible to subagent-notify**; `subagent-notice`
@@ -84,10 +85,49 @@ otherwise `waiting_for_human`. A running drain always owns the lifecycle (reconc
 - Child `vst` sessions are **not** tasks: they own their lifecycle and report via the notice flow.
 - No new values, colours or glyphs: the matrix below is unchanged.
 
+### Stale demotion (`waiting_for_human` -> `idle`, reason `stale`)
+
+- **Rule:** an agent session (`type == "agent"`, not archived) still `waiting_for_human` for
+  >= **7 days** (`STALE_NEEDS_YOU_DAYS = 7`, `rust/vst-daemon/src/stale/mod.rs`) becomes
+  `idle(reason: "stale")`, `lastTransitionAt = now`.
+- **Cadence:** once at boot (after review/schedule boot recovery), then every 10 min; a run already in
+  flight makes the next one a no-op. Skipped: terminals, `not_started`/`working`/`idle`/`done`/`exited`/
+  `drafting`, archived sessions, and an unparseable/empty/future `lastTransitionAt`.
+- **Requester, not a writer:** the sweeper (`rust/vst-daemon/src/stale/`) decides; each lifecycle owner
+  writes. tmux agents -> `LifecyclePollerHandle::demote_stale` (the poller stays the sole writer);
+  live Rich Chat -> `JsonAgentSession::demote_stale` through `write_lifecycle_locked_if`; unloaded Rich
+  Chat rows -> `demote_stale_unloaded` (`vst-agents`, the stored-row counterpart of `boot_sweep`).
+- **Every demotion is a store compare-and-set** on `(waiting_for_human, the sweeper's lastTransitionAt)`
+  and broadcasts `session:state{state: idle, reason: "stale"}` exactly once. Not demoted (nothing written
+  or broadcast): a row that moved on, a session that started/ended a turn after the snapshot, a released
+  session, a running/queued turn, an open out-of-band window, a held turn, an owed turn end, a live
+  background task, or task grace.
+- **Revival:** tmux: pane output change -> `working`; a stable pane leaves `idle` alone (otherwise the 1 s
+  poller would re-promote it within 4 s). Rich Chat: any `Working` write (a human turn or out-of-band activity) revives it;
+  reconcile holds `idle(stale)` until then, but an owed turn end still writes `waiting_for_human(None)`
+  (and clears the flag) — it is never swallowed.
+- **Bucketing:** `waiting_for_human` with `none`/`draft`/`closed`/unset PR moves from 🔴 **Needs you** to
+  the neutral **Idle** column; with `open`/`merged` it stays in **PR** (colour and bucket unchanged).
+  `idle` rows in the matrix below keep their existing colour/bucket; their two known reasons are
+  `stale` (this sweeper) and `json-restart-reconcile` (boot recovery of a Rich Chat `working` row).
+- **Side effects:** a demotion prunes the child from its parent's subagent notice slot
+  (`rust/vst-lifecycle/src/subagent_notify.rs`) — a week-old child must not wake a parent — and marks
+  the PR poller dirty (`session:state` -> idle), coalesced into one run. A Rich Chat session that loaded
+  *before* the cold CAS holds `last_written == waiting_for_human`, so its next reconcile no-ops (the
+  dedup) until the next human turn rewrites the row.
+- **Limits (tmux only):** a tmux agent blocked on a pending approval/question is not detectable (no stored
+  flag; `terminal_readiness` is a delivery-time pane probe), so it can be demoted while blocked — that is
+  the abandoned case, and demotion is reversible and visible as `idle`. Rich Chat has no such gap: a
+  pending approval happens inside a running turn, so the stored state is not `waiting_for_human` and a
+  loaded session fails the `!running` eligibility check.
+- **tmux caveat:** opening/resizing the terminal can redraw the pane, change the hash and move
+  `idle -> working -> waiting_for_human` with a fresh 7-day clock (same as today's flapping).
+- No new values, colours or glyphs: the matrix below is unchanged.
+
 ## The matrix
 
 Dot colour resolved by `resolveStatusClass()` — `web-ui/src/lib/statusColor.ts`.
-Bucket resolved by `bucketForRollup()` — `web-ui/src/components/layout/DashboardPanel.tsx`.
+Bucket resolved by `bucketForRollup()` — `web-ui/src/lib/bucketForRollup.ts`.
 
 | Lifecycle | PR | Dot | Glyph | Home bucket |
 |---|---|---|---|---|
@@ -171,7 +211,8 @@ done.
 
 `session.pr` is written **only** by `rust/vst-lifecycle/src/pr_poller.rs` (single writer, unchanged by
 the poller-redesign). The poller is now **event-driven**: `worktree:created`/`worktree:updated`,
-`session:created`, `session:state` → idle/waiting_for_human, `project:updated`/`project:deleted` and
+`session:created`, `session:state` → idle/waiting_for_human (a stale demotion's `idle` counts too),
+`project:updated`/`project:deleted` and
 `POST /api/worktrees/:id/focus` (client opened a worktree) each mark one global key dirty; a burst
 collapses into one run, runs start at least 20 s apart, and a fixed 45 s tick is the safety net for
 remote-only changes (a merge/review that happens on GitHub). One batched GraphQL request per account
@@ -223,8 +264,12 @@ covers every project's branches.
 |---|---|---|
 | Sidebar rows | `LeftSidebar.tsx` (4 `<StatusDot>` sites) | worktree rows roll up per worktree; the sidebar's session rows are both direct-session sites, hardcoded to `pr={null}` — a direct session never has a worktree to show a PR for |
 | Dashboard cards | `DashboardPanel.tsx` | one card per non-archived agent session (Phase 6) for the `working`/`needs-you`/`idle`/`finished` buckets — **except** the `pr` bucket, which rolls up to one card per worktree (dashboard-polish, 2026-09) — see below |
-| Dashboard card status carrier | `SessionChip.tsx` (renders the `.acard` agent card, `AgentCard.css`: head = agent icon + stretched name link, path row `project / branch` or project + `direct` pill, time top-right of the head on every card; footer band only when there is an activity label or a PR chip) | **No status glyph on the card.** The card shows the AGENT icon (`ModeIcon`); the status category is carried by the kanban column / list section heading (`bucketForRollup`). The state resolves via `sessionStates[id] ?? session.state` and is exposed only as the icon's `aria-label`/`title` (`status: <resolved class>`). No new colours. Sidebar rows, canvas tile borders and agent pane borders are unchanged and still use `StatusDot`/`--status-*`. The band activity label (last tool call, Rich Chat Working/Needs-you only; terminal agents get no band and no empty slot) is informational: it never affects colour or bucket |
-| Project overview rows | `ProjectHomeTab.tsx` | same per-session-except-`pr`-bucket rule as the Dashboard, reusing `bucketForRollup`/`rollupPrSessionsByWorktree` verbatim (`worktreeOnly: true` — direct sessions get their own list, never bucketed) |
+| Dashboard card status carrier | `SessionChip.tsx` (renders the `.acard` agent card, `AgentCard.css`: head = agent icon + stretched name link, path row `project / branch` or project + `project` pill, time top-right of the head on every card; footer band only when there is an activity label or a PR chip) | **No status glyph on the card.** The card shows the AGENT icon (`ModeIcon`); the status category is carried by the kanban column / list section heading (`bucketForRollup`). The state resolves via `sessionStates[id] ?? session.state` and is exposed only as the icon's `aria-label`/`title` (`status: <resolved class>`). No new colours. Sidebar rows, canvas tile borders and agent pane borders are unchanged and still use `StatusDot`/`--status-*`. The band activity label (last tool call, Rich Chat Working/Needs-you only; terminal agents get no band and no empty slot) is informational: it never affects colour or bucket. Agents-mode direct-agent pill reads `project` |
+| Dashboard worktree cards (Projects & worktrees grouping) | `WorktreeDashboardBody.tsx`, `WorktreeCard.tsx`, `ProjectCard.tsx`, model in `lib/worktreeCards.ts` | One card per worktree plus one PROJECT card per project with >=1 live direct agent, rolled up by `bucketForRollup(worktreeRolledUpStatus(directAgents), null)` (never PR created, no PR chip). Worktree bucket = `bucketForRollup(worktreeRolledUpStatus(filtered agents), worktreePrStatus(...))`, so the same precedence as everywhere else (done/exited -> finished, working/spawning -> working, open/merged PR -> pr, then needs-you, idle). Agents are filtered in this order: archived -> superseded -> drafts -> terminals -> hidden projects (then the project filter); a worktree/project with no agent left produces no card. The PR chip shows once per worktree card whenever the branch-guarded PR is set, in any bucket (informational, never recolours) |
+| Worktree card agent rows | `WorktreeCard.tsx` | One row per agent (3 shown, then "N more agents"): `StatusDot` with `pr = null`, i.e. lifecycle only; the card's PR rides on the footer chip, never on a row dot. Row word is the last tool for a working Rich Chat agent, else Needs you / Idle / Starting / Done / Exited. Rows are ordered needs-you, working, then newest; the order never affects colour or bucket |
+| Collapsed worktree card head dot | `WorktreeCard.tsx` (`<StatusDot status={card.rolled} pr={card.pr} />`, rendered only while the card is collapsed) | The one dot on a collapsed card: `card.rolled` = `worktreeRolledUpStatus(filtered agents, sessionStates)` (live state first) and `card.pr` = `worktreePrStatus(...)` (isMain, branch-guarded), resolved through `resolveStatusClass` with the usual precedence (`working` beats PR, PR beats `waiting_for_human`). Project cards have no head dot. Expanded cards show no head dot (the agent rows carry lifecycle only) |
+| Project overview Direct agents section | `DirectAgentsSection.tsx` | Same roll-up (`worktreeRolledUpStatus(directAgents)` with `pr = null`), no bucket of its own; sits above the Worktrees \| Agents toggle and is absent when there is no live direct agent |
+| Project overview rows | `ProjectHomeTab.tsx` | Worktrees mode uses `WorktreeDashboardBody` (`includeProjectCards: false`); Agents mode uses `AgentsDashboardBody` (`worktreeOnly: true` — direct sessions stay in `DirectAgentsSection`, never repeated) |
 | Canvas tile border | `WorkspaceCanvas.tsx` | gated on the `showAgentStatusBorders` setting (default off; Settings > Appearance); per-session (`sessionStatus(session.state)` + a per-tile branch-guarded `session.pr`), not rolled up |
 | Agent pane border | `AgentPaneSlot.tsx` | single session, so no rollup |
 | VCS panel PR pill | `workspace.css` `.vcs-pr--*` | must use the same `--pr-*` tokens |
@@ -274,6 +319,19 @@ a pane that died before the option was set, plain terminals) is still `exited` w
 ## Per-session vs per-worktree
 
 - The **dot** is always per session.
+- **Two dashboard groupings, one set of rules.** The grouping (Worktrees | Agents) is a
+  server-owned UI preference; it only chooses which cards are drawn and has **no effect on any
+  colour or bucket** — both groupings call the same `bucketForRollup`.
+  - **Agents view: unchanged and per-session** (the bullets below describe it).
+  - **Worktrees view: rolled up per worktree, rows per session.** A worktree card's status is
+    `worktreeRolledUpStatus` over its filtered agents and its PR is `worktreePrStatus` (isMain,
+    branch-guarded), then `bucketForRollup(rolled, pr)`. **"Working beats needs-you" is kept**: a
+    worktree with one working and one waiting agent sits in Working, and says "N needs you" in the
+    card footer and in the Needs-you header (`n, and m in other columns`) so the waiter is not
+    hidden. Its rows stay per session (`StatusDot`, lifecycle only, `pr = null`).
+  - **Finished only when every remaining agent is done/exited** (the rollup's rank order); one idle
+    agent keeps the whole card in Idle. A project's live direct agents roll up into one project card
+    (`bucketForRollup(worktreeRolledUpStatus(directAgents), null)`, `pr = null`).
 - **The dashboard is per-session for LIFECYCLE, but per-worktree for PR** (Phase 6 amendment,
   2026-08-17; PR resolution corrected 2026-08-17 — BLOCKING-2). Every non-archived agent session
   (`type === "agent" && archivedAt == null`) gets its own card, bucketed by its own lifecycle

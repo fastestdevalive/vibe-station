@@ -8,7 +8,7 @@ import { Paperclip } from "lucide-react";
  * CLIs with a `UserPromptSubmit` hook that consumes the pending-uploads
  * reference (json-mode-followups item 3, Decision 5). claude + codex — no
  * fallback UX for cursor/opencode/agy, hard-gated: the control simply does
- * not render for them (same shape as `TerminalChannelToggle`'s
+ * not render for them (same shape as `ChatOptionsButton`'s
  * `CHANNEL_TOGGLE_CLIS`).
  */
 const TERMINAL_UPLOAD_CLIS = new Set<CliId>(["claude", "codex"]);

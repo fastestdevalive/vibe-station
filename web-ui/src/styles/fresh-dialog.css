@@ -162,7 +162,7 @@
   flex: none;
   padding: 0 6px;
   border-radius: 999px;
-  font-size: 10px;
+  font-size: calc(var(--font-size-xs) - 1px);
   line-height: 14px;
   font-weight: 500;
 }
@@ -394,7 +394,12 @@
   border-color: var(--fg-muted);
 }
 .chat-pane__composer > .reset-pending-bar {
-  margin: 0 0 var(--space-1, 4px) var(--space-2, 8px);
+  box-sizing: border-box;
+  height: 26px;
+  padding: 0 4px 0 8px;
+  margin: 0;
+  align-self: flex-start;
+  border-radius: var(--radius-lg);
 }
 .agent-pane-header .reset-pending-bar {
   align-self: center;

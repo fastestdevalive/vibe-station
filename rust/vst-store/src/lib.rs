@@ -35,6 +35,7 @@ pub mod global_drafts;
 pub mod scheduled;
 
 pub mod draft_texts;
+pub mod shared_prefs;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -206,6 +207,20 @@ impl StoreHandle {
             .unwrap()
             .values()
             .any(|p| p.worktrees.iter().any(|w| w.id == id))
+    }
+
+    /// Snapshot of all worktree ids currently in the store, without cloning
+    /// projects. Used by `dashboard_layout` to prune deleted worktree ids on
+    /// write.
+    pub async fn worktree_id_set(&self) -> std::collections::HashSet<String> {
+        self.ensure_loaded().await;
+        self.0
+            .cache
+            .read()
+            .unwrap()
+            .values()
+            .flat_map(|p| p.worktrees.iter().map(|w| w.id.clone()))
+            .collect()
     }
 
     /// Whether a session with `id` exists — worktree sessions AND direct

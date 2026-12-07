@@ -200,7 +200,7 @@ describe("Composer draft persistence (RA1)", () => {
   });
 });
 
-describe("Composer Send/Stop branching (Decision 9, canSend not raw busy)", () => {
+describe("Composer Send/Stop branching (canSend, not raw busy)", () => {
   it("busy=true, empty box → Stop button in status bar, Send is shown but disabled", () => {
     const api = createMockApi();
     render(<Composer api={api} sessionId="s-busy-empty" onSend={vi.fn()} busy onStop={vi.fn()} />);
@@ -210,11 +210,13 @@ describe("Composer Send/Stop branching (Decision 9, canSend not raw busy)", () =
     expect(sendBtn.disabled).toBe(true);
   });
 
-  it("renders Stop button disabled when stopPending is true", () => {
+  it("renders Stop disabled, busy and labelled Stopping… when stopPending is true", () => {
     const api = createMockApi();
     render(<Composer api={api} sessionId="s-busy-stop" onSend={vi.fn()} busy onStop={vi.fn()} stopPending />);
     const stopBtn = screen.getByRole("button", { name: "Stop turn" }) as HTMLButtonElement;
     expect(stopBtn.disabled).toBe(true);
+    expect(stopBtn.getAttribute("aria-busy")).toBe("true");
+    expect(stopBtn.textContent).toBe("Stopping…");
   });
 
   it("double-click on Stop button only triggers onStop once when disabled while pending", () => {
@@ -262,26 +264,17 @@ describe("Composer Send/Stop branching (Decision 9, canSend not raw busy)", () =
     await waitFor(() => expect(onSend).toHaveBeenCalledWith("follow-up", []));
   });
 
-  it("a busy send that clears the box does NOT flip the button to Stop at the same position", async () => {
+  it("a busy send that clears the box leaves Send disabled and Stop clickable (no settle window)", async () => {
     const api = createMockApi();
     const onSend = vi.fn<(m: string, ids: string[]) => Promise<void>>(() => Promise.resolve());
     render(<Composer api={api} sessionId="s-busy-swap" onSend={onSend} busy onStop={vi.fn()} initialText="follow-up" />);
     fireEvent.click(screen.getByLabelText("Send message (queues after current turn)"));
     await waitFor(() => expect(onSend).toHaveBeenCalled());
-    // Box is now empty and the turn is still busy — the hazard window. The
-    // button must stay Send (disabled), never Stop, so an impatient second
-    // click can't abort the running turn.
     await waitFor(() =>
       expect((screen.getByLabelText("Send message (queues after current turn)") as HTMLButtonElement).disabled).toBe(true),
     );
-    // Stop is always rendered now (so the meter beside it never shifts), but it
-    // must be DISABLED — not clickable — during the settle window.
-    expect((screen.getByRole("button", { name: "Stop turn" }) as HTMLButtonElement).disabled).toBe(true);
-    // Once the settle window elapses, Stop becomes clickable again.
-    await waitFor(
-      () => expect((screen.getByRole("button", { name: "Stop turn" }) as HTMLButtonElement).disabled).toBe(false),
-      { timeout: 2000 },
-    );
+    // Stop sits beside Send in its own slot, so it needs no hold to protect a descending click.
+    expect((screen.getByRole("button", { name: "Stop turn" }) as HTMLButtonElement).disabled).toBe(false);
   });
 
   it("busy=false, text ready → plain Send renders (no queue class)", () => {
@@ -570,13 +563,46 @@ describe("Composer toolbar chips and status label (carried over from the old sta
     expect(cursor.container.querySelector(".chat-composer__model-chip")).toBeNull();
   });
 
-  it("shows the queued count next to Working…, and the error/queued label when idle", () => {
+  it("shows the error/queued label when idle; no Working… label while busy", () => {
     const { rerender } = mount({ busy: true, queuedCount: 2 });
-    expect(screen.getByText("Working… · 2 queued")).toBeTruthy();
+    expect(screen.queryByText(/Working…/)).toBeNull();
     rerender(<Composer api={createMockApi()} sessionId="s-chips" onSend={vi.fn()} statusLabel="Queued (1)" />);
     expect(screen.getByText("Queued (1)")).toBeTruthy();
     rerender(<Composer api={createMockApi()} sessionId="s-chips" onSend={vi.fn()} statusLabel="⚠ Error" />);
     expect(screen.getByText("⚠ Error")).toBeTruthy();
+  });
+});
+
+describe("Composer send-blocked / stopping (Decision 13)", () => {
+  it("sendBlockedReason keeps the editor editable, disables Send and shows the reason", () => {
+    render(
+      <Composer api={createMockApi()} sessionId="s-blocked" onSend={vi.fn()} sendBlockedReason="Signed out" initialText="draft" />,
+    );
+    const send = screen.getByLabelText("Send message") as HTMLButtonElement;
+    expect(send.disabled).toBe(true);
+    expect(send.title).toBe("Signed out");
+    expect(screen.getByLabelText("Message").getAttribute("contenteditable")).not.toBe("false");
+  });
+
+  it("Send while stopping always queues (steer is forced off)", async () => {
+    const onSend = vi.fn<(m: string, ids: string[], q?: boolean) => Promise<void>>(() => Promise.resolve());
+    render(
+      <Composer api={createMockApi()} sessionId="s-stopq" onSend={onSend} busy canSteer stopPending initialText="next" />,
+    );
+    fireEvent.click(screen.getByLabelText("Send message (queues after current turn)"));
+    await waitFor(() => expect(onSend).toHaveBeenCalledWith("next", [], true));
+  });
+
+  it("a limited account still sends and the tooltip says so", () => {
+    render(<Composer api={createMockApi()} sessionId="s-lim" onSend={vi.fn()} accountLimited initialText="hi" />);
+    const send = screen.getByLabelText("Send message") as HTMLButtonElement;
+    expect(send.disabled).toBe(false);
+    expect(send.title).toBe("Send message (Limited)");
+  });
+
+  it("reset pending disables Send with the reset tooltip", () => {
+    render(<Composer api={createMockApi()} sessionId="s-reset" onSend={vi.fn()} disabled initialText="hi" />);
+    expect((screen.getByLabelText("Send message") as HTMLButtonElement).title).toBe("Reset in progress");
   });
 });
 
@@ -610,43 +636,42 @@ describe("Composer toolbar — status folded into the bottom row", () => {
     expect(overlay.parentElement!.firstElementChild).toBe(overlay);
   });
 
-  it("while working: the state label stays in the toolbar and the icon-only Stop joins the top-right cluster", () => {
+  it("while working: Stop sits in the toolbar beside Send, not in the top-right cluster", () => {
     const onStop = vi.fn();
     const { container } = render(
       <Composer api={createMockApi()} sessionId="s-merged" onSend={vi.fn()} busy onStop={onStop} usage={usage} />,
     );
-    expect(container.querySelector(".chat-composer__toolbar .chat-composer__state-label")!.textContent).toBe("Working…");
-    const stop = container.querySelector(".chat-skill-editor__float .chat-composer__stop-btn") as HTMLButtonElement;
+    expect(container.querySelector(".chat-composer__state-label")).toBeNull();
+    const stop = container.querySelector(".chat-composer__toolbar .chat-stop-btn") as HTMLButtonElement;
     expect(stop).toBeTruthy();
-    expect(container.querySelector(".chat-composer__toolbar .chat-composer__stop-btn")).toBeNull();
-    // Cluster order: meter first, Stop last.
-    const kids = [...container.querySelector(".chat-skill-editor__float")!.children];
-    expect(kids[0]!.classList.contains("ctx-meter")).toBe(true);
-    expect(kids[kids.length - 1]).toBe(stop);
+    expect(container.querySelector(".chat-skill-editor__float .chat-stop-btn")).toBeNull();
+    expect(stop.nextElementSibling!.classList.contains("chat-composer__send")).toBe(true);
     fireEvent.click(stop);
     expect(onStop).toHaveBeenCalled();
   });
 
-  it("idle: the Stop button is still there (disabled) so the meter never shifts; it enables while working", () => {
+  it("idle: the Stop slot is reserved (hidden) so the toolbar never shifts; it shows while working", () => {
     const { container, rerender } = render(
       <Composer api={createMockApi()} sessionId="s-merged" onSend={vi.fn()} usage={usage} />,
     );
-    const idleStop = container.querySelector(".chat-skill-editor__float .chat-composer__stop-btn") as HTMLButtonElement;
+    const idleStop = container.querySelector(".chat-composer__toolbar .chat-stop-btn") as HTMLButtonElement;
     expect(idleStop).toBeTruthy();
-    expect(idleStop.disabled).toBe(true);
+    expect(idleStop.dataset.hidden).toBe("true");
+    expect(idleStop.getAttribute("aria-hidden")).toBe("true");
     rerender(<Composer api={createMockApi()} sessionId="s-merged" onSend={vi.fn()} usage={usage} busy onStop={vi.fn()} />);
-    const workingStop = container.querySelector(".chat-skill-editor__float .chat-composer__stop-btn") as HTMLButtonElement;
+    const workingStop = container.querySelector(".chat-composer__toolbar .chat-stop-btn") as HTMLButtonElement;
+    expect(workingStop.dataset.hidden).toBeUndefined();
     expect(workingStop.disabled).toBe(false);
   });
 
-  it("the cluster order is bar, then count / total, then (pct), then Stop", () => {
+  it("the top-right cluster is the review button and the context meter only: bar, count, pct", () => {
     const { container } = render(
       <Composer api={createMockApi()} sessionId="s-merged" onSend={vi.fn()} usage={usage} busy onStop={vi.fn()} />,
     );
     const order = [...container.querySelector(".chat-skill-editor__float .ctx-meter")!.children].map((e) => e.className.split(" ")[0]);
     expect(order).toEqual(["ctx-meter__bar", "ctx-meter__count", "ctx-meter__pct"]);
     const cluster = container.querySelector(".chat-skill-editor__float")!;
-    expect(cluster.lastElementChild!.classList.contains("chat-composer__stop-btn")).toBe(true);
+    expect(cluster.lastElementChild!.classList.contains("ctx-meter")).toBe(true);
   });
 });
 

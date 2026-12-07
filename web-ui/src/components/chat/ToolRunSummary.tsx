@@ -2,12 +2,11 @@ import { Fragment, memo } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { DiffView } from "@/components/preview/DiffView";
-import { countLines } from "@/preview/diffFromTexts";
 import type { ToolDiff } from "@/api/types";
+import { ScrollRegion } from "./ScrollRegion";
 import { useRowOpen } from "./rowUiState";
-import { useCompactToolBlocks } from "@/hooks/useCompactToolBlocks";
-import { mutationEntryDefaultOpen } from "./toolEntryDefaults";
-import { summarizeToolDiffs, type ToolDiffStats } from "./toolDiffStats";
+import { FileEditTool } from "./diff/FileEditTool";
+import { hiddenLinesBetween, isFileEditTool } from "./diff/editBlockModel";
 import { FindText } from "./find/FindText";
 import { useFindMarks } from "./find/FindMarksContext";
 import { rehypeFindMarks } from "@/lib/rehypeFindMarks";
@@ -22,6 +21,7 @@ import {
   splitPath,
   summarizeToolInput,
   type ToolCallEntry,
+  isToolPending,
 } from "./toolFormat";
 
 const BASH_TOOL_NAMES = new Set(["bash", "terminal"]);
@@ -176,23 +176,6 @@ function summarizeGroup(tools: ToolCallEntry[]): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
-function ToolEntryDiffStat({ stats }: { stats: ToolDiffStats }) {
-  const neutral = stats.untracked;
-  return (
-    <span
-      className={`chat-tool-entry__diffstat${neutral ? " chat-tool-entry__diffstat--neutral" : ""}`}
-      aria-label={`${stats.additions} additions, ${stats.deletions} deletions`}
-    >
-      {stats.deletions > 0 ? (
-        <span className={neutral ? undefined : "vcs-graph__del"}>−{stats.deletions}</span>
-      ) : null}
-      {stats.additions > 0 ? (
-        <span className={neutral ? undefined : "vcs-graph__add"}>+{stats.additions}</span>
-      ) : null}
-    </span>
-  );
-}
-
 /**
  * One tool call inside an expanded run: a single borderless row (icon + name
  * + inline input) — the call and its result are ONE element, not two. A
@@ -203,7 +186,6 @@ function ToolEntryDiffStat({ stats }: { stats: ToolDiffStats }) {
  * into (an empty-output Bash call, say) so it doesn't read as still pending.
  */
 function ToolRunEntryRow({ tool, running, cwd }: { tool: ToolCallEntry; running: boolean; cwd?: string }) {
-  const [compactToolBlocks] = useCompactToolBlocks();
   const name = tool.toolName.toLowerCase();
   const isBash = BASH_TOOL_NAMES.has(name) || tool.toolKind === "execute";
   // Collapse read-only/search tools — no mutation happened, diffs aren't relevant.
@@ -222,10 +204,7 @@ function ToolRunEntryRow({ tool, running, cwd }: { tool: ToolCallEntry; running:
   // "other") — stays collapsed so raw input JSON doesn't flood the transcript.
   const isMutation =
     hasDiffs || tool.toolKind === "edit" || tool.toolKind === "delete" || tool.toolKind === "move" || isWriteToolName(tool.toolName);
-  const [open, setOpen] = useRowOpen(
-    `tool:${tool.id}`,
-    mutationEntryDefaultOpen({ compactToolBlocks, isBash, isReadOnly, isMutation }),
-  );
+  const [open, setOpen] = useRowOpen(`tool:${tool.id}`, !isBash && !isReadOnly && isMutation);
   // For bash/execute tools, `locations` holds the cwd directory, not a file —
   // skip it so the cwd path isn't shown inline as if it were the command. No
   // known bash adapter populates locations with anything else today.
@@ -272,8 +251,6 @@ function ToolRunEntryRow({ tool, running, cwd }: { tool: ToolCallEntry; running:
   const hasChildren = !!tool.children && tool.children.length > 0;
   const hasBody = hasInputBody || hasResultBody || hasDiffs || hasChildren;
   const done = tool.status ? tool.status === "completed" : (!hasBody && !!result);
-  const diffStats =
-    hasDiffs && isMutation && !isBash && !isReadOnly ? summarizeToolDiffs(diffs!) : null;
   const findMarks = useFindMarks();
   const findInAll = findMarks?.scope === "all";
 
@@ -321,7 +298,6 @@ function ToolRunEntryRow({ tool, running, cwd }: { tool: ToolCallEntry; running:
             {tool.children!.length} tool{tool.children!.length === 1 ? "" : "s"}
           </span>
         ) : null}
-        {diffStats ? <ToolEntryDiffStat stats={diffStats} /> : null}
         <span className="chat-tool-entry__status">
           {running ? (
             <span className="chat-spinner" aria-label="running" />
@@ -340,16 +316,20 @@ function ToolRunEntryRow({ tool, running, cwd }: { tool: ToolCallEntry; running:
             </div>
           ) : null}
           {hasInputBody && !hasDiffs ? (
-            <pre className="chat-tool-entry__pre">
-              <code>{findInAll ? <FindText text={pretty} keyPrefix={`t:${tool.id}/input`} /> : pretty}</code>
-            </pre>
+            <ScrollRegion label="Tool input" className="scroll-region--tool">
+              <pre className="chat-tool-entry__pre">
+                <code>{findInAll ? <FindText text={pretty} keyPrefix={`t:${tool.id}/input`} /> : pretty}</code>
+              </pre>
+            </ScrollRegion>
           ) : null}
           {hasDiffs ? (
             <ToolDiffList diffs={diffs!} cwd={cwd} />
           ) : null}
           {hasResultBody ? (
             isDiff ? (
-              <DiffView diffText={resultText} />
+              <ScrollRegion label="Diff" className="scroll-region--diff">
+                <DiffView diffText={resultText} />
+              </ScrollRegion>
             ) : isBash ? (
               <div className="chat-tool-entry__md workspace-markdown-preview">
                 <ReactMarkdown
@@ -360,9 +340,11 @@ function ToolRunEntryRow({ tool, running, cwd }: { tool: ToolCallEntry; running:
                 </ReactMarkdown>
               </div>
             ) : (
-              <pre className="chat-tool-entry__pre">
-                <code>{findInAll ? <FindText text={resultText} keyPrefix={`t:${tool.id}/output`} /> : resultText}</code>
-              </pre>
+              <ScrollRegion label="Tool output" className="scroll-region--tool">
+                <pre className="chat-tool-entry__pre">
+                  <code>{findInAll ? <FindText text={resultText} keyPrefix={`t:${tool.id}/output`} /> : resultText}</code>
+                </pre>
+              </ScrollRegion>
             )
           ) : null}
           {hasChildren ? (
@@ -379,45 +361,22 @@ function ToolRunEntryRow({ tool, running, cwd }: { tool: ToolCallEntry; running:
 }
 
 /**
- * Omitted line count between two consecutive hunks of the SAME file: the
- * server trimmed a whole-file edit diff into hunks and dropped everything
- * between them, so the gap is the difference between the second hunk's start
- * and the end of the first one.
- *
- * Both axes must agree. Two `edits[]` entries on one path can come from
- * different file versions (or an untrimmed hunk with no starts at all), whose
- * old/new gaps legitimately differ — showing either number would be a lie, so
- * those pairs render with no gap row.
- */
-function hiddenLinesBetween(prev: ToolDiff, next: ToolDiff): number {
-  if (prev.path !== next.path) return 0;
-  // A hunk whose body the 20 KB cap replaced with `(diff omitted — N bytes)`
-  // (and which may have lost `oldText`) no longer carries its real line count,
-  // so any gap derived from it is fiction.
-  if (prev.oldText === undefined || omittedDiffBytes(prev) !== null) return 0;
-  if (
-    prev.oldStart == null ||
-    prev.newStart == null ||
-    next.oldStart == null ||
-    next.newStart == null
-  ) {
-    return 0;
-  }
-  const hiddenOld = next.oldStart - (prev.oldStart + countLines(prev.oldText ?? ""));
-  const hiddenNew = next.newStart - (prev.newStart + countLines(prev.newText));
-  return hiddenOld === hiddenNew && hiddenNew > 0 ? hiddenNew : 0;
-}
-
-/**
- * Renders a tool call's structured diffs. A server-trimmed whole-file edit
+ * Renders a tool call's structured diffs. This is the legacy renderer: it only
+ * runs for a ToolRunEntryRow, i.e. a tool `isFileEditTool` rejected — a nested
+ * child tool of a Task row, or a non-file-edit tool that still carries
+ * structured diffs. File edits in a run render through FileEditTool instead.
+ * A server-trimmed whole-file edit
  * arrives as several hunks of the same path, so consecutive same-path hunks
  * are separated by a non-interactive "N lines hidden" row — the dropped lines
  * were never sent, so unlike the preview's context gaps this one is not
  * expandable.
  */
 function ToolDiffList({ diffs, cwd }: { diffs: ToolDiff[]; cwd?: string }) {
+  const names = diffs.map((d) => relativize(d.path, cwd));
+  // ONE scroller for the whole list (like FileEditBlock): one tab stop, one label, one fade.
+  const label = `Diff of ${names[0] ?? "file"}${names.length > 1 ? ` and ${names.length - 1} more` : ""}`;
   return (
-    <>
+    <ScrollRegion label={label} className="scroll-region--diff">
       {diffs.map((diff, i) => {
         const prev = i > 0 ? diffs[i - 1] : undefined;
         const hidden = prev ? hiddenLinesBetween(prev, diff) : 0;
@@ -437,42 +396,32 @@ function ToolDiffList({ diffs, cwd }: { diffs: ToolDiff[]; cwd?: string }) {
                 newText={diff.newText}
                 oldStart={diff.oldStart}
                 newStart={diff.newStart}
-                filePath={relativize(diff.path, cwd)}
+                filePath={names[i]}
               />
             )}
           </Fragment>
         );
       })}
-    </>
+    </ScrollRegion>
   );
 }
 
 /**
- * A run of consecutive tool calls (no text/thinking between them) collapses
- * into one integrated, borderless summary line — matching Claude Code's
- * native terminal transcript (e.g. "Read 1 file, ran 1 shell command")
- * instead of stacking N separately-bordered cards. Collapsed by default,
- * EXCEPT while the run is still live (Change: starts expanded so the user
- * doesn't lose sight of in-progress tool calls mid-turn) — expands into a
- * list of merged, borderless per-tool rows (see ToolRunEntryRow) indented
- * under the summary line; each tool's call and result render as ONE
- * element, not a separate card pair.
+ * A run of consecutive tool calls (no text/thinking between them): the muted
+ * summary line + caret and its rows, in order. A file-edit tool's row is its
+ * edit block, whose header is the row (chevron, verb, file); every other tool
+ * is a ToolRunEntryRow.
  */
 export const ToolRunSummary = memo(
   function ToolRunSummary({ tools, live, cwd, rowKey }: ToolRunSummaryProps) {
+  const openKey = rowKey != null ? `run:${rowKey}` : undefined;
   // A singleton run's summary line is a generic phrase ("Ran 1 shell
   // command") — start it expanded so the actual tool name + inline args
   // (in the entry row below) are visible without a click, matching what a
   // lone tool call used to show directly.
-  const [open, setOpen] = useRowOpen(rowKey != null ? `run:${rowKey}` : undefined, true);
+  const [open, setOpen] = useRowOpen(openKey, true);
   const hasError = tools.some((t) => t.result?.isError || t.status === "failed");
-  // A result already arrived, or a terminal status was set — never spin, even
-  // if an adapter's terminal update omitted a fresh `status` field (per ACP's
-  // "only changed fields need to be included", a stale `status:"pending"`
-  // could otherwise outlive an already-arrived result).
-  const isPending = (t: ToolCallEntry) =>
-    t.result ? false : t.status ? t.status === "pending" || t.status === "in_progress" : true;
-  const hasPending = live && tools.some(isPending);
+  const hasPending = live && tools.some(isToolPending);
 
   return (
     <div className="chat-tool-run">
@@ -501,9 +450,13 @@ export const ToolRunSummary = memo(
       </button>
       {open ? (
         <div className="chat-tool-run__body">
-          {tools.map((t) => (
-            <ToolRunEntryRow key={t.id} tool={t} running={!!live && isPending(t)} cwd={cwd} />
-          ))}
+          {tools.map((t) =>
+            isFileEditTool(t) ? (
+              <FileEditTool key={t.id} tool={t} live={live} cwd={cwd} />
+            ) : (
+              <ToolRunEntryRow key={t.id} tool={t} running={!!live && isToolPending(t)} cwd={cwd} />
+            ),
+          )}
         </div>
       ) : null}
     </div>

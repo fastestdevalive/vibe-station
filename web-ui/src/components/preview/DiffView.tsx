@@ -58,6 +58,25 @@ interface DiffViewProps {
    *  once that expansion has committed (see CUJ 1, plan-review addition). */
   revealLine?: number;
   onRevealReady?: () => void;
+  /** Render at most this many diff rows (across all hunks); the caller owns the
+   *  "Show N more lines" affordance. Omitted = no limit. */
+  maxRows?: number;
+  /** Show the raw `@@ -a,b +c,d @@` line above each hunk. Default `true`; chat
+   *  edit blocks pass `false` (the gutter already carries the numbers). Ignored
+   *  when `interactive`, where the line carries the fold caret. */
+  showHunkHeaders?: boolean;
+}
+
+/** Keep the first `max` rows across `hunks`, dropping hunks that end up empty. */
+function limitHunkRows(hunks: DiffHunk[], max: number): DiffHunk[] {
+  const out: DiffHunk[] = [];
+  let left = Math.max(0, max);
+  for (const hunk of hunks) {
+    if (left <= 0) break;
+    out.push(hunk.lines.length <= left ? hunk : { ...hunk, lines: hunk.lines.slice(0, left) });
+    left -= hunk.lines.length;
+  }
+  return out;
 }
 
 interface FlatDiffRow {
@@ -95,6 +114,8 @@ export function DiffView({
   interactive = false,
   revealLine,
   onRevealReady,
+  maxRows,
+  showHunkHeaders = true,
 }: DiffViewProps) {
   // `themeId` (the full 14-way value from the shared store) resolves to the
   // theme's Shiki id via the registry so syntax highlighting follows the theme.
@@ -128,11 +149,12 @@ export function DiffView({
   const shikiLang = pickShikiLang(filePath, hljsLang);
 
   const hunks = useMemo(() => {
-    if (oldText !== undefined || newText !== undefined) {
-      return diffLinesToHunks(oldText ?? "", newText ?? "", oldStart ?? 1, newStart ?? 1);
-    }
-    return previewDiffHunks(diffText, fileContentFallback);
-  }, [diffText, fileContentFallback, oldText, newText, oldStart, newStart]);
+    const all =
+      oldText !== undefined || newText !== undefined
+        ? diffLinesToHunks(oldText ?? "", newText ?? "", oldStart ?? 1, newStart ?? 1)
+        : previewDiffHunks(diffText, fileContentFallback);
+    return maxRows != null ? limitHunkRows(all, maxRows) : all;
+  }, [diffText, fileContentFallback, oldText, newText, oldStart, newStart, maxRows]);
 
   const flatRows = useMemo(() => flattenHunks(hunks), [hunks]);
 
@@ -503,23 +525,25 @@ export function DiffView({
                   onMouseEnter={interactive ? () => onHunkMouseEnter(i) : undefined}
                   onMouseLeave={interactive ? () => onHunkMouseLeave(i) : undefined}
                 >
-                  <div
-                    className="preview-diff-hunk-header"
-                    ref={interactive ? (el) => registerHeaderRef(i, el) : undefined}
-                  >
-                    {interactive ? (
-                      <button
-                        type="button"
-                        className="preview-diff-hunk-caret"
-                        aria-expanded={!collapsed}
-                        aria-label={collapsed ? "Expand hunk" : "Collapse hunk"}
-                        onClick={() => toggleHunk(i)}
-                      >
-                        {collapsed ? "▸" : "▾"}
-                      </button>
-                    ) : null}
-                    <span>{hunk.header}</span>
-                  </div>
+                  {interactive || showHunkHeaders ? (
+                    <div
+                      className="preview-diff-hunk-header"
+                      ref={interactive ? (el) => registerHeaderRef(i, el) : undefined}
+                    >
+                      {interactive ? (
+                        <button
+                          type="button"
+                          className="preview-diff-hunk-caret"
+                          aria-expanded={!collapsed}
+                          aria-label={collapsed ? "Expand hunk" : "Collapse hunk"}
+                          onClick={() => toggleHunk(i)}
+                        >
+                          {collapsed ? "▸" : "▾"}
+                        </button>
+                      ) : null}
+                      <span>{hunk.header}</span>
+                    </div>
+                  ) : null}
                   {collapsed ? (
                     <div className="preview-diff-hunk-collapsed">
                       {`${hunk.header} — ${hunk.lines.length} lines collapsed`}

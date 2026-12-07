@@ -411,11 +411,19 @@ mark.find-hit[data-find-streaming="true"] {
   outline-offset: 1px;
 }
 
-/* Hide normal font overlay cluster when find is open */
+/* While find is open the overlay keeps only Chat options (Find is already open), parked just below the bar so it
+   neither hides nor sits on top of the bar's own buttons. The bar's "..." (hidden on phones) still opens the full
+   cluster as a dropdown. */
 .chat-pane[data-find-open] .chat-font-overlay {
+  top: calc(8px + 44px + 8px);
+  z-index: 12;
+}
+.chat-pane[data-find-open] .chat-font-overlay .chat-find-trigger {
   display: none;
 }
-
+.chat-pane[data-find-open][data-find-more-open] .chat-font-overlay .chat-find-trigger {
+  display: inline-flex;
+}
 /* Show as dropdown under find bar when "..." is pressed */
 .chat-pane[data-find-open][data-find-more-open] .chat-font-overlay {
   display: flex;
@@ -461,6 +469,11 @@ mark.find-hit[data-find-streaming="true"] {
 
 /* Phone-width rule */
 @media (max-width: 640px) {
+  /* Chat options (kept while find is open) sits below the full-bleed 56px bar. */
+  .chat-pane[data-find-open] .chat-font-overlay {
+    top: calc(56px + var(--space-2));
+  }
+
   .fbar-host {
     --find-bar-h: 56px;
     top: 0;
