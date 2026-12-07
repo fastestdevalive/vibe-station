@@ -241,6 +241,91 @@ fn ensure_schema_is_idempotent() {
     ensure_schema(&conn).unwrap();
 }
 
+/// A database from before `nameSource = 'agent'`: the narrow CHECK is widened
+/// once (rows kept, indexes recreated), and re-running is a no-op.
+#[test]
+fn narrow_name_source_check_is_widened_and_rows_kept() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        "CREATE TABLE sessions (
+            id TEXT PRIMARY KEY,
+            worktreeId TEXT,
+            projectId TEXT NOT NULL,
+            isMain INTEGER NOT NULL DEFAULT 0,
+            sortOrder REAL NOT NULL,
+            type TEXT NOT NULL CHECK (type IN ('agent','terminal')),
+            modeId TEXT,
+            name TEXT,
+            nameSource TEXT CHECK (nameSource IN ('auto','user') OR nameSource IS NULL),
+            tmuxName TEXT NOT NULL,
+            useTmux INTEGER NOT NULL,
+            channel TEXT,
+            state TEXT NOT NULL,
+            reason TEXT,
+            lastTransitionAt TEXT NOT NULL,
+            transcriptKind TEXT,
+            transcriptPath TEXT,
+            agentChatId TEXT,
+            modelOverride TEXT,
+            pinnedAt TEXT,
+            initialPrompt TEXT,
+            archivedAt TEXT,
+            handoffSummary TEXT
+        );
+        INSERT INTO sessions
+          (id, projectId, isMain, sortOrder, type, name, nameSource, tmuxName, useTmux, state, lastTransitionAt)
+        VALUES
+          ('s1', 'p1', 0, 0, 'agent', 'placeholder', 'auto', 'pane', 1, 'idle', '2026-01-01T00:00:00.000Z');",
+    )
+    .unwrap();
+    // The narrow CHECK rejects 'agent' before the migration.
+    assert!(conn
+        .execute(
+            "UPDATE sessions SET nameSource = 'agent' WHERE id = 's1'",
+            []
+        )
+        .is_err());
+
+    ensure_schema(&conn).unwrap();
+
+    let (name, source): (String, String) = conn
+        .query_row(
+            "SELECT name, nameSource FROM sessions WHERE id = 's1'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(name, "placeholder", "the row survives the rebuild");
+    assert_eq!(source, "auto");
+
+    conn.execute(
+        "UPDATE sessions SET nameSource = 'agent' WHERE id = 's1'",
+        [],
+    )
+    .unwrap();
+
+    // Idempotent: the second pass does not rebuild again.
+    ensure_schema(&conn).unwrap();
+    let source: String = conn
+        .query_row("SELECT nameSource FROM sessions WHERE id = 's1'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(source, "agent");
+
+    // The indexes are recreated by the rebuild.
+    let mut stmt = conn
+        .prepare("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='sessions'")
+        .unwrap();
+    let indexes: Vec<String> = stmt
+        .query_map([], |r| r.get::<_, String>(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(indexes.iter().any(|i| i == "idx_sessions_worktreeId"));
+    assert!(indexes.iter().any(|i| i == "idx_sessions_projectId"));
+}
+
 #[test]
 fn all_expected_tables_present() {
     let conn = Connection::open_in_memory().unwrap();
@@ -288,4 +373,104 @@ fn account_column_migration_is_idempotent() {
         .filter(|c| *c == "accountId")
         .count();
     assert_eq!(occurrences, 1);
+}
+
+/// Turn a current database back into a pre-`'agent'` one: the real `sessions`
+/// DDL (foreign keys, `isMain` CHECK, every added column) with only the
+/// `nameSource` CHECK narrowed.
+fn narrow_name_source_check(conn: &Connection) {
+    let sql: String = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='sessions'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let narrow = sql
+        .replacen(
+            "nameSource IN ('auto','user','agent')",
+            "nameSource IN ('auto','user')",
+            1,
+        )
+        .replacen("sessions", "sessions_narrow", 1);
+    conn.execute_batch(&format!(
+        "PRAGMA foreign_keys = OFF;
+         {narrow};
+         DROP TABLE sessions;
+         ALTER TABLE sessions_narrow RENAME TO sessions;
+         PRAGMA foreign_keys = ON;"
+    ))
+    .unwrap();
+}
+
+/// The widening rebuild keeps the real table's foreign keys, cascades and
+/// CHECKs, not just its rows.
+#[test]
+fn widening_rebuild_keeps_foreign_keys_and_checks() {
+    let conn = Connection::open_in_memory().unwrap();
+    ensure_schema(&conn).unwrap();
+    narrow_name_source_check(&conn);
+    conn.execute_batch(
+        "INSERT INTO projects (id, absolutePath, prefix, isGit, createdAt)
+           VALUES ('p1', '/tmp/p1', 'p1', 1, '2026-01-01T00:00:00.000Z');
+         INSERT INTO worktrees (id, projectId, branch, createdAt, sortOrder)
+           VALUES ('w1', 'p1', 'main', '2026-01-01T00:00:00.000Z', 0);
+         INSERT INTO sessions
+           (id, worktreeId, projectId, isMain, sortOrder, type, name, nameSource,
+            tmuxName, useTmux, state, lastTransitionAt)
+         VALUES
+           ('s1', 'w1', 'p1', 1, 0, 'agent', 'placeholder', 'auto', 'pane', 1, 'idle',
+            '2026-01-01T00:00:00.000Z');",
+    )
+    .unwrap();
+
+    ensure_schema(&conn).unwrap();
+
+    conn.execute(
+        "UPDATE sessions SET nameSource = 'agent' WHERE id = 's1'",
+        [],
+    )
+    .unwrap();
+    let violations: i64 = conn
+        .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(violations, 0);
+    // The isMain CHECK survived: a main session needs a worktree.
+    assert!(conn
+        .execute(
+            "INSERT INTO sessions (id, projectId, isMain, sortOrder, type, tmuxName, useTmux, state, lastTransitionAt)
+             VALUES ('s2', 'p1', 1, 0, 'agent', 'pane', 1, 'idle', '2026-01-01T00:00:00.000Z')",
+            [],
+        )
+        .is_err());
+    // The worktree cascade survived.
+    conn.execute("DELETE FROM worktrees WHERE id = 'w1'", [])
+        .unwrap();
+    let left: i64 = conn
+        .query_row("SELECT count(*) FROM sessions", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(left, 0);
+}
+
+/// Inside a caller's transaction the rebuild refuses instead of rolling back
+/// the caller's work.
+#[test]
+fn widening_rebuild_refuses_inside_a_transaction() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    ensure_schema(&conn).unwrap();
+    narrow_name_source_check(&conn);
+    let txn = conn.transaction().unwrap();
+    txn.execute_batch(
+        "INSERT INTO projects (id, absolutePath, prefix, isGit, createdAt)
+           VALUES ('p1', '/tmp/p1', 'p1', 1, '2026-01-01T00:00:00.000Z');",
+    )
+    .unwrap();
+    assert!(ensure_schema(&txn).is_err());
+    txn.commit().unwrap();
+    let projects: i64 = conn
+        .query_row("SELECT count(*) FROM projects", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(projects, 1, "the caller's write survives");
 }

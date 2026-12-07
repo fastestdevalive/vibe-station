@@ -239,6 +239,15 @@ async fn main() {
                         die(&err, Some(code));
                     }
                 }
+                AgentCommand::Name { args } => {
+                    let opts = match commands::agent::name::parse_agent_name_options(&args) {
+                        Ok(o) => o,
+                        Err(err) => die(&err, Some(1)),
+                    };
+                    if let Err((err, code)) = commands::agent::name::run_agent_name(opts).await {
+                        die(&err, Some(code));
+                    }
+                }
                 AgentCommand::Send { args } => {
                     let opts = match commands::agent::send::parse_session_send_options(&args) {
                         Ok(o) => o,

@@ -338,8 +338,9 @@ export interface Session {
   pinnedAt?: string | null;
   /** Fractional display-order rank within its scope (worktree, or project's direct sessions). Optional for legacy/test fixtures predating this field. */
   sortOrder?: number;
-  /** How `name` was set — "auto" (heuristic) vs. "user" (explicit rename). Informational/UI only. */
-  nameSource?: "auto" | "user" | null;
+  /** How `name` was set — "auto" (heuristic), "user" (explicit rename) or
+   *  "agent" (set by the agent via `vst agent name`). Informational/UI only. */
+  nameSource?: "auto" | "user" | "agent" | null;
   /** Set once a reset (POST .../reset) archives this session; null/absent ≡ live/normal session. */
   archivedAt?: string | null;
   /** Handoff summary written during a `reset --handoff`. Only ever set on an archived row. */
@@ -2779,3 +2780,23 @@ export type WallpaperErrorCode =
   | "WALLPAPER_UNAVAILABLE"
   | "WALLPAPER_BACKING_OFF"
   | "VALIDATION_ERROR";
+
+/** `POST /api/sessions/:id/self-name` request body.
+ *  Mirrors `SelfNameBody` in `rust/vst-types/src/rest/self_name.rs`. */
+export interface SelfNameBody {
+  name: string;
+}
+
+/** `POST /api/sessions/:id/self-name` success response.
+ *  Mirrors `SelfNameResult` in `rust/vst-types/src/rest/self_name.rs`. */
+export interface SelfNameResult {
+  ok: boolean;
+  /** false ⇒ nothing changed; `reason` says why. */
+  applied: boolean;
+  /** The session name after the call. */
+  name: string | null;
+  /** Set only when the worktree was renamed by THIS call. */
+  worktreeName: string | null;
+  /** Present iff `applied === false`. */
+  reason?: "already_named" | "user_named";
+}
