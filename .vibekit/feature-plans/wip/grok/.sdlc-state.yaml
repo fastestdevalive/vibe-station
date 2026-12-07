@@ -1,0 +1,52 @@
+feature: grok
+
+worktree: /home/parth/.ao/data/worktrees/vibe-station/vibe-station-1
+
+created: 2026-12-05T20:35:00Z
+
+master:
+  prd: skipped
+  plan: complete
+
+current_subfeature: 02-trust-and-history
+
+subfeatures:
+  - id: root
+    origin: planned
+    spawned_from: null
+    mode: verifying
+    last_completed: verify
+    awaiting_phase: review
+    awaiting_artifact: .vibekit/feature-plans/wip/grok/plan-grok.md
+    impl_turn: null
+    phase_chain: [review]
+    superseded_reason: null
+    parked_reason: null
+    handoff: {next_item: null, returned_at: null, verified_by: null}
+    commit: https://github.com/parth-bst/vibe-station/pull/8
+  - id: 01-usage-and-limits
+    origin: requirement-change
+    spawned_from: root
+    mode: done
+    last_completed: review
+    awaiting_phase: null
+    awaiting_artifact: null
+    impl_turn: {phase: 3, of: 3}
+    phase_chain: [verify, review]
+    superseded_reason: null
+    parked_reason: null
+    handoff: {next_item: null, returned_at: null, verified_by: jetson-live-smoke}
+    commit: https://github.com/parth-bst/vibe-station/pull/8
+  - id: 02-trust-and-history
+    origin: bug-bundle
+    spawned_from: root
+    mode: done
+    last_completed: review
+    awaiting_phase: null
+    awaiting_artifact: null
+    impl_turn: null
+    phase_chain: [plan, implement, verify, review]
+    superseded_reason: null
+    parked_reason: null
+    handoff: {next_item: null, returned_at: null, verified_by: isolated-grok-docker-smoke}
+    commit: https://github.com/parth-bst/vibe-station/pull/8

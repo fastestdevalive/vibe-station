@@ -264,6 +264,7 @@ each plugin declares it only by which optional methods it implements:
 | codex | `bridged` | No — but `codex-acp`'s `session/new` sets `sessionId` directly to codex's native `thread_id`, so the native id is trivially recoverable with no separate lookup | `capture_native_chat_id` (trivial: adopts ACP session id verbatim) | `true` (default) | Resumes correctly via `codex resume <id>` |
 | pi | no ACP / no json channel | N/A — no ACP layer exists for pi | not implemented | `true` (default, but meaningless — json channel is never offered for pi) | N/A — terminal only |
 | omp | `identical` | Yes | not implemented | `true` (default) | Resumes correctly via `omp --resume <id>` |
+| grok | `identical` | Yes | not implemented | `true` (default) | ACP `session/new` id matches native store; terminal resumes via `grok -r <id>`; model + `reasoning_effort` from stored `base[effort=level]` (catalog lists synthetic rows — `docs/PLUGINS.md`) |
 
 > **History import for omp:** omp's terminal turns are imported into Rich Chat
 > after a tty→json toggle (`historyImported: true`) by reading its session
@@ -333,6 +334,7 @@ extension); otherwise the message is queued (cancel-and-resend is the ceiling).
 | codex | **Supported** | The `codex-acp` adapter (npm 2.2.2 and the Rust port alike) answers `_session/steering` with `injected` on a running turn and reports `_meta.steering.supported`; the plugin opts in via `supports_mid_turn_steering()` |
 | omp | **Supported, verified omp 18.12.6 (injected + promptRequired)** | Model re-streams the answer so text can appear duplicated |
 | pi | N/A | Terminal only — no Rich Chat channel at all |
+| grok | Not supported | grok 2.0.13 (identity spike baseline): no verified `_session/steering`; queue-only |
 
 **Two gates, both required:** `supportsSteering` (what the CLI *claims* in
 `initialize`) **and** `plugin.supportsMidTurnSteering()` (what we *verified*,

@@ -4476,6 +4476,7 @@ async fn handle_cli_models(
         Some("codex") => vst_types::CliId::Codex,
         Some("pi") => vst_types::CliId::Pi,
         Some("omp") => vst_types::CliId::Omp,
+        Some("grok") => vst_types::CliId::Grok,
         _ => vst_types::CliId::Claude,
     };
     Ok(Json(state.mode_routes.resolve_cli_models(cli_id).await))

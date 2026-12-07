@@ -2148,6 +2148,27 @@ export function createMockApi(seed: MockSeed = {}) {
             action: null,
           },
         },
+        {
+          id: "grok",
+          defaultModel: "",
+          supportsJson: true,
+          supportsTerminalDelivery: false,
+          supportsTerminalComments: false,
+          importsNativeHistory: true,
+          supportsJsonToTerminalResume: true,
+          detected: false,
+          starterBundleNames: ["Generic"],
+          usingFallbackOnly: false,
+          defaultChannel: "json",
+          defaultChannelOverridden: false,
+          installHint: {
+            title: null,
+            why: "Optional agent CLI (Grok Build). Rich Chat uses grok agent stdio ACP.",
+            commands: [{ os: "any", command: "curl -fsSL https://grok.com/install | bash" }],
+            docsUrl: "https://github.com/xai-org/grok-cli",
+            action: null,
+          },
+        },
       ];
       // Account capability flags come from the fixture data (R3: the UI reads
       // `supportsAccounts`/`accountSwitch`/`accountsNote`, never a CLI name).

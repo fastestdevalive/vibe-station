@@ -2,6 +2,7 @@ import { renderHook, waitFor, act } from "@testing-library/react";
 import { describe, expect, it, beforeEach, vi } from "vitest";
 import { createMockApi } from "@/api/mock";
 import type { ApiInstance } from "@/api";
+import { restore, save } from "./chatSnapshotCache";
 import type { Session } from "@/api/types";
 import {
   useServerSync,
@@ -23,6 +24,36 @@ import { useWorkspaceStore, DEFAULT_WORKTREE_LAYOUT } from "./useStore";
 describe("useServerSync — session:updated reconciliation", () => {
   beforeEach(() => {
     useServerStore.setState({ projects: [], worktrees: [], sessions: [], loaded: false });
+  });
+
+  it("reloads the transcript when a terminal switches to Rich Chat", async () => {
+    const api = createMockApi();
+    renderHook(() => useServerSync(api));
+    await waitFor(() => expect(useServerStore.getState().loaded).toBe(true));
+
+    save("sess-main", {
+      events: [{
+        id: "superseded-turn",
+        sessionId: "sess-main",
+        provider: "grok",
+        kind: "user",
+        ts: "2026-01-01T00:00:00.000Z",
+        text: "Rewound in Terminal",
+        logSeq: 1,
+      }],
+      hasMore: false,
+      userTurnIds: new Set(),
+      latestSeq: 1,
+      savedAt: Date.now(),
+    });
+    expect(restore("sess-main")).not.toBeNull();
+
+    act(() => {
+      api.__test.emit({ type: "session:updated", sessionId: "sess-main", channel: "json" });
+    });
+    expect(restore("sess-main")).toBeNull();
+    expect(useServerStore.getState().sessions.find((s) => s.id === "sess-main")?.channel)
+      .toBe("json");
   });
 
   it("applies name and archivedAt from a session:updated event", async () => {

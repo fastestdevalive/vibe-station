@@ -42,6 +42,23 @@ One file per CLI in `rust/vst-agents/src/`:
 | `codex.rs` | codex |
 | `pi.rs` | pi |
 | `omp.rs` | oh-my-pi |
+| `grok/` | Grok Build (`grok`) — Rich Chat + TUI |
+
+### Grok Build — models and reasoning effort
+
+- **Model catalog:** `list_models()` runs `grok models` on the daemon `PATH`,
+  parses bullet lines, then **replaces** each native `grok-*` id with only the
+  Codex-style rows `grok-*[effort=low|medium|high|xhigh|max]` (bare `grok-*`
+  ids are not listed). Routed ids such as `composer-2.5` stay a single row.
+- **Stored shape:** mode default and session override use one string, e.g.
+  `grok-4.6[effort=high]`. Rich Chat splits it into ACP `model` +
+  `reasoning_effort`; the tmux TUI uses `--model` and `--reasoning-effort`.
+- **Validation:** `PATCH …/chat/model` accepts an exact catalog row or a
+  bracket form whose base id is in the catalog and whose effort level is
+  known (`AgentPlugin::model_allowed_in_catalog` on the grok plugin).
+- `AgentPlugin::acp_context_probe` declares the vendor ACP request for measured context usage. Grok supplies its probe and parses the vendor response in its plugin.
+- Grok ACP passes workspace rules as session metadata and launches each connection with `--no-leader`. Terminal uses `--system-prompt-file`, which replaces the vendor prompt and keeps the full workspace instructions out of tmux arguments.
+
 
 `registry.rs` holds `SUPPORTED_CLIS` and `resolve_plugin(cli) -> Box<dyn AgentPlugin>`
 — the single place that maps a `CliId` to a concrete plugin.

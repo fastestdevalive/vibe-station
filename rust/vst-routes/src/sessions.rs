@@ -5521,13 +5521,16 @@ impl SessionRoutes {
                         "Can't verify model '{m}': {err}"
                     )));
                 }
-                if !list.models.contains(m) {
+                if !plugin.model_allowed_in_catalog(m, &list.models) {
                     return Err(ChatRouteError::UnknownModel(format!(
                         "Unknown model '{m}' for {:?}",
                         resolved.mode.cli
                     )));
                 }
-            } else if list.error.is_none() && !list.models.is_empty() && !list.models.contains(m) {
+            } else if list.error.is_none()
+                && !list.models.is_empty()
+                && !plugin.model_allowed_in_catalog(m, &list.models)
+            {
                 return Err(ChatRouteError::UnknownModel(format!(
                     "Unknown model '{m}' for {:?}",
                     resolved.mode.cli
@@ -7115,9 +7118,30 @@ pub async fn spawn_session(opts: &SpawnSessionOpts<'_>) -> Result<Option<String>
             tokio::time::sleep(Duration::from_millis(d)).await;
         }
         if let Some(input) = &composed.post_launch_input {
-            stream.write(input);
-            if composed.post_launch_submit {
-                stream.write("\r");
+            let submit = composed.post_launch_submit;
+            if let Some(probe) = opts.plugin.terminal_launch_readiness() {
+                let input = input.clone();
+                let stream = stream.clone();
+                tokio::spawn(async move {
+                    let screen = || {
+                        if stream.is_exited() {
+                            return None;
+                        }
+                        let output = stream.get_recent_output(8192);
+                        Some(output.rsplit("\x1b[2J").next().unwrap_or(&output).to_owned())
+                    };
+                    if wait_for_launch_prompt(probe, screen).await {
+                        stream.write(&input);
+                        if submit {
+                            stream.write("\r");
+                        }
+                    }
+                });
+            } else {
+                stream.write(input);
+                if submit {
+                    stream.write("\r");
+                }
             }
         }
         // MUST come after post_launch_input, not before: opencode (and
@@ -7192,26 +7216,36 @@ pub async fn spawn_session(opts: &SpawnSessionOpts<'_>) -> Result<Option<String>
         tokio::time::sleep(Duration::from_millis(d)).await;
     }
     if let Some(input) = &composed.post_launch_input {
-        if !opts.tmux.has_session(&opts.session.tmux_name)
-            || pane_is_dead(opts.tmux, &opts.session.tmux_name)
-        {
-            eprintln!(
-                "[spawn] Skipping post-launch prompt for {}: pane {} is gone",
-                opts.session.id, opts.session.tmux_name
-            );
-            return Ok(captured_chat_id);
-        }
-        let _ = opts.tmux.paste_buffer(
-            &vst_proc::tmux::exact_pane(&opts.session.tmux_name),
-            &format!("vst-prompt-{}", opts.session.id),
-            input.as_str(),
-        );
-        if composed.post_launch_submit {
-            let _ = opts.tmux.send_keys(
-                &vst_proc::tmux::exact_pane(&opts.session.tmux_name),
-                "",
-                true,
-            );
+        let target = vst_proc::tmux::exact_pane(&opts.session.tmux_name);
+        let buffer = format!("vst-prompt-{}", opts.session.id);
+        let submit = composed.post_launch_submit;
+        if let Some(probe) = opts.plugin.terminal_launch_readiness() {
+            if let Some(pane) = opts.tmux.pane_id(&target) {
+                let input = input.clone();
+                let tmux = opts.tmux.clone();
+                tokio::spawn(async move {
+                    let screen = || {
+                        if tmux.pane_flags(&pane)?.dead {
+                            return None;
+                        }
+                        tmux.capture_screen(&pane).ok()
+                    };
+                    if wait_for_launch_prompt(probe, screen).await {
+                        paste_launch_prompt(&tmux, &pane, &buffer, &input, submit);
+                    }
+                });
+            }
+        } else {
+            if !opts.tmux.has_session(&opts.session.tmux_name)
+                || pane_is_dead(opts.tmux, &opts.session.tmux_name)
+            {
+                eprintln!(
+                    "[spawn] Skipping post-launch prompt for {}: pane {} is gone",
+                    opts.session.id, opts.session.tmux_name
+                );
+                return Ok(captured_chat_id);
+            }
+            paste_launch_prompt(opts.tmux, &target, &buffer, input, submit);
         }
     }
     // MUST come after post_launch_input, not before, and only when a
@@ -7306,6 +7340,31 @@ async fn await_ready_tmux(
 /// as dead where the answer gates a kill.
 fn pane_is_dead(tmux: &Tmux, name: &str) -> bool {
     tmux.pane_exit_info(name).is_some_and(|i| i.dead)
+}
+
+fn paste_launch_prompt(tmux: &Tmux, target: &str, buffer: &str, input: &str, submit: bool) {
+    if tmux.paste_buffer(target, buffer, input).is_ok() && submit {
+        let _ = tmux.send_keys(target, "", true);
+    }
+}
+
+/// Keep the pane available so the user can answer its trust dialog. Only
+/// deliver the initial task when the original pane explicitly becomes ready.
+async fn wait_for_launch_prompt(
+    probe: fn(&vst_types::PaneSnapshot) -> vst_types::TerminalReadiness,
+    mut screen: impl FnMut() -> Option<String>,
+) -> bool {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
+    while tokio::time::Instant::now() < deadline {
+        let Some(text) = screen() else { return false };
+        if probe(&vst_types::PaneSnapshot { text, ..Default::default() })
+            == vst_types::TerminalReadiness::Ready
+        {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(350)).await;
+    }
+    false
 }
 
 /// Direct-PTY twin of [`await_ready_tmux`]: same wait, same grace, same
@@ -7512,6 +7571,7 @@ fn provider_to_cli(p: NormalizedEventProvider) -> CliId {
         NormalizedEventProvider::Codex => CliId::Codex,
         NormalizedEventProvider::Pi => CliId::Pi,
         NormalizedEventProvider::Omp => CliId::Omp,
+        NormalizedEventProvider::Grok => CliId::Grok,
     }
 }
 

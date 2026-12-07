@@ -672,7 +672,20 @@ impl JsonAgentSession {
                     client_message_id: t.client_message_id.clone(),
                 })
                 .collect(),
-            usage: s.usage.clone(),
+            usage: if self.0.plugin.acp_context_probe().is_some() {
+                s.connection
+                    .as_ref()
+                    .filter(|c| c.is_alive())
+                    .and_then(|c| c.context_snapshot())
+                    .map(|snapshot| {
+                        let mut usage = UsageInfo::default();
+                        usage.total_tokens = snapshot.used;
+                        usage.context_window = Some(snapshot.capacity);
+                        usage
+                    })
+            } else {
+                s.usage.clone()
+            },
             cwd: Some(self.0.cwd.display().to_string()),
             can_steer: Some(self.can_steer_now(&s)),
             commands,
@@ -834,19 +847,31 @@ impl JsonAgentSession {
             // The account's own store, never the daemon env (Decision 6).
             account_dir: self.account_dir(),
         };
-        let result = tokio::task::spawn_blocking(move || importer.import(&req))
+        let result = tokio::task::spawn_blocking(move || importer.read_history(&req))
             .await
-            .ok()?;
+            .ok()??;
 
-        let next_watermark = result.next_watermark;
-        let events = result.events;
+        let next_watermark = result.result.next_watermark;
+        let events = result.result.events;
 
         let opts = vst_store::transcript::ImportOptions {
             cli: cli.clone(),
             cursor: next_watermark,
         };
-        let outcome = self.with_store(|st| Some(st.import_transaction(events, opts)), None)?;
-
+        let outcome = self.with_store(
+            |st| {
+                if st.get_native_watermark() != watermark {
+                    return None;
+                }
+                st.import_reconciled_transaction(
+                    events,
+                    opts,
+                    &result.superseded_turn_ids,
+                    result.dedupe_content,
+                )
+            },
+            None,
+        )?;
         // Rebuild meta so status bar reflects backfilled context.
         self.rebuild_meta_from_transcript();
         self.emit_meta();
@@ -878,25 +903,36 @@ impl JsonAgentSession {
             None => return,
         };
 
+        let seal = importer.seal_with_transcript();
+        let (watermark, recent_turns) = self.with_store(
+            |st| (st.get_native_watermark(), seal.map(|_| st.read_last(1024))),
+            (None, None),
+        );
         let session_id = self.0.state.lock().unwrap().session.id.clone();
         let req = crate::native_history_importer::NativeImportRequest {
             session_id,
             agent_chat_id,
             cwd: cwd.display().to_string(),
-            // `current_cursor()` reads the settled leaf, not the prior watermark.
-            watermark: None,
+            watermark: watermark.as_ref().map(|w| w.cursor.clone()),
             account_dir: self.account_dir(),
         };
 
-        let cursor = match tokio::task::spawn_blocking(move || importer.current_cursor(&req)).await
-        {
-            Ok(Some(c)) => c,
-            // spawn_blocking span failed, or current_cursor() = None (store not found) → no-op.
-            _ => return,
-        };
-
-        let cli = provider_str(self.0.cli);
-        self.with_store(|st| st.set_native_watermark(&cli, &cursor), ());
+        let cursor = tokio::task::spawn_blocking(move || match (seal, recent_turns) {
+            (Some(seal), Some(turns)) => seal(&req, &turns),
+            _ => importer.current_cursor(&req),
+        })
+        .await;
+        if let Ok(Some(cursor)) = cursor {
+            let cli = provider_str(self.0.cli);
+            self.with_store(
+                |st| {
+                    if st.get_native_watermark() == watermark {
+                        st.set_native_watermark(&cli, &cursor);
+                    }
+                },
+                (),
+            );
+        }
     }
 }
 
@@ -1522,6 +1558,7 @@ pub(crate) fn provider_str(p: NormalizedEventProvider) -> String {
         NormalizedEventProvider::Codex => "codex".to_string(),
         NormalizedEventProvider::Pi => "pi".to_string(),
         NormalizedEventProvider::Omp => "omp".to_string(),
+        NormalizedEventProvider::Grok => "grok".to_string(),
     }
 }
 

@@ -13,6 +13,7 @@ use vst_agents::claude::create_claude_plugin;
 use vst_agents::codex::create_codex_plugin;
 use vst_agents::cursor::create_cursor_plugin;
 use vst_agents::home::with_home;
+use vst_agents::grok::create_grok_plugin;
 use vst_agents::omp::create_omp_plugin;
 use vst_agents::opencode::create_opencode_plugin;
 use vst_agents::paths::Paths;
@@ -50,6 +51,7 @@ mod resolution {
         assert_eq!(resolve_plugin(CliId::Agy).name(), "agy");
         assert_eq!(resolve_plugin(CliId::Codex).name(), "codex");
         assert_eq!(resolve_plugin(CliId::Pi).name(), "pi");
+        assert_eq!(resolve_plugin(CliId::Grok).name(), "grok");
     }
 
     #[test]
@@ -1969,6 +1971,39 @@ mod pi_plugin {
         let argv = restore(known, None).await;
         let idx = argv.iter().position(|a| a == "--session-id").unwrap();
         assert_eq!(argv[idx + 1], "established");
+    }
+}
+
+mod grok_plugin {
+    use super::*;
+
+    #[test]
+    fn name_is_grok() {
+        assert_eq!(create_grok_plugin().name(), "grok");
+        assert_eq!(create_grok_plugin().binary_name(), "grok");
+    }
+
+    #[test]
+    fn defaults_to_json_and_supports_acp_without_steering() {
+        let p = create_grok_plugin();
+        assert_eq!(p.default_channel(), Channel::Json);
+        assert!(p.supports_json());
+        assert!(p.supports_acp());
+        assert!(!p.supports_mid_turn_steering());
+        assert!(p.acp_session_id_is_native());
+    }
+
+    #[test]
+    fn model_allowed_accepts_effort_rows_not_bare_grok_base() {
+        let p = create_grok_plugin();
+        let catalog = vec![
+            "grok-4.6[effort=high]".to_string(),
+            "composer-2.5".to_string(),
+        ];
+        assert!(p.model_allowed_in_catalog("grok-4.6[effort=high]", &catalog));
+        assert!(!p.model_allowed_in_catalog("grok-4.6", &catalog));
+        assert!(!p.model_allowed_in_catalog("grok-4.6[effort=medium]", &catalog));
+        assert!(p.model_allowed_in_catalog("composer-2.5", &catalog));
     }
 }
 

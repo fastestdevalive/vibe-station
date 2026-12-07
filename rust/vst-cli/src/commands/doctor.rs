@@ -307,7 +307,7 @@ pub async fn run_doctor() -> Result<(), (String, i32)> {
     }
     all_ok = git_ok && all_ok;
 
-    for bin in ["claude", "cursor", "opencode", "agy", "codex", "pi", "omp"] {
+    for bin in ["claude", "cursor", "opencode", "agy", "codex", "pi", "omp", "grok"] {
         if !check(&format!("{bin} is on PATH"), || which(bin)) {
             print_table_hint(&format!("plugin-{bin}"));
         }

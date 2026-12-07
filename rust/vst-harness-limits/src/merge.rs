@@ -122,6 +122,14 @@ mod tests {
     }
 
     #[test]
+    fn partial_success_replaces_previous_windows() {
+        let prev = ok_result("grok", "old");
+        let mut fresh = ok_result("grok", "new");
+        fresh.windows = vec![window("grok", "plan", Some(42.0), LimitStatus::Ok, "new"), window("grok", "pay_as_you_go", None, LimitStatus::NoData, "new")];
+        assert_eq!(merge_result(Some(&prev), fresh.clone()), fresh);
+    }
+
+    #[test]
     fn error_without_prev_returns_new() {
         let new = LimitsResult {
             harness: "codex".into(),
