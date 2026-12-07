@@ -36,10 +36,34 @@ pub struct NativeImportResult {
     pub next_watermark: String,
 }
 
+/// A complete read can supersede specific previously imported native turns.
+pub struct NativeHistoryChange {
+    pub result: NativeImportResult,
+    pub superseded_turn_ids: Vec<String>,
+    pub dedupe_content: bool,
+}
+
+pub type SealNativeHistory = fn(&NativeImportRequest, &[NormalizedEvent]) -> Option<String>;
+
 /// Per-CLI at-rest adapter.
 pub trait NativeHistoryImporter: Send + Sync {
     fn cli(&self) -> &'static str;
     fn import(&self, req: &NativeImportRequest) -> NativeImportResult;
+    /// Return None when the native history is unavailable.
+    fn read_history(&self, req: &NativeImportRequest) -> Option<NativeHistoryChange> {
+        Some(NativeHistoryChange {
+            result: self.import(req),
+            superseded_turn_ids: Vec::new(),
+            dedupe_content: true,
+        })
+    }
+
+    /// Some stores can replace earlier turns. Associate their sealed turns with
+    /// existing transcript rows when the correspondence can be established.
+    fn seal_with_transcript(&self) -> Option<SealNativeHistory> {
+        None
+    }
+
     /// The native cursor sealing the watermark at the CURRENT end of the store,
     /// without importing (Decision 9: json→tty seals so ACP-written turns are never
     /// re-imported). Default `None` = no seal (plugins without an importer, and

@@ -875,6 +875,22 @@ impl TranscriptStore {
         events: Vec<NormalizedEvent>,
         opts: ImportOptions,
     ) -> ImportOutcome {
+        let cursor = opts.cursor.clone();
+        self.import_reconciled_transaction(events, opts, &[], true).unwrap_or(ImportOutcome {
+            imported: 0,
+            turns_imported: 0,
+            turns_skipped: 0,
+            cursor,
+        })
+    }
+
+    pub fn import_reconciled_transaction(
+        &mut self,
+        events: Vec<NormalizedEvent>,
+        opts: ImportOptions,
+        superseded: &[String],
+        dedupe_content: bool,
+    ) -> Option<ImportOutcome> {
         let mut existing_turn_ids: std::collections::HashSet<String> = (|| -> rusqlite::Result<Vec<String>> {
             let mut stmt = self.conn.prepare(
                 "SELECT DISTINCT turn_id AS t FROM message WHERE session_id = ?1 AND turn_id IS NOT NULL",
@@ -983,6 +999,12 @@ impl TranscriptStore {
 
         let result = (|| -> rusqlite::Result<()> {
             let txn = self.conn.transaction()?;
+            crate::turn_outline::supersede_imported_turns(
+                &txn,
+                &mut self.outline,
+                &self.session_id,
+                superseded,
+            )?;
             for (turn_id, group_events) in &groups {
                 let has_tools = group_events
                     .iter()
@@ -1001,7 +1023,8 @@ impl TranscriptStore {
                     .filter(|e| e.kind == NormalizedEventKind::ToolUse)
                     .filter_map(|e| e.tool_id.as_deref())
                     .any(|id| existing_tool_ids.contains(id));
-                let dup_by_content = fp.as_ref().is_some_and(|f| existing_fps.contains(f));
+                let dup_by_content = dedupe_content
+                    && fp.as_ref().is_some_and(|f| existing_fps.contains(f));
                 if dup_by_turn || dup_by_tool || dup_by_content {
                     turns_skipped += 1;
                     continue;
@@ -1057,24 +1080,24 @@ impl TranscriptStore {
                     "[native-import] rollback for session={}: {e}",
                     self.session_id
                 );
+                return None;
             }
         }
 
         tracing::info!(
-            "[native-import] session={} cli={} turnsImported={} turnsSkipped={} events={} cursor={}",
+            "[native-import] session={} cli={} turnsImported={} turnsSkipped={} events={}",
             self.session_id,
             opts.cli,
             turns_imported,
             turns_skipped,
-            imported,
-            opts.cursor
+            imported
         );
-        ImportOutcome {
+        Some(ImportOutcome {
             imported,
             turns_imported,
             turns_skipped,
             cursor: opts.cursor,
-        }
+        })
     }
 
     /// The persisted native cursor watermark, if any.

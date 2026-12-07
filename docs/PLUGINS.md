@@ -44,6 +44,23 @@ One file per CLI in `rust/vst-agents/src/`:
 | `codex.rs` | codex |
 | `pi.rs` | pi |
 | `omp.rs` | oh-my-pi |
+| `grok/` | Grok Build (`grok`) — Rich Chat + TUI |
+
+### Grok Build — models and reasoning effort
+
+- **Model catalog:** `list_models()` runs `grok models` on the daemon `PATH`,
+  parses bullet lines, then **replaces** each native `grok-*` id with only the
+  Codex-style rows `grok-*[effort=low|medium|high|xhigh|max]` (bare `grok-*`
+  ids are not listed). Routed ids such as `composer-2.5` stay a single row.
+- **Stored shape:** mode default and session override use one string, e.g.
+  `grok-4.6[effort=high]`. Rich Chat splits it into ACP `model` +
+  `reasoning_effort`; the tmux TUI uses `--model` and `--reasoning-effort`.
+- **Validation:** `PATCH …/chat/model` accepts an exact catalog row or a
+  bracket form whose base id is in the catalog and whose effort level is
+  known (`AgentPlugin::model_allowed_in_catalog` on the grok plugin).
+- `AgentPlugin::acp_context_probe` declares the vendor ACP request for measured context usage. Grok supplies its probe and parses the vendor response in its plugin.
+- Grok ACP passes workspace rules as session metadata and launches each connection with `--no-leader`. Terminal uses `--system-prompt-file`, which replaces the vendor prompt and keeps the full workspace instructions out of tmux arguments.
+
 
 `registry.rs` holds `SUPPORTED_CLIS` and `resolve_plugin(cli) -> Box<dyn AgentPlugin>`
 — the single place that maps a `CliId` to a concrete plugin.
@@ -202,6 +219,8 @@ Keep CLI-specific behavior in the plugin. See [the boundary and Rust example](#t
 | `supports_json_to_terminal_resume()` | optional | Cursor returns `false` because its ACP history cannot resume in Terminal. The UI warns before a fresh conversation. |
 | `acp_session_id_is_native()` | optional (default `false`) | Omp and agy declare that the ACP ID is their native resume ID. A tty→json toggle may clear a stale ACP ID. See [reconnect precedence](agent-guide/views/rich-chat.md#chat-api--harness-connection). |
 | `native_history_importer()` | optional (default `None`) | Import the harness's native history. With `None`, the toggle reports `historyImported:false` and the UI warns. |
+| `model_allowed_in_catalog()` | optional | Accepts a stored model selection against the advertised catalog, including plugin-defined model variants |
+| `acp_context_probe()` | optional (default `None`) | Declares the vendor ACP probe used to read measured session context usage |
 | `acp_ext_notification_event(method, params)` | optional (default `None`) | Turns an ACP ext notification for the current session into a persisted, never-rendered `task_signal` row (claude: raw SDK `task_*` messages, opted into via `acp_meta` `emitRawSDKMessages`); vendor parsing in the harness's one task file. **Never declare `_meta.jetbrains.air` in `initialize`**: it flips the claude adapter into AIR-client mode, which rewrites every tool-call shape we normalize |
 | `task_observations(ev)` | optional (default empty) | Background-task tray (`vst-tasks`): pure, tolerant `Vec<TaskObservation>` from ONE persisted `NormalizedEvent`'s stored fields only (so a transcript rebuild equals live observation). Unstable vendor parsing lives in one file per harness (claude: `claude_tasks.rs`); default empty hides the tray. Claude also supplies an enrich hook copying `_meta.claudeCode.parentToolUseId` onto `parent_tool_use_id`, returns `TurnSettled` from a `Result` row (its adapter holds a turn open until background subagents settle), and maps `task_signal` rows (see `acp_ext_notification_event`) to `Confirmed`/`Ended` — structured state that beats the OS liveness probe |
 | `terminal_delivery()` | optional (default `None`) | `Some(TerminalDeliveryCaps)` once this CLI's terminal readiness probe is proven: enables Terminal scheduling / sends to a tmux agent (`settle_ms`, `multiline_ok`, `raw_lf`). `None` ⇒ "Scheduling isn't supported for this agent yet" (`rust/vst-agents/src/plugin.rs`) |

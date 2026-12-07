@@ -12,6 +12,8 @@
 use tokio_util::sync::CancellationToken;
 use vst_types::{LifecycleState, NormalizedEvent, NormalizedEventKind, TurnState};
 
+use crate::acp_transport::AcpTransport;
+
 use super::{JsonAgentSession, QueuedTurn};
 use crate::json_agent_chat::{
     BACKGROUND_REASON, BACKGROUND_TURN_ENDED_REASON, SUBAGENT_NOTICE_REASON,
@@ -386,6 +388,15 @@ impl JsonAgentSession {
                     if cancel.is_cancelled() { break; }
                     if ev.kind == NormalizedEventKind::Result {
                         saw_result = true;
+                        let conn = self.0.state.lock().unwrap().connection.clone();
+                        if let (Some(probe), Some(conn)) = (self.0.plugin.acp_context_probe(), conn) {
+                            if let Some(id) = conn.current_session_id() {
+                                tokio::select! {
+                                    _ = cancel.cancelled() => {},
+                                    _ = conn.refresh_context(probe, &id) => {},
+                                }
+                            }
+                        }
                     }
                     ev.turn_id = Some(turn.turn_id.clone());
                     ev.session_id = self.0.state.lock().unwrap().session.id.clone();

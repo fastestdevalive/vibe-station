@@ -732,6 +732,13 @@ impl Tmux {
         .and_then(|out| parse_pane_flags(&out))
     }
 
+    /// Get the stable pane target so deferred input cannot reach its replacement.
+    pub fn pane_id(&self, target: &str) -> Option<String> {
+        self.run(&["display-message", "-p", "-t", target, "#{pane_id}"])
+            .ok()
+            .filter(|id| id.starts_with('%'))
+    }
+
     /// The visible screen of `target` exactly as tmux prints it (`capture-pane
     /// -p`, no scrollback, stdout NOT trimmed): leading blank rows are kept so
     /// line indices match [`pane_cursor`](Self::pane_cursor)'s row.
