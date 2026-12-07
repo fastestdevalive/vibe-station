@@ -1212,6 +1212,7 @@ pub fn router_from_state(state: AppState) -> Router {
         .merge(crate::review_routes::routes())
         // Draft text (thin handlers in draft_text/routes.rs)
         .merge(crate::draft_text::routes::routes())
+        .merge(crate::voice::routes())
         .merge(crate::dashboard_grouping::routes::routes())
         .merge(crate::dashboard_layout::routes::routes())
         // `/api/health` alias for the web UI's restart poll (auth-exempt).

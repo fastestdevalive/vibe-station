@@ -1167,3 +1167,47 @@ async fn tauri_token_is_refused_off_machine_but_works_on_loopback() {
     assert_ne!(resp.status(), StatusCode::FORBIDDEN);
     assert_ne!(resp.status(), StatusCode::UNAUTHORIZED);
 }
+
+#[tokio::test]
+async fn voice_routes_require_auth_and_csrf() {
+    let tmp = tempdir().unwrap();
+    let auth = AuthState::new("super-secret-token", 0);
+    let token = mint_token(TokenScope::Browser, &auth, None);
+    let router = build_app(make_opts(tmp.path(), Some(auth), false));
+    let request = |cookie: bool, csrf: bool| {
+        let mut b = Request::builder()
+            .method("POST")
+            .uri("/api/voice/speak")
+            .header("host", "localhost:7421")
+            .header("content-type", "application/json");
+        if cookie {
+            b = b.header("cookie", format!("vst-session={token}"));
+        }
+        if csrf {
+            b = b.header("x-vst-csrf", "1");
+        }
+        b.body(axum::body::Body::from(r#"{"text":"hello"}"#))
+            .unwrap()
+    };
+    assert_eq!(
+        router
+            .clone()
+            .oneshot(request(false, false))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        router
+            .clone()
+            .oneshot(request(true, false))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+    let status = router.oneshot(request(true, true)).await.unwrap().status();
+    assert_ne!(status, StatusCode::UNAUTHORIZED);
+    assert_ne!(status, StatusCode::FORBIDDEN);
+}

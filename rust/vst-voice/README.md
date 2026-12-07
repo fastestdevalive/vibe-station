@@ -23,3 +23,16 @@ This manifest explicitly opts into offline Moonshine v1 Tiny INT8 and Silero v5 
 
 - Set `VST_VOICE_PIPER_MANIFEST=vst-voice/data/piper-dev.toml` alongside the recognizer manifest to enable `POST /voice/speak`. The request is `{"text":"Done. This needs you."}` and the response is mono PCM16 WAVE. Input is limited to 512 UTF-8 bytes.
 - Keep `VST_VOICE_MANIFEST=vst-voice/data/models.toml` to try the development Moonshine Tiny v1 model with Piper.
+
+## Enable the Rich Chat composer
+
+Start the sidecar on a fixed loopback port using the command above. Set
+`VST_VOICE_PORT=7422` in the daemon's launch environment and restart the daemon.
+The daemon forwards authenticated requests from `/api/voice` to that fixed port.
+In Rich Chat, use **Record voice** and **Stop recording** to append a transcript
+to the current draft. Edit or send it using the ordinary composer controls.
+
+The interim browser flow uploads a complete recording as 16 kHz mono PCM after
+recording stops. It needs microphone permission on localhost or HTTPS. On
+desktop, Ctrl/Cmd+Shift+V toggles recording while the composer has focus.
+**Play status** requests audio from the sidecar when Piper is configured.

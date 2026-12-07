@@ -25,6 +25,7 @@ pub mod server;
 pub mod stale;
 pub mod update;
 pub mod version;
+pub mod voice;
 pub mod wallpaper_routes;
 
 pub use agy_stream_acp_cmd::run_agy_stream_acp;

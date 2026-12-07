@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { Clock } from "lucide-react";
+import { Clock, Mic, Square, Volume2 } from "lucide-react";
+import { useVoicePlayback } from "./voice/useVoicePlayback";
+import { useVoiceDraft } from "./voice/useVoiceDraft";
 import type { ApiInstance } from "@/api";
 import type { Attachment, Command, UsageInfo } from "@/api/types";
 import { useAttachmentDrafts } from "@/hooks/useAttachmentDrafts";
@@ -191,6 +193,25 @@ export function Composer({
     return () => window.removeEventListener(COMPOSER_DRAFT_EXTERNAL_EVENT, onExternal);
   }, [sessionId]);
 
+  const voice = useVoiceDraft(sessionId, !!disabled, (transcript) => {
+    internalEditorRef.current?.appendText(transcript);
+  });
+  const playback = useVoicePlayback(sessionId);
+  const { ready: voiceReady, toggle: toggleVoice } = voice;
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!root) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey &&
+          event.key.toLowerCase() === "v" && voiceReady && !disabled) {
+        event.preventDefault();
+        if (!event.repeat) void toggleVoice();
+      }
+    };
+    root.addEventListener("keydown", onKeyDown);
+    return () => root.removeEventListener("keydown", onKeyDown);
+  }, [voiceReady, toggleVoice, disabled]);
+
   const hasAnyContent = hasContent || readyAttachments.length > 0 || hasReview;
   const sendStop = sendStopState({
     busy: !!busy,
@@ -333,9 +354,12 @@ export function Composer({
       onRemoveAttachment={removeDraft}
       extraChips={hasReview ? <ReviewChip review={review} /> : undefined}
       error={
-        error || review.error ? (
+        error || review.error || voice.error || playback.error || voice.capped ? (
           <>
             {error}
+            {voice.error ? <span role="alert">{voice.error}</span> : null}
+            {playback.error ? <span role="alert">{playback.error}</span> : null}
+            {voice.capped ? <span role="status">Recording limit reached. Stop recording to transcribe.</span> : null}
             {review.error ? <span role="alert">{review.error}</span> : null}
           </>
         ) : undefined
@@ -371,6 +395,31 @@ export function Composer({
       toolbarEnd={
         <>
           {accountControl}
+          {voice.ready ? (
+            <>
+              <button
+                type="button"
+                className="chat-composer__schedule-btn chat-composer__voice-btn"
+                aria-label={voice.phase === "recording" ? "Stop recording" : "Record voice"}
+                aria-keyshortcuts="Control+Shift+V Meta+Shift+V"
+                aria-pressed={voice.phase === "recording"}
+                title={voice.phase === "recording" ? "Stop recording" : "Record voice"}
+                disabled={disabled || voice.phase === "transcribing"}
+                onClick={() => void voice.toggle()}
+              >
+                {voice.phase === "recording" ? <Square size={16} /> : <Mic size={16} />}
+              </button>
+              <button
+                type="button"
+                className="chat-composer__schedule-btn"
+                aria-label="Play status"
+                title="Play status"
+                onClick={() => void playback.play(statusLabel || (busy ? "Working" : "Ready"))}
+              >
+                <Volume2 size={14} />
+              </button>
+            </>
+          ) : null}
           {statusLabel ? (
             <span className="chat-composer__state-label" role="status">
               {statusLabel}

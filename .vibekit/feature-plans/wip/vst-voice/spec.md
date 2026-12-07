@@ -2,6 +2,9 @@
 
 ## Browser and sidecar, v1
 
+- The browser calls the daemon under `/api/voice`; the daemon forwards the three HTTP operations below to the configured loopback sidecar under `/voice`.
+- Moonshine Tiny v1 INT8 is approved for interim composer testing. Its HTTP path returns the final draft after recording stops.
+
 | Endpoint | Contract |
 |---|---|
 | GET /voice/health | JSON with `ok` and `models_loaded` booleans and opaque `manifest_id` string. Both booleans must be true before recording. |
@@ -55,3 +58,11 @@
 
 - A second Tiny v1 run took 64 ms and substituted “filling” for “failing” on a newly synthesized command. The long recording took 886 ms with 3 edits and preserved its final words.
 - Keep Moonshine Tiny v1 available for development. Zipformer work is deferred. The production streaming ONNX export, project hotwords and browser streaming remain open.
+
+
+## Phase 3 interim verification
+
+- The daemon forwards the three HTTP endpoints only when `VST_VOICE_PORT` is set. It uses a literal loopback destination, bounded bodies and timeouts, and rejects redirects and unexpected content types.
+- Tests verify cookie authentication and CSRF on the daemon API, and response validation against a loopback mock sidecar.
+- Chromium used a fake microphone and a fixture transcript to verify the composer’s PCM upload, keyboard shortcut, editable draft and manual send.
+- Physical phone browsers, streaming Opus, standalone inference and production hotwords remain pending.

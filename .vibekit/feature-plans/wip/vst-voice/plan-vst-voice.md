@@ -98,7 +98,7 @@ flowchart LR
 
 1. Keep audio and ONNX inference in a local sidecar. The daemon owns authentication and draft sync.
 2. Keep the final composer draft editable. Partial text is recording feedback.
-3. Use one model manifest per deployment. The verified Tiny v1 manifest is a development aid.
+3. Use Moonshine Tiny v1 INT8 as the approved interim backend for Phase 3. Keep the production streaming model decision open.
 4. Keep phone thin-client mode as the first browser path. Evaluate the standalone worker behind explicit opt-in.
 5. Keep Tailscale Serve and relay testing in hardening.
 
@@ -141,14 +141,18 @@ flowchart LR
 
 ### Phase 3 — Composer and phone
 
-- [ ] **3.1** Mount authenticated same-origin forwarding and reuse existing draft sync.
-- [ ] **3.2** Add accessible push-to-talk, recording feedback and editable draft insertion.
-- [ ] **3.3** Add thin-client Opus streaming, playback and optional re-transcription.
+- The approved interim flow records and uploads a complete utterance; native streaming remains a separate acceptance item.
+
+- [x] **3.1** Mount authenticated same-origin forwarding and reuse existing draft sync.
+- [x] **3.2** Add accessible push-to-talk, recording feedback and editable draft insertion.
+- [x] **3.3a** Add manual Piper status playback in Rich Chat.
+- [ ] **3.3b** Add thin-client Opus streaming and optional re-transcription.
 - [ ] **3.4** Validate an opt-in standalone worker with the same ONNX weights and OPFS cache.
 
 **Verify Phase 3**
 
-- [ ] **3.T1** Verify launch, permissions, editing and manual send on desktop and phone browsers.
+- [x] **3.T1a** Verify the desktop Chromium composer with a fake microphone and a fixture transcript, and test daemon auth and CSRF.
+- [ ] **3.T1b** Verify recording and playback on physical phone browsers.
 - [ ] **3.T2** Measure mobile memory, prove thin-client model downloads are zero and test cached standalone inference.
 
 ### Phase 4 — Network and model swaps
@@ -183,5 +187,5 @@ flowchart LR
 | `rust/vst-voice/data/models.toml` | New | 1.3 | Pin the development-only Tiny INT8 and Silero artifacts. |
 | `rust/vst-voice/src/onnx.rs` | New | 1.3, 2.2 | Own recognizer and VAD state and serialize inference. |
 | `rust/vst-voice/src/tts.rs`, `rust/vst-voice/data/piper-dev.toml` | New | 2.2a | Verify and synthesize short status messages. |
-| `rust/vst-daemon/src/server.rs` | Modified | 3.1 | Mount the future voice forwarding routes through existing auth. |
-| `web-ui/src/components/chat/Composer.tsx` | Modified | 3.2 | Mount the future voice draft controls. |
+| `rust/vst-daemon/src/server.rs`, `rust/vst-daemon/src/voice.rs` | Modified / New | 3.1 | Mount bounded loopback forwarding through existing auth. |
+| `web-ui/src/components/chat/Composer.tsx`, `web-ui/src/components/chat/voice/` | Modified / New | 3.2, 3.3a | Mount voice controls and manage microphone, draft and playback state. |
