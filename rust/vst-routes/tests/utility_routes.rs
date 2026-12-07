@@ -301,6 +301,7 @@ async fn test_settings_get_patch_and_validation() {
             last_mode_id: None,
             default_channel_by_cli: None,
             file_scroll_map: None,
+            compact_tool_blocks: None,
         })
         .await
         .unwrap_err();
@@ -324,6 +325,7 @@ async fn test_settings_get_patch_and_validation() {
             last_mode_id: None,
             default_channel_by_cli: None,
             file_scroll_map: None,
+            compact_tool_blocks: None,
         })
         .await
         .unwrap_err();
@@ -367,6 +369,7 @@ async fn test_settings_get_patch_and_validation() {
             last_mode_id: Some("mode-x".into()),
             default_channel_by_cli: None,
             file_scroll_map: None,
+            compact_tool_blocks: None,
         })
         .await
         .unwrap();
@@ -444,6 +447,7 @@ async fn test_settings_theme_markdown_validation_and_broadcast() {
             last_mode_id: None,
             default_channel_by_cli: None,
             file_scroll_map: None,
+            compact_tool_blocks: None,
         })
         .await
         .unwrap_err();
@@ -501,6 +505,7 @@ async fn test_settings_theme_markdown_validation_and_broadcast() {
             last_mode_id: None,
             default_channel_by_cli: None,
             file_scroll_map: None,
+            compact_tool_blocks: None,
         })
         .await
         .unwrap();
@@ -517,7 +522,7 @@ async fn test_settings_theme_markdown_validation_and_broadcast() {
         ServerMessage::SettingsThemeUpdated {
             theme_id,
             markdown_style,
-            file_scroll_map: _,
+            ..
         } => {
             assert_eq!(theme_id, Some("dracula".into()));
             assert_eq!(markdown_style, Some(style));
@@ -539,6 +544,7 @@ async fn test_settings_theme_markdown_validation_and_broadcast() {
             last_mode_id: None,
             default_channel_by_cli: None,
             file_scroll_map: None,
+            compact_tool_blocks: None,
         })
         .await
         .unwrap();
@@ -581,6 +587,7 @@ async fn test_settings_theme_markdown_validation_and_broadcast() {
             last_mode_id: None,
             default_channel_by_cli: None,
             file_scroll_map: None,
+            compact_tool_blocks: None,
         })
         .await
         .unwrap();
@@ -604,6 +611,7 @@ fn baseline_patch() -> PatchSettingsBody {
         last_mode_id: None,
         default_channel_by_cli: None,
         file_scroll_map: None,
+        compact_tool_blocks: None,
     }
 }
 
@@ -659,6 +667,50 @@ async fn file_scroll_map_defaults_persists_and_tolerates_bogus() {
 
     let bogus_read = routes.get_settings().await;
     assert_eq!(bogus_read.file_scroll_map, Some(FileScrollMap::Minimap));
+}
+
+#[tokio::test]
+async fn compact_tool_blocks_persists() {
+    let tmp = tempdir().unwrap();
+    let broadcaster = Broadcaster::new(16);
+    let mut rx = broadcaster.subscribe();
+    let paths = Paths::with_home(tmp.path().join(".vibe-station"));
+    let routes = SettingsRoutes::new(paths.clone(), broadcaster);
+
+    let s = routes.get_settings().await;
+    assert_eq!(s.compact_tool_blocks, Some(false));
+
+    let res = routes
+        .patch_settings(PatchSettingsBody {
+            compact_tool_blocks: Some(true),
+            ..baseline_patch()
+        })
+        .await
+        .unwrap();
+    assert!(res.ok);
+
+    let updated = routes.get_settings().await;
+    assert_eq!(updated.compact_tool_blocks, Some(true));
+
+    let ev = rx.try_recv().unwrap();
+    let msg = vst_ws::broadcaster::server_event_to_message(ev);
+    match msg {
+        vst_types::ws::ServerMessage::SettingsThemeUpdated {
+            compact_tool_blocks,
+            ..
+        } => {
+            assert_eq!(compact_tool_blocks, Some(true));
+        }
+        other => panic!("expected settings:updated, got {:?}", other),
+    }
+
+    let cfg_path = paths.vst_home().join("config.json");
+    let raw: serde_json::Value =
+        serde_json::from_str(&tokio::fs::read_to_string(&cfg_path).await.unwrap()).unwrap();
+    assert_eq!(
+        raw.get("compactToolBlocks").and_then(|v| v.as_bool()),
+        Some(true)
+    );
 }
 
 #[tokio::test]
