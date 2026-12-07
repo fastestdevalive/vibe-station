@@ -20,66 +20,63 @@ function win(over: Partial<LimitWindow> = {}): LimitWindow {
 const NOW = new Date("2026-01-01T00:00:00Z").getTime();
 
 describe("LimitChip", () => {
-  it("renders percent, cadence badge, imminent countdown and an accessible label", () => {
+  it("renders percent, cadence tag, linear meter, countdown and an accessible label", () => {
     const w = win({ usedPct: 42, resetsAt: new Date(NOW + 130 * 60 * 1000).toISOString() });
-    render(<LimitChip harness="claude" window={w} nowMs={NOW} variant="bar" />);
+    render(<LimitChip harness="claude" window={w} nowMs={NOW} />);
     expect(screen.getByText("42%")).toBeInTheDocument();
     expect(screen.getByText("hr")).toBeInTheDocument();
     expect(screen.getByText("↻ 2h 10m")).toBeInTheDocument();
+    const btn = screen.getByRole("button");
+    expect(btn.querySelector(".limit-chip__ring")).toBeNull();
+    expect(btn.querySelector<HTMLElement>(".limit-chip__meter-fill")?.style.width).toBe("42%");
     const label = screen.getByRole("button").getAttribute("aria-label") ?? "";
     expect(label).toContain("Claude");
     expect(label).toContain("42 percent");
     expect(label).toContain("resets");
   });
 
-  it("renders 'used' suffix in row variant but omits it in bar variant", () => {
-    const w = win({ usedPct: 42 });
-    const { unmount } = render(<LimitChip harness="claude" window={w} nowMs={NOW} variant="row" />);
-    expect(screen.getByText("42% used")).toBeInTheDocument();
+  it("shows the countdown for a far-off reset too, and none once it has reset", () => {
+    const far = win({ usedPct: 10, resetsAt: new Date(NOW + 3 * 24 * 60 * 60 * 1000).toISOString() });
+    const { unmount } = render(<LimitChip harness="claude" window={far} nowMs={NOW} />);
+    expect(screen.getByText("↻ 3d")).toBeInTheDocument();
     unmount();
-    render(<LimitChip harness="claude" window={w} nowMs={NOW} variant="bar" />);
-    expect(screen.getByText("42%")).toBeInTheDocument();
-    expect(screen.queryByText("42% used")).not.toBeInTheDocument();
-  });
-
-  it("does not append 'used' when row variant is in reset state", () => {
-    const w = win({ usedPct: 42, resetsAt: new Date(NOW - 1000).toISOString() });
-    render(<LimitChip harness="claude" window={w} nowMs={NOW} variant="row" />);
+    const past = win({ usedPct: 42, resetsAt: new Date(NOW - 1000).toISOString() });
+    render(<LimitChip harness="claude" window={past} nowMs={NOW} />);
     expect(screen.getByText("reset")).toBeInTheDocument();
-    expect(screen.queryByText("reset used")).not.toBeInTheDocument();
+    expect(document.querySelector(".limit-chip__countdown")).toBeNull();
   });
 
   it("tooltip shows a real countdown, not a bogus huge one", () => {
     const w = win({ resetsAt: new Date(NOW + 130 * 60 * 1000).toISOString() });
-    render(<LimitChip harness="claude" window={w} nowMs={NOW} variant="bar" />);
+    render(<LimitChip harness="claude" window={w} nowMs={NOW} />);
     expect(screen.getByRole("button").getAttribute("title")).toBe("Resets in 2h 10m");
   });
 
   it("keeps the cadence visible for a known window with no data", () => {
     const w = win({ usedPct: null, status: "error" });
-    render(<LimitChip harness="claude" window={w} nowMs={NOW} variant="bar" />);
+    render(<LimitChip harness="claude" window={w} nowMs={NOW} />);
     expect(screen.getByText("hr")).toBeInTheDocument();
   });
 
   it("derives the cadence from the slot's window id when there is no window", () => {
-    render(<LimitChip harness="claude" window={undefined} fallbackWindowId="seven_day" nowMs={NOW} variant="bar" />);
+    render(<LimitChip harness="claude" window={undefined} fallbackWindowId="seven_day" nowMs={NOW} />);
     expect(screen.getByText("wk")).toBeInTheDocument();
   });
 
   it("shows — and never 0% for an undefined window", () => {
-    render(<LimitChip harness="claude" window={undefined} nowMs={NOW} variant="bar" />);
+    render(<LimitChip harness="claude" window={undefined} nowMs={NOW} />);
     expect(screen.getByText("—")).toBeInTheDocument();
     expect(screen.queryByText("0%")).not.toBeInTheDocument();
   });
 
   it("shows a warn glyph and class at 95%", () => {
-    render(<LimitChip harness="claude" window={win({ usedPct: 95 })} nowMs={NOW} variant="bar" />);
+    render(<LimitChip harness="claude" window={win({ usedPct: 95 })} nowMs={NOW} />);
     expect(screen.getByText("!")).toBeInTheDocument();
     expect(screen.getByRole("button").className).toContain("limit-chip--warn");
   });
 
   it("reports limit reached and uses the limit class at 100%", () => {
-    render(<LimitChip harness="claude" window={win({ usedPct: 100 })} nowMs={NOW} variant="bar" />);
+    render(<LimitChip harness="claude" window={win({ usedPct: 100 })} nowMs={NOW} />);
     const label = screen.getByRole("button").getAttribute("aria-label") ?? "";
     expect(label).toContain("limit reached");
     expect(screen.getByRole("button").className).toContain("limit-chip--limit");
@@ -87,14 +84,14 @@ describe("LimitChip", () => {
 
   it("shows reset when resetsAt is in the past", () => {
     const w = win({ usedPct: 42, resetsAt: new Date(NOW - 1000).toISOString() });
-    render(<LimitChip harness="claude" window={w} nowMs={NOW} variant="bar" />);
+    render(<LimitChip harness="claude" window={w} nowMs={NOW} />);
     expect(screen.getByText("reset")).toBeInTheDocument();
   });
 
   it("dims and notes as-of when the value is stale", () => {
     const staleAsOf = new Date(NOW - 31 * 60 * 1000).toISOString();
     const w = win({ usedPct: 42, asOf: staleAsOf });
-    render(<LimitChip harness="claude" window={w} nowMs={NOW} variant="bar" />);
+    render(<LimitChip harness="claude" window={w} nowMs={NOW} />);
     const btn = screen.getByRole("button");
     expect(btn.className).toContain("limit-chip--dim");
     expect(btn.getAttribute("title") ?? "").toContain("as of");
@@ -102,7 +99,7 @@ describe("LimitChip", () => {
 
   it("names a scoped meter and shows dollars for a dollar bucket in the tooltip and aria label", () => {
     const fable = win({ windowId: "seven_day:model:fable", cadenceMinutes: 10080, usedPct: 83, label: "Fable" });
-    const { unmount } = render(<LimitChip harness="claude" window={fable} nowMs={NOW} variant="bar" />);
+    const { unmount } = render(<LimitChip harness="claude" window={fable} nowMs={NOW} />);
     const btn = screen.getByRole("button");
     expect(btn.getAttribute("title")).toContain("Fable");
     expect(btn.getAttribute("aria-label")).toContain("Fable limit");
@@ -115,7 +112,7 @@ describe("LimitChip", () => {
       label: "Iguana necktie",
       dollars: { limit: 250, used: null, remaining: null },
     });
-    render(<LimitChip harness="claude" window={dollar} nowMs={NOW} variant="bar" />);
+    render(<LimitChip harness="claude" window={dollar} nowMs={NOW} />);
     const title = screen.getByRole("button").getAttribute("title") ?? "";
     expect(title).toContain("Iguana necktie");
     expect(title).toContain("$250 cap");
@@ -140,7 +137,7 @@ describe("LimitChip per-account mark (R1F-14)", () => {
   it("shows the account mark after the percentage when the caller passes one", () => {
     const w = win({ usedPct: 42 });
     const { unmount } = render(
-      <LimitChip harness="claude" window={w} nowMs={NOW} variant="bar" account={WORK_ACCOUNT} />,
+      <LimitChip harness="claude" window={w} nowMs={NOW} account={WORK_ACCOUNT} />,
     );
     const mark = document.querySelector(".account-chip--mark");
     expect(mark).toHaveAttribute("aria-label", "Account: Work");
@@ -148,7 +145,7 @@ describe("LimitChip per-account mark (R1F-14)", () => {
     expect(screen.getByRole("button").getAttribute("title")).toContain("Work");
     unmount();
 
-    render(<LimitChip harness="claude" window={w} nowMs={NOW} variant="bar" />);
+    render(<LimitChip harness="claude" window={w} nowMs={NOW} />);
     expect(document.querySelector(".account-chip")).toBeNull();
   });
 });

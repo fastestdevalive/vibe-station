@@ -45,3 +45,13 @@ describe("SettingsPanel desktop content column", () => {
     expect(inner).toContainElement(screen.getByTestId("bg-setting"));
   });
 });
+
+describe("SettingsPanel keyboard shortcuts section", () => {
+  it("lists Keyboard shortcuts in the nav and shows the shortcut reference inline", () => {
+    renderAt("/settings/shortcuts");
+    expect(screen.getAllByText("Keyboard shortcuts").length).toBeGreaterThan(0);
+    expect(screen.getByText("Quick-open files")).toBeInTheDocument();
+    expect(screen.getByText("Toggle tool panel")).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+});

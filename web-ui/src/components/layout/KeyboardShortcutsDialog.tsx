@@ -100,6 +100,35 @@ const GROUPS: ShortcutGroup[] = [
   },
 ];
 
+/** The shortcut reference itself, shared by the dialog and Settings › Keyboard shortcuts. */
+export function KeyboardShortcutsList() {
+  return (
+    <div className="shortcut-dialog__groups">
+      {GROUPS.map((group) => (
+        <Fragment key={group.title}>
+          <div className="shortcut-dialog__group-title">{group.title}</div>
+          <table className="shortcut-dialog__table">
+            <tbody>
+              {group.shortcuts.map((sc, i) => (
+                <tr key={i}>
+                  <td className="shortcut-dialog__action">{sc.action}</td>
+                  <td className="shortcut-dialog__keys">
+                    <span className="shortcut-dialog__combo-list">
+                      {sc.keys.map((k) => (
+                        <KeyCombo key={k} combo={k} />
+                      ))}
+                    </span>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </Fragment>
+      ))}
+    </div>
+  );
+}
+
 export function KeyboardShortcutsDialog({ open, onClose }: KeyboardShortcutsDialogProps) {
   return (
     <Dialog
@@ -108,29 +137,7 @@ export function KeyboardShortcutsDialog({ open, onClose }: KeyboardShortcutsDial
       title="Keyboard shortcuts"
       cardClassName="dialog-card--shortcuts"
     >
-      <div className="shortcut-dialog__groups">
-        {GROUPS.map((group) => (
-          <Fragment key={group.title}>
-            <div className="shortcut-dialog__group-title">{group.title}</div>
-            <table className="shortcut-dialog__table">
-              <tbody>
-                {group.shortcuts.map((sc, i) => (
-                  <tr key={i}>
-                    <td className="shortcut-dialog__action">{sc.action}</td>
-                    <td className="shortcut-dialog__keys">
-                      <span className="shortcut-dialog__combo-list">
-                        {sc.keys.map((k) => (
-                          <KeyCombo key={k} combo={k} />
-                        ))}
-                      </span>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </Fragment>
-        ))}
-      </div>
+      <KeyboardShortcutsList />
     </Dialog>
   );
 }

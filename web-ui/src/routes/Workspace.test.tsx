@@ -242,8 +242,9 @@ function renderProjectWorkspace(
 }
 
 describe("Workspace keyboard-shortcuts dialog (2.T4)", () => {
+  // The classic worktree layout has no dialog trigger since the sidebar footer
+  // went away; the reference lives in Settings › Keyboard shortcuts there.
   it.each([
-    ["classic worktree bar", "/worktree/wt-1/sess-agent2"],
     ["dashboard bar", "/"],
   ])("opens exactly one dialog from every Keyboard button (%s)", async (_label, path) => {
     const user = userEvent.setup();

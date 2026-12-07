@@ -83,7 +83,7 @@ describe("LimitsPopup", () => {
       result({ accountId: "acc_work", windows: [win({ accountId: "acc_work", usedPct: 96 })] }),
       result({ harness: "codex", windows: [win({ harness: "codex", windowId: "primary", cadenceMinutes: 43200 })] }),
     ]);
-    const titles = Array.from(document.querySelectorAll(".limits-popup__group-title")).map((n) => n.textContent);
+    const titles = Array.from(document.querySelectorAll(".limits-popup__group-label")).map((n) => n.textContent);
     const accountTitles = Array.from(document.querySelectorAll(".limits-popup__group-title")).map(
       (n) => n.querySelector(".account-chip__name")?.textContent ?? null,
     );
@@ -126,10 +126,10 @@ describe("LimitsPopup", () => {
     const onPick = renderPopup([result(), result({ accountId: "acc_work", windows: [fable, dollar] })]);
     const rows = screen.getAllByRole("menuitemradio");
     expect(rows).toHaveLength(3);
-    expect(rows[1]!.textContent).toContain("Fable — ");
-    expect(rows[2]!.textContent).toContain("Iguana necktie — ");
-    expect(rows[2]!.querySelector(".limits-popup__sub")?.textContent).toContain("$250 cap · ");
-    expect(rows[2]!.textContent).toContain("<1%");
+    expect(rows[1]!.querySelector(".limits-popup__name")?.textContent).toBe("Fable");
+    expect(rows[2]!.querySelector(".limits-popup__name")?.textContent).toBe("Iguana necktie");
+    expect(rows[2]!.querySelector(".limits-popup__extra")?.textContent).toContain("$250 cap");
+    expect(rows[2]!.querySelector(".limits-popup__pct")?.textContent).toBe("<1%");
     fireEvent.click(rows[1]!);
     expect(onPick).toHaveBeenCalledWith({
       harness: "claude",
@@ -145,7 +145,9 @@ describe("LimitsPopup", () => {
     ]);
     const rows = screen.getAllByRole("menuitemradio");
     expect(rows[0]).toHaveAttribute("aria-checked", "true");
+    expect(rows[0]!.querySelector(".limits-popup__check svg")).not.toBeNull();
     expect(rows[1]).toHaveAttribute("aria-checked", "false");
+    expect(rows[1]!.querySelector(".limits-popup__check svg")).toBeNull();
   });
 
   it("shows 'Account removed' for a result whose account is not in the store (R2F-11)", () => {
@@ -191,9 +193,41 @@ describe("LimitsPopup", () => {
         windows: [win({ usedPct: 42, status: "error", asOf: new Date(NOW - 31 * 60 * 1000).toISOString() })],
       }),
     ]);
-    const chip = document.querySelector(".limits-popup__row .limit-chip");
-    expect(chip?.className).toContain("limit-chip--dim");
-    expect(chip?.getAttribute("title")).toContain("as of");
+    const row = document.querySelector(".limits-popup__row");
+    expect(row?.className).toContain("limits-popup__row--dim");
+    expect(row?.getAttribute("title")).toBe("Last updated 31m ago");
+    expect(row?.textContent).not.toContain("as of");
+    // Keyboard / screen-reader users get the staleness too, via hidden text.
+    expect(row?.querySelector(".limits-popup__name .sr-only")?.textContent).toBe(
+      " (stale, last updated 31m ago)",
+    );
+  });
+
+  it("marks a warning row and a limit-reached row", () => {
+    renderPopup([
+      result({
+        windows: [
+          win({ usedPct: 93 }),
+          win({ windowId: "seven_day", cadenceMinutes: 10080, usedPct: 100 }),
+        ],
+      }),
+    ]);
+    const [warn, limit] = screen.getAllByRole("menuitemradio");
+    expect(warn!.className).toContain("limits-popup__row--warn");
+    expect(warn!.querySelector(".limits-popup__pct")?.textContent).toBe("93%!");
+    expect(limit!.className).toContain("limits-popup__row--limit");
+    expect(limit!.querySelector(".limits-popup__name")?.textContent).toBe("Weekly");
+    expect(limit!.querySelector(".limits-popup__reset")?.textContent).toBe("Limit reached · resets in 1h");
+    // The absolute reset time sits on the right of the meta line.
+    expect(limit!.querySelector(".limits-popup__extra .limits-popup__abs")?.textContent).toBeTruthy();
+  });
+
+  it("shows when the limits were last updated, relative, in the footer", () => {
+    renderPopup([
+      result({ asOf: new Date(NOW - 5 * 60 * 1000).toISOString() }),
+      result({ harness: "codex", asOf: new Date(NOW - 2 * 60 * 60 * 1000).toISOString(), windows: [] }),
+    ]);
+    expect(document.querySelector(".limits-popup__updated")?.textContent).toBe("Updated 5m ago");
   });
 
   it("keeps arrow-key navigation and Escape", () => {
@@ -202,6 +236,7 @@ describe("LimitsPopup", () => {
     fireEvent.keyDown(dialog, { key: "Enter" });
     expect(onPick).toHaveBeenCalledWith({ harness: "claude", windowId: "five_hour" });
     const row = screen.getAllByRole("menuitemradio")[0]!;
-    expect(within(row).getByText("42% used")).toBeInTheDocument();
+    expect(within(row).getByText("42%")).toBeInTheDocument();
+    expect(within(row).getByText("5-hour")).toBeInTheDocument();
   });
 });

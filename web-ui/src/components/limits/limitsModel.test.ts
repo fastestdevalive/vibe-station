@@ -11,6 +11,7 @@ import {
   harnessLabel,
   nextSlots,
   resetCountdown,
+  rowTitle,
   sameRef,
   slotKey,
   statusReason,
@@ -189,12 +190,12 @@ describe("formatLocalResetTime", () => {
     expect(formatLocalResetTime(new Date(1000).toISOString(), 2000)).toBeNull();
   });
 
-  it("same calendar day → local time string", () => {
+  it("same calendar day → 'Today' + local time", () => {
     const now = new Date(2026, 0, 1, 10, 0, 0).getTime();
     const target = new Date(2026, 0, 1, 14, 30, 0);
     const result = formatLocalResetTime(target.toISOString(), now);
     const expected = target.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-    expect(result).toBe(expected);
+    expect(result).toBe(`Today ${expected}`);
   });
 
   it("within 6 days → weekday + time", () => {
@@ -333,5 +334,24 @@ describe("chipView tiny values", () => {
     expect(chipView({ ...base, usedPct: 0.47 }, now).pctText).toBe("<1%");
     expect(chipView({ ...base, usedPct: 0 }, now).pctText).toBe("0%");
     expect(chipView({ ...base, usedPct: 1.4 }, now).pctText).toBe("1%");
+  });
+});
+
+describe("rowTitle", () => {
+  it("titles plan windows from their cadence", () => {
+    expect(rowTitle("claude", "five_hour", null, 300)).toBe("5-hour");
+    expect(rowTitle("claude", "seven_day", null, 10080)).toBe("Weekly");
+    expect(rowTitle("codex", "primary", null, 43200)).toBe("Monthly");
+    expect(rowTitle("codex", "secondary", null, 2880)).toBe("2-day");
+  });
+
+  it("falls back to the window id's cadence, then the id itself", () => {
+    expect(rowTitle("claude", "five_hour", null, null)).toBe("5-hour");
+    expect(rowTitle("codex", "primary", null, null)).toBe("Primary");
+  });
+
+  it("prefers a daemon label or a known agy label", () => {
+    expect(rowTitle("claude", "seven_day:model:fable", "Fable", 10080)).toBe("Fable");
+    expect(rowTitle("agy", "gemini_5h", null, 300)).toBe("Gemini · 5h");
   });
 });
