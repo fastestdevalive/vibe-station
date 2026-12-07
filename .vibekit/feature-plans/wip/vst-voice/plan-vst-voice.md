@@ -161,12 +161,14 @@ flowchart LR
 
 - [x] **4.1** Document Tailscale Serve HTTPS for tailnet access.
 - [x] **4.2a** Pin an opt-in Moonshine Base INT8 desktop manifest.
-- [ ] **4.2b** Qualify streaming and heavy model swaps against the same interface.
+- [x] **4.2b** Add the opt-in Parakeet TDT 0.6B v2 INT8 desktop manifest and recognizer configuration.
+- [ ] **4.2c** Qualify a streaming desktop swap against the same interface.
 
 **Verify Phase 4**
 
 - [ ] **4.T1** Verify direct and relayed voice connections and recovery from a five-second interruption.
-- [ ] **4.T2** Run the same fixtures through the approved alternate manifests.
+- [x] **4.T2a** Compare Tiny, Base and Parakeet on the same local fixtures and verify cached Parakeet over Opus with outbound connections blocked.
+- [ ] **4.T2b** Run the full release fixtures through the qualified alternate manifests.
 
 ### Phase 5 — Release
 

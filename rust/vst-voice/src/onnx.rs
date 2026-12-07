@@ -9,21 +9,26 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-pub enum Moonshine {
-    V1 {
+pub enum AsrModel {
+    Parakeet {
+        encoder: PathBuf,
+        decoder: PathBuf,
+        joiner: PathBuf,
+    },
+    MoonshineV1 {
         preprocessor: PathBuf,
         encoder: PathBuf,
         cached_decoder: PathBuf,
         uncached_decoder: PathBuf,
     },
-    V2 {
+    MoonshineV2 {
         encoder: PathBuf,
         merged_decoder: PathBuf,
     },
 }
 
 pub struct OnnxConfig {
-    pub moonshine: Moonshine,
+    pub model: AsrModel,
     pub tokens: PathBuf,
     pub vad: PathBuf,
     pub model_id: String,
@@ -57,8 +62,18 @@ impl OnnxEngine {
     /// Returns an error when referenced files are missing or a model cannot be initialized.
     pub fn new(config: OnnxConfig) -> Result<Self, String> {
         let mut asr = OfflineRecognizerConfig::default();
-        match &config.moonshine {
-            Moonshine::V1 {
+        match &config.model {
+            AsrModel::Parakeet {
+                encoder,
+                decoder,
+                joiner,
+            } => {
+                asr.model_config.model_type = Some("nemo_transducer".into());
+                asr.model_config.transducer.encoder = Some(path(encoder)?);
+                asr.model_config.transducer.decoder = Some(path(decoder)?);
+                asr.model_config.transducer.joiner = Some(path(joiner)?);
+            }
+            AsrModel::MoonshineV1 {
                 preprocessor,
                 encoder,
                 cached_decoder,
@@ -69,7 +84,7 @@ impl OnnxEngine {
                 asr.model_config.moonshine.cached_decoder = Some(path(cached_decoder)?);
                 asr.model_config.moonshine.uncached_decoder = Some(path(uncached_decoder)?);
             }
-            Moonshine::V2 {
+            AsrModel::MoonshineV2 {
                 encoder,
                 merged_decoder,
             } => {
@@ -286,7 +301,7 @@ mod tests {
     fn missing_models_do_not_report_ready() {
         let missing = PathBuf::from("/nonexistent-vst-voice-model");
         let result = OnnxEngine::new(OnnxConfig {
-            moonshine: Moonshine::V2 {
+            model: AsrModel::MoonshineV2 {
                 encoder: missing.clone(),
                 merged_decoder: missing.clone(),
             },

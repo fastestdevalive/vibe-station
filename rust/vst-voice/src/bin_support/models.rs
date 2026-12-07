@@ -12,8 +12,8 @@ use std::{
 };
 use vst_voice::{
     loader::{self, Response, Transport},
-    model::Manifest,
-    onnx::{Moonshine, OnnxConfig, OnnxEngine},
+    model::{AsrType, Manifest},
+    onnx::{AsrModel, OnnxConfig, OnnxEngine},
     tts::{PiperConfig, PiperEngine},
 };
 
@@ -93,6 +93,38 @@ impl<'a> CachedPack<'a> {
     }
 }
 
+fn validate_asr_manifest(manifest: &Manifest) -> Result<AsrType, Box<dyn std::error::Error>> {
+    let kind = match (manifest.asr_type, manifest.moonshine_version) {
+        (Some(AsrType::ParakeetTdt), None) => AsrType::ParakeetTdt,
+        (None | Some(AsrType::Moonshine), Some(1 | 2)) => AsrType::Moonshine,
+        _ => return Err("unsupported ASR type or moonshine_version".into()),
+    };
+    let roles: &[&str] = match (kind, manifest.moonshine_version) {
+        (AsrType::ParakeetTdt, _) => &[
+            "encoder.onnx",
+            "decoder.onnx",
+            "joiner.onnx",
+            "tokens.txt",
+            "vad.onnx",
+        ],
+        (AsrType::Moonshine, Some(1)) => &[
+            "preprocessor.onnx",
+            "encoder.onnx",
+            "cached_decoder.onnx",
+            "uncached_decoder.onnx",
+            "tokens.txt",
+            "vad.onnx",
+        ],
+        (AsrType::Moonshine, _) => &["encoder.onnx", "decoder.onnx", "tokens.txt", "vad.onnx"],
+    };
+    for role in roles {
+        if !manifest.files.iter().any(|file| file.name == *role) {
+            return Err(format!("missing model file {role}").into());
+        }
+    }
+    Ok(kind)
+}
+
 pub fn load(manifest_path: &Path, cache: &Path) -> Result<OnnxEngine, Box<dyn std::error::Error>> {
     let pack = CachedPack::open(manifest_path, cache)?;
     let manifest_id = pack
@@ -105,21 +137,27 @@ pub fn load(manifest_path: &Path, cache: &Path) -> Result<OnnxEngine, Box<dyn st
         .model_id
         .clone()
         .ok_or("model manifest requires model_id")?;
-    let moonshine = match pack.manifest.moonshine_version {
-        Some(1) => Moonshine::V1 {
+    let kind = validate_asr_manifest(&pack.manifest)?;
+    let model = match (kind, pack.manifest.moonshine_version) {
+        (AsrType::ParakeetTdt, _) => AsrModel::Parakeet {
+            encoder: pack.file("encoder.onnx")?,
+            decoder: pack.file("decoder.onnx")?,
+            joiner: pack.file("joiner.onnx")?,
+        },
+        (AsrType::Moonshine, Some(1)) => AsrModel::MoonshineV1 {
             preprocessor: pack.file("preprocessor.onnx")?,
             encoder: pack.file("encoder.onnx")?,
             cached_decoder: pack.file("cached_decoder.onnx")?,
             uncached_decoder: pack.file("uncached_decoder.onnx")?,
         },
-        Some(2) => Moonshine::V2 {
+        (AsrType::Moonshine, Some(2)) => AsrModel::MoonshineV2 {
             encoder: pack.file("encoder.onnx")?,
             merged_decoder: pack.file("decoder.onnx")?,
         },
-        _ => return Err("unsupported or missing moonshine_version".into()),
+        _ => return Err("unsupported ASR type or moonshine_version".into()),
     };
     let config = OnnxConfig {
-        moonshine,
+        model,
         tokens: pack.file("tokens.txt")?,
         vad: pack.file("vad.onnx")?,
         model_id,
@@ -141,4 +179,29 @@ pub fn load_piper(
     };
     drop(pack);
     Ok(PiperEngine::new(&config)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn asr_manifest_roles_are_checked_before_loading() {
+        let manifest = Manifest::parse(include_str!("../../data/models-parakeet.toml")).unwrap();
+        assert_eq!(
+            validate_asr_manifest(&manifest).unwrap(),
+            AsrType::ParakeetTdt
+        );
+        let mut missing = manifest;
+        missing.files.retain(|file| file.name != "joiner.onnx");
+        assert!(validate_asr_manifest(&missing)
+            .unwrap_err()
+            .to_string()
+            .contains("joiner.onnx"));
+        let moonshine = Manifest::parse(include_str!("../../data/models.toml")).unwrap();
+        assert_eq!(
+            validate_asr_manifest(&moonshine).unwrap(),
+            AsrType::Moonshine
+        );
+    }
 }

@@ -10,7 +10,15 @@ pub struct Manifest {
     pub manifest_id: Option<String>,
     pub model_id: Option<String>,
     pub moonshine_version: Option<u32>,
+    pub asr_type: Option<AsrType>,
     pub files: Vec<ModelFile>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AsrType {
+    Moonshine,
+    ParakeetTdt,
 }
 
 #[derive(Debug, Clone, Deserialize)]

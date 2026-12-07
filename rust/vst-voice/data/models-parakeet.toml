@@ -1,0 +1,36 @@
+# Optional offline Parakeet TDT 0.6B v2 INT8 and Silero v5.
+format_version = 1
+production_ready = false
+manifest_id = "sherpa-parakeet-tdt-0.6b-v2-int8-dev"
+model_id = "parakeet-tdt-0.6b-v2-int8"
+asr_type = "parakeet-tdt"
+
+[[files]]
+name = "encoder.onnx"
+url = "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8/resolve/1ab9323565ddb038682214b292f588070a538ce2/encoder.int8.onnx"
+sha256 = "a32b12d17bbbc309d0686fbbcc2987b5e9b8333a7da83fa6b089f0a2acd651ab"
+length = 652184296
+
+[[files]]
+name = "decoder.onnx"
+url = "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8/resolve/1ab9323565ddb038682214b292f588070a538ce2/decoder.int8.onnx"
+sha256 = "b6bb64963457237b900e496ee9994b59294526439fbcc1fecf705b31a15c6b4e"
+length = 7257753
+
+[[files]]
+name = "joiner.onnx"
+url = "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8/resolve/1ab9323565ddb038682214b292f588070a538ce2/joiner.int8.onnx"
+sha256 = "7946164367946e7f9f29a122407c3252b680dbae9a51343eb2488d057c3c43d2"
+length = 1739080
+
+[[files]]
+name = "tokens.txt"
+url = "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8/resolve/1ab9323565ddb038682214b292f588070a538ce2/tokens.txt"
+sha256 = "ec182b70dd42113aff6c5372c75cac58c952443eb22322f57bbd7f53977d497d"
+length = 9384
+
+[[files]]
+name = "vad.onnx"
+url = "https://raw.githubusercontent.com/snakers4/silero-vad/v5.0/files/silero_vad.onnx"
+sha256 = "6b99cbfd39246b6706f98ec13c7c50c6b299181f2474fa05cbc8046acc274396"
+length = 2313101

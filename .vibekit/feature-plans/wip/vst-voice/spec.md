@@ -71,7 +71,7 @@
 - The development Moonshine path does not surface confidence. Keep the score nullable until the production backend can supply one. A conservative terminal period can be added to unpunctuated longer utterances.
 - The upstream Moonshine Streaming runtime expects ORT assets. The pinned sherpa-onnx binding exposes Moonshine through its offline recognizer. Production ONNX streaming and project keyterms require a compatible export and runtime.
 - The standalone browser path still needs model inference and mobile memory validation. Chromium passed a basic WASM/OPFS capability probe.
-- The alternate Moonshine v1 Base INT8 desktop manifest changes configuration only. Larger desktop models still require qualification.
+- The Moonshine v1 Base INT8 and Parakeet TDT 0.6B v2 INT8 desktop manifests select one offline recognizer at sidecar startup. Parakeet uses the existing Sherpa runtime, Silero gate and draft response. Its pinned upstream export predates the later republication with different model hashes.
 - Tailscale Serve setup is documented in the sidecar README. Physical browser, direct/relay and interruption tests remain open.
 
 ## Development validation
@@ -84,3 +84,29 @@
 | Desktop swap | Moonshine Base INT8 loaded via its pinned manifest and transcribed the same two Opus fixtures. With outbound connections blocked, it returned speech in 0.68 and 1.85 seconds after Finish and empty text for silence. |
 | Browser recovery | Chromium sent real WebCodecs Opus frames to a fixture socket. A socket drop during recording used the buffered PCM upload and inserted one editable draft. |
 | Development download sizes | Tiny STT and VAD 126.3 MB, Base STT and VAD 289.2 MB, optional Piper 69.5 MB. No production pack size is claimed. |
+
+### Desktop model swap verification
+
+The Linux ARM64 sidecar initialized Parakeet TDT 0.6B v2 INT8 from an
+empty cache and transcribed the pinned upstream sample. The pack requires
+663.5 MB for STT and VAD. The comparison below used the same local HTTP
+fixtures for each model, with the three-word command synthesized by Piper.
+Each cell reports word edits and request duration from one run. These
+measurements do not establish production latency or accuracy.
+
+| Fixture | Tiny v1 INT8 | Base v1 INT8 | Parakeet TDT v2 INT8 |
+|---|---:|---:|---:|
+| Silence | empty | empty | empty |
+| Three-word command | 0 edits, 69 ms | 0 edits, 121 ms | 1 edit, 186 ms |
+| 18-word speech | 0 edits, 353 ms | 1 edit, 569 ms | 0 edits, 824 ms |
+| 48-word, 16.7-second dictation | 3 edits, 872 ms | 2 edits, 1,515 ms | 3 edits, 2,328 ms |
+
+These fixtures support offering Parakeet as an opt-in model. The observed
+Parakeet command and dictation latencies exceeded the 150 ms and 800 ms
+targets, and the sample set does not establish an accuracy improvement.
+
+Cached Parakeet also transcribed speech and long dictation over Opus with
+outbound connections blocked. After Finish, those fixtures took 851 ms and
+2,212 ms. Silence returned an empty draft in 11 ms. The long transcript
+preserved the final phrase and contained a misplaced period. Piper served WAV
+in the same offline run.

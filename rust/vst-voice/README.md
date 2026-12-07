@@ -49,6 +49,15 @@ manifest pins 126 MB, and the optional Piper manifest adds 70 MB. These are
 development downloads measured from the manifests. The production pack has
 its own size target.
 
+## Try Parakeet on desktop
+
+Set `VST_VOICE_MANIFEST=vst-voice/data/models-parakeet.toml` and restart the
+sidecar to switch to Parakeet TDT 0.6B v2 INT8. The first run downloads about
+664 MB of STT and VAD artifacts to the desktop model cache. The existing HTTP
+and Opus endpoints return the same editable draft shape. The sidecar runs the
+recognizer after recording ends and leaves confidence unset. Switch the manifest
+back to `vst-voice/data/models.toml` to use Moonshine Tiny again.
+
 ## Remote access and smoke review
 
 For HTTPS microphone access from another device on a tailnet, expose the **daemon**

@@ -6,8 +6,8 @@ subfeatures:
     origin: planned
     spawned_from: null
     mode: implementing
-    last_completed: "5.T1a"
+    last_completed: "4.T2a"
     awaiting_phase: null
     awaiting_artifact: null
-    impl_turn: {phase: 3, of: 5}
-    phase_chain: [turn-implement, review, validate]
+    impl_turn: {phase: 4, of: 5}
+    phase_chain: [turn-implement, verify]
