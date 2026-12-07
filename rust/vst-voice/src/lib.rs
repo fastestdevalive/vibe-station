@@ -3,6 +3,8 @@ pub mod loader;
 pub mod model;
 #[cfg(feature = "onnx")]
 pub mod onnx;
+#[cfg(feature = "opus-stream")]
+mod stream;
 #[cfg(feature = "onnx")]
 pub mod tts;
 
@@ -82,6 +84,15 @@ async fn transcribe(
     if audio.is_empty() || audio.len() % 2 != 0 {
         return error(StatusCode::BAD_REQUEST, "invalid PCM16 audio");
     }
+    match recognize(engine.as_ref(), audio).await {
+        Ok(result) => Json(result).into_response(),
+        Err((status, message)) => error(status, message),
+    }
+}
+async fn recognize(
+    engine: &dyn VoiceEngine,
+    audio: Vec<u8>,
+) -> Result<Transcript, (StatusCode, &'static str)> {
     match tokio::time::timeout(TIMEOUT, engine.transcribe(audio)).await {
         Ok(Ok(mut result))
             if result.text.len() <= MAX_TEXT_BYTES
@@ -91,11 +102,11 @@ async fn transcribe(
                     .map_or(true, |v| v.is_finite() && (0.0..=1.0).contains(&v)) =>
         {
             result.is_draft = true;
-            Json(result).into_response()
+            Ok(result)
         }
-        Ok(Ok(_)) => error(StatusCode::BAD_GATEWAY, "invalid engine response"),
-        Ok(Err(_)) => error(StatusCode::BAD_GATEWAY, "engine failed"),
-        Err(_) => error(StatusCode::GATEWAY_TIMEOUT, "engine timed out"),
+        Ok(Ok(_)) => Err((StatusCode::BAD_GATEWAY, "invalid engine response")),
+        Ok(Err(_)) => Err((StatusCode::BAD_GATEWAY, "engine failed")),
+        Err(_) => Err((StatusCode::GATEWAY_TIMEOUT, "engine timed out")),
     }
 }
 async fn speak(
@@ -122,16 +133,20 @@ async fn speak(
         Err(_) => error(StatusCode::GATEWAY_TIMEOUT, "engine timed out"),
     }
 }
-async fn stream() -> Response {
-    error(StatusCode::NOT_IMPLEMENTED, "streaming unsupported")
-}
-/// The router exposes the wire contract; stream remains explicitly unsupported.
+/// Mount the sidecar HTTP and WebSocket routes.
 pub fn router(engine: Arc<dyn VoiceEngine>) -> Router {
-    Router::new()
+    let routes = Router::new()
         .route("/voice/health", get(health))
         .route("/voice/transcribe", post(transcribe))
-        .route("/voice/speak", post(speak))
-        .route("/voice/stream", get(stream))
+        .route("/voice/speak", post(speak));
+    #[cfg(feature = "opus-stream")]
+    let routes = routes.route("/voice/stream", get(stream::upgrade));
+    #[cfg(not(feature = "opus-stream"))]
+    let routes = routes.route(
+        "/voice/stream",
+        get(|| async { error(StatusCode::NOT_IMPLEMENTED, "streaming unsupported") }),
+    );
+    routes
         .layer(DefaultBodyLimit::max(MAX_AUDIO_BASE64_BYTES + 1024))
         .with_state(engine)
 }
@@ -243,8 +258,55 @@ mod tests {
         assert_eq!(res.headers()[header::CONTENT_TYPE], "audio/wav");
         assert_eq!(
             request("/voice/stream", None).await.status(),
-            StatusCode::NOT_IMPLEMENTED
+            if cfg!(feature = "opus-stream") {
+                StatusCode::BAD_REQUEST
+            } else {
+                StatusCode::NOT_IMPLEMENTED
+            }
         );
         assert!(bind("0.0.0.0:0".parse().unwrap()).await.is_err());
+    }
+    #[cfg(feature = "opus-stream")]
+    #[tokio::test]
+    async fn opus_stream_returns_one_editable_final() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::{connect_async, tungstenite::Message};
+
+        let listener = bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, router(Arc::new(Fake { ready: true })))
+                .await
+                .unwrap();
+        });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let url = format!("ws://{addr}/voice/stream");
+            let (mut client, _) = connect_async(url).await.unwrap();
+            let ready = client.next().await.unwrap().unwrap();
+            assert_eq!(ready.to_text().unwrap(), r#"{"type":"ready"}"#);
+
+            let mut encoder =
+                opus::Encoder::new(16_000, opus::Channels::Mono, opus::Application::Voip).unwrap();
+            let packet = encoder.encode_vec(&[0; 320], 1275).unwrap();
+            client.send(Message::Binary(packet)).await.unwrap();
+            client
+                .send(Message::Text(r#"{"type":"finish"}"#.into()))
+                .await
+                .unwrap();
+
+            let final_frame = client.next().await.unwrap().unwrap();
+            let value: serde_json::Value =
+                serde_json::from_str(final_frame.to_text().unwrap()).unwrap();
+            assert_eq!(value["type"], "final");
+            assert_eq!(value["text"], "hello");
+            assert_eq!(value["is_draft"], true);
+            assert!(matches!(
+                client.next().await.unwrap().unwrap(),
+                Message::Close(_)
+            ));
+        })
+        .await
+        .unwrap();
+        server.abort();
     }
 }

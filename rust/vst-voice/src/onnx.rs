@@ -116,6 +116,23 @@ const PAUSE_WINDOW: usize = 512;
 // Sum-of-squares threshold for a 32 ms window at -40 dBFS RMS.
 const QUIET_WINDOW_ENERGY: f32 = 0.0512;
 
+// Moonshine often returns unpunctuated text. Only mark an apparently complete,
+// multi-word English utterance; do not guess questions or alter short commands.
+fn finish_punctuation(text: String) -> String {
+    let trimmed = text.trim();
+    if trimmed.split_whitespace().count() >= 4
+        && trimmed
+            .chars()
+            .last()
+            .is_some_and(|c| c.is_ascii_alphabetic())
+        && !trimmed.chars().any(|c| matches!(c, '.' | '?' | '!' | '\n'))
+    {
+        format!("{trimmed}.")
+    } else {
+        text
+    }
+}
+
 /// VAD supplies the outer speech boundaries. For an unusually long segment,
 /// move the forced split to a quiet region if one occurs after five seconds.
 fn speech_chunks(mut remaining: &[f32]) -> impl Iterator<Item = &[f32]> {
@@ -195,7 +212,7 @@ impl VoiceEngine for OnnxEngine {
                     models.vad.pop();
                 }
                 Ok(Transcript {
-                    text: pieces.join(" "),
+                    text: finish_punctuation(pieces.join(" ")),
                     confidence: None,
                     model_id,
                     is_draft: true,
@@ -224,6 +241,23 @@ impl VoiceEngine for OnnxEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn punctuation_only_marks_long_unpunctuated_utterances() {
+        assert_eq!(
+            finish_punctuation("this is a longer sentence".into()),
+            "this is a longer sentence."
+        );
+        for text in [
+            "open the file",
+            "is this a question?",
+            "already done. next sentence",
+            "version one two 42",
+            "",
+        ] {
+            assert_eq!(finish_punctuation(text.into()), text);
+        }
+    }
 
     #[test]
     fn split_preserves_tail() {

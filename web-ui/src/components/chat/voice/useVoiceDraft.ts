@@ -1,24 +1,11 @@
 import { apiFetch, baseUrl } from "@/api/client";
+import { openOpusStream, type OpusStream } from "./opusStream";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 type Phase = "idle" | "recording" | "transcribing";
 
-/** Convert a mono recording to the service's 16 kHz signed PCM16LE format. */
-export function pcm16le(samples: Float32Array, sampleRate: number): Uint8Array {
-  const length = Math.floor(samples.length * 16000 / sampleRate);
-  const bytes = new Uint8Array(length * 2);
-  const view = new DataView(bytes.buffer);
-  for (let i = 0; i < length; i++) {
-    // Average each source interval to limit aliasing while downsampling.
-    const start = Math.floor(i * sampleRate / 16000);
-    const end = Math.max(start + 1, Math.floor((i + 1) * sampleRate / 16000));
-    let sum = 0;
-    for (let j = start; j < end; j++) sum += samples[Math.min(j, samples.length - 1)] ?? 0;
-    const sample = Math.max(-1, Math.min(1, sum / (end - start)));
-    view.setInt16(i * 2, sample < 0 ? Math.round(sample * 32768) : Math.round(sample * 32767), true);
-  }
-  return bytes;
-}
+export { pcm16le } from "./pcm";
+import { pcm16le } from "./pcm";
 
 function base64(bytes: Uint8Array): string {
   let result = "";
@@ -34,6 +21,7 @@ interface Recording {
   source: MediaStreamAudioSourceNode;
   processor: ScriptProcessorNode;
   chunks: Float32Array[];
+  opus: OpusStream | null;
 }
 
 function release(recording: Recording) {
@@ -49,6 +37,7 @@ export function useVoiceDraft(sessionId: string, disabled: boolean, append: (tex
   const [error, setError] = useState<string | null>(null);
   const recording = useRef<Recording | null>(null);
   const generation = useRef(0);
+  const streamAttempt = useRef<AbortController | null>(null);
   const upload = useRef<AbortController | null>(null);
   const [capped, setCapped] = useState(false);
   const appendRef = useRef(append);
@@ -76,6 +65,8 @@ export function useVoiceDraft(sessionId: string, disabled: boolean, append: (tex
       active.current = false;
       currentGeneration.current++;
       controller.abort();
+      streamAttempt.current?.abort();
+      recording.current?.opus?.close();
       upload.current?.abort();
       upload.current = null;
       if (recording.current) release(recording.current);
@@ -87,6 +78,8 @@ export function useVoiceDraft(sessionId: string, disabled: boolean, append: (tex
   useEffect(() => {
     if (!disabled) return;
     generation.current++;
+    streamAttempt.current?.abort();
+    recording.current?.opus?.close();
     upload.current?.abort();
     upload.current = null;
     if (recording.current) release(recording.current);
@@ -100,6 +93,8 @@ export function useVoiceDraft(sessionId: string, disabled: boolean, append: (tex
     if (phaseRef.current === "recording") {
       const capture = recording.current;
       recording.current = null;
+      streamAttempt.current?.abort();
+      streamAttempt.current = null;
       if (!capture) return;
       const token = generation.current;
       const total = capture.chunks.reduce((sum, chunk) => sum + chunk.length, 0);
@@ -109,11 +104,20 @@ export function useVoiceDraft(sessionId: string, disabled: boolean, append: (tex
       const audio = pcm16le(samples, capture.context.sampleRate);
       release(capture);
       setCapped(false);
-      if (!audio.length) { setError("No audio captured. Please try again."); setCurrentPhase("idle"); return; }
+      if (!audio.length) { capture.opus?.close(); setError("No audio captured. Please try again."); setCurrentPhase("idle"); return; }
       const controller = new AbortController();
       upload.current = controller;
       setCurrentPhase("transcribing");
       try {
+        if (capture.opus) {
+          try {
+            controller.signal.addEventListener("abort", () => capture.opus?.close(), { once: true });
+            const text = await capture.opus.finish();
+            if (active.current && token === generation.current && text.trim()) appendRef.current(text);
+            return;
+          } catch { /* Retry the same recording through the HTTP fallback. */ }
+        }
+        if (!active.current || token !== generation.current) return;
         const response = await apiFetch(`${baseUrl()}/voice/transcribe`, {
           signal: controller.signal, method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ audio_b64: base64(audio) }),
@@ -146,9 +150,10 @@ export function useVoiceDraft(sessionId: string, disabled: boolean, append: (tex
       const source = context.createMediaStreamSource(stream);
       const processor = context.createScriptProcessor(4096, 1, 1);
       const chunks: Float32Array[] = [];
-      // 60 seconds is below the service's 2 MiB PCM16 limit at 16 kHz.
+      const capture: Recording = { stream, context, source, processor, chunks, opus: null };
+      // Reserve 20 ms for the Opus encoder flush packet under the 60 s stream cap.
       let captured = 0;
-      const limit = Math.floor(context.sampleRate * 60);
+      const limit = Math.floor(context.sampleRate * 59.98);
       processor.onaudioprocess = (event) => {
         const input = event.inputBuffer.getChannelData(0);
         const remaining = limit - captured;
@@ -156,6 +161,7 @@ export function useVoiceDraft(sessionId: string, disabled: boolean, append: (tex
         const chunk = new Float32Array(input.subarray(0, remaining));
         captured += chunk.length;
         chunks.push(chunk);
+        capture.opus?.push(chunk, capture.context.sampleRate);
         if (captured >= limit) {
           processor.onaudioprocess = null;
           stream?.getTracks().forEach((track) => track.stop());
@@ -164,8 +170,17 @@ export function useVoiceDraft(sessionId: string, disabled: boolean, append: (tex
       };
       source.connect(processor);
       processor.connect(context.destination);
-      recording.current = { stream, context, source, processor, chunks };
+      recording.current = capture;
       setCurrentPhase("recording");
+      const attempt = new AbortController();
+      streamAttempt.current = attempt;
+      void openOpusStream(attempt.signal).then((opus) => {
+        if (streamAttempt.current === attempt) streamAttempt.current = null;
+        if (!opus) return;
+        if (!active.current || token !== generation.current || recording.current !== capture) { opus.close(); return; }
+        for (const chunk of capture.chunks) opus.push(chunk, capture.context.sampleRate);
+        capture.opus = opus;
+      });
     } catch {
       stream?.getTracks().forEach((track) => track.stop());
       if (context) void context.close();

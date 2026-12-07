@@ -43,6 +43,7 @@ tower-http = { version = "0.5", features = ["cors", "fs"] }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 futures = "0.3"
+tokio-tungstenite = "0.24"
 regex = "1"
 ring = "0.17"
 # Decodes minisign key / signature lines (already in Cargo.lock at 0.22.1).
@@ -92,7 +93,6 @@ vst-testkit = { workspace = true }
 tempfile = "3"
 http-body-util = "0.1"
 tower = { version = "0.5", features = ["util"] }
-tokio-tungstenite = "0.24"
 rusqlite = { version = "0.41", features = ["bundled"] }
 tokio = { workspace = true, features = ["test-util"] }
 mockito = "0.31"

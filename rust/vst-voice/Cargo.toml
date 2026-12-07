@@ -7,6 +7,7 @@ license.workspace = true
 
 [dependencies]
 axum.workspace = true
+opus = { version = "=0.3.1", optional = true }
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -18,9 +19,12 @@ reqwest = { version = "0.12", default-features = false, features = ["blocking", 
 fs2 = { version = "0.4", optional = true }
 
 [features]
+opus-stream = ["dep:opus", "axum/ws"]
 onnx = ["dep:sherpa-onnx", "dep:reqwest", "dep:fs2"]
 
 [dev-dependencies]
+tokio-tungstenite = "0.24"
+futures-util = "0.3"
 tempfile = "3"
 tower = { version = "0.5", features = ["util"] }
 

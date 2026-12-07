@@ -1,5 +1,6 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as opusTransport from "./opusStream";
 import { pcm16le, useVoiceDraft } from "./useVoiceDraft";
 
 describe("voice draft", () => {
@@ -52,6 +53,32 @@ describe("voice draft", () => {
     await act(async () => { resolveUpload({ ok: true, json: async () => ({ text: "late", is_draft: true }) }); });
     expect(append).not.toHaveBeenCalled();
   });
+  it("captures immediately while the stream opens and replays buffered audio", async () => {
+    let resolveStream!: (value: opusTransport.OpusStream | null) => void;
+    vi.spyOn(opusTransport, "openOpusStream").mockImplementation(() => new Promise((resolve) => { resolveStream = resolve; }));
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, json: async () => ({ ok: true, models_loaded: true }) }));
+    vi.stubGlobal("navigator", { mediaDevices: { getUserMedia: vi.fn().mockResolvedValue({ getTracks: () => [{ stop: vi.fn() }] }) } });
+    let processor: { onaudioprocess: ((event: unknown) => void) | null; connect: ReturnType<typeof vi.fn>; disconnect: ReturnType<typeof vi.fn> };
+    class AudioContextMock {
+      sampleRate = 16000; destination = {};
+      createMediaStreamSource() { return { connect: vi.fn(), disconnect: vi.fn() }; }
+      createScriptProcessor() { processor = { onaudioprocess: null, connect: vi.fn(), disconnect: vi.fn() }; return processor; }
+      close() { return Promise.resolve(); }
+    }
+    vi.stubGlobal("AudioContext", AudioContextMock);
+    const append = vi.fn();
+    const { result } = renderHook(() => useVoiceDraft("one", false, append));
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    await act(async () => { await result.current.toggle(); });
+    expect(result.current.phase).toBe("recording");
+    act(() => processor.onaudioprocess?.({ inputBuffer: { getChannelData: () => new Float32Array([0.5]) } }));
+    const stream = { push: vi.fn(), close: vi.fn(), finish: vi.fn().mockResolvedValue("draft") };
+    await act(async () => resolveStream(stream as unknown as opusTransport.OpusStream));
+    expect(stream.push).toHaveBeenCalledOnce();
+    await act(async () => { await result.current.toggle(); });
+    expect(append).toHaveBeenCalledWith("draft");
+  });
+
   it("reports empty recordings without uploading", async () => {
     const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ ok: true, models_loaded: true }) });
     vi.stubGlobal("fetch", fetchMock);

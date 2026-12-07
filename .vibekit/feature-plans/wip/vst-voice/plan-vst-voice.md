@@ -131,7 +131,8 @@ flowchart LR
 - [x] **2.2b** Compare Moonshine Tiny v1 with an exploratory English Zipformer candidate.
 - [ ] **2.2c** Verify the production native streaming model and per-stream project vocabulary.
 - [x] **2.3** Prefer a quiet boundary between five and eight seconds when VAD emits a long speech segment.
-- [ ] **2.4** Validate confidence aggregation and punctuation across chunks.
+- [x] **2.4a** Add conservative punctuation to long development transcripts.
+- [ ] **2.4b** Validate confidence aggregation and pause-based punctuation on production fixtures.
 
 **Verify Phase 2**
 
@@ -146,7 +147,8 @@ flowchart LR
 - [x] **3.1** Mount authenticated same-origin forwarding and reuse existing draft sync.
 - [x] **3.2** Add accessible push-to-talk, recording feedback and editable draft insertion.
 - [x] **3.3a** Add manual Piper status playback in Rich Chat.
-- [ ] **3.3b** Add thin-client Opus streaming and optional re-transcription.
+- [x] **3.3b** Add optional thin-client Opus transport with one final draft and an HTTP fallback.
+- [ ] **3.3c** Add client-side VAD, live partials and optional re-transcription.
 - [ ] **3.4** Validate an opt-in standalone worker with the same ONNX weights and OPFS cache.
 
 **Verify Phase 3**
@@ -157,8 +159,9 @@ flowchart LR
 
 ### Phase 4 — Network and model swaps
 
-- [ ] **4.1** Document Tailscale Serve HTTPS for tailnet access.
-- [ ] **4.2** Validate desktop and heavy model swaps against the same interface.
+- [x] **4.1** Document Tailscale Serve HTTPS for tailnet access.
+- [x] **4.2a** Pin an opt-in Moonshine Base INT8 desktop manifest.
+- [ ] **4.2b** Qualify streaming and heavy model swaps against the same interface.
 
 **Verify Phase 4**
 
@@ -167,12 +170,14 @@ flowchart LR
 
 ### Phase 5 — Release
 
-- [ ] **5.1** Document opt-in installation, verified model downloads, voice vocabulary and troubleshooting.
+- [x] **5.1a** Document opt-in installation, verified downloads, model selection and offline smoke steps.
+- [ ] **5.1b** Document project vocabulary and final release troubleshooting.
 - [ ] **5.2** Record final model sizes, latency and device support.
 
 **Verify Phase 5**
 
-- [ ] **5.T1** Test the documented first-run workflow from a clean setup and verify offline reuse.
+- [x] **5.T1a** Verify the development packs from a fresh cache and reuse the verified cache with outbound connections blocked.
+- [ ] **5.T1b** Test the production install and first-run workflow on a clean supported desktop and phone.
 
 ## Files & Phase Impact
 

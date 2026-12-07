@@ -2,14 +2,14 @@
 
 ## Browser and sidecar, v1
 
-- The browser calls the daemon under `/api/voice`; the daemon forwards the three HTTP operations below to the configured loopback sidecar under `/voice`.
+- The browser calls the daemon under `/api/voice`; the daemon forwards HTTP and WebSocket requests to the configured loopback sidecar under `/voice`.
 - Moonshine Tiny v1 INT8 is approved for interim composer testing. Its HTTP path returns the final draft after recording stops.
 
 | Endpoint | Contract |
 |---|---|
 | GET /voice/health | JSON with `ok` and `models_loaded` booleans and opaque `manifest_id` string. Both booleans must be true before recording. |
 | POST /voice/transcribe | JSON `{audio_b64: string}` containing mono signed PCM16LE at 16 kHz, without a WAV header. Returns `{text: string, confidence: number or null, model_id: string, is_draft: true}`. |
-| GET /voice/stream | WebSocket binary Opus frames in, JSON partial, final and error events out. Reserved until supported. |
+| GET /voice/stream | Optional WebSocket. Server sends `{"type":"ready"}`. Client sends raw mono Opus packets, each 20 ms, then `{"type":"finish"}`. Server replies with a single draft result tagged `"type":"final"` or an error tagged `"type":"error"` with a `code`. |
 | POST /voice/speak | JSON `{text: string}` up to 512 UTF-8 bytes and an `audio/wav` response for short status phrases. |
 
 - Clamp confidence to the range 0–1 only for models with a supported score. Report the lowest chunk score when all chunks provide one.
@@ -65,4 +65,22 @@
 - The daemon forwards the three HTTP endpoints only when `VST_VOICE_PORT` is set. It uses a literal loopback destination, bounded bodies and timeouts, and rejects redirects and unexpected content types.
 - Tests verify cookie authentication and CSRF on the daemon API, and response validation against a loopback mock sidecar.
 - Chromium used a fake microphone and a fixture transcript to verify the composer’s PCM upload, keyboard shortcut, editable draft and manual send.
-- Physical phone browsers, streaming Opus, standalone inference and production hotwords remain pending.
+## Feature-set review
+
+- The daemon relays Opus over the same authenticated and origin-checked API as HTTP. The sidecar accepts up to 60 seconds per socket and runs VAD before producing the final draft. The browser retains bounded PCM for fallback if the stream fails.
+- The development Moonshine path does not surface confidence. Keep the score nullable until the production backend can supply one. A conservative terminal period can be added to unpunctuated longer utterances.
+- The upstream Moonshine Streaming runtime expects ORT assets. The pinned sherpa-onnx binding exposes Moonshine through its offline recognizer. Production ONNX streaming and project keyterms require a compatible export and runtime.
+- The standalone browser path still needs model inference and mobile memory validation. Chromium passed a basic WASM/OPFS capability probe.
+- The alternate Moonshine v1 Base INT8 desktop manifest changes configuration only. Larger desktop models still require qualification.
+- Tailscale Serve setup is documented in the sidecar README. Physical browser, direct/relay and interruption tests remain open.
+
+## Development validation
+
+| Check | Result |
+|---|---|
+| Tiny first-run download | Initialized from an empty cache with the Tiny and Piper development manifests. |
+| Cached inference without outbound connections | Linux sidecar started with outbound `connect` blocked. Speech and long dictation returned draft transcripts, one second of silence returned empty text, and Piper returned WAV. |
+| Tiny end-of-utterance smoke | The 6.6-second and 16.7-second Opus fixtures took 1.68 and 2.62 seconds after Finish on this run. The latter missed the 800 ms target. |
+| Desktop swap | Moonshine Base INT8 loaded via its pinned manifest and transcribed the same two Opus fixtures. With outbound connections blocked, it returned speech in 0.68 and 1.85 seconds after Finish and empty text for silence. |
+| Browser recovery | Chromium sent real WebCodecs Opus frames to a fixture socket. A socket drop during recording used the buffered PCM upload and inserted one editable draft. |
+| Development download sizes | Tiny STT and VAD 126.3 MB, Base STT and VAD 289.2 MB, optional Piper 69.5 MB. No production pack size is claimed. |

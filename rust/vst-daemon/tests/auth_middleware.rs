@@ -1207,6 +1207,38 @@ async fn voice_routes_require_auth_and_csrf() {
             .status(),
         StatusCode::FORBIDDEN
     );
+    let stream = |cookie: bool, origin: &str| {
+        let mut b = Request::builder()
+            .uri("/api/voice/stream")
+            .header("host", "localhost:7421")
+            .header("origin", origin)
+            .header("upgrade", "websocket")
+            .header("connection", "upgrade")
+            .header("sec-websocket-version", "13")
+            .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==");
+        if cookie {
+            b = b.header("cookie", format!("vst-session={token}"));
+        }
+        b.body(axum::body::Body::empty()).unwrap()
+    };
+    assert_eq!(
+        router
+            .clone()
+            .oneshot(stream(false, "http://localhost:7421"))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        router
+            .clone()
+            .oneshot(stream(true, "https://untrusted.example"))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
     let status = router.oneshot(request(true, true)).await.unwrap().status();
     assert_ne!(status, StatusCode::UNAUTHORIZED);
     assert_ne!(status, StatusCode::FORBIDDEN);

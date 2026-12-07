@@ -1,0 +1,42 @@
+# Opt-in desktop pack: offline Moonshine v1 Base English INT8 with Silero v5.
+format_version = 1
+production_ready = false
+manifest_id = "sherpa-moonshine-v1-base-en-int8-dev"
+model_id = "moonshine-v1-base-en-int8"
+moonshine_version = 1
+
+[[files]]
+name = "encoder.onnx"
+url = "https://huggingface.co/csukuangfj/sherpa-onnx-moonshine-base-en-int8/resolve/052b0798ad1bf046a140fdd4efcd9426530fa3f5/encode.int8.onnx"
+sha256 = "7e38770f776f2e5583a53b052936005df2ba5c833d7e09c2a5fd796b94bf73e2"
+length = 50311494
+
+[[files]]
+name = "preprocessor.onnx"
+url = "https://huggingface.co/csukuangfj/sherpa-onnx-moonshine-base-en-int8/resolve/052b0798ad1bf046a140fdd4efcd9426530fa3f5/preprocess.onnx"
+sha256 = "ffa630d395c5ccf76f5d4954be5b882df76aaf6491519ec01fd82ea7a3819fb2"
+length = 14077290
+
+[[files]]
+name = "cached_decoder.onnx"
+url = "https://huggingface.co/csukuangfj/sherpa-onnx-moonshine-base-en-int8/resolve/052b0798ad1bf046a140fdd4efcd9426530fa3f5/cached_decode.int8.onnx"
+sha256 = "2db74e51cedf64a8b1be3c8192e0bb5e4923af0e90bd9e87f8e8771873f8ea03"
+length = 99983837
+
+[[files]]
+name = "uncached_decoder.onnx"
+url = "https://huggingface.co/csukuangfj/sherpa-onnx-moonshine-base-en-int8/resolve/052b0798ad1bf046a140fdd4efcd9426530fa3f5/uncached_decode.int8.onnx"
+sha256 = "c01f4b35093bcac20d352d23a75a539e772964579f9d024a90e5e6f09cae9987"
+length = 122120451
+
+[[files]]
+name = "tokens.txt"
+url = "https://huggingface.co/csukuangfj/sherpa-onnx-moonshine-base-en-int8/resolve/052b0798ad1bf046a140fdd4efcd9426530fa3f5/tokens.txt"
+sha256 = "1165c2aeb9f72f457a83be2d459a09054f27490acd9b41bd43794dfd25e296ea"
+length = 436688
+
+[[files]]
+name = "vad.onnx"
+url = "https://raw.githubusercontent.com/snakers4/silero-vad/v5.0/files/silero_vad.onnx"
+sha256 = "6b99cbfd39246b6706f98ec13c7c50c6b299181f2474fa05cbc8046acc274396"
+length = 2313101
