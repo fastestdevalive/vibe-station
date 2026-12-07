@@ -67,6 +67,7 @@ use crate::acp_transport::{
     AcpTransport, AcpTransportError, InitializeOutcome, LoadSessionOutcome, NewSessionOutcome,
     PromptTurn, PromptTurnOutcome, SteerOutcome,
 };
+use crate::plugin::{AcpContextProbe, ContextSnapshot};
 
 /// Largest ext-notification `params` (serialized) forwarded to the ext sink.
 pub const MAX_EXT_NOTIFICATION_BYTES: usize = 64 * 1024;
@@ -230,6 +231,7 @@ struct Shared {
     /// (artifact capture's secondary path). Cleared on dispose.
     fs_write_observer: Mutex<Option<FsWriteObserver>>,
     session_id: Mutex<Option<String>>,
+    context: Mutex<ContextState>,
     load_session_supported: AtomicBool,
     /// True iff the `initialize` response's `_meta.steering.supported === true`.
     steering_supported: AtomicBool,
@@ -262,6 +264,13 @@ struct Shared {
 /// before it is sent anyway (a wedged agent must not block the session).
 const PROMPT_GATE_WAIT: Duration = Duration::from_secs(15);
 
+#[derive(Default)]
+struct ContextState {
+    snapshot: Option<(String, ContextSnapshot)>,
+    unsupported: bool,
+    in_flight: bool,
+}
+
 impl Shared {
     fn new() -> Self {
         Self {
@@ -270,6 +279,7 @@ impl Shared {
             ext_notification: Mutex::new(None),
             fs_write_observer: Mutex::new(None),
             session_id: Mutex::new(None),
+            context: Mutex::new(ContextState::default()),
             load_session_supported: AtomicBool::new(false),
             steering_supported: AtomicBool::new(false),
             disposed: AtomicBool::new(false),
@@ -316,6 +326,11 @@ enum Command {
         value: String,
         reply: oneshot::Sender<Result<(), AcpTransportError>>,
     },
+    RefreshContext {
+        probe: AcpContextProbe,
+        expected_session_id: String,
+        reply: oneshot::Sender<()>,
+    },
     Cancel,
     Dispose {
         reply: oneshot::Sender<()>,
@@ -352,6 +367,43 @@ impl std::fmt::Debug for AcpConnection {
 }
 
 impl AcpConnection {
+    /// Return the last reading for the currently active ACP session.
+    pub fn context_snapshot(&self) -> Option<ContextSnapshot> {
+        let id = self.0.shared.session_id.lock().unwrap();
+        let context = self.0.shared.context.lock().unwrap();
+        context
+            .snapshot
+            .as_ref()
+            .and_then(|(sid, snapshot)| (id.as_deref() == Some(sid.as_str())).then_some(*snapshot))
+    }
+
+    /// Best-effort bounded read; concurrent requests and unsupported methods are skipped.
+    pub async fn refresh_context(&self, probe: AcpContextProbe, expected_session_id: &str) {
+        let rx = {
+            let shared = &self.0.shared;
+            let id = shared.session_id.lock().unwrap();
+            if id.as_deref() != Some(expected_session_id) {
+                return;
+            }
+            let mut context = shared.context.lock().unwrap();
+            if context.unsupported || context.in_flight {
+                return;
+            }
+            context.in_flight = true;
+            let (reply, rx) = oneshot::channel();
+            if !self.send(Command::RefreshContext {
+                probe,
+                expected_session_id: expected_session_id.to_owned(),
+                reply,
+            }) {
+                context.in_flight = false;
+                return;
+            }
+            rx
+        };
+        let _ = tokio::time::timeout(Duration::from_secs(1), rx).await;
+    }
+
     /// Whether `initialize` advertised `loadSession`, i.e. a respawned agent can
     /// resume this session's conversation.
     pub fn supports_load_session(&self) -> bool {
@@ -1082,6 +1134,51 @@ async fn command_loop(
                     // dropped, surfacing as a closed-receiver error to the caller).
                     release_turn_sink(&shared, &updates_tx);
                 }
+            }
+            Command::RefreshContext {
+                probe,
+                expected_session_id,
+                reply,
+            } => {
+                if reply.is_closed()
+                    || shared.session_id.lock().unwrap().as_deref()
+                        != Some(expected_session_id.as_str())
+                {
+                    shared.context.lock().unwrap().in_flight = false;
+                    continue;
+                }
+                let request = UntypedMessage::new(
+                    probe.method,
+                    serde_json::json!({"sessionId": expected_session_id}),
+                );
+                let result = match request {
+                    Ok(request) => tokio::time::timeout(
+                        Duration::from_secs(1),
+                        cx.send_request(request).block_task(),
+                    )
+                    .await
+                    .ok(),
+                    Err(_) => None,
+                };
+                let id = shared.session_id.lock().unwrap();
+                let mut context = shared.context.lock().unwrap();
+                if id.as_deref() == Some(expected_session_id.as_str()) {
+                    match result {
+                        Some(Ok(value)) => {
+                            if let Some(snapshot) = (probe.parse)(&value) {
+                                context.snapshot = Some((expected_session_id, snapshot));
+                            }
+                        }
+                        Some(Err(error))
+                            if error.code == agent_client_protocol::ErrorCode::MethodNotFound =>
+                        {
+                            context.unsupported = true
+                        }
+                        _ => {}
+                    }
+                }
+                context.in_flight = false;
+                let _ = reply.send(());
             }
             Command::Cancel => {
                 do_cancel(&cx, &shared);

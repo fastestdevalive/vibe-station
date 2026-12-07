@@ -14,6 +14,7 @@ use crate::claude::create_claude_plugin;
 use crate::codex::create_codex_plugin;
 use crate::context::effective_path;
 use crate::cursor::create_cursor_plugin;
+use crate::grok::create_grok_plugin;
 use crate::omp::create_omp_plugin;
 use crate::opencode::create_opencode_plugin;
 use crate::pi::create_pi_plugin;
@@ -62,7 +63,7 @@ pub fn ensure_binary_on_path(
 }
 
 /// All supported CLI ids, in registry order. Mirrors `SUPPORTED_CLIS`.
-pub const SUPPORTED_CLIS: [CliId; 7] = [
+pub const SUPPORTED_CLIS: [CliId; 8] = [
     CliId::Claude,
     CliId::Cursor,
     CliId::Opencode,
@@ -70,6 +71,7 @@ pub const SUPPORTED_CLIS: [CliId; 7] = [
     CliId::Codex,
     CliId::Pi,
     CliId::Omp,
+    CliId::Grok,
 ];
 
 /// Resolve a concrete [`AgentPlugin`] for the given CLI identifier.
@@ -85,6 +87,7 @@ pub fn resolve_plugin(cli: CliId) -> Box<dyn AgentPlugin> {
         CliId::Codex => Box::new(create_codex_plugin()),
         CliId::Pi => Box::new(create_pi_plugin()),
         CliId::Omp => Box::new(create_omp_plugin()),
+        CliId::Grok => Box::new(create_grok_plugin()),
     }
 }
 

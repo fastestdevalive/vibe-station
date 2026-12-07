@@ -76,6 +76,9 @@ impl JsonAgentSession {
         let Some(conn) = conn else { return false };
         // Fire-and-forget: the pipes close shortly after this returns.
         conn.dispose().await;
+        if self.0.plugin.acp_context_probe().is_some() {
+            self.emit_meta();
+        }
         tracing::info!(session_id = %self.0.session_id, "[json-agent] reaped idle agent");
         true
     }

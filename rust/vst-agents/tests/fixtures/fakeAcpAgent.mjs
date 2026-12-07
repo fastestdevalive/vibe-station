@@ -108,7 +108,7 @@
 //     response and, when FAKE_FS_WRITE_TOOLCALL=1, ALSO reports the same path as a
 //     completed kind=edit tool call, then end_turn.
 import { createInterface } from "node:readline";
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 
 const mode = process.env.FAKE_ACP_MODE ?? "normal";
 
@@ -162,6 +162,7 @@ function recordMeta(params) {
 // used by permission_request mode to observe what the daemon auto-selected.
 const pendingClientRequests = new Map();
 
+let contextProbeCount = 0;
 rl.on("line", (line) => {
   let msg;
   try {
@@ -178,6 +179,29 @@ rl.on("line", (line) => {
       pendingClientRequests.delete(msg.id);
       cb(msg);
     }
+    return;
+  }
+  if (msg.method === "_x.ai/session/info") {
+    if (process.env.CONTEXT_OUT_FILE && (mode === "grok_context_timeout" || mode === "grok_context_missing")) appendFileSync(process.env.CONTEXT_OUT_FILE, "probe\n");
+    if (mode === "grok_context_timeout") return;
+    if (mode === "grok_context_missing") {
+      write({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "Method not found" } });
+      return;
+    }
+    const count = contextProbeCount++;
+    const used = mode === "grok_context_zero" && count > 0 ? 0 : (count === 0 ? 123 : 456);
+    if (process.env.CONTEXT_OUT_FILE) appendFileSync(process.env.CONTEXT_OUT_FILE, `probe:${used}/256000\n`);
+    if (mode === "grok_context_delayed" && count > 0) {
+      const timer = setInterval(() => {
+        if (existsSync(process.env.CONTEXT_RELEASE_FILE)) {
+          clearInterval(timer);
+          write({ jsonrpc: "2.0", id: msg.id, result: { result: { context: { used, total: 256000 } } } });
+        }
+      }, 10);
+      setTimeout(() => clearInterval(timer), 5000);
+      return;
+    }
+    write({ jsonrpc: "2.0", id: msg.id, result: { result: { context: { used, total: 256000 } } } });
     return;
   }
   if (msg.method === "initialize") {
@@ -200,6 +224,9 @@ rl.on("line", (line) => {
     return;
   }
   if (msg.method === "session/load") {
+    if (mode === "grok_context_resume" && process.env.CONTEXT_OUT_FILE) {
+      appendFileSync(process.env.CONTEXT_OUT_FILE, "load\n");
+    }
     if (msg.params.sessionId === "fail-me") {
       write({ jsonrpc: "2.0", id: msg.id, error: { code: -1, message: "no such session" } });
     } else {
@@ -231,6 +258,7 @@ rl.on("line", (line) => {
     return;
   }
   if (msg.method === "session/prompt") {
+    if (mode.startsWith("grok_context") && process.env.CONTEXT_OUT_FILE) appendFileSync(process.env.CONTEXT_OUT_FILE, "prompt\n");
     const sid = msg.params.sessionId;
     if (mode === "one_prompt_strict") {
       if (promptActive) {
@@ -519,6 +547,11 @@ rl.on("line", (line) => {
     });
     setTimeout(() => {
       const stopReason = mode === "refusal" ? "refusal" : "end_turn";
+      if (mode.startsWith("grok_context")) {
+        if (process.env.CONTEXT_OUT_FILE) appendFileSync(process.env.CONTEXT_OUT_FILE, "result\n");
+        write({ jsonrpc: "2.0", id: msg.id, result: { stopReason } });
+        return;
+      }
       write({
         jsonrpc: "2.0",
         id: msg.id,

@@ -517,7 +517,7 @@ async fn test_settings_theme_markdown_validation_and_broadcast() {
         ServerMessage::SettingsThemeUpdated {
             theme_id,
             markdown_style,
-            file_scroll_map: _,
+            ..
         } => {
             assert_eq!(theme_id, Some("dracula".into()));
             assert_eq!(markdown_style, Some(style));

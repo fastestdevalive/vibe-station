@@ -1035,6 +1035,17 @@ impl AgentPlugin for SteerPlugin {
     fn supports_acp(&self) -> bool {
         true
     }
+    fn acp_context_probe(&self) -> Option<vst_agents::plugin::AcpContextProbe> {
+        if !self
+            .env
+            .get("FAKE_ACP_MODE")
+            .is_some_and(|mode| mode.starts_with("grok_context"))
+        {
+            return None;
+        }
+        vst_agents::registry::resolve_plugin(vst_types::CliId::Grok).acp_context_probe()
+    }
+
     fn supports_mid_turn_steering(&self) -> bool {
         true
     }
@@ -1046,7 +1057,7 @@ impl AgentPlugin for SteerPlugin {
     ) -> mpsc::UnboundedReceiver<NormalizedEvent> {
         let (tx, rx) = mpsc::unbounded_channel();
         let mut env = self.env.clone();
-        env.insert("FAKE_ACP_MODE".into(), "steering_strict".into());
+        env.entry("FAKE_ACP_MODE".into()).or_insert_with(|| "steering_strict".into());
         let spec = vst_agents::acp_connection::AcpLaunchSpec {
             command: "node".to_string(),
             args: vec![format!(
@@ -1971,4 +1982,190 @@ async fn review_head_is_never_steered_and_stays_queued() {
     assert!(h.steered().is_empty(), "a review head must not be steered");
     assert_eq!(h.session.get_meta().queue_depth, 1);
     h.session.abort_and_drain();
+}
+
+// Grok occupancy is live metadata, not a synthesized transcript Usage event.
+#[tokio::test]
+async fn grok_context_seed_and_result_are_live_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("events");
+    let h = SteerHarness::new(&[
+        ("FAKE_ACP_MODE", "grok_context"),
+        ("CONTEXT_OUT_FILE", log.to_str().unwrap()),
+    ]);
+    h.finish_first_turn().await;
+    let usage = h.session.get_meta().usage.expect("context metadata");
+    assert_eq!(
+        (usage.total_tokens, usage.context_window),
+        (456, Some(256000))
+    );
+    assert_eq!(
+        std::fs::read_to_string(log)
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        vec!["probe:123/256000", "prompt", "result", "probe:456/256000"]
+    );
+    assert!(!h
+        .session
+        .read_transcript()
+        .iter()
+        .any(|e| e.kind == NormalizedEventKind::Usage));
+}
+
+#[tokio::test]
+async fn grok_context_zero_is_measured() {
+    let h = SteerHarness::new(&[("FAKE_ACP_MODE", "grok_context_zero")]);
+    h.finish_first_turn().await;
+    let usage = h.session.get_meta().usage.expect("zero is a measurement");
+    assert_eq!(
+        (usage.total_tokens, usage.context_window),
+        (0, Some(256000))
+    );
+}
+
+#[tokio::test]
+async fn grok_context_method_not_found_is_not_retried() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("probes");
+    let h = SteerHarness::new(&[
+        ("FAKE_ACP_MODE", "grok_context_missing"),
+        ("CONTEXT_OUT_FILE", log.to_str().unwrap()),
+    ]);
+    h.finish_first_turn().await;
+    h.session.enqueue("second".into(), vec![], None, None);
+    wait_idle(&h.session).await;
+    assert_eq!(
+        std::fs::read_to_string(log)
+            .unwrap()
+            .lines()
+            .filter(|line| line.starts_with("probe"))
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn grok_context_timeout_does_not_trap_next_prompt() {
+    let h = SteerHarness::new(&[("FAKE_ACP_MODE", "grok_context_timeout")]);
+    h.session.enqueue("first".into(), vec![], None, None);
+    h.session.enqueue("second".into(), vec![], None, None);
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        loop {
+            if h.session
+                .read_transcript()
+                .iter()
+                .filter(|e| e.kind == NormalizedEventKind::User)
+                .count()
+                == 2
+                && h.session.get_meta().turn_state == TurnState::Idle
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("both prompts must finish despite probe timeout");
+}
+
+#[tokio::test]
+async fn grok_context_model_switch_drops_old_pair() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("events");
+    let release = dir.path().join("release");
+    let h = SteerHarness::new(&[
+        ("FAKE_ACP_MODE", "grok_context_delayed"),
+        ("CONTEXT_OUT_FILE", log.to_str().unwrap()),
+        ("CONTEXT_RELEASE_FILE", release.to_str().unwrap()),
+    ]);
+    h.session.enqueue("first".into(), vec![], None, None);
+    wait_for_grok_result_probe(&log).await;
+    assert_eq!(h.session.get_meta().usage.unwrap().total_tokens, 123);
+
+    let switch = h.session.set_model(Some("other-model".into()), None);
+    let release_reply = async {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while h.session.get_meta().usage.is_some() {
+                sleep_ms(10).await;
+            }
+        })
+        .await
+        .expect("model switch invalidates the old connection");
+        std::fs::write(release, "release").unwrap();
+    };
+    tokio::join!(switch, release_reply);
+    wait_idle(&h.session).await;
+    assert!(h.session.get_meta().usage.is_none());
+}
+
+async fn wait_for_grok_result_probe(log: &std::path::Path) {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while !std::fs::read_to_string(log)
+            .unwrap_or_default()
+            .contains("probe:456")
+        {
+            sleep_ms(10).await;
+        }
+    })
+    .await
+    .expect("post-result probe");
+}
+
+#[tokio::test]
+async fn grok_context_cancel_during_result_probe_keeps_result() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("events");
+    let release = dir.path().join("release");
+    let h = SteerHarness::new(&[
+        ("FAKE_ACP_MODE", "grok_context_delayed"),
+        ("CONTEXT_OUT_FILE", log.to_str().unwrap()),
+        ("CONTEXT_RELEASE_FILE", release.to_str().unwrap()),
+    ]);
+    h.session.enqueue("first".into(), vec![], None, None);
+    wait_for_grok_result_probe(&log).await;
+    h.session.abort_and_drain();
+    std::fs::write(release, "release").unwrap();
+    wait_idle(&h.session).await;
+    assert_eq!(
+        h.session
+            .read_transcript()
+            .iter()
+            .filter(|e| e.kind == NormalizedEventKind::Result)
+            .count(),
+        1
+    );
+}
+
+
+#[tokio::test]
+async fn grok_context_seeds_again_after_idle_reap_and_load() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("events");
+    let h = SteerHarness::new(&[
+        ("FAKE_ACP_MODE", "grok_context_resume"),
+        ("CONTEXT_OUT_FILE", log.to_str().unwrap()),
+    ]);
+    h.finish_first_turn().await;
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while !h.session.reap_agent_if_idle(std::time::Duration::ZERO).await {
+            sleep_ms(10).await;
+        }
+    })
+    .await
+    .expect("first connection becomes idle");
+    assert!(h.session.get_meta().usage.is_none());
+
+    h.session.enqueue("after load".into(), vec![], None, None);
+    wait_idle(&h.session).await;
+    assert_eq!(
+        std::fs::read_to_string(log)
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        [
+            "probe:123/256000", "prompt", "result", "probe:456/256000",
+            "load", "probe:123/256000", "prompt", "result", "probe:456/256000",
+        ]
+    );
 }
