@@ -5,6 +5,7 @@ import { ApiError } from "@/api/errors";
 import { createSessionRepository } from "@/api/repositories/sessionRepository";
 import { createWorktreeRepository } from "@/api/repositories/worktreeRepository";
 import { ensureDraftTextSync } from "@/components/draftsync";
+import { evict as evictChatSnapshot } from "./chatSnapshotCache";
 import { useServerStore } from "./useServerStore";
 import {
   useWorkspaceStore,
@@ -480,6 +481,7 @@ export function useServerSync(api: ApiInstance): void {
         // `pinnedAt`. Only apply fields that are present.
         const patch: Partial<Session> = {};
         if (ev.channel !== undefined) {
+          if (ev.channel === "json") evictChatSnapshot(ev.sessionId);
           patch.channel = ev.channel;
           patch.useTmux = ev.channel === "tmux";
         }
