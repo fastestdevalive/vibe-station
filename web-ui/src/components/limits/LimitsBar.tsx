@@ -87,7 +87,6 @@ export function LimitsBar() {
             fallbackWindowId={slot.windowId}
             {...(accountFor(slot) ? { account: accountFor(slot)! } : {})}
             nowMs={nowMs}
-            variant="bar"
             slotLabel={`Slot ${idx + 1}`}
             expanded={openSlot === idx}
             onClick={() => setOpenSlot(openSlot === idx ? null : idx)}

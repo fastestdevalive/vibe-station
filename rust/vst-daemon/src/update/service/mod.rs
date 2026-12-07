@@ -31,8 +31,8 @@ use crate::update::install::cancel::CancelToken;
 
 type SharedEnv = Arc<dyn DetectEnv + Send + Sync>;
 
-/// Background re-check interval (3 days).
-const DEFAULT_CHECK_INTERVAL: Duration = Duration::from_secs(3 * 24 * 3600);
+/// Background re-check interval (1 day).
+const DEFAULT_CHECK_INTERVAL: Duration = Duration::from_secs(24 * 3600);
 /// Delay before the first background check after boot, so boot stays quiet.
 const FIRST_CHECK_DELAY: Duration = Duration::from_secs(60);
 /// Minimum gap between two real fetches, even when forced. Mirrored by
@@ -52,7 +52,7 @@ pub struct UpdateConfig {
     pub api_base: String,
     /// `None` in the CLI fallback and in tests that do not observe events.
     pub broadcaster: Option<Broadcaster>,
-    /// Re-check interval for background checks (3 days).
+    /// Re-check interval for background checks (1 day).
     pub check_interval: Duration,
     /// Delay before the first background check after boot (60 s).
     pub first_check_delay: Duration,

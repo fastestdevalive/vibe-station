@@ -3926,7 +3926,7 @@ describe("LeftSidebar - DemoEnv portal root and event root", () => {
   });
 });
 
-describe("LeftSidebar doctor button label (R2F-02)", () => {
+describe("LeftSidebar pinned Settings item", () => {
   async function renderWithChecks(
     checks: Array<{ name: string; status: "ok" | "warn"; group: "required" | "feature" }>,
   ) {
@@ -3957,25 +3957,35 @@ describe("LeftSidebar doctor button label (R2F-02)", () => {
     );
   }
 
-  it("agrees with the dot and Doctor page when only optional checks need attention", async () => {
+  it("renders Settings as a nav link and no footer buttons", async () => {
+    await renderWithChecks([{ name: "tmux", status: "ok", group: "required" }]);
+    const link = await screen.findByRole("link", { name: "Settings" });
+    expect(link).toHaveAttribute("href", "/settings");
+    expect(screen.queryByRole("button", { name: "Keyboard shortcuts" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Toggle font" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Doctor/ })).toBeNull();
+  });
+
+  it("carries the doctor dot and summary when optional checks need attention", async () => {
     await renderWithChecks([
       { name: "tmux", status: "ok", group: "required" },
       { name: "plugin-cursor", status: "warn", group: "feature" },
     ]);
-    expect(
-      await screen.findByRole("button", {
-        name: /Doctor — All required checks pass\. 1 optional item needs attention\./,
-      }),
-    ).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /all checks passing/i })).toBeNull();
+    await waitFor(() => expect(screen.getByTestId("settings-doctor-dot")).toBeInTheDocument());
+    const summary = "Settings — Doctor: All required checks pass. 1 optional item needs attention.";
+    // The status is in the accessible name too, not only the tooltip.
+    const link = screen.getByRole("link", { name: summary });
+    expect(link).toHaveAttribute("title", summary);
+    expect(link).toHaveAttribute("href", "/settings");
   });
 
-  it("reads 'All checks pass.' when every check is OK", async () => {
+  it("shows no dot when every check is OK", async () => {
     await renderWithChecks([
       { name: "tmux", status: "ok", group: "required" },
       { name: "git", status: "ok", group: "required" },
     ]);
-    expect(await screen.findByRole("button", { name: "Doctor — All checks pass." })).toBeInTheDocument();
+    await screen.findByRole("link", { name: "Settings" });
+    expect(screen.queryByTestId("settings-doctor-dot")).toBeNull();
   });
 
   it("2.T7 — draft row shows plain text instead of raw mention token", async () => {
