@@ -7,6 +7,8 @@ import { ScrollRegion } from "./ScrollRegion";
 import { useRowOpen } from "./rowUiState";
 import { FileEditTool } from "./diff/FileEditTool";
 import { hiddenLinesBetween, isFileEditTool } from "./diff/editBlockModel";
+import { useCompactToolBlocks } from "@/hooks/useCompactToolBlocks";
+import { mutationEntryDefaultOpen } from "./toolEntryDefaults";
 import { FindText } from "./find/FindText";
 import { useFindMarks } from "./find/FindMarksContext";
 import { rehypeFindMarks } from "@/lib/rehypeFindMarks";
@@ -186,6 +188,7 @@ function summarizeGroup(tools: ToolCallEntry[]): string {
  * into (an empty-output Bash call, say) so it doesn't read as still pending.
  */
 function ToolRunEntryRow({ tool, running, cwd }: { tool: ToolCallEntry; running: boolean; cwd?: string }) {
+  const [compactToolBlocks] = useCompactToolBlocks();
   const name = tool.toolName.toLowerCase();
   const isBash = BASH_TOOL_NAMES.has(name) || tool.toolKind === "execute";
   // Collapse read-only/search tools — no mutation happened, diffs aren't relevant.
@@ -204,7 +207,10 @@ function ToolRunEntryRow({ tool, running, cwd }: { tool: ToolCallEntry; running:
   // "other") — stays collapsed so raw input JSON doesn't flood the transcript.
   const isMutation =
     hasDiffs || tool.toolKind === "edit" || tool.toolKind === "delete" || tool.toolKind === "move" || isWriteToolName(tool.toolName);
-  const [open, setOpen] = useRowOpen(`tool:${tool.id}`, !isBash && !isReadOnly && isMutation);
+  const [open, setOpen] = useRowOpen(
+    `tool:${tool.id}`,
+    mutationEntryDefaultOpen({ compactToolBlocks, isBash, isReadOnly, isMutation }),
+  );
   // For bash/execute tools, `locations` holds the cwd directory, not a file —
   // skip it so the cwd path isn't shown inline as if it were the command. No
   // known bash adapter populates locations with anything else today.
