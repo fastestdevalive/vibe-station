@@ -61,8 +61,8 @@ pub const MAX_MODES: usize = 20;
 pub const MAX_CONTEXT_LEN: usize = 10_000;
 pub const MAX_MODEL_LEN: usize = 100;
 /// Icon keys the web-ui ships an asset for; an explicit `icon` must be one of these.
-pub const KNOWN_MODE_ICONS: [&str; 8] = [
-    "claude", "agy", "cursor", "opencode", "deepseek", "codex", "pi", "omp",
+pub const KNOWN_MODE_ICONS: [&str; 9] = [
+    "claude", "agy", "cursor", "opencode", "deepseek", "codex", "pi", "omp", "grok",
 ];
 
 fn validate_icon(icon: &str) -> Result<String, ModeRouteError> {

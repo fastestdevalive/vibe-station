@@ -109,7 +109,15 @@ async fn test_modes_supported_clis_and_models() {
     let routes = ModeRoutes::new(store, broadcaster);
 
     let supported = routes.list_supported_clis().await;
-    assert_eq!(supported.len(), 7);
+    assert_eq!(supported.len(), 8);
+
+    let grok = supported.iter().find(|s| s.id == CliId::Grok).unwrap();
+    assert!(grok.supports_json);
+    assert!(grok.imports_native_history);
+    assert!(grok.supports_json_to_terminal_resume);
+    assert_eq!(grok.default_channel, vst_types::Channel::Json);
+    assert!(!grok.supports_accounts);
+    assert!(grok.accounts_note.is_some());
 
     let claude = supported.iter().find(|s| s.id == CliId::Claude).unwrap();
     // claude has no hardcoded default model (the adapter/account default applies).

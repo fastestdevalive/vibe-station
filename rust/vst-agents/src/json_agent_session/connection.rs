@@ -147,13 +147,20 @@ impl JsonAgentSession {
                 )
             };
             // ACP meta for the agent adapter (forward model & options without branching on CLI id).
-            let acp_meta = self.0.plugin.acp_meta(&active_model);
+            let acp_meta = self
+                .0
+                .plugin
+                .acp_session_meta(&active_model, &self.0.system_prompt_file)
+                .await;
             // Model-derived adapter env, from the same model as `_meta` so a
             // redone round never spawns with a stale one.
             let mut round_spec = spec_with_vst_env.clone();
             round_spec
                 .env
                 .extend(self.0.plugin.acp_model_env(&active_model));
+            self.0
+                .plugin
+                .apply_acp_model_args(&active_model, &mut round_spec.args);
             // The account LAST: the CLI's own login dir must win over the
             // daemon env, the launch spec and the model env (Decision 3). A
             // resolved-account error means this session must NOT spawn (R7) —
@@ -355,6 +362,13 @@ impl JsonAgentSession {
             // Same ordering rule for the vendor ext-notification sink (task signals).
             self.attach_ext_notification_sink(&conn);
             self.attach_fs_write_observer(&conn);
+
+            if let (Some(probe), Some(id)) =
+                (self.0.plugin.acp_context_probe(), conn.current_session_id())
+            {
+                conn.refresh_context(probe, &id).await;
+                self.emit_meta();
+            }
 
             return Ok(conn);
         }

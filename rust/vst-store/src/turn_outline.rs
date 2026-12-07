@@ -520,6 +520,44 @@ fn catch_up_locked(
 /// open. Otherwise the index rows of the turns the rows opened are dropped in the
 /// same transaction; the surviving last turn is recounted by the next catch-up,
 /// since `through_seq` is pulled back below `seq`.
+fn supersede_rows(
+    txn: &Transaction<'_>,
+    sid: &str,
+    from_seq: Option<i64>,
+    turn_ids: Option<&str>,
+) -> rusqlite::Result<usize> {
+    txn.execute(
+        "UPDATE message SET superseded = 1
+         WHERE session_id = ?1 AND superseded = 0
+           AND (seq >= ?2 OR turn_id IN (SELECT value FROM json_each(?3)))",
+        params![sid, from_seq, turn_ids],
+    )
+}
+
+/// Supersede an explicit set of turns during an import transaction. The old
+/// outline may have holes in its ordinals, so rebuild it lazily from live rows.
+pub(crate) fn supersede_imported_turns(
+    txn: &Transaction<'_>,
+    w: &mut OutlineWriter,
+    sid: &str,
+    turn_ids: &[String],
+) -> rusqlite::Result<()> {
+    if turn_ids.is_empty() {
+        return Ok(());
+    }
+    let ids = serde_json::json!(turn_ids).to_string();
+    if supersede_rows(txn, sid, None, Some(&ids))? > 0 && w.enabled {
+        txn.execute("DELETE FROM turn_outline WHERE session_id = ?1", [sid])?;
+        txn.execute(
+            "UPDATE turn_outline_state SET revision = revision + 1, through_seq = -1
+             WHERE session_id = ?1",
+            [sid],
+        )?;
+        w.reset();
+    }
+    Ok(())
+}
+
 pub(crate) fn supersede_from(
     conn: &mut Connection,
     w: &mut OutlineWriter,
@@ -527,10 +565,7 @@ pub(crate) fn supersede_from(
     seq: i64,
 ) -> rusqlite::Result<()> {
     let txn = conn.transaction()?;
-    txn.execute(
-        "UPDATE message SET superseded = 1 WHERE session_id = ?1 AND seq >= ?2",
-        params![sid, seq],
-    )?;
+    supersede_rows(&txn, sid, Some(seq), None)?;
     if w.enabled {
         txn.execute_batch(&format!("SAVEPOINT {LIVE_SAVEPOINT}"))?;
         let outline = (|| -> rusqlite::Result<()> {

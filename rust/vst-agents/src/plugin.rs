@@ -23,7 +23,7 @@
 
 use std::collections::BTreeMap;
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
 
@@ -256,11 +256,29 @@ pub fn prompt_verification_needle(session_id: &str) -> String {
 /// Implementations move owned data into their futures, so a `'static` bound is
 /// sound (no method returns a future borrowing `&self`).
 pub type AsyncResult<T> = Pin<Box<dyn Future<Output = T> + Send>>;
+
+/// A provider-reported context occupancy, independent of billed turn usage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ContextSnapshot {
+    pub used: i64,
+    pub capacity: i64,
+}
+
+/// Optional ACP request and pure parser for a provider's context occupancy.
+#[derive(Clone, Copy)]
+pub struct AcpContextProbe {
+    pub method: &'static str,
+    pub parse: fn(&serde_json::Value) -> Option<ContextSnapshot>,
+}
+
 /// The agent-plugin extension point (`AgentPlugin` in `spawn.ts`).
 ///
 /// Implementations are stateless singletons; `resolve_plugin` returns a fresh
 /// boxed instance per call, matching the TS `createXPlugin()` factories.
 pub trait AgentPlugin: Send + Sync {
+    fn acp_context_probe(&self) -> Option<AcpContextProbe> {
+        None
+    }
     fn name(&self) -> &str;
     /// Default model id for the UI when creating modes for this CLI.
     fn default_model(&self) -> &str;
@@ -281,6 +299,10 @@ pub trait AgentPlugin: Send + Sync {
     /// Extra env vars for the process.
     fn get_environment(&self, cfg: &LaunchConfig) -> BTreeMap<String, String>;
     fn get_ready_signal(&self) -> ReadySignal;
+    /// Optional readiness probe for sending the initial Terminal prompt.
+    fn terminal_launch_readiness(&self) -> Option<fn(&PaneSnapshot) -> TerminalReadiness> {
+        None
+    }
     fn compose_launch_prompt(&self, input: ComposePromptInput) -> ComposePromptResult;
 
     /// This CLI's hardwired base default execution channel, used when no
@@ -662,6 +684,19 @@ pub trait AgentPlugin: Send + Sync {
         None
     }
 
+    /// Insert model-specific launch arguments before the plugin's transport subcommand.
+    fn apply_acp_model_args(&self, _model: &str, _args: &mut Vec<String>) {}
+
+    /// Session-scoped metadata for each establish round, including retries.
+    fn acp_session_meta(
+        &self,
+        model: &str,
+        _system_prompt_file: &Path,
+    ) -> AsyncResult<Option<serde_json::Value>> {
+        let meta = self.acp_meta(model);
+        Box::pin(async move { meta })
+    }
+
     /// Turn one vendor ACP extension notification (any method other than
     /// `session/update`, for the current ACP session) into a persisted
     /// `task_signal` row, or `None` to drop it (the default, as before).
@@ -697,6 +732,13 @@ pub trait AgentPlugin: Send + Sync {
     /// list is best-effort and callers validate softly.
     fn model_list_is_authoritative(&self) -> bool {
         false
+    }
+
+    /// Whether `stored` is allowed given a catalog from [`Self::list_models`].
+    /// Default: exact string membership. Plugins that encode extra fields in the
+    /// model string (e.g. `[effort=…]` beside a known base id) override this.
+    fn model_allowed_in_catalog(&self, stored: &str, catalog: &[String]) -> bool {
+        catalog.iter().any(|m| m == stored)
     }
 
     /// Map a starter-bundle model name (e.g. `"fable"`) onto an id from this
