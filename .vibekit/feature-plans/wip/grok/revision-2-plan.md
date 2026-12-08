@@ -38,3 +38,9 @@
 - The legacy importer leaves a partial final JSONL record available to a later read.
 - A fresh signed-in Docker probe with Grok 2.0.13 passed ACP `initialize`, `session/new`, and the first prompt using `--no-leader`. A separate ACP process loaded that same disposable ID via `session/load`. Native `grok -r` then recovered the marker from the first prompt using the ACP ID.
 - R2 already assigns a stable native ID to new Terminal sessions, supplies a System-login explanation, and leaves folder approval and CLI hook configuration to Grok.
+
+## Rich Chat skill catalog validation
+
+- Tested upstream review revision `746a8983` in the signed-in Docker sandbox with Firefox open before the first prompt. Across three Grok turns, each prompt and reply appeared once, the synthetic skill appeared once in the slash picker, and no skill-list rows appeared live or after browser reload.
+- The daemon received three command catalog updates during the test. The browser used the catalog for the slash picker without adding transcript rows. Astra confirmed the display path in code review.
+- The reported repeated display did not reproduce. The validation required no code change. The disposable services were stopped and `cargo clean` removed the local Rust build artifacts.
