@@ -474,6 +474,84 @@ fn self_name_off_has_no_section() {
 }
 
 #[test]
+fn self_name_section_comes_first_on_every_task() {
+    for p in [
+        wt_prompt(SelfName::Session),
+        wt_prompt(SelfName::SessionAndWorktree),
+        direct_prompt(SelfName::Session),
+    ] {
+        assert!(p.contains("before any other tool call and before you reply"));
+        assert!(p.contains("including a plain question"));
+        assert!(p.contains("exactly once"));
+        assert!(p.contains("don't mention"));
+        assert!(!p.contains("before your first edit"));
+    }
+}
+
+/// System prompts built over a project whose AGENTS.md has no trailing
+/// newline: one worktree prompt per `self_names` entry, then one direct prompt.
+fn prompts_with_rules(self_names: [SelfName; 2], direct: SelfName) -> Vec<String> {
+    reset_skill_cache_for_test();
+    let tmp = tempfile::tempdir().unwrap();
+    with_temp_rule(
+        &tmp.path().to_path_buf(),
+        "AGENTS.md",
+        "# Rules\nRULE-MARKER",
+    );
+    let path = tmp.path().to_str().unwrap();
+    let mut out: Vec<String> = self_names
+        .into_iter()
+        .map(|self_name| {
+            build_prompt(&BuildPromptInput {
+                project: make_project(path),
+                worktree: make_worktree(),
+                mode_context: Some("mode".into()),
+                user_prompt: None,
+                rich_chat: false,
+                self_name,
+            })
+            .system_prompt
+        })
+        .collect();
+    out.push(
+        build_direct_prompt(&BuildDirectPromptInput {
+            project: make_project(path),
+            mode_context: None,
+            user_prompt: None,
+            rich_chat: false,
+            self_name: direct,
+        })
+        .system_prompt,
+    );
+    out
+}
+
+#[test]
+fn self_name_section_is_last_after_project_rules() {
+    let prompts = prompts_with_rules(
+        [SelfName::Session, SelfName::SessionAndWorktree],
+        SelfName::Session,
+    );
+    let tails = [
+        "If it fails, ignore it and carry on.",
+        "If one fails, ignore it and carry on.",
+        "If it fails, ignore it and carry on.",
+    ];
+    for (p, tail) in prompts.iter().zip(tails) {
+        let rule = p.find("RULE-MARKER").expect("rules present");
+        let section = p.find("## Name this session").expect("section present");
+        assert!(rule < section, "section must follow L3 rules");
+        assert!(p.contains("RULE-MARKER\n\n## Name this session"));
+        assert!(p.trim_end().ends_with(tail), "section must be last");
+    }
+
+    for p in prompts_with_rules([SelfName::Off, SelfName::Off], SelfName::Off) {
+        assert!(p.trim_end().ends_with("RULE-MARKER"));
+        assert!(!p.contains("## Name this session"));
+    }
+}
+
+#[test]
 fn resolver_picks_the_section() {
     let mut main = session("m1");
     main.is_main = true;

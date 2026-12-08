@@ -353,6 +353,7 @@ impl SessionRecord {
 - **Deviation 2.3:** 2.T2(j) constructs a `SessionRoutes` (inert handles, as `vst-routes/tests/sessions_group_a.rs` does) in `self_name_handle.rs` so the regression exercises the real `vst_routes::sessions::SessionRoutes::rename_session`, not a hand-rolled mutation.
 - **Deviation 3.1:** The human line is a pure `pub fn self_name_line(&SelfNameResult) -> String` in `name.rs`, printed by `run_agent_name` via `success(...)`. 3.T2's "prints `Named:` on applied" asserts that line directly: a Rust integration test cannot read the test binary's captured stdout, and capturing it via pipes would fork/redirect process output in a test.
 - **Deviation 3.2:** `parse_agent_name_options` accepts `--session <id>` (space-separated) in addition to the plan's `--session=<id>`, matching every other vst-cli flag parser (`--file`, `--mode`, …); the `--session=<id>` form is unchanged.
+- **Deviation R1.1:** self-name section moved after L3 and reworded to fire on every task (verify-fix round 1, R1V-01/02). Both builders now append it as the LAST block of the system prompt (`"\n\n"` + `section.trim_start()`, so it never glues onto an AGENTS.md without a trailing newline); both assets now say "before any other tool call and before you reply" and cover plain questions and read-only work instead of "before your first edit". `SelfName::Off` output is unchanged.
 
 ---
 
