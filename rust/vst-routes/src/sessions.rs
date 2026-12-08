@@ -1714,7 +1714,7 @@ impl SessionRoutes {
             mode_context: Some(mode.context.clone()),
             user_prompt: opts.prompt.clone(),
             rich_chat: false,
-            self_name: resolve_self_name(&opts.session, worktree.is_auto_named()),
+            self_name: resolve_self_name(&opts.session, Some(&worktree)),
         });
         let captured_chat_id = spawn_session(&SpawnSessionOpts {
             project: &opts.project,
@@ -1744,7 +1744,7 @@ impl SessionRoutes {
             mode_context: Some(mode.context.clone()),
             user_prompt: opts.prompt.clone(),
             rich_chat: false,
-            self_name: resolve_self_name(&opts.session, false),
+            self_name: resolve_self_name(&opts.session, None),
         });
         let captured_chat_id = spawn_session(&SpawnSessionOpts {
             project: &opts.project,
@@ -3511,7 +3511,7 @@ impl SessionRoutes {
                         mode_context: Some(mode.context.clone()),
                         user_prompt,
                         rich_chat: false,
-                        self_name: resolve_self_name(session, w.is_auto_named()),
+                        self_name: resolve_self_name(session, Some(&w)),
                     });
                     spawn_session(&SpawnSessionOpts {
                         project,
@@ -3535,7 +3535,7 @@ impl SessionRoutes {
                         mode_context: Some(mode.context.clone()),
                         user_prompt,
                         rich_chat: false,
-                        self_name: resolve_self_name(session, false),
+                        self_name: resolve_self_name(session, None),
                     });
                     spawn_session(&SpawnSessionOpts {
                         project,
@@ -5650,14 +5650,14 @@ impl SessionRoutes {
                     mode_context: context.map(str::to_string),
                     user_prompt: None,
                     rich_chat: false,
-                    self_name: resolve_self_name(session, w.is_auto_named()),
+                    self_name: resolve_self_name(session, Some(&w)),
                 }),
                 None => build_direct_prompt(&BuildDirectPromptInput {
                     project: project.clone(),
                     mode_context: context.map(str::to_string),
                     user_prompt: None,
                     rich_chat: false,
-                    self_name: resolve_self_name(session, false),
+                    self_name: resolve_self_name(session, None),
                 }),
             };
 

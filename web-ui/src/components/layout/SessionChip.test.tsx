@@ -158,6 +158,24 @@ describe("SessionChip (agent card, option E)", () => {
     expect(path.querySelector(".dtag")).toBeNull();
   });
 
+  it("named worktree: shows the name in plain type, branch in the tooltip", () => {
+    const { container } = render(
+      <SessionChip {...wtProps} worktreeLabel="Login polish" branchLabel="feat/login" />,
+    );
+    const path = container.querySelector(".acard__path") as HTMLElement;
+    const label = path.querySelector(".acard__branch") as HTMLElement;
+    expect(label.textContent).toBe("Login polish");
+    expect(label.classList.contains("acard__branch--name")).toBe(true);
+    expect(path.getAttribute("title")).toBe("Project Zero / Login polish (feat/login)");
+  });
+
+  it("unnamed worktree: label equal to the branch stays mono, tooltip unchanged", () => {
+    const { container } = render(<SessionChip {...wtProps} branchLabel="feat/login" />);
+    const path = container.querySelector(".acard__path") as HTMLElement;
+    expect(path.querySelector(".acard__branch--name")).toBeNull();
+    expect(path.getAttribute("title")).toBe("Project Zero / feat/login");
+  });
+
   it("direct agent: project + neutral 'project' pill, no glyph/slash, never a PR chip", () => {
     const { container } = render(
       <SessionChip {...wtProps} isDirect pr={openPr} sessionLabel="Agent Direct" worktreeLabel={null} />,

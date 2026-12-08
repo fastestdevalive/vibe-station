@@ -348,6 +348,42 @@ async fn session_names_are_deduped_within_the_worktree() {
     assert_eq!(r.name.as_deref(), Some("fix TAB 2"));
 }
 
+/// A reset keeps its predecessor archived in the worktree's list. The
+/// replacement main agent must still get plain "Main", not "Main 2".
+#[tokio::test]
+async fn archived_predecessor_does_not_dedupe_main() {
+    let mut old = agent(
+        "s1",
+        Some("w1"),
+        false,
+        Some("Main"),
+        Some(SessionNameSource::Agent),
+    );
+    old.archived_at = Some(ISO.into());
+    let h = H::new(
+        vec![worktree_src(
+            "w1",
+            Some("Draft tab polish"),
+            SessionNameSource::Agent,
+            vec![
+                old,
+                agent(
+                    "s2",
+                    Some("w1"),
+                    true,
+                    Some("placeholder"),
+                    Some(SessionNameSource::Auto),
+                ),
+            ],
+        )],
+        vec![],
+    )
+    .await;
+    let r = h.handle.self_name("s2", "Main").await.unwrap();
+    assert!(r.applied);
+    assert_eq!(r.name.as_deref(), Some("Main"));
+}
+
 // --- worktree self-name -----------------------------------------------------
 
 /// The main agent, after naming its session (Prompt A order), names the
