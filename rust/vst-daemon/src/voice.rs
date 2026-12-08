@@ -3,7 +3,7 @@ use crate::server::AppState;
 use axum::{
     extract::{
         ws::{Message, WebSocket},
-        DefaultBodyLimit, WebSocketUpgrade,
+        DefaultBodyLimit, Query, WebSocketUpgrade,
     },
     http::StatusCode,
     response::{IntoResponse, Response},
@@ -11,7 +11,7 @@ use axum::{
     Json, Router,
 };
 use futures::{SinkExt, StreamExt};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::time::Duration;
 use tokio_tungstenite::{connect_async_with_config, tungstenite as upstream};
 
@@ -32,6 +32,7 @@ struct Speech {
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/voice/health", get(health))
+        .route("/voice/retranscribe", post(retranscribe))
         .route("/voice/stream", get(stream))
         .route("/voice/transcribe", post(transcribe))
         .route("/voice/speak", post(speak))
@@ -69,11 +70,19 @@ fn allowed_mime(path: &str, status: StatusCode, mime: &str) -> bool {
 async fn health() -> Response {
     forward("health", None).await
 }
+async fn retranscribe(Json(body): Json<Audio>) -> Response {
+    forward_json("retranscribe", &body).await
+}
 async fn transcribe(Json(body): Json<Audio>) -> Response {
-    forward("transcribe", Some(serde_json::to_value(body).unwrap())).await
+    forward_json("transcribe", &body).await
 }
 async fn speak(Json(body): Json<Speech>) -> Response {
-    forward("speak", Some(serde_json::to_value(body).unwrap())).await
+    forward_json("speak", &body).await
+}
+/// One adapter for every JSON POST the daemon forwards: serialize once,
+/// hand to [`forward`] for the port gate and sidecar call.
+async fn forward_json(path: &str, body: &impl Serialize) -> Response {
+    forward(path, Some(serde_json::to_value(body).unwrap())).await
 }
 
 fn voice_port() -> Option<u16> {
@@ -83,30 +92,54 @@ fn voice_port() -> Option<u16> {
         .filter(|p| *p != 0)
 }
 
+/// One adapter for the opt-in gate: every voice route runs only when the
+/// loopback sidecar port is configured, and reports 503 otherwise.
+fn port_or_unavailable() -> Result<u16, Response> {
+    voice_port().ok_or_else(|| StatusCode::SERVICE_UNAVAILABLE.into_response())
+}
+
 async fn forward(path: &str, body: Option<serde_json::Value>) -> Response {
-    let Some(port) = voice_port() else {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    let port = match port_or_unavailable() {
+        Ok(port) => port,
+        Err(unavailable) => return unavailable,
     };
     forward_to(port, path, body).await
 }
 
-async fn stream(ws: WebSocketUpgrade) -> Response {
-    let Some(port) = voice_port() else {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
-    };
-    stream_to(ws, port).await
+/// Project vocabulary for the stream, carried browser → daemon as a query
+/// param (native WebSocket has no headers) and daemon → sidecar as the
+/// `X-VST-Voice-Hotwords` upgrade header. Opaque here; the sidecar decodes
+/// tolerantly and treats missing/invalid as no hotwords.
+#[derive(Deserialize)]
+struct StreamParams {
+    hotwords: Option<String>,
 }
 
-async fn stream_to(ws: WebSocketUpgrade, port: u16) -> Response {
+async fn stream(ws: WebSocketUpgrade, Query(params): Query<StreamParams>) -> Response {
+    let port = match port_or_unavailable() {
+        Ok(port) => port,
+        Err(unavailable) => return unavailable,
+    };
+    stream_to(ws, port, params.hotwords).await
+}
+
+async fn stream_to(ws: WebSocketUpgrade, port: u16, hotwords: Option<String>) -> Response {
     let config = upstream::protocol::WebSocketConfig {
         max_message_size: Some(128 * 1024),
         max_frame_size: Some(128 * 1024),
         ..Default::default()
     };
     let url = format!("ws://127.0.0.1:{port}/voice/stream");
+    let mut upgrade = axum::http::Request::builder().uri(url);
+    if let Some(hotwords) = hotwords.filter(|h| !h.is_empty() && h.len() <= 4096) {
+        upgrade = upgrade.header("x-vst-voice-hotwords", hotwords);
+    }
+    let Ok(request) = upgrade.body(()) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
     let Ok(Ok((sidecar, _))) = tokio::time::timeout(
         Duration::from_secs(5),
-        connect_async_with_config(url, Some(config), false),
+        connect_async_with_config(request, Some(config), false),
     )
     .await
     else {
