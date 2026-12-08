@@ -141,6 +141,10 @@
   font-family: var(--font-mono);
   color: var(--fg-secondary);
 }
+/* A custom worktree name is plain words, not a branch */
+.acard__branch--name {
+  font-family: inherit;
+}
 /* Direct agent: project + .dtag, no glyph, no slash, never a PR chip */
 .acard__path--direct {
   grid-template-columns: minmax(0, max-content) max-content max-content;

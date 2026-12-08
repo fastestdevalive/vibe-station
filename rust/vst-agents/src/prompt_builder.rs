@@ -112,19 +112,16 @@ impl SelfName {
     }
 }
 
-/// Pick the self-naming section for a spawn. `worktree_auto_named` is
-/// `WorktreeRecord::is_auto_named()` for the session's worktree (`false` for
-/// a direct session, which has none).
+/// Pick the self-naming section for a spawn. `worktree` is the session's
+/// worktree, `None` for a direct session (which is never "Main", whatever its
+/// `is_main` says).
 #[must_use]
-pub fn resolve_self_name(s: &SessionRecord, worktree_auto_named: bool) -> SelfName {
-    if !wants_self_name(s) {
-        SelfName::Off
-    } else if s.is_main && worktree_auto_named {
-        SelfName::SessionAndWorktree
-    } else if s.is_main {
-        SelfName::MainSession
-    } else {
-        SelfName::Session
+pub fn resolve_self_name(s: &SessionRecord, worktree: Option<&WorktreeRecord>) -> SelfName {
+    match worktree {
+        _ if !wants_self_name(s) => SelfName::Off,
+        Some(w) if s.is_main && w.is_auto_named() => SelfName::SessionAndWorktree,
+        Some(_) if s.is_main => SelfName::MainSession,
+        _ => SelfName::Session,
     }
 }
 

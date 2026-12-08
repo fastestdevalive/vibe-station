@@ -870,7 +870,7 @@ describe("DashboardPanel", () => {
     expect(screen.queryByText("raw terminal line")).toBeNull();
   });
 
-  it("session cards show the worktree BRANCH in the path row, not its display name", async () => {
+  it("session cards show the worktree display name in the path row, its branch in the tooltip", async () => {
     const api = createMockApi({
       worktrees: [
         {
@@ -920,7 +920,8 @@ describe("DashboardPanel", () => {
     });
     await waitFor(() => {
       const art = screen.getAllByRole("article").find((x) => x.querySelector(".acard__name")?.textContent === "Branch Agent");
-      expect(art?.querySelector(".acard__branch")?.textContent).toBe("feat/real-branch");
+      expect(art?.querySelector(".acard__branch")?.textContent).toBe("Pretty Name");
+      expect(art?.querySelector(".acard__path")?.getAttribute("title")).toContain("(feat/real-branch)");
     });
   });
 

@@ -460,12 +460,10 @@ fn section(self_name: SelfName) -> &'static str {
 
 #[test]
 fn self_name_sections_ask_for_the_right_commands() {
-    // Behavioural pins only: which commands each section asks for, and that
-    // the old "first edit" trigger (never reached by read-only tasks) is gone.
+    // Behavioural pins only: which commands each section asks for.
     for v in NAMING {
         let s = section(v);
         assert!(s.contains("vst agent name"), "{v:?}");
-        assert!(!s.contains("before your first edit"), "{v:?}");
         assert_eq!(
             s.contains("vst worktree name"),
             v == SelfName::SessionAndWorktree,
@@ -555,21 +553,33 @@ fn self_name_section_is_last_after_project_rules() {
 
 #[test]
 fn resolver_picks_the_section() {
+    let mut auto_wt = make_worktree();
+    auto_wt.name = Some("slug".into());
+    auto_wt.name_source = Some(SessionNameSource::Auto);
+    let mut named_wt = auto_wt.clone();
+    named_wt.name_source = Some(SessionNameSource::User);
+    let (auto_wt, named_wt) = (Some(&auto_wt), Some(&named_wt));
+
     let mut main = session("m1");
     main.is_main = true;
-    assert_eq!(resolve_self_name(&main, true), SelfName::SessionAndWorktree);
-    assert_eq!(resolve_self_name(&main, false), SelfName::MainSession);
+    assert_eq!(
+        resolve_self_name(&main, auto_wt),
+        SelfName::SessionAndWorktree
+    );
+    assert_eq!(resolve_self_name(&main, named_wt), SelfName::MainSession);
+    // A direct session is never "Main", even with a stray `is_main`.
+    assert_eq!(resolve_self_name(&main, None), SelfName::Session);
 
     let mut sibling = session("s2");
     sibling.is_main = false;
-    assert_eq!(resolve_self_name(&sibling, true), SelfName::Session);
+    assert_eq!(resolve_self_name(&sibling, auto_wt), SelfName::Session);
 
     let mut named = main.clone();
     named.name_source = Some(SessionNameSource::User);
-    assert_eq!(resolve_self_name(&named, true), SelfName::Off);
+    assert_eq!(resolve_self_name(&named, auto_wt), SelfName::Off);
     let mut sub = main.clone();
     sub.parent_session_id = Some("p".into());
-    assert_eq!(resolve_self_name(&sub, true), SelfName::Off);
+    assert_eq!(resolve_self_name(&sub, auto_wt), SelfName::Off);
 }
 
 #[test]

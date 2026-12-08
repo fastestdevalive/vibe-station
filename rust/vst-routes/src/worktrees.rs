@@ -1003,7 +1003,7 @@ impl WorktreeRoutes {
             mode_context: Some(mode.context.clone()),
             user_prompt: prompt,
             rich_chat: false,
-            self_name: resolve_self_name(&main_session, worktree_record.is_auto_named()),
+            self_name: resolve_self_name(&main_session, Some(&worktree_record)),
         });
 
         let direct_ptys_map = std::sync::RwLock::new(HashMap::new());

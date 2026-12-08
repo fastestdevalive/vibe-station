@@ -387,23 +387,20 @@ fn locate_session(p: &ProjectRecord, loc: Located) -> &SessionRecord {
     }
 }
 
-/// Names of the other sessions in the same scope (that worktree's sessions, or
-/// the project's direct sessions).
+/// Names of the other live sessions in the same scope (that worktree's
+/// sessions, or the project's direct sessions). Archived rows are skipped: a
+/// reset keeps its predecessor archived in the list, and counting it would
+/// turn each replacement main agent's "Main" into "Main 2", "Main 3", ...
 fn sibling_names(p: &ProjectRecord, loc: Located, id: &str) -> Vec<String> {
-    match loc {
-        Located::Worktree(i, _) => p.worktrees[i]
-            .sessions
-            .iter()
-            .filter(|s| s.id != id)
-            .filter_map(|s| s.name.clone())
-            .collect(),
-        Located::Direct(_) => p
-            .direct_sessions
-            .iter()
-            .filter(|s| s.id != id)
-            .filter_map(|s| s.name.clone())
-            .collect(),
-    }
+    let sessions = match loc {
+        Located::Worktree(i, _) => &p.worktrees[i].sessions,
+        Located::Direct(_) => &p.direct_sessions,
+    };
+    sessions
+        .iter()
+        .filter(|s| s.id != id && s.archived_at.is_none())
+        .filter_map(|s| s.name.clone())
+        .collect()
 }
 
 /// Clean an agent-supplied title: strip control + bidi/zero-width characters,

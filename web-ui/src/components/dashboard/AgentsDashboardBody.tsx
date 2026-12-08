@@ -93,7 +93,6 @@ function DashboardSessionItem({
 
   const sessionsForWt = sessions.filter((s2) => s2.worktreeId === wt.id);
   const href = `/worktree/${wt.id}`;
-  const groupLabel = proj?.name ? `${wt.branch} · ${proj.name}` : `${wt.branch} · ${wt.id}`;
 
   return (
     <div
@@ -105,8 +104,8 @@ function DashboardSessionItem({
         pr={sessionPr}
         sessionLabel={sessionLabel(s)}
         worktreeLabel={worktreeLabel(wt)}
+        branchLabel={wt.branch}
         projectLabel={proj?.name ?? wt.projectId}
-        groupLabel={groupLabel}
         isDirect={false}
         modeIconKey={modeIconKey ?? undefined}
         accountMark={<AccountBadge session={s} api={api} />}
@@ -166,7 +165,7 @@ function DashboardWorktreePrItem({
   const pr = worktreePrById.get(wt.id) ?? null;
   const proj = projectById[wt.projectId];
   const href = `/worktree/${wt.id}`;
-  const agentLabel = mainSession ? sessionLabel(mainSession) : (wt.name && wt.name !== wt.branch ? wt.name : "main");
+  const agentLabel = mainSession ? sessionLabel(mainSession) : "main";
   const hasWaiting = prSessions.some((s) => (sessionStates[s.id] ?? s.state) === "waiting_for_human");
 
   return (
@@ -180,6 +179,7 @@ function DashboardWorktreePrItem({
         pr={pr}
         sessionLabel={agentLabel}
         worktreeLabel={worktreeLabel(wt)}
+        branchLabel={wt.branch}
         projectLabel={proj?.name ?? wt.projectId}
         groupLabel={proj?.name ?? "project"}
         modeIconKey={modeIconKey ?? undefined}
