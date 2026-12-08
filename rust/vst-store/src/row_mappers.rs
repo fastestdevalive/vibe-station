@@ -389,6 +389,8 @@ pub struct WorktreeRow {
     pub lsp_enabled: Option<i64>,
     /// Durable open-file set, JSON array of relative paths.
     pub open_files: Option<String>,
+    /// `auto` / `user` / `agent`, or NULL for rows written before the column.
+    pub name_source: Option<String>,
 }
 
 fn parse_open_files(s: Option<&str>) -> Vec<String> {
@@ -400,6 +402,7 @@ pub fn row_to_worktree(row: &WorktreeRow, sessions: Vec<SessionRecord>) -> Workt
     WorktreeRecord {
         id: row.id.clone(),
         name: row.name.clone(),
+        name_source: row.name_source.as_deref().and_then(parse_name_source),
         branch: row.branch.clone(),
         // The DB column stores only 0/1 and cannot distinguish "absent" from
         // an explicit `false` (both map to 0), so a read always yields a
@@ -436,6 +439,7 @@ pub fn worktree_to_row(w: &WorktreeRecord, project_id: &str) -> WorktreeRow {
         branch_is_placeholder: bool_to_row(w.branch_is_placeholder.unwrap_or(false)),
         lsp_enabled: w.lsp_enabled.map(bool_to_row),
         open_files: Some(serde_json::to_string(&w.open_files).expect("open_files serializable")),
+        name_source: w.name_source.map(|n| name_source_str(n).to_string()),
     }
 }
 

@@ -124,6 +124,7 @@ fn make_sample_project(project_id: &str, wt_id: &str, wt_path: &Path) -> Project
     };
 
     let wt = WorktreeRecord {
+        name_source: None,
         id: wt_id.into(),
         name: Some("feature-test".into()),
         branch: "feat/test".into(),
@@ -193,6 +194,7 @@ async fn test_pure_helpers() {
     assert_eq!(parsed_diff[0].status, "M");
 
     let wt_rec = vst_types::WorktreeRecord {
+        name_source: None,
         id: "wt-x".into(),
         name: Some("test".into()),
         branch: "branch-x".into(),
@@ -426,6 +428,11 @@ async fn test_create_worktree_success_and_events() {
     assert_eq!(p.worktrees[0].branch, "fix-issue-login");
     assert_eq!(p.worktrees[0].sessions.len(), 1);
     assert!(p.worktrees[0].sessions[0].is_main);
+    assert_eq!(
+        p.worktrees[0].name_source,
+        Some(vst_types::SessionNameSource::Auto),
+        "a heuristic name is a placeholder the main agent may replace"
+    );
 
     // Verify WorktreeCreated and SessionCreated events were broadcast
     let mut found_wt_created = false;
@@ -469,6 +476,13 @@ async fn test_create_worktree_success_and_events() {
     assert_eq!(res2.id, "vs-2");
     assert_eq!(res2.branch, "feat/custom-branch");
     assert_eq!(res2.name.as_deref(), Some("Custom Worktree Name"));
+    let p = store.get_project("proj-real-git").await.unwrap();
+    let wt2 = p.worktrees.iter().find(|w| w.id == "vs-2").unwrap();
+    assert_eq!(
+        wt2.name_source,
+        Some(vst_types::SessionNameSource::User),
+        "an explicit create name is user-chosen"
+    );
 }
 
 /// A real-git `ProjectRecord` rooted at `git_repo_dir`, mirroring the one in
@@ -829,6 +843,22 @@ async fn test_worktrees_pin_hide_rename_reorder() {
         .await
         .unwrap();
     assert_eq!(rename_res.name.as_deref(), Some("New Name"));
+    // A UI rename marks the name user-chosen, so `vst worktree name` never
+    // overwrites it. (The SQLite round-trip of the column is covered by
+    // `vst-store/tests/row_mappers.rs` and `vst-daemon/tests/self_name_handle.rs`.)
+    let wt = store
+        .get_all_projects()
+        .await
+        .into_iter()
+        .flat_map(|p| p.worktrees)
+        .find(|w| w.id == "wt-1")
+        .expect("wt-1");
+    assert_eq!(
+        wt.name_source,
+        Some(vst_types::SessionNameSource::User),
+        "UI rename sets nameSource=user"
+    );
+    assert_eq!(wt.name_state(), vst_types::WorktreeNameState::UserNamed);
 
     // Rename empty -> None
     let rename_empty = routes
@@ -2626,6 +2656,7 @@ async fn create_worktree_record_honours_an_explicit_sort_order() {
             base_branch: "main".into(),
             prompt: Some("task".into()),
             name: None,
+            name_source: None,
             sort_order: Some(7.0),
             build_sessions: Box::new(|_| vec![]),
         },

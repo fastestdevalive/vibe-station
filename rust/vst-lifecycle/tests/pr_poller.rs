@@ -89,6 +89,7 @@ fn project(id: &str, worktrees: &[(&str, &str, Option<PrStatus>)]) -> ProjectRec
         .map(|(branch, session_id, pr)| {
             let wt_id = format!("{id}-wt-{branch}");
             WorktreeRecord {
+                name_source: None,
                 id: wt_id.clone(),
                 name: None,
                 branch: (*branch).to_string(),

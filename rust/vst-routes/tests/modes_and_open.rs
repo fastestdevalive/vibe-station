@@ -452,6 +452,7 @@ async fn test_modes_crud_lifecycle_and_events() {
         direct_sessions: vec![direct_session],
         direct_session_seq: Some(1),
         worktrees: vec![WorktreeRecord {
+            name_source: None,
             id: "wt-1".to_string(),
             name: None,
             branch: "main".to_string(),

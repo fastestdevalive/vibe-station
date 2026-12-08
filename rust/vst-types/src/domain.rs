@@ -1045,6 +1045,11 @@ pub struct WorktreeRecord {
     pub id: String,
     /// Cosmetic display name.
     pub name: Option<String>,
+    /// How `name` was set (`auto` placeholder, `user` rename, `agent` via
+    /// `vst worktree name`). `None` = written before this field existed; see
+    /// [`WorktreeRecord::name_state`] for how that case is derived.
+    #[serde(default)]
+    pub name_source: Option<SessionNameSource>,
     pub branch: String,
     /// True when `branch` was auto-generated as a `wip/<wtId>` placeholder.
     pub branch_is_placeholder: Option<bool>,
@@ -1068,6 +1073,60 @@ pub struct WorktreeRecord {
     pub sessions: Vec<SessionRecord>,
     /// Durable set of currently-open file paths, relative to the worktree root.
     pub open_files: Vec<String>,
+}
+
+/// Whether a worktree's name may still be replaced by its main agent
+/// (`vst worktree name`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorktreeNameState {
+    /// No name yet, or still the create-time placeholder.
+    Auto,
+    /// The user named it (create dialog or rename): never overwritten.
+    UserNamed,
+    /// An agent already named it.
+    AgentNamed,
+}
+
+impl WorktreeRecord {
+    /// Resolve how this worktree's name was set.
+    ///
+    /// `name_source` decides when present. A record written before that field
+    /// existed (`None`) is derived from its main session, whose name was the
+    /// same placeholder at create:
+    /// - no name → `Auto`;
+    /// - name == the main session's name, session still `auto`/unset → `Auto`;
+    /// - name == the main session's name, session `agent`-named → `AgentNamed`
+    ///   (the earlier combined `vst agent name` renamed both);
+    /// - anything else → `UserNamed` (the safe side: never clobber).
+    #[must_use]
+    pub fn name_state(&self) -> WorktreeNameState {
+        match self.name_source {
+            Some(SessionNameSource::Auto) => return WorktreeNameState::Auto,
+            Some(SessionNameSource::User) => return WorktreeNameState::UserNamed,
+            Some(SessionNameSource::Agent) => return WorktreeNameState::AgentNamed,
+            None => {}
+        }
+        if self.name.is_none() {
+            return WorktreeNameState::Auto;
+        }
+        let Some(main) = self.sessions.iter().find(|s| s.is_main) else {
+            return WorktreeNameState::UserNamed;
+        };
+        if main.name != self.name {
+            return WorktreeNameState::UserNamed;
+        }
+        match main.name_source {
+            None | Some(SessionNameSource::Auto) => WorktreeNameState::Auto,
+            Some(SessionNameSource::Agent) => WorktreeNameState::AgentNamed,
+            Some(SessionNameSource::User) => WorktreeNameState::UserNamed,
+        }
+    }
+
+    /// True while the main agent may still name this worktree.
+    #[must_use]
+    pub fn is_auto_named(&self) -> bool {
+        self.name_state() == WorktreeNameState::Auto
+    }
 }
 
 /// Identifies which client minted a token.

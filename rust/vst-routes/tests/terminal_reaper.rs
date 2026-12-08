@@ -72,6 +72,7 @@ fn session(id: &str, project_id: &str, ty: SessionType, state: LifecycleState) -
 
 fn worktree(id: &str, sessions: Vec<SessionRecord>) -> WorktreeRecord {
     WorktreeRecord {
+        name_source: None,
         id: id.into(),
         name: None,
         branch: format!("branch-{id}"),

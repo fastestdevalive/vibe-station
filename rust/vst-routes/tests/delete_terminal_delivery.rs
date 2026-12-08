@@ -127,6 +127,7 @@ async fn env() -> Env {
     let repo = dir.path().join("repo");
     std::fs::create_dir_all(&repo).unwrap();
     let wt = WorktreeRecord {
+        name_source: None,
         id: "w1".into(),
         name: None,
         branch: "feat-w1".into(),

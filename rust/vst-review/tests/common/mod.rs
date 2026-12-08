@@ -100,6 +100,7 @@ pub fn project(id: &str, worktree_id: &str) -> ProjectRecord {
         direct_sessions: vec![session("direct-1", id, None)],
         direct_session_seq: None,
         worktrees: vec![WorktreeRecord {
+            name_source: None,
             id: worktree_id.into(),
             name: None,
             branch: "feature/review".into(),

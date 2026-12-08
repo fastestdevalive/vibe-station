@@ -39,6 +39,7 @@ fn make_project(id: &str) -> ProjectRecord {
 
 fn make_worktree(id: &str) -> WorktreeRecord {
     WorktreeRecord {
+        name_source: None,
         id: id.into(),
         name: None,
         branch: format!("branch-{id}"),

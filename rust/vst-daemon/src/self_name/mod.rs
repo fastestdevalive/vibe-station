@@ -1,17 +1,20 @@
-//! Self-name owner — an agent names its own session (and, when it is the
-//! worktree's main agent, the worktree) once via `vst agent name "<title>"`.
-//! The prompt section asking for it is `vst-agents/assets/agent-self-name.md`.
+//! Self-name owner — an agent names its own session once via
+//! `vst agent name "<title>"`, and a worktree's main agent names the worktree
+//! once via `vst worktree name "<goal>"`. The prompt sections asking for them
+//! are `vst-agents/assets/agent-self-name*.md`.
+//!
+//! The two operations are separate on purpose: a session name says what THIS
+//! agent is doing, a worktree name says what the whole branch is for. Naming
+//! the session never touches the worktree.
 //!
 //! Single writer: this module validates, cleans the title, dedupes it against
-//! siblings, writes the session (and maybe the worktree) in ONE
-//! `mutate_project`, then broadcasts `ServerEvent::SessionUpdated` and, when
-//! the worktree was renamed, `ServerEvent::WorktreeUpdated`. Routes are thin
-//! (`routes.rs`).
+//! siblings, writes the record in ONE `mutate_project`, then broadcasts
+//! `ServerEvent::SessionUpdated` / `ServerEvent::WorktreeUpdated`. Routes are
+//! thin (`routes.rs`).
 //!
 //! Guards run INSIDE the mutation closure on the fresh record, so a concurrent
-//! user rename cannot be clobbered (no TOCTOU): a `user`/`agent`-named session
-//! or a non-agent session aborts the write via a sentinel error, which means a
-//! skip writes nothing at all.
+//! user rename cannot be clobbered (no TOCTOU): a guard aborts the write via a
+//! sentinel error, which means a skip writes nothing at all.
 //!
 //! Ids and booleans only are logged — never the title.
 
@@ -19,8 +22,10 @@ use std::sync::{Arc, Mutex};
 
 use vst_store::{StoreError, StoreHandle};
 use vst_types::events::{Broadcaster, ServerEvent};
-use vst_types::rest::self_name::{SelfNameResult, SelfNameSkip};
-use vst_types::{ProjectRecord, SessionNameSource, SessionRecord, SessionType};
+use vst_types::rest::self_name::{
+    SelfNameResult, SelfNameSkip, WorktreeSelfNameResult, WorktreeSelfNameSkip,
+};
+use vst_types::{ProjectRecord, SessionNameSource, SessionRecord, SessionType, WorktreeNameState};
 
 pub mod routes;
 
@@ -28,16 +33,16 @@ pub mod routes;
 const MAX_TITLE_CHARS: usize = 60;
 
 /// Sentinel carried by `StoreError::Mutation` when a guard aborts the write
-/// (the real reason travels through [`Outcome`], because `StoreError` is not
-/// ours to extend). A skip never touches the record.
+/// (the real reason travels through the outcome slot, because `StoreError` is
+/// not ours to extend). A skip never touches the record.
 const SKIP: &str = "__vst_self_name_skip__";
 
 /// Owner failure; `routes.rs` maps each variant to its status and code.
 #[derive(Debug)]
 pub enum SelfNameError {
-    /// Unknown session id, or a global draft (which has no project).
+    /// Unknown session/worktree id, or a global draft (which has no project).
     NotFound,
-    /// The session is not an agent (`SessionType::Terminal`).
+    /// The (calling) session is not an agent (`SessionType::Terminal`).
     NotAgent,
     /// The title was empty after cleaning.
     EmptyName,
@@ -52,16 +57,15 @@ pub struct SelfNameHandle {
     broadcaster: Broadcaster,
 }
 
-/// What the mutation closure decided, read back after `mutate_project`.
-enum Outcome {
+/// What a mutation closure decided, read back after `mutate_project`.
+enum Outcome<S> {
     NotFound,
     NotAgent,
-    Skip(SelfNameSkip, Option<String>),
-    Applied {
-        name: String,
-        worktree_name: Option<String>,
-    },
+    Skip(S, Option<String>),
+    Applied(String),
 }
+
+type OutcomeSlot<S> = Arc<Mutex<Option<Outcome<S>>>>;
 
 /// Where a session lives inside a project.
 #[derive(Clone, Copy)]
@@ -76,9 +80,9 @@ impl SelfNameHandle {
         Self { store, broadcaster }
     }
 
-    /// Name `session_id` after `raw`. Idempotent and never clobbers an explicit
-    /// name: a `user`/`agent`-named session returns `applied: false` with the
-    /// current name.
+    /// Name `session_id` after `raw`. Renames the session ONLY. Idempotent
+    /// and never clobbers an explicit name: a `user`/`agent`-named session
+    /// returns `applied: false` with the current name.
     ///
     /// # Errors
     ///
@@ -102,178 +106,266 @@ impl SelfNameHandle {
             .ok_or(SelfNameError::NotFound)?;
         let title = clean_title(raw).ok_or(SelfNameError::EmptyName)?;
 
-        let outcome: Arc<Mutex<Option<Outcome>>> = Arc::default();
+        let outcome: OutcomeSlot<SelfNameSkip> = Arc::default();
         let out = outcome.clone();
-        let session_id_owned = session_id.to_string();
+        let sid = session_id.to_string();
         let result = self
             .store
             .mutate_project(&project.id, move |p| {
-                apply_locked(p, &session_id_owned, &title, &out)
+                apply_session_locked(p, &sid, &title, &out)
             })
             .await;
 
-        match result {
-            Ok(updated) => {
-                let Some(Outcome::Applied {
-                    name,
-                    worktree_name,
-                }) = outcome.lock().unwrap().take()
-                else {
-                    return Err(SelfNameError::Internal(
-                        "self-name wrote without recording an outcome".into(),
-                    ));
-                };
-                self.broadcast_applied(session_id, &updated, &name, worktree_name.as_deref());
-                tracing::info!(
-                    session_id = %session_id,
-                    applied = true,
-                    worktree_renamed = worktree_name.is_some(),
-                    "self-name"
-                );
+        match resolve(result, &outcome)? {
+            Resolved::Applied(name, _) => {
+                self.broadcaster
+                    .send(ServerEvent::session_renamed(session_id, Some(name.clone())));
+                tracing::info!(session_id = %session_id, applied = true, "self-name");
                 Ok(SelfNameResult {
                     ok: true,
                     applied: true,
                     name: Some(name),
-                    worktree_name,
                     reason: None,
                 })
             }
-            Err(StoreError::Mutation(m)) if m == SKIP => match outcome.lock().unwrap().take() {
-                Some(Outcome::NotAgent) => Err(SelfNameError::NotAgent),
-                Some(Outcome::Skip(reason, name)) => {
-                    tracing::info!(session_id = %session_id, applied = false, "self-name");
-                    Ok(SelfNameResult {
-                        ok: true,
-                        applied: false,
-                        name,
-                        worktree_name: None,
-                        reason: Some(reason),
-                    })
-                }
-                Some(Outcome::NotFound) => Err(SelfNameError::NotFound),
-                _ => Err(SelfNameError::Internal(
-                    "self-name skipped without recording a reason".into(),
-                )),
-            },
-            Err(StoreError::NotFound(_)) => Err(SelfNameError::NotFound),
-            Err(e) => Err(SelfNameError::Internal(e.to_string())),
+            Resolved::Skipped(reason, name) => {
+                tracing::info!(session_id = %session_id, applied = false, "self-name");
+                Ok(SelfNameResult {
+                    ok: true,
+                    applied: false,
+                    name,
+                    reason: Some(reason),
+                })
+            }
         }
     }
 
-    /// The two broadcasts for an applied rename: `SessionUpdated` always, and
-    /// `WorktreeUpdated` only when the worktree was renamed by this call.
-    fn broadcast_applied(
+    /// Name worktree `worktree_id` after `raw`, on behalf of `session_id`.
+    /// Applies only when the caller is that worktree's main agent session and
+    /// the worktree is still auto-named ([`vst_types::WorktreeRecord::name_state`]);
+    /// otherwise returns `applied: false` with the reason and current name.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` (unknown session, or no such worktree in its project),
+    /// `NotAgent` (the caller is a terminal session), `EmptyName`, `Internal`.
+    ///
+    /// # Panics
+    ///
+    /// Never on user input; the outcome mutex is only locked by this module.
+    pub async fn self_name_worktree(
         &self,
+        worktree_id: &str,
         session_id: &str,
-        updated: &ProjectRecord,
-        name: &str,
-        worktree_name: Option<&str>,
-    ) {
-        self.broadcaster.send(ServerEvent::session_renamed(
-            session_id,
-            Some(name.to_string()),
-        ));
+        raw: &str,
+    ) -> Result<WorktreeSelfNameResult, SelfNameError> {
+        // The caller's project is the only one the worktree may belong to.
+        let (project, _) = self
+            .store
+            .find_session(session_id)
+            .await
+            .ok_or(SelfNameError::NotFound)?;
+        let title = clean_title(raw).ok_or(SelfNameError::EmptyName)?;
 
-        if worktree_name.is_none() {
-            return;
+        let outcome: OutcomeSlot<WorktreeSelfNameSkip> = Arc::default();
+        let out = outcome.clone();
+        let wid = worktree_id.to_string();
+        let sid = session_id.to_string();
+        let result = self
+            .store
+            .mutate_project(&project.id, move |p| {
+                apply_worktree_locked(p, &wid, &sid, &title, &out)
+            })
+            .await;
+
+        match resolve(result, &outcome)? {
+            Resolved::Applied(name, updated) => {
+                if let Some(wt) = updated.worktrees.iter().find(|w| w.id == worktree_id) {
+                    let map = serde_json::to_value(vst_routes::worktrees::serialize_worktree(
+                        &updated.id,
+                        wt,
+                    ))
+                    .ok()
+                    .and_then(|v| v.as_object().cloned())
+                    .unwrap_or_default();
+                    self.broadcaster
+                        .send(ServerEvent::WorktreeUpdated { worktree: map });
+                }
+                tracing::info!(
+                    worktree_id = %worktree_id,
+                    session_id = %session_id,
+                    applied = true,
+                    "worktree self-name"
+                );
+                Ok(WorktreeSelfNameResult {
+                    ok: true,
+                    applied: true,
+                    name: Some(name),
+                    reason: None,
+                })
+            }
+            Resolved::Skipped(reason, name) => {
+                tracing::info!(
+                    worktree_id = %worktree_id,
+                    session_id = %session_id,
+                    applied = false,
+                    "worktree self-name"
+                );
+                Ok(WorktreeSelfNameResult {
+                    ok: true,
+                    applied: false,
+                    name,
+                    reason: Some(reason),
+                })
+            }
         }
-        let Some(wt) = updated
-            .worktrees
-            .iter()
-            .find(|w| w.sessions.iter().any(|s| s.id == session_id))
-        else {
-            return;
-        };
-        let map = serde_json::to_value(vst_routes::worktrees::serialize_worktree(&updated.id, wt))
-            .ok()
-            .and_then(|v| v.as_object().cloned())
-            .unwrap_or_default();
-        self.broadcaster
-            .send(ServerEvent::WorktreeUpdated { worktree: map });
     }
 }
 
-/// The mutation body, run INSIDE `mutate_project` so every guard sees the fresh
-/// record (no TOCTOU vs a concurrent user rename). A guard aborts the write via
-/// the [`SKIP`] sentinel and records why in `out`.
-fn apply_locked(
+/// A `mutate_project` result joined with the closure's recorded outcome.
+enum Resolved<S> {
+    Applied(String, Box<ProjectRecord>),
+    Skipped(S, Option<String>),
+}
+
+fn resolve<S>(
+    result: Result<ProjectRecord, StoreError>,
+    outcome: &OutcomeSlot<S>,
+) -> Result<Resolved<S>, SelfNameError> {
+    let recorded = outcome.lock().unwrap().take();
+    match result {
+        Ok(updated) => match recorded {
+            Some(Outcome::Applied(name)) => Ok(Resolved::Applied(name, Box::new(updated))),
+            _ => Err(SelfNameError::Internal(
+                "self-name wrote without recording an outcome".into(),
+            )),
+        },
+        Err(StoreError::Mutation(m)) if m == SKIP => match recorded {
+            Some(Outcome::Skip(reason, name)) => Ok(Resolved::Skipped(reason, name)),
+            Some(Outcome::NotAgent) => Err(SelfNameError::NotAgent),
+            Some(Outcome::NotFound) => Err(SelfNameError::NotFound),
+            _ => Err(SelfNameError::Internal(
+                "self-name skipped without recording a reason".into(),
+            )),
+        },
+        Err(StoreError::NotFound(_)) => Err(SelfNameError::NotFound),
+        Err(e) => Err(SelfNameError::Internal(e.to_string())),
+    }
+}
+
+/// Record `o` and abort the mutation (writes nothing).
+fn abort<S>(out: &Mutex<Option<Outcome<S>>>, o: Outcome<S>) -> Result<ProjectRecord, StoreError> {
+    *out.lock().unwrap() = Some(o);
+    Err(StoreError::Mutation(SKIP.to_string()))
+}
+
+/// The session mutation body, run INSIDE `mutate_project` so every guard sees
+/// the fresh record. Renames the session only.
+fn apply_session_locked(
     p: &mut ProjectRecord,
     session_id: &str,
     title: &str,
-    out: &Mutex<Option<Outcome>>,
+    out: &Mutex<Option<Outcome<SelfNameSkip>>>,
 ) -> Result<ProjectRecord, StoreError> {
     let Some(loc) = locate(p, session_id) else {
-        *out.lock().unwrap() = Some(Outcome::NotFound);
-        return Err(skip_error());
+        return abort(out, Outcome::NotFound);
     };
     let session = locate_session(p, loc);
     if session.r#type != SessionType::Agent {
-        *out.lock().unwrap() = Some(Outcome::NotAgent);
-        return Err(skip_error());
+        return abort(out, Outcome::NotAgent);
     }
     match session.name_source {
         Some(SessionNameSource::User) => {
             let name = session.name.clone();
-            *out.lock().unwrap() = Some(Outcome::Skip(SelfNameSkip::UserNamed, name));
-            return Err(skip_error());
+            return abort(out, Outcome::Skip(SelfNameSkip::UserNamed, name));
         }
         Some(SessionNameSource::Agent) => {
             let name = session.name.clone();
-            *out.lock().unwrap() = Some(Outcome::Skip(SelfNameSkip::AlreadyNamed, name));
-            return Err(skip_error());
+            return abort(out, Outcome::Skip(SelfNameSkip::AlreadyNamed, name));
         }
         _ => {}
     }
 
-    let siblings = sibling_names(p, loc, session_id);
-    let before = session.name.clone();
-    // The worktree is "still auto-named" when its name is absent or still
-    // equals the main session's pre-rename name: both come from the same prompt
-    // slug at create, so a user worktree rename makes them differ and it is
-    // left untouched. Derived, so no extra persisted field is needed.
-    let rename_worktree = match loc {
-        Located::Worktree(i, _) => {
-            let w = &p.worktrees[i];
-            session.is_main && (w.name.is_none() || w.name == before)
-        }
-        Located::Direct(_) => false,
-    };
-
-    let new_name = dedupe(title, &siblings);
-    let mut worktree_name = None;
-    match loc {
-        Located::Worktree(i, j) => {
-            p.worktrees[i].sessions[j].name = Some(new_name.clone());
-            p.worktrees[i].sessions[j].name_source = Some(SessionNameSource::Agent);
-            if rename_worktree {
-                let others: Vec<String> = p
-                    .worktrees
-                    .iter()
-                    .enumerate()
-                    .filter(|(k, _)| *k != i)
-                    .filter_map(|(_, w)| w.name.clone())
-                    .collect();
-                let wt_name = dedupe(title, &others);
-                p.worktrees[i].name = Some(wt_name.clone());
-                worktree_name = Some(wt_name);
-            }
-        }
-        Located::Direct(j) => {
-            p.direct_sessions[j].name = Some(new_name.clone());
-            p.direct_sessions[j].name_source = Some(SessionNameSource::Agent);
+    // A worktree saved before `nameSource` existed derives its state from the
+    // main session's name. Renaming that session would flip the derivation to
+    // `UserNamed` and block the `vst worktree name` that follows, so freeze
+    // the derived state first, in the same write.
+    if let Located::Worktree(i, j) = loc {
+        let w = &mut p.worktrees[i];
+        if w.sessions[j].is_main && w.name_source.is_none() {
+            w.name_source = Some(match w.name_state() {
+                WorktreeNameState::Auto => SessionNameSource::Auto,
+                WorktreeNameState::UserNamed => SessionNameSource::User,
+                WorktreeNameState::AgentNamed => SessionNameSource::Agent,
+            });
         }
     }
 
-    *out.lock().unwrap() = Some(Outcome::Applied {
-        name: new_name,
-        worktree_name,
-    });
+    let new_name = dedupe(title, &sibling_names(p, loc, session_id));
+    let session = match loc {
+        Located::Worktree(i, j) => &mut p.worktrees[i].sessions[j],
+        Located::Direct(j) => &mut p.direct_sessions[j],
+    };
+    session.name = Some(new_name.clone());
+    session.name_source = Some(SessionNameSource::Agent);
+
+    *out.lock().unwrap() = Some(Outcome::Applied(new_name));
     Ok(p.clone())
 }
 
-#[must_use]
-fn skip_error() -> StoreError {
-    StoreError::Mutation(SKIP.to_string())
+/// The worktree mutation body, run INSIDE `mutate_project`. Guards, in order:
+/// worktree exists (404) → caller is one of its sessions (else 200
+/// `not_main`; a caller elsewhere is never type-checked) → caller is an agent
+/// (400 `not_agent`) → caller is main (200 `not_main`) → the worktree is still
+/// auto-named (200 `user_named` / `already_named`).
+fn apply_worktree_locked(
+    p: &mut ProjectRecord,
+    worktree_id: &str,
+    session_id: &str,
+    title: &str,
+    out: &Mutex<Option<Outcome<WorktreeSelfNameSkip>>>,
+) -> Result<ProjectRecord, StoreError> {
+    let Some(i) = p.worktrees.iter().position(|w| w.id == worktree_id) else {
+        return abort(out, Outcome::NotFound);
+    };
+    let wt = &p.worktrees[i];
+    let current = wt.name.clone();
+    let Some(caller) = wt.sessions.iter().find(|s| s.id == session_id) else {
+        // The caller lives elsewhere (another worktree or a direct session).
+        return abort(out, Outcome::Skip(WorktreeSelfNameSkip::NotMain, current));
+    };
+    if caller.r#type != SessionType::Agent {
+        return abort(out, Outcome::NotAgent);
+    }
+    if !caller.is_main {
+        return abort(out, Outcome::Skip(WorktreeSelfNameSkip::NotMain, current));
+    }
+    match wt.name_state() {
+        WorktreeNameState::UserNamed => {
+            return abort(out, Outcome::Skip(WorktreeSelfNameSkip::UserNamed, current));
+        }
+        WorktreeNameState::AgentNamed => {
+            return abort(
+                out,
+                Outcome::Skip(WorktreeSelfNameSkip::AlreadyNamed, current),
+            );
+        }
+        WorktreeNameState::Auto => {}
+    }
+
+    let others: Vec<String> = p
+        .worktrees
+        .iter()
+        .enumerate()
+        .filter(|(k, _)| *k != i)
+        .filter_map(|(_, w)| w.name.clone())
+        .collect();
+    let new_name = dedupe(title, &others);
+    p.worktrees[i].name = Some(new_name.clone());
+    p.worktrees[i].name_source = Some(SessionNameSource::Agent);
+
+    *out.lock().unwrap() = Some(Outcome::Applied(new_name));
+    Ok(p.clone())
 }
 
 fn locate(p: &ProjectRecord, id: &str) -> Option<Located> {

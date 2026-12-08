@@ -81,6 +81,7 @@ fn project(id: &str, worktree_id: &str) -> ProjectRecord {
         direct_sessions: vec![],
         direct_session_seq: Some(1),
         worktrees: vec![WorktreeRecord {
+            name_source: None,
             id: worktree_id.into(),
             name: None,
             branch: "feat".into(),

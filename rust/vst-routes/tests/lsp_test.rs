@@ -79,6 +79,7 @@ async fn test_lsp_root_matches_get_file_exactly() {
     .unwrap();
 
     let worktree_record = WorktreeRecord {
+        name_source: None,
         id: wt_id.to_string(),
         name: Some("Test WT".to_string()),
         branch: "feature-test".to_string(),
@@ -245,6 +246,7 @@ async fn test_4_t1_token_minting() {
         created_at: "2026-01-01T00:00:00.000Z".to_string(),
         hidden: None,
         worktrees: vec![WorktreeRecord {
+            name_source: None,
             id: "wt-100".to_string(),
             name: Some("Test WT".to_string()),
             branch: "feature-test".to_string(),
@@ -404,6 +406,7 @@ async fn test_4_t2_external_file_serving_and_bogus_token() {
         created_at: "2026-01-01T00:00:00.000Z".to_string(),
         hidden: None,
         worktrees: vec![WorktreeRecord {
+            name_source: None,
             id: "wt-100".to_string(),
             name: Some("Test WT".to_string()),
             branch: "feature-test".to_string(),
@@ -494,6 +497,7 @@ async fn test_4_t3_security_percent_encoded_path_traversal_is_opaque_token() {
         created_at: "2026-01-01T00:00:00.000Z".to_string(),
         hidden: None,
         worktrees: vec![WorktreeRecord {
+            name_source: None,
             id: "wt-100".to_string(),
             name: Some("Test WT".to_string()),
             branch: "feature-test".to_string(),
@@ -568,6 +572,7 @@ async fn test_4_t4_security_symlink_to_deny_listed_prefix_rejected() {
         created_at: "2026-01-01T00:00:00.000Z".to_string(),
         hidden: None,
         worktrees: vec![WorktreeRecord {
+            name_source: None,
             id: "wt-100".to_string(),
             name: Some("Test WT".to_string()),
             branch: "feature-test".to_string(),
@@ -667,6 +672,7 @@ async fn test_5_t1_references_pagination() {
         created_at: "2026-01-01T00:00:00.000Z".to_string(),
         hidden: None,
         worktrees: vec![WorktreeRecord {
+            name_source: None,
             id: "wt-100".to_string(),
             name: Some("Test WT".to_string()),
             branch: "feature-test".to_string(),
@@ -846,6 +852,7 @@ async fn test_5_hover_signature_and_doc() {
         created_at: "2026-01-01T00:00:00.000Z".to_string(),
         hidden: None,
         worktrees: vec![WorktreeRecord {
+            name_source: None,
             id: "wt-100".to_string(),
             name: Some("Test WT".to_string()),
             branch: "feature-test".to_string(),
@@ -1158,6 +1165,7 @@ async fn test_lsp_disabled_worktree_status_and_definition() {
         created_at: "2026-01-01T00:00:00.000Z".to_string(),
         hidden: None,
         worktrees: vec![WorktreeRecord {
+            name_source: None,
             id: "wt-100".to_string(),
             name: Some("Test WT".to_string()),
             branch: "feature-test".to_string(),
@@ -1251,6 +1259,7 @@ async fn test_3_t3_definition_fallback_while_starting_then_lsp_when_ready() {
         created_at: "2026-01-01T00:00:00.000Z".to_string(),
         hidden: None,
         worktrees: vec![WorktreeRecord {
+            name_source: None,
             id: "wt-100".to_string(),
             name: Some("Test WT".to_string()),
             branch: "feature-test".to_string(),
@@ -1412,6 +1421,7 @@ async fn test_3_t4_definition_fallback_when_disabled() {
         created_at: "2026-01-01T00:00:00.000Z".to_string(),
         hidden: None,
         worktrees: vec![WorktreeRecord {
+            name_source: None,
             id: "wt-100".to_string(),
             name: Some("Test WT".to_string()),
             branch: "feature-test".to_string(),
@@ -1565,6 +1575,7 @@ async fn test_statuses_route_lists_only_languages_detected_in_the_file_tree() {
         created_at: "2026-01-01T00:00:00.000Z".to_string(),
         hidden: None,
         worktrees: vec![WorktreeRecord {
+            name_source: None,
             id: "wt-statuses".to_string(),
             name: Some("Test WT".to_string()),
             branch: "feature-test".to_string(),

@@ -105,6 +105,7 @@ fn json_session(id: &str, project_id: &str) -> SessionRecord {
 
 fn make_worktree(id: &str) -> WorktreeRecord {
     WorktreeRecord {
+        name_source: None,
         id: id.into(),
         name: None,
         branch: format!("branch-{id}"),

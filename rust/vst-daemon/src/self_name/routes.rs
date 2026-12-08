@@ -1,4 +1,4 @@
-//! Thin REST handler for the self-name owner. Parses, calls
+//! Thin REST handlers for the self-name owner (session + worktree). Parses, calls
 //! `SelfNameHandle` and serialises; validation, dedupe, the store write and the
 //! broadcasts live in `mod.rs`. Mounted under `/api` by `server.rs`.
 //!
@@ -12,14 +12,16 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
 use serde_json::json;
-use vst_types::rest::self_name::SelfNameBody;
+use vst_types::rest::self_name::{SelfNameBody, WorktreeSelfNameBody};
 
 use crate::self_name::SelfNameError;
 use crate::server::AppState;
 
 /// The self-name routes, relative to `/api`.
 pub fn routes() -> Router<AppState> {
-    Router::new().route("/sessions/:id/self-name", post(self_name))
+    Router::new()
+        .route("/sessions/:id/self-name", post(self_name))
+        .route("/worktrees/:id/self-name", post(self_name_worktree))
 }
 
 async fn self_name(
@@ -33,13 +35,28 @@ async fn self_name(
     }
 }
 
-/// The one error table for this owner.
+async fn self_name_worktree(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<WorktreeSelfNameBody>,
+) -> Response {
+    match s
+        .self_name
+        .self_name_worktree(&id, &body.session_id, &body.name)
+        .await
+    {
+        Ok(result) => Json(result).into_response(),
+        Err(e) => self_name_error(e),
+    }
+}
+
+/// The one error table for this owner (both routes).
 fn self_name_error(e: SelfNameError) -> Response {
     match e {
         SelfNameError::NotFound => error(
             StatusCode::NOT_FOUND,
             "not_found",
-            "no agent session with that id",
+            "no such session or worktree",
         ),
         SelfNameError::NotAgent => error(
             StatusCode::BAD_REQUEST,

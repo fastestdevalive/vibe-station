@@ -420,6 +420,17 @@ async fn main() {
                         die(&err, Some(code));
                     }
                 }
+                WorktreeCommand::Name { args } => {
+                    let opts = match commands::worktree::name::parse_worktree_name_options(&args) {
+                        Ok(o) => o,
+                        Err(err) => die(&err, Some(1)),
+                    };
+                    if let Err((err, code)) =
+                        commands::worktree::name::run_worktree_name(opts).await
+                    {
+                        die(&err, Some(code));
+                    }
+                }
                 WorktreeCommand::Unknown(args) => {
                     die(
                         &format!("Unknown worktree command: {}", args.join(" ")),

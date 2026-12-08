@@ -62,6 +62,7 @@ fn project(id: &str, worktree_sessions: &[&str], direct_sessions: &[&str]) -> Pr
             vec![]
         } else {
             vec![WorktreeRecord {
+                name_source: None,
                 id: format!("{id}-w1"),
                 name: None,
                 branch: "b".into(),

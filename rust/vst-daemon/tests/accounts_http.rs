@@ -191,6 +191,7 @@ fn make_project(id: &str) -> ProjectRecord {
         direct_sessions: vec![],
         direct_session_seq: Some(0),
         worktrees: vec![WorktreeRecord {
+            name_source: None,
             id: "w1".into(),
             name: Some("wt".into()),
             branch: "wip/wt".into(),

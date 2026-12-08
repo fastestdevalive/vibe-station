@@ -47,10 +47,7 @@ pub fn parse_agent_name_options(args: &[String]) -> Result<AgentNameOptions, Str
 pub fn self_name_line(result: &SelfNameResult) -> String {
     if result.applied {
         match result.name.as_deref() {
-            Some(name) => match result.worktree_name.as_deref() {
-                Some(wt) => format!("Named: {name} · worktree: {wt}"),
-                None => format!("Named: {name}"),
-            },
+            Some(name) => format!("Named: {name}"),
             None => "Named".to_string(),
         }
     } else {
@@ -149,25 +146,14 @@ mod tests {
             ok: true,
             applied: true,
             name: Some("Fix tab badge".to_string()),
-            worktree_name: Some("Fix tab badge".to_string()),
             reason: None,
         };
-        assert_eq!(
-            self_name_line(&applied),
-            "Named: Fix tab badge · worktree: Fix tab badge"
-        );
-
-        let session_only = SelfNameResult {
-            worktree_name: None,
-            ..applied.clone()
-        };
-        assert_eq!(self_name_line(&session_only), "Named: Fix tab badge");
+        assert_eq!(self_name_line(&applied), "Named: Fix tab badge");
 
         let skipped = SelfNameResult {
             ok: true,
             applied: false,
             name: Some("user name".to_string()),
-            worktree_name: None,
             reason: Some(vst_types::rest::self_name::SelfNameSkip::UserNamed),
         };
         assert_eq!(
