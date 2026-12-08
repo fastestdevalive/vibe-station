@@ -21,7 +21,7 @@ use vst_agents::home::home_dir;
 use vst_agents::json_agent_registry::JsonAgentRegistry;
 use vst_agents::json_agent_session::JsonAgentSession;
 use vst_agents::prompt_builder::{
-    build_direct_prompt, build_prompt, BuildDirectPromptInput, BuildPromptInput,
+    build_direct_prompt, build_prompt, resolve_self_name, BuildDirectPromptInput, BuildPromptInput,
 };
 use vst_agents::registry::resolve_plugin;
 use vst_agents::session_runtime::{release_session_runtime, ReleaseOpts};
@@ -1029,6 +1029,9 @@ impl ProjectRoutes {
 
                         let worktree_record = WorktreeRecord {
                             id: wt_id.clone(),
+                            name_source: wt_name
+                                .as_ref()
+                                .map(|_| vst_types::SessionNameSource::Auto),
                             name: wt_name,
                             branch: branch.clone(),
                             branch_is_placeholder: Some(false),
@@ -1261,6 +1264,7 @@ impl ProjectRoutes {
             mode_context: Some(mode.context.clone()),
             user_prompt: prompt,
             rich_chat: false,
+            self_name: resolve_self_name(&main_session, worktree_record.is_auto_named()),
         });
 
         let direct_ptys_map = std::sync::RwLock::new(HashMap::new());
@@ -1300,7 +1304,7 @@ impl ProjectRoutes {
                             if w.id == wt_id {
                                 for s in &mut w.sessions {
                                     if s.id == ms_clone.id {
-                                        *s = ms_clone.clone();
+                                        s.overwrite_preserving_explicit_name(ms_clone.clone());
                                     }
                                 }
                             }
@@ -1329,7 +1333,7 @@ impl ProjectRoutes {
                             if w.id == wt_id {
                                 for s in &mut w.sessions {
                                     if s.id == ms_clone.id {
-                                        *s = ms_clone.clone();
+                                        s.overwrite_preserving_explicit_name(ms_clone.clone());
                                     }
                                 }
                             }
@@ -1362,6 +1366,7 @@ impl ProjectRoutes {
             mode_context: Some(mode.context.clone()),
             user_prompt: prompt,
             rich_chat: false,
+            self_name: resolve_self_name(&session_record, false),
         });
 
         let direct_ptys_map = std::sync::RwLock::new(HashMap::new());
@@ -1398,7 +1403,7 @@ impl ProjectRoutes {
                     .mutate_project(&fresh_project.id, move |p| {
                         for s in &mut p.direct_sessions {
                             if s.id == s_clone.id {
-                                *s = s_clone.clone();
+                                s.overwrite_preserving_explicit_name(s_clone.clone());
                             }
                         }
                         Ok(p.clone())
@@ -1422,7 +1427,7 @@ impl ProjectRoutes {
                     .mutate_project(&fresh_project.id, move |p| {
                         for s in &mut p.direct_sessions {
                             if s.id == s_clone.id {
-                                *s = s_clone.clone();
+                                s.overwrite_preserving_explicit_name(s_clone.clone());
                             }
                         }
                         Ok(p.clone())

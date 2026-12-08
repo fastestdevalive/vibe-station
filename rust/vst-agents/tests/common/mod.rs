@@ -51,6 +51,7 @@ pub fn make_session(id: &str) -> SessionRecord {
 /// Build a minimal worktree record.
 pub fn make_worktree(id: &str) -> WorktreeRecord {
     WorktreeRecord {
+        name_source: None,
         id: id.into(),
         name: None,
         branch: format!("branch-{id}"),

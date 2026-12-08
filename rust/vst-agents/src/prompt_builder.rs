@@ -13,11 +13,15 @@
 
 use std::sync::Mutex;
 
-use vst_types::{LifecycleState, ProjectRecord, SessionType, WorktreeRecord};
+use vst_types::{
+    LifecycleState, ProjectRecord, SessionNameSource, SessionRecord, SessionType, WorktreeRecord,
+};
 
 // The agent prompt asset files, embedded once at compile time.
 const SKILL_MD: &str = include_str!("../assets/agent-system-prompt.md");
 const SUBAGENT_MD: &str = include_str!("../assets/agent-subagent-richchat.md");
+const SELF_NAME_MD: &str = include_str!("../assets/agent-self-name.md");
+const SELF_NAME_WORKTREE_MD: &str = include_str!("../assets/agent-self-name-worktree.md");
 
 static CACHED_SKILL_MD: Mutex<Option<String>> = Mutex::new(None);
 static CACHED_SUBAGENT_MD: Mutex<Option<String>> = Mutex::new(None);
@@ -56,6 +60,7 @@ pub struct BuildPromptInput {
     pub mode_context: Option<String>,
     pub user_prompt: Option<String>,
     pub rich_chat: bool,
+    pub self_name: SelfName,
 }
 
 /// Input to `build_direct_prompt` (direct context, no worktree).
@@ -65,6 +70,7 @@ pub struct BuildDirectPromptInput {
     pub mode_context: Option<String>,
     pub user_prompt: Option<String>,
     pub rich_chat: bool,
+    pub self_name: SelfName,
 }
 
 /// Output of either builder.
@@ -72,6 +78,60 @@ pub struct BuildDirectPromptInput {
 pub struct BuiltPrompt {
     pub system_prompt: String,
     pub task_prompt: Option<String>,
+}
+
+/// Which self-naming section (if any) the system prompt carries.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SelfName {
+    /// No section: the session is already named, a subagent, or restored.
+    #[default]
+    Off,
+    /// `vst agent name` only (a non-main session, a direct session, or a
+    /// worktree that is no longer auto-named).
+    Session,
+    /// `vst agent name` + `vst worktree name`: the worktree's main agent while
+    /// the worktree still has its placeholder name.
+    SessionAndWorktree,
+}
+
+impl SelfName {
+    fn section(self) -> Option<&'static str> {
+        match self {
+            Self::Off => None,
+            Self::Session => Some(SELF_NAME_MD),
+            Self::SessionAndWorktree => Some(SELF_NAME_WORKTREE_MD),
+        }
+    }
+}
+
+/// Pick the self-naming section for a spawn. `worktree_auto_named` is
+/// `WorktreeRecord::is_auto_named()` for the session's worktree (`false` for
+/// a direct session, which has none).
+#[must_use]
+pub fn resolve_self_name(s: &SessionRecord, worktree_auto_named: bool) -> SelfName {
+    if !wants_self_name(s) {
+        SelfName::Off
+    } else if s.is_main && worktree_auto_named {
+        SelfName::SessionAndWorktree
+    } else {
+        SelfName::Session
+    }
+}
+
+/// True when the agent should be told to name itself: a fresh top-level Agent
+/// session whose name is still a placeholder (heuristic or "Agent N").
+///
+/// - Subagents are excluded: the parent's `--prompt` already describes them.
+/// - "Fresh" = no native or ACP conversation yet. A restored or reconnected
+///   session is mid-task; renaming it (and its worktree) then would rename
+///   something the user already recognises.
+#[must_use]
+pub fn wants_self_name(s: &SessionRecord) -> bool {
+    s.r#type == SessionType::Agent
+        && s.parent_session_id.is_none()
+        && s.agent_chat_id.is_none()
+        && s.acp_session_id.is_none()
+        && !s.name_source.is_some_and(SessionNameSource::is_explicit)
 }
 
 /// Build the layered prompt for a worktree agent spawn.
@@ -132,6 +192,10 @@ pub fn build_prompt(input: &BuildPromptInput) -> BuiltPrompt {
     let mut system_prompt = l1;
     system_prompt.push('\n');
     system_prompt.push_str(&l2);
+    if let Some(section) = input.self_name.section() {
+        system_prompt.push('\n');
+        system_prompt.push_str(section);
+    }
     if let Some(rules) = l3 {
         system_prompt.push('\n');
         system_prompt.push_str(&rules);
@@ -192,6 +256,10 @@ pub fn build_direct_prompt(input: &BuildDirectPromptInput) -> BuiltPrompt {
     let mut system_prompt = l1;
     system_prompt.push('\n');
     system_prompt.push_str(&l2);
+    if let Some(section) = input.self_name.section() {
+        system_prompt.push('\n');
+        system_prompt.push_str(section);
+    }
     if let Some(rules) = l3 {
         system_prompt.push('\n');
         system_prompt.push_str(&rules);

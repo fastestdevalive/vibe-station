@@ -209,6 +209,8 @@ pub enum ServerEvent {
         markdown_style: Option<MarkdownStyle>,
         #[serde(skip_serializing_if = "Option::is_none")]
         file_scroll_map: Option<FileScrollMap>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        compact_tool_blocks: Option<bool>,
     },
     /// OOBE onboarding state changed.
     #[serde(rename = "oobe:state-updated", rename_all = "camelCase")]
@@ -351,6 +353,30 @@ pub enum ServerEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         message: Option<String>,
     },
+}
+
+impl ServerEvent {
+    /// `session:updated` carrying only a name change (every other field "no change").
+    #[must_use]
+    pub fn session_renamed(session_id: &str, name: Option<String>) -> Self {
+        Self::SessionUpdated {
+            session_id: session_id.to_string(),
+            pinned_at: None,
+            channel: None,
+            name,
+            archived_at: None,
+            sort_order: None,
+            pr: None,
+            superseded_by: None,
+            is_main: None,
+            parent_session_id: None,
+            worktree_id: None,
+            draft_prompt: None,
+            draft_config: None,
+            mode_id: None,
+            mode_icon: None,
+        }
+    }
 }
 
 /// Sender-side handle for broadcasting `ServerEvent`s.

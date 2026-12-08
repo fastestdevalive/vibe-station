@@ -5,16 +5,19 @@ import { ACCOUNT_WORDS, accountOf } from "@/lib/accounts";
 import { AccountChip } from "@/components/accounts/AccountChip";
 import { useServerStore } from "@/hooks/useServerStore";
 import { useRovingListNav } from "@/hooks/useRovingListNav";
-import { LimitChip } from "./LimitChip";
+import { ModeIcon } from "@/components/agent/ModeIcon";
+import { formatTimeAgo } from "@/lib/timeAgo";
 import {
+  capitalize,
+  chipView,
   formatLocalResetTime,
   groupByAccount,
   harnessLabel,
   resetCountdown,
+  rowTitle,
   sameRef,
   slotKey,
   statusReason,
-  windowLabel,
   dollarsText,
   type SlotIndex,
 } from "./limitsModel";
@@ -33,16 +36,23 @@ interface LimitsPopupProps {
   onClose: () => void;
 }
 
-function isNodata(win: LimitWindow | undefined): boolean {
-  return !win || win.usedPct === null;
-}
-
 /** Human wait label for the refresh cooldown. */
 function cooldownLabel(remainingMs: number): string {
   return `Wait ${Math.max(1, Math.ceil(remainingMs / 1000))}s`;
 }
 
-/** One pickable window row (a full `LimitSlotRef`, account included). */
+const CHECK_ICON = (
+  <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+    <path d="M3 8.5l3.2 3L13 4.5" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+  </svg>
+);
+
+/** Smallest bar fill for a non-zero usage, so 0.3% still shows a sliver. */
+const MIN_VISIBLE_FILL_PCT = 1.5;
+
+/** One pickable window row (a full `LimitSlotRef`, account included):
+ *  title left, percentage right, a linear bar under them, then a line with the
+ *  reset countdown + local clock time and any dollar amount / slot tag. */
 function PopupRow({
   harness,
   window,
@@ -68,40 +78,79 @@ function PopupRow({
   onFocusRow: () => void;
   onPick: () => void;
 }) {
-  const label = windowLabel(harness, window.windowId, window.label);
+  const view = chipView(window, nowMs);
+  const title = rowTitle(harness, window.windowId, window.label, window.cadenceMinutes);
   const money = dollarsText(window.dollars);
-  const countdown = resetCountdown(window.resetsAt, nowMs);
   const exactTime = formatLocalResetTime(window.resetsAt, nowMs);
+  const fill = view.pct === null
+    ? 0
+    : Math.max(Math.min(view.pct, 100), view.pct > 0 ? MIN_VISIBLE_FILL_PCT : 0);
+
+  let resetText: string;
+  if (view.kind === "nodata") {
+    resetText = statusReason(window.status, message ?? null) ?? "No data yet";
+  } else if (view.kind === "reset") {
+    resetText = "Reset";
+  } else {
+    const countdown = window.resetsAt ? resetCountdown(window.resetsAt, nowMs) : null;
+    resetText = view.kind === "limit"
+      ? ["Limit reached", countdown].filter(Boolean).join(" · ")
+      : countdown ? capitalize(countdown) : "";
+  }
+
+  const showAbs = view.kind !== "nodata" && view.kind !== "reset" && Boolean(exactTime);
+  // A stale row is dimmed; when it was last read lives in its tooltip.
+  const readAgo = formatTimeAgo(window.asOf, nowMs);
+  const staleTitle = !view.dim
+    ? undefined
+    : readAgo === "now" || readAgo === ""
+      ? "Last updated just now"
+      : `Last updated ${readAgo} ago`;
+
+  const className = [
+    "limits-popup__row",
+    `limits-popup__row--${view.kind}`,
+    view.dim ? "limits-popup__row--dim" : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+
   return (
     <div
       ref={setRowRef}
-      className="limits-popup__row"
+      className={className}
       role="menuitemradio"
       aria-checked={checked}
       tabIndex={tabbable ? 0 : -1}
       onClick={onPick}
       onFocus={onFocusRow}
+      title={staleTitle}
     >
-      <LimitChip harness={harness} window={window} nowMs={nowMs} variant="row" />
-      {isNodata(window) ? (
-        <span className="limits-popup__text">
-          <span className="limits-popup__main">
-            {label ? `${label} — ` : ""}
-            {statusReason(window.status, message ?? null) ?? "—"}
+      <span className="limits-popup__check">{checked ? CHECK_ICON : null}</span>
+      <span className="limits-popup__name">
+        {title}
+        {staleTitle ? <span className="sr-only">{` (stale, ${staleTitle.toLowerCase()})`}</span> : null}
+      </span>
+      <span className="limits-popup__pct">
+        {view.pctText}
+        {view.glyph ? <b className="limits-popup__glyph" aria-hidden="true">{view.glyph}</b> : null}
+      </span>
+      <span
+        className={view.pct === null ? "limits-popup__bar limits-popup__bar--none" : "limits-popup__bar"}
+        aria-hidden="true"
+      >
+        {view.pct === null ? null : <i style={{ width: `${fill}%` }} />}
+      </span>
+      <span className="limits-popup__meta">
+        <span className="limits-popup__reset">{resetText}</span>
+        {showAbs || money || inOtherSlot ? (
+          <span className="limits-popup__extra">
+            {money ? <span>{money}</span> : null}
+            {inOtherSlot ? <span className="limits-popup__slot">Slot {otherSlotNumber}</span> : null}
+            {showAbs ? <span className="limits-popup__abs">{exactTime}</span> : null}
           </span>
-        </span>
-      ) : (
-        <span className="limits-popup__text">
-          <span className="limits-popup__main">
-            {label ? `${label} — ` : ""}
-            {countdown}
-          </span>
-          {money || exactTime ? (
-            <span className="limits-popup__sub">{[money, exactTime].filter(Boolean).join(" · ")}</span>
-          ) : null}
-        </span>
-      )}
-      {inOtherSlot ? <span>slot {otherSlotNumber}</span> : <span />}
+        ) : null}
+      </span>
     </div>
   );
 }
@@ -152,7 +201,10 @@ function AccountGroupRows({
   const empty = results.every((r) => r.windows.length === 0);
   return (
     <div>
-      <div className="limits-popup__group-title">{heading}</div>
+      <div className="limits-popup__group-title">
+        <ModeIcon iconKey={harness} channel="json" size={13} />
+        <span className="limits-popup__group-label">{heading}</span>
+      </div>
       {results.map((result) =>
         result.windows.map((w) => {
           const ref: LimitSlotRef = {
@@ -245,6 +297,14 @@ export function LimitsPopup({
     rowRefs.current.get(target)?.focus();
   }, [nav.cursorPath]);
 
+  // The newest read across every harness, shown relative ("Updated 5m ago").
+  const newestAsOf = harnesses.reduce<number | null>((max, r) => {
+    const t = new Date(r.asOf).getTime();
+    return Number.isNaN(t) ? max : max === null ? t : Math.max(max, t);
+  }, null);
+  const ago = newestAsOf === null ? "" : formatTimeAgo(newestAsOf, nowMs);
+  const updatedText = ago === "" ? "" : ago === "now" ? "Updated just now" : `Updated ${ago} ago`;
+
   const inCooldown = cooldownUntil != null && nowMs < cooldownUntil;
   const refreshDisabled = refreshing || inCooldown;
   const refreshLabel = refreshing ? "Refreshing…" : inCooldown ? cooldownLabel(cooldownUntil! - nowMs) : "Refresh ↻";
@@ -291,6 +351,7 @@ export function LimitsPopup({
       ))}
       {error ? <div className="limits-popup__reason">{error}</div> : null}
       <div className="limits-popup__footer">
+        <span className="limits-popup__updated">{updatedText}</span>
         <button
           type="button"
           className="limit-chip"

@@ -239,6 +239,15 @@ async fn main() {
                         die(&err, Some(code));
                     }
                 }
+                AgentCommand::Name { args } => {
+                    let opts = match commands::agent::name::parse_agent_name_options(&args) {
+                        Ok(o) => o,
+                        Err(err) => die(&err, Some(1)),
+                    };
+                    if let Err((err, code)) = commands::agent::name::run_agent_name(opts).await {
+                        die(&err, Some(code));
+                    }
+                }
                 AgentCommand::Send { args } => {
                     let opts = match commands::agent::send::parse_session_send_options(&args) {
                         Ok(o) => o,
@@ -407,6 +416,17 @@ async fn main() {
                         };
                     if let Err((err, code)) =
                         commands::worktree::rename::run_worktree_rename(opts).await
+                    {
+                        die(&err, Some(code));
+                    }
+                }
+                WorktreeCommand::Name { args } => {
+                    let opts = match commands::worktree::name::parse_worktree_name_options(&args) {
+                        Ok(o) => o,
+                        Err(err) => die(&err, Some(1)),
+                    };
+                    if let Err((err, code)) =
+                        commands::worktree::name::run_worktree_name(opts).await
                     {
                         die(&err, Some(code));
                     }

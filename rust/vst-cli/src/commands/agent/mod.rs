@@ -4,6 +4,7 @@ pub mod create;
 pub mod handoff;
 pub mod info;
 pub mod ls;
+pub mod name;
 pub mod output;
 pub mod previous;
 pub mod rename;

@@ -604,6 +604,7 @@ mod stale_demotion {
             direct_sessions: vec![],
             direct_session_seq: Some(1),
             worktrees: vec![WorktreeRecord {
+                name_source: None,
                 id: "w1".into(),
                 name: None,
                 branch: "feat".into(),

@@ -131,6 +131,30 @@ export function dollarsText(d: LimitDollars | null | undefined): string | null {
   return `${money(d.limit)} cap`;
 }
 
+/** Title for a popup row. The ring's cadence badge used to name the plan
+ *  windows (claude / codex), so a window without a label is titled from its
+ *  cadence: "5-hour", "Weekly", "Monthly", "2-day", "8-hour". */
+export function rowTitle(
+  harness: string,
+  windowId: string,
+  label: string | null | undefined,
+  cadenceMinutes: number | null | undefined,
+): string {
+  const named = windowLabel(harness, windowId, label);
+  if (named) return named;
+  const minutes = cadenceMinutes ?? cadenceFromWindowId(windowId);
+  if (minutes === 10080) return "Weekly";
+  if (minutes !== null && minutes >= 40320 && minutes <= 44640) return "Monthly";
+  if (minutes !== null && minutes > 0) {
+    if (minutes % 1440 === 0) return `${minutes / 1440}-day`;
+    if (minutes % 60 === 0) return `${minutes / 60}-hour`;
+    return `${minutes}-minute`;
+  }
+  if (windowId === "primary") return "Primary";
+  if (windowId === "secondary") return "Secondary";
+  return windowId.replace(/_/g, " ") || "Limit";
+}
+
 export function cadenceLabel(minutes: number | null): string {
   if (minutes === null) return "limit";
   if (minutes === 300) return "Rolling hours";
@@ -142,7 +166,7 @@ export function cadenceLabel(minutes: number | null): string {
   return `${Math.round(minutes / 60)}h`;
 }
 
-/** Short 1-2 char badge for the center of the circular progress bar. */
+/** Short 1-2 char cadence tag shown before the status-bar meter. */
 export function cadenceBadge(minutes: number | null): string {
   if (minutes === null) return "";
   if (minutes === 300) return "hr";
@@ -191,7 +215,7 @@ export function compactResetCountdown(resetsAt: string | null, nowMs: number): s
 }
 
 /** Format the exact local end time for popup rows.
- *  - Same calendar day: "2:41 AM"
+ *  - Same calendar day: "Today 2:41 AM"
  *  - Within 6 days: "Wed 2:41 AM"
  *  - Further out: "Oct 19, 2:41 AM"
  */
@@ -210,7 +234,7 @@ export function formatLocalResetTime(resetsAt: string | null, nowMs: number): st
     target.getDate() === now.getDate();
 
   if (isSameDay) {
-    return timeStr;
+    return `Today ${timeStr}`;
   }
 
   const diffDays = Math.floor((targetMs - nowMs) / (24 * 60 * 60 * 1000));
@@ -233,6 +257,11 @@ export function isResetImminent(
   const target = new Date(resetsAt).getTime();
   const diffMs = target - nowMs;
   return diffMs > 0 && diffMs < thresholdMs;
+}
+
+/** Upper-cases the first letter ("resets in 2h" -> "Resets in 2h"). */
+export function capitalize(s: string): string {
+  return s.length > 0 ? s.charAt(0).toUpperCase() + s.slice(1) : s;
 }
 
 export function harnessLabel(harness: string): string {

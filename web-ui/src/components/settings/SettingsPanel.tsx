@@ -15,6 +15,7 @@ import { RemoteAccessSetting } from "./RemoteAccessSetting";
 import { LspSetting } from "./LspSetting";
 import { DoctorSetting } from "./DoctorSetting";
 import { UpdateSetting } from "./UpdateSetting";
+import { KeyboardShortcutsSetting } from "./KeyboardShortcutsSetting";
 import { AboutSetting } from "./AboutSetting";
 import { SETTINGS_SECTION_LABELS as L } from "./settingsSections";
 import "./settings.css";
@@ -48,6 +49,7 @@ export function SettingsPanel({ api }: SettingsPanelProps) {
     { id: "lsp", label: L["lsp"]!, content: <LspSetting api={api} /> },
     { id: "doctor", label: L["doctor"]!, content: <DoctorSetting api={api} /> },
     { id: "updates", label: L["updates"]!, content: <UpdateSetting /> },
+    { id: "shortcuts", label: L["shortcuts"]!, content: <KeyboardShortcutsSetting /> },
     { id: "about", label: L["about"]!, content: <AboutSetting api={api} /> },
   ];
 

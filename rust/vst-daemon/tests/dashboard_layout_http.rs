@@ -73,6 +73,7 @@ impl H {
             .iter()
             .enumerate()
             .map(|(i, id)| WorktreeRecord {
+                name_source: None,
                 id: (*id).into(),
                 name: None,
                 branch: format!("branch-{id}"),

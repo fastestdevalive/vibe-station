@@ -388,6 +388,7 @@ fn session_to_row_writes_pr_branch_null_when_absent() {
 
 fn wt(id: &str, branch: &str, hidden_at: Option<&str>) -> WorktreeRecord {
     WorktreeRecord {
+        name_source: None,
         id: id.into(),
         name: None,
         branch: branch.into(),
@@ -412,6 +413,7 @@ fn wt(id: &str, branch: &str, hidden_at: Option<&str>) -> WorktreeRecord {
 #[test]
 fn worktree_round_trip() {
     let record = WorktreeRecord {
+        name_source: None,
         id: "vs-1".into(),
         name: Some("Login fix".into()),
         branch: "feature-login".into(),
@@ -436,6 +438,21 @@ fn worktree_round_trip() {
     null_row.open_files = None;
     let reopened = row_to_worktree(&null_row, vec![]);
     assert!(reopened.open_files.is_empty());
+}
+
+#[test]
+fn worktree_name_source_round_trips() {
+    for src in [
+        None,
+        Some(SessionNameSource::Auto),
+        Some(SessionNameSource::User),
+        Some(SessionNameSource::Agent),
+    ] {
+        let mut record = wt("vs-1", "feat", None);
+        record.name_source = src;
+        let row = worktree_to_row(&record, "proj-1");
+        assert_eq!(row_to_worktree(&row, vec![]).name_source, src, "{src:?}");
+    }
 }
 
 #[test]
@@ -523,4 +540,27 @@ fn session_row_maps_account_id() {
         session_to_row(&system, "proj-1", Some("vs-1")).account_id,
         None
     );
+}
+
+#[test]
+fn agent_name_source_round_trips_as_text() {
+    let mut row = base_row();
+    row.name = Some("Fix tab draft badge".into());
+    row.name_source = Some("agent".into());
+    let session = row_to_session(&row);
+    assert_eq!(
+        session.name_source,
+        Some(SessionNameSource::Agent),
+        "TEXT \"agent\" parses to the Agent variant"
+    );
+    let back = session_to_row(&session, "proj-1", Some("vs-1"));
+    assert_eq!(
+        back.name_source.as_deref(),
+        Some("agent"),
+        "the Agent variant persists as TEXT \"agent\""
+    );
+    // Unknown/legacy text still maps to None (tolerant read).
+    let mut unknown = base_row();
+    unknown.name_source = Some("something-new".into());
+    assert_eq!(row_to_session(&unknown).name_source, None);
 }

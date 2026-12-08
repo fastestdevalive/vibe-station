@@ -768,21 +768,33 @@
 }
 
 
-/* VS Code status-bar style: a thin, full-width strip -- not the tall,
-   stacked footer this used to be. */
-.left-sidebar__footer {
+/* Settings, pinned under the scroll area at the bottom of the sidebar. */
+.left-sidebar__bottom-nav {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  height: 24px;
-  min-height: 24px;
-  padding: 0 var(--space-1);
-  border-top: var(--border-width) solid var(--border-default);
+  flex-direction: column;
   flex-shrink: 0;
-  /* Same dark tone as the rest of the primary sidebar (inherits --bg-sidebar
-     from .pane-left-inner already, but pinned explicitly so a future parent
-     restructure can't accidentally lighten just this strip). */
+  padding: var(--space-1) var(--space-2);
+  border-top: var(--border-width) solid var(--border-default);
   background: var(--bg-sidebar);
+}
+
+.left-sidebar--collapsed .left-sidebar__bottom-nav {
+  padding: var(--space-1);
+}
+
+/* Icon box for a nav item, so a status dot can sit on the glyph's corner. */
+@media (max-width: 768px) {
+  .left-sidebar__bottom-nav .left-sidebar__nav-item {
+    min-height: var(--h-touch);
+  }
+}
+
+.left-sidebar__nav-icon {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
 }
 
 .left-sidebar__brand {
@@ -871,136 +883,6 @@
   padding: var(--space-1);
   justify-content: center;
 }
-
-.left-sidebar__icon-row {
-  display: flex;
-  justify-content: flex-start;
-  align-items: center;
-  gap: 2px;
-  min-width: 0;
-}
-
-/* Right-hand group (shortcuts/settings) -- doesn't need to grow to fill the
-   row the way the left group's theme-picker does, so it stays auto-width and
-   sticks to the far edge via the footer's own `justify-content: space-between`. */
-.left-sidebar__icon-row--end {
-  flex-shrink: 0;
-}
-
-/* Compact, status-bar-sized icon buttons for the thin footer strip only --
-   .icon-btn itself stays 36px everywhere else it's used. One extra pixel of
-   breathing room top/bottom around the (slightly shrunk) glyph, bar height
-   unchanged. */
-.left-sidebar__footer .icon-btn {
-  width: 22px;
-  height: 22px;
-  border-radius: var(--radius-sm);
-}
-
-/* Scoped to .left-sidebar__footer so this beats the generic
-   `.left-sidebar__footer .icon-btn` width:22px rule above (same specificity,
-   later wins) -- without it the theme button was squashed into a 22px square
-   and its appearance icon was clipped down to ~5px wide. The button also gets
-   a permanent (not just on-hover) border + tinted background so the swatch
-   dot and appearance icon read as one grouped "chip" control, distinct from
-   the plain transparent icon buttons (font/shortcuts/settings) beside it. */
-.left-sidebar__footer .left-sidebar__theme-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  width: auto;
-  height: 22px;
-  padding: 0 7px;
-  border: var(--border-width) solid var(--border-default);
-  border-radius: var(--radius-sm);
-  background: var(--bg-sidebar-secondary);
-  color: var(--fg-secondary);
-  cursor: pointer;
-  min-width: 0;
-  max-width: 100%;
-}
-
-.left-sidebar__theme-btn:hover,
-.left-sidebar__theme-btn[aria-expanded="true"] {
-  background: var(--bg-hover);
-  border-color: var(--fg-muted);
-  color: var(--fg-primary);
-}
-
-.left-sidebar__theme-dot {
-  width: 9px;
-  height: 9px;
-  flex-shrink: 0;
-  border-radius: 50%;
-  border: 1px solid;
-}
-
-/* ── Theme quick-picker popover (opens upward from the footer strip) ────── */
-
-.theme-quick-popover {
-  position: absolute;
-  bottom: calc(100% + 4px);
-  left: 0;
-  z-index: 20;
-  width: 200px;
-  max-height: 320px;
-  overflow-y: auto;
-  background: var(--bg-card);
-  border: var(--border-width) solid var(--border-default);
-  border-radius: var(--radius-md);
-  box-shadow: var(--shadow-lg);
-  padding: var(--space-1);
-}
-
-.theme-quick-popover__group-label {
-  font-size: 10px;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--fg-muted);
-  padding: var(--space-1) var(--space-2) 2px;
-}
-
-.theme-quick-popover__row {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  width: 100%;
-  padding: var(--space-1) var(--space-2);
-  border: none;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--fg-primary);
-  font-size: var(--fs-body);
-  cursor: pointer;
-  text-align: left;
-}
-
-.theme-quick-popover__row:hover,
-.theme-quick-popover__row:focus-visible {
-  background: var(--bg-hover);
-}
-
-.theme-quick-popover__dot {
-  width: 12px;
-  height: 12px;
-  flex-shrink: 0;
-  border-radius: 50%;
-  border: 1px solid;
-}
-
-.theme-quick-popover__name {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.theme-quick-popover__check {
-  flex-shrink: 0;
-  color: var(--accent);
-}
-
 
 .empty-state--collapsed-rail {
   font-size: var(--font-size-lg);
@@ -9719,12 +9601,12 @@ body[data-tauri-os="macos"] .sidebar-header {
 }
 
 
-/* ── Doctor icon badge (LeftSidebar bottom bar) ─────────────────────────── */
+/* ── Doctor health dot (on the sidebar's Settings icon) ─────────────────── */
 
 .left-sidebar__doctor-dot {
   position: absolute;
-  top: 3px;
-  right: 3px;
+  top: -2px;
+  right: -3px;
   width: 7px;
   height: 7px;
   border-radius: 50%;
@@ -9732,15 +9614,15 @@ body[data-tauri-os="macos"] .sidebar-header {
 }
 
 .left-sidebar__doctor-dot--red {
-  background: var(--status-error, var(--fg-danger, #e74c3c));
+  background: var(--fg-danger);
 }
 
 .left-sidebar__doctor-dot--yellow {
-  background: var(--status-warn, var(--fg-warning, #f39c12));
+  background: var(--fg-warning);
 }
 
 .left-sidebar__doctor-dot--grey {
-  background: var(--fg-muted, #888);
+  background: var(--fg-muted);
 }
 
 /* ── Dashboard PR error chip ─────────────────────────────────────────────── */

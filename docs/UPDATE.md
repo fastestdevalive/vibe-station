@@ -2,7 +2,7 @@
 
 ## What it does
 
-- The daemon checks GitHub releases for a newer version (first check 60 s after boot, then every 3 days). Forced checks are limited to one GitHub call per 30 s.
+- The daemon checks GitHub releases for a newer version (first check 60 s after boot, then every day). Forced checks are limited to one GitHub call per 30 s.
 - The web UI shows an **update chip** in the top bar. It opens a dialog (changelog, install, skip, remind me later). **Settings > Updates** shows the same state and has "Check for updates" and the auto-check toggle.
 - CLI: `vst update` (check, confirm, install), `--check` (exit 0 up to date, 10 update available, 1 error), `--yes` (no prompt), `--skip <ver>` / `--unskip <ver>`, and `vst daemon restart`.
 - **Restart handshake:** the old daemon writes `restart-handoff.json` (signing key, revocations, signed-in devices, port) to the vst home. The new daemon reads it, so logins survive a planned restart. The UI shows a restarting overlay and reloads when `/health` reports a new `bootId`.
@@ -16,7 +16,7 @@
 | `VST_UPDATE_CHECK=0` | Disables automatic checks (manual checks still work). Overrides the setting. |
 | `VST_UPDATE_API_BASE` | Replaces the GitHub API base URL (tests, mirrors). |
 | `autoCheck` | Auto-check toggle in `update-state.json` (default on); Settings > Updates. |
-| Interval | 3 days between automatic checks (`DEFAULT_CHECK_INTERVAL` in `update/service/mod.rs`). |
+| Interval | 1 day between automatic checks (`DEFAULT_CHECK_INTERVAL` in `update/service/mod.rs`). |
 | Files in `~/.vibe-station/` | `update-state.json` (last check, etag, skipped versions, pending restart, rollback), `.update.lock` (one install at a time), `restart-handoff.json` (short-lived). |
 
 ## Install methods

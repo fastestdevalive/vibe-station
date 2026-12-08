@@ -97,6 +97,7 @@ async fn seed_project(store: &StoreHandle, repo_path: &Path, branch: &str) {
         direct_sessions: vec![],
         direct_session_seq: Some(1),
         worktrees: vec![WorktreeRecord {
+            name_source: None,
             id: "wt-1".into(),
             name: None,
             branch: branch.into(),

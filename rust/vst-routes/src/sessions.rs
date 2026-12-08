@@ -58,7 +58,7 @@ use vst_agents::json_agent_session::{
 use vst_agents::paths::Paths as AgentPaths;
 use vst_agents::plugin::{CaptureArgs, ReadySignal, RestoreArgs};
 use vst_agents::prompt_builder::{
-    build_direct_prompt, build_prompt, BuildDirectPromptInput, BuildPromptInput,
+    build_direct_prompt, build_prompt, resolve_self_name, BuildDirectPromptInput, BuildPromptInput,
 };
 use vst_agents::registry::ensure_binary_on_path;
 use vst_agents::session_runtime::{release_session_runtime, ReleaseOpts};
@@ -1714,6 +1714,7 @@ impl SessionRoutes {
             mode_context: Some(mode.context.clone()),
             user_prompt: opts.prompt.clone(),
             rich_chat: false,
+            self_name: resolve_self_name(&opts.session, worktree.is_auto_named()),
         });
         let captured_chat_id = spawn_session(&SpawnSessionOpts {
             project: &opts.project,
@@ -1743,6 +1744,7 @@ impl SessionRoutes {
             mode_context: Some(mode.context.clone()),
             user_prompt: opts.prompt.clone(),
             rich_chat: false,
+            self_name: resolve_self_name(&opts.session, false),
         });
         let captured_chat_id = spawn_session(&SpawnSessionOpts {
             project: &opts.project,
@@ -2476,6 +2478,7 @@ impl SessionRoutes {
                 base_branch,
                 prompt: Some(trimmed_prompt.to_string()),
                 name: None,
+                name_source: None,
                 // The draft's slot in the sidebar list carries over to the worktree.
                 sort_order: Some(session.sort_order),
                 build_sessions: Box::new(|_| vec![]),
@@ -2725,7 +2728,7 @@ impl SessionRoutes {
                 .mutate_project(&project_id, move |p| {
                     for s in &mut p.direct_sessions {
                         if s.id == sid {
-                            *s = us.clone();
+                            s.overwrite_preserving_explicit_name(us.clone());
                         }
                     }
                     Ok(p.clone())
@@ -3050,23 +3053,10 @@ impl SessionRoutes {
             s.name = value.clone();
         });
         self.apply_session_mutation(&ctx, id, f).await?;
-        self.broadcaster.send(ServerEvent::SessionUpdated {
-            session_id: id.to_string(),
-            pinned_at: None,
-            channel: None,
-            name: value_for_broadcast.clone(),
-            archived_at: None,
-            sort_order: None,
-            pr: None,
-            superseded_by: None,
-            is_main: None,
-            parent_session_id: None,
-            worktree_id: None,
-            draft_prompt: None,
-            draft_config: None,
-            mode_id: None,
-            mode_icon: None,
-        });
+        self.broadcaster.send(ServerEvent::session_renamed(
+            id,
+            value_for_broadcast.clone(),
+        ));
         Ok(RenameSessionResult {
             ok: true,
             name: value_for_broadcast,
@@ -3338,7 +3328,7 @@ impl SessionRoutes {
                             if wt.id == wt_id {
                                 for s in &mut wt.sessions {
                                     if s.id == sid {
-                                        *s = upd.clone();
+                                        s.overwrite_preserving_explicit_name(upd.clone());
                                     }
                                 }
                                 return Ok(p.clone());
@@ -3358,7 +3348,7 @@ impl SessionRoutes {
                     .mutate_project(&project_id, move |p| {
                         for s in &mut p.direct_sessions {
                             if s.id == sid {
-                                *s = upd.clone();
+                                s.overwrite_preserving_explicit_name(upd.clone());
                             }
                         }
                         Ok(p.clone())
@@ -3521,6 +3511,7 @@ impl SessionRoutes {
                         mode_context: Some(mode.context.clone()),
                         user_prompt,
                         rich_chat: false,
+                        self_name: resolve_self_name(session, w.is_auto_named()),
                     });
                     spawn_session(&SpawnSessionOpts {
                         project,
@@ -3544,6 +3535,7 @@ impl SessionRoutes {
                         mode_context: Some(mode.context.clone()),
                         user_prompt,
                         rich_chat: false,
+                        self_name: resolve_self_name(session, false),
                     });
                     spawn_session(&SpawnSessionOpts {
                         project,
@@ -5658,12 +5650,14 @@ impl SessionRoutes {
                     mode_context: context.map(str::to_string),
                     user_prompt: None,
                     rich_chat: false,
+                    self_name: resolve_self_name(session, w.is_auto_named()),
                 }),
                 None => build_direct_prompt(&BuildDirectPromptInput {
                     project: project.clone(),
                     mode_context: context.map(str::to_string),
                     user_prompt: None,
                     rich_chat: false,
+                    self_name: resolve_self_name(session, false),
                 }),
             };
 
@@ -6018,7 +6012,7 @@ impl SessionRoutes {
                             if wt.id == wt_id {
                                 for s in &mut wt.sessions {
                                     if s.id == sid {
-                                        *s = upd.clone();
+                                        s.overwrite_preserving_explicit_name(upd.clone());
                                     }
                                 }
                                 return Ok(p.clone());
@@ -6036,7 +6030,7 @@ impl SessionRoutes {
                     .mutate_project(&project_id, move |p| {
                         for s in &mut p.direct_sessions {
                             if s.id == sid {
-                                *s = upd.clone();
+                                s.overwrite_preserving_explicit_name(upd.clone());
                             }
                         }
                         Ok(p.clone())

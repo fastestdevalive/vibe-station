@@ -145,6 +145,51 @@ const CHAT_AFTER_SWITCH = [
 ];
 const INJECT_PREV = { sessions: [PREV_SESSION], modes: EXTRA_MODES };
 
+/** Chat images (v0.0.11): a reply that shows a chart the agent saved in the worktree. The PNG is rendered by this
+ *  script (a plain light chart, like one a benchmark script would write) and served for this browser only from the
+ *  worktree file route the chat image loads relative paths through. */
+const BENCH_IMG = "bench/p95-latency.png";
+const CHAT_IMAGE = [
+  { kind: "user", role: "user", text: "Load-test the rate limiter and show me how latency changed per route." },
+  { kind: "text", role: "assistant", text: [
+    "Ran `k6 run bench/limiter.js` against both builds (200 virtual users, 2 minutes each) and plotted p95 latency per route:",
+    "",
+    `![p95 latency per route, before and after the rate limiter](${BENCH_IMG})`,
+    "",
+    "The limiter adds about 3 ms at p95 on most routes; `/auth/login` is the outlier at +7 ms because it now reads Redis twice.",
+  ].join("\n") },
+];
+const LATENCY = [["/auth/login", 41, 48], ["/auth/refresh", 23, 26], ["/users", 34, 37], ["/users/:id", 18, 21], ["/orders", 52, 55]];
+function latencyChartHtml() {
+  const W = 640, H = 300, L = 56, R = 18, T = 52, B = 46, max = 60;
+  const pw = W - L - R, ph = H - T - B, gw = pw / LATENCY.length, bw = 30;
+  const y = (v) => T + ph - (v / max) * ph;
+  const grid = [0, 15, 30, 45, 60].map((v) => `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="#e6e4df"/><text x="${L - 8}" y="${y(v) + 4}" text-anchor="end">${v}</text>`).join("");
+  const bars = LATENCY.map(([route, before, after], i) => {
+    const cx = L + gw * i + gw / 2;
+    return `<rect x="${cx - bw - 2}" y="${y(before)}" width="${bw}" height="${y(0) - y(before)}" fill="#9aa5b8"/>` +
+      `<rect x="${cx + 2}" y="${y(after)}" width="${bw}" height="${y(0) - y(after)}" fill="#3b6fd8"/>` +
+      `<text x="${cx - bw / 2 - 2}" y="${y(before) - 5}" text-anchor="middle" fill="#6b6a66">${before}</text>` +
+      `<text x="${cx + bw / 2 + 2}" y="${y(after) - 5}" text-anchor="middle" fill="#1f2937">${after}</text>` +
+      `<text x="${cx}" y="${H - B + 20}" text-anchor="middle" font-family="ui-monospace,Menlo,monospace" fill="#374151">${route}</text>`;
+  }).join("");
+  return `<!doctype html><body style="margin:0;background:#fff"><svg width="${W}" height="${H}" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="11" fill="#6b6a66">
+    <text x="${L}" y="24" font-size="14" font-weight="600" fill="#111827">p95 latency per route (ms)</text>
+    <text x="${L}" y="40" fill="#6b6a66">k6, 200 VUs, 2 min</text>
+    <rect x="${W - R - 168}" y="15" width="10" height="10" fill="#9aa5b8"/><text x="${W - R - 153}" y="24">before</text>
+    <rect x="${W - R - 98}" y="15" width="10" height="10" fill="#3b6fd8"/><text x="${W - R - 83}" y="24">with limiter</text>
+    ${grid}${bars}<line x1="${L}" x2="${W - R}" y1="${y(0)}" y2="${y(0)}" stroke="#9ca3af"/>
+  </svg></body>`;
+}
+async function latencyChartPng(browser) {
+  const ctx = await browser.newContext({ viewport: { width: 640, height: 300 }, deviceScaleFactor: 2 });
+  const page = await ctx.newPage();
+  await page.setContent(latencyChartHtml());
+  const png = await page.screenshot();
+  await ctx.close();
+  return png;
+}
+
 /** Artifacts list (08): rows for real demo files, injected for this browser only (the sandbox has no captured runs). */
 function artifactRows() {
   const at = (min) => new Date(Date.now() - min * 60_000).toISOString();
@@ -847,6 +892,76 @@ const SHOTS = [
       const empty = await box(page.locator(".vcs-empty__hint").first());
       const x = pane.x + pane.width + 2;
       const clip = inView({ x, y: 0, width: VIEW.w - x, height: Math.max(list.y + list.height, empty.y + empty.height) + 36 });
+      await page.screenshot({ path: join(RAW_DIR, this.file), clip });
+      await closeCtx(ctx);
+      return clip;
+    },
+  },
+  // ── v0.0.11-beta ──
+  {
+    release: "v0.0.11-beta",
+    file: "01-chat-image.png",
+    title: "chat images",
+    async run(browser) {
+      const png = await latencyChartPng(browser);
+      const { ctx, page } = await openApp(browser, {
+        chats: { [SESSION]: CHAT_IMAGE }, theme: LIGHT, hideTools: true,
+        routes: [[`**/api/worktrees/${WORKTREE}/files/bench/**`, (r) => r.fulfill({ body: png, contentType: "image/png" })]],
+      });
+      const img = page.locator(".chat-image .markdown-img").first();
+      await img.waitFor({ timeout: 30_000 });
+      await page.waitForFunction(() => [...document.querySelectorAll(".chat-image .markdown-img")].every((i) => i.complete && i.naturalWidth > 0));
+      // The pane's font-zoom overlay sits on the first bubble; it is not part of this feature.
+      await page.addStyleTag({ content: ".chat-font-overlay { display: none !important; }" });
+      await page.mouse.move(5, 400);
+      // Scroll the transcript to its top so the question shows above the (tall) reply.
+      await page.locator(".chat-msg").first().evaluate((el) => {
+        for (let n = el.parentElement; n; n = n.parentElement) if (n.scrollHeight > n.clientHeight + 4 && /(auto|scroll)/.test(getComputedStyle(n).overflowY)) n.scrollTop = 0;
+      });
+      await page.waitForTimeout(900);
+      if (process.env.FULL) await page.screenshot({ path: join(RAW_DIR, `full-${this.file}`) });
+      // The centred chat column: the user's bubble down to the end of the reply (the composer is not this feature).
+      const user = await box(page.locator(".chat-msg").first());
+      const reply = await box(page.locator(".chat-msg").last());
+      const c = await box(page.locator(".chat-composer").first());
+      const x = Math.min(c.x, reply.x) - 24;
+      const right = Math.max(c.x + c.width, reply.x + reply.width) + 24;
+      const footer = await box(page.locator(".chat-subagent-row, .chat-dock, .chat-composer").first());
+      const bottom = Math.min(reply.y + reply.height + 18, footer.y - 6);
+      const clip = inView({ x, y: user.y - 18, width: right - x, height: bottom - (user.y - 18) });
+      await page.screenshot({ path: join(RAW_DIR, this.file), clip });
+      await closeCtx(ctx);
+      return clip;
+    },
+  },
+  {
+    release: "v0.0.11-beta",
+    file: "02-worktrees-dashboard.png",
+    title: "dashboard",
+    async run(browser) {
+      // Home grouped by Projects & worktrees. One worktree card is collapsed through its real chevron (the open/closed
+      // set is a daemon pref: THROWAWAY sandbox only), the others stay open.
+      const { ctx, page } = await openApp(browser, { path: "/", patchSessions: true });
+      const byWorktrees = page.getByRole("radio", { name: "Projects & worktrees" }).first();
+      await byWorktrees.waitFor();
+      if ((await byWorktrees.getAttribute("aria-checked")) !== "true") await byWorktrees.click();
+      const cards = page.locator(".wcard");
+      await cards.first().waitFor();
+      await page.waitForTimeout(800);
+      await page.locator('button[aria-label="Expand all worktrees"]').first().click();
+      await page.waitForTimeout(600);
+      const target = process.env.COLLAPSE_INDEX ? Number(process.env.COLLAPSE_INDEX) : 1;
+      const chev = cards.nth(target).locator(".wcard__chev");
+      if ((await chev.getAttribute("aria-expanded")) === "true") await chev.click();
+      await page.mouse.move(5, 5);
+      await page.waitForTimeout(1200);
+      if (process.env.FULL) await page.screenshot({ path: join(RAW_DIR, `full-${this.file}`) });
+      // The dashboard column: its header (grouping toggle, collapse/expand all) down to the fourth worktree card, so
+      // open cards sit around the collapsed one.
+      const head = await box(page.locator(".dash-grouping").first());
+      const first = await box(cards.first());
+      const fourth = await box(cards.nth(3));
+      const clip = inView({ x: first.x - 16, y: head.y - 16, width: first.width + 32, height: fourth.y + fourth.height + 3 - (head.y - 16) });
       await page.screenshot({ path: join(RAW_DIR, this.file), clip });
       await closeCtx(ctx);
       return clip;

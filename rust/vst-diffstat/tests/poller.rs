@@ -71,6 +71,7 @@ fn project(id: &str, worktree_ids: &[&str]) -> ProjectRecord {
         .map(|wt_id| {
             let session_id = format!("{wt_id}-s1");
             WorktreeRecord {
+                name_source: None,
                 id: (*wt_id).to_string(),
                 name: None,
                 branch: "feat".to_string(),

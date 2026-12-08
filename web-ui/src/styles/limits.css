@@ -36,11 +36,6 @@
   background: var(--bg-hover);
 }
 
-/* The row already highlights on hover — don't double-paint the chip inside it. */
-.limits-popup__row .limit-chip:hover {
-  background: none;
-}
-
 .limit-chip:focus-visible {
   outline: 2px solid var(--fg-muted);
   outline-offset: -1px;
@@ -58,41 +53,55 @@
   color: var(--fg-danger);
 }
 
-.limit-chip__ring {
-  display: inline-flex;
-  flex-shrink: 0;
-}
-
-.limit-chip__ring-track {
-  stroke: var(--border-default);
-}
-
-.limit-chip__ring-arc {
-  stroke: currentColor;
-}
-
-.limit-chip__ring-text {
-  font-size: 7px;
+/* Status-bar chip: cadence tag + thin linear meter. */
+.limit-chip__cadence {
+  font-size: 0.65rem;
   font-weight: 600;
-  fill: var(--fg-muted);
-  user-select: none;
+  letter-spacing: 0.02em;
+  color: var(--fg-muted);
+  white-space: nowrap;
 }
 
-.limit-chip--warn .limit-chip__ring-text {
-  fill: var(--fg-warning);
+.limit-chip__meter {
+  position: relative;
+  display: inline-block;
+  flex-shrink: 0;
+  width: 40px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--border-default);
+  overflow: hidden;
 }
 
-.limit-chip--limit .limit-chip__ring-text {
-  fill: var(--fg-danger);
+.limit-chip__meter-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: inherit;
+  background: var(--fg-secondary);
+}
+
+.limit-chip--warn .limit-chip__meter-fill,
+.limit-chip--limit .limit-chip__meter-fill {
+  background: currentColor;
+}
+
+.limit-chip--warn .limit-chip__cadence {
+  color: var(--fg-warning);
+}
+
+.limit-chip--limit .limit-chip__cadence {
+  color: var(--fg-danger);
 }
 
 .limit-chip__pct {
   white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .limit-chip__countdown {
   white-space: nowrap;
   font-size: var(--font-size-xs);
+  font-variant-numeric: tabular-nums;
   color: var(--fg-muted);
   margin-left: 2px;
 }
@@ -140,65 +149,163 @@
   font-weight: inherit;
 }
 
+/* One popup row: check | title | percentage, then the bar, then the reset line. */
 .limits-popup__row {
   display: grid;
-  grid-template-columns: auto 1fr auto;
-  align-items: center;
-  gap: var(--space-3);
-  padding: 4px var(--space-3);
+  grid-template-columns: 14px minmax(0, 1fr) auto;
+  column-gap: var(--space-2);
+  row-gap: 5px;
+  padding: 7px var(--space-3);
   font-size: var(--font-size-xs);
-  color: var(--fg-muted);
+  color: var(--fg-secondary);
   cursor: pointer;
   user-select: none;
 }
 
-/* Children (chip, labels) must not override the row's pointer — otherwise the
- * cursor flips between hand/arrow/text as the mouse crosses the row. */
+/* Children must not override the row's pointer — otherwise the cursor flips
+ * between hand/arrow/text as the mouse crosses the row. */
 .limits-popup__row * {
   cursor: inherit;
 }
 
-/* Rows' label columns line up regardless of "—" / "9% used" / "100% used". */
-.limits-popup__row .limit-chip__pct {
-  min-width: 7ch;
-}
-
-/* Vendor labels are untrusted and unbounded: wrap, never push the row wider. */
-.limits-popup__main,
-.limits-popup__sub {
-  overflow-wrap: anywhere;
+.limits-popup__row:hover {
+  background: var(--bg-hover);
 }
 
 .limits-popup__row[aria-checked="true"] {
-  font-weight: 700;
+  background: var(--bg-active);
   color: var(--fg-primary);
 }
 
-/* Two-line text cell: main line (label + countdown) over a dimmer absolute
- * reset time. --fg-faint is near-invisible in light mode, so the subtitle uses
- * --fg-muted against a --fg-secondary main line. */
-.limits-popup__text {
+.limits-popup__check {
+  grid-row: 1;
+  grid-column: 1;
   display: flex;
-  flex-direction: column;
-  min-width: 0;
+  align-items: center;
+  height: 1.4em;
+  color: var(--fg-primary);
 }
 
-.limits-popup__main {
-  color: var(--fg-secondary);
+/* Vendor labels are untrusted and unbounded: wrap, never push the row wider. */
+.limits-popup__name {
+  grid-row: 1;
+  grid-column: 2;
+  overflow-wrap: anywhere;
 }
 
-.limits-popup__sub {
-  font-size: calc(var(--font-size-xs) - 1px);
-  font-weight: 400;
+.limits-popup__row[aria-checked="true"] .limits-popup__name {
+  font-weight: 600;
+}
+
+.limits-popup__pct {
+  grid-row: 1;
+  grid-column: 3;
+  text-align: right;
+  white-space: nowrap;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--fg-primary);
+}
+
+.limits-popup__glyph {
+  margin-left: 2px;
+  font-weight: 700;
+}
+
+.limits-popup__bar {
+  grid-row: 2;
+  grid-column: 2 / 4;
+  position: relative;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--border-default);
+  overflow: hidden;
+}
+
+.limits-popup__bar > i {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: 2px;
+  background: var(--fg-muted);
+}
+
+.limits-popup__row[aria-checked="true"] .limits-popup__bar > i {
+  background: var(--fg-primary);
+}
+
+.limits-popup__bar--none {
+  height: 5px;
+  background: none;
+  border: 1px dashed var(--border-strong);
+  box-sizing: border-box;
+}
+
+.limits-popup__meta {
+  grid-row: 3;
+  grid-column: 2 / 4;
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
   color: var(--fg-muted);
 }
 
-.limits-popup__row[aria-checked="true"] .limits-popup__main {
-  color: var(--fg-primary);
+.limits-popup__reset {
+  overflow-wrap: anywhere;
 }
 
-.limits-popup__row:hover {
-  background: var(--bg-hover);
+/* The clock time is the one people plan around: a step brighter. */
+.limits-popup__abs {
+  color: var(--fg-secondary);
+}
+
+.limits-popup__extra {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  white-space: nowrap;
+}
+
+.limits-popup__slot {
+  padding: 0 5px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  line-height: 14px;
+}
+
+.limits-popup__row--warn .limits-popup__pct,
+.limits-popup__row--warn .limits-popup__glyph {
+  color: var(--fg-warning);
+}
+
+.limits-popup__row--warn .limits-popup__bar > i,
+.limits-popup__row--warn[aria-checked="true"] .limits-popup__bar > i {
+  background: var(--fg-warning);
+}
+
+.limits-popup__row--limit .limits-popup__pct,
+.limits-popup__row--limit .limits-popup__reset {
+  color: var(--fg-danger);
+}
+
+.limits-popup__row--limit .limits-popup__bar > i,
+.limits-popup__row--limit[aria-checked="true"] .limits-popup__bar > i {
+  background: var(--fg-danger);
+}
+
+.limits-popup__row--nodata .limits-popup__pct {
+  color: var(--fg-muted);
+  font-weight: 400;
+}
+
+/* Stale or errored: dimmed; the tooltip says when it was last read. */
+.limits-popup__row--dim > * {
+  opacity: 0.55;
+}
+
+.limits-popup__updated {
+  font-size: var(--font-size-xs);
+  color: var(--fg-muted);
 }
 
 .limits-popup__footer {
@@ -225,14 +332,18 @@
 }
 
 @media (max-width: 768px) {
-  .limit-chip__countdown {
-    display: none;
+  .limit-chip__meter {
+    width: 24px;
   }
 
   /* Touch targets: popup rows and Refresh reach 44px; chips get a 44px hit area. */
   .limits-popup__row,
   .limits-popup__footer .limit-chip {
     min-height: var(--h-touch);
+  }
+
+  .limits-popup__row {
+    padding-block: 10px;
   }
 
   .limits-bar > .limit-chip {

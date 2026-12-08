@@ -394,6 +394,31 @@ mod agy_parser {
     }
 
     #[test]
+    fn epoch_placeholder_reset_time_is_none() {
+        let msg = serde_json::json!({
+            "status": "SUCCESS",
+            "command": {"data": {"groups": [{"buckets": [
+                {"id": "3p-weekly", "window": "weekly", "remaining_fraction": 1, "reset_time": "1970-01-01T00:00:00Z"},
+                {"id": "3p-5h", "window": "5h", "remaining_fraction": 1, "reset_time": "1970-01-01T00:00:00Z"},
+                {"id": "gemini-5h", "window": "5h", "remaining_fraction": 0.75, "reset_time": "2026-10-18T14:37:06Z"}
+            ]}]}}
+        });
+        let res = vst_agents::agy_limits::interpret_agy_usage(&msg, AS_OF);
+        assert_eq!(res.status, LimitStatus::Ok);
+        for id in ["3p_weekly", "3p_5h"] {
+            let w = window(&res, id);
+            assert_eq!(w.resets_at, None, "{id}");
+            assert_eq!(w.used_pct, Some(0.0), "{id}");
+        }
+        let gemini = window(&res, "gemini_5h");
+        assert_eq!(
+            gemini.resets_at.as_deref(),
+            Some("2026-10-18T14:37:06.000Z")
+        );
+        assert_eq!(gemini.used_pct, Some(25.0));
+    }
+
+    #[test]
     fn network_login_text_is_error_not_signed_out() {
         let msg =
             serde_json::json!({"status": "ERROR", "response": "failed to reach login server"});

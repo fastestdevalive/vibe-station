@@ -13,9 +13,9 @@ Usage: vst <command> [args]
 Commands:
   daemon     status | run | stop | restart
   project    add | create | rm | ls | info
-  worktree   create | rm | done | ls | info | rename
+  worktree   create | rm | done | ls | info | rename | name
   agent      create | ls | info | terminate | attach | restore | output |
-             transcript | reset | handoff | rename | send | stop
+             transcript | reset | handoff | rename | name | send | stop
   terminal   create | ls | info | terminate | attach | output | rename
   mode       ls | add | rm
   file       open
@@ -144,12 +144,29 @@ pub enum ProjectCommand {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum WorktreeCommand {
-    Create { args: Vec<String> },
-    Rm { args: Vec<String> },
-    Done { args: Vec<String> },
-    Ls { args: Vec<String> },
-    Info { args: Vec<String> },
-    Rename { args: Vec<String> },
+    Create {
+        args: Vec<String>,
+    },
+    Rm {
+        args: Vec<String>,
+    },
+    Done {
+        args: Vec<String>,
+    },
+    Ls {
+        args: Vec<String>,
+    },
+    Info {
+        args: Vec<String>,
+    },
+    Rename {
+        args: Vec<String>,
+    },
+    /// `vst worktree name <title> [--worktree=<id>] [--session=<id>]` — the
+    /// worktree's main agent names it once (never clobbers a user name).
+    Name {
+        args: Vec<String>,
+    },
     Unknown(Vec<String>),
 }
 
@@ -196,6 +213,11 @@ pub enum AgentCommand {
         args: Vec<String>,
     },
     Rename {
+        args: Vec<String>,
+    },
+    /// `vst agent name <title> [--session=<id>]` — an agent names its own
+    /// session (idempotent; never clobbers a user/agent name).
+    Name {
         args: Vec<String>,
     },
     Send {
@@ -355,6 +377,7 @@ where
                 Some("ls") => Command::Worktree(WorktreeCommand::Ls { args: rest }),
                 Some("info") => Command::Worktree(WorktreeCommand::Info { args: rest }),
                 Some("rename") => Command::Worktree(WorktreeCommand::Rename { args: rest }),
+                Some("name") => Command::Worktree(WorktreeCommand::Name { args: rest }),
                 Some(other) => {
                     let mut r = vec![other.to_string()];
                     r.extend(rest);
@@ -381,6 +404,7 @@ where
                 Some("previous") => Command::Agent(AgentCommand::Previous { args: rest }),
                 Some("handoff") => Command::Agent(AgentCommand::Handoff { args: rest }),
                 Some("rename") => Command::Agent(AgentCommand::Rename { args: rest }),
+                Some("name") => Command::Agent(AgentCommand::Name { args: rest }),
                 Some("send") => Command::Agent(AgentCommand::Send { args: rest }),
                 Some("stop") => Command::Agent(AgentCommand::Stop { args: rest }),
                 Some(other) => {
@@ -556,6 +580,17 @@ mod tests {
                 help: false
             })
         );
+    }
+
+    #[test]
+    fn worktree_name_dispatches() {
+        assert_eq!(
+            parse_args(["vst", "worktree", "name", "Draft", "polish", "--session=s1"]),
+            Command::Worktree(WorktreeCommand::Name {
+                args: vec!["Draft".into(), "polish".into(), "--session=s1".into()]
+            })
+        );
+        assert!(USAGE.contains("rename | name"));
     }
 
     #[test]

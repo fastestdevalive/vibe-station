@@ -162,9 +162,7 @@ describe("LimitsBar", () => {
     fireEvent.click(chipButtons()[1]);
     const dialog = screen.getByRole("dialog", { name: "Replace slot 2" });
     expect(within(dialog).getByText(/Replace slot 2 · test-host/)).toBeInTheDocument();
-    const titles = Array.from(dialog.querySelectorAll(".limits-popup__group-title")).map((n) => n.textContent);
-    // [header, "Claude", "Codex"]
-    const groupTitles = titles.filter((t) => t === "Claude" || t === "Codex");
+    const groupTitles = Array.from(dialog.querySelectorAll(".limits-popup__group-label")).map((n) => n.textContent);
     expect(groupTitles).toEqual(["Claude", "Codex"]);
   });
 
@@ -186,7 +184,7 @@ describe("LimitsBar", () => {
     fireEvent.click(chipButtons()[1]);
     const dialog = screen.getByRole("dialog");
     // The slot-1 limit (claude/five_hour) is a row in the slot-2 popup.
-    const row = within(dialog).getByText("slot 1");
+    const row = within(dialog).getByText("Slot 1");
     fireEvent.click(row.closest('[role="menuitemradio"]')!);
     expect(mocks.assignSlot).toHaveBeenCalledTimes(1);
     expect(mocks.assignSlot).toHaveBeenCalledWith(1, { harness: "claude", windowId: "five_hour" });
@@ -238,12 +236,12 @@ describe("LimitsBar", () => {
     render(<LimitsBar />);
     fireEvent.click(chipButtons()[1]);
     const dialog = screen.getByRole("dialog");
-    const titles = Array.from(dialog.querySelectorAll(".limits-popup__group-title")).map((n) => n.textContent);
+    const titles = Array.from(dialog.querySelectorAll(".limits-popup__group-label")).map((n) => n.textContent);
     expect(titles).toContain("Agy");
     expect(within(dialog).getByText(/Gemini · 5h/)).toBeInTheDocument();
   });
 
-  it("puts the absolute reset time on its own subtitle line under the countdown", () => {
+  it("titles the row, then shows the countdown and the absolute reset time on the line under the bar", () => {
     const resetsAt = new Date(Date.now() + 3 * 60 * 60 * 1000).toISOString();
     mocks.snapshot = snapshot({
       harnesses: [
@@ -260,11 +258,11 @@ describe("LimitsBar", () => {
     fireEvent.click(chipButtons()[1]);
     const dialog = screen.getByRole("dialog");
     const row = within(dialog).getByText(/Gemini · 5h/).closest('[role="menuitemradio"]')!;
-    const main = row.querySelector(".limits-popup__main")!;
-    const sub = row.querySelector(".limits-popup__sub")!;
-    expect(main.textContent).toMatch(/^Gemini · 5h — resets in /);
-    expect(main.textContent).not.toMatch(/\(/);
-    expect(sub.textContent).toBeTruthy();
+    expect(row.querySelector(".limits-popup__name")!.textContent).toBe("Gemini · 5h");
+    expect(row.querySelector(".limits-popup__pct")!.textContent).toBe("12%");
+    expect(row.querySelector<HTMLElement>(".limits-popup__bar > i")!.style.width).toBe("12%");
+    expect(row.querySelector(".limits-popup__reset")!.textContent).toMatch(/^Resets in (2h 59m|3h)$/);
+    expect(row.querySelector(".limits-popup__extra .limits-popup__abs")!.textContent).toBeTruthy();
   });
 
   it("shows Signed out on the labelled placeholder rows when agy is signed out", () => {
@@ -283,8 +281,11 @@ describe("LimitsBar", () => {
     render(<LimitsBar />);
     fireEvent.click(chipButtons()[1]);
     const dialog = screen.getByRole("dialog");
-    expect(within(dialog).getByText("Gemini · 5h — Signed out. Sign in from Settings.")).toBeInTheDocument();
-    expect(within(dialog).getByText("Gemini · weekly — Signed out. Sign in from Settings.")).toBeInTheDocument();
+    for (const name of ["Gemini · 5h", "Gemini · weekly"]) {
+      const row = within(dialog).getByText(name).closest('[role="menuitemradio"]')!;
+      expect(row.querySelector(".limits-popup__reset")!.textContent).toBe("Signed out. Sign in from Settings.");
+      expect(row.querySelector(".limits-popup__bar--none")).not.toBeNull();
+    }
   });
 
   it("picks an agy row via assignSlot with the agy ref", () => {

@@ -3,7 +3,7 @@
 //! Creates tables/indexes if absent and applies required pragmas. Safe to call
 //! on every store open — every statement is idempotent.
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 
 /// Bumped whenever the schema shape changes in a way that needs a fresh
 /// migration pass. Mirrors `CURRENT_SCHEMA_VERSION` in dbSchema.ts.
@@ -56,7 +56,7 @@ pub fn ensure_schema(db: &Connection) -> rusqlite::Result<()> {
       type TEXT NOT NULL CHECK (type IN ('agent','terminal')),
       modeId TEXT,
       name TEXT,
-      nameSource TEXT CHECK (nameSource IN ('auto','user') OR nameSource IS NULL),
+      nameSource TEXT CHECK (nameSource IN ('auto','user','agent') OR nameSource IS NULL),
       tmuxName TEXT NOT NULL,
       useTmux INTEGER NOT NULL,
       channel TEXT,
@@ -284,6 +284,9 @@ pub fn ensure_schema(db: &Connection) -> rusqlite::Result<()> {
     add_column_if_missing(db, "worktrees", "hiddenAt", "TEXT")?;
     add_column_if_missing(db, "projects", "openFiles", "TEXT")?;
     add_column_if_missing(db, "worktrees", "openFiles", "TEXT")?;
+    // How `worktrees.name` was set (auto/user/agent); NULL on older rows,
+    // resolved by `WorktreeRecord::name_state`.
+    add_column_if_missing(db, "worktrees", "nameSource", "TEXT")?;
     add_column_if_missing(db, "sessions", "spawnedFrom", "TEXT")?;
     add_column_if_missing(db, "sessions", "supersededBy", "TEXT")?;
     add_column_if_missing(db, "sessions", "prState", "TEXT")?;
@@ -304,8 +307,85 @@ pub fn ensure_schema(db: &Connection) -> rusqlite::Result<()> {
     add_column_if_missing(db, "sessions", "lastToolDetail", "TEXT")?;
     add_column_if_missing(db, "sessions", "handoffCarryOver", "TEXT")?;
     add_column_if_missing(db, "sessions", "accountId", "TEXT")?;
+    // Must run AFTER every `add_column_if_missing` above so the rebuilt table
+    // carries every current column.
+    widen_sessions_name_source_check(db)?;
 
     Ok(())
+}
+
+/// Widen `sessions.nameSource`'s CHECK to accept `'agent'` (agent self-naming).
+/// The original schema only allowed `'auto'`/`'user'`; SQLite cannot alter a
+/// CHECK in place, so an older database is rebuilt once, rows kept. Idempotent:
+/// skipped when the stored SQL no longer has the narrow CHECK.
+///
+/// The new table's DDL is the table's own stored `CREATE` SQL with only the CHECK
+/// text widened, so every column (base + `add_column_if_missing`) carries over
+/// without a second hand-written copy of the schema. SQLite's documented order is
+/// used (create new → copy → drop old → rename new), which never rewrites other
+/// tables' references to `sessions`.
+fn widen_sessions_name_source_check(db: &Connection) -> rusqlite::Result<()> {
+    const NARROW: &str = "nameSource IN ('auto','user')";
+    const WIDE: &str = "nameSource IN ('auto','user','agent')";
+    // Only "no such table" means skip: any other read error must surface, or the
+    // rebuild would silently never run and every `'agent'` write would fail.
+    let sql: Option<String> = db
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'sessions'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(sql) = sql.filter(|s| s.contains(NARROW)) else {
+        return Ok(());
+    };
+    let Some(open_paren) = sql.find('(') else {
+        return Ok(());
+    };
+    let create_new = format!(
+        "CREATE TABLE sessions_widen_new {}",
+        sql[open_paren..].replacen(NARROW, WIDE, 1)
+    );
+    let list = column_names(db, "sessions")?.join(", ");
+
+    // The rebuild owns its transaction and toggles `foreign_keys`, which is a
+    // no-op inside one; inside a caller's transaction the ROLLBACK below would
+    // also undo the caller's work. Refuse rather than corrupt.
+    if !db.is_autocommit() {
+        return Err(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_MISUSE),
+            Some("sessions nameSource rebuild must not run inside a transaction".into()),
+        ));
+    }
+
+    // PRAGMA foreign_keys is a no-op inside a transaction, so toggle it around.
+    db.pragma_update(None, "foreign_keys", "OFF")?;
+    let rebuilt = db.execute_batch(&format!(
+        "BEGIN;
+         DROP TABLE IF EXISTS sessions_widen_new;
+         {create_new};
+         INSERT INTO sessions_widen_new ({list}) SELECT {list} FROM sessions;
+         DROP TABLE sessions;
+         ALTER TABLE sessions_widen_new RENAME TO sessions;
+         CREATE INDEX IF NOT EXISTS idx_sessions_worktreeId ON sessions(worktreeId);
+         CREATE INDEX IF NOT EXISTS idx_sessions_projectId ON sessions(projectId);
+         COMMIT;"
+    ));
+    if rebuilt.is_err() {
+        // Leave the connection out of an aborted transaction; the old table is intact.
+        let _ = db.execute_batch("ROLLBACK;");
+    }
+    db.pragma_update(None, "foreign_keys", "ON")?;
+    rebuilt
+}
+
+/// Column names of `table`, in declaration order.
+fn column_names(db: &Connection, table: &str) -> rusqlite::Result<Vec<String>> {
+    let mut stmt = db.prepare(&format!("PRAGMA table_info({table})"))?;
+    let names: Vec<String> = stmt
+        .query_map([], |r| r.get::<_, String>(1))?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(names)
 }
 
 /// Add `column` to `table` via `ALTER TABLE` if `PRAGMA table_info` shows it's

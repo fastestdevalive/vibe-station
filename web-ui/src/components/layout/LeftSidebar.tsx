@@ -1,7 +1,5 @@
 import { useViewportWidth, usePortalRoot, useEventTargets, useDemoEnv } from "../../context/DemoEnv";
-import { AlertTriangle, Bot, Check, ChevronDown, ChevronRight, Eye, EyeOff, Filter, Folder, FolderOpen, FolderPlus, FolderTree, Github, Home, Keyboard, MoreHorizontal, Pin, Plus, Settings, Stethoscope, Trash2, Type, X } from "lucide-react";
-import { ThemeQuickPicker } from "@/components/layout/ThemeQuickPicker";
-import { useTheme } from "@/hooks/useTheme";
+import { AlertTriangle, Bot, Check, ChevronDown, ChevronRight, Eye, EyeOff, Filter, Folder, FolderOpen, FolderPlus, FolderTree, Github, Home, MoreHorizontal, Pin, Plus, Settings, Trash2, X } from "lucide-react";
 import { fuzzyScore } from "@/lib/fuzzyMatch";
 import { createPortal } from "react-dom";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
@@ -286,9 +284,6 @@ interface LeftSidebarProps {
   /** Mobile drawer: show pinned brand link at top */
   isMobile?: boolean;
   onWorktreeSelected?: (wtId: string) => void;
-  /** Opens the keyboard-shortcuts reference dialog (owned by Workspace/TopBar) — the
-   *  footer's Keyboard button triggers it since TopBar no longer has its own trigger. */
-  onOpenShortcuts?: () => void;
   /** Optional top header slot (absorbs top-bar-left in classic per-worktree layout) */
   header?: ReactNode;
 }
@@ -298,7 +293,6 @@ export function LeftSidebar({
   collapsed = false,
   isMobile = false,
   onWorktreeSelected,
-  onOpenShortcuts,
   header,
 }: LeftSidebarProps) {
   const envWidth = useViewportWidth();
@@ -309,8 +303,22 @@ export function LeftSidebar({
   const { doc } = useEventTargets();
   const location = useLocation();
   const navigate = useNavigate();
-  const { toggleFont } = useTheme();
   const doctorStatus = useDoctorStatus(api);
+  const doctorDot: "grey" | "red" | "yellow" | null =
+    doctorStatus.fetchState === "unreachable"
+      ? "grey"
+      : doctorStatus.report && !doctorStatus.report.hardOk
+        ? "red"
+        : doctorStatus.report && (doctorStatus.report.featureOk === false || !doctorStatus.report.ok)
+          ? "yellow"
+          : null;
+  const doctorText =
+    doctorStatus.fetchState === "unreachable"
+      ? "can't reach daemon"
+      : doctorStatus.report
+        ? doctorSummary(doctorStatus.report.checks).text
+        : null;
+  const settingsTitle = doctorDot && doctorText ? `Settings — Doctor: ${doctorText}` : "Settings";
   // Server data comes from the central store, populated and refreshed by
   // `useServerSync` (mounted once in Workspace). LeftSidebar derives the
   // by-project / by-worktree maps it needs from those flat arrays — keeping
@@ -3134,69 +3142,36 @@ export function LeftSidebar({
           survives route changes without a portal or absolute positioning. */}
       <BulkProgressTray api={api} />
       <BulkActionBar api={api} collapsed={collapsed} />
-      {!collapsed ? (
-        <div className="left-sidebar__footer">
-          <div className="left-sidebar__icon-row">
-            <ThemeQuickPicker />
-            <button
-              type="button"
-              className="icon-btn"
-              aria-label="Toggle font"
-              title="Font"
-              onClick={toggleFont}
-            >
-              <Type size={14} />
-            </button>
-          </div>
-          <div className="left-sidebar__icon-row left-sidebar__icon-row--end">
-            <button
-              type="button"
-              className="icon-btn"
-              aria-label="Keyboard shortcuts"
-              title="Keyboard shortcuts"
-              onClick={onOpenShortcuts}
-            >
-              <Keyboard size={14} />
-            </button>
-            <button
-              type="button"
-              className="icon-btn left-sidebar__doctor-btn"
-              aria-label={
-                doctorStatus.fetchState === "unreachable"
-                  ? "Doctor — can't reach daemon"
-                  : !doctorStatus.report
-                    ? "Doctor — checking"
-                    : `Doctor — ${doctorSummary(doctorStatus.report.checks).text}`
-              }
-              title={
-                doctorStatus.report
-                  ? `Doctor — ${doctorSummary(doctorStatus.report.checks).text}`
-                  : "Doctor"
-              }
-              onClick={() => navigate("/settings/doctor")}
-              style={{ position: "relative" }}
-            >
-              <Stethoscope size={14} />
-              {doctorStatus.fetchState === "unreachable" ? (
-                <span className="left-sidebar__doctor-dot left-sidebar__doctor-dot--grey" aria-hidden="true" />
-              ) : doctorStatus.report && !doctorStatus.report.hardOk ? (
-                <span className="left-sidebar__doctor-dot left-sidebar__doctor-dot--red" aria-hidden="true" />
-              ) : doctorStatus.report && (doctorStatus.report.featureOk === false || !doctorStatus.report.ok) ? (
-                <span className="left-sidebar__doctor-dot left-sidebar__doctor-dot--yellow" aria-hidden="true" />
-              ) : null}
-            </button>
-            <button
-              type="button"
-              className="icon-btn"
-              aria-label="Settings"
-              title="Settings"
-              onClick={() => navigate("/settings")}
-            >
-              <Settings size={14} />
-            </button>
-          </div>
-        </div>
-      ) : null}
+      {/* Settings is pinned to the bottom of the sidebar (outside the scroll
+          area). The doctor health dot that used to live on the footer's
+          Doctor button now rides on this icon. */}
+      <div className="left-sidebar__bottom-nav">
+        <Link
+          to="/settings"
+          className={
+            location.pathname === "/settings" || location.pathname.startsWith("/settings/")
+              ? "left-sidebar__nav-item left-sidebar__nav-item--active"
+              : "left-sidebar__nav-item"
+          }
+          aria-label={settingsTitle}
+          title={settingsTitle}
+          onClick={() => {
+            if (isMobile) setMobileSidebarOpen(false);
+          }}
+        >
+          <span className="left-sidebar__nav-icon">
+            <Settings size={16} aria-hidden />
+            {doctorDot ? (
+              <span
+                className={`left-sidebar__doctor-dot left-sidebar__doctor-dot--${doctorDot}`}
+                data-testid="settings-doctor-dot"
+                aria-hidden="true"
+              />
+            ) : null}
+          </span>
+          {!collapsed ? "Settings" : null}
+        </Link>
+      </div>
 
       {/* Plus menu for project actions */}
       {plusMenu ? (

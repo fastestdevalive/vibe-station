@@ -105,6 +105,7 @@ fn agent_session(id: &str) -> SessionRecord {
 async fn seed_agent_session(store: &StoreHandle, checkout: &std::path::Path, session_id: &str) {
     let session = agent_session(session_id);
     let worktree = WorktreeRecord {
+        name_source: None,
         id: "wt-1".into(),
         name: None,
         branch: "main".into(),

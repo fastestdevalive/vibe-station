@@ -338,8 +338,9 @@ export interface Session {
   pinnedAt?: string | null;
   /** Fractional display-order rank within its scope (worktree, or project's direct sessions). Optional for legacy/test fixtures predating this field. */
   sortOrder?: number;
-  /** How `name` was set — "auto" (heuristic) vs. "user" (explicit rename). Informational/UI only. */
-  nameSource?: "auto" | "user" | null;
+  /** How `name` was set — "auto" (heuristic), "user" (explicit rename) or
+   *  "agent" (set by the agent via `vst agent name`). Informational/UI only. */
+  nameSource?: "auto" | "user" | "agent" | null;
   /** Set once a reset (POST .../reset) archives this session; null/absent ≡ live/normal session. */
   archivedAt?: string | null;
   /** Handoff summary written during a `reset --handoff`. Only ever set on an archived row. */
@@ -1822,6 +1823,8 @@ export type WSEvent =
       themeId?: string;
       markdownStyle?: MarkdownStyle;
       fileScrollMap?: FileScrollMap;
+      /** Rich Chat: file/code-change tool entry rows default collapsed when true. */
+      compactToolBlocks?: boolean;
     }
   | {
       /** Broadcast after `POST /api/oobe/complete` succeeds. */
@@ -2627,6 +2630,8 @@ export interface Settings {
   lastModeId?: string;
   /** Absent -> `minimap` (see `effectiveScrollMapMode` for when marks are shown anyway). */
   fileScrollMap?: FileScrollMap;
+  /** When true, file/code-change Rich Chat tool entry rows default collapsed. */
+  compactToolBlocks?: boolean;
 }
 
 /** A directory-scanned skill catalog entry from GET /skills (Settings panel only). */
@@ -2779,3 +2784,40 @@ export type WallpaperErrorCode =
   | "WALLPAPER_UNAVAILABLE"
   | "WALLPAPER_BACKING_OFF"
   | "VALIDATION_ERROR";
+
+/** `POST /api/sessions/:id/self-name` request body.
+ *  Mirrors `SelfNameBody` in `rust/vst-types/src/rest/self_name.rs`. */
+export interface SelfNameBody {
+  name: string;
+}
+
+/** `POST /api/sessions/:id/self-name` success response (renames the session only).
+ *  Mirrors `SelfNameResult` in `rust/vst-types/src/rest/self_name.rs`. */
+export interface SelfNameResult {
+  ok: boolean;
+  /** false ⇒ nothing changed; `reason` says why. */
+  applied: boolean;
+  /** The session name after the call. */
+  name: string | null;
+  /** Present iff `applied === false`. */
+  reason?: "already_named" | "user_named";
+}
+
+/** `POST /api/worktrees/:id/self-name` request body; `sessionId` is the caller.
+ *  Mirrors `WorktreeSelfNameBody` in `rust/vst-types/src/rest/self_name.rs`. */
+export interface WorktreeSelfNameBody {
+  name: string;
+  sessionId: string;
+}
+
+/** `POST /api/worktrees/:id/self-name` success response.
+ *  Mirrors `WorktreeSelfNameResult` in `rust/vst-types/src/rest/self_name.rs`. */
+export interface WorktreeSelfNameResult {
+  ok: boolean;
+  /** false ⇒ nothing changed; `reason` says why. */
+  applied: boolean;
+  /** The worktree name after the call. */
+  name: string | null;
+  /** Present iff `applied === false`. */
+  reason?: "already_named" | "user_named" | "not_main";
+}

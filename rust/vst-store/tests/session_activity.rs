@@ -49,6 +49,7 @@ fn session(id: &str) -> SessionRecord {
 
 fn worktree_with(session: SessionRecord) -> WorktreeRecord {
     WorktreeRecord {
+        name_source: None,
         id: "wt1".into(),
         name: None,
         branch: "feat".into(),

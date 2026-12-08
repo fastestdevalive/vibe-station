@@ -16,6 +16,7 @@ export const SETTINGS_SECTION_LABELS: Record<string, string> = {
   lsp: "LSP",
   doctor: "Doctor",
   updates: "Updates",
+  shortcuts: "Keyboard shortcuts",
   about: "About",
 };
 

@@ -72,6 +72,7 @@ fn session(id: &str, worktree: Option<&str>, archived: bool) -> SessionRecord {
 
 fn worktree(id: &str, sessions: Vec<SessionRecord>) -> WorktreeRecord {
     WorktreeRecord {
+        name_source: None,
         id: id.into(),
         name: None,
         branch: format!("feat-{id}"),

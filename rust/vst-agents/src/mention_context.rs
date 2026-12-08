@@ -289,6 +289,7 @@ mod tests {
         sessions: Vec<SessionRecord>,
     ) -> WorktreeRecord {
         WorktreeRecord {
+            name_source: None,
             id: id.to_string(),
             name: name.map(|s| s.to_string()),
             branch: branch.to_string(),

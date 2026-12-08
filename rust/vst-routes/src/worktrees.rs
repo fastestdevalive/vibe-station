@@ -33,7 +33,7 @@ use tokio::process::Command;
 use vst_agents::json_agent_chat::{start_json_create_turn, StartJsonCreateTurnOpts};
 use vst_agents::json_agent_registry::JsonAgentRegistry;
 use vst_agents::json_agent_session::JsonAgentSession;
-use vst_agents::prompt_builder::{build_prompt, BuildPromptInput};
+use vst_agents::prompt_builder::{build_prompt, resolve_self_name, BuildPromptInput};
 use vst_agents::resolve_plugin;
 use vst_agents::session_runtime::{release_session_runtime, ReleaseOpts};
 use vst_git::branch_validator::{branch_exists_in_repo, validate_branch};
@@ -831,6 +831,13 @@ impl WorktreeRoutes {
                 base_branch,
                 prompt: body.prompt.clone(),
                 name: wt_name.clone(),
+                name_source: wt_name.as_ref().map(|_| {
+                    if explicit_name.is_some() {
+                        vst_types::SessionNameSource::User
+                    } else {
+                        vst_types::SessionNameSource::Auto
+                    }
+                }),
                 sort_order: None,
                 build_sessions: Box::new(move |wt_id| {
                     let main_session_id = generate_session_id(wt_id, SessionType::Agent);
@@ -996,6 +1003,7 @@ impl WorktreeRoutes {
             mode_context: Some(mode.context.clone()),
             user_prompt: prompt,
             rich_chat: false,
+            self_name: resolve_self_name(&main_session, worktree_record.is_auto_named()),
         });
 
         let direct_ptys_map = std::sync::RwLock::new(HashMap::new());
@@ -1035,7 +1043,7 @@ impl WorktreeRoutes {
                             if w.id == wt_id {
                                 for s in &mut w.sessions {
                                     if s.id == ms_clone.id {
-                                        *s = ms_clone.clone();
+                                        s.overwrite_preserving_explicit_name(ms_clone.clone());
                                     }
                                 }
                             }
@@ -1064,7 +1072,7 @@ impl WorktreeRoutes {
                             if w.id == wt_id {
                                 for s in &mut w.sessions {
                                     if s.id == ms_clone.id {
-                                        *s = ms_clone.clone();
+                                        s.overwrite_preserving_explicit_name(ms_clone.clone());
                                     }
                                 }
                             }
@@ -1293,6 +1301,10 @@ impl WorktreeRoutes {
                     return Err(StoreError::Mutation("Worktree not found".to_string()));
                 };
                 wt.name = value_clone.clone();
+                // A UI rename always wins: the main agent's `vst worktree name`
+                // never overwrites it. Clearing the name (`""` -> None) is an
+                // explicit choice too, so it also blocks agent naming.
+                wt.name_source = Some(vst_types::SessionNameSource::User);
                 Ok(p.clone())
             })
             .await

@@ -114,6 +114,7 @@ async fn diffstat_e2e_file_edit_activity_and_client_gate() {
             direct_sessions: vec![],
             direct_session_seq: Some(1),
             worktrees: vec![WorktreeRecord {
+                name_source: None,
                 id: "wt-1".into(),
                 name: None,
                 branch: "feat".into(),

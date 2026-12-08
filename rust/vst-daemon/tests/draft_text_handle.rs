@@ -107,6 +107,7 @@ fn session(id: &str, worktree: Option<&str>) -> SessionRecord {
 
 fn worktree(id: &str) -> WorktreeRecord {
     WorktreeRecord {
+        name_source: None,
         id: id.into(),
         name: None,
         branch: format!("feat-{id}"),
