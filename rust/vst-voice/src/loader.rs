@@ -57,20 +57,8 @@ fn verified(path: &Path, file: &ModelFile) -> io::Result<bool> {
 /// response cannot be verified against the pinned length and SHA-256.
 pub fn load<T: Transport>(root: &Path, file: &ModelFile, transport: &T) -> io::Result<PathBuf> {
     // Defend this public boundary even if the caller did not parse a manifest.
-    if file.name.is_empty()
-        || file.name == "."
-        || file.name == ".."
-        || !file
-            .name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    if !crate::model::validate_model_file(file)
         || !file.url.starts_with("https://")
-        || file.sha256.len() != 64
-        || !file
-            .sha256
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        || file.length == 0
         || file.length == u64::MAX
     {
         return Err(io::Error::new(

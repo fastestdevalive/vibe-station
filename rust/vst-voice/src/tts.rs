@@ -1,10 +1,7 @@
 //! Opt-in Piper synthesis. Asset paths must be verified by the caller's model loader.
 use crate::MAX_SPEAK_BYTES;
 use sherpa_onnx::{GenerationConfig, OfflineTts, OfflineTtsConfig};
-use std::{
-    path::{Path, PathBuf},
-    sync::Mutex,
-};
+use std::{path::PathBuf, sync::Mutex};
 
 const MAX_SAMPLES: usize = 16_000 * 120;
 
@@ -18,16 +15,7 @@ pub struct PiperEngine {
     inner: Mutex<OfflineTts>,
 }
 
-fn file_path(path: &Path) -> Result<String, String> {
-    if !path.is_file() {
-        return Err("TTS asset missing".into());
-    }
-    let value = path.to_str().ok_or("TTS asset path is not UTF-8")?;
-    if value.contains('\0') {
-        return Err("invalid TTS asset path".into());
-    }
-    Ok(value.to_owned())
-}
+use crate::checked_path as file_path;
 
 impl PiperEngine {
     /// Initialise on a blocking thread after verifying all asset hashes and lengths.
@@ -126,5 +114,12 @@ mod tests {
         .unwrap();
         let wav = engine.generate("Hello world.").unwrap();
         assert!(wav.len() > 44);
+        // Prove real synthesis output, not silence.
+        let peak = wav[44..]
+            .chunks_exact(2)
+            .map(|p| i16::from_le_bytes([p[0], p[1]]).abs())
+            .max()
+            .unwrap_or(0);
+        assert!(peak > 1000, "Piper output is silent (peak {peak})");
     }
 }

@@ -25,6 +25,57 @@ impl VoiceEngine for Unconfigured {
     }
 }
 
+#[cfg(feature = "onnx")]
+struct DesktopRetry {
+    primary: vst_voice::onnx::OnnxEngine,
+    manifest: std::path::PathBuf,
+    cache: std::path::PathBuf,
+    desktop: Arc<std::sync::Mutex<Option<Arc<vst_voice::onnx::OnnxEngine>>>>,
+}
+
+#[cfg(feature = "onnx")]
+impl VoiceEngine for DesktopRetry {
+    fn health(&self) -> Health {
+        self.primary.health()
+    }
+
+    fn transcribe(&self, pcm16: Vec<u8>) -> EngineFuture<'_, Transcript> {
+        self.primary.transcribe(pcm16)
+    }
+
+    fn speak(&self, text: String) -> EngineFuture<'_, Vec<u8>> {
+        self.primary.speak(text)
+    }
+
+    fn retry_available(&self) -> bool {
+        true
+    }
+
+    fn retranscribe(&self, pcm16: Vec<u8>) -> EngineFuture<'_, Transcript> {
+        Box::pin(async move {
+            let engine = Arc::clone(&self.desktop);
+            let manifest = self.manifest.clone();
+            let cache = self.cache.clone();
+            let desktop = tokio::task::spawn_blocking(move || {
+                let mut desktop = engine
+                    .try_lock()
+                    .map_err(|_| "desktop voice model is loading")?;
+                if let Some(engine) = desktop.as_ref() {
+                    return Ok(Arc::clone(engine));
+                }
+                let loaded = Arc::new(
+                    models::load_cached(&manifest, &cache).map_err(|err| err.to_string())?,
+                );
+                *desktop = Some(Arc::clone(&loaded));
+                Ok::<_, String>(loaded)
+            })
+            .await
+            .map_err(|err| err.to_string())??;
+            desktop.transcribe(pcm16).await
+        })
+    }
+}
+
 fn configured_engine() -> Result<Arc<dyn VoiceEngine>, Box<dyn std::error::Error>> {
     let Some(manifest) = std::env::var_os("VST_VOICE_MANIFEST") else {
         return Ok(Arc::new(Unconfigured));
@@ -37,6 +88,17 @@ fn configured_engine() -> Result<Arc<dyn VoiceEngine>, Box<dyn std::error::Error
         let mut engine = models::load(std::path::Path::new(&manifest), cache)?;
         if let Some(piper) = std::env::var_os("VST_VOICE_PIPER_MANIFEST") {
             engine = engine.with_piper(models::load_piper(std::path::Path::new(&piper), cache)?);
+        }
+        if let Some(desktop) = std::env::var_os("VST_VOICE_DESKTOP_MANIFEST") {
+            let desktop = std::path::PathBuf::from(desktop);
+            if desktop != std::path::Path::new(&manifest) {
+                return Ok(Arc::new(DesktopRetry {
+                    primary: engine,
+                    manifest: desktop,
+                    cache: cache.to_owned(),
+                    desktop: Arc::default(),
+                }));
+            }
         }
         Ok(Arc::new(engine))
     }

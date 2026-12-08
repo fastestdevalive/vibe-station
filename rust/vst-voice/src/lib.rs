@@ -28,6 +28,20 @@ const MAX_AUDIO_BASE64_BYTES: usize = MAX_AUDIO_BYTES.div_ceil(3) * 4;
 const TIMEOUT: Duration = Duration::from_secs(30);
 pub type EngineFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, String>> + Send + 'a>>;
 
+/// Validate a verified-model asset path for FFI: must exist, be UTF-8, and
+/// contain no NUL. Single owner for the `onnx.rs`/`tts.rs` checkers.
+#[cfg(feature = "onnx")]
+pub(crate) fn checked_path(path: &std::path::Path) -> Result<String, String> {
+    if !path.is_file() {
+        return Err("model file missing".into());
+    }
+    let value = path.to_str().ok_or("model path is not UTF-8")?;
+    if value.contains('\0') {
+        return Err("invalid model path".into());
+    }
+    Ok(value.to_owned())
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Health {
     pub ok: bool,
@@ -45,7 +59,25 @@ pub struct Transcript {
 pub trait VoiceEngine: Send + Sync + 'static {
     fn health(&self) -> Health;
     fn transcribe(&self, pcm16: Vec<u8>) -> EngineFuture<'_, Transcript>;
+    /// Transcribe with native contextual hotwords (e.g. Parakeet hotword
+    /// biasing). The default ignores hotwords and runs plain [`Self::transcribe`].
+    /// Implementations that support native hotwords override this; they must
+    /// not apply text-correction heuristics to the result.
+    fn transcribe_with_hotwords(
+        &self,
+        pcm16: Vec<u8>,
+        hotwords: Vec<String>,
+    ) -> EngineFuture<'_, Transcript> {
+        let _ = hotwords;
+        self.transcribe(pcm16)
+    }
     fn speak(&self, text: String) -> EngineFuture<'_, Vec<u8>>;
+    fn retry_available(&self) -> bool {
+        false
+    }
+    fn retranscribe(&self, _: Vec<u8>) -> EngineFuture<'_, Transcript> {
+        Box::pin(async { Err("desktop voice model is not configured".into()) })
+    }
 }
 #[derive(Deserialize)]
 struct TranscribeRequest {
@@ -62,8 +94,34 @@ fn error(status: StatusCode, message: &'static str) -> Response {
 struct ErrorBody {
     error: &'static str,
 }
-async fn health(State(engine): State<Arc<dyn VoiceEngine>>) -> Json<Health> {
-    Json(engine.health())
+#[derive(Serialize)]
+struct ReadyResponse {
+    #[serde(flatten)]
+    health: Health,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    retranscribe: bool,
+}
+async fn health(State(engine): State<Arc<dyn VoiceEngine>>) -> Json<ReadyResponse> {
+    Json(ReadyResponse {
+        health: engine.health(),
+        retranscribe: engine.retry_available(),
+    })
+}
+async fn retranscribe(
+    State(engine): State<Arc<dyn VoiceEngine>>,
+    Json(req): Json<TranscribeRequest>,
+) -> Response {
+    if !engine.retry_available() {
+        return error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "desktop voice model unavailable",
+        );
+    }
+    let audio = match decode_audio(req) {
+        Ok(audio) => audio,
+        Err((status, message)) => return error(status, message),
+    };
+    transcript_response(validate_transcript(engine.retranscribe(audio)).await)
 }
 async fn transcribe(
     State(engine): State<Arc<dyn VoiceEngine>>,
@@ -72,19 +130,29 @@ async fn transcribe(
     if !engine.health().models_loaded {
         return error(StatusCode::SERVICE_UNAVAILABLE, "voice models unavailable");
     }
+    let audio = match decode_audio(req) {
+        Ok(audio) => audio,
+        Err((status, message)) => return error(status, message),
+    };
+    transcript_response(recognize(engine.as_ref(), audio).await)
+}
+fn decode_audio(req: TranscribeRequest) -> Result<Vec<u8>, (StatusCode, &'static str)> {
     if req.audio_b64.len() > MAX_AUDIO_BASE64_BYTES {
-        return error(StatusCode::PAYLOAD_TOO_LARGE, "audio too large");
+        return Err((StatusCode::PAYLOAD_TOO_LARGE, "audio too large"));
     }
     let Ok(audio) = STANDARD.decode(req.audio_b64) else {
-        return error(StatusCode::BAD_REQUEST, "invalid base64");
+        return Err((StatusCode::BAD_REQUEST, "invalid base64"));
     };
     if audio.len() > MAX_AUDIO_BYTES {
-        return error(StatusCode::PAYLOAD_TOO_LARGE, "audio too large");
+        return Err((StatusCode::PAYLOAD_TOO_LARGE, "audio too large"));
     }
     if audio.is_empty() || audio.len() % 2 != 0 {
-        return error(StatusCode::BAD_REQUEST, "invalid PCM16 audio");
+        return Err((StatusCode::BAD_REQUEST, "invalid PCM16 audio"));
     }
-    match recognize(engine.as_ref(), audio).await {
+    Ok(audio)
+}
+fn transcript_response(result: Result<Transcript, (StatusCode, &'static str)>) -> Response {
+    match result {
         Ok(result) => Json(result).into_response(),
         Err((status, message)) => error(status, message),
     }
@@ -93,7 +161,43 @@ async fn recognize(
     engine: &dyn VoiceEngine,
     audio: Vec<u8>,
 ) -> Result<Transcript, (StatusCode, &'static str)> {
-    match tokio::time::timeout(TIMEOUT, engine.transcribe(audio)).await {
+    validate_transcript(engine.transcribe(audio)).await
+}
+#[cfg(feature = "opus-stream")]
+pub(crate) async fn recognize_with_hotwords(
+    engine: &dyn VoiceEngine,
+    audio: Vec<u8>,
+    hotwords: Vec<String>,
+) -> Result<Transcript, (StatusCode, &'static str)> {
+    validate_transcript(engine.transcribe_with_hotwords(audio, hotwords)).await
+}
+/// Project vocabulary carried on the stream upgrade as standard-base64 JSON.
+/// Missing or invalid headers mean no hotwords, never an error.
+#[cfg(feature = "opus-stream")]
+pub(crate) fn decode_hotwords_header(headers: &axum::http::HeaderMap) -> Vec<String> {
+    let Some(value) = headers
+        .get("x-vst-voice-hotwords")
+        .and_then(|v| v.to_str().ok())
+    else {
+        return Vec::new();
+    };
+    let Ok(json) = STANDARD.decode(value) else {
+        return Vec::new();
+    };
+    let Ok(words) = serde_json::from_slice::<Vec<String>>(&json) else {
+        return Vec::new();
+    };
+    words
+        .into_iter()
+        .map(|w| w.trim().to_string())
+        .filter(|w| !w.is_empty())
+        .take(50)
+        .collect()
+}
+async fn validate_transcript(
+    result: EngineFuture<'_, Transcript>,
+) -> Result<Transcript, (StatusCode, &'static str)> {
+    match tokio::time::timeout(TIMEOUT, result).await {
         Ok(Ok(mut result))
             if result.text.len() <= MAX_TEXT_BYTES
                 && result.model_id.len() <= 1024
@@ -137,6 +241,7 @@ async fn speak(
 pub fn router(engine: Arc<dyn VoiceEngine>) -> Router {
     let routes = Router::new()
         .route("/voice/health", get(health))
+        .route("/voice/retranscribe", post(retranscribe))
         .route("/voice/transcribe", post(transcribe))
         .route("/voice/speak", post(speak));
     #[cfg(feature = "opus-stream")]
