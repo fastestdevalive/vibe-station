@@ -19,14 +19,18 @@ use std::sync::Arc;
 
 use tempfile::tempdir;
 use vst_agents::json_agent_registry::JsonAgentRegistry;
-use vst_lifecycle::github_auth::{AccountsOutcome, GithubAccount};
-use vst_lifecycle::pr_poller::AccountSource;
 use vst_routes::worktrees::{WorktreeRouteError, WorktreeRoutes};
+use vst_scm::config::GitLabConfig;
+use vst_scm::github::auth::{AccountsOutcome, GithubAccount};
+use vst_scm::gitlab::provider::GitlabProvider;
+use vst_scm::GithubAccountSource as AccountSource;
+use vst_scm::{GithubProvider, Multi};
 use vst_store::StoreHandle;
 use vst_types::events::Broadcaster;
 use vst_types::rest::worktrees::{PrErrorReason, PrLookupResult};
 use vst_types::{
-    LifecycleState, ProjectRecord, SessionLifecycle, SessionRecord, SessionType, WorktreeRecord,
+    ForgeProvider, LifecycleState, ProjectRecord, SessionLifecycle, SessionRecord, SessionType,
+    WorktreeRecord,
 };
 
 fn init_repo_with_remote(path: &Path, remote: &str) {
@@ -140,15 +144,23 @@ fn make_routes(
     account_source: AccountSource,
     base: impl Into<String>,
 ) -> WorktreeRoutes {
+    make_routes_with_scm(
+        store,
+        Arc::new(Multi::with_providers(vec![Arc::new(
+            GithubProvider::new(base).with_account_source(account_source),
+        )])),
+    )
+}
+
+fn make_routes_with_scm(store: StoreHandle, scm: Arc<Multi>) -> WorktreeRoutes {
     WorktreeRoutes::new(
         store,
         Broadcaster::new(16),
         Arc::new(JsonAgentRegistry::new()),
         vst_proc::test_support::isolated_tmux(),
         4000,
+        scm,
     )
-    .with_github_base(base)
-    .with_account_source(account_source)
 }
 
 async fn mockito_guard() -> tokio::sync::MutexGuard<'static, ()> {
@@ -206,6 +218,7 @@ async fn pr_returns_the_pr_when_visible() {
         PrLookupResult::Pr { pr } => {
             assert_eq!(pr.number, 42);
             assert_eq!(pr.url, "https://github.com/acme/repo/pull/42");
+            assert_eq!(pr.provider, Some(ForgeProvider::Github));
         }
         other => panic!("expected Pr, got {other:?}"),
     }
@@ -265,7 +278,7 @@ async fn pr_returns_unsupported_error_for_a_github_enterprise_host() {
 async fn pr_returns_not_github_without_a_remote() {
     let dir = tempdir().unwrap();
     let repo = tempdir().unwrap();
-    init_repo_with_remote(repo.path(), "https://gitlab.example.com/acme/repo.git");
+    init_repo_with_remote(repo.path(), "https://bitbucket.org/acme/repo.git");
     let store = StoreHandle::open(dir.path().join("test.db")).unwrap();
     seed_project(&store, repo.path(), "feat-a").await;
 
@@ -496,4 +509,114 @@ async fn pr_rechecks_credentials_after_a_cached_signed_out_result() {
     assert_eq!(routes.pr("wt-1").await.expect("ok"), PrLookupResult::NoPr);
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
     graphql.assert();
+}
+
+// ---- GitLab (mockito — glab httpmock-style fixtures) ------------------------
+
+fn mock_gitlab_env_token_probe() -> mockito::Mock {
+    mockito::mock("GET", "/api/v4/user")
+        .match_header("Authorization", "Bearer glpat-test")
+        .with_status(200)
+        .with_body(r#"{"id":1}"#)
+        .create()
+}
+
+fn gitlab_multi(api_root: &str) -> Arc<Multi> {
+    Arc::new(Multi::with_providers(vec![Arc::new(GitlabProvider::new(
+        GitLabConfig {
+            api_base: Some(api_root.to_string()),
+            env_token: Some("glpat-test".to_string()),
+            ..GitLabConfig::default()
+        },
+    ))]))
+}
+
+#[tokio::test]
+async fn pr_returns_gitlab_mr_when_visible() {
+    let _guard = mockito_guard().await;
+    let api_root = format!("{}/api/v4", mockito::server_url());
+    let _probe = mock_gitlab_env_token_probe();
+
+    let body = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../vst-scm/tests/fixtures/gitlab/mr_list_open.json"),
+    )
+    .expect("fixture");
+    let _mock = mockito::mock("GET", "/api/v4/projects/acme%2Frepo/merge_requests")
+        .match_query(mockito::Matcher::Any)
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(body)
+        .create();
+
+    let dir = tempdir().unwrap();
+    let repo = tempdir().unwrap();
+    init_repo_with_remote(repo.path(), "https://gitlab.com/acme/repo.git");
+    let store = StoreHandle::open(dir.path().join("test.db")).unwrap();
+    seed_project(&store, repo.path(), "feat-a").await;
+
+    let routes = make_routes_with_scm(store, gitlab_multi(&api_root));
+
+    match routes.pr("wt-1").await.expect("ok") {
+        PrLookupResult::Pr { pr } => {
+            assert_eq!(pr.number, 7);
+            assert_eq!(pr.provider, Some(ForgeProvider::Gitlab));
+            assert!(pr.url.contains("gitlab.com"));
+            assert!(pr.url.contains("merge_requests/7"));
+        }
+        other => panic!("expected Pr, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn pr_returns_no_mr_and_reuses_cached_gitlab_credentials() {
+    let _guard = mockito_guard().await;
+    let api_root = format!("{}/api/v4", mockito::server_url());
+    let probe = mock_gitlab_env_token_probe().expect(1);
+
+    let mr = mockito::mock("GET", "/api/v4/projects/acme%2Frepo/merge_requests")
+        .match_query(mockito::Matcher::Any)
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body("[]")
+        .expect(2)
+        .create();
+
+    let dir = tempdir().unwrap();
+    let repo = tempdir().unwrap();
+    init_repo_with_remote(repo.path(), "https://gitlab.com/acme/repo.git");
+    let store = StoreHandle::open(dir.path().join("test.db")).unwrap();
+    seed_project(&store, repo.path(), "feat-a").await;
+
+    let routes = make_routes_with_scm(store, gitlab_multi(&api_root));
+
+    for _ in 0..2 {
+        assert_eq!(routes.pr("wt-1").await.expect("ok"), PrLookupResult::NoPr);
+    }
+    probe.assert();
+    mr.assert();
+}
+
+#[tokio::test]
+async fn pr_gitlab_401_surfaces_no_credentials() {
+    let _guard = mockito_guard().await;
+    let api_root = format!("{}/api/v4", mockito::server_url());
+    let _probe = mock_gitlab_env_token_probe();
+
+    let _mock = mockito::mock("GET", "/api/v4/projects/acme%2Frepo/merge_requests")
+        .match_query(mockito::Matcher::Any)
+        .with_status(401)
+        .create();
+
+    let dir = tempdir().unwrap();
+    let repo = tempdir().unwrap();
+    init_repo_with_remote(repo.path(), "https://gitlab.com/acme/repo.git");
+    let store = StoreHandle::open(dir.path().join("test.db")).unwrap();
+    seed_project(&store, repo.path(), "feat-a").await;
+    let routes = make_routes_with_scm(store, gitlab_multi(&api_root));
+
+    assert_eq!(
+        routes.pr("wt-1").await.expect("ok"),
+        PrLookupResult::NoCredentials
+    );
 }

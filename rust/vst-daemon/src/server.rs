@@ -454,9 +454,11 @@ pub fn build_state(opts: BuildServerOptions) -> AppState {
     // `AppState` can reach the same handle `run.rs` starts. Hooks are bound
     // here like `limits.bind_client_counter` above — no new
     // `BuildServerOptions` field, so every test's struct literal stays valid.
+    let scm = Arc::new(vst_scm::Multi::from_env());
     let pr_poller = Arc::new(PrPollerHandle::new(
         opts.store.clone(),
         opts.broadcaster.clone(),
+        scm.clone(),
     ));
 
     // Draft-text owner: built here off the same store/broadcaster (no new
@@ -573,6 +575,7 @@ pub fn build_state(opts: BuildServerOptions) -> AppState {
         opts.json_registry.clone(),
         opts.tmux.clone(),
         opts.port,
+        scm,
     );
     let ds_for_routes = diffstat_poller.clone();
     let mut worktree_routes = worktree_routes

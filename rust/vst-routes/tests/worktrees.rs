@@ -45,7 +45,14 @@ fn test_env() -> (tempfile::TempDir, StoreHandle, WorktreeRoutes) {
     let broadcaster = Broadcaster::new(16);
     let json_registry = Arc::new(JsonAgentRegistry::new());
     let tmux = vst_proc::test_support::isolated_tmux();
-    let routes = WorktreeRoutes::new(store.clone(), broadcaster, json_registry, tmux, 4000);
+    let routes = WorktreeRoutes::new(
+        store.clone(),
+        broadcaster,
+        json_registry,
+        tmux,
+        4000,
+        Arc::new(vst_scm::Multi::with_providers(Vec::new())),
+    );
     (dir, store, routes)
 }
 
@@ -886,7 +893,14 @@ async fn test_worktree_patch_lsp_enabled() {
     let mut rx = broadcaster.subscribe();
     let json_registry = Arc::new(JsonAgentRegistry::new());
     let tmux = vst_proc::test_support::isolated_tmux();
-    let routes = WorktreeRoutes::new(store.clone(), broadcaster, json_registry, tmux, 4000);
+    let routes = WorktreeRoutes::new(
+        store.clone(),
+        broadcaster,
+        json_registry,
+        tmux,
+        4000,
+        Arc::new(vst_scm::Multi::with_providers(Vec::new())),
+    );
 
     let wt_dir = tempdir().unwrap();
     let project = make_sample_project("proj-1", "wt-1", wt_dir.path());
@@ -2893,6 +2907,7 @@ fn env_with_events() -> (
         Arc::new(JsonAgentRegistry::new()),
         vst_proc::test_support::isolated_tmux(),
         4000,
+        Arc::new(vst_scm::Multi::with_providers(Vec::new())),
     );
     (dir, store, routes, rx)
 }

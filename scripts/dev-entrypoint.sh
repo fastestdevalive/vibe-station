@@ -252,6 +252,8 @@ persist_cli_sessions /home/vst/.omp/agent/sessions /home/vst/.vibe-station/cli-s
 for d in /home/vst/.config /home/vst/.local /home/vst/.local/share /home/vst/.local/state /home/vst/.local/state/opencode; do
   [ -d "$d" ] && chown vst:vst "$d"
 done
+# Forge CLIs (gh, glab) are not baked into the image — install in-shell when needed.
+# GITHUB_TOKEN / GITLAB_TOKEN arrive via docker-compose from the host (same pattern).
 
 
 # VST_SEED_MODE selects what gets seeded into this sandbox:

@@ -15,9 +15,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::broadcast::error::TryRecvError;
-use vst_lifecycle::github::{AccountMergedOutcome, GithubRemote, PrData, Query, RemoteClass};
-use vst_lifecycle::github_auth::{AccountCache, AccountsOutcome, GithubAccount};
-use vst_lifecycle::pr_poller::{AccountSource, Fetcher, Merged, PrPollerHandle, RemoteSource};
+use vst_lifecycle::pr_poller::{PrPollerHandle, RemoteSource};
+use vst_scm::github::auth::{AccountCache, AccountsOutcome, GithubAccount};
+use vst_scm::github::Query;
+use vst_scm::{
+    AccountMergedOutcome, GithubProvider, Merged, Multi, PrData, RemoteClass, ScmProviderKind,
+    ScmRepo, GITHUB_API_BASE,
+};
+use vst_scm::{GithubAccountSource as AccountSource, GithubFetcher as Fetcher};
 use vst_store::StoreHandle;
 use vst_types::domain::{
     LifecycleState, PrErrorKind, PrState, PrStatus, SessionLifecycle, SessionRecord, SessionType,
@@ -38,6 +43,7 @@ fn pr_status(state: PrState, branch: &str) -> PrStatus {
         error_kind: None,
         pr_branch: Some(branch.to_string()),
         stale_since: None,
+        provider: None,
     }
 }
 
@@ -148,13 +154,23 @@ fn accounts_source(accounts: Vec<GithubAccount>) -> AccountSource {
     })
 }
 
+fn github_known(host: &str, owner: &str, name: &str) -> RemoteClass {
+    RemoteClass::Known(ScmRepo {
+        provider: ScmProviderKind::Github,
+        host: host.into(),
+        owner: owner.into(),
+        name: name.into(),
+    })
+}
+
 fn github_remote_source() -> RemoteSource {
     Arc::new(|_path: String| {
         Box::pin(async {
-            RemoteClass::Github(GithubRemote {
+            RemoteClass::Known(ScmRepo {
+                provider: ScmProviderKind::Github,
                 host: "github.com".into(),
                 owner: "acme".into(),
-                repo: "repo".into(),
+                name: "repo".into(),
             })
         })
     })
@@ -165,7 +181,7 @@ fn fixed_outcome_fetcher(outcome: AccountMergedOutcome, calls: Arc<AtomicUsize>)
         calls.fetch_add(1, Ordering::SeqCst);
         let map: Merged = queries
             .into_iter()
-            .map(|query| (query.key(), outcome.clone()))
+            .map(|query| (query.clone(), outcome.clone()))
             .collect();
         Box::pin(async move { map })
     })
@@ -263,10 +279,15 @@ async fn one_request_per_account_covers_every_branch_across_projects() {
         .create();
 
     let broadcaster = Broadcaster::new(64);
-    let poller = PrPollerHandle::new(store.clone(), broadcaster)
-        .with_github_base(mockito::server_url())
-        .with_account_source(accounts_source(vec![account("acme")]))
-        .with_remote_source(github_remote_source());
+    let poller = PrPollerHandle::new(
+        store.clone(),
+        broadcaster,
+        Arc::new(Multi::with_providers(vec![Arc::new(
+            GithubProvider::new(mockito::server_url())
+                .with_account_source(accounts_source(vec![account("acme")])),
+        )])),
+    )
+    .with_remote_source(github_remote_source());
 
     poller.run_once().await;
 
@@ -284,6 +305,7 @@ async fn one_request_per_account_covers_every_branch_across_projects() {
             .expect("every main session must get the batched result");
         assert_eq!(pr.state, PrState::Open);
         assert_eq!(pr.number, Some(42));
+        assert_eq!(pr.provider, Some(vst_types::ForgeProvider::Github));
     }
 }
 
@@ -311,13 +333,17 @@ async fn every_account_is_consulted_on_every_run() {
         .create();
 
     let broadcaster = Broadcaster::new(64);
-    let poller = PrPollerHandle::new(store.clone(), broadcaster)
-        .with_github_base(mockito::server_url())
-        .with_account_source(accounts_source(vec![
-            account("acme"),
-            account("someone-else"),
-        ]))
-        .with_remote_source(github_remote_source());
+    let poller = PrPollerHandle::new(
+        store.clone(),
+        broadcaster,
+        Arc::new(Multi::with_providers(vec![Arc::new(
+            GithubProvider::new(mockito::server_url()).with_account_source(accounts_source(vec![
+                account("acme"),
+                account("someone-else"),
+            ])),
+        )])),
+    )
+    .with_remote_source(github_remote_source());
 
     poller.run_once().await;
     poller.run_once().await;
@@ -345,10 +371,15 @@ async fn transient_failure_keeps_last_value_and_marks_stale_then_clears() {
         .create();
 
     let broadcaster = Broadcaster::new(64);
-    let poller = PrPollerHandle::new(store.clone(), broadcaster)
-        .with_github_base(mockito::server_url())
-        .with_account_source(accounts_source(vec![account("acme")]))
-        .with_remote_source(github_remote_source());
+    let poller = PrPollerHandle::new(
+        store.clone(),
+        broadcaster,
+        Arc::new(Multi::with_providers(vec![Arc::new(
+            GithubProvider::new(mockito::server_url())
+                .with_account_source(accounts_source(vec![account("acme")])),
+        )])),
+    )
+    .with_remote_source(github_remote_source());
 
     poller.run_once().await;
 
@@ -386,15 +417,21 @@ async fn transient_without_a_prior_value_writes_nothing() {
     let mut rx = broadcaster.subscribe();
 
     let calls = Arc::new(AtomicUsize::new(0));
-    let poller = PrPollerHandle::new(store.clone(), broadcaster)
-        .with_account_source(Arc::new(|| {
-            Box::pin(async { AccountsOutcome::Transient("gh timed out".into()) })
-        }))
-        .with_remote_source(github_remote_source())
-        .with_fetcher(fixed_outcome_fetcher(
-            AccountMergedOutcome::Transient,
-            calls.clone(),
-        ));
+    let poller = PrPollerHandle::new(
+        store.clone(),
+        broadcaster,
+        Arc::new(Multi::with_providers(vec![Arc::new(
+            GithubProvider::new(GITHUB_API_BASE)
+                .with_account_source(Arc::new(|| {
+                    Box::pin(async { AccountsOutcome::Transient("gh timed out".into()) })
+                }))
+                .with_fetcher(fixed_outcome_fetcher(
+                    AccountMergedOutcome::Transient,
+                    calls.clone(),
+                )),
+        )])),
+    )
+    .with_remote_source(github_remote_source());
 
     poller.run_once().await;
 
@@ -420,13 +457,19 @@ async fn repeated_transient_results_do_not_rebroadcast() {
     let mut rx = broadcaster.subscribe();
 
     let calls = Arc::new(AtomicUsize::new(0));
-    let poller = PrPollerHandle::new(store.clone(), broadcaster)
-        .with_account_source(accounts_source(vec![account("acme")]))
-        .with_remote_source(github_remote_source())
-        .with_fetcher(fixed_outcome_fetcher(
-            AccountMergedOutcome::Transient,
-            calls.clone(),
-        ));
+    let poller = PrPollerHandle::new(
+        store.clone(),
+        broadcaster,
+        Arc::new(Multi::with_providers(vec![Arc::new(
+            GithubProvider::new(GITHUB_API_BASE)
+                .with_account_source(accounts_source(vec![account("acme")]))
+                .with_fetcher(fixed_outcome_fetcher(
+                    AccountMergedOutcome::Transient,
+                    calls.clone(),
+                )),
+        )])),
+    )
+    .with_remote_source(github_remote_source());
 
     poller.run_once().await;
     assert_eq!(drain_pr_updates(&mut rx), 1, "going stale broadcasts once");
@@ -450,15 +493,21 @@ async fn zero_logins_writes_no_credentials() {
     .await;
 
     let broadcaster = Broadcaster::new(64);
-    let poller = PrPollerHandle::new(store.clone(), broadcaster)
-        .with_account_source(Arc::new(|| {
-            Box::pin(async { AccountsOutcome::NoCredentials })
-        }))
-        .with_remote_source(github_remote_source())
-        .with_fetcher(fixed_outcome_fetcher(
-            AccountMergedOutcome::NoPr,
-            Arc::new(AtomicUsize::new(0)),
-        ));
+    let poller = PrPollerHandle::new(
+        store.clone(),
+        broadcaster,
+        Arc::new(Multi::with_providers(vec![Arc::new(
+            GithubProvider::new(GITHUB_API_BASE)
+                .with_account_source(Arc::new(|| {
+                    Box::pin(async { AccountsOutcome::NoCredentials })
+                }))
+                .with_fetcher(fixed_outcome_fetcher(
+                    AccountMergedOutcome::NoPr,
+                    Arc::new(AtomicUsize::new(0)),
+                )),
+        )])),
+    )
+    .with_remote_source(github_remote_source());
 
     poller.run_once().await;
 
@@ -495,16 +544,22 @@ async fn unauthorized_refreshes_the_token_once_and_never_writes_no_credentials()
         };
         let map: Merged = queries
             .into_iter()
-            .map(|query| (query.key(), outcome.clone()))
+            .map(|query| (query.clone(), outcome.clone()))
             .collect();
         Box::pin(async move { map })
     });
 
     let broadcaster = Broadcaster::new(64);
-    let poller = PrPollerHandle::new(store.clone(), broadcaster)
-        .with_account_source(accounts)
-        .with_remote_source(github_remote_source())
-        .with_fetcher(fetcher);
+    let poller = PrPollerHandle::new(
+        store.clone(),
+        broadcaster,
+        Arc::new(Multi::with_providers(vec![Arc::new(
+            GithubProvider::new(GITHUB_API_BASE)
+                .with_account_source(accounts)
+                .with_fetcher(fetcher),
+        )])),
+    )
+    .with_remote_source(github_remote_source());
 
     poller.run_once().await;
 
@@ -528,13 +583,19 @@ async fn all_accounts_401_writes_no_credentials() {
     let (_dir, store) = seed_store(vec![project("p1", &[("feat-a", "s1", None)])]).await;
 
     let broadcaster = Broadcaster::new(64);
-    let poller = PrPollerHandle::new(store.clone(), broadcaster)
-        .with_account_source(accounts_source(vec![account("acme")]))
-        .with_remote_source(github_remote_source())
-        .with_fetcher(fixed_outcome_fetcher(
-            AccountMergedOutcome::Unauthorized,
-            Arc::new(AtomicUsize::new(0)),
-        ));
+    let poller = PrPollerHandle::new(
+        store.clone(),
+        broadcaster,
+        Arc::new(Multi::with_providers(vec![Arc::new(
+            GithubProvider::new(GITHUB_API_BASE)
+                .with_account_source(accounts_source(vec![account("acme")]))
+                .with_fetcher(fixed_outcome_fetcher(
+                    AccountMergedOutcome::Unauthorized,
+                    Arc::new(AtomicUsize::new(0)),
+                )),
+        )])),
+    )
+    .with_remote_source(github_remote_source());
 
     poller.run_once().await;
 
@@ -549,19 +610,26 @@ async fn unsupported_host_writes_unsupported() {
     let (_dir, store) = seed_store(vec![project("p1", &[("feat-a", "s1", None)])]).await;
 
     let broadcaster = Broadcaster::new(64);
-    let poller = PrPollerHandle::new(store.clone(), broadcaster)
-        .with_account_source(accounts_source(vec![account("acme")]))
-        .with_remote_source(Arc::new(|_path: String| {
-            Box::pin(async {
-                RemoteClass::Unsupported {
-                    host: "github.mycorp.com".into(),
-                }
-            })
-        }))
-        .with_fetcher(fixed_outcome_fetcher(
-            AccountMergedOutcome::NoPr,
-            Arc::new(AtomicUsize::new(0)),
-        ));
+    let poller = PrPollerHandle::new(
+        store.clone(),
+        broadcaster,
+        Arc::new(Multi::with_providers(vec![Arc::new(
+            GithubProvider::new(GITHUB_API_BASE)
+                .with_account_source(accounts_source(vec![account("acme")]))
+                .with_fetcher(fixed_outcome_fetcher(
+                    AccountMergedOutcome::NoPr,
+                    Arc::new(AtomicUsize::new(0)),
+                )),
+        )])),
+    )
+    .with_remote_source(Arc::new(|_path: String| {
+        Box::pin(async {
+            RemoteClass::Unsupported {
+                host: "github.mycorp.com".into(),
+                reason: "github enterprise host".into(),
+            }
+        })
+    }));
 
     poller.run_once().await;
 
@@ -575,17 +643,23 @@ async fn unsupported_host_is_written_even_when_signed_out() {
     let (_dir, store) = seed_store(vec![project("p1", &[("feat-a", "s1", None)])]).await;
 
     let broadcaster = Broadcaster::new(64);
-    let poller = PrPollerHandle::new(store.clone(), broadcaster)
-        .with_account_source(Arc::new(|| {
-            Box::pin(async { AccountsOutcome::NoCredentials })
-        }))
-        .with_remote_source(Arc::new(|_path: String| {
-            Box::pin(async {
-                RemoteClass::Unsupported {
-                    host: "github.mycorp.com".into(),
-                }
-            })
-        }));
+    let poller = PrPollerHandle::new(
+        store.clone(),
+        broadcaster,
+        Arc::new(Multi::with_providers(vec![Arc::new(
+            GithubProvider::new(GITHUB_API_BASE).with_account_source(Arc::new(|| {
+                Box::pin(async { AccountsOutcome::NoCredentials })
+            })),
+        )])),
+    )
+    .with_remote_source(Arc::new(|_path: String| {
+        Box::pin(async {
+            RemoteClass::Unsupported {
+                host: "github.mycorp.com".into(),
+                reason: "github enterprise host".into(),
+            }
+        })
+    }));
 
     poller.run_once().await;
 
@@ -603,13 +677,18 @@ async fn non_github_remote_gets_nothing_when_signed_out() {
     let broadcaster = Broadcaster::new(64);
     let mut rx = broadcaster.subscribe();
 
-    let poller = PrPollerHandle::new(store.clone(), broadcaster)
-        .with_account_source(Arc::new(|| {
-            Box::pin(async { AccountsOutcome::NoCredentials })
-        }))
-        .with_remote_source(Arc::new(|_path: String| {
-            Box::pin(async { RemoteClass::NotGithub })
-        }));
+    let poller = PrPollerHandle::new(
+        store.clone(),
+        broadcaster,
+        Arc::new(Multi::with_providers(vec![Arc::new(
+            GithubProvider::new(GITHUB_API_BASE).with_account_source(Arc::new(|| {
+                Box::pin(async { AccountsOutcome::NoCredentials })
+            })),
+        )])),
+    )
+    .with_remote_source(Arc::new(|_path: String| {
+        Box::pin(async { RemoteClass::Unknown })
+    }));
 
     poller.run_once().await;
 
@@ -626,13 +705,19 @@ async fn not_visible_writes_not_found() {
     let (_dir, store) = seed_store(vec![project("p1", &[("feat-a", "s1", None)])]).await;
 
     let broadcaster = Broadcaster::new(64);
-    let poller = PrPollerHandle::new(store.clone(), broadcaster)
-        .with_account_source(accounts_source(vec![account("acme")]))
-        .with_remote_source(github_remote_source())
-        .with_fetcher(fixed_outcome_fetcher(
-            AccountMergedOutcome::NotVisible,
-            Arc::new(AtomicUsize::new(0)),
-        ));
+    let poller = PrPollerHandle::new(
+        store.clone(),
+        broadcaster,
+        Arc::new(Multi::with_providers(vec![Arc::new(
+            GithubProvider::new(GITHUB_API_BASE)
+                .with_account_source(accounts_source(vec![account("acme")]))
+                .with_fetcher(fixed_outcome_fetcher(
+                    AccountMergedOutcome::NotVisible,
+                    Arc::new(AtomicUsize::new(0)),
+                )),
+        )])),
+    )
+    .with_remote_source(github_remote_source());
 
     poller.run_once().await;
 
@@ -647,15 +732,21 @@ async fn non_github_remote_writes_nothing() {
     let mut rx = broadcaster.subscribe();
 
     let calls = Arc::new(AtomicUsize::new(0));
-    let poller = PrPollerHandle::new(store.clone(), broadcaster)
-        .with_account_source(accounts_source(vec![account("acme")]))
-        .with_remote_source(Arc::new(|_path: String| {
-            Box::pin(async { RemoteClass::NotGithub })
-        }))
-        .with_fetcher(fixed_outcome_fetcher(
-            AccountMergedOutcome::NoPr,
-            calls.clone(),
-        ));
+    let poller = PrPollerHandle::new(
+        store.clone(),
+        broadcaster,
+        Arc::new(Multi::with_providers(vec![Arc::new(
+            GithubProvider::new(GITHUB_API_BASE)
+                .with_account_source(accounts_source(vec![account("acme")]))
+                .with_fetcher(fixed_outcome_fetcher(
+                    AccountMergedOutcome::NoPr,
+                    calls.clone(),
+                )),
+        )])),
+    )
+    .with_remote_source(Arc::new(|_path: String| {
+        Box::pin(async { RemoteClass::Unknown })
+    }));
 
     poller.run_once().await;
 
@@ -679,13 +770,19 @@ async fn drafting_main_sessions_are_skipped() {
     let broadcaster = Broadcaster::new(64);
 
     let calls = Arc::new(AtomicUsize::new(0));
-    let poller = PrPollerHandle::new(store.clone(), broadcaster)
-        .with_account_source(accounts_source(vec![account("acme")]))
-        .with_remote_source(github_remote_source())
-        .with_fetcher(fixed_outcome_fetcher(
-            AccountMergedOutcome::NoPr,
-            calls.clone(),
-        ));
+    let poller = PrPollerHandle::new(
+        store.clone(),
+        broadcaster,
+        Arc::new(Multi::with_providers(vec![Arc::new(
+            GithubProvider::new(GITHUB_API_BASE)
+                .with_account_source(accounts_source(vec![account("acme")]))
+                .with_fetcher(fixed_outcome_fetcher(
+                    AccountMergedOutcome::NoPr,
+                    calls.clone(),
+                )),
+        )])),
+    )
+    .with_remote_source(github_remote_source());
 
     poller.run_once().await;
 
@@ -708,14 +805,20 @@ async fn accounts_are_resolved_once_within_the_ttl() {
     });
 
     let broadcaster = Broadcaster::new(64);
-    let poller = PrPollerHandle::new(store.clone(), broadcaster)
-        .with_account_source(accounts)
-        .with_account_cache(Arc::new(AccountCache::default()))
-        .with_remote_source(github_remote_source())
-        .with_fetcher(fixed_outcome_fetcher(
-            open_pr(1),
-            Arc::new(AtomicUsize::new(0)),
-        ));
+    let poller = PrPollerHandle::new(
+        store.clone(),
+        broadcaster,
+        Arc::new(Multi::with_providers(vec![Arc::new(
+            GithubProvider::new(GITHUB_API_BASE)
+                .with_account_source(accounts)
+                .with_account_cache(Arc::new(AccountCache::default()))
+                .with_fetcher(fixed_outcome_fetcher(
+                    open_pr(1),
+                    Arc::new(AtomicUsize::new(0)),
+                )),
+        )])),
+    )
+    .with_remote_source(github_remote_source());
 
     poller.run_once().await;
     poller.run_once().await;
@@ -741,14 +844,20 @@ async fn focus_hint_rechecks_a_cached_signed_out_result() {
                 }
             })
         });
-        PrPollerHandle::new(store, Broadcaster::new(64))
-            .with_account_source(source)
-            .with_account_cache(Arc::new(AccountCache::default()))
-            .with_remote_source(github_remote_source())
-            .with_fetcher(fixed_outcome_fetcher(
-                AccountMergedOutcome::NoPr,
-                Arc::new(AtomicUsize::new(0)),
-            ))
+        PrPollerHandle::new(
+            store,
+            Broadcaster::new(64),
+            Arc::new(Multi::with_providers(vec![Arc::new(
+                GithubProvider::new(GITHUB_API_BASE)
+                    .with_account_source(source)
+                    .with_account_cache(Arc::new(AccountCache::default()))
+                    .with_fetcher(fixed_outcome_fetcher(
+                        AccountMergedOutcome::NoPr,
+                        Arc::new(AtomicUsize::new(0)),
+                    )),
+            )])),
+        )
+        .with_remote_source(github_remote_source())
     };
 
     // With the hint: the second run re-lists and clears the status.
@@ -797,10 +906,16 @@ async fn trigger_burst_collapses_into_one_run_and_respects_spacing() {
 
     let calls = Arc::new(AtomicUsize::new(0));
     let poller = Arc::new(
-        PrPollerHandle::new(store.clone(), broadcaster)
-            .with_account_source(accounts_source(vec![account("acme")]))
-            .with_remote_source(github_remote_source())
-            .with_fetcher(counting_fetcher(calls.clone())),
+        PrPollerHandle::new(
+            store.clone(),
+            broadcaster,
+            Arc::new(Multi::with_providers(vec![Arc::new(
+                GithubProvider::new(GITHUB_API_BASE)
+                    .with_account_source(accounts_source(vec![account("acme")]))
+                    .with_fetcher(counting_fetcher(calls.clone())),
+            )])),
+        )
+        .with_remote_source(github_remote_source()),
     );
     let handle = poller.clone().start();
 
@@ -851,10 +966,16 @@ async fn tick_and_mark_collapse_into_one_run_respecting_spacing() {
 
     let calls = Arc::new(AtomicUsize::new(0));
     let poller = Arc::new(
-        PrPollerHandle::new(store.clone(), broadcaster)
-            .with_account_source(accounts_source(vec![account("acme")]))
-            .with_remote_source(github_remote_source())
-            .with_fetcher(counting_fetcher(calls.clone())),
+        PrPollerHandle::new(
+            store.clone(),
+            broadcaster,
+            Arc::new(Multi::with_providers(vec![Arc::new(
+                GithubProvider::new(GITHUB_API_BASE)
+                    .with_account_source(accounts_source(vec![account("acme")]))
+                    .with_fetcher(counting_fetcher(calls.clone())),
+            )])),
+        )
+        .with_remote_source(github_remote_source()),
     );
     let handle = poller.clone().start();
 
@@ -895,10 +1016,16 @@ async fn session_state_idle_event_triggers_a_run() {
 
     let calls = Arc::new(AtomicUsize::new(0));
     let poller = Arc::new(
-        PrPollerHandle::new(store.clone(), broadcaster.clone())
-            .with_account_source(accounts_source(vec![account("acme")]))
-            .with_remote_source(github_remote_source())
-            .with_fetcher(counting_fetcher(calls.clone())),
+        PrPollerHandle::new(
+            store.clone(),
+            broadcaster.clone(),
+            Arc::new(Multi::with_providers(vec![Arc::new(
+                GithubProvider::new(GITHUB_API_BASE)
+                    .with_account_source(accounts_source(vec![account("acme")]))
+                    .with_fetcher(counting_fetcher(calls.clone())),
+            )])),
+        )
+        .with_remote_source(github_remote_source()),
     );
     let handle = poller.clone().start();
 
@@ -936,21 +1063,21 @@ async fn project_deleted_drops_the_cached_remote_class() {
     let counter = remote_calls.clone();
     let remote: RemoteSource = Arc::new(move |_path: String| {
         counter.fetch_add(1, Ordering::SeqCst);
-        Box::pin(async {
-            RemoteClass::Github(GithubRemote {
-                host: "github.com".into(),
-                owner: "acme".into(),
-                repo: "repo".into(),
-            })
-        })
+        Box::pin(async { github_known("github.com", "acme", "repo") })
     });
 
     let calls = Arc::new(AtomicUsize::new(0));
     let poller = Arc::new(
-        PrPollerHandle::new(store.clone(), broadcaster.clone())
-            .with_account_source(accounts_source(vec![account("acme")]))
-            .with_remote_source(remote)
-            .with_fetcher(counting_fetcher(calls.clone())),
+        PrPollerHandle::new(
+            store.clone(),
+            broadcaster.clone(),
+            Arc::new(Multi::with_providers(vec![Arc::new(
+                GithubProvider::new(GITHUB_API_BASE)
+                    .with_account_source(accounts_source(vec![account("acme")]))
+                    .with_fetcher(counting_fetcher(calls.clone())),
+            )])),
+        )
+        .with_remote_source(remote),
     );
     let handle = poller.clone().start();
 
@@ -1002,13 +1129,7 @@ fn per_project_remote_source() -> RemoteSource {
             _ => "repo",
         };
         let repo = repo.to_string();
-        Box::pin(async move {
-            RemoteClass::Github(GithubRemote {
-                host: "github.com".into(),
-                owner: "acme".into(),
-                repo,
-            })
-        })
+        Box::pin(async move { github_known("github.com", "acme", &repo) })
     })
 }
 
@@ -1053,7 +1174,7 @@ fn keyed_fetcher(
             .or_insert(0) += 1;
         let map: Merged = queries
             .iter()
-            .map(|query| (query.key(), answer(&account, query)))
+            .map(|query| (query.clone(), answer(&account, query)))
             .collect();
         Box::pin(async move { map })
     })
@@ -1091,10 +1212,16 @@ async fn partial_401_refreshes_and_retries_only_the_rejected_account() {
         },
         counts.clone(),
     );
-    let poller = PrPollerHandle::new(store.clone(), Broadcaster::new(64))
-        .with_account_source(source)
-        .with_remote_source(github_remote_source())
-        .with_fetcher(fetcher);
+    let poller = PrPollerHandle::new(
+        store.clone(),
+        Broadcaster::new(64),
+        Arc::new(Multi::with_providers(vec![Arc::new(
+            GithubProvider::new(GITHUB_API_BASE)
+                .with_account_source(source)
+                .with_fetcher(fetcher),
+        )])),
+    )
+    .with_remote_source(github_remote_source());
 
     poller.run_once().await;
 
@@ -1135,10 +1262,16 @@ async fn partial_401_still_rejected_is_not_found_never_no_credentials() {
         },
         Arc::new(Mutex::new(HashMap::new())),
     );
-    let poller = PrPollerHandle::new(store.clone(), Broadcaster::new(64))
-        .with_account_source(source)
-        .with_remote_source(github_remote_source())
-        .with_fetcher(fetcher);
+    let poller = PrPollerHandle::new(
+        store.clone(),
+        Broadcaster::new(64),
+        Arc::new(Multi::with_providers(vec![Arc::new(
+            GithubProvider::new(GITHUB_API_BASE)
+                .with_account_source(source)
+                .with_fetcher(fetcher),
+        )])),
+    )
+    .with_remote_source(github_remote_source());
 
     poller.run_once().await;
 
@@ -1167,10 +1300,16 @@ async fn refreshed_account_with_the_same_token_is_not_requeried() {
         },
         counts.clone(),
     );
-    let poller = PrPollerHandle::new(store.clone(), Broadcaster::new(64))
-        .with_account_source(source)
-        .with_remote_source(github_remote_source())
-        .with_fetcher(fetcher);
+    let poller = PrPollerHandle::new(
+        store.clone(),
+        Broadcaster::new(64),
+        Arc::new(Multi::with_providers(vec![Arc::new(
+            GithubProvider::new(GITHUB_API_BASE)
+                .with_account_source(source)
+                .with_fetcher(fetcher),
+        )])),
+    )
+    .with_remote_source(github_remote_source());
 
     poller.run_once().await;
 
@@ -1189,13 +1328,19 @@ async fn permanent_401_relists_at_most_once_within_the_cooldown() {
         AccountsOutcome::Accounts(acct),
         account_calls.clone(),
     );
-    let poller = PrPollerHandle::new(store.clone(), Broadcaster::new(64))
-        .with_account_source(source)
-        .with_remote_source(github_remote_source())
-        .with_fetcher(fixed_outcome_fetcher(
-            AccountMergedOutcome::Unauthorized,
-            Arc::new(AtomicUsize::new(0)),
-        ));
+    let poller = PrPollerHandle::new(
+        store.clone(),
+        Broadcaster::new(64),
+        Arc::new(Multi::with_providers(vec![Arc::new(
+            GithubProvider::new(GITHUB_API_BASE)
+                .with_account_source(source)
+                .with_fetcher(fixed_outcome_fetcher(
+                    AccountMergedOutcome::Unauthorized,
+                    Arc::new(AtomicUsize::new(0)),
+                )),
+        )])),
+    )
+    .with_remote_source(github_remote_source());
 
     poller.run_once().await;
     poller.run_once().await;
@@ -1232,10 +1377,16 @@ async fn refresh_transient_keeps_good_results_and_stales_the_rest() {
         },
         Arc::new(Mutex::new(HashMap::new())),
     );
-    let poller = PrPollerHandle::new(store.clone(), Broadcaster::new(64))
-        .with_account_source(source)
-        .with_remote_source(per_project_remote_source())
-        .with_fetcher(fetcher);
+    let poller = PrPollerHandle::new(
+        store.clone(),
+        Broadcaster::new(64),
+        Arc::new(Multi::with_providers(vec![Arc::new(
+            GithubProvider::new(GITHUB_API_BASE)
+                .with_account_source(source)
+                .with_fetcher(fetcher),
+        )])),
+    )
+    .with_remote_source(per_project_remote_source());
 
     poller.run_once().await;
 
@@ -1265,7 +1416,7 @@ fn slow_fast_fetcher() -> Fetcher {
                     } else {
                         open_pr(9)
                     };
-                    (query.key(), outcome)
+                    (query.clone(), outcome)
                 })
                 .collect::<Merged>()
         })
@@ -1282,10 +1433,16 @@ async fn hung_account_is_cut_off_without_starving_the_healthy_one() {
         ),
     ])
     .await;
-    let poller = PrPollerHandle::new(store.clone(), Broadcaster::new(64))
-        .with_account_source(accounts_source(vec![account("slow"), account("fast")]))
-        .with_remote_source(per_project_remote_source())
-        .with_fetcher(slow_fast_fetcher());
+    let poller = PrPollerHandle::new(
+        store.clone(),
+        Broadcaster::new(64),
+        Arc::new(Multi::with_providers(vec![Arc::new(
+            GithubProvider::new(GITHUB_API_BASE)
+                .with_account_source(accounts_source(vec![account("slow"), account("fast")]))
+                .with_fetcher(slow_fast_fetcher()),
+        )])),
+    )
+    .with_remote_source(per_project_remote_source());
 
     poller.run_once().await;
 
@@ -1308,10 +1465,16 @@ async fn only_a_hung_account_keeps_the_value_stale_not_no_credentials() {
         &[("feat-a", "s1", Some(pr_status(PrState::Open, "feat-a")))],
     )])
     .await;
-    let poller = PrPollerHandle::new(store.clone(), Broadcaster::new(64))
-        .with_account_source(accounts_source(vec![account("slow")]))
-        .with_remote_source(github_remote_source())
-        .with_fetcher(slow_fast_fetcher());
+    let poller = PrPollerHandle::new(
+        store.clone(),
+        Broadcaster::new(64),
+        Arc::new(Multi::with_providers(vec![Arc::new(
+            GithubProvider::new(GITHUB_API_BASE)
+                .with_account_source(accounts_source(vec![account("slow")]))
+                .with_fetcher(slow_fast_fetcher()),
+        )])),
+    )
+    .with_remote_source(github_remote_source());
 
     poller.run_once().await;
 
@@ -1324,10 +1487,16 @@ async fn only_a_hung_account_keeps_the_value_stale_not_no_credentials() {
 #[tokio::test(start_paused = true)]
 async fn only_a_hung_account_without_a_prior_value_writes_nothing() {
     let (_dir, store) = seed_store(vec![project("p1", &[("feat-a", "s1", None)])]).await;
-    let poller = PrPollerHandle::new(store.clone(), Broadcaster::new(64))
-        .with_account_source(accounts_source(vec![account("slow")]))
-        .with_remote_source(github_remote_source())
-        .with_fetcher(slow_fast_fetcher());
+    let poller = PrPollerHandle::new(
+        store.clone(),
+        Broadcaster::new(64),
+        Arc::new(Multi::with_providers(vec![Arc::new(
+            GithubProvider::new(GITHUB_API_BASE)
+                .with_account_source(accounts_source(vec![account("slow")]))
+                .with_fetcher(slow_fast_fetcher()),
+        )])),
+    )
+    .with_remote_source(github_remote_source());
 
     poller.run_once().await;
 
@@ -1349,21 +1518,23 @@ async fn transient_remote_probe_is_not_cached_and_keeps_the_value_stale() {
             if call == 0 {
                 RemoteClass::Transient
             } else {
-                RemoteClass::Github(GithubRemote {
-                    host: "github.com".into(),
-                    owner: "acme".into(),
-                    repo: "repo".into(),
-                })
+                github_known("github.com", "acme", "repo")
             }
         })
     });
-    let poller = PrPollerHandle::new(store.clone(), Broadcaster::new(64))
-        .with_account_source(accounts_source(vec![account("acme")]))
-        .with_remote_source(remote)
-        .with_fetcher(fixed_outcome_fetcher(
-            open_pr(7),
-            Arc::new(AtomicUsize::new(0)),
-        ));
+    let poller = PrPollerHandle::new(
+        store.clone(),
+        Broadcaster::new(64),
+        Arc::new(Multi::with_providers(vec![Arc::new(
+            GithubProvider::new(GITHUB_API_BASE)
+                .with_account_source(accounts_source(vec![account("acme")]))
+                .with_fetcher(fixed_outcome_fetcher(
+                    open_pr(7),
+                    Arc::new(AtomicUsize::new(0)),
+                )),
+        )])),
+    )
+    .with_remote_source(remote);
 
     poller.run_once().await;
     let pr = stored_pr(&store, "p1", "s1").await.expect("kept");
@@ -1393,17 +1564,19 @@ async fn fetch_budget_covers_slow_remote_probes_and_still_marks_stale() {
     let slow_remote: RemoteSource = Arc::new(|_path: String| {
         Box::pin(async {
             tokio::time::sleep(Duration::from_secs(20)).await;
-            RemoteClass::Github(GithubRemote {
-                host: "github.com".into(),
-                owner: "acme".into(),
-                repo: "repo".into(),
-            })
+            github_known("github.com", "acme", "repo")
         })
     });
-    let poller = PrPollerHandle::new(store.clone(), Broadcaster::new(64))
-        .with_account_source(accounts_source(vec![account("slow")]))
-        .with_remote_source(slow_remote)
-        .with_fetcher(slow_fast_fetcher());
+    let poller = PrPollerHandle::new(
+        store.clone(),
+        Broadcaster::new(64),
+        Arc::new(Multi::with_providers(vec![Arc::new(
+            GithubProvider::new(GITHUB_API_BASE)
+                .with_account_source(accounts_source(vec![account("slow")]))
+                .with_fetcher(slow_fast_fetcher()),
+        )])),
+    )
+    .with_remote_source(slow_remote);
 
     let start = tokio::time::Instant::now();
     poller.run_once().await;
@@ -1424,13 +1597,19 @@ async fn transient_credentials_keep_last_pr_value_and_set_stale_since() {
         Box::pin(async { AccountsOutcome::Transient("gh auth token failed for alice".into()) })
     });
 
-    let poller = PrPollerHandle::new(store.clone(), Broadcaster::new(64))
-        .with_account_source(accounts)
-        .with_remote_source(github_remote_source())
-        .with_fetcher(fixed_outcome_fetcher(
-            open_pr(1),
-            Arc::new(AtomicUsize::new(0)),
-        ));
+    let poller = PrPollerHandle::new(
+        store.clone(),
+        Broadcaster::new(64),
+        Arc::new(Multi::with_providers(vec![Arc::new(
+            GithubProvider::new(GITHUB_API_BASE)
+                .with_account_source(accounts)
+                .with_fetcher(fixed_outcome_fetcher(
+                    open_pr(1),
+                    Arc::new(AtomicUsize::new(0)),
+                )),
+        )])),
+    )
+    .with_remote_source(github_remote_source());
 
     poller.run_once().await;
 
@@ -1461,23 +1640,23 @@ async fn paused_time_ages_account_ttl_and_remote_cache() {
     let rc = remote_calls.clone();
     let remote_src: RemoteSource = Arc::new(move |_path| {
         rc.fetch_add(1, Ordering::SeqCst);
-        Box::pin(async move {
-            RemoteClass::Github(GithubRemote {
-                host: "github.com".into(),
-                owner: "acme".into(),
-                repo: "repo".into(),
-            })
-        })
+        Box::pin(async move { github_known("github.com", "acme", "repo") })
     });
 
-    let poller = PrPollerHandle::new(store.clone(), Broadcaster::new(64))
-        .with_account_source(accounts)
-        .with_account_cache(Arc::new(AccountCache::default()))
-        .with_remote_source(remote_src)
-        .with_fetcher(fixed_outcome_fetcher(
-            open_pr(1),
-            Arc::new(AtomicUsize::new(0)),
-        ));
+    let poller = PrPollerHandle::new(
+        store.clone(),
+        Broadcaster::new(64),
+        Arc::new(Multi::with_providers(vec![Arc::new(
+            GithubProvider::new(GITHUB_API_BASE)
+                .with_account_source(accounts)
+                .with_account_cache(Arc::new(AccountCache::default()))
+                .with_fetcher(fixed_outcome_fetcher(
+                    open_pr(1),
+                    Arc::new(AtomicUsize::new(0)),
+                )),
+        )])),
+    )
+    .with_remote_source(remote_src);
 
     poller.run_once().await;
     assert_eq!(account_calls.load(Ordering::SeqCst), 1);
@@ -1522,10 +1701,16 @@ async fn timeout_during_fetch_applies_stale_since_and_broadcasts_once() {
         })
     });
 
-    let poller = PrPollerHandle::new(store.clone(), broadcaster)
-        .with_account_source(accounts_source(vec![account("acme")]))
-        .with_remote_source(github_remote_source())
-        .with_fetcher(hanging_fetcher);
+    let poller = PrPollerHandle::new(
+        store.clone(),
+        broadcaster,
+        Arc::new(Multi::with_providers(vec![Arc::new(
+            GithubProvider::new(GITHUB_API_BASE)
+                .with_account_source(accounts_source(vec![account("acme")]))
+                .with_fetcher(hanging_fetcher),
+        )])),
+    )
+    .with_remote_source(github_remote_source());
 
     let start = tokio::time::Instant::now();
     poller.run_once().await;
@@ -1560,4 +1745,78 @@ async fn timeout_during_fetch_applies_stale_since_and_broadcasts_once() {
     assert_eq!(broadcasted_sessions.len(), 2);
     assert!(broadcasted_sessions.contains(&"s1".to_string()));
     assert!(broadcasted_sessions.contains(&"s2".to_string()));
+}
+
+// ---- GitLab MR pass (mockito — glab httpmock-equivalent) -------------------
+
+fn gitlab_remote_source() -> RemoteSource {
+    Arc::new(|_path: String| {
+        Box::pin(async {
+            RemoteClass::Known(ScmRepo {
+                provider: ScmProviderKind::Gitlab,
+                host: "gitlab.com".into(),
+                owner: "acme".into(),
+                name: "repo".into(),
+            })
+        })
+    })
+}
+
+fn gitlab_only_multi(api_root: &str) -> Arc<vst_scm::Multi> {
+    use vst_scm::config::GitLabConfig;
+    use vst_scm::gitlab::provider::GitlabProvider;
+    Arc::new(vst_scm::Multi::with_providers(vec![Arc::new(
+        GitlabProvider::new(GitLabConfig {
+            api_base: Some(api_root.to_string()),
+            env_token: Some("glpat-test".to_string()),
+            ..GitLabConfig::default()
+        }),
+    )]))
+}
+
+#[tokio::test]
+async fn gitlab_remote_writes_open_mr_on_main_session() {
+    let _guard = mockito_guard().await;
+    let api_root = format!("{}/api/v4", mockito::server_url());
+    let _probe = mockito::mock("GET", "/api/v4/user")
+        .match_header("Authorization", "Bearer glpat-test")
+        .with_status(200)
+        .with_body(r#"{"id":1}"#)
+        .expect(1)
+        .create();
+
+    let body = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../vst-scm/tests/fixtures/gitlab/mr_list_open.json"),
+    )
+    .expect("fixture");
+    let _mock = mockito::mock("GET", "/api/v4/projects/acme%2Frepo/merge_requests")
+        .match_query(mockito::Matcher::Any)
+        .with_status(200)
+        .with_header("content-type", "application/json")
+        .with_body(body)
+        .expect(1)
+        .create();
+
+    let (_dir, store) = seed_store(vec![project("p1", &[("feat-a", "s1", None)])]).await;
+    let poller = PrPollerHandle::new(
+        store.clone(),
+        Broadcaster::new(64),
+        gitlab_only_multi(&api_root),
+    )
+    .with_remote_source(gitlab_remote_source());
+
+    poller.run_once().await;
+
+    let pr = stored_pr(&store, "p1", "s1")
+        .await
+        .expect("gitlab MR must populate session.pr");
+    assert_eq!(pr.state, PrState::Open);
+    assert_eq!(pr.number, Some(7));
+    assert_eq!(pr.provider, Some(vst_types::ForgeProvider::Gitlab));
+    assert!(pr
+        .url
+        .as_deref()
+        .is_some_and(|u| u.contains("gitlab.com") && u.contains("merge_requests")));
+    _mock.assert();
 }

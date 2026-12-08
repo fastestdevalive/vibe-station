@@ -337,6 +337,7 @@ fn pr_status_equivalent_ignores_checked_at_and_error_text() {
         error_kind: None,
         pr_branch: Some("feat".to_string()),
         stale_since: None,
+        provider: None,
     };
     let b = PrStatus {
         checked_at: "2025-06-01T12:00:00Z".to_string(), // different timestamp
@@ -359,6 +360,7 @@ fn pr_status_equivalence_tracks_staleness_as_a_boolean() {
         error_kind: None,
         pr_branch: Some("feat".to_string()),
         stale_since: None,
+        provider: None,
     };
     let stale = PrStatus {
         stale_since: Some("2025-01-01T00:00:00Z".to_string()),
@@ -387,9 +389,32 @@ fn pr_status_not_equivalent_on_state_change() {
         error_kind: None,
         pr_branch: None,
         stale_since: None,
+        provider: None,
     };
     let b = PrStatus {
         state: PrState::Merged,
+        ..a.clone()
+    };
+    assert!(!pr_status_equivalent(&a, &b));
+}
+
+#[test]
+fn pr_status_not_equivalent_on_provider_change() {
+    use vst_lifecycle::pr_poller::pr_status_equivalent;
+    use vst_types::domain::{ForgeProvider, PrState, PrStatus};
+    let a = PrStatus {
+        state: PrState::Open,
+        number: Some(7),
+        url: None,
+        checked_at: "2025-01-01T00:00:00Z".to_string(),
+        error: None,
+        error_kind: None,
+        pr_branch: Some("feat".to_string()),
+        stale_since: None,
+        provider: None,
+    };
+    let b = PrStatus {
+        provider: Some(ForgeProvider::Gitlab),
         ..a.clone()
     };
     assert!(!pr_status_equivalent(&a, &b));

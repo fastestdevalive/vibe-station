@@ -254,16 +254,16 @@ async fn update_session_pr_writes_one_row() {
                 error_kind: None,
                 pr_branch: None,
                 stale_since: None,
+                provider: Some(vst_types::ForgeProvider::Github),
             },
         )
         .await
         .unwrap();
     assert!(ok);
     let p = store.get_project("pr-fastpath-proj").await.unwrap();
-    assert_eq!(
-        p.worktrees[0].sessions[0].pr.as_ref().unwrap().state,
-        PrState::Open
-    );
+    let stored = p.worktrees[0].sessions[0].pr.as_ref().unwrap();
+    assert_eq!(stored.state, PrState::Open);
+    assert_eq!(stored.provider, Some(vst_types::ForgeProvider::Github));
     let ok = store
         .update_session_pr(
             "pr-fastpath-proj",
@@ -277,6 +277,7 @@ async fn update_session_pr_writes_one_row() {
                 error_kind: None,
                 pr_branch: None,
                 stale_since: None,
+                provider: None,
             },
         )
         .await
@@ -305,6 +306,7 @@ async fn session_pr_survives_write_read_round_trip() {
                         error_kind: None,
                         pr_branch: None,
                         stale_since: None,
+                        provider: None,
                     });
                 }
             }
@@ -349,6 +351,7 @@ async fn pr_branch_survives_round_trip_via_mutate_and_fast_path() {
                         error_kind: None,
                         pr_branch: Some("feature-x".into()),
                         stale_since: None,
+                        provider: None,
                     });
                 }
             }
@@ -375,6 +378,7 @@ async fn pr_branch_survives_round_trip_via_mutate_and_fast_path() {
                 error_kind: None,
                 pr_branch: Some("feature-y".into()),
                 stale_since: None,
+                provider: None,
             },
         )
         .await
@@ -415,6 +419,7 @@ async fn pr_stale_since_survives_round_trip_via_mutate_and_fast_path() {
                         error_kind: None,
                         pr_branch: Some("feature-z".into()),
                         stale_since: Some("2026-01-01T00:05:00.000Z".into()),
+                        provider: None,
                     });
                 }
             }
@@ -442,6 +447,7 @@ async fn pr_stale_since_survives_round_trip_via_mutate_and_fast_path() {
                 error_kind: None,
                 pr_branch: Some("feature-z".into()),
                 stale_since: None,
+                provider: None,
             },
         )
         .await
@@ -480,6 +486,7 @@ async fn old_session_row_without_pr_stale_since_reads_none() {
                 error_kind: None,
                 pr_branch: Some("feature-legacy".into()),
                 stale_since: None,
+                provider: None,
             },
         )
         .await
@@ -540,6 +547,7 @@ async fn two_axis_status_writers_do_not_clobber_each_other() {
                 error_kind: None,
                 pr_branch: Some("feat-two-axis".into()),
                 stale_since: None,
+                provider: None,
             },
         )
         .await
@@ -603,6 +611,7 @@ async fn two_axis_status_writers_do_not_clobber_each_other() {
                 error_kind: None,
                 pr_branch: Some("feat-two-axis".into()),
                 stale_since: None,
+                provider: None,
             },
         )
         .await

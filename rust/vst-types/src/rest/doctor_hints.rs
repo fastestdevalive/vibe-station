@@ -213,6 +213,29 @@ static GITHUB_AUTH: HintSpec = HintSpec {
     action: None,
     fallback_text: None,
 };
+static GITLAB_CLI: HintSpec = HintSpec {
+    why: "MR status on GitLab remotes uses glab when no token env is set.",
+    commands: &[(
+        HintOs::Any,
+        "# See https://gitlab.com/gitlab-org/cli#installation",
+    )],
+    docs_url: Some("https://gitlab.com/gitlab-org/cli"),
+    action: None,
+    fallback_text: Some("https://gitlab.com/gitlab-org/cli"),
+};
+static GITLAB_AUTH: HintSpec = HintSpec {
+    why: "Sign in so open merge requests can be read for GitLab worktrees.",
+    commands: &[
+        (HintOs::Any, "glab auth login"),
+        (
+            HintOs::Any,
+            "# or export GITLAB_TOKEN (optional VST_GITLAB_TOKEN overrides GITLAB_TOKEN)",
+        ),
+    ],
+    docs_url: None,
+    action: None,
+    fallback_text: None,
+};
 static ORPHAN_SESSIONS: HintSpec = HintSpec {
     why: "tmux sessions left behind by agents vibe-station no longer tracks.",
     commands: &[],
@@ -248,6 +271,8 @@ pub fn hint_spec(check_name: &str) -> Option<&'static HintSpec> {
         "tailscale" => &TAILSCALE,
         "github-cli" => &GITHUB_CLI,
         "github-auth" => &GITHUB_AUTH,
+        "gitlab-cli" => &GITLAB_CLI,
+        "gitlab-auth" => &GITLAB_AUTH,
         "orphan-sessions" => &ORPHAN_SESSIONS,
         "orphan-worktrees" => &ORPHAN_WORKTREES,
         _ => return None,

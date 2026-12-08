@@ -307,6 +307,7 @@ pub fn ensure_schema(db: &Connection) -> rusqlite::Result<()> {
     add_column_if_missing(db, "sessions", "lastToolDetail", "TEXT")?;
     add_column_if_missing(db, "sessions", "handoffCarryOver", "TEXT")?;
     add_column_if_missing(db, "sessions", "accountId", "TEXT")?;
+    add_column_if_missing(db, "sessions", "prProvider", "TEXT")?;
     // Must run AFTER every `add_column_if_missing` above so the rebuilt table
     // carries every current column.
     widen_sessions_name_source_check(db)?;

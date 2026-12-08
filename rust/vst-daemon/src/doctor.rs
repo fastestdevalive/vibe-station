@@ -518,7 +518,7 @@ pub async fn check_github_cli() -> DoctorCheck {
 /// Priority: `GITHUB_TOKEN`/`GH_TOKEN` env var → `gh auth login` accounts.
 pub async fn check_github_auth() -> DoctorCheck {
     // First check env token — this path must NOT depend on gh being installed.
-    if vst_lifecycle::github_auth::env_generic_token().is_some() {
+    if vst_scm::github::auth::env_generic_token().is_some() {
         return DoctorCheck {
             name: "github-auth".to_string(),
             status: DoctorStatus::Ok,
@@ -549,14 +549,14 @@ pub async fn check_github_auth() -> DoctorCheck {
     // `no_credentials` when `gh` was merely slow (Decision 8).
     let outcome = match tokio::time::timeout(
         Duration::from_secs(10),
-        vst_lifecycle::github_auth::list_accounts_with(std::path::Path::new("gh"), |key: &str| {
+        vst_scm::github::auth::list_accounts_with(std::path::Path::new("gh"), |key: &str| {
             std::env::var(key).ok()
         }),
     )
     .await
     {
         Ok(outcome) => outcome,
-        Err(_) => vst_lifecycle::github_auth::AccountsOutcome::Transient(
+        Err(_) => vst_scm::github::auth::AccountsOutcome::Transient(
             "gh auth status timed out".to_string(),
         ),
     };
@@ -567,10 +567,8 @@ pub async fn check_github_auth() -> DoctorCheck {
 /// Pure mapping from a credential resolution to the doctor's `github-auth`
 /// check (Decision 8): a transient `gh` failure must read as "couldn't check",
 /// not as "Not logged in".
-fn github_auth_check_from_outcome(
-    outcome: &vst_lifecycle::github_auth::AccountsOutcome,
-) -> DoctorCheck {
-    use vst_lifecycle::github_auth::AccountsOutcome;
+fn github_auth_check_from_outcome(outcome: &vst_scm::github::auth::AccountsOutcome) -> DoctorCheck {
+    use vst_scm::github::auth::AccountsOutcome;
 
     let failure = |message: String| DoctorCheck {
         name: "github-auth".to_string(),
@@ -603,6 +601,139 @@ fn github_auth_check_from_outcome(
     }
 }
 
+/// Check that `glab` CLI is installed.
+pub async fn check_gitlab_cli() -> DoctorCheck {
+    let output = match tokio::time::timeout(
+        Duration::from_secs(5),
+        tokio::process::Command::new("glab")
+            .arg("--version")
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    {
+        Ok(Ok(o)) if o.status.success() => o,
+        _ => {
+            return DoctorCheck {
+                name: "gitlab-cli".to_string(),
+                status: DoctorStatus::Error,
+                required: false,
+                group: CheckGroup::Feature,
+                message: "glab CLI not installed".to_string(),
+                resolved_path: None,
+                install_hint: Some("https://gitlab.com/gitlab-org/cli".to_string()),
+                ..Default::default()
+            };
+        }
+    };
+    let text = String::from_utf8_lossy(&output.stdout);
+    DoctorCheck {
+        name: "gitlab-cli".to_string(),
+        status: DoctorStatus::Ok,
+        required: false,
+        group: CheckGroup::Feature,
+        message: text.lines().next().unwrap_or("glab").trim().to_string(),
+        resolved_path: None,
+        ..Default::default()
+    }
+}
+
+/// Check GitLab auth — mirrors `check_github_auth`: env token first, then `glab`.
+pub async fn check_gitlab_auth() -> DoctorCheck {
+    let config = vst_scm::GitLabConfig::from_env();
+    let api_base = config.api_base_for_host("gitlab.com");
+    check_gitlab_auth_with(
+        std::path::Path::new("glab"),
+        &api_base,
+        config.env_token.clone(),
+        // Only a token for a host we would actually classify counts:
+        // a typo'd host absent from the allowlist must not report Ok.
+        config
+            .host_tokens
+            .keys()
+            .any(|host| vst_scm::gitlab::remote::is_host_allowed(host, &config)),
+    )
+    .await
+}
+
+/// Injectable GitLab auth check (tests pass a fake `glab` + mock API base).
+/// Resolves credentials exactly ONCE — no separate CLI re-check, no second
+/// env-token probe.
+pub async fn check_gitlab_auth_with(
+    glab_path: &std::path::Path,
+    api_base: &str,
+    env_token: Option<String>,
+    host_token_configured: bool,
+) -> DoctorCheck {
+    let outcome = match tokio::time::timeout(
+        Duration::from_secs(10),
+        vst_scm::gitlab::auth::list_default_accounts(glab_path, api_base, env_token.as_deref()),
+    )
+    .await
+    {
+        Ok(outcome) => outcome,
+        Err(_) => vst_scm::gitlab::auth::AccountsOutcome::Transient(
+            "glab auth status timed out".to_string(),
+        ),
+    };
+    if host_token_configured
+        && !matches!(outcome, vst_scm::gitlab::auth::AccountsOutcome::Accounts(_))
+    {
+        // Self-managed hosts authenticate with VST_GITLAB_HOST_TOKENS,
+        // which the default (gitlab.com) credential chain never sees.
+        return DoctorCheck {
+            name: "gitlab-auth".to_string(),
+            status: DoctorStatus::Ok,
+            required: false,
+            group: CheckGroup::Feature,
+            message: "MR status active via VST_GITLAB_HOST_TOKENS".to_string(),
+            resolved_path: None,
+            ..Default::default()
+        };
+    }
+    gitlab_auth_check_from_outcome(&outcome)
+}
+
+/// Pure mapping from a GitLab credential resolution to the doctor's
+/// `gitlab-auth` check (mirrors `github_auth_check_from_outcome`).
+fn gitlab_auth_check_from_outcome(outcome: &vst_scm::gitlab::auth::AccountsOutcome) -> DoctorCheck {
+    use vst_scm::gitlab::auth::AccountsOutcome;
+
+    let failure = |message: String| DoctorCheck {
+        name: "gitlab-auth".to_string(),
+        status: DoctorStatus::Error,
+        required: false,
+        group: CheckGroup::Feature,
+        message,
+        resolved_path: None,
+        ..Default::default()
+    };
+
+    match outcome {
+        AccountsOutcome::Accounts(accounts) => {
+            if !accounts.iter().any(|a| a.token.is_some()) {
+                return failure("Not logged in — run glab auth login".to_string());
+            }
+            let logins: Vec<String> = accounts.iter().map(|a| a.login.clone()).collect();
+            DoctorCheck {
+                name: "gitlab-auth".to_string(),
+                status: DoctorStatus::Ok,
+                required: false,
+                group: CheckGroup::Feature,
+                message: format!("GitLab credentials configured ({})", logins.join(", ")),
+                resolved_path: None,
+                ..Default::default()
+            }
+        }
+        AccountsOutcome::NoCredentials => {
+            failure("Not logged in — run glab auth login".to_string())
+        }
+        AccountsOutcome::Transient(message) => {
+            failure(format!("glab auth check failed: {message}"))
+        }
+    }
+}
+
 pub fn resolve_hostname() -> String {
     std::process::Command::new("hostname")
         .output()
@@ -618,6 +749,28 @@ pub fn resolve_hostname() -> String {
 // failure (PRD §1) — it degrades to a soft warning, not a hard block.
 pub fn passes(status: DoctorStatus) -> bool {
     matches!(status, DoctorStatus::Ok | DoctorStatus::Timeout)
+}
+
+/// SCM forge checks — only one provider is required for PR/MR status.
+const FORGE_CHECK_NAMES: &[&str] = &["github-cli", "github-auth", "gitlab-cli", "gitlab-auth"];
+
+/// When `github-auth` or `gitlab-auth` is OK, downgrade other forge Feature checks
+/// from `Error` → `Warn` so Doctor shows yellow Warning, not red Missing.
+pub fn relax_forge_checks_when_any_auth_ok(checks: &mut [DoctorCheck]) {
+    let any_auth_ok = checks.iter().any(|c| {
+        matches!(c.name.as_str(), "github-auth" | "gitlab-auth") && c.status == DoctorStatus::Ok
+    });
+    if !any_auth_ok {
+        return;
+    }
+    for check in checks.iter_mut() {
+        if !FORGE_CHECK_NAMES.contains(&check.name.as_str()) {
+            continue;
+        }
+        if check.status == DoctorStatus::Error {
+            check.status = DoctorStatus::Warn;
+        }
+    }
 }
 
 pub fn compute_hard_ok(checks: &[DoctorCheck]) -> bool {
@@ -865,6 +1018,14 @@ pub async fn run_doctor(store: &StoreHandle, tmux: &Tmux, paths: &Paths) -> Vec<
     // 12. github-auth (Feature, false)
     checks.push(check_github_auth().await);
 
+    // 13. gitlab-cli (Feature, false)
+    checks.push(check_gitlab_cli().await);
+
+    // 14. gitlab-auth (Feature, false)
+    checks.push(check_gitlab_auth().await);
+
+    relax_forge_checks_when_any_auth_ok(&mut checks);
+
     // Central hint population for all non-Ok checks: `installHint` (host-OS
     // command, back-compat) and the structured `hint`, both from the one table.
     for check in &mut checks {
@@ -928,6 +1089,9 @@ pub async fn build_report(
     let checks = run_doctor(store, tmux, paths).await;
     let hard_ok = compute_hard_ok(&checks);
     let ok = compute_ok(&checks);
+    // Forge rows are already downgraded by
+    // relax_forge_checks_when_any_auth_ok in run_doctor; feature_ok must
+    // reflect every remaining Feature error (ACP adapters included).
     let feature_ok = !checks
         .iter()
         .any(|c| c.group == CheckGroup::Feature && c.status == DoctorStatus::Error);
@@ -968,7 +1132,7 @@ mod tests {
 
     #[test]
     fn github_auth_check_ok_for_logged_in_account() {
-        use vst_lifecycle::github_auth::{AccountsOutcome, GithubAccount};
+        use vst_scm::github::auth::{AccountsOutcome, GithubAccount};
         let outcome = AccountsOutcome::Accounts(vec![GithubAccount {
             login: "alice".into(),
             token: Some("tok".into()),
@@ -980,7 +1144,7 @@ mod tests {
 
     #[test]
     fn github_auth_check_not_logged_in_for_clean_zero_logins() {
-        use vst_lifecycle::github_auth::AccountsOutcome;
+        use vst_scm::github::auth::AccountsOutcome;
         let check = github_auth_check_from_outcome(&AccountsOutcome::NoCredentials);
         assert_eq!(check.status, DoctorStatus::Error);
         assert!(check.message.contains("Not logged in"), "{}", check.message);
@@ -988,7 +1152,7 @@ mod tests {
 
     #[test]
     fn github_auth_check_not_logged_in_when_every_account_lacks_a_token() {
-        use vst_lifecycle::github_auth::{AccountsOutcome, GithubAccount};
+        use vst_scm::github::auth::{AccountsOutcome, GithubAccount};
         let outcome = AccountsOutcome::Accounts(vec![GithubAccount {
             login: "alice".into(),
             token: None,
@@ -999,8 +1163,54 @@ mod tests {
     }
 
     #[test]
+    fn gitlab_auth_check_ok_for_configured_account() {
+        use vst_scm::gitlab::auth::{AccountsOutcome, GitlabAccount};
+        let outcome = AccountsOutcome::Accounts(vec![GitlabAccount {
+            login: "glab".into(),
+            token: Some("tok".into()),
+        }]);
+        let check = gitlab_auth_check_from_outcome(&outcome);
+        assert_eq!(check.status, DoctorStatus::Ok);
+        assert!(check.message.contains("configured"), "{}", check.message);
+    }
+
+    #[test]
+    fn gitlab_auth_check_not_logged_in_for_no_credentials() {
+        use vst_scm::gitlab::auth::AccountsOutcome;
+        let check = gitlab_auth_check_from_outcome(&AccountsOutcome::NoCredentials);
+        assert_eq!(check.status, DoctorStatus::Error);
+        assert!(check.message.contains("Not logged in"), "{}", check.message);
+    }
+
+    #[test]
+    fn gitlab_auth_check_transient_is_not_not_logged_in() {
+        use vst_scm::gitlab::auth::AccountsOutcome;
+        let outcome = AccountsOutcome::Transient("glab timed out".to_string());
+        let check = gitlab_auth_check_from_outcome(&outcome);
+        assert_eq!(check.status, DoctorStatus::Error);
+        assert!(
+            !check.message.contains("Not logged in"),
+            "{}",
+            check.message
+        );
+        assert!(check.message.contains("timed out"), "{}", check.message);
+    }
+
+    #[test]
+    fn gitlab_auth_check_not_logged_in_when_account_lacks_token() {
+        use vst_scm::gitlab::auth::{AccountsOutcome, GitlabAccount};
+        let outcome = AccountsOutcome::Accounts(vec![GitlabAccount {
+            login: "glab".into(),
+            token: None,
+        }]);
+        let check = gitlab_auth_check_from_outcome(&outcome);
+        assert_eq!(check.status, DoctorStatus::Error);
+        assert!(check.message.contains("Not logged in"), "{}", check.message);
+    }
+
+    #[test]
     fn github_auth_check_transient_gh_is_not_not_logged_in() {
-        use vst_lifecycle::github_auth::AccountsOutcome;
+        use vst_scm::github::auth::AccountsOutcome;
         let outcome = AccountsOutcome::Transient("`gh auth status` timed out after 5s".to_string());
         let check = github_auth_check_from_outcome(&outcome);
         assert_eq!(check.status, DoctorStatus::Error);
@@ -1132,6 +1342,57 @@ mod tests {
         assert!(!script_needs_bun(&write("c", b"\x7fELF\x02\x01 bun")));
         assert!(!script_needs_bun(&dir.join("missing")));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn relax_forge_checks_downgrades_sibling_errors_when_one_auth_ok() {
+        let mut checks = vec![
+            DoctorCheck {
+                name: "github-auth".to_string(),
+                status: DoctorStatus::Ok,
+                group: CheckGroup::Feature,
+                ..Default::default()
+            },
+            DoctorCheck {
+                name: "gitlab-cli".to_string(),
+                status: DoctorStatus::Error,
+                group: CheckGroup::Feature,
+                message: "glab CLI not installed".to_string(),
+                ..Default::default()
+            },
+            DoctorCheck {
+                name: "gitlab-auth".to_string(),
+                status: DoctorStatus::Error,
+                group: CheckGroup::Feature,
+                message: "requires glab CLI".to_string(),
+                ..Default::default()
+            },
+        ];
+        relax_forge_checks_when_any_auth_ok(&mut checks);
+        assert_eq!(checks[0].status, DoctorStatus::Ok);
+        assert_eq!(checks[1].status, DoctorStatus::Warn);
+        assert_eq!(checks[2].status, DoctorStatus::Warn);
+    }
+
+    #[test]
+    fn relax_forge_checks_keeps_errors_when_no_auth_ok() {
+        let mut checks = vec![
+            DoctorCheck {
+                name: "github-auth".to_string(),
+                status: DoctorStatus::Error,
+                group: CheckGroup::Feature,
+                ..Default::default()
+            },
+            DoctorCheck {
+                name: "gitlab-auth".to_string(),
+                status: DoctorStatus::Error,
+                group: CheckGroup::Feature,
+                ..Default::default()
+            },
+        ];
+        relax_forge_checks_when_any_auth_ok(&mut checks);
+        assert_eq!(checks[0].status, DoctorStatus::Error);
+        assert_eq!(checks[1].status, DoctorStatus::Error);
     }
 
     #[test]

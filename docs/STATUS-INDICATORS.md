@@ -16,6 +16,8 @@ Background/rationale: `.vibekit/reports/2026-08-16-pr-detection-broken-root-caus
 | **Lifecycle** — is the agent busy? | `session.lifecycle.state` (`LifecycleState`) | `not_started, working, idle, waiting_for_human, done, exited, drafting` | tmux agents: `rust/vst-lifecycle/src/lifecycle.rs` poller, 1s. Rich Chat: `reconcile_lifecycle_locked` (`rust/vst-agents/src/json_agent_session/lifecycle.rs`). The stale sweeper (`rust/vst-daemon/src/stale/`) *requests* `idle(stale)` — it never writes (see § Stale demotion) |
 | **PR** — what happened to the branch? | `session.pr` (`PrStatus`) | `none, draft, open, merged, closed` | `rust/vst-lifecycle/src/pr_poller.rs`, 30s |
 
+GitLab merge requests (open, draft, merged, and closed — the MR query has no state filter, like GitHub's) populate the same `session.pr` axis as GitHub pull requests, with the same colours and buckets (UI copy may say MR vs PR). SSH aliases are resolved before forge classification. Self-managed GitLab hosts need an entry in `VST_GITLAB_ALLOWED_HOSTS` and a matching `host=token` entry in `VST_GITLAB_HOST_TOKENS` (both comma-separated). GitLab.com credentials from `VST_GITLAB_TOKEN`, `GITLAB_TOKEN`, or `glab` apply only to GitLab.com (`altssh.gitlab.com` counts as gitlab.com).
+
 - **Invariant:** each poller writes **only** its own field. Neither ever touches the other's.
   This is what removed the three-writer clobber race — do not reintroduce cross-writes.
 - `session.pr.prBranch` records the branch the PR was found on. A PR is only ever rendered when
@@ -220,7 +222,7 @@ covers every project's branches.
 
 | State | Wire (`session.pr`) | UI cue | Dashboard PR-error chip |
 |---|---|---|---|
-| PR found | `state: open`/`draft`/`merged`/`closed`, `number`, `url`, `prBranch`, no `staleSince` | PR banner / chip | — (not an error) |
+| PR found | `state: open`/`draft`/`merged`/`closed`, `number`, `url`, `prBranch`, `provider` (`github`/`gitlab`, absent on older rows), no `staleSince` | PR banner / chip | — (not an error) |
 | No PR on the branch | `state: none`, no `errorKind`, `prBranch` set | nothing | — |
 | **Stale** (transient failure, last value held) | previous `state`/`number`/`url` kept, `staleSince` set | VCS panel: "PR status may be stale — the last lookup failed" | **no** — informational |
 | **Unavailable** (no account can see the repo) | `state: none`, `errorKind: not_found` | VCS panel: "Repo not visible to configured accounts" | yes |
@@ -235,8 +237,9 @@ covers every project's branches.
 - `errorKind`/`staleSince` remain **informational**: dot colour and dashboard bucket are unchanged
   (the two-axis matrix above still applies). Only `auth`/`no_credentials`/`not_found` raise the
   dashboard header chip — `unsupported` and `stale` deliberately do not.
-- `pr_status_equivalent` compares state/number/url/`errorKind`/`prBranch` and *whether* the value is
+- `pr_status_equivalent` compares state/number/url/`errorKind`/`prBranch`/`provider` and *whether* the value is
   stale — never the free-text `error`, never `checkedAt` — so error-text churn cannot re-broadcast.
+  `provider` is informational: it names the forge and never changes dot colour or bucket.
 
 ## Tokens
 
