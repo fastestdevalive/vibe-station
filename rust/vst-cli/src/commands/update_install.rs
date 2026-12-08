@@ -11,10 +11,13 @@ use std::time::Duration;
 
 use reqwest::Method;
 use serde_json::{json, Value};
-use vst_daemon::update::{assets_for, parse_version as parse, platform_key, CancelToken};
+use vst_daemon::update::{
+    assets_for, deb_install_command, parse_version as parse, platform_key, CancelToken,
+    DEB_RELAUNCH_TEXT,
+};
 use vst_types::rest::update::{
-    InstallResult, InstallStage, UpdateApiError, UpdateApiErrorCode, UpdateCheckResponse,
-    UpdateError, UpdateStatus,
+    DownloadKind, InstallResult, InstallStage, ManualStepKind, UpdateApiError, UpdateApiErrorCode,
+    UpdateCheckResponse, UpdateError, UpdateStatus,
 };
 
 use crate::client::{probe_route, RouteProbe};
@@ -168,59 +171,71 @@ fn print_error(e: &UpdateError, current: &str) {
     }
 }
 
-fn open_browser_url(url: &str) {
-    if cfg!(target_os = "macos") {
-        let _ = std::process::Command::new("open").arg(url).spawn();
-    } else if cfg!(target_os = "linux") {
-        let _ = std::process::Command::new("xdg-open").arg(url).spawn();
-    }
+/// After `open`: how to finish a dmg update. Mirrors the last two of
+/// `DMG_STEPS` in `web-ui/src/components/update/DownloadedFileBlock.tsx`;
+/// keep the wording in step.
+const DMG_STEPS: [&str; 2] = [
+    "Quit vibe-station (Cmd+Q), then drag vibe-station to Applications (Replace).",
+    "Relaunch vibe-station (if macOS blocks it: System Settings → Privacy & Security → Open Anyway).",
+];
+
+/// Single-quote `p` for a POSIX shell (`'` → `'\''`).
+fn shell_quote(p: &str) -> String {
+    format!("'{}'", p.replace('\'', "'\\''"))
 }
 
 fn print_done(r: &InstallResult, hint_reload: bool) {
+    for l in done_lines(r, hint_reload) {
+        println!("{l}");
+    }
+}
+
+/// The lines [`print_done`] prints (split out for tests).
+fn done_lines(r: &InstallResult, hint_reload: bool) -> Vec<String> {
+    let mut out = Vec::new();
     if !r.updated.is_empty() {
-        println!("Updated to v{}:", r.version);
+        out.push(format!("Updated to v{}:", r.version));
         for p in &r.updated {
-            println!("  - {p}");
+            out.push(format!("  - {p}"));
         }
     }
 
-    if let Some(deb_path) = &r.deb_path {
-        println!("Downloaded and verified {deb_path}");
-    }
-
-    let dmg_step = r.manual.iter().find(|m| {
-        m.kind == vst_types::rest::update::ManualStepKind::OpenUrl
-            && m.url.as_ref().is_some_and(|u| u.ends_with(".dmg"))
-    });
-
-    if let Some(step) = dmg_step {
-        if let Some(url) = &step.url {
-            if crate::platform::has_display() {
-                println!("Opening {url} in your browser…");
-                open_browser_url(url);
-            } else {
-                println!("Opening {url} in your browser…");
+    // The saved package (`downloaded`) is rendered here; the daemon's
+    // `compat` steps for it exist only for older clients and are skipped.
+    // Against an older daemon (no `downloaded`, no `compat` flags; only
+    // until it restarts onto this release) its manual steps print as they
+    // come: the unquoted `sudo apt install` line, or a dmg "Download …" URL
+    // instead of the browser opening it, which this CLI no longer does.
+    if let Some(d) = &r.downloaded {
+        out.push(format!("Downloaded and verified {}", d.path));
+        let q = shell_quote(&d.path);
+        match d.kind {
+            DownloadKind::Dmg => {
+                out.push(format!("  To install: open {q}"));
+                out.extend(DMG_STEPS.iter().map(|l| format!("  {l}")));
             }
-            println!("  To finish the update:");
+            DownloadKind::Deb => {
+                out.push(format!("To finish: {}", deb_install_command(&q)));
+                out.push(format!("  {DEB_RELAUNCH_TEXT}"));
+            }
+            // A kind a newer daemon added: where it is, nothing to run.
+            DownloadKind::Unknown => {}
         }
     }
 
-    for m in &r.manual {
-        if m.kind == vst_types::rest::update::ManualStepKind::OpenUrl {
-            if m.url.as_ref().is_some_and(|u| u.ends_with(".dmg")) {
-                continue;
-            }
-            println!("  {}", m.text);
-        } else if m.kind == vst_types::rest::update::ManualStepKind::Command {
-            println!("To finish: {}", m.text);
-        } else {
-            println!("  {}", m.text);
-        }
+    for m in r.manual.iter().filter(|m| !m.compat) {
+        out.push(match (&m.kind, &m.url) {
+            (ManualStepKind::Command, _) => format!("To finish: {}", m.text),
+            // An older daemon's dmg "Download …" link: keep the URL visible.
+            (ManualStepKind::OpenUrl, Some(url)) => format!("  {}: {url}", m.text),
+            _ => format!("  {}", m.text),
+        });
     }
 
     if hint_reload && !r.updated.is_empty() {
-        println!("Reload open vibe-station tabs to pick up the new UI.");
+        out.push("Reload open vibe-station tabs to pick up the new UI.".into());
     }
+    out
 }
 
 /// Shared by both backends: bail out when there is nothing to do, else print
@@ -255,14 +270,16 @@ fn gate(s: &UpdateStatus, yes: bool) -> Option<i32> {
         return Some(EXIT_ERROR);
     }
     print_summary(s);
-    // Anything that downloads or replaces needs explicit consent. A
-    // dmg-only target merely opens a URL, so it stays prompt-free; a `.deb`
-    // is downloaded into ~/Downloads and so is gated like an auto install.
-    let has_deb = s
-        .targets
-        .iter()
-        .any(|t| matches!(t.method, vst_types::rest::update::InstallMethod::Deb));
-    if !has_auto && !has_deb {
+    // Anything that downloads or replaces needs explicit consent: a dmg or
+    // .deb is downloaded into ~/Downloads, so it is gated like an auto install.
+    let has_package = s.targets.iter().any(|t| {
+        matches!(
+            t.method,
+            vst_types::rest::update::InstallMethod::Dmg
+                | vst_types::rest::update::InstallMethod::Deb
+        )
+    });
+    if !has_auto && !has_package {
         return None;
     }
     if yes {
@@ -619,6 +636,7 @@ mod tests {
 
     use super::*;
     use std::io::Cursor;
+    use vst_types::rest::update::ManualStep;
 
     #[test]
     fn prompt_declines_anything_but_confirm() {
@@ -733,6 +751,133 @@ mod tests {
         assert_eq!(gate(&s, true), None, "retry proceeds to the install");
         s.rolled_back = None;
         assert_eq!(gate(&s, true), Some(EXIT_UP_TO_DATE));
+    }
+
+    #[test]
+    fn shell_quote_escapes_single_quotes() {
+        assert_eq!(shell_quote("/a b/x.deb"), "'/a b/x.deb'");
+        assert_eq!(shell_quote("/it's.dmg"), r"'/it'\''s.dmg'");
+    }
+
+    fn step(kind: ManualStepKind, text: &str, url: Option<&str>) -> ManualStep {
+        ManualStep {
+            kind,
+            text: text.into(),
+            url: url.map(Into::into),
+            compat: false,
+        }
+    }
+
+    fn compat(kind: ManualStepKind, text: &str) -> ManualStep {
+        ManualStep {
+            compat: true,
+            ..step(kind, text, None)
+        }
+    }
+
+    fn result(manual: Vec<ManualStep>) -> InstallResult {
+        InstallResult {
+            version: "1.2.3".into(),
+            updated: vec![],
+            manual,
+            deb_path: None,
+            downloaded: None,
+        }
+    }
+
+    fn saved(kind: DownloadKind, path: &str) -> vst_types::rest::update::DownloadedFile {
+        vst_types::rest::update::DownloadedFile {
+            version: "1.2.3".into(),
+            kind,
+            path: path.into(),
+            sha256: "a".repeat(64),
+            size: 1,
+        }
+    }
+
+    #[test]
+    fn deb_compat_steps_print_once_with_the_quoted_command() {
+        let mut r = result(vec![
+            compat(ManualStepKind::Command, "sudo apt install /d/x.deb"),
+            compat(ManualStepKind::Text, DEB_RELAUNCH_TEXT),
+            step(
+                ManualStepKind::Command,
+                "sudo sh -s -- --install-dir /usr/local/bin",
+                None,
+            ),
+        ]);
+        r.deb_path = Some("/d/x.deb".into());
+        r.downloaded = Some(saved(DownloadKind::Deb, "/d/x.deb"));
+        let lines = done_lines(&r, false);
+        assert_eq!(
+            lines,
+            vec![
+                "Downloaded and verified /d/x.deb".to_string(),
+                "To finish: sudo apt install '/d/x.deb'".into(),
+                format!("  {DEB_RELAUNCH_TEXT}"),
+                "To finish: sudo sh -s -- --install-dir /usr/local/bin".into(),
+            ]
+        );
+    }
+
+    #[test]
+    fn dmg_compat_step_is_dropped_and_printed_once() {
+        let path = "/Users/u/Downloads/vibe-station-1.2.3-aarch64-apple-darwin.dmg";
+        let mut r = result(vec![compat(
+            ManualStepKind::Text,
+            &format!("Downloaded and verified {path}"),
+        )]);
+        r.downloaded = Some(saved(DownloadKind::Dmg, path));
+        let lines = done_lines(&r, false);
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|l| l.contains("Downloaded and verified"))
+                .count(),
+            1,
+            "{lines:?}"
+        );
+        assert_eq!(lines[1], format!("  To install: open '{path}'"));
+    }
+
+    #[test]
+    fn older_daemon_steps_print_as_they_come() {
+        // No `downloaded`, no `compat` flags: nothing is filtered or added.
+        let mut r = result(vec![
+            step(ManualStepKind::Command, "sudo apt install /d/x.deb", None),
+            step(ManualStepKind::Text, DEB_RELAUNCH_TEXT, None),
+        ]);
+        r.deb_path = Some("/d/x.deb".into());
+        assert_eq!(
+            done_lines(&r, false),
+            vec![
+                "To finish: sudo apt install /d/x.deb".to_string(),
+                format!("  {DEB_RELAUNCH_TEXT}"),
+            ]
+        );
+    }
+
+    #[test]
+    fn unknown_download_kind_shows_only_the_path() {
+        let mut r = result(vec![]);
+        r.downloaded = Some(saved(DownloadKind::Unknown, "/d/vibe-station-2.0.0-x.msi"));
+        assert_eq!(
+            done_lines(&r, false),
+            vec!["Downloaded and verified /d/vibe-station-2.0.0-x.msi".to_string()]
+        );
+    }
+
+    #[test]
+    fn open_url_step_keeps_its_url() {
+        let r = result(vec![step(
+            ManualStepKind::OpenUrl,
+            "Download vibe-station-1.2.3.dmg",
+            Some("https://example.com/x.dmg"),
+        )]);
+        assert_eq!(
+            done_lines(&r, false),
+            vec!["  Download vibe-station-1.2.3.dmg: https://example.com/x.dmg".to_string()]
+        );
     }
 
     #[test]

@@ -249,6 +249,12 @@ async fn open_project_window(
 /// (loop-prevention guard 1, Decision 4) — web-ui/src/App.tsx reads it to know
 /// whether IT is the "main" window that may spawn a new window on a navigate
 /// event.
+///
+/// External `target="_blank"` links are NOT intercepted here: tauri-plugin-shell
+/// injects its own click handler that already calls `plugin:shell|open`. A second
+/// handler here opened every link twice (a "Download .dmg" click downloaded the
+/// file twice). Every window that shows links needs `shell:allow-open` in
+/// `capabilities/` for the plugin's handler to work.
 fn build_init_script(port: u16, token: &str, os_name: &str, label: &str) -> String {
     let token_json = serde_json::to_string(token).unwrap_or_else(|_| "\"\"".to_string());
     let label_json = serde_json::to_string(label).unwrap_or_else(|_| "\"\"".to_string());
@@ -263,18 +269,6 @@ fn build_init_script(port: u16, token: &str, os_name: &str, label: &str) -> Stri
            }} else {{\
              tag();\
            }}\
-         }})();\
-         (function() {{\
-           document.addEventListener('click', function(e) {{\
-             var el = e.target && e.target.closest('a');\
-             if (!el) return;\
-             var href = el.getAttribute('href') || '';\
-             var isExternal = /^https?:/.test(href) && !/^https?:\\/\\/(localhost|tauri\\.localhost)(:\\d+)?(\\/|$)/.test(href);\
-             if (el.target === '_blank' && isExternal && window.__TAURI_INTERNALS__) {{\
-               e.preventDefault();\
-               window.__TAURI_INTERNALS__.invoke('plugin:shell|open', {{ path: href, openWith: null }});\
-             }}\
-           }}, true);\
          }})();"
     )
 }

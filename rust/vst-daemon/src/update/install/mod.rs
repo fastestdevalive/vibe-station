@@ -10,9 +10,9 @@ pub mod cancel;
 pub mod download;
 pub mod extract;
 pub mod manifest;
-pub mod manual;
 pub mod preflight;
 pub mod replace;
+pub mod save;
 pub mod signature;
 
 use std::path::{Path, PathBuf};
@@ -21,8 +21,8 @@ use std::sync::Arc;
 use self::cancel::CancelToken;
 
 use vst_types::rest::update::{
-    InstallMethod, InstallResult, InstallStage, ManualStep, ManualStepKind, UpdateError,
-    UpdateReason, UpdateTarget,
+    DownloadKind, DownloadedFile, InstallMethod, InstallResult, InstallStage, ManualStep,
+    ManualStepKind, UpdateError, UpdateReason, UpdateTarget,
 };
 
 use super::platform::{assets_for, platform_key};
@@ -58,6 +58,17 @@ pub struct InstallCtx {
     /// A restart is still pending from an earlier install: the CLI
     /// files on disk have not booted yet, so their `.prev` set must survive.
     pub keep_prev: bool,
+    /// Where dmg/deb packages are saved; resolved by the caller
+    /// ([`save::downloads_dir`]), never read from the process `HOME` here.
+    pub downloads_dir: PathBuf,
+    /// An already-saved package the caller re-verified (sha256, location,
+    /// still current): its kind is not downloaded again. Set only for a
+    /// package-only (phone) install, so repeated taps cannot fill the folder.
+    pub reuse_download: Option<DownloadedFile>,
+    /// Platform key whose dmg/deb asset names are looked up
+    /// ([`platform_key`] in production; tests pin one so both package kinds
+    /// are exercised on any host). Packages match by exact name only.
+    pub package_platform: &'static str,
 }
 
 /// Result of a completed install.
@@ -88,22 +99,18 @@ pub(crate) fn asset_for_target<'a>(
     assets.iter().find(|a| a.name == want)
 }
 
-pub(crate) fn dmg_asset(assets: &[AssetRef]) -> Option<&AssetRef> {
-    if let Some(name) = assets_for(platform_key()).dmg {
-        if let Some(a) = assets.iter().find(|a| a.name == name) {
-            return Some(a);
-        }
-    }
-    assets.iter().find(|a| a.name.ends_with(".dmg"))
+/// This platform's `.dmg`, by its exact release-asset name only (no
+/// `*.dmg` fallback: that could pick another architecture's package, which
+/// the daemon would then save to disk).
+pub(crate) fn dmg_asset<'a>(assets: &'a [AssetRef], platform: &str) -> Option<&'a AssetRef> {
+    let name = assets_for(platform).dmg?;
+    assets.iter().find(|a| a.name == name)
 }
 
-pub(crate) fn deb_asset(assets: &[AssetRef]) -> Option<&AssetRef> {
-    if let Some(name) = assets_for(platform_key()).deb {
-        if let Some(a) = assets.iter().find(|a| a.name == name) {
-            return Some(a);
-        }
-    }
-    assets.iter().find(|a| a.name.ends_with(".deb"))
+/// This platform's `.deb`, by exact name only (see [`dmg_asset`]).
+pub(crate) fn deb_asset<'a>(assets: &'a [AssetRef], platform: &str) -> Option<&'a AssetRef> {
+    let name = assets_for(platform).deb?;
+    assets.iter().find(|a| a.name == name)
 }
 
 fn is_cli_target(t: &UpdateTarget) -> bool {
@@ -246,35 +253,58 @@ async fn run_inner(
         .await?;
     }
     // Download and smoke-test everything before touching any live file, so a
-    // failure leaves the installed version unchanged: fetch the .deb with the
-    // other downloads, BEFORE anything live is replaced, so a network/checksum
-    // failure leaves the install untouched
+    // failure leaves the installed version unchanged: fetch the dmg/deb with
+    // the other downloads, BEFORE anything live is replaced, so a
+    // network/checksum failure leaves the install untouched
     // ("your current version is unchanged") and the stage order stays
     // downloading -> verifying -> installing.
-    let mut deb_download: Option<(PathBuf, Vec<ManualStep>)> = None;
-    if ctx
-        .targets
-        .iter()
-        .any(|t| !t.auto && t.method == InstallMethod::Deb)
-    {
-        if let Some(asset) = deb_asset(&ctx.assets) {
-            // Preflight verifies the manifest only when an auto target needs
-            // a download; a deb-only install fetches it here, once.
-            if manifest.is_none() {
-                manifest = Some(
-                    download::fetch_verified_manifest(
-                        &client,
-                        &ctx.assets,
-                        &ctx.latest,
-                        &ctx.current,
-                        &ctx.trusted_keys,
-                    )
-                    .await?,
-                );
+    let mut pkgs: Vec<(DownloadKind, &AssetRef)> = Vec::new();
+    for t in ctx.targets.iter().filter(|t| !t.auto) {
+        let (kind, asset) = match t.method {
+            InstallMethod::Dmg => (
+                DownloadKind::Dmg,
+                dmg_asset(&ctx.assets, ctx.package_platform),
+            ),
+            InstallMethod::Deb => (
+                DownloadKind::Deb,
+                deb_asset(&ctx.assets, ctx.package_platform),
+            ),
+            _ => continue,
+        };
+        if let Some(a) = asset {
+            if !pkgs.iter().any(|(k, _)| *k == kind) {
+                pkgs.push((kind, a));
             }
-            if let Some(m) = &manifest {
-                deb_download = Some(
-                    manual::deb_download(ctx, asset, m, &client, progress, cancel.clone()).await?,
+        }
+    }
+    // A platform has at most one package kind, so the last one wins.
+    let mut downloaded: Option<DownloadedFile> = None;
+    if let Some(r) = &ctx.reuse_download {
+        if pkgs.iter().any(|(k, _)| *k == r.kind) {
+            pkgs.retain(|(k, _)| *k != r.kind);
+            downloaded = Some(r.clone());
+        }
+    }
+    if !pkgs.is_empty() {
+        // Preflight verifies the manifest only when an auto target needs a
+        // download; a package-only install fetches it here, once.
+        if manifest.is_none() {
+            manifest = Some(
+                download::fetch_verified_manifest(
+                    &client,
+                    &ctx.assets,
+                    &ctx.latest,
+                    &ctx.current,
+                    &ctx.trusted_keys,
+                )
+                .await?,
+            );
+        }
+        if let Some(m) = &manifest {
+            for (kind, asset) in &pkgs {
+                downloaded = Some(
+                    save::save_package(ctx, asset, *kind, m, &client, progress, cancel.clone())
+                        .await?,
                 );
             }
         }
@@ -388,7 +418,8 @@ async fn run_inner(
 
     let manual_targets: Vec<&UpdateTarget> = ctx.targets.iter().filter(|t| !t.auto).collect();
     let mut manual_steps = Vec::new();
-    let mut deb_path = None;
+    let saved = |k: DownloadKind| downloaded.as_ref().filter(|d| d.kind == k);
+    let deb_path = saved(DownloadKind::Deb).map(|d| d.path.clone());
     let mut handled_dmg = false;
     let mut handled_deb = false;
 
@@ -396,8 +427,10 @@ async fn run_inner(
         match t.method {
             InstallMethod::Dmg => {
                 if !handled_dmg {
-                    if let Some(asset) = dmg_asset(&ctx.assets) {
-                        manual_steps.extend(manual::dmg_steps(asset, &ctx.assets));
+                    // The saved file carries the instructions (UpdateStatus.downloaded);
+                    // one compat text step for older clients.
+                    if let Some(d) = saved(DownloadKind::Dmg) {
+                        manual_steps.extend(save::dmg_steps(&d.path));
                         handled_dmg = true;
                     } else {
                         manual_steps.push(ManualStep {
@@ -408,15 +441,16 @@ async fn run_inner(
                                 method_label(&t.method)
                             ),
                             url: None,
+                            compat: false,
                         });
                     }
                 }
             }
             InstallMethod::Deb => {
                 if !handled_deb {
-                    if let Some((path, steps)) = deb_download.take() {
-                        deb_path = Some(path.to_string_lossy().into_owned());
-                        manual_steps.extend(steps);
+                    if let Some(d) = saved(DownloadKind::Deb) {
+                        // Unchanged wire output for older clients.
+                        manual_steps.extend(save::deb_steps(&d.path));
                         handled_deb = true;
                     } else {
                         manual_steps.push(ManualStep {
@@ -427,6 +461,7 @@ async fn run_inner(
                                 method_label(&t.method)
                             ),
                             url: None,
+                            compat: false,
                         });
                     }
                 }
@@ -439,6 +474,7 @@ async fn run_inner(
                     kind: ManualStepKind::Command,
                     text: preflight::sudo_install_command(&dir),
                     url: None,
+                    compat: false,
                 });
             }
             _ => {
@@ -446,6 +482,7 @@ async fn run_inner(
                     kind: ManualStepKind::Text,
                     text: format!("Update {} ({}) manually.", t.path, method_label(&t.method)),
                     url: None,
+                    compat: false,
                 });
             }
         }
@@ -457,6 +494,7 @@ async fn run_inner(
             updated,
             manual: manual_steps,
             deb_path,
+            downloaded,
         },
         pending_restart: pending,
     })

@@ -5,9 +5,7 @@
 //! never merge). Failures of a check are recorded in `lastError`, never
 //! returned as `Err` (the check route never 5xx's).
 
-#[cfg(any(test, feature = "test-seams"))]
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -16,8 +14,8 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use vst_types::events::{Broadcaster, ServerEvent};
 use vst_types::rest::update::UpdateApiErrorCode;
 use vst_types::rest::update::{
-    InstallMethod, InstallProgress, InstallResult, RestartPending, UpdateError, UpdateErrorKind,
-    UpdateReason, UpdateStatus, UpdateTarget,
+    DownloadedFile, InstallMethod, InstallProgress, InstallResult, RestartPending, UpdateError,
+    UpdateErrorKind, UpdateReason, UpdateStatus, UpdateTarget,
 };
 
 use super::detect::{detect, DetectEnv, RealEnv};
@@ -170,6 +168,24 @@ pub(crate) fn is_due(last_checked: Option<&str>, now: DateTime<Utc>, interval: D
         Ok(age) => age >= interval,
         Err(_) => true,
     }
+}
+
+/// Whether a saved package still belongs to the update on offer: newer than
+/// the running version AND the latest release seen (a newer release makes an
+/// older file stale). Shared by the snapshot and the open route.
+pub(crate) fn download_is_current(
+    d: &DownloadedFile,
+    current: &str,
+    latest_seen: Option<&LatestSeen>,
+) -> bool {
+    update_available(current, &d.version) && latest_seen.is_some_and(|l| l.version == d.version)
+}
+
+/// A regular file (not a symlink or dir) exists at `p`.
+fn is_regular_file(p: &Path) -> bool {
+    std::fs::symlink_metadata(p)
+        .map(|m| m.file_type().is_file())
+        .unwrap_or(false)
 }
 
 fn now_rfc3339() -> String {
@@ -375,6 +391,10 @@ impl UpdateService {
                 }),
             rolled_back: s.rolled_back.clone(),
             last_result: rt_result,
+            downloaded: s.last_download.clone().filter(|d| {
+                download_is_current(d, &self.current_version, s.latest_seen.as_ref())
+                    && is_regular_file(Path::new(&d.path))
+            }),
             platform: key.to_string(),
             no_asset,
         }
@@ -585,6 +605,7 @@ impl UpdateService {
 }
 
 mod ops;
+pub use ops::InstallScope;
 
 #[cfg(test)]
 mod tests;

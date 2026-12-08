@@ -4,7 +4,14 @@
  */
 import { apiFetch, baseUrl, parseJson } from "./client";
 import { ApiError } from "./errors";
-import type { ImpactItem, UpdateApiError, UpdateApiErrorCode, UpdateCheckResponse, UpdateStatus } from "./types";
+import type {
+  ImpactItem,
+  OpenDownloadedAction,
+  UpdateApiError,
+  UpdateApiErrorCode,
+  UpdateCheckResponse,
+  UpdateStatus,
+} from "./types";
 
 /** Outcome of `POST /daemon/restart`. */
 export type RestartOutcome =
@@ -105,6 +112,19 @@ export async function cancelUpdate(): Promise<UpdateStatus> {
     method: "POST",
   });
   return updateJson<UpdateStatus>(res);
+}
+
+/**
+ * `POST /update/downloaded/open` — open (`install`) or reveal the package the
+ * daemon saved on the host. The daemon acts only on its own record; no path is sent.
+ */
+export async function openDownloaded(action: OpenDownloadedAction): Promise<void> {
+  const res = await apiFetch(`${baseUrl()}/update/downloaded/open`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action }),
+  });
+  if (!res.ok) return updateError(res);
 }
 
 /** `POST /update/skip` — skip specified version. */

@@ -146,6 +146,12 @@ pub struct ManualStep {
     pub text: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    /// A step kept only for older clients that cannot render
+    /// [`InstallResult::downloaded`] themselves (the saved package's own
+    /// steps). Current clients drop it; older ones ignore the field and show
+    /// the step. Omitted when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub compat: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -165,6 +171,51 @@ pub struct InstallResult {
     pub manual: Vec<ManualStep>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub deb_path: Option<String>,
+    /// The package this run saved into the host's downloads folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub downloaded: Option<DownloadedFile>,
+}
+
+/// Which release package a [`DownloadedFile`] is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DownloadKind {
+    Dmg,
+    Deb,
+    /// A kind a newer daemon added (e.g. `msi`, `appimage`): parsed so an
+    /// older client still reads the whole status; shown as a path only and
+    /// never opened.
+    #[serde(other)]
+    Unknown,
+}
+
+/// A release package the daemon saved into the host's downloads folder.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadedFile {
+    /// Release the file belongs to (semver, no "v").
+    pub version: String,
+    pub kind: DownloadKind,
+    /// Absolute, final published path on the daemon host.
+    pub path: String,
+    /// Lowercase hex sha256 from the signed manifest.
+    pub sha256: String,
+    pub size: u64,
+}
+
+/// What `POST /api/update/downloaded/open` does with the saved package.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OpenDownloadedAction {
+    Install,
+    Reveal,
+}
+
+/// `POST /api/update/downloaded/open` body.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenDownloadedBody {
+    pub action: OpenDownloadedAction,
 }
 
 /// What kind of work a restart would interrupt for one session.
@@ -218,6 +269,10 @@ pub struct UpdateStatus {
     pub rolled_back: Option<RolledBack>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_result: Option<InstallResult>,
+    /// The last saved package, while it is still the latest release, newer than
+    /// the running version, and still a regular file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub downloaded: Option<DownloadedFile>,
     /// e.g. "linux-x86_64"
     pub platform: String,
     /// No asset exists for this platform: the UI offers only "View release".
@@ -232,6 +287,14 @@ pub struct UpdateCheckResponse {
     pub status: UpdateStatus,
     /// false for Mobile
     pub can_install: bool,
+    /// true when this caller may start a download; Mobile only for
+    /// package-only targets.
+    #[serde(default)]
+    pub can_download: bool,
+    /// true when this caller is on the daemon host and may open/reveal the
+    /// downloaded package (non-Mobile AND not remote).
+    #[serde(default)]
+    pub can_open: bool,
 }
 
 /// `POST /api/update/skip|unskip` body.
@@ -275,6 +338,18 @@ pub enum UpdateApiErrorCode {
     TauriHosted,
     NotCancellable,
     InvalidVersion,
+    /// `downloaded/open`: no current downloaded package is recorded.
+    NoDownload,
+    /// `downloaded/open`: the recorded file is gone, moved or not ours.
+    DownloadMissing,
+    /// `downloaded/open`: the recorded file's sha256 changed.
+    DownloadChanged,
+    /// `downloaded/open` (422): the host could not open the file (no
+    /// graphical session, unsupported OS, the opener failed).
+    CannotOpenOnHost,
+    /// `downloaded/open` (403): the caller is not on the host computer, so
+    /// it may not open files there.
+    NotOnHost,
     #[serde(untagged)]
     Reason(UpdateReason),
     #[serde(untagged)]

@@ -609,55 +609,22 @@ async fn update_yes_with_impact_avoids_restart() {
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn dmg_only_prints_steps_and_url_exit_0() {
+/// A daemon whose first check offers `target` and whose later checks report
+/// `last_result` (the install finished).
+async fn package_daemon(target: Value, last_result: Value, installs: Arc<AtomicUsize>) -> u16 {
     let check_calls = Arc::new(AtomicUsize::new(0));
-    let cc = check_calls.clone();
-
     let check = move || {
-        let n = cc.fetch_add(1, Ordering::SeqCst);
+        let n = check_calls.fetch_add(1, Ordering::SeqCst);
+        let (target, last_result) = (target.clone(), last_result.clone());
         async move {
             let mut v = idle_status();
-            v["targets"] = json!([{
-                "method": "dmg",
-                "path": "/Applications/vibe-station.app",
-                "version": "1.0.0",
-                "auto": false
-            }]);
+            v["targets"] = json!([target]);
             if n > 0 {
-                v["lastResult"] = json!({
-                    "version": "1.2.3",
-                    "updated": [],
-                    "manual": [
-                        {
-                            "kind": "open_url",
-                            "text": "Download vibe-station.dmg",
-                            "url": "https://example.com/vibe-station.dmg"
-                        },
-                        {
-                            "kind": "text",
-                            "text": "1. Quit vibe-station.app (Cmd+Q)"
-                        },
-                        {
-                            "kind": "text",
-                            "text": "2. Open the downloaded .dmg and drag the app to /Applications (Replace)"
-                        },
-                        {
-                            "kind": "text",
-                            "text": "3. Relaunch vibe-station (if macOS blocks it: System Settings → Privacy & Security → Open Anyway)"
-                        },
-                        {
-                            "kind": "open_url",
-                            "text": "Checksum (optional): https://example.com/vibe-station.dmg.sha256",
-                            "url": "https://example.com/vibe-station.dmg.sha256"
-                        }
-                    ]
-                });
+                v["lastResult"] = last_result;
             }
             Json(v)
         }
     };
-
     let daemon = Router::new()
         .route(
             "/health",
@@ -668,88 +635,161 @@ async fn dmg_only_prints_steps_and_url_exit_0() {
         .route("/api/update/check", get(check))
         .route(
             "/api/update/install",
-            axum::routing::post(|| async {
-                (axum::http::StatusCode::ACCEPTED, Json(json!({"ok": true})))
+            axum::routing::post(move || {
+                installs.fetch_add(1, Ordering::SeqCst);
+                async { (axum::http::StatusCode::ACCEPTED, Json(json!({"ok": true}))) }
             }),
         );
-
-    let port = serve(daemon).await;
-    let home = home_with_port(port);
-
-    let (code, out, err) = run_update_args(home.path(), None, &[], None, None).await;
-    assert_eq!(code, 0, "stdout={out} stderr={err}");
-    assert!(
-        out.contains("https://example.com/vibe-station.dmg"),
-        "{out}"
-    );
-    assert!(out.contains("Quit vibe-station.app"), "{out}");
-    assert!(out.contains("Checksum (optional)"), "{out}");
+    serve(daemon).await
 }
 
+fn dmg_target() -> Value {
+    json!({
+        "method": "dmg",
+        "path": "/Applications/vibe-station.app",
+        "version": "1.0.0",
+        "auto": false
+    })
+}
+
+const DMG_PATH: &str = "/tmp/Downloads/vibe-station-1.2.3-aarch64-apple-darwin.dmg";
+
 #[tokio::test(flavor = "multi_thread")]
-async fn deb_only_prints_verified_path_and_command_exit_0() {
-    let check_calls = Arc::new(AtomicUsize::new(0));
-    let cc = check_calls.clone();
-
-    let check = move || {
-        let n = cc.fetch_add(1, Ordering::SeqCst);
-        async move {
-            let mut v = idle_status();
-            v["targets"] = json!([{
-                "method": "deb",
-                "path": "/usr/bin/vibe-station",
-                "version": "1.0.0",
-                "auto": false
-            }]);
-            if n > 0 {
-                v["lastResult"] = json!({
-                    "version": "1.2.3",
-                    "updated": [],
-                    "manual": [
-                        {
-                            "kind": "command",
-                            "text": "sudo apt install /tmp/Downloads/vibe-station.deb"
-                        },
-                        {
-                            "kind": "text",
-                            "text": "Then quit and relaunch vibe-station."
-                        }
-                    ],
-                    "debPath": "/tmp/Downloads/vibe-station.deb"
-                });
-            }
-            Json(v)
+async fn dmg_only_downloads_and_prints_path_exit_0() {
+    let last = json!({
+        "version": "1.2.3",
+        "updated": [],
+        "manual": [
+            { "kind": "text", "text": format!("Downloaded and verified {DMG_PATH}"), "compat": true }
+        ],
+        "downloaded": {
+            "version": "1.2.3",
+            "kind": "dmg",
+            "path": DMG_PATH,
+            "sha256": "a".repeat(64),
+            "size": 1
         }
-    };
-
-    let daemon = Router::new()
-        .route(
-            "/health",
-            get(|| async {
-                Json(json!({"ok":true,"version":"1.0.0","port":1,"uptime":1,"bootId":"b"}))
-            }),
-        )
-        .route("/api/update/check", get(check))
-        .route(
-            "/api/update/install",
-            axum::routing::post(|| async {
-                (axum::http::StatusCode::ACCEPTED, Json(json!({"ok": true})))
-            }),
-        );
-
-    let port = serve(daemon).await;
+    });
+    let port = package_daemon(dmg_target(), last, Arc::new(AtomicUsize::new(0))).await;
     let home = home_with_port(port);
 
     let (code, out, err) = run_update_args(home.path(), None, &["--yes"], None, None).await;
     assert_eq!(code, 0, "stdout={out} stderr={err}");
-    assert!(
-        out.contains("Downloaded and verified /tmp/Downloads/vibe-station.deb"),
+    // The daemon's compat step is dropped: the path is printed once.
+    assert_eq!(
+        out.matches(&format!("Downloaded and verified {DMG_PATH}"))
+            .count(),
+        1,
         "{out}"
     );
-    assert!(
-        out.contains("sudo apt install /tmp/Downloads/vibe-station.deb"),
+    assert!(out.contains(&format!("open '{DMG_PATH}'")), "{out}");
+    assert!(out.contains("drag vibe-station to Applications"), "{out}");
+    assert!(!out.contains("Checksum (optional)"), "{out}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dmg_only_non_tty_without_yes_refuses_and_does_not_install() {
+    let installs = Arc::new(AtomicUsize::new(0));
+    let port = package_daemon(dmg_target(), json!(null), installs.clone()).await;
+    let home = home_with_port(port);
+    let (code, out, err) = run_update_args(home.path(), None, &[], None, None).await;
+    assert_eq!(code, 1, "stdout={out} stderr={err}");
+    assert!(err.contains("re-run with --yes"), "{err}");
+    assert_eq!(
+        installs.load(Ordering::SeqCst),
+        0,
+        "no POST /api/update/install"
+    );
+}
+
+const DEB_PATH: &str = "/tmp/Downloads/vibe-station.deb";
+
+/// A current daemon: `downloaded` plus the two legacy deb steps flagged
+/// `compat`, which the CLI drops and replaces with its own quoted command.
+#[tokio::test(flavor = "multi_thread")]
+async fn deb_only_with_downloaded_prints_command_once() {
+    let last = json!({
+        "version": "1.2.3",
+        "updated": [],
+        "manual": [
+            { "kind": "command", "text": format!("sudo apt install {DEB_PATH}"), "compat": true },
+            { "kind": "text", "text": "Then quit and relaunch vibe-station.", "compat": true }
+        ],
+        "debPath": DEB_PATH,
+        "downloaded": {
+            "version": "1.2.3",
+            "kind": "deb",
+            "path": DEB_PATH,
+            "sha256": "b".repeat(64),
+            "size": 1
+        }
+    });
+    let out = deb_only_run(last).await;
+    assert_eq!(
+        out.matches(&format!("Downloaded and verified {DEB_PATH}"))
+            .count(),
+        1,
         "{out}"
     );
+    assert_eq!(
+        out.matches(&format!("sudo apt install '{DEB_PATH}'"))
+            .count(),
+        1,
+        "{out}"
+    );
+    assert_eq!(
+        out.matches(&format!("sudo apt install {DEB_PATH}")).count(),
+        0,
+        "{out}"
+    );
+    assert_eq!(
+        out.matches("Then quit and relaunch vibe-station.").count(),
+        1,
+        "{out}"
+    );
+}
+
+/// An older daemon (before it restarts onto this release): no `downloaded`,
+/// no `compat` flags, so its two steps print once, as sent.
+#[tokio::test(flavor = "multi_thread")]
+async fn deb_only_older_daemon_prints_its_steps_once() {
+    let last = json!({
+        "version": "1.2.3",
+        "updated": [],
+        "manual": [
+            { "kind": "command", "text": format!("sudo apt install {DEB_PATH}") },
+            { "kind": "text", "text": "Then quit and relaunch vibe-station." }
+        ],
+        "debPath": DEB_PATH
+    });
+    let out = deb_only_run(last).await;
+    assert_eq!(
+        out.matches(&format!("To finish: sudo apt install {DEB_PATH}"))
+            .count(),
+        1,
+        "{out}"
+    );
+    assert_eq!(
+        out.matches("Then quit and relaunch vibe-station.").count(),
+        1,
+        "{out}"
+    );
+}
+
+/// `vst update --yes` against a deb-only daemon whose last result is `last`;
+/// returns stdout (exit 0 asserted).
+async fn deb_only_run(last: Value) -> String {
+    let target = json!({
+        "method": "deb",
+        "path": "/usr/bin/vibe-station",
+        "version": "1.0.0",
+        "auto": false
+    });
+    let port = package_daemon(target, last, Arc::new(AtomicUsize::new(0))).await;
+    let home = home_with_port(port);
+    let (code, out, err) = run_update_args(home.path(), None, &["--yes"], None, None).await;
+    assert_eq!(code, 0, "stdout={out} stderr={err}");
+    out
 }
 
 #[tokio::test(flavor = "multi_thread")]

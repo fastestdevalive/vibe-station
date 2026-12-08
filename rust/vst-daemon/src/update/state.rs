@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 // Same serde shapes as the wire types, so update-state.json is unchanged.
-use vst_types::rest::update::UpdateError;
+use vst_types::rest::update::{DownloadedFile, UpdateError};
 pub use vst_types::rest::update::{RestartKind, RolledBack};
 
 /// The latest release we've seen (rebuilds the snapshot after a 304).
@@ -88,6 +88,13 @@ pub struct StateFile {
         skip_serializing_if = "Option::is_none"
     )]
     pub rolled_back: Option<RolledBack>,
+    /// The last release package saved into the downloads folder.
+    #[serde(
+        default,
+        deserialize_with = "lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub last_download: Option<DownloadedFile>,
 }
 
 fn default_true() -> bool {
@@ -133,6 +140,7 @@ impl Default for StateFile {
             auto_check: true,
             pending_restart: None,
             rolled_back: None,
+            last_download: None,
         }
     }
 }
@@ -234,6 +242,42 @@ mod tests {
         // Not treated as corruption: the file was not rewritten with defaults.
         let raw = std::fs::read_to_string(&path).unwrap();
         assert!(raw.contains("some_future_reason"));
+    }
+
+    #[test]
+    fn unreadable_last_download_is_dropped_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("update-state.json");
+        std::fs::write(
+            &path,
+            r#"{"skippedVersions":["9.9.9"],"autoCheck":false,"lastDownload":{"bogus":1}}"#,
+        )
+        .unwrap();
+        let (_store, state) = StateStore::load_or_default(path);
+        assert!(state.last_download.is_none());
+        assert_eq!(state.skipped_versions, vec!["9.9.9".to_string()]);
+        assert!(!state.auto_check);
+    }
+
+    #[test]
+    fn last_download_round_trips() {
+        use vst_types::rest::update::DownloadKind;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("update-state.json");
+        let (store, mut state) = StateStore::load_or_default(path.clone());
+        let d = DownloadedFile {
+            version: "1.2.3".into(),
+            kind: DownloadKind::Deb,
+            path: "/home/u/Downloads/vibe-station-1.2.3-x.deb".into(),
+            sha256: "b".repeat(64),
+            size: 7,
+        };
+        state.last_download = Some(d.clone());
+        store.save(&state).unwrap();
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(raw.contains("lastDownload"));
+        let (_s, state2) = StateStore::load_or_default(path);
+        assert_eq!(state2.last_download, Some(d));
     }
 
     #[test]

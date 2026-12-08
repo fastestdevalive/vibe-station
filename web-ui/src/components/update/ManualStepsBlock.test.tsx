@@ -42,25 +42,58 @@ describe("ManualStepsBlock", () => {
     expect(onCopy).toHaveBeenCalledWith(CMD);
   });
 
-  it("still renders the deb flow with Verified package and apt install", () => {
+  it("drops the daemon's legacy deb steps (DownloadedFileBlock shows the package)", () => {
+    const debPath = "/home/u/Downloads/vibe-station-1.2.3-x.deb";
     const result: InstallResult = {
       version: "1.2.3",
       updated: [],
-      debPath: "/home/u/Downloads/vibe-station_1.2.3_amd64.deb",
-      manual: [],
+      debPath,
+      manual: [
+        { kind: "command", text: `sudo apt install ${debPath}`, compat: true },
+        { kind: "text", text: "Then quit and relaunch vibe-station.", compat: true },
+      ],
     };
+    const { container } = render(
+      <ManualStepsBlock result={result} targets={[]} onCopyCommand={() => {}} copiedCommand={false} />,
+    );
+    expect(screen.queryByText(/sudo apt install/)).toBeNull();
+    expect(screen.queryByText("Then quit and relaunch vibe-station.")).toBeNull();
+    expect(screen.queryByText("Run this to update them:")).toBeNull();
+    expect(container.querySelectorAll(".update-dialog__step-list li")).toHaveLength(0);
+  });
+
+  it("omits targets of the downloaded kind", () => {
+    const result: InstallResult = { version: "1.2.3", updated: [], manual: [] };
+    const targets: UpdateTarget[] = [
+      { method: "dmg", path: "/Applications/vibe-station.app", auto: false },
+      { method: "curl", path: "/usr/local/bin/vst", auto: false },
+    ];
     render(
       <ManualStepsBlock
         result={result}
-        targets={[]}
-        onCopyCommand={() => {}}
+        targets={targets}
+        downloadedKind="dmg"
+        onCopyCommand={vi.fn()}
         copiedCommand={false}
       />,
     );
-    expect(screen.getByText(/Verified package/)).toBeInTheDocument();
-    expect(
-      screen.getByText("sudo apt install /home/u/Downloads/vibe-station_1.2.3_amd64.deb"),
-    ).toBeInTheDocument();
-    expect(screen.queryByText("Run this to update them:")).toBeNull();
+    expect(screen.getByText("Not updated (manual update required):")).toBeInTheDocument();
+    expect(screen.getByText("/usr/local/bin/vst (curl)")).toBeInTheDocument();
+    expect(screen.queryByText("/Applications/vibe-station.app (dmg)")).toBeNull();
+  });
+
+  // R2F-03: an empty container took a layout gap (12px shift before vs after restart).
+  it("renders nothing when nothing is left to show", () => {
+    const result: InstallResult = { version: "1.2.3", updated: [], manual: [] };
+    const { container } = render(
+      <ManualStepsBlock
+        result={result}
+        targets={[{ method: "dmg", path: "/Applications/vibe-station.app", auto: false }]}
+        downloadedKind="dmg"
+        onCopyCommand={vi.fn()}
+        copiedCommand={false}
+      />,
+    );
+    expect(container.firstChild).toBeNull();
   });
 });
