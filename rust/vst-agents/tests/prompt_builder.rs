@@ -454,6 +454,8 @@ fn session_section_asks_for_agent_name_only() {
         assert!(p.contains("## Name this session\n"));
         assert!(p.contains("vst agent name"));
         assert!(!p.contains("vst worktree name"));
+        // Direct and non-main agents name themselves after their work.
+        assert!(!p.contains("vst agent name \"Main\""));
     }
 }
 
@@ -461,7 +463,9 @@ fn session_section_asks_for_agent_name_only() {
 fn session_and_worktree_section_asks_for_both() {
     let p = wt_prompt(SelfName::SessionAndWorktree);
     assert!(p.contains("## Name this session and its worktree"));
-    assert!(p.contains("vst agent name"));
+    // The main agent is `Main` by default, its role when more agents join.
+    assert!(p.contains("vst agent name \"Main\""));
+    assert!(p.contains("more agents will be created in this worktree"));
     assert!(p.contains("vst worktree name"));
 }
 
