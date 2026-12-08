@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { Clock, Mic, Square, Volume2 } from "lucide-react";
 import { useVoicePlayback } from "./voice/useVoicePlayback";
 import { useVoiceDraft } from "./voice/useVoiceDraft";
+import { describeVoiceCommand, interpretVoiceTranscript, startVoiceAgent } from "./voice/voiceCommands";
 import type { ApiInstance } from "@/api";
 import type { Attachment, Command, UsageInfo } from "@/api/types";
 import { useAttachmentDrafts } from "@/hooks/useAttachmentDrafts";
@@ -194,19 +195,36 @@ export function Composer({
   }, [sessionId]);
 
   const voiceInsertion = useRef<{ before: string; expected: string } | null>(null);
+  // Voice-command status (skill expansion is silent; agent creation reports here).
+  const [voiceNote, setVoiceNote] = useState<string | null>(null);
   const voice = useVoiceDraft(sessionId, !!disabled, (transcript) => {
+    const command = interpretVoiceTranscript(transcript);
+    if (command.kind === "create-agent") {
+      setVoiceNote(`Starting ${describeVoiceCommand(command)}…`);
+      void startVoiceAgent(api, sessionId, command).then((result) => {
+        setVoiceNote(
+          result.ok ? `Started ${result.mode.name} agent` : `Could not start agent: ${result.reason}`,
+        );
+      });
+      return;
+    }
+    const normalized = command.kind === "skill" ? command.text : transcript;
     const editor = internalEditorRef.current;
     if (!editor) return;
     const before = editor.getText();
     voiceInsertion.current = { before, expected: before ? `${before}
-${transcript}` : transcript };
-    editor.appendText(transcript);
+${normalized}` : normalized };
+    editor.appendText(normalized);
   }, (transcript) => {
+    const command = interpretVoiceTranscript(transcript);
+    // Agent creation never touches the editor, so there is nothing to replace.
+    if (command.kind === "create-agent") return false;
+    const normalized = command.kind === "skill" ? command.text : transcript;
     const editor = internalEditorRef.current;
     const insertion = voiceInsertion.current;
     if (!editor || !insertion || editor.getText() !== insertion.expected) return false;
     editor.setText(insertion.before ? `${insertion.before}
-${transcript}` : transcript);
+${normalized}` : normalized);
     voiceInsertion.current = null;
     return true;
   });
@@ -368,10 +386,11 @@ ${transcript}` : transcript);
       onRemoveAttachment={removeDraft}
       extraChips={hasReview ? <ReviewChip review={review} /> : undefined}
       error={
-        error || review.error || voice.error || playback.error || voice.capped || voice.partial || voice.model?.modelId || voice.alternative || voice.retryOffered ? (
+        error || review.error || voice.error || playback.error || voice.capped || voice.partial || voice.model?.modelId || voice.alternative || voice.retryOffered || voiceNote ? (
           <>
             {error}
             {voice.error ? <span role="alert">{voice.error}</span> : null}
+            {voiceNote ? <span role="status">{voiceNote}</span> : null}
             {playback.error ? <span role="alert">{playback.error}</span> : null}
             {voice.partial ? <span role="status">{voice.partial}</span> : null}
             {voice.model?.modelId ? (
