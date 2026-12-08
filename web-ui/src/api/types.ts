@@ -78,6 +78,41 @@ export interface HealthResponse {
   bootId: string;
 }
 
+// Mirrors rust/vst-voice/src/lib.rs (Health / ReadyResponse / Transcript) — keep in sync.
+/** Response from GET /api/voice/health (daemon forwards the sidecar's /voice/health). */
+export interface VoiceHealthResponse {
+  ok: boolean;
+  models_loaded: boolean;
+  manifest_id: string;
+  /** Present and true only when a desktop model is available for /voice/retranscribe. Absent otherwise (sidecar omits it when false). */
+  retranscribe?: boolean;
+}
+
+/** POST /api/voice/transcribe and /api/voice/retranscribe request body (mono PCM16LE at 16 kHz, no WAV header). */
+export interface VoiceTranscribeRequest {
+  audio_b64: string;
+}
+
+/** POST /api/voice/speak request body (text is capped at 512 UTF-8 bytes by the sidecar). */
+export interface VoiceSpeakRequest {
+  text: string;
+}
+
+/** Transcription result from /api/voice/transcribe and /api/voice/retranscribe. */
+export interface VoiceTranscript {
+  text: string;
+  confidence: number | null;
+  model_id: string;
+  is_draft: true;
+}
+
+/** Server messages on GET /api/voice/stream (WebSocket), mirroring rust/vst-voice/src/stream.rs. */
+export type VoiceStreamMessage =
+  | { type: "ready" }
+  | { type: "partial"; text: string }
+  | { type: "final"; text: string; confidence: number | null; model_id: string; is_draft: true }
+  | { type: "error"; code: string };
+
 // Mirrors rust/vst-types/src/rest/update.rs — keep in sync
 export type InstallMethod = "curl" | "curl-appimage" | "appimage" | "dmg" | "deb" | "unknown";
 

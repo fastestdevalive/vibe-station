@@ -10,7 +10,7 @@ type CodecGlobals = {
 };
 
 /** A bounded optional transport. Any failure leaves the caller's PCM recording available. */
-export async function openOpusStream(signal: AbortSignal): Promise<OpusStream | null> {
+export async function openOpusStream(signal: AbortSignal, onPartial?: (text: string) => void): Promise<OpusStream | null> {
   const { AudioEncoder: Encoder, AudioData } = globalThis as unknown as CodecGlobals;
   if (!Encoder || !AudioData || typeof WebSocket === "undefined") return null;
   const config = { codec: "opus", sampleRate: 16000, numberOfChannels: 1, bitrate: 24000, opus: { frameDuration: 20000 } };
@@ -38,7 +38,7 @@ export async function openOpusStream(signal: AbortSignal): Promise<OpusStream | 
         try {
           const msg: unknown = JSON.parse(event.data as string);
           if (msg && typeof msg === "object" && "type" in msg && msg.type === "ready") {
-            try { finish(new OpusStream(socket, Encoder, AudioData, config)); }
+            try { finish(new OpusStream(socket, Encoder, AudioData, config, onPartial)); }
             catch { finish(null); }
           }
         } catch { finish(null); }
@@ -49,6 +49,7 @@ export async function openOpusStream(signal: AbortSignal): Promise<OpusStream | 
 
 export class OpusStream {
   private encoder: Encoder;
+  metadata: { modelId: string; confidence: number | null } | null = null;
   private pending: number[] = [];
   private timestamp = 0;
   private sampleRate = 16000;
@@ -56,14 +57,21 @@ export class OpusStream {
   private response: Promise<string>;
   private finishTimer: ReturnType<typeof setTimeout> | null = null;
   private rejectResponse!: (error: Error) => void;
-  constructor(private socket: WebSocket, Encoder: NonNullable<CodecGlobals["AudioEncoder"]>, private AudioData: NonNullable<CodecGlobals["AudioData"]>, config: object) {
+  constructor(private socket: WebSocket, Encoder: NonNullable<CodecGlobals["AudioEncoder"]>, private AudioData: NonNullable<CodecGlobals["AudioData"]>, config: object, onPartial?: (text: string) => void) {
     this.response = new Promise((resolve, reject) => {
       this.rejectResponse = reject;
       socket.onmessage = (event) => {
         try {
           const msg: unknown = JSON.parse(event.data as string);
           if (!msg || typeof msg !== "object" || !("type" in msg)) return;
-          if (msg.type === "final" && "text" in msg && typeof msg.text === "string" && "is_draft" in msg && msg.is_draft === true) resolve(msg.text);
+          if (msg.type === "partial" && "text" in msg && typeof msg.text === "string") {
+            onPartial?.(msg.text);
+          } else if (msg.type === "final" && "text" in msg && typeof msg.text === "string" && "is_draft" in msg && msg.is_draft === true) {
+            if ("model_id" in msg && typeof msg.model_id === "string") {
+              this.metadata = { modelId: msg.model_id, confidence: "confidence" in msg && typeof msg.confidence === "number" ? msg.confidence : null };
+            }
+            resolve(msg.text);
+          }
           else if (msg.type === "error" || msg.type === "final") reject(new Error("Invalid voice stream response"));
         } catch { reject(new Error("Invalid voice stream response")); }
       };

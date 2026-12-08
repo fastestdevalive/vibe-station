@@ -193,8 +193,22 @@ export function Composer({
     return () => window.removeEventListener(COMPOSER_DRAFT_EXTERNAL_EVENT, onExternal);
   }, [sessionId]);
 
+  const voiceInsertion = useRef<{ before: string; expected: string } | null>(null);
   const voice = useVoiceDraft(sessionId, !!disabled, (transcript) => {
-    internalEditorRef.current?.appendText(transcript);
+    const editor = internalEditorRef.current;
+    if (!editor) return;
+    const before = editor.getText();
+    voiceInsertion.current = { before, expected: before ? `${before}
+${transcript}` : transcript };
+    editor.appendText(transcript);
+  }, (transcript) => {
+    const editor = internalEditorRef.current;
+    const insertion = voiceInsertion.current;
+    if (!editor || !insertion || editor.getText() !== insertion.expected) return false;
+    editor.setText(insertion.before ? `${insertion.before}
+${transcript}` : transcript);
+    voiceInsertion.current = null;
+    return true;
   });
   const playback = useVoicePlayback(sessionId);
   const { ready: voiceReady, toggle: toggleVoice } = voice;
@@ -354,11 +368,21 @@ export function Composer({
       onRemoveAttachment={removeDraft}
       extraChips={hasReview ? <ReviewChip review={review} /> : undefined}
       error={
-        error || review.error || voice.error || playback.error || voice.capped ? (
+        error || review.error || voice.error || playback.error || voice.capped || voice.partial || voice.model?.modelId || voice.alternative || voice.retryOffered ? (
           <>
             {error}
             {voice.error ? <span role="alert">{voice.error}</span> : null}
             {playback.error ? <span role="alert">{playback.error}</span> : null}
+            {voice.partial ? <span role="status">{voice.partial}</span> : null}
+            {voice.model?.modelId ? (
+              <span>{voice.model.modelId}{voice.model.confidence === null ? "" : ` · ${Math.round(voice.model.confidence * 100)}%`}</span>
+            ) : null}
+            {voice.retryOffered ? (
+              <button type="button" disabled={disabled || voice.phase !== "idle"} onClick={() => void voice.retranscribe()}>
+                Re-transcribe with desktop model
+              </button>
+            ) : null}
+            {voice.alternative ? <span>Desktop transcript · {voice.alternative}</span> : null}
             {voice.capped ? <span role="status">Recording limit reached. Stop recording to transcribe.</span> : null}
             {review.error ? <span role="alert">{review.error}</span> : null}
           </>
@@ -395,7 +419,7 @@ export function Composer({
       toolbarEnd={
         <>
           {accountControl}
-          {voice.ready ? (
+          {voice.ready || voice.standaloneLoaded ? (
             <>
               <button
                 type="button"
@@ -403,7 +427,7 @@ export function Composer({
                 aria-label={voice.phase === "recording" ? "Stop recording" : "Record voice"}
                 aria-keyshortcuts="Control+Shift+V Meta+Shift+V"
                 aria-pressed={voice.phase === "recording"}
-                title={voice.phase === "recording" ? "Stop recording" : "Record voice"}
+                title={voice.standaloneLoaded && !voice.ready ? "Stop recording (on-device)" : voice.phase === "recording" ? "Stop recording" : "Record voice"}
                 disabled={disabled || voice.phase === "transcribing"}
                 onClick={() => void voice.toggle()}
               >
@@ -419,6 +443,17 @@ export function Composer({
                 <Volume2 size={14} />
               </button>
             </>
+          ) : voice.standaloneSupported ? (
+            <button
+              type="button"
+              className="chat-composer__schedule-btn chat-composer__voice-btn"
+              aria-label="Use on-device transcription"
+              title="Server voice unavailable — load the on-device model (downloads verified files once)"
+              disabled={disabled || voice.phase !== "idle"}
+              onClick={() => void voice.loadStandalone()}
+            >
+              <Mic size={16} />
+            </button>
           ) : null}
           {statusLabel ? (
             <span className="chat-composer__state-label" role="status">
