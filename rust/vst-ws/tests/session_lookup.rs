@@ -69,6 +69,7 @@ fn project(
         direct_sessions: direct,
         direct_session_seq: None,
         worktrees: vec![WorktreeRecord {
+            name_source: None,
             id: format!("{id}-w1"),
             name: None,
             branch: "feat".to_string(),

@@ -58,7 +58,7 @@ use vst_agents::json_agent_session::{
 use vst_agents::paths::Paths as AgentPaths;
 use vst_agents::plugin::{CaptureArgs, ReadySignal, RestoreArgs};
 use vst_agents::prompt_builder::{
-    build_direct_prompt, build_prompt, wants_self_name, BuildDirectPromptInput, BuildPromptInput,
+    build_direct_prompt, build_prompt, resolve_self_name, BuildDirectPromptInput, BuildPromptInput,
 };
 use vst_agents::registry::ensure_binary_on_path;
 use vst_agents::session_runtime::{release_session_runtime, ReleaseOpts};
@@ -1714,7 +1714,7 @@ impl SessionRoutes {
             mode_context: Some(mode.context.clone()),
             user_prompt: opts.prompt.clone(),
             rich_chat: false,
-            self_name: wants_self_name(&opts.session),
+            self_name: resolve_self_name(&opts.session, worktree.is_auto_named()),
         });
         let captured_chat_id = spawn_session(&SpawnSessionOpts {
             project: &opts.project,
@@ -1744,7 +1744,7 @@ impl SessionRoutes {
             mode_context: Some(mode.context.clone()),
             user_prompt: opts.prompt.clone(),
             rich_chat: false,
-            self_name: wants_self_name(&opts.session),
+            self_name: resolve_self_name(&opts.session, false),
         });
         let captured_chat_id = spawn_session(&SpawnSessionOpts {
             project: &opts.project,
@@ -2478,6 +2478,7 @@ impl SessionRoutes {
                 base_branch,
                 prompt: Some(trimmed_prompt.to_string()),
                 name: None,
+                name_source: None,
                 // The draft's slot in the sidebar list carries over to the worktree.
                 sort_order: Some(session.sort_order),
                 build_sessions: Box::new(|_| vec![]),
@@ -3510,7 +3511,7 @@ impl SessionRoutes {
                         mode_context: Some(mode.context.clone()),
                         user_prompt,
                         rich_chat: false,
-                        self_name: wants_self_name(session),
+                        self_name: resolve_self_name(session, w.is_auto_named()),
                     });
                     spawn_session(&SpawnSessionOpts {
                         project,
@@ -3534,7 +3535,7 @@ impl SessionRoutes {
                         mode_context: Some(mode.context.clone()),
                         user_prompt,
                         rich_chat: false,
-                        self_name: wants_self_name(session),
+                        self_name: resolve_self_name(session, false),
                     });
                     spawn_session(&SpawnSessionOpts {
                         project,
@@ -5649,14 +5650,14 @@ impl SessionRoutes {
                     mode_context: context.map(str::to_string),
                     user_prompt: None,
                     rich_chat: false,
-                    self_name: wants_self_name(session),
+                    self_name: resolve_self_name(session, w.is_auto_named()),
                 }),
                 None => build_direct_prompt(&BuildDirectPromptInput {
                     project: project.clone(),
                     mode_context: context.map(str::to_string),
                     user_prompt: None,
                     rich_chat: false,
-                    self_name: wants_self_name(session),
+                    self_name: resolve_self_name(session, false),
                 }),
             };
 

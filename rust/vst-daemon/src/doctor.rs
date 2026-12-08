@@ -1224,6 +1224,7 @@ mod tests {
                 direct_sessions: vec![],
                 direct_session_seq: None,
                 worktrees: vec![WorktreeRecord {
+                    name_source: None,
                     id: "pr-1".into(),
                     name: None,
                     branch: "b".into(),

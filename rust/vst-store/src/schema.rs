@@ -284,6 +284,9 @@ pub fn ensure_schema(db: &Connection) -> rusqlite::Result<()> {
     add_column_if_missing(db, "worktrees", "hiddenAt", "TEXT")?;
     add_column_if_missing(db, "projects", "openFiles", "TEXT")?;
     add_column_if_missing(db, "worktrees", "openFiles", "TEXT")?;
+    // How `worktrees.name` was set (auto/user/agent); NULL on older rows,
+    // resolved by `WorktreeRecord::name_state`.
+    add_column_if_missing(db, "worktrees", "nameSource", "TEXT")?;
     add_column_if_missing(db, "sessions", "spawnedFrom", "TEXT")?;
     add_column_if_missing(db, "sessions", "supersededBy", "TEXT")?;
     add_column_if_missing(db, "sessions", "prState", "TEXT")?;

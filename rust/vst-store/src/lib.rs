@@ -689,12 +689,13 @@ fn worktree_from_row(r: &rusqlite::Row) -> rusqlite::Result<WorktreeRow> {
         branch_is_placeholder: r.get(12)?,
         lsp_enabled: r.get(13)?,
         open_files: r.get(14)?,
+        name_source: r.get(15)?,
     })
 }
 
 fn select_worktrees(conn: &Connection, project_id: &str) -> rusqlite::Result<Vec<WorktreeRow>> {
     let mut stmt = conn.prepare(
-        "SELECT id, projectId, name, branch, baseBranch, baseSha, createdAt, pinnedAt, hiddenAt, sortOrder, terminalSeq, agentSeq, branchIsPlaceholder, lspEnabled, openFiles FROM worktrees WHERE projectId = ?1 ORDER BY sortOrder ASC",
+        "SELECT id, projectId, name, branch, baseBranch, baseSha, createdAt, pinnedAt, hiddenAt, sortOrder, terminalSeq, agentSeq, branchIsPlaceholder, lspEnabled, openFiles, nameSource FROM worktrees WHERE projectId = ?1 ORDER BY sortOrder ASC",
     )?;
     let rows = stmt
         .query_map([project_id], worktree_from_row)?
@@ -820,13 +821,14 @@ fn write_project_full(conn: &Connection, record: &ProjectRecord) -> StoreResult<
         for w in &record.worktrees {
             let wt = worktree_to_row(w, &record.id);
             txn.execute(
-                "INSERT INTO worktrees (id, projectId, name, branch, baseBranch, baseSha, createdAt, pinnedAt, hiddenAt, sortOrder, terminalSeq, agentSeq, branchIsPlaceholder, lspEnabled, openFiles)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                "INSERT INTO worktrees (id, projectId, name, branch, baseBranch, baseSha, createdAt, pinnedAt, hiddenAt, sortOrder, terminalSeq, agentSeq, branchIsPlaceholder, lspEnabled, openFiles, nameSource)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
                 params![
                     wt.id, wt.project_id, wt.name, wt.branch, wt.base_branch, wt.base_sha, wt.created_at,
                     wt.pinned_at, wt.hidden_at, wt.sort_order, wt.terminal_seq, wt.agent_seq, wt.branch_is_placeholder,
                     wt.lsp_enabled,
-                    wt.open_files
+                    wt.open_files,
+                    wt.name_source
                 ],
             )?;
             for s in &w.sessions {

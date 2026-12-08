@@ -1,7 +1,8 @@
-//! Owner tests for the self-name handle (plan 2.T2): the applied rename of a
-//! main session + matching worktree, idempotency, user/agent names never
-//! clobbered, the derived worktree-rename rule, non-agent/direct sessions, the
-//! stale spawn write-back (Decision 8) and the user-rename regression.
+//! Owner tests for the self-name handle: the session rename (which never
+//! touches the worktree), idempotency, user/agent names never clobbered,
+//! non-agent/direct sessions, the stale spawn write-back (Decision 8), the
+//! user-rename regression, and the separate worktree self-name with its guards
+//! (main only, still auto-named, dedupe, legacy rows without `nameSource`).
 //!
 //! Plain store + broadcaster; no daemon is spawned and no TCP port is bound.
 
@@ -17,7 +18,7 @@ use vst_routes::sessions::SessionRoutes;
 use vst_routes::terminal_delivery::build_terminal_delivery;
 use vst_store::StoreHandle;
 use vst_types::events::{Broadcaster, ServerEvent};
-use vst_types::rest::self_name::SelfNameSkip;
+use vst_types::rest::self_name::{SelfNameSkip, WorktreeSelfNameSkip};
 use vst_types::{
     LifecycleState, ProjectRecord, SessionLifecycle, SessionNameSource, SessionRecord, SessionType,
     WorktreeRecord,
@@ -82,8 +83,11 @@ fn agent(
     s
 }
 
+/// A worktree written before `nameSource` existed (`None`): its state is
+/// derived from the main session.
 fn worktree(id: &str, name: Option<&str>, sessions: Vec<SessionRecord>) -> WorktreeRecord {
     WorktreeRecord {
+        name_source: None,
         id: id.into(),
         name: name.map(str::to_string),
         branch: format!("feat-{id}"),
@@ -100,6 +104,18 @@ fn worktree(id: &str, name: Option<&str>, sessions: Vec<SessionRecord>) -> Workt
         sessions,
         open_files: vec![],
     }
+}
+
+/// A worktree with an explicit `nameSource`, as new daemons write it.
+fn worktree_src(
+    id: &str,
+    name: Option<&str>,
+    source: SessionNameSource,
+    sessions: Vec<SessionRecord>,
+) -> WorktreeRecord {
+    let mut w = worktree(id, name, sessions);
+    w.name_source = Some(source);
+    w
 }
 
 fn project(worktrees: Vec<WorktreeRecord>, direct_sessions: Vec<SessionRecord>) -> ProjectRecord {
@@ -146,7 +162,7 @@ impl H {
         self.store.find_session(id).await.expect("session").1
     }
 
-    async fn worktree_name(&self, id: &str) -> Option<String> {
+    async fn worktree(&self, id: &str) -> WorktreeRecord {
         self.store
             .get_project("p1")
             .await
@@ -155,7 +171,10 @@ impl H {
             .into_iter()
             .find(|w| w.id == id)
             .expect("worktree")
-            .name
+    }
+
+    async fn worktree_name(&self, id: &str) -> Option<String> {
+        self.worktree(id).await.name
     }
 }
 
@@ -187,11 +206,12 @@ fn session_routes(store: StoreHandle, broadcaster: Broadcaster) -> SessionRoutes
 }
 
 #[tokio::test]
-async fn main_session_and_matching_worktree_are_renamed() {
+async fn main_session_rename_leaves_the_worktree_alone() {
     let h = H::new(
-        vec![worktree(
+        vec![worktree_src(
             "w1",
             Some("Fix draft tab"),
+            SessionNameSource::Auto,
             vec![agent(
                 "s1",
                 Some("w1"),
@@ -213,16 +233,18 @@ async fn main_session_and_matching_worktree_are_renamed() {
     assert!(r.ok);
     assert!(r.applied);
     assert_eq!(r.name.as_deref(), Some("Fix tab draft badge"));
-    assert_eq!(r.worktree_name.as_deref(), Some("Fix tab draft badge"));
     assert_eq!(r.reason, None);
 
     let s = h.session("s1").await;
     assert_eq!(s.name.as_deref(), Some("Fix tab draft badge"));
     assert_eq!(s.name_source, Some(SessionNameSource::Agent));
+    let w = h.worktree("w1").await;
     assert_eq!(
-        h.worktree_name("w1").await.as_deref(),
-        Some("Fix tab draft badge")
+        w.name.as_deref(),
+        Some("Fix draft tab"),
+        "worktree untouched"
     );
+    assert_eq!(w.name_source, Some(SessionNameSource::Auto));
 
     match rx.try_recv().expect("session:updated broadcast") {
         ServerEvent::SessionUpdated {
@@ -233,23 +255,9 @@ async fn main_session_and_matching_worktree_are_renamed() {
         }
         other => panic!("unexpected event: {other:?}"),
     }
-    match rx.try_recv().expect("worktree:updated broadcast") {
-        ServerEvent::WorktreeUpdated { worktree } => {
-            assert_eq!(worktree.get("id").and_then(|v| v.as_str()), Some("w1"));
-            assert_eq!(
-                worktree.get("name").and_then(|v| v.as_str()),
-                Some("Fix tab draft badge")
-            );
-            assert_eq!(
-                worktree.get("mainSessionId").and_then(|v| v.as_str()),
-                Some("s1")
-            );
-        }
-        other => panic!("unexpected event: {other:?}"),
-    }
     assert!(
         rx.try_recv().is_err(),
-        "exactly two events for an applied call"
+        "no worktree event from a session name"
     );
 }
 
@@ -278,12 +286,11 @@ async fn second_call_is_already_named_and_unchanged() {
     assert!(!r.applied);
     assert_eq!(r.reason, Some(SelfNameSkip::AlreadyNamed));
     assert_eq!(r.name.as_deref(), Some("First title"));
-    assert_eq!(r.worktree_name, None);
 
     let s = h.session("s1").await;
     assert_eq!(s.name.as_deref(), Some("First title"));
     assert_eq!(s.name_source, Some(SessionNameSource::Agent));
-    assert_eq!(h.worktree_name("w1").await.as_deref(), Some("First title"));
+    assert_eq!(h.worktree_name("w1").await.as_deref(), Some("placeholder"));
     assert!(rx.try_recv().is_err(), "a skip broadcasts nothing");
 }
 
@@ -310,118 +317,351 @@ async fn user_named_session_is_never_overwritten() {
     assert!(!r.applied);
     assert_eq!(r.reason, Some(SelfNameSkip::UserNamed));
     assert_eq!(r.name.as_deref(), Some("User chosen name"));
-    assert_eq!(r.worktree_name, None);
 
     let s = h.session("s1").await;
     assert_eq!(s.name.as_deref(), Some("User chosen name"));
     assert_eq!(s.name_source, Some(SessionNameSource::User));
-    assert_eq!(
-        h.worktree_name("w1").await.as_deref(),
-        Some("User worktree")
-    );
     assert!(rx.try_recv().is_err(), "a skip broadcasts nothing");
 }
 
 #[tokio::test]
-async fn non_main_session_never_renames_the_worktree() {
-    // Both sub-cases share one worktree: the second session's name equals the
-    // worktree name, which must still not trigger a worktree rename.
+async fn session_names_are_deduped_within_the_worktree() {
     let h = H::new(
         vec![worktree(
             "w1",
-            Some("Fix draft tab"),
+            None,
             vec![
                 agent(
                     "s1",
                     Some("w1"),
-                    false,
-                    Some("Fix draft tab"),
-                    Some(SessionNameSource::Auto),
+                    true,
+                    Some("Fix tab"),
+                    Some(SessionNameSource::Agent),
                 ),
-                agent(
-                    "s2",
-                    Some("w1"),
-                    false,
-                    Some("something else"),
-                    Some(SessionNameSource::Auto),
-                ),
+                agent("s2", Some("w1"), false, Some("placeholder"), None),
             ],
         )],
         vec![],
     )
     .await;
+    let r = h.handle.self_name("s2", "fix TAB").await.unwrap();
+    assert_eq!(r.name.as_deref(), Some("fix TAB 2"));
+}
 
-    let r = h.handle.self_name("s1", "Review naming PR").await.unwrap();
-    assert!(r.applied);
-    assert_eq!(r.worktree_name, None);
+// --- worktree self-name -----------------------------------------------------
+
+/// The main agent, after naming its session (Prompt A order), names the
+/// worktree: the session name no longer equals the worktree's, which must not
+/// matter because `nameSource=auto` decides.
+#[tokio::test]
+async fn main_agent_names_an_auto_named_worktree() {
+    let h = H::new(
+        vec![worktree_src(
+            "w1",
+            Some("Fix draft tab"),
+            SessionNameSource::Auto,
+            vec![agent(
+                "s1",
+                Some("w1"),
+                true,
+                Some("Fix draft tab"),
+                Some(SessionNameSource::Auto),
+            )],
+        )],
+        vec![],
+    )
+    .await;
+    h.handle.self_name("s1", "Fix tab badge").await.unwrap();
+    let mut rx = h.broadcaster.subscribe();
+
+    let r = h
+        .handle
+        .self_name_worktree("w1", "s1", "\"Draft tab polish.\"")
+        .await
+        .unwrap();
+    assert!(r.ok && r.applied);
+    assert_eq!(r.name.as_deref(), Some("Draft tab polish"), "title cleaned");
+    assert_eq!(r.reason, None);
+
+    let w = h.worktree("w1").await;
+    assert_eq!(w.name.as_deref(), Some("Draft tab polish"));
+    assert_eq!(w.name_source, Some(SessionNameSource::Agent));
     assert_eq!(
         h.session("s1").await.name.as_deref(),
-        Some("Review naming PR")
-    );
-    assert_eq!(
-        h.worktree_name("w1").await.as_deref(),
-        Some("Fix draft tab")
+        Some("Fix tab badge"),
+        "the session keeps its own name"
     );
 
-    let r = h.handle.self_name("s2", "Second title").await.unwrap();
-    assert!(r.applied);
-    assert_eq!(r.worktree_name, None);
-    assert_eq!(
-        h.worktree_name("w1").await.as_deref(),
-        Some("Fix draft tab")
-    );
+    match rx.try_recv().expect("worktree:updated broadcast") {
+        ServerEvent::WorktreeUpdated { worktree } => {
+            assert_eq!(worktree.get("id").and_then(|v| v.as_str()), Some("w1"));
+            assert_eq!(
+                worktree.get("name").and_then(|v| v.as_str()),
+                Some("Draft tab polish")
+            );
+        }
+        other => panic!("unexpected event: {other:?}"),
+    }
+    assert!(rx.try_recv().is_err(), "exactly one event");
+
+    // Second call: already named, nothing written.
+    let r = h
+        .handle
+        .self_name_worktree("w1", "s1", "Something else")
+        .await
+        .unwrap();
+    assert!(!r.applied);
+    assert_eq!(r.reason, Some(WorktreeSelfNameSkip::AlreadyNamed));
+    assert_eq!(r.name.as_deref(), Some("Draft tab polish"));
+    assert!(rx.try_recv().is_err(), "a skip broadcasts nothing");
 }
 
 #[tokio::test]
-async fn main_session_with_differently_named_worktree_leaves_it_alone() {
+async fn non_main_caller_is_skipped() {
+    let h = H::new(
+        vec![
+            worktree_src(
+                "w1",
+                Some("placeholder"),
+                SessionNameSource::Auto,
+                vec![
+                    agent("s1", Some("w1"), true, Some("placeholder"), None),
+                    agent("s2", Some("w1"), false, None, None),
+                ],
+            ),
+            worktree_src(
+                "w2",
+                Some("other"),
+                SessionNameSource::Auto,
+                vec![agent("s3", Some("w2"), true, None, None)],
+            ),
+        ],
+        vec![],
+    )
+    .await;
+
+    for caller in ["s2", "s3"] {
+        let r = h
+            .handle
+            .self_name_worktree("w1", caller, "Goal")
+            .await
+            .unwrap();
+        assert!(!r.applied, "{caller}");
+        assert_eq!(r.reason, Some(WorktreeSelfNameSkip::NotMain), "{caller}");
+        assert_eq!(r.name.as_deref(), Some("placeholder"));
+    }
+    assert_eq!(h.worktree_name("w1").await.as_deref(), Some("placeholder"));
+}
+
+#[tokio::test]
+async fn user_named_worktree_is_never_overwritten() {
+    let h = H::new(
+        vec![worktree_src(
+            "w1",
+            Some("My worktree"),
+            SessionNameSource::User,
+            vec![agent("s1", Some("w1"), true, Some("placeholder"), None)],
+        )],
+        vec![],
+    )
+    .await;
+    let r = h
+        .handle
+        .self_name_worktree("w1", "s1", "Goal")
+        .await
+        .unwrap();
+    assert!(!r.applied);
+    assert_eq!(r.reason, Some(WorktreeSelfNameSkip::UserNamed));
+    assert_eq!(r.name.as_deref(), Some("My worktree"));
+    assert_eq!(h.worktree_name("w1").await.as_deref(), Some("My worktree"));
+}
+
+/// Rows written before `nameSource` existed: derived from the main session.
+#[tokio::test]
+async fn legacy_worktree_state_is_derived() {
+    let h = H::new(
+        vec![
+            // Still the shared placeholder → auto.
+            worktree(
+                "w1",
+                Some("slug one"),
+                vec![agent(
+                    "s1",
+                    Some("w1"),
+                    true,
+                    Some("slug one"),
+                    Some(SessionNameSource::Auto),
+                )],
+            ),
+            // Renamed by the user (differs from the main session) → user.
+            worktree(
+                "w2",
+                Some("User picked"),
+                vec![agent(
+                    "s2",
+                    Some("w2"),
+                    true,
+                    Some("slug two"),
+                    Some(SessionNameSource::Auto),
+                )],
+            ),
+            // The earlier combined `vst agent name` renamed both → already named.
+            worktree(
+                "w3",
+                Some("Agent picked"),
+                vec![agent(
+                    "s3",
+                    Some("w3"),
+                    true,
+                    Some("Agent picked"),
+                    Some(SessionNameSource::Agent),
+                )],
+            ),
+        ],
+        vec![],
+    )
+    .await;
+
+    let r = h
+        .handle
+        .self_name_worktree("w1", "s1", "Goal")
+        .await
+        .unwrap();
+    assert!(r.applied);
+    let r = h
+        .handle
+        .self_name_worktree("w2", "s2", "Goal")
+        .await
+        .unwrap();
+    assert_eq!(r.reason, Some(WorktreeSelfNameSkip::UserNamed));
+    let r = h
+        .handle
+        .self_name_worktree("w3", "s3", "Goal")
+        .await
+        .unwrap();
+    assert_eq!(r.reason, Some(WorktreeSelfNameSkip::AlreadyNamed));
+}
+
+/// Prompt A order on a worktree saved before `nameSource`: the session is named
+/// first, which would otherwise make the derived state read `UserNamed`.
+#[tokio::test]
+async fn legacy_worktree_still_names_after_the_session_does() {
     let h = H::new(
         vec![worktree(
             "w1",
-            Some("User renamed worktree"),
+            Some("slug"),
             vec![agent(
                 "s1",
                 Some("w1"),
                 true,
-                Some("Fix draft tab"),
+                Some("slug"),
                 Some(SessionNameSource::Auto),
             )],
         )],
         vec![],
     )
     .await;
-
-    let r = h.handle.self_name("s1", "Agent title").await.unwrap();
-    assert!(r.applied);
-    assert_eq!(r.worktree_name, None);
-    assert_eq!(h.session("s1").await.name.as_deref(), Some("Agent title"));
+    h.handle.self_name("s1", "Fix tab badge").await.unwrap();
+    assert_eq!(
+        h.worktree("w1").await.name_source,
+        Some(SessionNameSource::Auto),
+        "the derived state is frozen by the session rename"
+    );
+    let r = h
+        .handle
+        .self_name_worktree("w1", "s1", "Draft tab polish")
+        .await
+        .unwrap();
+    assert!(r.applied, "{r:?}");
     assert_eq!(
         h.worktree_name("w1").await.as_deref(),
-        Some("User renamed worktree")
+        Some("Draft tab polish")
     );
 }
 
+/// `nameSource` survives SQLite, not only the store's in-memory cache.
 #[tokio::test]
-async fn main_session_with_unnamed_worktree_renames_it() {
+async fn worktree_name_source_persists_across_reopen() {
     let h = H::new(
-        vec![worktree(
+        vec![worktree_src(
             "w1",
             None,
-            vec![agent(
-                "s1",
-                Some("w1"),
-                true,
-                Some("Fix draft tab"),
-                Some(SessionNameSource::Auto),
-            )],
+            SessionNameSource::Auto,
+            vec![agent("s1", Some("w1"), true, None, None)],
         )],
         vec![],
     )
     .await;
+    h.handle
+        .self_name_worktree("w1", "s1", "Goal")
+        .await
+        .unwrap();
+    drop(h.handle);
+    let db = h._tmp.path().join("t.db");
+    drop(h.store);
+    let reopened = StoreHandle::open(db).unwrap();
+    let w = reopened
+        .get_project("p1")
+        .await
+        .unwrap()
+        .worktrees
+        .into_iter()
+        .find(|w| w.id == "w1")
+        .unwrap();
+    assert_eq!(w.name.as_deref(), Some("Goal"));
+    assert_eq!(w.name_source, Some(SessionNameSource::Agent));
+}
 
-    let r = h.handle.self_name("s1", "Agent title").await.unwrap();
-    assert!(r.applied);
-    assert_eq!(r.worktree_name.as_deref(), Some("Agent title"));
-    assert_eq!(h.worktree_name("w1").await.as_deref(), Some("Agent title"));
+#[tokio::test]
+async fn worktree_names_are_deduped_across_the_project() {
+    let h = H::new(
+        vec![
+            worktree_src(
+                "w1",
+                None,
+                SessionNameSource::Auto,
+                vec![agent("s1", Some("w1"), true, None, None)],
+            ),
+            worktree_src("w2", Some("Draft polish"), SessionNameSource::Agent, vec![]),
+        ],
+        vec![],
+    )
+    .await;
+    let r = h
+        .handle
+        .self_name_worktree("w1", "s1", "draft polish")
+        .await
+        .unwrap();
+    assert_eq!(r.name.as_deref(), Some("draft polish 2"));
+}
+
+#[tokio::test]
+async fn worktree_self_name_errors() {
+    let mut t = session("t1", Some("w1"));
+    t.r#type = SessionType::Terminal;
+    t.is_main = true;
+    let h = H::new(
+        vec![worktree_src("w1", None, SessionNameSource::Auto, vec![t])],
+        vec![],
+    )
+    .await;
+
+    assert!(matches!(
+        h.handle.self_name_worktree("w1", "t1", "Goal").await,
+        Err(SelfNameError::NotAgent)
+    ));
+    assert!(matches!(
+        h.handle.self_name_worktree("w1", "nope", "Goal").await,
+        Err(SelfNameError::NotFound)
+    ));
+    assert!(matches!(
+        h.handle.self_name_worktree("w-missing", "t1", "Goal").await,
+        Err(SelfNameError::NotFound)
+    ));
+    assert!(matches!(
+        h.handle.self_name_worktree("w1", "t1", "  ").await,
+        Err(SelfNameError::EmptyName)
+    ));
 }
 
 #[tokio::test]
@@ -491,7 +731,6 @@ async fn direct_session_is_renamed_without_a_worktree() {
 
     let r = h.handle.self_name("sd1", "Direct title").await.unwrap();
     assert!(r.applied);
-    assert_eq!(r.worktree_name, None);
     let s = h.session("sd1").await;
     assert_eq!(s.name.as_deref(), Some("Direct title"));
     assert_eq!(s.name_source, Some(SessionNameSource::Agent));

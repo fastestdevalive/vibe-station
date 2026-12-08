@@ -37,6 +37,7 @@ fn project(wt_path: &Path) -> ProjectRecord {
         created_at: "2026-01-01T00:00:00.000Z".to_string(),
         hidden: None,
         worktrees: vec![WorktreeRecord {
+            name_source: None,
             id: "wt-ts".to_string(),
             name: Some("TS".to_string()),
             branch: "feature".to_string(),

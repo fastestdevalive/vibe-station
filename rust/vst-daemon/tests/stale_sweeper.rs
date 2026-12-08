@@ -121,6 +121,7 @@ fn project(id: &str, worktrees: Vec<(&str, Vec<SessionRecord>)>) -> ProjectRecor
     let wts = worktrees
         .into_iter()
         .map(|(branch, sessions)| WorktreeRecord {
+            name_source: None,
             id: format!("{id}-wt-{branch}"),
             name: None,
             branch: branch.to_string(),

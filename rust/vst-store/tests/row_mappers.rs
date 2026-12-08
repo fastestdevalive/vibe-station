@@ -388,6 +388,7 @@ fn session_to_row_writes_pr_branch_null_when_absent() {
 
 fn wt(id: &str, branch: &str, hidden_at: Option<&str>) -> WorktreeRecord {
     WorktreeRecord {
+        name_source: None,
         id: id.into(),
         name: None,
         branch: branch.into(),
@@ -412,6 +413,7 @@ fn wt(id: &str, branch: &str, hidden_at: Option<&str>) -> WorktreeRecord {
 #[test]
 fn worktree_round_trip() {
     let record = WorktreeRecord {
+        name_source: None,
         id: "vs-1".into(),
         name: Some("Login fix".into()),
         branch: "feature-login".into(),
@@ -436,6 +438,21 @@ fn worktree_round_trip() {
     null_row.open_files = None;
     let reopened = row_to_worktree(&null_row, vec![]);
     assert!(reopened.open_files.is_empty());
+}
+
+#[test]
+fn worktree_name_source_round_trips() {
+    for src in [
+        None,
+        Some(SessionNameSource::Auto),
+        Some(SessionNameSource::User),
+        Some(SessionNameSource::Agent),
+    ] {
+        let mut record = wt("vs-1", "feat", None);
+        record.name_source = src;
+        let row = worktree_to_row(&record, "proj-1");
+        assert_eq!(row_to_worktree(&row, vec![]).name_source, src, "{src:?}");
+    }
 }
 
 #[test]

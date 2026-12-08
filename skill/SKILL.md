@@ -60,6 +60,10 @@ vst agent info <sessionId> --json
 # Name your own session (once; replaces the placeholder taken from your prompt)
 vst agent name "<title>"
 
+# Name your worktree after its overall goal (once; only its main agent, only
+# while the worktree still has its placeholder name; defaults to $VST_WORKTREE)
+vst worktree name "<title>"
+
 # List available modes (each mode binds a CLI + system-prompt context)
 vst mode ls --json
 ```

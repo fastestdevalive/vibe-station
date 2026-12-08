@@ -65,6 +65,9 @@ pub struct CreateWorktreeOpts {
     pub base_branch: String,
     pub prompt: Option<String>,
     pub name: Option<String>,
+    /// How `name` was chosen (`auto` heuristic / `user` explicit); `None`
+    /// when there is no name yet.
+    pub name_source: Option<vst_types::SessionNameSource>,
     pub build_sessions: BuildSessions,
     /// Explicit slot (e.g. a promoted draft keeping its place); `None` puts the
     /// new worktree on top of the project's worktree list.
@@ -134,6 +137,7 @@ pub async fn create_worktree_record(
     let worktree_record = vst_types::WorktreeRecord {
         id: wt_id,
         name: opts.name,
+        name_source: opts.name_source,
         branch,
         branch_is_placeholder: branch_is_placeholder.then_some(true),
         base_branch: opts.base_branch,

@@ -34,7 +34,7 @@ use crate::json_agent_session::{
 use crate::paths::Paths;
 use crate::plugin::AgentPlugin;
 use crate::prompt_builder::{
-    build_direct_prompt, build_prompt, wants_self_name, BuildDirectPromptInput, BuildPromptInput,
+    build_direct_prompt, build_prompt, resolve_self_name, BuildDirectPromptInput, BuildPromptInput,
 };
 use crate::registry::resolve_plugin;
 use crate::util::now_iso_8601;
@@ -211,7 +211,7 @@ pub(crate) fn build_system_prompt(ctx: &JsonSessionContext, mode: &ResolvedMode)
             mode_context: mode.context.clone(),
             user_prompt: None,
             rich_chat: true,
-            self_name: wants_self_name(&ctx.session),
+            self_name: resolve_self_name(&ctx.session, worktree.is_auto_named()),
         })
         .system_prompt
     } else {
@@ -220,7 +220,7 @@ pub(crate) fn build_system_prompt(ctx: &JsonSessionContext, mode: &ResolvedMode)
             mode_context: mode.context.clone(),
             user_prompt: None,
             rich_chat: true,
-            self_name: wants_self_name(&ctx.session),
+            self_name: resolve_self_name(&ctx.session, false),
         })
         .system_prompt
     }

@@ -480,3 +480,14 @@ impl SessionRecord {
 - `ServerEvent::session_renamed` replaces the hand-copied `SessionUpdated` literal (self-name + `rename_session`); the CLI reuses `send_message::encode_component`.
 - Source-scan guard `vst-routes/tests/write_back_guard.rs` forbids plain `*s = clone;` write-backs.
 
+
+---
+
+## Follow-up: separate agent and worktree self-naming
+
+- **Change:** `vst agent name` now renames the session ONLY. The worktree has its own verb, `vst worktree name "<goal>"` → `POST /api/worktrees/:id/self-name {name, sessionId}`, same owner (`SelfNameHandle::self_name_worktree`), same `clean_title` + dedupe against the project's other worktrees.
+- **Guards (inside `mutate_project`):** worktree exists (404) → caller is one of its sessions (else 200 `not_main`) → caller is an agent (400 `not_agent`) → caller `is_main` (else 200 `not_main`) → `WorktreeRecord::name_state()` is `Auto` (else 200 `user_named` / `already_named`).
+- **Supersedes Decision 2.** The derived rule (`wt.name == session.name`) breaks once the session is named first (Prompt A order), and cannot tell `user_named` from `already_named`. Now persisted: `WorktreeRecord.name_source: Option<SessionNameSource>` (`#[serde(default)]`, nullable `worktrees.nameSource` column via `add_column_if_missing`, no migration). Writers: create (`auto` heuristic / `user` explicit), `PATCH /worktrees/:id/rename` (`user`, always wins), worktree self-name (`agent`).
+- **Legacy rows (`nameSource` NULL):** `name_state()` derives: no name → auto; name == main session's name with session `auto`/unset → auto; with session `agent` → already named (old combined rename); anything else → user (safe side). The main session's own `vst agent name` freezes that derived state into `nameSource` in the same write, so the session rename cannot flip a legacy worktree to `user` before its `vst worktree name` runs.
+- **Prompt:** `SelfName::{Off, Session, SessionAndWorktree}` via `resolve_self_name(session, worktree.is_auto_named())`; assets `agent-self-name.md` (session only) and `agent-self-name-worktree.md` (both verbs). Direct sessions pass `false`.
+- **Wire:** `SelfNameResult.worktreeName` removed (always null now; an older CLI reads a missing `Option` as `None`). New `WorktreeSelfNameBody`/`WorktreeSelfNameResult` mirrored in `web-ui/src/api/types.ts`. The UI-facing `Worktree` projection does not carry `nameSource`.

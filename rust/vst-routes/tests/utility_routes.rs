@@ -1123,6 +1123,7 @@ async fn test_attachments_upload_and_delete() {
     };
 
     let worktree = WorktreeRecord {
+        name_source: None,
         id: "wt-1".into(),
         name: None,
         branch: "main".into(),

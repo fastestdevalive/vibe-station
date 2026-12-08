@@ -28,6 +28,7 @@ fn make_project(id: &str) -> ProjectRecord {
 fn project_with_session(project_id: &str, wt_id: &str, sess_id: &str) -> ProjectRecord {
     let mut p = make_project(project_id);
     p.worktrees = vec![WorktreeRecord {
+        name_source: None,
         id: wt_id.into(),
         name: None,
         branch: "b".into(),

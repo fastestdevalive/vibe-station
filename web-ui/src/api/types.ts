@@ -2791,7 +2791,7 @@ export interface SelfNameBody {
   name: string;
 }
 
-/** `POST /api/sessions/:id/self-name` success response.
+/** `POST /api/sessions/:id/self-name` success response (renames the session only).
  *  Mirrors `SelfNameResult` in `rust/vst-types/src/rest/self_name.rs`. */
 export interface SelfNameResult {
   ok: boolean;
@@ -2799,8 +2799,25 @@ export interface SelfNameResult {
   applied: boolean;
   /** The session name after the call. */
   name: string | null;
-  /** Set only when the worktree was renamed by THIS call. */
-  worktreeName: string | null;
   /** Present iff `applied === false`. */
   reason?: "already_named" | "user_named";
+}
+
+/** `POST /api/worktrees/:id/self-name` request body; `sessionId` is the caller.
+ *  Mirrors `WorktreeSelfNameBody` in `rust/vst-types/src/rest/self_name.rs`. */
+export interface WorktreeSelfNameBody {
+  name: string;
+  sessionId: string;
+}
+
+/** `POST /api/worktrees/:id/self-name` success response.
+ *  Mirrors `WorktreeSelfNameResult` in `rust/vst-types/src/rest/self_name.rs`. */
+export interface WorktreeSelfNameResult {
+  ok: boolean;
+  /** false ⇒ nothing changed; `reason` says why. */
+  applied: boolean;
+  /** The worktree name after the call. */
+  name: string | null;
+  /** Present iff `applied === false`. */
+  reason?: "already_named" | "user_named" | "not_main";
 }

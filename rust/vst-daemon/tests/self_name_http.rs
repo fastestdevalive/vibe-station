@@ -1,6 +1,6 @@
-//! HTTP-level tests for the self-name route (plan 2.T3): the `/api` mount, the
-//! camelCase success shape, and the coded 4xx taxonomy (`error` + `code` in
-//! every error body).
+//! HTTP-level tests for the self-name routes (session + worktree): the `/api`
+//! mount, the camelCase success shape, and the coded 4xx taxonomy (`error` +
+//! `code` in every error body).
 //!
 //! Real sqlite store, real router driven with `oneshot`; no TCP port is bound
 //! and no daemon is spawned.
@@ -78,6 +78,7 @@ fn terminal(id: &str) -> SessionRecord {
 
 fn worktree(id: &str, name: Option<&str>, sessions: Vec<SessionRecord>) -> WorktreeRecord {
     WorktreeRecord {
+        name_source: None,
         id: id.into(),
         name: name.map(str::to_string),
         branch: format!("feat-{id}"),
@@ -208,14 +209,9 @@ async fn applied_returns_camel_case_shape() {
         json!({
             "ok": true,
             "applied": true,
-            "name": "Fix tab badge",
-            "worktreeName": "Fix tab badge"
+            "name": "Fix tab badge"
         }),
         "reason must be omitted on an applied call"
-    );
-    assert!(
-        body.get("worktree_name").is_none(),
-        "snake_case leaked: {body}"
     );
 
     let s = h.store.find_session("s1").await.unwrap().1;
@@ -230,7 +226,11 @@ async fn applied_returns_camel_case_shape() {
         .into_iter()
         .find(|w| w.id == "w1")
         .unwrap();
-    assert_eq!(wt.name.as_deref(), Some("Fix tab badge"));
+    assert_eq!(
+        wt.name.as_deref(),
+        Some("Fix draft tab"),
+        "a session name never renames the worktree"
+    );
 }
 
 #[tokio::test]
@@ -247,7 +247,6 @@ async fn skip_returns_200_with_reason() {
             "ok": true,
             "applied": false,
             "name": "Fix tab badge",
-            "worktreeName": null,
             "reason": "already_named"
         })
     );
@@ -309,7 +308,86 @@ async fn direct_session_renames_without_a_worktree() {
     assert_eq!(st, StatusCode::OK, "{body}");
     assert_eq!(body["applied"], true);
     assert_eq!(body["name"], "Direct title");
-    assert_eq!(body["worktreeName"], Value::Null);
+}
+
+// --- POST /api/worktrees/:id/self-name ---------------------------------------
+
+#[tokio::test]
+async fn worktree_self_name_applies_for_the_main_agent() {
+    let h = H::new().await;
+    let (st, body) = h
+        .json(
+            Method::POST,
+            "/api/worktrees/w1/self-name",
+            Some(json!({ "name": "Draft tab polish", "sessionId": "s1" })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(
+        body,
+        json!({ "ok": true, "applied": true, "name": "Draft tab polish" })
+    );
+    let wt = h
+        .store
+        .get_project("p1")
+        .await
+        .unwrap()
+        .worktrees
+        .into_iter()
+        .find(|w| w.id == "w1")
+        .unwrap();
+    assert_eq!(wt.name.as_deref(), Some("Draft tab polish"));
+    assert_eq!(wt.name_source, Some(SessionNameSource::Agent));
+}
+
+#[tokio::test]
+async fn worktree_self_name_skip_after_user_rename() {
+    let h = H::new().await;
+    let (st, _) = h
+        .json(
+            Method::PATCH,
+            "/api/worktrees/w1/rename",
+            Some(json!({ "name": "Mine" })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, body) = h
+        .json(
+            Method::POST,
+            "/api/worktrees/w1/self-name",
+            Some(json!({ "name": "Goal", "sessionId": "s1" })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(
+        body,
+        json!({ "ok": true, "applied": false, "name": "Mine", "reason": "user_named" })
+    );
+}
+
+#[tokio::test]
+async fn worktree_self_name_error_codes() {
+    let h = H::new().await;
+    let post = |wt: &'static str, sid: &'static str, name: &'static str| {
+        h.json(
+            Method::POST,
+            match wt {
+                "w1" => "/api/worktrees/w1/self-name",
+                _ => "/api/worktrees/nope/self-name",
+            },
+            Some(json!({ "name": name, "sessionId": sid })),
+        )
+    };
+    let (st, body) = post("w1", "s1", "  ").await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["code"], "empty_name");
+    let (st, body) = post("w1", "nope", "Goal").await;
+    assert_eq!(st, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["code"], "not_found");
+    let (st, body) = post("nope", "s1", "Goal").await;
+    assert_eq!(st, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["code"], "not_found");
+    assert!(body["error"].is_string(), "{body}");
 }
 
 #[tokio::test]

@@ -257,6 +257,7 @@ async fn store_resolver_maps_sessions_scopes_and_roots() {
         direct_sessions: vec![session("direct-1", "prj-1", None, false)],
         direct_session_seq: None,
         worktrees: vec![WorktreeRecord {
+            name_source: None,
             id: "wt-1".into(),
             name: None,
             branch: "b".into(),
