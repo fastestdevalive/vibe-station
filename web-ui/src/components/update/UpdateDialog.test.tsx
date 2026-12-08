@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { UpdateDialog } from "./UpdateDialog";
 import { useUpdateStore } from "@/hooks/useUpdateStore";
-import type { UpdateStatus } from "@/api/types";
+import type { DownloadedFile, UpdateStatus } from "@/api/types";
 import * as updateApi from "@/api/update";
 import * as copyModule from "@/lib/copyText";
 import { ApiError } from "@/api/errors";
@@ -22,11 +22,21 @@ const BASE_STATUS: UpdateStatus = {
   noAsset: false,
 };
 
+const DMG: DownloadedFile = {
+  version: "1.2.3",
+  kind: "dmg",
+  path: "/Users/u/Downloads/vibe-station-1.2.3-aarch64-apple-darwin.dmg",
+  sha256: "a".repeat(64),
+  size: 1,
+};
+
 describe("UpdateDialog", () => {
   beforeEach(() => {
     useUpdateStore.setState({
       status: BASE_STATUS,
       canInstall: true,
+      canDownload: true,
+      canOpen: true,
       remindedFor: null,
       dialogOpen: true,
       restarting: false,
@@ -211,7 +221,7 @@ describe("UpdateDialog", () => {
     expect(screen.getByRole("button", { name: "Done" })).toBeInTheDocument();
   });
 
-  it("manual-step state renders for dmg: Download .dmg, steps, .sha256, and not-updated copies", async () => {
+  it("manual-step state renders for a downloaded dmg: steps, not-updated copies, Skip", async () => {
     const user = userEvent.setup();
     const skipSpy = vi.spyOn(updateApi, "skipUpdate").mockResolvedValue({
       ...BASE_STATUS,
@@ -221,141 +231,85 @@ describe("UpdateDialog", () => {
     useUpdateStore.setState({
       status: {
         ...BASE_STATUS,
+        downloaded: DMG,
         lastResult: {
           version: "1.2.3",
           updated: [],
-          manual: [
-            {
-              kind: "open_url",
-              text: "Download vibe-station-aarch64-apple-darwin.dmg",
-              url: "https://github.com/fastestdevalive/vibe-station/releases/download/v1.2.3/vibe-station.dmg",
-            },
-            {
-              kind: "text",
-              text: "1. Quit vibe-station.app (Cmd+Q)",
-            },
-            {
-              kind: "text",
-              text: "2. Open the downloaded .dmg and drag the app to /Applications (Replace)",
-            },
-            {
-              kind: "text",
-              text: "3. Relaunch vibe-station (if macOS blocks it: System Settings → Privacy & Security → Open Anyway)",
-            },
-            {
-              kind: "open_url",
-              text: "Checksum (optional): https://github.com/.../vibe-station.dmg.sha256",
-              url: "https://github.com/.../vibe-station.dmg.sha256",
-            },
-          ],
+          // The daemon's compat step for older clients: dropped here.
+          manual: [{ kind: "text", text: `Downloaded and verified ${DMG.path}`, compat: true }],
+          downloaded: DMG,
         },
-        targets: [
-          { method: "dmg", path: "/Applications/vibe-station.app", auto: false },
-        ],
+        targets: [{ method: "dmg", path: "/Applications/vibe-station.app", auto: false }],
       },
     });
 
     render(<UpdateDialog />);
 
     expect(screen.getByText("Update to v1.2.3")).toBeInTheDocument();
-    expect(screen.getByText("macOS app")).toBeInTheDocument();
-
-    const downloadLink = screen.getByRole("link", { name: "Download .dmg" });
-    expect(downloadLink).toHaveAttribute(
-      "href",
-      "https://github.com/fastestdevalive/vibe-station/releases/download/v1.2.3/vibe-station.dmg",
-    );
-    expect(downloadLink).toHaveAttribute("target", "_blank");
-    expect(downloadLink).toHaveAttribute("rel", "noopener noreferrer");
-
-    expect(screen.getByText("1. Quit vibe-station.app (Cmd+Q)")).toBeInTheDocument();
+    expect(screen.getByText("macOS app — downloaded and verified ✓")).toBeInTheDocument();
+    expect(screen.getByText("Install opens the disk image.")).toBeInTheDocument();
     expect(
-      screen.getByText("2. Open the downloaded .dmg and drag the app to /Applications (Replace)"),
+      screen.getByText("Quit vibe-station (Cmd+Q), then drag vibe-station to Applications (Replace)."),
     ).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Download .dmg" })).toBeNull();
+    expect(screen.queryByText(/Downloaded and verified/)).toBeNull();
+    // The downloaded dmg's own target is not repeated under "Not updated" (R1F-05).
+    expect(screen.queryByText("/Applications/vibe-station.app (dmg)")).toBeNull();
 
-    const shaLink = screen.getByRole("link", {
-      name: /Checksum \(optional\)/,
-    });
-    expect(shaLink).toHaveAttribute(
-      "href",
-      "https://github.com/.../vibe-station.dmg.sha256",
-    );
-
-    expect(
-      screen.getByText("/Applications/vibe-station.app (dmg)"),
-    ).toBeInTheDocument();
-
-    const skipBtn = screen.getByRole("button", { name: "Skip this version" });
-    await user.click(skipBtn);
+    await user.click(screen.getByRole("button", { name: "Skip this version" }));
     expect(skipSpy).toHaveBeenCalledWith("1.2.3");
   });
 
-  it("manual-step state renders for deb and Copy command writes to clipboard", async () => {
+  it("manual-step state renders for a downloaded deb and Copy command writes the quoted command", async () => {
     const user = userEvent.setup();
     const copySpy = vi.spyOn(copyModule, "copyText").mockResolvedValue(true);
+    const debPath = "/home/user/Downloads/vibe-station_1.2.3_amd64.deb";
 
     useUpdateStore.setState({
       status: {
         ...BASE_STATUS,
+        downloaded: { ...DMG, kind: "deb", path: debPath },
         lastResult: {
           version: "1.2.3",
           updated: [],
-          debPath: "/home/user/Downloads/vibe-station_1.2.3_amd64.deb",
+          debPath,
           manual: [
-            {
-              kind: "command",
-              text: "sudo apt install /home/user/Downloads/vibe-station_1.2.3_amd64.deb",
-            },
-            {
-              kind: "text",
-              text: "Then quit and relaunch vibe-station.",
-            },
+            { kind: "command", text: `sudo apt install ${debPath}`, compat: true },
+            { kind: "text", text: "Then quit and relaunch vibe-station.", compat: true },
           ],
         },
-        targets: [
-          { method: "deb", path: "/usr/bin/vst", auto: false },
-        ],
+        targets: [{ method: "deb", path: "/usr/bin/vst", auto: false }],
       },
     });
 
     render(<UpdateDialog />);
 
-    expect(screen.getByText(".deb package verified ✓")).toBeInTheDocument();
-    expect(
-      screen.getByText("/home/user/Downloads/vibe-station_1.2.3_amd64.deb"),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByText("Then quit and relaunch vibe-station."),
-    ).toBeInTheDocument();
-    expect(screen.getByText("/usr/bin/vst (deb)")).toBeInTheDocument();
+    expect(screen.getByText(".deb package — downloaded and verified ✓")).toBeInTheDocument();
+    expect(screen.getByText(debPath)).toBeInTheDocument();
+    expect(screen.getAllByText(/sudo apt install/)).toHaveLength(1);
+    expect(screen.getAllByText("Then quit and relaunch vibe-station.")).toHaveLength(1);
+    expect(screen.queryByText("/usr/bin/vst (deb)")).toBeNull();
+    expect(screen.getByRole("button", { name: "Show in folder" })).toBeInTheDocument();
 
-    const copyBtns = screen.getAllByRole("button", { name: "Copy command" });
-    expect(copyBtns.length).toBeGreaterThan(0);
-
-    await user.click(copyBtns[0]!);
-    expect(copySpy).toHaveBeenCalledWith(
-      "sudo apt install /home/user/Downloads/vibe-station_1.2.3_amd64.deb",
-    );
+    await user.click(screen.getByRole("button", { name: "Copy command" }));
+    expect(copySpy).toHaveBeenCalledWith(`sudo apt install '${debPath}'`);
   });
 
   it("lists updated vs not-updated copies in coexistence state", () => {
     useUpdateStore.setState({
       status: {
         ...BASE_STATUS,
+        downloaded: DMG,
         lastResult: {
           version: "1.2.3",
           updated: ["/home/user/.local/bin/vst"],
-          manual: [
-            {
-              kind: "open_url",
-              text: "Download vibe-station.dmg",
-              url: "https://example.com/vibe-station.dmg",
-            },
-          ],
+          manual: [],
+          downloaded: DMG,
         },
         targets: [
           { method: "curl", path: "/home/user/.local/bin/vst", auto: true },
           { method: "dmg", path: "/Applications/vibe-station.app", auto: false },
+          { method: "curl", path: "/usr/local/bin/vst", auto: false },
         ],
       },
     });
@@ -364,12 +318,44 @@ describe("UpdateDialog", () => {
 
     expect(screen.getByText("Updated:")).toBeInTheDocument();
     expect(screen.getByText("/home/user/.local/bin/vst")).toBeInTheDocument();
-    expect(
-      screen.getByText("Not updated (manual update required):"),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByText("/Applications/vibe-station.app (dmg)"),
-    ).toBeInTheDocument();
+    expect(screen.getByText("Not updated (manual update required):")).toBeInTheDocument();
+    // The downloaded dmg's own target is explained by DownloadedFileBlock, not listed again (R1F-05).
+    expect(screen.queryByText("/Applications/vibe-station.app (dmg)")).toBeNull();
+    expect(screen.getByText("/usr/local/bin/vst (curl)")).toBeInTheDocument();
+  });
+
+  it("phone available view: Download on host starts a package-only install", async () => {
+    const user = userEvent.setup();
+    const installSpy = vi.spyOn(updateApi, "installUpdate").mockResolvedValue({
+      ...BASE_STATUS,
+      install: { stage: "downloading", pct: 5, startedBy: "ui" },
+    });
+    useUpdateStore.setState({
+      canInstall: false,
+      canDownload: true,
+      status: {
+        ...BASE_STATUS,
+        installMethod: "dmg",
+        targets: [{ method: "dmg", path: "/Applications/vibe-station.app", auto: false }],
+      },
+    });
+
+    render(<UpdateDialog />);
+
+    expect(screen.getByText("Downloads to the host computer's Downloads folder")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Update now" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Download on host" }));
+    expect(installSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("phone available view without canDownload stays read-only", () => {
+    useUpdateStore.setState({ canInstall: false, canDownload: false });
+
+    render(<UpdateDialog />);
+
+    expect(screen.getByText("Update available — install from your computer")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Download on host" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Update now" })).toBeNull();
   });
 
   const RESTART_PENDING = { ...BASE_STATUS, restartPending: { kind: "daemon" as const, version: "1.2.3" } };

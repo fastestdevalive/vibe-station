@@ -61,7 +61,7 @@ async fn guarded<T>(
 }
 
 /// Hex-encode a digest (lowercase).
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write;
     bytes
         .iter()

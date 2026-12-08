@@ -21,6 +21,7 @@ use vst_routes::auth::{mint_token, AuthState};
 use vst_store::StoreHandle;
 use vst_types::domain::TokenScope;
 use vst_types::events::Broadcaster;
+use vst_types::rest::update::{InstallMethod, UpdateTarget};
 
 static MOCK_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -52,18 +53,23 @@ fn opts(
     }
 }
 
+/// Hermetic: a stub environment (no real `$HOME` / detection) with a
+/// graphical session, so `canOpen` does not depend on the CI host's display.
 fn mock_service(tmp: &std::path::Path) -> Arc<UpdateService> {
-    UpdateService::new(UpdateConfig {
-        vst_home: tmp.to_path_buf(),
-        current_version: "0.1.0".to_string(),
-        boot_exe: std::path::PathBuf::from("/nonexistent/vst"),
-        boot_id: "boot-123".to_string(),
-        api_base: mockito::server_url(),
-        broadcaster: None,
-        check_interval: Duration::from_secs(3 * 24 * 3600),
-        first_check_delay: Duration::from_secs(60),
-        force_floor: Duration::from_secs(30),
-    })
+    UpdateService::with_env_for_tests(
+        UpdateConfig {
+            vst_home: tmp.to_path_buf(),
+            current_version: "0.1.0".to_string(),
+            boot_exe: std::path::PathBuf::from("/nonexistent/vst"),
+            boot_id: "boot-123".to_string(),
+            api_base: mockito::server_url(),
+            broadcaster: None,
+            check_interval: Duration::from_secs(3 * 24 * 3600),
+            first_check_delay: Duration::from_secs(60),
+            force_floor: Duration::from_secs(30),
+        },
+        |k| (k == "DISPLAY").then(|| ":0".to_string()),
+    )
 }
 
 fn remote(method: &str, uri: &str, token: &str, body: &str) -> Request<axum::body::Body> {
@@ -75,6 +81,31 @@ fn remote(method: &str, uri: &str, token: &str, body: &str) -> Request<axum::bod
         .header("content-type", "application/json")
         .body(axum::body::Body::from(body.to_string()))
         .unwrap()
+}
+
+/// Same as [`remote`] but as a viewer on the host (loopback, no tunnel header).
+fn local(method: &str, uri: &str, token: &str, body: &str) -> Request<axum::body::Body> {
+    Request::builder()
+        .uri(uri)
+        .method(method)
+        .header("authorization", format!("Bearer {token}"))
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(body.to_string()))
+        .unwrap()
+}
+
+/// [`local`] as seen through a same-host reverse proxy naming client `xff`.
+fn local_via_proxy(
+    method: &str,
+    uri: &str,
+    token: &str,
+    body: &str,
+    xff: &str,
+) -> Request<axum::body::Body> {
+    let mut req = local(method, uri, token, body);
+    req.headers_mut()
+        .insert("x-forwarded-for", xff.parse().unwrap());
+    req
 }
 
 async fn json(resp: axum::response::Response) -> serde_json::Value {
@@ -178,12 +209,16 @@ async fn mutating_routes_are_403_for_mobile() {
     let tmp = tempdir().unwrap();
     let auth = AuthState::new("secret", 0);
     let mobile = mint_token(TokenScope::Mobile, &auth, None);
-    let router = build_app(opts(tmp.path(), Some(auth), mock_service(tmp.path())));
+    let svc = mock_service(tmp.path());
+    // Hermetic: no package-only targets, so Mobile may not start a download.
+    svc.set_detected_for_tests(InstallMethod::Unknown, vec![]);
+    let router = build_app(opts(tmp.path(), Some(auth), svc));
     for (uri, body) in [
         ("/api/update/install", "{}"),
         ("/api/update/cancel", "{}"),
         ("/api/update/skip", r#"{"version":"9.9.9"}"#),
         ("/api/update/unskip", r#"{"version":"9.9.9"}"#),
+        ("/api/update/downloaded/open", r#"{"action":"install"}"#),
     ] {
         let resp = router
             .clone()
@@ -515,4 +550,215 @@ async fn restart_not_tauri_hosted_by_cloudflared_env_alone() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::CONFLICT);
     assert_eq!(json(resp).await["error"], "tauri_hosted");
+}
+
+fn target(method: InstallMethod, auto: bool) -> UpdateTarget {
+    UpdateTarget {
+        method,
+        path: "/Applications/vibe-station.app".into(),
+        version: None,
+        auto,
+    }
+}
+
+#[tokio::test]
+async fn mobile_can_start_package_only_install() {
+    let tmp = tempdir().unwrap();
+    let auth = AuthState::new("secret", 0);
+    let mobile = mint_token(TokenScope::Mobile, &auth, None);
+    let svc = mock_service(tmp.path());
+    svc.set_detected_for_tests(InstallMethod::Dmg, vec![target(InstallMethod::Dmg, false)]);
+    let router = build_app(opts(tmp.path(), Some(auth), svc));
+    let resp = router
+        .clone()
+        .oneshot(remote("POST", "/api/update/install", &mobile, "{}"))
+        .await
+        .unwrap();
+    // allowed past the scope check; nothing is available to install
+    assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(json(resp).await["error"], "no_asset");
+    let resp = router
+        .oneshot(remote("GET", "/api/update/check", &mobile, ""))
+        .await
+        .unwrap();
+    let v = json(resp).await;
+    assert_eq!(v["canDownload"], true);
+    assert_eq!(v["canInstall"], false);
+}
+
+#[tokio::test]
+async fn mobile_install_403_when_auto_target_present() {
+    let tmp = tempdir().unwrap();
+    let auth = AuthState::new("secret", 0);
+    let mobile = mint_token(TokenScope::Mobile, &auth, None);
+    let svc = mock_service(tmp.path());
+    svc.set_detected_for_tests(
+        InstallMethod::Dmg,
+        vec![
+            target(InstallMethod::Dmg, false),
+            target(InstallMethod::Curl, true),
+        ],
+    );
+    let router = build_app(opts(tmp.path(), Some(auth), svc));
+    let resp = router
+        .clone()
+        .oneshot(remote("POST", "/api/update/install", &mobile, "{}"))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    assert_eq!(json(resp).await["error"], "mobile_read_only");
+    let resp = router
+        .oneshot(remote("GET", "/api/update/check", &mobile, ""))
+        .await
+        .unwrap();
+    assert_eq!(json(resp).await["canDownload"], false);
+}
+
+#[tokio::test]
+async fn open_downloaded_without_record_is_404() {
+    let tmp = tempdir().unwrap();
+    let auth = AuthState::new("secret", 0);
+    let browser = mint_token(TokenScope::Browser, &auth, None);
+    let router = build_app(opts(tmp.path(), Some(auth), mock_service(tmp.path())));
+    let resp = router
+        .oneshot(local(
+            "POST",
+            "/api/update/downloaded/open",
+            &browser,
+            r#"{"action":"reveal"}"#,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        json(resp).await,
+        serde_json::json!({"error": "no_download"})
+    );
+}
+
+#[tokio::test]
+async fn open_downloaded_rejects_bad_action() {
+    let tmp = tempdir().unwrap();
+    let auth = AuthState::new("secret", 0);
+    let browser = mint_token(TokenScope::Browser, &auth, None);
+    let router = build_app(opts(tmp.path(), Some(auth), mock_service(tmp.path())));
+    let resp = router
+        .oneshot(remote(
+            "POST",
+            "/api/update/downloaded/open",
+            &browser,
+            r#"{"action":"rm"}"#,
+        ))
+        .await
+        .unwrap();
+    assert!(resp.status().is_client_error(), "{}", resp.status());
+}
+
+#[tokio::test]
+async fn check_can_open_false_for_remote_browser() {
+    let tmp = tempdir().unwrap();
+    let auth = AuthState::new("secret", 0);
+    let browser = mint_token(TokenScope::Browser, &auth, None);
+    let mobile = mint_token(TokenScope::Mobile, &auth, None);
+    let router = build_app(opts(tmp.path(), Some(auth), mock_service(tmp.path())));
+
+    let v = json(
+        router
+            .clone()
+            .oneshot(local("GET", "/api/update/check", &browser, ""))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(v["canInstall"], true, "{v}");
+    assert_eq!(v["canOpen"], true, "{v}");
+
+    let v = json(
+        router
+            .clone()
+            .oneshot(remote("GET", "/api/update/check", &browser, ""))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(v["canInstall"], true, "{v}");
+    assert_eq!(v["canOpen"], false, "{v}");
+
+    let v = json(
+        router
+            .clone()
+            .oneshot(local("GET", "/api/update/check", &mobile, ""))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(v["canOpen"], false, "{v}");
+
+    // R2V-04: a same-host proxy forwarding an off-host client is remote...
+    let v = json(
+        router
+            .clone()
+            .oneshot(local_via_proxy(
+                "GET",
+                "/api/update/check",
+                &browser,
+                "",
+                "192.168.1.5",
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(v["canInstall"], true, "{v}");
+    assert_eq!(v["canOpen"], false, "{v}");
+
+    // ...while the local developer through the Vite proxy keeps Install.
+    let v = json(
+        router
+            .oneshot(local_via_proxy(
+                "GET",
+                "/api/update/check",
+                &browser,
+                "",
+                "127.0.0.1",
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(v["canOpen"], true, "{v}");
+}
+
+#[tokio::test]
+async fn open_downloaded_403_for_remote_browser() {
+    let tmp = tempdir().unwrap();
+    let auth = AuthState::new("secret", 0);
+    let browser = mint_token(TokenScope::Browser, &auth, None);
+    let router = build_app(opts(tmp.path(), Some(auth), mock_service(tmp.path())));
+    let resp = router
+        .clone()
+        .oneshot(remote(
+            "POST",
+            "/api/update/downloaded/open",
+            &browser,
+            r#"{"action":"install"}"#,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    assert_eq!(json(resp).await["error"], "not_on_host");
+
+    // A loopback peer forwarding a non-loopback client is off the host too.
+    let resp = router
+        .oneshot(local_via_proxy(
+            "POST",
+            "/api/update/downloaded/open",
+            &browser,
+            r#"{"action":"install"}"#,
+            "192.168.1.5",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    assert_eq!(json(resp).await["error"], "not_on_host");
 }

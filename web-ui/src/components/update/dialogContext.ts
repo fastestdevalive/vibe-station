@@ -1,11 +1,21 @@
 import type { ReactNode } from "react";
-import type { UpdateStatus } from "@/api/types";
+import type { OpenDownloadedAction, UpdateStatus } from "@/api/types";
 import type { DaemonRestart } from "./useDaemonRestart";
 
 /** What the dialog hands to each state view: the snapshot, flags and actions. */
 export interface DialogCtx {
   status: UpdateStatus;
   canInstall: boolean;
+  /** Mobile may start a package-only download (true whenever `canInstall` is). */
+  canDownload: boolean;
+  /** Viewer is on the host: Install / Show are offered. */
+  canOpen: boolean;
+  /** An open/reveal of the downloaded package is in flight. */
+  opening: OpenDownloadedAction | null;
+  /** The last successful open/reveal (drives the "Opened on the host" notice). */
+  opened: OpenDownloadedAction | null;
+  /** The recorded download can no longer be opened; offer Download again. */
+  openFailed: boolean;
   /** An install/skip request is in flight. */
   busy: boolean;
   cancelling: boolean;
@@ -19,6 +29,7 @@ export interface DialogCtx {
   onSkip: () => void;
   onRemindLater: () => void;
   onCopyCommand: (cmd: string) => void;
+  onOpenDownloaded: (action: OpenDownloadedAction) => void;
 }
 
 /** One dialog state: its body, and the footer buttons. */

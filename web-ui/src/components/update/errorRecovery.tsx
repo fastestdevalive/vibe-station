@@ -104,6 +104,16 @@ export function actionErrorCopy(err: unknown): string {
       return "Daemon is restarting — reconnecting…";
     case "invalid_version":
       return "That version isn't valid.";
+    case "no_download":
+      return "The downloaded update is gone — download it again.";
+    case "download_missing":
+      return "The downloaded file was moved or deleted — download it again.";
+    case "download_changed":
+      return "The downloaded file changed after it was verified — download it again.";
+    case "cannot_open_on_host":
+      return "Couldn't open it on the host computer — open the file there manually.";
+    case "not_on_host":
+      return "Open it from the host computer.";
     case undefined:
       return err instanceof Error && err.message
         ? `Couldn't reach the daemon: ${err.message}`

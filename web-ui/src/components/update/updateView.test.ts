@@ -1,11 +1,12 @@
 import { describe, it, expect } from "vitest";
-import type { UpdateStatus } from "@/api/types";
+import type { DownloadedFile, UpdateStatus } from "@/api/types";
 import {
   chipView,
   dialogState,
   dialogTitle,
   formatVersion,
   isInstalledDone,
+  isKnownDownloadKind,
   isLatestSkipped,
   restartPendingIsLatest,
   rolledBackRetry,
@@ -118,5 +119,84 @@ describe("dialogState order", () => {
     expect(dialogTitle(OFFER)).toBe("vibe-station v1.2.3 available");
     expect(dialogTitle({ ...OFFER, lastResult: RESULT })).toBe("v1.2.3 installed");
     expect(dialogTitle({ ...OFFER, install: { stage: "preflight", pct: 0, startedBy: "ui" } })).toBe("Updating to v1.2.3");
+  });
+});
+
+describe("downloaded package", () => {
+  const D: DownloadedFile = {
+    version: "1.2.3",
+    kind: "dmg",
+    path: "/Users/u/Downloads/vibe-station-1.2.3-aarch64-apple-darwin.dmg",
+    sha256: "a".repeat(64),
+    size: 1,
+  };
+  const DEB_RESULT = {
+    version: "1.2.3",
+    updated: [],
+    debPath: "/d/x.deb",
+    manual: [
+      { kind: "command" as const, text: "sudo apt install /d/x.deb", compat: true },
+      { kind: "text" as const, text: "Then quit and relaunch vibe-station.", compat: true },
+    ],
+  };
+
+  it("a downloaded file shows the manual view, but an install error wins", () => {
+    expect(dialogState({ ...OFFER, downloaded: D })).toBe("manual");
+    expect(
+      dialogState({
+        ...OFFER,
+        downloaded: D,
+        lastError: { kind: "install", reason: "checksum_mismatch", message: "x" },
+      }),
+    ).toBe("error");
+  });
+
+  it("is not 'installed' while a package is waiting", () => {
+    expect(isInstalledDone({ ...OFFER, downloaded: D, lastResult: RESULT })).toBe(false);
+  });
+
+  it("titles a download-only status as an update", () => {
+    expect(dialogTitle({ ...OFFER, downloaded: D })).toBe("Update to v1.2.3");
+  });
+
+  it("drops the legacy deb steps once the download is gone", () => {
+    expect(dialogState({ ...OFFER, lastResult: DEB_RESULT })).toBe("available");
+    expect(
+      dialogState({
+        ...OFFER,
+        lastResult: {
+          ...DEB_RESULT,
+          manual: [...DEB_RESULT.manual, { kind: "text", text: "Update foo manually." }],
+        },
+      }),
+    ).toBe("manual");
+  });
+
+  it("drops steps by the compat flag, never by their text", () => {
+    const sameText = { kind: "command" as const, text: "sudo apt install /d/x.deb" };
+    const status: UpdateStatus = { ...OFFER, lastResult: { ...DEB_RESULT, manual: [sameText] } };
+    // Same text as the compat step but not flagged: a real step, shown.
+    expect(dialogState(status)).toBe("manual");
+  });
+
+  it("knows only dmg and deb", () => {
+    expect(isKnownDownloadKind("dmg")).toBe(true);
+    expect(isKnownDownloadKind("deb")).toBe(true);
+    expect(isKnownDownloadKind("msi")).toBe(false);
+  });
+
+  it("a dmg result whose only step is the compat step shows the download view", () => {
+    const status: UpdateStatus = {
+      ...OFFER,
+      downloaded: D,
+      lastResult: {
+        version: "1.2.3",
+        updated: ["/bin/vst"],
+        manual: [{ kind: "text", text: `Downloaded and verified ${D.path}`, compat: true }],
+        downloaded: D,
+      },
+    };
+    expect(dialogState(status)).toBe("manual");
+    expect(dialogTitle(status)).toBe("Update to v1.2.3");
   });
 });

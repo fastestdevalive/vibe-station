@@ -343,3 +343,96 @@ async fn non_forced_check_never_fetches_even_when_due_d08() {
     // by `run_background`, so an unforced call must not fetch at all.
     assert_unforced_check_never_fetches("{}", false).await;
 }
+
+// ---- in-app package downloads ---------------------------------------
+
+fn latest(v: &str) -> LatestSeen {
+    LatestSeen {
+        version: v.into(),
+        tag: format!("v{v}"),
+        body: None,
+        html_url: "https://example.test/r".into(),
+        behind_count: 1,
+        assets: vec![],
+    }
+}
+
+fn downloaded_at(path: &Path, version: &str) -> DownloadedFile {
+    DownloadedFile {
+        version: version.into(),
+        kind: vst_types::rest::update::DownloadKind::Dmg,
+        path: path.to_string_lossy().into_owned(),
+        sha256: "a".repeat(64),
+        size: 1,
+    }
+}
+
+#[tokio::test]
+async fn finished_download_is_persisted_and_filtered_in_the_snapshot() {
+    use crate::update::install::InstallOutcome;
+    let tmp = tempfile::tempdir().unwrap();
+    let s = UpdateService::for_tests(tmp.path()); // current 0.0.1
+    s.state.lock().unwrap().latest_seen = Some(latest("1.2.3"));
+    let file = tmp.path().join("vibe-station-1.2.3-x.dmg");
+    std::fs::write(&file, b"x").unwrap();
+    let d = downloaded_at(&file, "1.2.3");
+    s.finish_install(Ok(InstallOutcome {
+        result: InstallResult {
+            version: "1.2.3".into(),
+            updated: vec![],
+            manual: vec![],
+            deb_path: None,
+            downloaded: Some(d.clone()),
+        },
+        pending_restart: None,
+    }))
+    .await;
+
+    let raw = std::fs::read_to_string(crate::update::paths::update_state(tmp.path())).unwrap();
+    assert!(raw.contains("lastDownload"), "{raw}");
+    assert_eq!(s.snapshot().downloaded, Some(d.clone()));
+
+    // a newer release makes the file stale
+    s.state.lock().unwrap().latest_seen = Some(latest("1.2.4"));
+    assert_eq!(s.snapshot().downloaded, None);
+    s.state.lock().unwrap().latest_seen = Some(latest("1.2.3"));
+    assert!(s.snapshot().downloaded.is_some());
+
+    // a record for the running version is not offered
+    s.state.lock().unwrap().last_download = Some(downloaded_at(&file, "0.0.1"));
+    assert_eq!(s.snapshot().downloaded, None);
+    s.state.lock().unwrap().last_download = Some(d);
+
+    // the file is gone
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(s.snapshot().downloaded, None);
+}
+
+fn target(method: InstallMethod, auto: bool) -> UpdateTarget {
+    UpdateTarget {
+        method,
+        path: "/x".into(),
+        version: None,
+        auto,
+    }
+}
+
+#[test]
+fn package_download_only_predicate() {
+    let tmp = tempfile::tempdir().unwrap();
+    let s = UpdateService::for_tests(tmp.path());
+    s.set_detected_for_tests(InstallMethod::Dmg, vec![target(InstallMethod::Dmg, false)]);
+    assert!(s.package_download_only());
+    s.set_detected_for_tests(InstallMethod::Unknown, vec![]);
+    assert!(!s.package_download_only());
+    s.set_detected_for_tests(
+        InstallMethod::Dmg,
+        vec![
+            target(InstallMethod::Dmg, false),
+            target(InstallMethod::Curl, true),
+        ],
+    );
+    assert!(!s.package_download_only());
+    s.set_detected_for_tests(InstallMethod::Deb, vec![target(InstallMethod::Deb, false)]);
+    assert!(s.package_download_only());
+}

@@ -11,7 +11,9 @@ use vst_daemon::update::install::signature::test_support::{
 use vst_daemon::update::install::{run_install, InstallCtx};
 use vst_daemon::update::platform::{assets_for, platform_key};
 use vst_daemon::update::state::{AssetRef, RestartKind};
-use vst_types::rest::update::{InstallMethod, InstallStage, UpdateTarget};
+use vst_types::rest::update::{
+    DownloadKind, InstallMethod, InstallStage, ManualStepKind, UpdateTarget,
+};
 
 // mockito 0.31 is process-global; the tests in this file share one lock.
 static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -53,16 +55,30 @@ fn fixture(boot_in_target: bool) -> Option<Fixture> {
 
 /// `tamper_sig` serves a signature that does not match the manifest.
 fn fixture_with(boot_in_target: bool, tamper_sig: bool) -> Option<Fixture> {
-    fixture_full(boot_in_target, tamper_sig, None)
+    fixture_full(boot_in_target, tamper_sig, &[])
 }
 
-const DEB_NAME: &str = "vibe-station_9.9.9_amd64.deb";
+// Packages match their platform's exact release-asset name only, so the
+// fixture pins `package_platform` to the platform that ships each one.
+const DEB_PLATFORM: &str = "linux-x86_64";
+const DEB_NAME: &str = "vibe-station-x86_64-unknown-linux-gnu.deb";
+const DEB_SAVED: &str = "vibe-station-9.9.9-x86_64-unknown-linux-gnu.deb";
 const DEB_BODY: &[u8] = b"debbytes";
+const DMG_PLATFORM: &str = "macos-aarch64";
+const DMG_NAME: &str = "vibe-station-aarch64-apple-darwin.dmg";
+const DMG_BODY: &[u8] = b"dmgbytes";
 
-/// `deb` = `Some(status)`: also offer a signed `.deb` asset (the manifest
-/// lists it) whose download answers with that HTTP status.
-fn fixture_full(boot_in_target: bool, tamper_sig: bool, deb: Option<usize>) -> Option<Fixture> {
-    fixture_ver(boot_in_target, tamper_sig, deb, "9.9.9")
+/// A package asset the fixture offers: (name, body, HTTP status of its
+/// download). Each is listed in the signed manifest.
+type Pkg = (&'static str, &'static [u8], usize);
+
+fn fixture_full(boot_in_target: bool, tamper_sig: bool, pkgs: &[Pkg]) -> Option<Fixture> {
+    fixture_ver(boot_in_target, tamper_sig, pkgs, "9.9.9")
+}
+
+/// The fixture's downloads folder (never the real `$HOME`).
+fn downloads(f: &Fixture) -> PathBuf {
+    f.ctx.downloads_dir.clone()
 }
 
 /// `vst_ver` is what the archive's `vst --version` prints (the manifest and
@@ -70,7 +86,7 @@ fn fixture_full(boot_in_target: bool, tamper_sig: bool, deb: Option<usize>) -> O
 fn fixture_ver(
     boot_in_target: bool,
     tamper_sig: bool,
-    deb: Option<usize>,
+    pkgs: &[Pkg],
     vst_ver: &str,
 ) -> Option<Fixture> {
     let name = assets_for(platform_key()).cli?;
@@ -84,8 +100,8 @@ fn fixture_ver(
         .create();
     let (_, kp) = keypair_from_seed([7u8; 32], KID);
     let mut entries: Vec<(&str, &[u8])> = vec![(name, &body)];
-    if deb.is_some() {
-        entries.push((DEB_NAME, DEB_BODY));
+    for (n, b, _) in pkgs {
+        entries.push((n, b));
     }
     let man = manifest_bytes("v9.9.9", &entries);
     let mut sig = sign_minisig(&kp, KID, &man, "vibe-station v9.9.9");
@@ -100,14 +116,16 @@ fn fixture_ver(
         .with_body(sig)
         .create();
     let base = mockito::server_url();
-    let mut deb_mocks = Vec::new();
-    if let Some(status) = deb {
-        let m = mockito::mock("GET", format!("/itest/{DEB_NAME}").as_str())
-            .with_status(status)
-            .with_body(DEB_BODY)
+    let mut pkg_mocks = Vec::new();
+    for (n, b, status) in pkgs {
+        let m = mockito::mock("GET", format!("/itest/{n}").as_str())
+            .with_status(*status)
+            .with_body(b)
             .create();
-        deb_mocks.push(m);
+        pkg_mocks.push(m);
     }
+    let dl = t.path().join("Downloads");
+    std::fs::create_dir_all(&dl).unwrap();
     let elsewhere = t.path().join("elsewhere");
     std::fs::create_dir(&elsewhere).unwrap();
     let boot = if boot_in_target {
@@ -154,17 +172,25 @@ fn fixture_ver(
         boot_exe: boot,
         appimage_env: None,
         keep_prev: false,
+        downloads_dir: dl,
+        reuse_download: None,
+        // The package a fixture offers decides the platform (see DEB_PLATFORM).
+        package_platform: if pkgs.iter().any(|(n, _, _)| *n == DMG_NAME) {
+            DMG_PLATFORM
+        } else {
+            DEB_PLATFORM
+        },
     };
     let mut ctx = ctx;
-    if deb.is_some() {
+    for (n, b, _) in pkgs {
         ctx.assets.push(AssetRef {
-            name: DEB_NAME.into(),
-            url: format!("{base}/itest/{DEB_NAME}"),
-            size: DEB_BODY.len() as u64,
+            name: (*n).into(),
+            url: format!("{base}/itest/{n}"),
+            size: b.len() as u64,
         });
     }
     let mut mocks = vec![m1, m2, m3];
-    mocks.extend(deb_mocks);
+    mocks.extend(pkg_mocks);
     Some(Fixture {
         _t: t,
         bin,
@@ -234,7 +260,7 @@ async fn installs_in_stage_order_and_flags_restart_when_boot_exe_replaced() {
 #[tokio::test]
 async fn smoke_mismatch_fails_in_verifying_stage_d19() {
     let _g = LOCK.lock().await;
-    let Some(f) = fixture_ver(true, false, None, "9.9.8") else {
+    let Some(f) = fixture_ver(true, false, &[], "9.9.8") else {
         return;
     };
     let seen = Mutex::new(Vec::<InstallStage>::new());
@@ -273,7 +299,9 @@ async fn no_pending_restart_when_boot_exe_is_elsewhere() {
 #[tokio::test]
 async fn curl_and_dmg_coexist_replaces_cli_and_flags_app_restart_if_in_bundle() {
     let _g = LOCK.lock().await;
-    let Some(mut f) = fixture(true) else { return };
+    let Some(mut f) = fixture_full(true, false, &[(DMG_NAME, DMG_BODY, 200)]) else {
+        return;
+    };
 
     f.ctx.targets.push(UpdateTarget {
         method: InstallMethod::Dmg,
@@ -281,24 +309,57 @@ async fn curl_and_dmg_coexist_replaces_cli_and_flags_app_restart_if_in_bundle() 
         version: Some("1.0.0".into()),
         auto: false,
     });
-    f.ctx.assets.push(AssetRef {
-        name: "vibe-station-aarch64-apple-darwin.dmg".into(),
-        url: "https://example.com/download/dmg".into(),
-        size: 50_000_000,
-    });
 
     let (out1, _) = run(&f).await;
     assert_eq!(out1.result.updated.len(), 1);
-    assert!(out1.result.manual.iter().any(|m| m
-        .text
-        .contains("Download vibe-station-aarch64-apple-darwin.dmg")));
+    let d1 = out1.result.downloaded.as_ref().expect("dmg saved");
+    assert!(
+        d1.path
+            .ends_with("vibe-station-9.9.9-aarch64-apple-darwin.dmg"),
+        "{}",
+        d1.path
+    );
+    let saved = std::fs::canonicalize(downloads(&f))
+        .unwrap()
+        .join("vibe-station-9.9.9-aarch64-apple-darwin.dmg");
+    assert_eq!(std::fs::read(&saved).unwrap(), DMG_BODY);
+    assert_eq!(PathBuf::from(&d1.path), saved);
+    assert!(!out1
+        .result
+        .manual
+        .iter()
+        .any(|m| m.kind == ManualStepKind::OpenUrl));
+    // Old-client back-compat: one text step naming the saved dmg, flagged
+    // `compat` so current clients drop it.
+    let compat: Vec<_> = out1.result.manual.iter().filter(|m| m.compat).collect();
+    assert_eq!(compat.len(), 1, "{:?}", out1.result.manual);
+    assert_eq!(compat[0].kind, ManualStepKind::Text);
+    assert_eq!(
+        compat[0].text,
+        format!("Downloaded and verified {}", d1.path)
+    );
     assert_eq!(
         out1.pending_restart.as_ref().unwrap().kind,
         RestartKind::Daemon
     );
 
-    // Now test boot_exe inside .app bundle
-    let Some(mut f2) = fixture(true) else { return };
+    // Run again into the same downloads folder: never clobbers, gets a
+    // shell-safe "-2" suffix.
+    let (again, _) = run(&f).await;
+    let d_again = again.result.downloaded.as_ref().unwrap();
+    assert!(
+        d_again
+            .path
+            .ends_with("vibe-station-9.9.9-aarch64-apple-darwin-2.dmg"),
+        "{}",
+        d_again.path
+    );
+    assert_eq!(std::fs::read(&saved).unwrap(), DMG_BODY);
+
+    // Now test boot_exe inside .app bundle (a fresh fixture + downloads dir).
+    let Some(mut f2) = fixture_full(true, false, &[(DMG_NAME, DMG_BODY, 200)]) else {
+        return;
+    };
     let app_bin = f2._t.path().join("vibe-station.app/Contents/MacOS");
     std::fs::create_dir_all(&app_bin).unwrap();
     script(&app_bin.join("vst"), "1.0.0");
@@ -317,18 +378,47 @@ async fn curl_and_dmg_coexist_replaces_cli_and_flags_app_restart_if_in_bundle() 
         },
     ];
     f2.ctx.boot_exe = app_bin.join("vst");
-    f2.ctx.assets.push(AssetRef {
-        name: "vibe-station-aarch64-apple-darwin.dmg".into(),
-        url: "https://example.com/download/dmg".into(),
-        size: 50_000_000,
-    });
 
     let (out2, _) = run(&f2).await;
     assert_eq!(out2.result.updated.len(), 1);
+    assert!(out2
+        .result
+        .downloaded
+        .as_ref()
+        .unwrap()
+        .path
+        .ends_with("vibe-station-9.9.9-aarch64-apple-darwin.dmg"));
     assert_eq!(
         out2.pending_restart.as_ref().unwrap().kind,
         RestartKind::App
     );
+}
+
+/// A package-only (phone) install hands `run_install` the already-verified
+/// record: it is reported again and nothing new lands in the folder.
+#[tokio::test]
+async fn reuse_download_skips_the_package_download() {
+    let _g = LOCK.lock().await;
+    let Some(mut f) = fixture_full(true, false, &[(DMG_NAME, DMG_BODY, 200)]) else {
+        return;
+    };
+    f.ctx.targets = vec![UpdateTarget {
+        method: InstallMethod::Dmg,
+        path: "/Applications/vibe-station.app".into(),
+        version: Some("1.0.0".into()),
+        auto: false,
+    }];
+    let (first, _) = run(&f).await;
+    let d = first.result.downloaded.clone().expect("dmg saved");
+    f.ctx.reuse_download = Some(d.clone());
+    let (again, _) = run(&f).await;
+    assert_eq!(again.result.downloaded.as_ref(), Some(&d));
+    let files: Vec<_> = std::fs::read_dir(downloads(&f))
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name())
+        .collect();
+    assert_eq!(files.len(), 1, "no second copy: {files:?}");
 }
 
 fn version_of(p: &Path) -> String {
@@ -356,32 +446,12 @@ async fn second_install_before_restart_keeps_running_builds_prev_d10() {
     assert_eq!(version_of(&f.bin.join(".vst.prev")), "9.9.9");
 }
 
-/// Point `$HOME` at a scratch dir so `deb_download` can't touch the real
-/// `~/Downloads`; restored on drop. Callers hold `LOCK`.
-struct HomeGuard(Option<std::ffi::OsString>);
-impl HomeGuard {
-    fn set(to: &Path) -> Self {
-        let old = std::env::var_os("HOME");
-        std::env::set_var("HOME", to);
-        HomeGuard(old)
-    }
-}
-impl Drop for HomeGuard {
-    fn drop(&mut self) {
-        match self.0.take() {
-            Some(h) => std::env::set_var("HOME", h),
-            None => std::env::remove_var("HOME"),
-        }
-    }
-}
-
 #[tokio::test]
 async fn failed_deb_download_fails_before_any_cli_file_changes_d09() {
     let _g = LOCK.lock().await;
-    let Some(f) = fixture_full(true, false, Some(500)) else {
+    let Some(f) = fixture_full(true, false, &[(DEB_NAME, DEB_BODY, 500)]) else {
         return;
     };
-    let _home = HomeGuard::set(f._t.path());
     let cb = |_: InstallStage, _: u8| {};
     let err = run_install(f.ctx.clone(), &cb, Arc::new(CancelToken::new()))
         .await
@@ -390,15 +460,16 @@ async fn failed_deb_download_fails_before_any_cli_file_changes_d09() {
     assert_eq!(version_of(&f.bin.join("vst")), "1.0.0", "vst untouched");
     assert!(!f.bin.join(".vst.prev").exists());
     assert!(!f.bin.join("claude-acp").exists());
+    let left = std::fs::read_dir(downloads(&f)).unwrap().count();
+    assert_eq!(left, 0, "no .part or package left behind");
 }
 
 #[tokio::test]
 async fn deb_is_downloaded_before_replace_and_reported_d09() {
     let _g = LOCK.lock().await;
-    let Some(f) = fixture_full(true, false, Some(200)) else {
+    let Some(f) = fixture_full(true, false, &[(DEB_NAME, DEB_BODY, 200)]) else {
         return;
     };
-    let _home = HomeGuard::set(f._t.path());
     let (out, stages) = run(&f).await;
     assert_eq!(
         stages,
@@ -410,7 +481,34 @@ async fn deb_is_downloaded_before_replace_and_reported_d09() {
         ],
         "no stage moves backwards"
     );
-    assert!(out.result.deb_path.is_some());
+    let deb_path = out.result.deb_path.clone().expect("deb saved");
+    let want = std::fs::canonicalize(downloads(&f))
+        .unwrap()
+        .join(DEB_SAVED);
+    assert_eq!(
+        PathBuf::from(&deb_path),
+        want,
+        "saved under the fixture, never $HOME"
+    );
+    assert_eq!(std::fs::read(&want).unwrap(), DEB_BODY);
+    let d = out.result.downloaded.as_ref().unwrap();
+    assert_eq!(d.kind, DownloadKind::Deb);
+    assert_eq!(d.path, deb_path);
+    // Old-client back-compat: the daemon still emits the two deb steps,
+    // flagged `compat`.
+    let cmd = format!("sudo apt install {deb_path}");
+    assert!(out
+        .result
+        .manual
+        .iter()
+        .any(|m| m.kind == ManualStepKind::Command && m.text == cmd && m.compat));
+    assert!(out
+        .result
+        .manual
+        .iter()
+        .any(|m| m.kind == ManualStepKind::Text
+            && m.text == "Then quit and relaunch vibe-station."
+            && m.compat));
     assert!(out.pending_restart.is_some());
     assert_eq!(version_of(&f.bin.join("vst")), "9.9.9");
 }
@@ -617,4 +715,24 @@ async fn permission_denied_only_when_no_writable_target_and_no_package_flow() {
         "{}",
         e.message
     );
+}
+
+/// A package is matched by its platform's exact asset name: another
+/// architecture's `.deb` in the release is never downloaded.
+#[tokio::test]
+async fn other_arch_package_is_not_picked() {
+    let _g = LOCK.lock().await;
+    let other = "vibe-station-aarch64-unknown-linux-gnu.deb";
+    let Some(f) = fixture_full(true, false, &[(other, DEB_BODY, 200)]) else {
+        return;
+    };
+    let (out, _) = run(&f).await;
+    assert!(
+        out.result.downloaded.is_none(),
+        "{:?}",
+        out.result.downloaded
+    );
+    assert!(out.result.deb_path.is_none());
+    assert!(out.result.manual.iter().all(|m| !m.compat));
+    assert_eq!(std::fs::read_dir(downloads(&f)).unwrap().count(), 0);
 }
