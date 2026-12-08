@@ -5,8 +5,8 @@
 //! time, cached) + the Rich-Chat-only subagent fragment when `rich_chat`.
 //! L2 — context: project + worktree + mode context.
 //! L3 — rules: `<project>/AGENTS.md` or `<project>/.vibe-station/rules.md`.
-//! Self-name — when `SelfName` is not `Off`, its section is appended LAST,
-//! after L3, so it sits closest to the user's message in every harness.
+//! Self-name — when `SelfName` is not `Off`, its section is the last block
+//! (see `push_self_name_section`).
 //!
 //! The L1/subagent assets are embedded via `include_str!` so the crate is
 //! self-contained and tests are deterministic. They previously lived under
@@ -24,6 +24,7 @@ const SKILL_MD: &str = include_str!("../assets/agent-system-prompt.md");
 const SUBAGENT_MD: &str = include_str!("../assets/agent-subagent-richchat.md");
 const SELF_NAME_MD: &str = include_str!("../assets/agent-self-name.md");
 const SELF_NAME_WORKTREE_MD: &str = include_str!("../assets/agent-self-name-worktree.md");
+const SELF_NAME_MAIN_MD: &str = include_str!("../assets/agent-self-name-main.md");
 
 static CACHED_SKILL_MD: Mutex<Option<String>> = Mutex::new(None);
 static CACHED_SUBAGENT_MD: Mutex<Option<String>> = Mutex::new(None);
@@ -82,27 +83,30 @@ pub struct BuiltPrompt {
     pub task_prompt: Option<String>,
 }
 
-/// Which self-naming section (if any) the system prompt carries. The section
-/// is appended LAST, after the L3 project rules, so it sits closest to the
-/// user's message in every harness.
+/// Which self-naming section (if any) the system prompt carries.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SelfName {
     /// No section: the session is already named, a subagent, or restored.
     #[default]
     Off,
-    /// `vst agent name` only (a non-main session, a direct session, or a
-    /// worktree that is no longer auto-named).
+    /// `vst agent name "<title>"` only: a non-main or direct session.
     Session,
-    /// `vst agent name` + `vst worktree name`: the worktree's main agent while
-    /// the worktree still has its placeholder name.
+    /// `vst agent name "Main"` only: a worktree's main agent whose worktree is
+    /// already named.
+    MainSession,
+    /// `vst agent name "Main"` + `vst worktree name`: the worktree's main
+    /// agent while the worktree still has its placeholder name.
     SessionAndWorktree,
 }
 
 impl SelfName {
-    fn section(self) -> Option<&'static str> {
+    /// The section's markdown, `None` for `Off`.
+    #[must_use]
+    pub fn section(self) -> Option<&'static str> {
         match self {
             Self::Off => None,
             Self::Session => Some(SELF_NAME_MD),
+            Self::MainSession => Some(SELF_NAME_MAIN_MD),
             Self::SessionAndWorktree => Some(SELF_NAME_WORKTREE_MD),
         }
     }
@@ -117,6 +121,8 @@ pub fn resolve_self_name(s: &SessionRecord, worktree_auto_named: bool) -> SelfNa
         SelfName::Off
     } else if s.is_main && worktree_auto_named {
         SelfName::SessionAndWorktree
+    } else if s.is_main {
+        SelfName::MainSession
     } else {
         SelfName::Session
     }
@@ -269,13 +275,14 @@ pub fn build_direct_prompt(input: &BuildDirectPromptInput) -> BuiltPrompt {
     }
 }
 
-/// Append the self-naming section (if any) as the LAST block of the system
-/// prompt, after L3, separated by a blank line so it never glues onto an
-/// AGENTS.md that lacks a trailing newline.
+/// Append the self-naming section (if any) as the last block of the system
+/// prompt, after L3: buried mid-prompt, agents answering a plain question
+/// skipped it. The blank line keeps it off an AGENTS.md with no trailing
+/// newline.
 fn push_self_name_section(system_prompt: &mut String, self_name: SelfName) {
     if let Some(section) = self_name.section() {
         system_prompt.push_str("\n\n");
-        system_prompt.push_str(section.trim_start());
+        system_prompt.push_str(section);
     }
 }
 
