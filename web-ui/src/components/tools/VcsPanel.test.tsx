@@ -65,11 +65,11 @@ function prStatusFixture(overrides: Partial<PrStatus> = {}): PrStatus {
 describe("prStatusMessage", () => {
   it("renders a distinct row per PR poll state", () => {
     const cases: Array<[PrErrorKind | undefined, string]> = [
-      ["no_credentials", "No GitHub credentials — run gh auth login"],
-      ["auth", "GitHub token can't access this repo"],
+      ["no_credentials", "No forge credentials — run gh auth login or glab auth login"],
+      ["auth", "Forge token can't access this repo"],
       ["not_found", "Repo not visible to configured accounts"],
       ["transient", "PR lookup failed, retrying…"],
-      ["unsupported", "Unsupported GitHub host — PR status unavailable"],
+      ["unsupported", "Unsupported forge host — PR/MR status unavailable"],
     ];
     for (const [kind, text] of cases) {
       expect(prStatusMessage(prStatusFixture({ errorKind: kind }))?.text).toBe(text);
@@ -105,11 +105,11 @@ describe("prStatusMessage", () => {
 describe("prStatusMessage", () => {
   it("renders a distinct row per PR poll state", () => {
     const cases: Array<[PrErrorKind | undefined, string]> = [
-      ["no_credentials", "No GitHub credentials — run gh auth login"],
-      ["auth", "GitHub token can't access this repo"],
+      ["no_credentials", "No forge credentials — run gh auth login or glab auth login"],
+      ["auth", "Forge token can't access this repo"],
       ["not_found", "Repo not visible to configured accounts"],
       ["transient", "PR lookup failed, retrying…"],
-      ["unsupported", "Unsupported GitHub host — PR status unavailable"],
+      ["unsupported", "Unsupported forge host — PR/MR status unavailable"],
     ];
     for (const [kind, text] of cases) {
       expect(prStatusMessage(prStatusFixture({ errorKind: kind }))?.text).toBe(text);

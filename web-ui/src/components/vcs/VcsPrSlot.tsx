@@ -11,21 +11,31 @@ function prStatus(pr: PrInfo): { Icon: typeof GitPullRequest; label: string; mod
   return { Icon: GitPullRequest, label: "Open", modifier: "open" };
 }
 
+/** The server is the source of truth for the forge; only a response with
+ * no provider at all (older daemon) falls back to the MR URL shape. */
+function forgeLabel(pr: PrInfo): "GitHub" | "GitLab" {
+  if (pr.provider === "gitlab") return "GitLab";
+  if (pr.provider === "github") return "GitHub";
+  return pr.url.includes("/-/merge_requests/") ? "GitLab" : "GitHub";
+}
+
 /**
- * PR banner shown above the commit list when the worktree's branch has a
- * GitHub pull request (any state — open/draft/merged/closed). Renders
- * nothing while loading or when there's no PR/no GitHub remote, so it never
- * shows a "no PR" placeholder — the commit list is the primary content.
+ * PR/MR banner shown above the commit list when the worktree's branch has a
+ * pull/merge request (any state — open/draft/merged/closed). Renders
+ * nothing while loading or when there's no PR/MR, so it never shows a
+ * "no PR" placeholder — the commit list is the primary content.
  */
 function PrBanner({ pr }: { pr: PrInfo }) {
   const { Icon, label, modifier } = prStatus(pr);
+  const forge = forgeLabel(pr);
+  const noun = forge === "GitLab" ? "MR" : "PR";
   return (
     <a
       className={`vcs-pr vcs-pr--${modifier}`}
       href={pr.url}
       target="_blank"
       rel="noreferrer noopener"
-      title={`Open PR #${pr.number} on GitHub`}
+      title={`Open ${noun} #${pr.number} on ${forge}`}
     >
       <Icon size={14} aria-hidden className="vcs-pr__icon" />
       <span className="vcs-pr__title" title={pr.title}>
@@ -51,23 +61,32 @@ export function prStatusMessage(
   prStatus: PrStatus | null | undefined,
 ): { text: string; title?: string } | null {
   if (!prStatus) return null;
+  const noun = prStatus.provider === "gitlab" ? "MR" : "PR";
   if (prStatus.staleSince) {
     return {
-      text: "PR status may be stale — the last lookup failed",
+      text: `${noun} status may be stale — the last lookup failed`,
       title: `Last checked ${prStatus.checkedAt}`,
     };
   }
   switch (prStatus.errorKind) {
     case "no_credentials":
-      return { text: "No GitHub credentials — run gh auth login" };
+      if (prStatus.provider === "gitlab") {
+        return {
+          text: "No GitLab credentials — run glab auth login, or set VST_GITLAB_HOST_TOKENS for a self-managed host",
+        };
+      }
+      if (prStatus.provider === "github") {
+        return { text: "No GitHub credentials — run gh auth login" };
+      }
+      return { text: "No forge credentials — run gh auth login or glab auth login" };
     case "auth":
-      return { text: "GitHub token can't access this repo" };
+      return { text: "Forge token can't access this repo" };
     case "not_found":
       return { text: "Repo not visible to configured accounts" };
     case "transient":
-      return { text: "PR lookup failed, retrying…" };
+      return { text: `${noun} lookup failed, retrying…` };
     case "unsupported":
-      return { text: "Unsupported GitHub host — PR status unavailable" };
+      return { text: "Unsupported forge host — PR/MR status unavailable" };
     default:
       return null;
   }
@@ -77,6 +96,8 @@ export function prStatusMessage(
 interface VcsPrSlotProps {
   api: ApiInstance;
   worktreeId: string;
+  /** The worktree's actual checked-out branch: banner identity is keyed to it. */
+  branch?: string;
   scope: FileScope;
   /** PR status from the session store (branch-guarded); the message row's source when no PR is known. */
   prStatus?: PrStatus | null;
@@ -87,21 +108,32 @@ interface VcsPrSlotProps {
  * PR-status message row, else nothing. Fetches `GET .../pr` independently of the commit list, never delays it, and
  * never runs for project scope (no PR concept there). Board 7 (PR workflow) is out of scope.
  */
-export function VcsPrSlot({ api, worktreeId, scope, prStatus = null }: VcsPrSlotProps) {
+export function VcsPrSlot({ api, worktreeId, branch, scope, prStatus = null }: VcsPrSlotProps) {
   const isProject = scope === "project";
   const [pr, setPr] = useState<PrInfo | null>(null);
+  // Clear when the worktree OR its actual branch changes — a failed
+  // refresh retains the last known banner only for the same branch.
   useEffect(() => {
     setPr(null);
+  }, [worktreeId, branch]);
+  // Refetch when the poller pushes a newer checkedAt, so a branch switch
+  // or a later poll finding an MR refreshes the banner instead of leaving
+  // the mount-time result on screen.
+  useEffect(() => {
     if (isProject) return;
     let live = true;
-    // Best-effort: a failed lookup is a missing banner, not an error state for the list.
-    api.getPr(worktreeId).catch(() => null).then((p) => {
-      if (live) setPr(p);
-    });
+    // Best-effort: a resolved lookup replaces the banner (null = no PR);
+    // a REJECTED lookup keeps the last known banner.
+    api.getPr(worktreeId).then(
+      (p) => {
+        if (live) setPr(p);
+      },
+      () => {},
+    );
     return () => {
       live = false;
     };
-  }, [api, worktreeId, isProject]);
+  }, [api, worktreeId, branch, isProject, prStatus?.checkedAt]);
 
   if (pr) return <PrBanner pr={pr} />;
   const message = prStatusMessage(prStatus);
