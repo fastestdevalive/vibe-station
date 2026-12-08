@@ -53,7 +53,7 @@ const AUTH_MARKERS: [&str; 7] = [
 ///   skipped. `window_id` = bucket `id` lowercased with non-alphanumeric runs
 ///   collapsed to `_`; `used_pct = (1 - remaining_fraction) * 100` clamped to
 ///   0..=100; `cadence_minutes` from bucket `window`; `resets_at` from
-///   `reset_time`. Result `status` is `Ok` if ≥1 bucket parsed, else `NoData`
+///   `reset_time` (`None` for agy's epoch placeholder). Result `status` is `Ok` if ≥1 bucket parsed, else `NoData`
 ///   ("agy returned no usage windows").
 pub fn interpret_agy_usage(msg: &serde_json::Value, as_of: &str) -> LimitsResult {
     let status = msg.get("status").and_then(|s| s.as_str());
@@ -104,6 +104,7 @@ pub fn interpret_agy_usage(msg: &serde_json::Value, as_of: &str) -> LimitsResult
                 let resets_at = bucket
                     .get("reset_time")
                     .and_then(|r| r.as_str())
+                    .filter(|r| !is_epoch_placeholder(r))
                     .map(crate::claude_limits::normalize_iso);
                 let window_id = normalize_window_id(id);
                 // An id that normalises to nothing can't be pinned, and a repeated
@@ -145,6 +146,14 @@ pub fn interpret_agy_usage(msg: &serde_json::Value, as_of: &str) -> LimitsResult
         as_of: as_of.into(),
         windows,
     }
+}
+
+/// True when `reset_time` parses to the Unix epoch or earlier. agy reports
+/// `1970-01-01T00:00:00Z` for a window that hasn't started yet; passing it on
+/// would read as "already reset" in every client, so it becomes no reset time.
+/// Unparseable values are not placeholders (kept as today).
+fn is_epoch_placeholder(reset_time: &str) -> bool {
+    chrono::DateTime::parse_from_rfc3339(reset_time).is_ok_and(|dt| dt.timestamp() <= 0)
 }
 
 /// True when `text` contains any [`AUTH_MARKERS`] entry, case-insensitively.
