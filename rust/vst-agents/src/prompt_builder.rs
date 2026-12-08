@@ -5,6 +5,8 @@
 //! time, cached) + the Rich-Chat-only subagent fragment when `rich_chat`.
 //! L2 — context: project + worktree + mode context.
 //! L3 — rules: `<project>/AGENTS.md` or `<project>/.vibe-station/rules.md`.
+//! Self-name — when `SelfName` is not `Off`, its section is appended LAST,
+//! after L3, so it sits closest to the user's message in every harness.
 //!
 //! The L1/subagent assets are embedded via `include_str!` so the crate is
 //! self-contained and tests are deterministic. They previously lived under
@@ -80,7 +82,9 @@ pub struct BuiltPrompt {
     pub task_prompt: Option<String>,
 }
 
-/// Which self-naming section (if any) the system prompt carries.
+/// Which self-naming section (if any) the system prompt carries. The section
+/// is appended LAST, after the L3 project rules, so it sits closest to the
+/// user's message in every harness.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SelfName {
     /// No section: the session is already named, a subagent, or restored.
@@ -192,14 +196,11 @@ pub fn build_prompt(input: &BuildPromptInput) -> BuiltPrompt {
     let mut system_prompt = l1;
     system_prompt.push('\n');
     system_prompt.push_str(&l2);
-    if let Some(section) = input.self_name.section() {
-        system_prompt.push('\n');
-        system_prompt.push_str(section);
-    }
     if let Some(rules) = l3 {
         system_prompt.push('\n');
         system_prompt.push_str(&rules);
     }
+    push_self_name_section(&mut system_prompt, input.self_name);
 
     BuiltPrompt {
         system_prompt,
@@ -256,18 +257,25 @@ pub fn build_direct_prompt(input: &BuildDirectPromptInput) -> BuiltPrompt {
     let mut system_prompt = l1;
     system_prompt.push('\n');
     system_prompt.push_str(&l2);
-    if let Some(section) = input.self_name.section() {
-        system_prompt.push('\n');
-        system_prompt.push_str(section);
-    }
     if let Some(rules) = l3 {
         system_prompt.push('\n');
         system_prompt.push_str(&rules);
     }
+    push_self_name_section(&mut system_prompt, input.self_name);
 
     BuiltPrompt {
         system_prompt,
         task_prompt: input.user_prompt.clone().filter(|s| !s.is_empty()),
+    }
+}
+
+/// Append the self-naming section (if any) as the LAST block of the system
+/// prompt, after L3, separated by a blank line so it never glues onto an
+/// AGENTS.md that lacks a trailing newline.
+fn push_self_name_section(system_prompt: &mut String, self_name: SelfName) {
+    if let Some(section) = self_name.section() {
+        system_prompt.push_str("\n\n");
+        system_prompt.push_str(section.trim_start());
     }
 }
 
