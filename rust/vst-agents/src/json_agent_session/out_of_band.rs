@@ -55,6 +55,19 @@ impl JsonAgentSession {
             NormalizedEventKind::Plan => self.ingest_plan(&mut ev, false),
             // Usage / commands — session meta only, never persisted as rows.
             NormalizedEventKind::Usage => {
+                if self.0.plugin.codex_telemetry() {
+                    if let Some(usage) = ev.usage.as_ref() {
+                        let mut state = self.0.state.lock().unwrap();
+                        if state.codex_telemetry_enabled {
+                            state.token_ledger.observe(usage, ev.context_tokens_used);
+                            // An unsolicited snapshot is not a completed turn;
+                            // it cannot supply a per-turn burn estimate.
+                            state.token_ledger.burn = None;
+                            state.token_ledger.projected_turns = None;
+                        }
+                    }
+                    self.persist_codex_telemetry();
+                }
                 self.merge_usage_into_state(&mut ev);
                 self.emit_meta();
             }

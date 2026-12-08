@@ -189,6 +189,7 @@ impl OobeRoutes {
 
         self.settings_routes
             .patch_settings(PatchSettingsBody {
+                cache_aware_handoff: None,
                 default_projects_dir: Some(resolved_str.clone()),
                 skill_paths: None,
                 theme_id: None,
