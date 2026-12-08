@@ -485,7 +485,15 @@ fn self_name_section_comes_first_on_every_task() {
         assert!(p.contains("exactly once"));
         assert!(p.contains("don't mention"));
         assert!(!p.contains("before your first edit"));
+        assert!(p.contains("Don't reuse or reorder the"));
     }
+    // Without project rules (no L3) the section is still the prompt's tail.
+    assert!(wt_prompt(SelfName::SessionAndWorktree)
+        .trim_end()
+        .ends_with("If one fails, ignore it and carry on."));
+    assert!(direct_prompt(SelfName::Session)
+        .trim_end()
+        .ends_with("If it fails, ignore it and carry on."));
 }
 
 /// System prompts built over a project whose AGENTS.md has no trailing
