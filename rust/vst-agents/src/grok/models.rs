@@ -37,11 +37,14 @@ fn grok_model_id_offers_effort_variants(base: &str) -> bool {
     !base.is_empty() && base != "default" && base.starts_with("grok-")
 }
 
-/// Replace each native `grok-*` id with `base[effort=level]` rows only; other ids stay as-is.
+/// Expand each native `grok-*` id into its regular (plain base) row first, then the
+/// `base[effort=level]` rows. The plain row keeps the regular version selectable and
+/// first, so pickers default to regular; other ids stay as-is.
 pub(crate) fn expand_grok_models_with_effort(bases: Vec<String>) -> Vec<String> {
     let mut out = Vec::new();
     for base in bases {
         if grok_model_id_offers_effort_variants(&base) {
+            out.push(base.clone());
             for level in GROK_EFFORT_LEVELS {
                 out.push(format!("{base}[effort={level}]"));
             }
@@ -115,7 +118,8 @@ Available models:
             "default".to_string(),
         ];
         let expanded = expand_grok_models_with_effort(bases);
-        assert!(!expanded.contains(&"grok-4.6".to_string()));
+        // Regular (plain base) row stays and sorts first, so pickers default to it.
+        assert_eq!(expanded.first(), Some(&"grok-4.6".to_string()));
         assert!(expanded.contains(&"composer-2.5".to_string()));
         assert!(expanded.contains(&"grok-4.6[effort=high]".to_string()));
         assert!(!expanded.iter().any(|m| m.starts_with("composer-2.5[effort=")));
@@ -129,7 +133,22 @@ Available models:
             "composer-2.5".to_string(),
         ];
         assert!(!grok_model_allowed_in_catalog("grok-4.6", &catalog));
-        assert!(grok_model_allowed_in_catalog("grok-4.6[effort=high]", &catalog));
+        // New-style catalogs carry the regular row, which is then allowed as-is.
+        let with_regular = vec![
+            "grok-4.6".to_string(),
+            "grok-4.6[effort=low]".to_string(),
+            "grok-4.6[effort=high]".to_string(),
+            "composer-2.5".to_string(),
+        ];
+        assert!(grok_model_allowed_in_catalog("grok-4.6", &with_regular));
+        assert!(grok_model_allowed_in_catalog(
+            "grok-4.6[effort=low]",
+            &with_regular
+        ));
+        assert!(grok_model_allowed_in_catalog(
+            "grok-4.6[effort=high]",
+            &catalog
+        ));
         assert!(grok_model_allowed_in_catalog("composer-2.5", &catalog));
         assert!(!grok_model_allowed_in_catalog("grok-4.6[effort=notalevel]", &catalog));
         assert!(!grok_model_allowed_in_catalog("missing[effort=high]", &catalog));
