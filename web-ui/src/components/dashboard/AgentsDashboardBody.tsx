@@ -14,7 +14,7 @@ import type { DashboardBucket } from "@/lib/bucketForRollup";
 import { sessionModeId } from "@/lib/modeIcon";
 import { rollupPrSessionsByWorktree, type PrWorktreeGroup } from "@/lib/prWorktreeRollup";
 import { buildWorktreeActivityMap, sessionActivityAt, sortByActivity } from "@/lib/sessionActivity";
-import { sessionLabel } from "@/lib/sessionLabel";
+import { sessionLabel, worktreeLabel } from "@/lib/sessionLabel";
 import { worktreePrStatus } from "@/lib/statusColor";
 import { needsYouElsewhereAgents } from "@/lib/worktreeCards";
 import { sessionStatus } from "@/lib/worktreeStatus";
@@ -104,7 +104,7 @@ function DashboardSessionItem({
         status={status}
         pr={sessionPr}
         sessionLabel={sessionLabel(s)}
-        worktreeLabel={wt.branch || wt.name}
+        worktreeLabel={worktreeLabel(wt)}
         projectLabel={proj?.name ?? wt.projectId}
         groupLabel={groupLabel}
         isDirect={false}
@@ -179,7 +179,7 @@ function DashboardWorktreePrItem({
         status={status}
         pr={pr}
         sessionLabel={agentLabel}
-        worktreeLabel={wt.branch}
+        worktreeLabel={worktreeLabel(wt)}
         projectLabel={proj?.name ?? wt.projectId}
         groupLabel={proj?.name ?? "project"}
         modeIconKey={modeIconKey ?? undefined}

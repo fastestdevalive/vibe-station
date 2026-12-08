@@ -353,8 +353,10 @@ impl SessionRecord {
 - **Deviation 2.3:** 2.T2(j) constructs a `SessionRoutes` (inert handles, as `vst-routes/tests/sessions_group_a.rs` does) in `self_name_handle.rs` so the regression exercises the real `vst_routes::sessions::SessionRoutes::rename_session`, not a hand-rolled mutation.
 - **Deviation 3.1:** The human line is a pure `pub fn self_name_line(&SelfNameResult) -> String` in `name.rs`, printed by `run_agent_name` via `success(...)`. 3.T2's "prints `Named:` on applied" asserts that line directly: a Rust integration test cannot read the test binary's captured stdout, and capturing it via pipes would fork/redirect process output in a test.
 - **Deviation 3.2:** `parse_agent_name_options` accepts `--session <id>` (space-separated) in addition to the plan's `--session=<id>`, matching every other vst-cli flag parser (`--file`, `--mode`, …); the `--session=<id>` form is unchanged.
-- **Deviation R1.1:** self-name section moved after L3 and reworded to fire on every task (verify-fix round 1, R1V-01/02). Both builders now append it as the LAST block of the system prompt (`"\n\n"` + `section.trim_start()`, so it never glues onto an AGENTS.md without a trailing newline); both assets now say "before any other tool call and before you reply" and cover plain questions and read-only work instead of "before your first edit". `SelfName::Off` output is unchanged.
-- Deviation R2.2: worktree main agent names its session `Main` by default, its role when the task says more agents will join (user request).
+- **Deviation R1.1:** self-name section moved after L3 and reworded to fire on every task (verify-fix round 1, R1V-01/02). Both builders now append it as the LAST block of the system prompt (`"\n\n"` + the section, so it never glues onto an AGENTS.md without a trailing newline); both assets now say "before any other tool call and before you reply" and cover plain questions and read-only work instead of "before your first edit". `SelfName::Off` output is unchanged.
+- **Deviation R2.1:** both assets forbid reusing or reordering the branch / placeholder words (round 2: a question-only worktree agent named its worktree by reshuffling its branch slug).
+- **Deviation R2.2:** a worktree's main agent names its session `Main` by default, its role when the task says more agents will join (user request). `SelfName::MainSession` (`assets/agent-self-name-main.md`) carries this for a main agent whose worktree is already named, so every main agent gets it; the dashboard cards now show `worktreeLabel(wt)` (custom name first) since the session label alone no longer describes the work.
+- **Supersedes:** Decisions 3/4 and Risk 2 still say "before L3" / "before your first edit"; R1.1 replaces both.
 
 ---
 
@@ -363,7 +365,7 @@ impl SessionRecord {
 | # | Question | Notes |
 |---|----------|-------|
 | 1 | **Harness compliance varies?** | Measured by the verification CUJ; fallback = placeholder stays (today's behaviour) |
-| 2 | **Agent names before understanding the task?** | Prompt says "before your first edit"; acceptable quality trade-off |
+| 2 | **Agent names before understanding the task?** | Superseded by R1.1: name as the first action on every task |
 | 3 | **Older daemon reads `"agent"`?** | `parse_name_source` returns `None` → shown as placeholder-class; harmless |
 | 4 | **Reset/start-fresh with a new prompt** (`sessions.rs:~4055` sets `auto`)? | The worktree keeps its old name, so Decision 2's equality fails and only the session is renamed. Accepted |
 | 5 | **New CLI + old daemon?** | The `/api` fallback serves SPA HTML; the CLI reports a parse error and exits 1. Accepted |

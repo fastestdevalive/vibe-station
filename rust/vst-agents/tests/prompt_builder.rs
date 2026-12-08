@@ -445,28 +445,39 @@ fn direct_prompt(self_name: SelfName) -> String {
     .system_prompt
 }
 
-#[test]
-fn session_section_asks_for_agent_name_only() {
-    for p in [
-        wt_prompt(SelfName::Session),
-        direct_prompt(SelfName::Session),
-    ] {
-        assert!(p.contains("## Name this session\n"));
-        assert!(p.contains("vst agent name"));
-        assert!(!p.contains("vst worktree name"));
-        // Direct and non-main agents name themselves after their work.
-        assert!(!p.contains("vst agent name \"Main\""));
-    }
+const NAMING: [SelfName; 3] = [
+    SelfName::Session,
+    SelfName::MainSession,
+    SelfName::SessionAndWorktree,
+];
+
+fn section(self_name: SelfName) -> &'static str {
+    self_name
+        .section()
+        .expect("naming variant has a section")
+        .trim()
 }
 
 #[test]
-fn session_and_worktree_section_asks_for_both() {
-    let p = wt_prompt(SelfName::SessionAndWorktree);
-    assert!(p.contains("## Name this session and its worktree"));
-    // The main agent is `Main` by default, its role when more agents join.
-    assert!(p.contains("vst agent name \"Main\""));
-    assert!(p.contains("more agents will be created in this worktree"));
-    assert!(p.contains("vst worktree name"));
+fn self_name_sections_ask_for_the_right_commands() {
+    // Behavioural pins only: which commands each section asks for, and that
+    // the old "first edit" trigger (never reached by read-only tasks) is gone.
+    for v in NAMING {
+        let s = section(v);
+        assert!(s.contains("vst agent name"), "{v:?}");
+        assert!(!s.contains("before your first edit"), "{v:?}");
+        assert_eq!(
+            s.contains("vst worktree name"),
+            v == SelfName::SessionAndWorktree,
+            "{v:?}"
+        );
+        // A worktree's main agent is `Main`; others name their own work.
+        assert_eq!(
+            s.contains("vst agent name \"Main\""),
+            v != SelfName::Session,
+            "{v:?}"
+        );
+    }
 }
 
 #[test]
@@ -478,31 +489,16 @@ fn self_name_off_has_no_section() {
 }
 
 #[test]
-fn self_name_section_comes_first_on_every_task() {
-    for p in [
-        wt_prompt(SelfName::Session),
-        wt_prompt(SelfName::SessionAndWorktree),
-        direct_prompt(SelfName::Session),
-    ] {
-        assert!(p.contains("before any other tool call and before you reply"));
-        assert!(p.contains("including a plain question"));
-        assert!(p.contains("exactly once"));
-        assert!(p.contains("don't mention"));
-        assert!(!p.contains("before your first edit"));
-        assert!(p.contains("Don't reuse or reorder the"));
+fn self_name_section_is_the_tail_without_rules() {
+    for v in NAMING {
+        assert!(wt_prompt(v).trim_end().ends_with(section(v)), "{v:?}");
     }
-    // Without project rules (no L3) the section is still the prompt's tail.
-    assert!(wt_prompt(SelfName::SessionAndWorktree)
-        .trim_end()
-        .ends_with("If one fails, ignore it and carry on."));
-    assert!(direct_prompt(SelfName::Session)
-        .trim_end()
-        .ends_with("If it fails, ignore it and carry on."));
+    let direct = direct_prompt(SelfName::Session);
+    assert!(direct.trim_end().ends_with(section(SelfName::Session)));
 }
 
-/// System prompts built over a project whose AGENTS.md has no trailing
-/// newline: one worktree prompt per `self_names` entry, then one direct prompt.
-fn prompts_with_rules(self_names: [SelfName; 2], direct: SelfName) -> Vec<String> {
+/// System prompt built over a project whose AGENTS.md has no trailing newline.
+fn prompt_with_rules(self_name: SelfName, direct: bool) -> String {
     reset_skill_cache_for_test();
     let tmp = tempfile::tempdir().unwrap();
     with_temp_rule(
@@ -511,53 +507,47 @@ fn prompts_with_rules(self_names: [SelfName; 2], direct: SelfName) -> Vec<String
         "# Rules\nRULE-MARKER",
     );
     let path = tmp.path().to_str().unwrap();
-    let mut out: Vec<String> = self_names
-        .into_iter()
-        .map(|self_name| {
-            build_prompt(&BuildPromptInput {
-                project: make_project(path),
-                worktree: make_worktree(),
-                mode_context: Some("mode".into()),
-                user_prompt: None,
-                rich_chat: false,
-                self_name,
-            })
-            .system_prompt
-        })
-        .collect();
-    out.push(
+    let built = if direct {
         build_direct_prompt(&BuildDirectPromptInput {
             project: make_project(path),
             mode_context: None,
             user_prompt: None,
             rich_chat: false,
-            self_name: direct,
+            self_name,
         })
-        .system_prompt,
-    );
-    out
+    } else {
+        build_prompt(&BuildPromptInput {
+            project: make_project(path),
+            worktree: make_worktree(),
+            mode_context: Some("mode".into()),
+            user_prompt: None,
+            rich_chat: false,
+            self_name,
+        })
+    };
+    built.system_prompt
 }
 
 #[test]
 fn self_name_section_is_last_after_project_rules() {
-    let prompts = prompts_with_rules(
-        [SelfName::Session, SelfName::SessionAndWorktree],
-        SelfName::Session,
-    );
-    let tails = [
-        "If it fails, ignore it and carry on.",
-        "If one fails, ignore it and carry on.",
-        "If it fails, ignore it and carry on.",
-    ];
-    for (p, tail) in prompts.iter().zip(tails) {
-        let rule = p.find("RULE-MARKER").expect("rules present");
-        let section = p.find("## Name this session").expect("section present");
-        assert!(rule < section, "section must follow L3 rules");
-        assert!(p.contains("RULE-MARKER\n\n## Name this session"));
-        assert!(p.trim_end().ends_with(tail), "section must be last");
+    let cases = NAMING
+        .into_iter()
+        .map(|v| (v, false))
+        .chain([(SelfName::Session, true)]);
+    for (v, direct) in cases {
+        let p = prompt_with_rules(v, direct);
+        let s = section(v);
+        assert!(
+            p.contains(&format!("RULE-MARKER\n\n{s}")),
+            "{v:?} direct={direct}: section must follow L3 after a blank line"
+        );
+        assert!(
+            p.trim_end().ends_with(s),
+            "{v:?} direct={direct}: must be last"
+        );
     }
-
-    for p in prompts_with_rules([SelfName::Off, SelfName::Off], SelfName::Off) {
+    for direct in [false, true] {
+        let p = prompt_with_rules(SelfName::Off, direct);
         assert!(p.trim_end().ends_with("RULE-MARKER"));
         assert!(!p.contains("## Name this session"));
     }
@@ -568,7 +558,7 @@ fn resolver_picks_the_section() {
     let mut main = session("m1");
     main.is_main = true;
     assert_eq!(resolve_self_name(&main, true), SelfName::SessionAndWorktree);
-    assert_eq!(resolve_self_name(&main, false), SelfName::Session);
+    assert_eq!(resolve_self_name(&main, false), SelfName::MainSession);
 
     let mut sibling = session("s2");
     sibling.is_main = false;
