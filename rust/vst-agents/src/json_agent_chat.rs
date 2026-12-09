@@ -1078,10 +1078,12 @@ pub async fn read_session_meta(
     let mut cli = NormalizedEventProvider::Claude;
     let mut mode_id = None;
     let mut mode_name = None;
+    let mut mode_model = None;
     if let Ok(mode) = resolve_mode(&ctx.session, registry).await {
         cli = mode.cli;
         mode_id = mode.mode_id;
         mode_name = mode.mode_name;
+        mode_model = mode.model;
     }
     let cwd = ctx.worktree.as_ref().map_or_else(
         || ctx.project.absolute_path.clone(),
@@ -1102,6 +1104,8 @@ pub async fn read_session_meta(
         model_override: ctx.session.model_override.clone(),
         cwd: Some(cwd),
         model_overridden: ctx.session.model_override.is_some(),
+        // Same resolution as `resolve_json_agent`'s seed model.
+        requested_model: ctx.session.model_override.clone().or(mode_model),
     };
     let data_dir = session_data_dir_for(ctx);
     let meta: TranscriptMeta = read_meta_from_data_dir(&data_dir, &ctx.session.id);

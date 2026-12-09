@@ -656,7 +656,7 @@ pub trait AgentPlugin: Send + Sync {
     }
 
     /// Optional extension metadata payload passed in `session/new` and `session/load`.
-    /// Enables plugins (e.g. Claude) to pass CLI-specific options (model, betas, etc.)
+    /// Enables plugins (e.g. Claude) to pass CLI-specific options (model, extra CLI args, etc.)
     /// without calling code inspecting CLI IDs (AGENTS.md Plugin Invariant).
     fn acp_meta(&self, _model: &str) -> Option<serde_json::Value> {
         None

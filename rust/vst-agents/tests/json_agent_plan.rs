@@ -552,6 +552,7 @@ async fn live_projection_equals_rebuilt_on_the_claude_fixture() {
         model_override: None,
         cwd: None,
         model_overridden: false,
+        requested_model: None,
     };
     let rebuilt = build_meta_from_transcript(&opts, &s.read_transcript())
         .plan
