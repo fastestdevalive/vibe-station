@@ -349,6 +349,19 @@ fn usage_update_maps_to_usage_event_with_window_and_usd_cost() {
 }
 
 #[test]
+fn usage_update_with_zero_size_has_no_window() {
+    use agent_client_protocol::schema::v1::UsageUpdate;
+    let ev = norm(SessionUpdate::UsageUpdate(UsageUpdate::new(5_000, 0)))
+        .expect("usage update is mapped");
+    let u = ev.usage.expect("usage set");
+    assert_eq!(u.total_tokens, 5_000);
+    assert_eq!(
+        u.context_window, None,
+        "size 0 means unknown, not a 0 window"
+    );
+}
+
+#[test]
 fn the_enrich_hook_can_replace_the_default_mapping() {
     let ev = normalize_session_update(
         &SessionUpdate::Plan(Plan::new(vec![])),
