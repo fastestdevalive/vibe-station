@@ -1,5 +1,7 @@
 # Screenshots
 
+[Agent / Coding Guidelines](../../AGENTS.md#sdlc-processes)
+
 README images: the real web UI inside a macOS-style window (traffic lights, 12px corners, shadow) on a
 gradient wallpaper. They are **generated**, not hand-captured.
 
