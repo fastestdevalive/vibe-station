@@ -107,7 +107,7 @@ jobs:
       # ── Upload artifacts ──────────────────────────────────────────────────
       - name: Upload macOS .dmg
         if: runner.os == 'macOS'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: vibe-station-${{ steps.ver.outputs.version }}-${{ steps.ver.outputs.sha }}-${{ matrix.target }}.dmg
           path: desktop/src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg
@@ -115,7 +115,7 @@ jobs:
 
       - name: Upload Linux .AppImage
         if: runner.os == 'Linux'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: vibe-station-${{ steps.ver.outputs.version }}-${{ steps.ver.outputs.sha }}-${{ matrix.target }}.AppImage
           path: desktop/src-tauri/target/${{ matrix.target }}/release/bundle/appimage/*.AppImage
@@ -123,7 +123,7 @@ jobs:
 
       - name: Upload Linux .deb
         if: runner.os == 'Linux'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: vibe-station-${{ steps.ver.outputs.version }}-${{ steps.ver.outputs.sha }}-${{ matrix.target }}.deb
           path: desktop/src-tauri/target/${{ matrix.target }}/release/bundle/deb/*.deb
