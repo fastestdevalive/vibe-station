@@ -223,7 +223,9 @@ impl JsonAgentSession {
                 .clone()
                 .or_else(|| s.requested_model.clone())
                 .or(meta.model);
-            s.usage = meta.usage;
+            let mut usage = meta.usage;
+            super::meta::forget_window_of_other_model(&mut usage, s.requested_model.as_deref());
+            s.usage = usage;
             if meta.commands.is_some() {
                 s.commands = meta.commands;
             }

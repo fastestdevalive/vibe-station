@@ -66,6 +66,7 @@ mod tests {
                 model_override: None,
                 cwd: None,
                 model_overridden: false,
+                requested_model: None,
             },
             &TranscriptMeta::default(),
         )

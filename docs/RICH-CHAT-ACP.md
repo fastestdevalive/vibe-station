@@ -466,13 +466,30 @@ new/load session.
 
 ## 8. Context window
 
-| CLI | Window | Knob exposed? | Notes |
-|---|---|---|---|
-| claude | Up to 1M via `betas: ["context-1m-2025-08-07"]` | **Passed** — `claude.rs` `acp_meta()` sends the beta and the model on `session/new` (the same `_meta` also carries `extraArgs.chrome` and `env.CLAUDE_CODE_ARTIFACT=1`, giving terminal parity for Claude-in-Chrome and claude.ai Artifacts; the adapter honours those on `session/load` too) | The adapter ranks `ANTHROPIC_MODEL` above everything else; inherited from the user's shell (e.g. `claude-sonnet-4-6`), it was re-asserted on `session/load`, so a `sonnet` mode ran 4-6 at 200k. `acp_model_env()` pins the var to the session's model (left alone when the mode has none). `_meta` is also ignored on load, so `acp_initial_config_option()` re-pins the model with `session/set_config_option` after every load, and a status event says so |
-| opencode / cursor / agy | CLI-managed | None | No ACP field exposes it |
-| codex | CLI-managed | None | No ACP field exposes it |
-| omp | CLI-managed | None | No ACP field exposes it |
-| pi | CLI-managed | None | Terminal only — no ACP |
+The meter's maximum is the window the harness applies, not the point where it
+compacts. Values below were measured live on 2026-12-27.
+
+| CLI | Window and source | Known limits |
+|---|---|---|
+| claude | The CLI's auto-compact window (`auto` is 400K on native-1M models, `[1m]` aliases included, and larger for some sessions), or the user's own (`/autocompact`, `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, settings). `usage_update.size` is the model's size, so the adapter also sends `_meta["_claude/contextWindow"]` (`null` = not known yet) for the opt-in `claudeCode.emitContextWindow`; `claude_tasks.rs` reads it. An older adapter sends none and `size` is shown | A chat saved earlier keeps its stored window until the first answer. A correction that lands after the turn updates the live meter only. `autoWindow`/`autoWindowAhead` are undocumented CLI fields. If the CLI never answers `get_context_usage`, the meter shows a token count with no maximum. A stored row that names no model (a turn on the account default) keeps its window across a model change until the next answer. API-key logins are untested |
+| codex | `usage_update.size` (258400 on 0.178.0); follows `model_context_window`, not `model_auto_compact_token_limit` (a compaction point) | |
+| opencode | `usage_update.size` | |
+| omp | `usage_update.size`; unchanged by `thresholdTokens` / `modelThresholds` overlays | It compacts at about 85%. `modelThresholds: <tokens>` acts as a smaller window that ACP does not expose |
+| agy | `usage_update.size` after `session/new`, `session/load` and every step (Gemini 1048576, Claude Sonnet 5.5 1000000) | Whether it compacts below that window is not known |
+| cursor | None: `cursor-agent acp` reports no usage | No meter |
+| pi | Terminal only — no ACP | No meter |
+
+Claude model selection: `claude.rs` `acp_meta()` forwards the model verbatim on
+`session/new` and sends no `betas` (current models have 1M without it; Opus /
+Sonnet 4.6 users choose `[1m]`). The same `_meta` carries `extraArgs.chrome` and
+`env.CLAUDE_CODE_ARTIFACT=1`, giving terminal parity for Claude-in-Chrome and
+claude.ai Artifacts; the adapter honours those on `session/load` too. The adapter
+ranks `ANTHROPIC_MODEL` above everything else; inherited from the user's shell
+(e.g. `claude-sonnet-4-6`), it was re-asserted on `session/load`, so a `sonnet`
+mode ran 4-6 at 200k. `acp_model_env()` pins the var to the session's model (left
+alone when the mode has none). `_meta` is also ignored on load, so
+`acp_initial_config_option()` re-pins the model with `session/set_config_option`
+after every load, and a status event says so.
 
 Update sections 5–8 when a CLI ships a new ACP version or the daemon wires a
 new capability.

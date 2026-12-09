@@ -23,18 +23,18 @@
 
 [claude]
 repo     = "git@github.com:fastestdevalive/claude-agent-acp.git"
-rev      = "f58fc63c1fa50e6b1c25a35e4e1d094718e4a7d3"
-release  = "https://github.com/fastestdevalive/vibe-station-acp-binaries/releases/download/claude-acp-f58fc63"
+rev      = "59348a20f68ac7dd5b9ac8d68f2368beeed85ea3"
+release  = "https://github.com/fastestdevalive/vibe-station-acp-binaries/releases/download/claude-acp-59348a2"
 manifest = "rust/Cargo.toml"
 package  = "claude-agent-acp-rs"
 bin      = "claude-agent-acp-rs"
 upstream = "0.94.0"
 profile  = "opt-level=s lto=true strip=true codegen-units=1"
-sha256.aarch64-apple-darwin = "de1c325563150c6643ad9c5248c71dd880f8808231f5cd64bca3f66ee2896394"
-sha256.aarch64-unknown-linux-gnu = "bf58936664991baf7e461f7cbaa043b4003f512f60f8b8b1d2aabd3b5775e46c"
-sha256.aarch64-unknown-linux-musl = "f9fe17890340132778460bd6a6e84f2b376c5072a628ec4e81535d00d6d96722"
-sha256.x86_64-unknown-linux-gnu = "2a8bac8385ea07bf48880da318e83a211124f7d9d501d107fde4efbe892d1bc3"
-sha256.x86_64-unknown-linux-musl = "7ad37c1f1710826a91adac3a59c18d731c95efd05148fe0848d8e4a66db89f7f"
+sha256.aarch64-apple-darwin = "919726fb93924153186f69fa2bd93a49f441ff5c0a9bf6bb52a710e4e4bda058"
+sha256.aarch64-unknown-linux-gnu = "c7d06ce94330b23afce91ad90e082ac673c0645539942c8924dd9ac877d9c27d"
+sha256.aarch64-unknown-linux-musl = "aef669189d293b6a64458e4d1c5cda6648e2315e0f9dbd3735ae615928b5fbda"
+sha256.x86_64-unknown-linux-gnu = "c399eed654d3f4797d2cda5ed2a9c3022a2f33f7ce0bc235c9678a2b5c620983"
+sha256.x86_64-unknown-linux-musl = "d83ea4e77a7aa2d36bc221d02785a0d03ed653ddc962aa22d6dc3174ae7c9ecc"
 
 [codex]
 repo     = "git@github.com:fastestdevalive/codex-acp.git"

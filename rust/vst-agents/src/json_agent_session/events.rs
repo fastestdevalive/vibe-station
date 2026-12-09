@@ -89,8 +89,39 @@ impl JsonAgentSession {
     pub(super) fn merge_usage_into_state(&self, ev: &mut NormalizedEvent) {
         let mut usage = ev.usage.clone();
         let mut s = self.0.state.lock().unwrap();
+        let is_fill = s.usage_is_fill;
+        // A fill snapshot has no breakdown; the end-of-turn totals arrive as
+        // `Usage` too (acp_run_turn.rs), so the kind alone does not tell. Read
+        // before a breakdown is copied in below.
+        let snapshot = ev.kind == NormalizedEventKind::Usage
+            && usage.as_ref().is_some_and(|u| {
+                u.input_tokens == 0
+                    && u.output_tokens == 0
+                    && u.cache_read_tokens == 0
+                    && u.cache_create_tokens == 0
+            });
+        let mut protected = false;
         if let (Some(new), Some(old)) = (usage.as_mut(), s.usage.as_ref()) {
-            if new.context_window.is_none() && old.context_window.is_some() {
+            // A repeat of the same fill without a breakdown (e.g. a corrected
+            // window) must not wipe the counts already recorded.
+            if new.total_tokens == old.total_tokens
+                && new.input_tokens == 0
+                && new.output_tokens == 0
+                && new.cache_read_tokens == 0
+                && new.cache_create_tokens == 0
+            {
+                new.input_tokens = old.input_tokens;
+                new.output_tokens = old.output_tokens;
+                new.cache_read_tokens = old.cache_read_tokens;
+                new.cache_create_tokens = old.cache_create_tokens;
+                new.model.clone_from(&old.model);
+            }
+            // A snapshot with no window (not known yet) still carries the
+            // current fill; only an end-of-turn total is inflated.
+            protected = !snapshot
+                && new.context_window.is_none()
+                && (old.context_window.is_some() || is_fill);
+            if protected {
                 if old.total_tokens > 0 {
                     // A real mid-turn window snapshot exists. The
                     // end-of-turn `totalTokens` is accumulated across ALL
@@ -105,6 +136,8 @@ impl JsonAgentSession {
                 // old.total_tokens == 0 (compaction/zero snapshot): don't
                 // pair the end-of-turn total with a window it wasn't
                 // measured against — skip window inheritance entirely.
+                // No fill was kept, so the stored total is not one.
+                protected = old.total_tokens > 0;
             } else {
                 // No window conflict — safely inherit window/cost from the
                 // stored snapshot.
@@ -113,6 +146,7 @@ impl JsonAgentSession {
             }
         }
         s.usage = usage.clone();
+        s.usage_is_fill = snapshot || protected;
         // The merged usage (with context_window/cost preserved) must be
         // what gets persisted and broadcast — otherwise the restart
         // paths (build_meta_from_transcript, TranscriptStore::last_meta)
