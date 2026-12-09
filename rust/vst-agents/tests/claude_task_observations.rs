@@ -529,3 +529,35 @@ fn enrich_hook_stamps_stamped_plan_and_skips_unstamped_plan() {
         "an unstamped (top-level) plan keeps no parent"
     );
 }
+
+#[test]
+fn enrich_hook_reads_the_applied_context_window() {
+    use agent_client_protocol::schema::v1::SessionUpdate;
+    let base = NormalizedEvent {
+        usage: Some(vst_types::UsageInfo {
+            context_window: Some(1_000_000),
+            ..Default::default()
+        }),
+        ..NormalizedEvent::default()
+    };
+    let window_of = |meta: Value| {
+        let update: SessionUpdate = serde_json::from_value(serde_json::json!({
+            "sessionUpdate": "usage_update", "used": 1, "size": 1_000_000, "_meta": meta
+        }))
+        .expect("usage update");
+        let out = claude_enrich_hook()(&update, &base).unwrap_or_else(|| base.clone());
+        out.usage.expect("usage").context_window
+    };
+    let key = "_claude/contextWindow";
+    assert_eq!(
+        window_of(serde_json::json!({ key: 400_000 })),
+        Some(400_000)
+    );
+    assert_eq!(window_of(serde_json::json!({ key: null })), None);
+    assert_eq!(window_of(serde_json::json!({})), Some(1_000_000));
+    assert_eq!(
+        window_of(serde_json::json!({ key: "400000" })),
+        Some(1_000_000)
+    );
+    assert_eq!(window_of(serde_json::json!({ key: 0 })), Some(1_000_000));
+}

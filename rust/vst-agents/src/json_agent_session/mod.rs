@@ -256,6 +256,9 @@ pub(super) struct State {
     pub(super) last_unrecovered_model: Option<String>,
     pub(super) out_of_band_turn_id: Option<String>,
     pub(super) out_of_band_last_at_ms: u64,
+    /// `usage.total_tokens` is the context fill (a snapshot, or one kept over
+    /// an end-of-turn total), even while the window is unknown.
+    pub(super) usage_is_fill: bool,
     /// Last enqueue / turn end / autonomous event / connection start (see `idle_reaper.rs`).
     pub(super) last_busy_at: std::time::Instant,
 
@@ -478,7 +481,14 @@ impl JsonAgentSession {
         }
 
         let commands = meta_tail.commands.clone();
-        let usage = meta_tail.usage.clone();
+        let mut usage = meta_tail.usage.clone();
+        meta::forget_window_of_other_model(
+            &mut usage,
+            opts.session
+                .model_override
+                .as_deref()
+                .or(opts.model.as_deref()),
+        );
         let plan = meta_tail.plan.clone();
 
         let (drain_tx, _) = watch::channel(true); // true = idle initially
@@ -519,6 +529,7 @@ impl JsonAgentSession {
             last_unrecovered_model: None,
             out_of_band_turn_id: None,
             out_of_band_last_at_ms: 0,
+            usage_is_fill: false,
             last_busy_at: std::time::Instant::now(),
             last_written: initial_lifecycle,
             last_written_reason: initial_reason,
@@ -747,6 +758,12 @@ impl JsonAgentSession {
             s.model = requested;
             if changed {
                 s.model_generation += 1;
+                // The old model's window must not be re-attached to the new
+                // model's window-less usage (`merge_usage_into_state`); token
+                // counts stay until the new connection reports.
+                if let Some(u) = s.usage.as_mut() {
+                    u.context_window = None;
+                }
                 s.connection.take()
             } else {
                 None
@@ -1006,6 +1023,8 @@ impl JsonAgentSession {
                 s.model = model;
             }
             if usage.is_some() {
+                let mut usage = usage;
+                meta::forget_window_of_other_model(&mut usage, s.requested_model.as_deref());
                 s.usage = usage;
             }
             if commands.is_some() {

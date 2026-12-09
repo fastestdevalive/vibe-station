@@ -130,7 +130,7 @@ class Client {
 }
 
 const CAPS = { fs: { readTextFile: true, writeTextFile: true }, terminal: true };
-const vstMeta = (model) => ({ claudeCode: { options: { betas: ["context-1m-2025-08-07"], extraArgs: { chrome: null }, env: { CLAUDE_CODE_ARTIFACT: "1" }, ...(model ? { model } : {}) } } });
+const vstMeta = (model) => ({ claudeCode: { emitContextWindow: true, options: { extraArgs: { chrome: null }, env: { CLAUDE_CODE_ARTIFACT: "1" }, ...(model ? { model } : {}) } } });
 const text = (t) => [{ type: "text", text: t }];
 
 async function open(cwd, { policy, load, model = MODEL, meta = true } = {}) {

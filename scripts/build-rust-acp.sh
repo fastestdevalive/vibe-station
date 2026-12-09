@@ -151,7 +151,7 @@ if [[ "$CAN_RUN" == 0 ]]; then
   echo "==> $NAME-acp version not checked (foreign target $TRIPLE)" >&2
 else
   if [[ "$DOCKER" == 1 ]]; then
-    VER="$(docker run --rm --platform "linux/$ARCH" -v "$BIN:/x:ro" rust:1-bookworm /x --version 2>&1 | head -n1)" || true
+    VER="$(docker run --rm --platform "linux/$ARCH" -v "$BIN:/x:ro" rust:1-bookworm /x --version | head -n1)" || true
   else
     VER="$("$BIN" --version 2>&1 | head -n1)" || true
   fi

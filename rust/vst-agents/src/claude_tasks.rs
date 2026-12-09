@@ -71,10 +71,23 @@ const ID_MARKER: &str = "running in background with id:";
 const PATH_MARKER: &str = "output is being written to:";
 
 /// Enrich hook copying `_meta.claudeCode.parentToolUseId` (tool calls, plans,
-/// message and thought chunks) onto `parent_tool_use_id`. Touches nothing else (in particular not `tool_name`).
+/// message and thought chunks) onto `parent_tool_use_id`, and the applied
+/// context window of a `usage_update` onto `usage.context_window`. Touches
+/// nothing else (in particular not `tool_name`).
 #[must_use]
 pub fn claude_enrich_hook() -> Arc<AcpEnrichHook> {
     Arc::new(|update: &SessionUpdate, ev: &NormalizedEvent| {
+        if let SessionUpdate::UsageUpdate(u) = update {
+            // `size` is the model's size; this is the window Claude Code applies.
+            // `null` = not known yet; absent or malformed = keep `size`.
+            let window = match u.meta.as_ref()?.get("_claude/contextWindow")? {
+                Value::Null => None,
+                v => Some(v.as_i64().filter(|n| *n > 0)?),
+            };
+            let mut enriched = ev.clone();
+            enriched.usage.as_mut()?.context_window = window;
+            return Some(enriched);
+        }
         let meta = match update {
             SessionUpdate::ToolCall(c) => c.meta.as_ref(),
             SessionUpdate::ToolCallUpdate(u) => u.meta.as_ref(),
