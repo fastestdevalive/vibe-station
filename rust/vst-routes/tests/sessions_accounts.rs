@@ -961,6 +961,7 @@ fn worktree_routes(store: &StoreHandle, accounts: Option<AccountsHandle>) -> Wor
         Arc::new(JsonAgentRegistry::new()),
         vst_proc::test_support::isolated_tmux(),
         3999,
+        Arc::new(vst_scm::Multi::with_providers(Vec::new())),
     )
     .with_accounts(accounts)
 }

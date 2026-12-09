@@ -79,6 +79,8 @@ RUN npm install -g @openai/codex@0.163.0 @mariozechner/pi-coding-agent@0.73.1
 # the version); extracted to /opt like the installer's versions/<ver>/ dir, since
 # its launcher resolves its bundled node + chunk files relative to its realpath.
 # Cursor publishes no checksum, so these sha256s were computed on download.
+# gh/glab are NOT pinned here — forward GITHUB_TOKEN / GITLAB_TOKEN from the host
+# (docker-compose.dev.yml) and install the forge CLI in the container when needed.
 RUN set -eu; \
   case "${TARGETARCH:-amd64}" in \
     arm64) oc_asset=opencode-linux-arm64.tar.gz; \

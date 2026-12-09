@@ -49,6 +49,7 @@ fn base_row() -> SessionRow {
         pr_error: None,
         pr_error_kind: None,
         pr_stale_since: None,
+        pr_provider: None,
         account_id: None,
         last_activity_at: None,
         last_line: None,
@@ -292,6 +293,33 @@ fn pr_stale_since_round_trips_through_row() {
 }
 
 #[test]
+fn pr_provider_round_trips_through_row() {
+    let mut row = base_row();
+    row.state = "working".into();
+    row.pr_state = Some("open".into());
+    row.pr_checked_at = Some("2024-01-03T00:00:00.000Z".into());
+    row.pr_provider = Some("gitlab".into());
+    let session = row_to_session(&row);
+    assert_eq!(
+        session.pr.clone().unwrap().provider,
+        Some(vst_types::ForgeProvider::Gitlab)
+    );
+    let back = session_to_row(&session, "proj-1", None);
+    assert_eq!(back.pr_provider.as_deref(), Some("gitlab"));
+}
+
+#[test]
+fn old_row_without_pr_provider_reads_none() {
+    let mut row = base_row();
+    row.state = "working".into();
+    row.pr_state = Some("open".into());
+    row.pr_checked_at = Some("2024-01-03T00:00:00.000Z".into());
+    assert!(row.pr_provider.is_none());
+    let session = row_to_session(&row);
+    assert!(session.pr.unwrap().provider.is_none());
+}
+
+#[test]
 fn old_row_without_pr_stale_since_reads_none() {
     let mut row = base_row();
     row.state = "working".into();
@@ -370,6 +398,7 @@ fn session_to_row_writes_pr_branch_null_when_absent() {
             error_kind: None,
             pr_branch: Some("feature-x".into()),
             stale_since: None,
+            provider: None,
         }),
         last_activity_at: None,
         last_line: None,

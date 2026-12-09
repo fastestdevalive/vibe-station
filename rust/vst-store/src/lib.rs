@@ -46,8 +46,8 @@ use rusqlite::{params, Connection, OptionalExtension};
 use vst_types::{ProjectRecord, SessionLifecycle, SessionRecord, WorktreeRecord};
 
 use crate::row_mappers::{
-    pr_error_kind_str, project_to_row, row_to_project, row_to_session, row_to_worktree,
-    session_to_row, worktree_to_row, ProjectRow, SessionRow, WorktreeRow,
+    forge_provider_str, pr_error_kind_str, project_to_row, row_to_project, row_to_session,
+    row_to_worktree, session_to_row, worktree_to_row, ProjectRow, SessionRow, WorktreeRow,
 };
 use crate::schema::ensure_schema;
 
@@ -459,7 +459,7 @@ impl StoreHandle {
         tokio::task::spawn_blocking(move || -> StoreResult<bool> {
             let conn = inner.conn.lock().unwrap();
             let changes = conn.execute(
-                "UPDATE sessions SET prState = ?1, prNumber = ?2, prUrl = ?3, prCheckedAt = ?4, prBranch = ?5, prError = ?6, prErrorKind = ?7, prStaleSince = ?8 WHERE id = ?9",
+                "UPDATE sessions SET prState = ?1, prNumber = ?2, prUrl = ?3, prCheckedAt = ?4, prBranch = ?5, prError = ?6, prErrorKind = ?7, prStaleSince = ?8, prProvider = ?9 WHERE id = ?10",
                 params![
                     pr_state_str(pr.state),
                     pr.number,
@@ -469,6 +469,7 @@ impl StoreHandle {
                     pr.error,
                     pr.error_kind.map(pr_error_kind_str),
                     pr.stale_since,
+                    pr.provider.map(forge_provider_str),
                     session_id
                 ],
             )?;
@@ -589,7 +590,7 @@ fn pr_state_str(s: vst_types::PrState) -> &'static str {
 
 // --- SQL helpers (all invoked from within spawn_blocking) ---
 
-const SESSION_COLS: &str = "id, worktreeId, projectId, isMain, sortOrder, type, modeId, name, nameSource, tmuxName, useTmux, channel, state, reason, lastTransitionAt, transcriptKind, transcriptPath, agentChatId, acpSessionId, modelOverride, pinnedAt, initialPrompt, archivedAt, handoffSummary, draftPrompt, draftConfig, spawnedFrom, supersededBy, prState, prNumber, prUrl, prCheckedAt, prBranch, prError, prErrorKind, modeIcon, lastActivityAt, lastLine, lastToolName, lastToolDetail, handoffCarryOver, prStaleSince, accountId";
+const SESSION_COLS: &str = "id, worktreeId, projectId, isMain, sortOrder, type, modeId, name, nameSource, tmuxName, useTmux, channel, state, reason, lastTransitionAt, transcriptKind, transcriptPath, agentChatId, acpSessionId, modelOverride, pinnedAt, initialPrompt, archivedAt, handoffSummary, draftPrompt, draftConfig, spawnedFrom, supersededBy, prState, prNumber, prUrl, prCheckedAt, prBranch, prError, prErrorKind, modeIcon, lastActivityAt, lastLine, lastToolName, lastToolDetail, handoffCarryOver, prStaleSince, accountId, prProvider";
 
 fn session_from_row(r: &rusqlite::Row) -> rusqlite::Result<SessionRow> {
     Ok(SessionRow {
@@ -636,6 +637,7 @@ fn session_from_row(r: &rusqlite::Row) -> rusqlite::Result<SessionRow> {
         handoff_carry_over: r.get(40)?,
         pr_stale_since: r.get(41)?,
         account_id: r.get(42)?,
+        pr_provider: r.get(43)?,
     })
 }
 
@@ -890,8 +892,8 @@ fn insert_session(
         }
     }
     conn.execute(
-        "INSERT INTO sessions (id, worktreeId, projectId, isMain, sortOrder, type, modeId, name, nameSource, tmuxName, useTmux, channel, state, reason, lastTransitionAt, transcriptKind, transcriptPath, agentChatId, acpSessionId, modelOverride, pinnedAt, initialPrompt, archivedAt, handoffSummary, spawnedFrom, supersededBy, prState, prNumber, prUrl, prCheckedAt, prBranch, prError, prErrorKind, draftPrompt, draftConfig, modeIcon, lastActivityAt, lastLine, lastToolName, lastToolDetail, handoffCarryOver, prStaleSince, accountId)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40, ?41, ?42, ?43)",
+        "INSERT INTO sessions (id, worktreeId, projectId, isMain, sortOrder, type, modeId, name, nameSource, tmuxName, useTmux, channel, state, reason, lastTransitionAt, transcriptKind, transcriptPath, agentChatId, acpSessionId, modelOverride, pinnedAt, initialPrompt, archivedAt, handoffSummary, spawnedFrom, supersededBy, prState, prNumber, prUrl, prCheckedAt, prBranch, prError, prErrorKind, draftPrompt, draftConfig, modeIcon, lastActivityAt, lastLine, lastToolName, lastToolDetail, handoffCarryOver, prStaleSince, accountId, prProvider)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40, ?41, ?42, ?43, ?44)",
         params![
             row.id, row.worktree_id, row.project_id, row.is_main, row.sort_order, row.r#type, row.mode_id,
             row.name, row.name_source, row.tmux_name, row.use_tmux, row.channel, row.state, row.reason,
@@ -901,7 +903,7 @@ fn insert_session(
             row.pr_url, row.pr_checked_at, row.pr_branch, row.pr_error, row.pr_error_kind,
             row.draft_prompt, row.draft_config, row.mode_icon, row.last_activity_at, row.last_line,
             row.last_tool_name, row.last_tool_detail, row.handoff_carry_over, row.pr_stale_since,
-            row.account_id
+            row.account_id, row.pr_provider
         ],
     )?;
     Ok(())

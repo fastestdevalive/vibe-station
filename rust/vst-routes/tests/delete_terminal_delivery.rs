@@ -188,6 +188,7 @@ async fn env() -> Env {
         registry,
         vst_proc::test_support::isolated_tmux(),
         4000,
+        Arc::new(vst_scm::Multi::with_providers(Vec::new())),
     )
     .with_terminal_delivery(td.clone());
     worktree.paths = paths;

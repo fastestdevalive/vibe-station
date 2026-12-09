@@ -13,8 +13,6 @@
 
 pub mod channel;
 pub mod cloudflared;
-pub mod github;
-pub mod github_auth;
 pub mod handoff;
 pub mod lifecycle;
 pub mod manifest;

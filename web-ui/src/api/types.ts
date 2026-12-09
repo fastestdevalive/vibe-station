@@ -470,11 +470,15 @@ export type CreateDraftSessionBody = {
   | { target: "global"; projectId?: never; worktreeId?: never }
 );
 
+/** Forge that produced a PR/MR status. Absent on rows written before the field existed. */
+export type ForgeProvider = "github" | "gitlab";
+
 /**
  * VCS outcome axis for a session's branch (mirror of daemon `PrStatus`,
  * `daemon/src/types.ts`) — orthogonal to `SessionState` (agent-activity
  * axis). Written exclusively by the daemon's PR poller.
  */
+
 export interface PrStatus {
   state: "none" | "draft" | "open" | "merged" | "closed";
   /** Present iff a PR exists (i.e. `state !== "none"`). */
@@ -500,6 +504,8 @@ export interface PrStatus {
    * Absent means the value is fresh.
    */
   staleSince?: string;
+  /** Forge that owns this status. Absent on older rows. */
+  provider?: ForgeProvider;
 }
 
 export type PrErrorKind =
@@ -2481,6 +2487,8 @@ export interface PrInfo {
   merged: boolean;
   draft: boolean;
   author: string | null;
+  /** Forge that served this lookup. Absent when an older daemon answered. */
+  provider?: ForgeProvider;
 }
 
 /** Mirrors daemon `PrLookupResult` (`daemon/src/services/github.ts`) — the

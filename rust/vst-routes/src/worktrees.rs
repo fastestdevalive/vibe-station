@@ -27,6 +27,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use tokio::process::Command;
 
@@ -54,14 +55,13 @@ use vst_git::worktree_service::{
 };
 use vst_git::DirectPtyRegistry;
 use vst_lifecycle::channel::resolve_channel;
-use vst_lifecycle::github::{
-    classify_remote, fetch_all, get_remote_url, AccountMergedOutcome, Query, RemoteClass,
-};
-use vst_lifecycle::github_auth::{AccountCache, AccountsOutcome};
-use vst_lifecycle::pr_poller::AccountSource;
 use vst_proc::pty::PtyHandle;
 use vst_proc::resolve_use_tmux::resolve_use_tmux;
 use vst_proc::tmux::Tmux;
+use vst_scm::{
+    get_remote_url, pr_error_message, AccountMergedOutcome, Multi, PollBatchOutcome, RemoteClass,
+    RemoteProbeError,
+};
 use vst_store::{StoreError, StoreHandle};
 use vst_types::artifacts::ScopeKey;
 use vst_types::domain::{
@@ -518,15 +518,7 @@ pub struct WorktreeRoutes {
     /// so jobs stop and held comments are restored (`None` in tests that never
     /// schedule into a Terminal agent).
     pub terminal_delivery: Option<vst_review::TerminalDeliveryHandle>,
-    /// GitHub API base for the ad-hoc `GET /worktrees/:id/pr` lookup. Tests
-    /// point this at `mockito`; production keeps the default.
-    pub github_base: String,
-    /// TTL cache for the route's credential resolution — the poller has its
-    /// own; this one only keeps `gh` execs down for repeated panel refreshes.
-    pub account_cache: Arc<AccountCache>,
-    /// Credential source. Production uses [`vst_lifecycle::pr_poller::default_account_source`];
-    /// tests inject a fake so no real `gh` runs.
-    pub account_source: AccountSource,
+    scm: Arc<Multi>,
     /// Injected diffstat snapshot supplier (GET /worktrees/diffstats).
     pub diffstats_fn: Option<DiffStatsSnapshotFn>,
     /// The accounts registry (multi-account, Decision 11). `None` = every
@@ -548,6 +540,7 @@ impl WorktreeRoutes {
         json_registry: Arc<JsonAgentRegistry<JsonAgentSession>>,
         tmux: Tmux,
         daemon_port: u16,
+        scm: Arc<Multi>,
     ) -> Self {
         let file_list = Arc::new(FileList::new());
         Self {
@@ -563,9 +556,7 @@ impl WorktreeRoutes {
             paths: Paths::default(),
             artifacts: None,
             terminal_delivery: None,
-            github_base: vst_lifecycle::pr_poller::GITHUB_API_BASE.to_string(),
-            account_cache: Arc::new(AccountCache::default()),
-            account_source: vst_lifecycle::pr_poller::default_account_source(),
+            scm,
             diffstats_fn: None,
             accounts: None,
         }
@@ -585,27 +576,6 @@ impl WorktreeRoutes {
 
     pub fn with_artifacts(mut self, artifacts: vst_artifacts::ArtifactsHandle) -> Self {
         self.artifacts = Some(artifacts);
-        self
-    }
-
-    /// Point the ad-hoc PR lookup at a different GitHub API base (tests).
-    #[must_use]
-    pub fn with_github_base(mut self, base: impl Into<String>) -> Self {
-        self.github_base = base.into();
-        self
-    }
-
-    /// Share an account cache (tests can prime it to avoid real `gh` execs).
-    #[must_use]
-    pub fn with_account_cache(mut self, cache: Arc<AccountCache>) -> Self {
-        self.account_cache = cache;
-        self
-    }
-
-    /// Replace the credential source (tests).
-    #[must_use]
-    pub fn with_account_source(mut self, source: AccountSource) -> Self {
-        self.account_source = source;
         self
     }
 
@@ -2300,11 +2270,8 @@ impl WorktreeRoutes {
     }
 
     // --- 18. GET /worktrees/:id/pr ---
-    //
-    // Ad-hoc lookup for one worktree's branch. The PR poller (vst-lifecycle)
-    // is the sole writer of `session.pr`; this route only answers "what does
-    // GitHub say right now", classified exactly like the poller does
-    // (Decision 3 + Decision 9), so the two never disagree on a state name.
+
+    /// Read PR/MR status for this branch without writing the poller's state.
     pub async fn pr(&self, wt_id: &str) -> Result<PrLookupResult, WorktreeRouteError> {
         let project = self.find_project_for_worktree(wt_id).await?;
         let worktree = project
@@ -2315,55 +2282,58 @@ impl WorktreeRoutes {
 
         let remote_url = match get_remote_url(Path::new(&project.absolute_path)).await {
             Ok(url) => url,
-            Err(_) => return Ok(PrLookupResult::NotGithub),
+            Err(RemoteProbeError::Git(_)) => return Ok(PrLookupResult::NotGithub),
+            Err(RemoteProbeError::Probe(message)) => {
+                return Err(WorktreeRouteError::ServiceUnavailable(message))
+            }
         };
-
-        // The ssh-config read is blocking — keep it off the async worker.
-        let class = tokio::task::spawn_blocking(move || classify_remote(&remote_url))
+        let scm = self.scm.clone();
+        let remote = match tokio::task::spawn_blocking(move || scm.classify(&remote_url))
             .await
-            .unwrap_or(RemoteClass::NotGithub);
-        let remote = match class {
-            RemoteClass::Github(remote) => remote,
-            RemoteClass::Unsupported { host } => {
+            .unwrap_or(RemoteClass::Transient)
+        {
+            RemoteClass::Known(remote) => remote,
+            RemoteClass::Unsupported { host, reason } => {
                 return Ok(PrLookupResult::Error {
                     reason: PrErrorReason::Api,
-                    message: format!("unsupported GitHub host: {host}"),
+                    message: format!("unsupported forge host {host}: {reason}"),
                     retry_after_ms: None,
                 });
             }
-            RemoteClass::NotGithub => return Ok(PrLookupResult::NotGithub),
-            // `classify_remote` never yields this; it exists for the poller's
-            // remote probe. Kept for exhaustiveness.
+            RemoteClass::Unknown => return Ok(PrLookupResult::NotGithub),
             RemoteClass::Transient => {
                 return Err(WorktreeRouteError::ServiceUnavailable(
-                    "git remote probe failed".to_string(),
+                    "git remote probe failed".into(),
                 ));
             }
         };
-
-        let accounts = match self.resolve_github_accounts().await {
-            AccountsOutcome::Accounts(accounts) => accounts,
-            AccountsOutcome::NoCredentials => return Ok(PrLookupResult::NoCredentials),
-            AccountsOutcome::Transient(message) => {
+        let kind = remote.provider;
+        let provider = self.scm.provider(kind).ok_or_else(|| {
+            WorktreeRouteError::ServiceUnavailable(format!("{kind} provider unavailable"))
+        })?;
+        provider.invalidate_if_no_credentials();
+        let key = remote.query_key(&worktree.branch);
+        let deadline = tokio::time::Instant::now()
+            + Duration::from_secs(vst_lifecycle::pr_poller::PR_FETCH_BUDGET_SECS);
+        let mut merged = match provider
+            .poll(vec![(remote, worktree.branch.clone())], deadline)
+            .await
+        {
+            PollBatchOutcome::Merged(merged) => merged,
+            PollBatchOutcome::NoCredentials => return Ok(PrLookupResult::NoCredentials),
+            PollBatchOutcome::Transient(message) => {
                 return Err(WorktreeRouteError::ServiceUnavailable(format!(
-                    "GitHub credentials unavailable: {message}"
+                    "{kind}: {message}"
                 )));
             }
         };
 
-        let query = Query::new(remote.owner, remote.repo, worktree.branch.clone());
-        let merged = fetch_all(&self.github_base, &accounts, std::slice::from_ref(&query)).await;
-        let outcome = merged
-            .get(&query.key())
-            .cloned()
-            .unwrap_or(AccountMergedOutcome::NotVisible);
-
-        match outcome {
-            AccountMergedOutcome::Pr(data) => Ok(PrLookupResult::Pr {
+        match merged.remove(&key) {
+            Some(AccountMergedOutcome::Pr(data)) => Ok(PrLookupResult::Pr {
                 pr: PrInfo {
                     number: data.number,
-                    url: data.url.clone(),
-                    title: data.title.clone(),
+                    url: data.url,
+                    title: data.title,
                     state: if data.state == "open" {
                         PrInfoState::Open
                     } else {
@@ -2372,41 +2342,29 @@ impl WorktreeRoutes {
                     merged: data.merged,
                     draft: data.draft,
                     author: None,
+                    provider: Some(kind.into()),
                 },
             }),
-            AccountMergedOutcome::NoPr => Ok(PrLookupResult::NoPr),
-            AccountMergedOutcome::NotVisible => Ok(PrLookupResult::Error {
+            Some(AccountMergedOutcome::NoPr) => Ok(PrLookupResult::NoPr),
+            Some(outcome @ AccountMergedOutcome::NotVisible) => Ok(PrLookupResult::Error {
                 reason: PrErrorReason::Api,
-                message: "repo not visible to any GitHub account".to_string(),
+                message: pr_error_message(kind, &outcome),
                 retry_after_ms: None,
             }),
-            AccountMergedOutcome::Auth => Ok(PrLookupResult::Error {
+            Some(outcome @ AccountMergedOutcome::Auth) => Ok(PrLookupResult::Error {
                 reason: PrErrorReason::Auth,
-                message: "GitHub token lacks the 'repo' scope".to_string(),
+                message: pr_error_message(kind, &outcome),
                 retry_after_ms: None,
             }),
-            AccountMergedOutcome::Unauthorized => {
-                self.account_cache.invalidate();
+            Some(AccountMergedOutcome::NoCredentials | AccountMergedOutcome::Unauthorized) => {
                 Ok(PrLookupResult::NoCredentials)
             }
-            AccountMergedOutcome::Transient => Err(WorktreeRouteError::ServiceUnavailable(
-                "GitHub API request failed transiently".to_string(),
-            )),
+            Some(AccountMergedOutcome::Transient) | None => {
+                Err(WorktreeRouteError::ServiceUnavailable(format!(
+                    "{kind} API request failed transiently"
+                )))
+            }
         }
-    }
-
-    /// Resolve GitHub credentials through a TTL cache, so a user clicking
-    /// Refresh repeatedly doesn't spawn `gh` each time.
-    async fn resolve_github_accounts(&self) -> AccountsOutcome {
-        let now = tokio::time::Instant::now();
-        // A user click re-checks a cached "signed out" (one `gh` exec is fine).
-        self.account_cache.invalidate_if_no_credentials();
-        if let Some(cached) = self.account_cache.get(now) {
-            return cached;
-        }
-        let outcome = (self.account_source)().await;
-        self.account_cache.put(now, outcome.clone());
-        outcome
     }
 
     /// Whether `wt_id` names an existing worktree (used by the focus route).
@@ -2717,7 +2675,11 @@ impl WorktreeRoutes {
         let mut cmd = Command::new("git");
         cmd.args(["fetch", "origin", base_branch])
             .current_dir(repo_path)
-            .env("GIT_TERMINAL_PROMPT", "0");
+            .env("GIT_TERMINAL_PROMPT", "0")
+            // Forge API tokens are not git credentials: do not let git (or a
+            // credential helper) inherit and forward them to the git remote.
+            .env_remove("GITLAB_TOKEN")
+            .env_remove("VST_GITLAB_TOKEN");
         let _ = cmd.output().await;
         Ok(())
     }

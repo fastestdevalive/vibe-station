@@ -154,6 +154,15 @@ pub struct SessionLifecycle {
     pub last_transition_at: String,
 }
 
+/// Forge that produced a PR/MR status. Wire values are `github` / `gitlab`.
+/// Absent on rows written before the field existed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ForgeProvider {
+    Github,
+    Gitlab,
+}
+
 /// VCS-outcome axis for a session's branch — orthogonal to `LifecycleState`.
 /// Mirrors `PrStatus` in types.ts.
 #[skip_serializing_none]
@@ -171,12 +180,16 @@ pub struct PrStatus {
     pub error: Option<String>,
     /// Categorized error kind for PR status failures.
     pub error_kind: Option<PrErrorKind>,
-    /// The branch `prPoller` queried GitHub for (D20).
+    /// The branch `prPoller` queried the forge for (D20).
     pub pr_branch: Option<String>,
     /// ISO8601 — set when the shown value went stale (the poller failed
     /// transiently and kept the last-known value). Absent means fresh.
     #[serde(default)]
     pub stale_since: Option<String>,
+    /// Forge that owns this status. Absent on older rows; the UI may then
+    /// fall back to the request URL.
+    #[serde(default)]
+    pub provider: Option<ForgeProvider>,
 }
 
 /// The `state` discriminator of `PrStatus`.

@@ -68,7 +68,7 @@ function baseName(path: string): string {
  * `vcsCacheStore`; per-sha file lists are cached there too. Submodules have ONE fetch owner (`useSubmodules`) and
  * their expansion state lives here (`useSubmoduleCommits`) so it survives open/Back.
  */
-export function VcsPanel({ api, worktreeId, baseBranch, scope = "worktree", prStatus = null }: VcsPanelProps) {
+export function VcsPanel({ api, worktreeId, baseBranch, branch, scope = "worktree", prStatus = null }: VcsPanelProps) {
   const isProject = scope === "project";
   const selected = useWorkspaceStore((s) => s.vcsSelectedCommitByWorktree[worktreeId] ?? null);
   const setSelectedCommitStore = useWorkspaceStore((s) => s.setVcsSelectedCommit);
@@ -291,6 +291,7 @@ export function VcsPanel({ api, worktreeId, baseBranch, scope = "worktree", prSt
               api,
               id: worktreeId,
               scope,
+              branch,
               baseBranch,
               prStatus,
               onOpen: (nextSha) => openCommit(nextSha),

@@ -357,6 +357,8 @@ pub enum PrLookupResult {
     Pr { pr: PrInfo },
     #[serde(rename = "no_pr")]
     NoPr,
+    /// `not_github` wire value kept for compatibility; means the remote is
+    /// not on any supported forge (GitHub or GitLab).
     #[serde(rename = "not_github")]
     NotGithub,
     #[serde(rename = "no_credentials")]
@@ -380,6 +382,9 @@ pub struct PrInfo {
     pub merged: bool,
     pub draft: bool,
     pub author: Option<String>,
+    /// Forge that served this lookup. Absent when an older daemon answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<crate::ForgeProvider>,
 }
 
 /// `PrInfo.state`.

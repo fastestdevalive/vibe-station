@@ -1,0 +1,48 @@
+feature: gitlab-scm
+worktree: /home/parth/Desktop/code/vibe-station
+master:
+  prd: complete
+  plan: complete
+current_subfeature: root
+subfeatures:
+  - id: root
+    origin: planned
+    mode: done
+    last_completed: review
+    awaiting_phase: null
+    awaiting_artifact: null
+    commit: 05488119
+  - id: 05-auth-hardening
+    origin: planned
+    spawned_from: root
+    mode: done
+    last_completed: null
+    awaiting_phase: null
+    awaiting_artifact: null
+  - id: 06-sandbox-forge-parity
+    origin: planned
+    spawned_from: root
+    mode: done
+    last_completed: null
+    awaiting_phase: null
+    awaiting_artifact: null
+  - id: 07-scm-poll-adapter
+    origin: planned
+    spawned_from: root
+    mode: done
+    last_completed: "3.T3"
+    awaiting_phase: null
+    awaiting_artifact: null
+  - id: 08-doctor-forge-warn
+    origin: bug-bundle
+    spawned_from: root
+    mode: done
+    last_completed: M9
+    awaiting_phase: null
+    awaiting_artifact: null
+    commit: 67493724
+# Note (2026-12-08): commits 05488119 / 67493724 above are from the earlier
+# fork history (feat/gitlab-scm, PR #3); they are NOT ancestors of upstream
+# PR #296 (parth/review-gitlab-scm @ 78f5c79c + follow-up fixes). Sub-plans
+# 05/06/08 have no tracked plan files in this branch — only plan-07 remains.
+# Treat 'done' here as historical, and PR #296's head as the review target.
