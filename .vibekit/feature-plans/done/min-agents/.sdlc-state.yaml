@@ -7,8 +7,8 @@ current_subfeature: root
 subfeatures:
   - id: root
     origin: planned
-    mode: implementing
+    mode: done
     last_completed: "3.3"
-    awaiting_phase: implement
-    awaiting_artifact: ".vibekit/feature-plans/wip/min-agents/plan-min-agents.md"
+    awaiting_phase: null
+    awaiting_artifact: null
     phase_chain: [plan, implement]
