@@ -1,0 +1,14 @@
+feature: min-agents
+worktree: /Users/pargupta/.ao/data/worktrees/vibe-station/vibe-station-6
+master:
+  prd: skipped
+  plan: complete
+current_subfeature: root
+subfeatures:
+  - id: root
+    origin: planned
+    mode: implementing
+    last_completed: "3.3"
+    awaiting_phase: implement
+    awaiting_artifact: ".vibekit/feature-plans/wip/min-agents/plan-min-agents.md"
+    phase_chain: [plan, implement]

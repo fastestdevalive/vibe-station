@@ -1,5 +1,7 @@
 # Architecture
 
+[Agent / Coding Guidelines](../AGENTS.md)
+
 > Consolidated from the former `ARCHITECTURE.md` + `HIGH-LEVEL-DESIGN.md` +
 > `TECH-STACK.md` into one focused doc, and rewritten to match the current
 > codebase — the previous three had drifted out of date (they still
@@ -55,7 +57,7 @@ via tmux (session processes) + SQLite (metadata).
 | `rust/vst-git` | Worktree/session path helpers, worktree service, recovery-on-boot logic. |
 | `rust/vst-store` | SQLite-backed state store. |
 | `rust/vst-review` | Terminal scheduled-message delivery owner **and** the review-comments owner (depends only on `vst-types`, `vst-store`, `vst-proc`, `vst-git`, `vst-fswatch`, `vst-artifacts`; never `vst-agents`/`vst-routes`). `TerminalDeliveryHandle` runs one in-memory job per scheduled tmux row (per-session FIFO): claim by the poller sets `deliveryPhase='waiting'`, a 500 ms plugin readiness probe (Ready twice; approvals are never answered; 10 min limit from heading the queue) gates one hardened stdin-buffer bracketed paste plus Enter (`pasting`), then the row is marked sent. Failures carry a `failureKind`. Every terminal transition of a `channel='tmux'` row (sent, failed, cancelled, re-armed, gone) calls the injected `OutcomeObserver` exactly once. CLI-specific probes are injected from `vst-agents` plugins. `scheduled_messages` gained `channel`, `deliveryPhase`, `failureKind`, `commentsSnapshot`, `origin` (`schedule` default, `immediate` for part 04's sends, excluded from the strip/badge/cap). Boot recovery re-arms `waiting` schedule rows and fails `pasting` ones. | **Review comments** (`ReviewHandle`, implements `ReviewPort` + `TurnObserver` from `vst-types`): CRUD with caps and control-char stripping, composer attach leases (30 min, 60 s sweeper), anchoring (`anchor.rs`: quote + context over a per-surface corpus; `outdated` / `file_missing` / `cant_check`) and a push-only watch-driven re-anchor loop, `comments:changed` coalesced per scope. A Rich Chat send marks the comment rows `heldBy` (hidden from every reader, one transaction; rows deleted when the user row is persisted, marker cleared and a taken pin renumbered on cancel / release / restart); a schedule or Terminal send deletes the rows and keeps their snapshot with the consumer: a scheduled row's `commentsSnapshot`, or a Terminal send (`terminal.rs`: an `origin='immediate'` row inserted claimed + `waiting`, one pending per session, pasted as the Appendix A block built at fire time, restored by the delivery `OutcomeObserver` on `Failed`/`Cancelled`/`Gone`). `boot.rs` reconciles holds, claimed rows and immediate rows before `recover_orphans`. REST in `vst-daemon/src/review_routes.rs`; the web side is `web-ui/src/components/comments/` over one store, `useCommentStore`. |
-| `rust/vst-lifecycle` | 1s lifecycle poller (`session.lifecycle.state` — busy?) and 30s PR poller (`session.pr` — what happened to the branch?); deliberately separate axes, see `docs/STATUS-INDICATORS.md`. |
+| `rust/vst-lifecycle` | 1s lifecycle poller (`session.lifecycle.state` — busy?) and event-driven PR poller with a 45 s fallback (`session.pr` — what happened to the branch?); deliberately separate axes, see `docs/STATUS-INDICATORS.md`. |
 | `rust/vst-harness-limits` | Claude/Codex/Agy subscription-limit scheduler + cache: probes each vendor's own binary via `AgentPlugin::get_limits()` (injected from `vst-daemon`), pushes `limits:updated` over WS. CLI-agnostic. |
 | `rust/vst-artifacts` | Artifacts (files agents write, listed in the UI): capture intake from agent file effects and `vst artifact add`, rev counters, rate limiter, missing/moved revalidation, and the outside-root read allowlist (`is_denied`). Flow: plugin `extract_file_effects` → `ArtifactSink` (in `vst-agents`) → `vst-artifacts` → `vst-store` rows → `artifact:upserted`/`artifact:removed` WS events; REST in `vst-daemon/src/artifact_routes.rs`, content via `GET /artifacts/:id/content`. |
 | `rust/vst-fswatch` | The `notify` file watchers, extracted from `vst-ws` (which re-exports them): `FileWatcher` / `IgnoreMatcher` (a pure move) and `PathWatcher`, one bounded watcher per daemon for commented files (200 watched directories, git HEAD/index of linked worktrees; evicted directories' comments read `cant_check`). |
@@ -147,8 +149,8 @@ distributable `.app` / `.deb` / `.AppImage` — no Docker, no separate install s
 for end users.
 
 **`scripts/dev-sandbox.sh`** — runs the daemon + web UI in Docker for
-testing the backend in isolation. Mounts a host-built Rust binary in; does
-not recompile inside the container.
+testing the backend in isolation. A pinned Linux builder compiles and mounts the Rust binaries unless both executable overrides,
+`VST_RUST_DAEMON_BIN` and `VST_RUST_CLI_BIN`, are supplied.
 
 Prerequisites to build from source today: Node ≥ 20, pnpm ≥ 9, a Rust
 toolchain (now required unconditionally — the daemon and CLI are Rust),
@@ -157,12 +159,88 @@ toolchain (now required unconditionally — the daemon and CLI are Rust),
 ## Key invariants
 
 - `TerminalPane` never unmounts/remounts during UI transitions (fullscreen is
-  pure CSS).
+  pure CSS). See [Workspace layout](agent-guide/workspace-layout.md).
 - `session:open`/`session:close` per `(connection, sessionId)` are
-  serialized.
+  serialized. See [Terminal streaming and delivery](agent-guide/terminal-runtime.md).
 - Per-CLI logic lives only in the agent plugins (`rust/vst-agents`), never in
   a `match cli { ... }` at a call site — see `docs/PLUGINS.md`.
-- Outside-root reads go through exactly two gates (artifact rows, expiring LSP
-  tokens); see `AGENTS.md` "Artifacts".
+- Outside-root reads go through exactly two gates (artifact rows or workspace-scoped LSP
+  tokens). See [File previews and content boundaries](agent-guide/content-preview.md#artifacts--outside-the-root-reads-go-through-the-artifact-allowlist).
 - Lifecycle and PR are two separate status axes, written by two separate
   pollers.
+
+---
+
+## Architecture — modular, contained, boring (read before adding any feature)
+
+**Files:** `rust/*/Cargo.toml` (crate graph) · `rust/vst-daemon/src/run.rs` (wiring) · `rust/vst-agents/src/plugin.rs` · `web-ui/src/components/<area>/` · `web-ui/src/api/types.ts`
+
+### The invariant
+
+A feature should be removable or replaceable by touching one owner plus one line of wiring. These are
+defaults, not dogma: deviate for a concrete reason and record it in the PRD/plan. Bullets marked
+**(target)** describe new code; older code that predates them is not a licence to copy it, nor a mandate
+to refactor it in an unrelated PR.
+
+### Backend (Rust)
+
+- **Dependencies are one-way.** Today: `vst-types` (no I/O; serde types, `Broadcaster`, `Coalescer`, the
+  `ReviewPort`/`TurnObserver` traits) ← `vst-proc`/`vst-store`/`vst-rpc`/`vst-tasks`/`vst-fswatch` ←
+  `vst-git`/`vst-activity`/`vst-artifacts` ← `vst-review` ← `vst-agents` ← `vst-lifecycle`/`vst-ws` ←
+  `vst-lsp`/`vst-routes` ← `vst-daemon` ← `vst-cli`; `vst-ws` re-exports `vst-fswatch`; `vst-review`
+  depends only on `vst-types`, `vst-store`, `vst-proc`, `vst-git`, `vst-fswatch`, `vst-artifacts` (the
+  `vst-review -> vst-artifacts` edge is one-way); `vst-routes` and `vst-daemon` also depend on
+  `vst-review`; `vst-diffstat` (deps: `vst-git`, `vst-store`, `vst-types` only) sits beside
+  `vst-lifecycle`/`vst-ws` and is depended on only by `vst-daemon`;
+  `vst-agy-stream-acp` is a leaf crate with no `vst-*` deps, depended on only by
+  `vst-daemon` (hidden `agy-stream-acp` subcommand); `vst-accounts` (deps: `vst-types` only) sits beside
+  `vst-store` and is depended on by `vst-routes`/`vst-daemon` — `vst-agents` reaches it ONLY through the
+  `AccountPort` trait from `vst-types`; no library crate depends on `vst-routes`/`vst-daemon`. `vst-wallpapers`
+  (deps: `vst-types` only) owns the bundled wallpaper catalog, its bounded fetcher and image cache, and is
+  depended on only by `vst-daemon` (`wallpaper_routes.rs`).
+- **One feature, one owner.** A new service/domain gets its own module or crate owning its state,
+  scheduling and cache. Don't grow `vst-lifecycle` (already a grab-bag), `vst-agents` or `vst-routes`.
+- **New feature crates stay CLI-agnostic (target):** take per-CLI behaviour by injection (closure/trait
+  object built in `run.rs`) rather than adding another `vst-agents` dep edge.
+- **CLI-specific behaviour** follows [Agent plugins](PLUGINS.md). A new per-harness query is one `AgentPlugin`
+  method with a safe default, shaped like `list_models()` → `{ models, error: Option<String> }`.
+- **Routes are thin (target):** parse, call the owner, serialise. `projects.rs`/`worktrees.rs`/
+  `tailscale.rs` still spawn processes directly — don't add more.
+- **Single writer per field** — the general form of the lifecycle/PR split in "Status indicators".
+
+### Data flow & contracts
+
+- **Push, don't poll (target):** fetch on connect/reconnect, then follow `ServerEvent`s sent only on real
+  change (cf. `pr_status_equivalent`). Existing client `setInterval` polls (`useLspStatus`,
+  `useDoctorStatus`, `DashboardPanel`) predate this. The requester still uses its HTTP response (see [Draft promotion](API-CONTRACT.md#draft-promotion-post-sessionsidstart--the-http-response-must-be-self-sufficient-not-just-the-ws-broadcast)).
+- **Pollers copy `PrPollerHandle`** (`vst-lifecycle/src/pr_poller.rs`): `new(store, broadcaster)`,
+  `start(self: Arc<Self>)` from `run.rs`, in-flight guard, `MissedTickBehavior::Skip`, broadcast on change
+  only, last-known value kept on transient error.
+- **External probes are bounded** (timeout, kill-on-drop, backoff). "Unknown / unsupported / signed out"
+  are distinct visible states, never a fake `0` or blank.
+- **Wire types are hand-mirrored:** `vst-types` is the source of truth, no codegen — a REST/WS type change
+  updates `web-ui/src/api/types.ts` in the same commit.
+- **Persisted data stays readable:** new stored fields are `Option`/`#[serde(default)]`; never rename or
+  repurpose a persisted value (cf. `channel: "json"`).
+- **Vendors:** use their own binary/documented API; never read credential files/keychains, reuse tokens, or
+  edit users' CLI config. Unstable surfaces live behind one file each, parse tolerantly, have a fixture test.
+  Documented exception — **API keys typed by the user** for an API-key account are stored in a `0600` file beside
+  that account's managed folder (`<accounts root>/<cli>/<id>.key`) and injected as an env var at spawn only: never
+  returned by an API, never logged, never in argv, never in `Debug`. Credential files and keychains are still never read.
+
+### Web UI
+
+- **One folder per feature area** (`components/<area>/` + tests, hook beside it or in `hooks/`). Shared
+  shells (`Layout`, `GlobalStatusBar`, `TabsStrip`) get a mount, not feature logic.
+- **One source per piece of server state.** Read sessions/worktrees from `useServerStore` (what the
+  sidebar uses); don't keep a private fetched copy. `TabsStrip` did (`localSessions`) and tabs drifted from
+  the sidebar — it now derives its list from the store and keeps only focus side-effects. Project (direct-agent) tabs are
+  likewise derived (`projectTabIds` in `lib/sessionVisibility.ts`); there is no persisted open-tab set.
+
+### What to watch for
+
+- **"Just add it to the nearest big file"** — check the owner and dependency direction first.
+- **A second writer or second poll loop for the same data** — fold it into the existing owner.
+- **A `vst-types` change without `api/types.ts`**, or a persisted field without a serde default.
+- **Tests:** a new owner is tested at its public handle; a new route's tests mount it under `/api` (see [CLI](API-CONTRACT.md#cli--every-rest-route-lives-under-api-the-cli-must-prefix-every-path-with-it)).
+  Large features go PRD → plan (`.vibekit/feature-plans/`) first.
