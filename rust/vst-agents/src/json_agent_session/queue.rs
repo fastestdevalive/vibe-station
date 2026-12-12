@@ -185,8 +185,11 @@ impl JsonAgentSession {
         // before it takes `state`, so a push that wins `state` after it sees the
         // latch). Same pattern as `kick_drain`.
         let mut stranded: Option<(String, RestoreReason)> = None;
+        let dispatch_now;
         {
             let mut s = self.0.state.lock().unwrap();
+            // Nothing running and nothing ahead: the drain kicked below pops this turn at once.
+            dispatch_now = !s.running && s.queue.is_empty();
             if self.is_released() {
                 if let Some(r) = review.take() {
                     stranded = Some((r.hold_id, *self.0.release_reason.lock().unwrap()));
@@ -222,8 +225,19 @@ impl JsonAgentSession {
         if let Some(c) = stranded {
             self.spawn_turn_cancelled(vec![c]);
         }
-        self.emit_meta();
-        self.kick_drain();
+        if dispatch_now {
+            // No meta for a turn that is dispatched immediately. Emitting here listed it in
+            // `queued_turn_ids` (idle, position 0) until the drain popped it, and the web UI drew a
+            // "Queued" row above the composer for those few ms. The drain's own meta (`run_one_turn`
+            // sets `Thinking` with the turn popped) is the next one; emit only if no drain took it.
+            self.kick_drain();
+            if !self.0.state.lock().unwrap().running {
+                self.emit_meta();
+            }
+        } else {
+            self.emit_meta();
+            self.kick_drain();
+        }
         EnqueueResult {
             turn_id,
             queue_position,
