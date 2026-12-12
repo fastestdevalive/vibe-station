@@ -145,7 +145,7 @@ pub trait AcpTransport: Send + Sync {
     ) -> impl std::future::Future<Output = Result<InitializeOutcome, AcpTransportError>> + Send;
 
     /// `session/new` — mint a fresh ACP session rooted at `cwd`. `meta` is
-    /// the raw `_meta` extension bag (e.g. Claude Code's `options.betas`);
+    /// the raw `_meta` extension bag (e.g. Claude Code's `options.model`);
     /// left as `serde_json::Value` rather than a typed `AcpSessionMeta`
     /// struct so this trait doesn't need amending every time a plugin needs
     /// a new `_meta` field — same reasoning as the TS type's index signature.

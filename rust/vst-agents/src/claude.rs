@@ -769,8 +769,9 @@ impl AgentPlugin for ClaudePlugin {
 
     fn acp_meta(&self, model: &str) -> Option<serde_json::Value> {
         let model_for_acp = model;
+        // No `betas`: the context window is the CLI's own choice for the model
+        // (default window, or 1M for a `[1m]` alias such as `sonnet[1m]`).
         let mut options = serde_json::json!({
-            "betas": ["context-1m-2025-08-07"],
             // Parity with the terminal channel's `--chrome`; the adapter has no chrome option but
             // merges `extraArgs` into the claude CLI args (null = boolean flag).
             "extraArgs": { "chrome": null },
@@ -798,7 +799,7 @@ impl AgentPlugin for ClaudePlugin {
     /// source. Inherited from the user's shell (e.g. `claude-sonnet-4-6`), it
     /// made `session/new` report the env model while turns ran `_meta`'s,
     /// and on `session/load` the adapter re-asserted it with `setModel`, so
-    /// turns ran it (200k) instead of the mode's `sonnet` (1M). Pinning the
+    /// turns ran it instead of the mode's `sonnet`. Pinning the
     /// var to the session's model removes that source of drift. Empty = the
     /// account default: the user's own `ANTHROPIC_MODEL`, if any, is left
     /// alone, matching a terminal `claude` with no `--model`.
@@ -814,7 +815,7 @@ impl AgentPlugin for ClaudePlugin {
     /// transcript's model (or the env one, see [`Self::acp_model_env`]). An
     /// explicit `session/set_config_option {configId: "model"}` after load
     /// re-pins it (verified against adapter 0.98.0: the next turn runs the
-    /// requested model, 1M window). The reported `currentValue` can be a full
+    /// requested model). The reported `currentValue` can be a full
     /// id naming the requested alias's model, so the session layer may
     /// re-assert a model that already applies — harmless. Empty = no
     /// preference, never sent.

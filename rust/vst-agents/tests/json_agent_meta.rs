@@ -6,8 +6,8 @@
 use std::collections::BTreeMap;
 
 use vst_agents::json_agent_session::meta::{
-    assemble_meta, build_meta_from_store_meta, build_meta_from_transcript, has_real_usage,
-    MetaOptions,
+    assemble_meta, build_meta_from_store_meta, build_meta_from_transcript,
+    forget_window_of_other_model, has_real_usage, MetaOptions,
 };
 use vst_store::transcript::TranscriptMeta;
 use vst_types::{
@@ -56,6 +56,7 @@ fn base_opts() -> MetaOptions {
         model_override: None,
         cwd: None,
         model_overridden: false,
+        requested_model: None,
     }
 }
 
@@ -263,4 +264,85 @@ fn assemble_meta_no_live_session_has_empty_queued_turns() {
 
     let from_transcript = build_meta_from_transcript(&base_opts(), &[]);
     assert_eq!(from_transcript.queued_turns, vec![]);
+}
+
+fn windowed(model: &str) -> UsageInfo {
+    UsageInfo {
+        total_tokens: 12_000,
+        context_window: Some(1_000_000),
+        model: model.into(),
+        ..Default::default()
+    }
+}
+
+/// A stored usage row measured on another model loses its window (the
+/// in-memory clear of `set_model` does not survive a restart); the same model,
+/// an unnamed row or no requested model keep it.
+#[test]
+fn forget_window_of_other_model_drops_only_a_named_other_model() {
+    let mut u = Some(windowed("sonnet[1m]"));
+    forget_window_of_other_model(&mut u, Some("haiku"));
+    assert_eq!(u.as_ref().unwrap().context_window, None);
+    assert_eq!(u.as_ref().unwrap().total_tokens, 12_000, "tokens kept");
+
+    let mut same = Some(windowed("haiku"));
+    forget_window_of_other_model(&mut same, Some("haiku"));
+    assert_eq!(same.unwrap().context_window, Some(1_000_000));
+
+    let mut unnamed = Some(windowed(""));
+    forget_window_of_other_model(&mut unnamed, Some("haiku"));
+    assert_eq!(unnamed.unwrap().context_window, Some(1_000_000));
+
+    let mut no_request = Some(windowed("sonnet"));
+    forget_window_of_other_model(&mut no_request, None);
+    assert_eq!(no_request.unwrap().context_window, Some(1_000_000));
+}
+
+/// Idle (no live session) meta after a model switch + restart: the old
+/// model's window is not shown.
+#[test]
+fn idle_meta_after_model_switch_hides_old_window() {
+    let opts = MetaOptions {
+        model_override: Some("haiku".into()),
+        model_overridden: true,
+        requested_model: Some("haiku".into()),
+        ..base_opts()
+    };
+    let found = TranscriptMeta {
+        usage: Some(windowed("sonnet")),
+        ..Default::default()
+    };
+    let meta = assemble_meta(&opts, &found);
+    let u = meta.usage.expect("usage kept");
+    assert_eq!(u.context_window, None);
+    assert_eq!(u.total_tokens, 12_000);
+}
+
+/// Back on the mode default (no override) after a turn on another model: the
+/// idle path compares against the mode's model, so the other model's window
+/// is not shown after a restart.
+#[test]
+fn idle_meta_back_on_mode_default_hides_other_models_window() {
+    let opts = MetaOptions {
+        requested_model: Some("sonnet[1m]".into()),
+        ..base_opts()
+    };
+    let found = TranscriptMeta {
+        usage: Some(windowed("haiku")),
+        ..Default::default()
+    };
+    assert_eq!(
+        assemble_meta(&opts, &found).usage.unwrap().context_window,
+        None
+    );
+
+    let kept = TranscriptMeta {
+        usage: Some(windowed("sonnet[1m]")),
+        ..Default::default()
+    };
+    assert_eq!(
+        assemble_meta(&opts, &kept).usage.unwrap().context_window,
+        Some(1_000_000),
+        "no switch: window kept"
+    );
 }

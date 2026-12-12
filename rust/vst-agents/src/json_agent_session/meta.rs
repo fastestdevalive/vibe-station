@@ -24,6 +24,9 @@ pub struct MetaOptions {
     /// `SessionRecord.model_override` is Some). Used to render the mode label
     /// differently in the status bar.
     pub model_overridden: bool,
+    /// The model the session's next turn requests: the override, else the
+    /// mode's model. `None` = unknown (a stored usage window is then kept).
+    pub requested_model: Option<String>,
 }
 
 /// True when a usage event reflects a real model call. A claude slash command
@@ -32,6 +35,18 @@ pub struct MetaOptions {
 /// token count with zero. Gate all `usage` writes through this.
 pub fn has_real_usage(usage: &Option<UsageInfo>) -> bool {
     matches!(usage, Some(u) if u.total_tokens > 0 || u.context_window.is_some())
+}
+
+/// Usage rebuilt from the transcript after a model switch: `set_model` clears
+/// the window only in memory, so the last stored row still carries the old
+/// model's window. Drop it when the row names a model (`usage.model` is the
+/// turn's requested model) other than `requested`; an unnamed row keeps it.
+pub fn forget_window_of_other_model(usage: &mut Option<UsageInfo>, requested: Option<&str>) {
+    if let (Some(u), Some(req)) = (usage.as_mut(), requested) {
+        if !u.model.is_empty() && u.model != req {
+            u.context_window = None;
+        }
+    }
 }
 
 /// Rebuild a `SessionMeta` from a full transcript (Decision 8 meta durability).
@@ -105,7 +120,11 @@ pub fn assemble_meta(opts: &MetaOptions, found: &TranscriptMeta) -> SessionMeta 
         queued_turn_ids: Vec::new(),
         editing_turn_ids: Vec::new(),
         queued_turns: Vec::new(),
-        usage: found.usage.clone(),
+        usage: {
+            let mut usage = found.usage.clone();
+            forget_window_of_other_model(&mut usage, opts.requested_model.as_deref());
+            usage
+        },
         cwd: opts.cwd.clone(),
         can_steer: None,
         commands,

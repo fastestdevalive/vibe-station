@@ -495,7 +495,14 @@ impl JsonAgentSession {
         }
 
         let commands = meta_tail.commands.clone();
-        let usage = meta_tail.usage.clone();
+        let mut usage = meta_tail.usage.clone();
+        meta::forget_window_of_other_model(
+            &mut usage,
+            opts.session
+                .model_override
+                .as_deref()
+                .or(opts.model.as_deref()),
+        );
         let plan = meta_tail.plan.clone();
 
         let (drain_tx, _) = watch::channel(true); // true = idle initially
@@ -724,6 +731,12 @@ impl JsonAgentSession {
             s.model = requested;
             if changed {
                 s.model_generation += 1;
+                // The old model's window must not be re-attached to the new
+                // model's window-less usage (`merge_usage_into_state`); token
+                // counts stay until the new connection reports.
+                if let Some(u) = s.usage.as_mut() {
+                    u.context_window = None;
+                }
                 s.connection.take()
             } else {
                 None
@@ -1045,6 +1058,8 @@ impl JsonAgentSession {
                 s.model = model;
             }
             if usage.is_some() {
+                let mut usage = usage;
+                meta::forget_window_of_other_model(&mut usage, s.requested_model.as_deref());
                 s.usage = usage;
             }
             if commands.is_some() {

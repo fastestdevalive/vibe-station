@@ -90,6 +90,7 @@ async fn usage_merge_is_persisted_so_meta_rebuild_keeps_window() {
             model_override: None,
             cwd: None,
             model_overridden: false,
+            requested_model: None,
         },
         &events,
     );
@@ -133,4 +134,90 @@ async fn zero_token_usage_with_window_passes_gate_and_merges() {
         Some(200_000),
         "window-only snapshot must be recorded, not dropped"
     );
+}
+
+// ------------------------------------------------------------------
+// Model change forgets the old model's window
+// ------------------------------------------------------------------
+
+fn stored_window(s: &JsonAgentSession) -> Option<i64> {
+    s.0.state
+        .lock()
+        .unwrap()
+        .usage
+        .as_ref()
+        .and_then(|u| u.context_window)
+}
+
+fn stored_total(s: &JsonAgentSession) -> i64 {
+    s.0.state
+        .lock()
+        .unwrap()
+        .usage
+        .as_ref()
+        .map(|u| u.total_tokens)
+        .unwrap_or_default()
+}
+
+/// A different model clears the window (the new model's may differ) but
+/// keeps the token count; re-selecting the same model keeps the window.
+#[tokio::test]
+async fn set_model_change_clears_window_keeps_tokens() {
+    let s = session();
+    s.set_model(Some("sonnet[1m]".into()), None).await;
+    s.handle_event(&mut usage_event(
+        NormalizedEventKind::Usage,
+        windowed_usage(12_000, 1_000_000),
+    ))
+    .await;
+
+    s.set_model(Some("sonnet[1m]".into()), None).await;
+    assert_eq!(stored_window(&s), Some(1_000_000), "same model keeps it");
+
+    s.set_model(Some("sonnet".into()), None).await;
+    assert_eq!(stored_window(&s), None, "old window forgotten");
+    assert_eq!(stored_total(&s), 12_000, "token count kept");
+}
+
+/// After the clear, a window-less end-of-turn usage must not resurrect the
+/// old model's 1M window.
+#[tokio::test]
+async fn window_less_usage_after_model_change_stays_unknown() {
+    let s = session();
+    s.handle_event(&mut usage_event(
+        NormalizedEventKind::Usage,
+        windowed_usage(12_000, 1_000_000),
+    ))
+    .await;
+    s.set_model(Some("sonnet".into()), None).await;
+
+    s.handle_event(&mut usage_event(
+        NormalizedEventKind::Result,
+        UsageInfo {
+            input_tokens: 3_000,
+            output_tokens: 500,
+            total_tokens: 3_500,
+            ..Default::default()
+        },
+    ))
+    .await;
+    assert_eq!(stored_window(&s), None, "old 1M window does not come back");
+}
+
+/// A new reported window replaces the stored one, also when it shrinks.
+#[tokio::test]
+async fn new_window_replaces_stored_one_even_when_smaller() {
+    let s = session();
+    s.handle_event(&mut usage_event(
+        NormalizedEventKind::Usage,
+        windowed_usage(12_000, 1_000_000),
+    ))
+    .await;
+    s.handle_event(&mut usage_event(
+        NormalizedEventKind::Usage,
+        windowed_usage(13_000, 400_000),
+    ))
+    .await;
+    assert_eq!(stored_window(&s), Some(400_000));
+    assert_eq!(stored_total(&s), 13_000);
 }

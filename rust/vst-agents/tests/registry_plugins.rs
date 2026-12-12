@@ -187,16 +187,21 @@ mod claude_plugin {
 
         let meta_sonnet = plugin.acp_meta("sonnet").expect("should have acp_meta");
         assert_eq!(meta_sonnet["claudeCode"]["options"]["model"], "sonnet");
-        assert_eq!(
-            meta_sonnet["claudeCode"]["options"]["betas"][0],
-            "context-1m-2025-08-07"
-        );
+        // The window is the CLI's choice for the model: no forced 1M beta.
+        assert!(meta_sonnet["claudeCode"]["options"].get("betas").is_none());
 
         let meta_explicit = plugin.acp_meta("sonnet[1m]").expect("should have acp_meta");
         assert_eq!(
             meta_explicit["claudeCode"]["options"]["model"],
             "sonnet[1m]"
         );
+        assert!(meta_explicit["claudeCode"]["options"]
+            .get("betas")
+            .is_none());
+
+        let meta_default = plugin.acp_meta("").expect("should have acp_meta");
+        assert!(meta_default["claudeCode"]["options"].get("model").is_none());
+        assert!(meta_default["claudeCode"]["options"].get("betas").is_none());
 
         // Non-claude plugins return None
         assert_eq!(create_cursor_plugin().acp_meta("auto"), None);
