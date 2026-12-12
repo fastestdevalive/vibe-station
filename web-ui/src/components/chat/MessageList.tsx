@@ -18,6 +18,8 @@ import { itemAnchorKey, type MessageNav } from "./messageNav";
 import { useChatOutline } from "./useChatOutline";
 import { useLoadLater } from "./useLoadLater";
 import type { OutlineSource } from "./outline/outlineSource";
+import { animateScrollTop, FOLLOW_MAX_STEP_PX, followScrollTop, motionTokens, prefersReducedMotion } from "./motion/motionTokens";
+import { consumeSend, hasArmedSend, playSendRise } from "./motion/sendRise";
 
 /** A user row's text and review: the stored snapshot, else the Appendix A block parsed out of imported history. */
 type UserReview = { text: string; review?: ReviewRecord; reviewParsed?: boolean };
@@ -519,6 +521,40 @@ const LOAD_ALL_WARN_TURNS = 200;
  *  below, so both edges feel symmetric. `onLoadAll` never auto-triggers — it
  *  is a guarded escape hatch (R2.5) and stays manual-only. */
 const NEAR_TOP_PX = 80;
+/** A scroll position this close to the one we last wrote is our own write (sub-pixel rounding), not a foreign move. */
+const SCROLL_OURS_PX = 2;
+/** After a session opens, its content arriving and measuring is a load: `pinToBottom` snaps instead of gliding. */
+const OPEN_SETTLE_MS = 1500;
+/** The largest gap `pinToBottom` glides over (in viewports); beyond it the content arrived as a load and snaps. Rows
+ *  arriving (the primary effect) use the smaller cap: a big batch there is a load. Growth seen only by the
+ *  ResizeObserver is blocks landing (a tall diagram on a phone can pass two viewports), so it gets the larger one. */
+const PIN_GLIDE_MAX_VIEWPORTS = { rows: 2, growth: 4 } as const;
+/** Message rows: inline (`--flow`), pending bubbles, or virtualized inside the sizer. */
+const ROW_SELECTOR = ":scope > .chat-vrow, :scope > .chat-pending, :scope > .chat-vrow-sizer > .chat-vrow";
+/** Blocks a reader keeps their place by across a reflow. */
+const READ_BLOCKS = "p, li, pre, h1, h2, h3, h4, h5, h6, blockquote, tr, img, figure, .chat-mermaid";
+
+/** The first block in `row` whose bottom is below `top` (binary search: blocks are in document, i.e. visual, order). */
+function firstBlockBelow(row: HTMLElement, top: number): HTMLElement | null {
+  const blocks = row.querySelectorAll<HTMLElement>(READ_BLOCKS);
+  let lo = 0;
+  let hi = blocks.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (blocks[mid]!.getBoundingClientRect().bottom > top) hi = mid;
+    else lo = mid + 1;
+  }
+  const el = blocks[lo];
+  return el && el.getBoundingClientRect().height > 0 ? el : null;
+}
+
+/** Content offset of the reply's end: the working indicator's top while it shows, else the content end. */
+function replyEndOf(list: HTMLElement | null, container: HTMLElement, withoutTail: number): number {
+  const indicator = list?.querySelector<HTMLElement>(":scope > .chat-working-indicator");
+  return indicator ? indicator.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop : withoutTail;
+}
+/** An own send's lift longer than this share of the viewport snaps the excess first (no streaking frames). */
+const SEND_GLIDE_MAX_VIEWPORTS = 0.5;
 
 /** Minimum loaded item count below which the chat renders every row in normal
  *  flow (no DOM windowing). Above it, `useVirtualizer` mounts only the rows
@@ -735,6 +771,22 @@ export function MessageList({
   // otherwise means "the node was moved", not "the user scrolled to the top"
   // (that would have updated this ref). See the ResizeObserver effect below.
   const lastScrollTopRef = useRef(0);
+  /** Where the browser last clamped our position after a shrink (see `settleScroll`); cleared by our next write. */
+  const clampedAtRef = useRef<number | null>(null);
+  /** An own send is armed and the composer collapsed before its row landed (the viewport grew, so the browser clamped
+   *  the view backwards): the position we hold with the tail until the send anchor takes over. */
+  const sendHoldRef = useRef<number | null>(null);
+  const sessionIdRef = useRef(sessionId);
+  sessionIdRef.current = sessionId;
+  const turnActiveRef = useRef(!!turnActive);
+  turnActiveRef.current = !!turnActive;
+  /** The only writer of `scrollTop` for this list's own moves (pin, follow, anchor, lift, restore; every animator frame
+   *  goes through it too). It records where the view was put, so `settleScroll` can tell our moves from foreign ones. */
+  const writeScroll = useCallback((container: HTMLElement, top: number) => {
+    container.scrollTop = top;
+    lastScrollTopRef.current = container.scrollTop;
+    clampedAtRef.current = null;
+  }, []);
   // Read through a ref so the once-registered scroll listener below (empty
   // deps, passive) never has to re-attach when the parent passes a new
   // callback identity.
@@ -755,12 +807,387 @@ export function MessageList({
     setAtBottom(next);
     onAtBottomChangeRef.current?.(next);
   }, []);
+  // --- Send anchor (MINIMAL-UI item 7) -----------------------------------
+  // An own send scrolls (a `scrollTop` tween — never a transform on this list, the jump-to-bottom button is
+  // positioned against `.chat-pane__viewport`) so the new bubble's top sits at `--vs-anchor` of the viewport,
+  // and `tailRef` pads the end of the list so that position is reachable: the scroll range is held at
+  // `target + clientHeight`. The reply grows into the tail without moving the view. While an anchor exists it, not
+  // `scrollTop = scrollHeight`, is what every bottom-pinning writer applies (`holdSendAnchor`): the tail-filled
+  // bottom is not "the bottom". The view follows (the target only ratchets down the content) once the REPLY's end
+  // passes the bottom edge; the trailing working indicator does not count, so it can neither push the view up nor,
+  // when it goes, let it fall back. When content shrinks the tail grows back, so the view never moves backwards.
+  // A user scroll sets `follow` from the usual near-bottom test; the next own send replaces the anchor. In an empty
+  // chat the target is 0: the first message stays at the top and the view only follows once the content overflows.
+  const detachedRef = useRef(!!detached);
+  detachedRef.current = !!detached;
+  /** When this session opened: until `OPEN_SETTLE_MS` later its content arriving is a load and snaps (`pinToBottom`). */
+  const openedAtRef = useRef(0);
+  // Declared before every follow effect, so it has run when they read it (layout effects run in order).
+  useLayoutEffect(() => {
+    openedAtRef.current = performance.now();
+  }, [sessionId]);
+  const tailRef = useRef<HTMLDivElement>(null);
+  // `rowTop`: the bubble's content offset while the anchor may still be re-aimed: a viewport resize (the composer
+  // emptying after the send, a footer change) recomputes `target` so the bubble still lands at `--vs-anchor`. Dropped
+  // once the view follows the reply or the reader scrolls.
+  const sendAnchorRef = useRef<{ target: number; follow: boolean; rowTop: number | null; rowEl?: HTMLElement } | null>(null);
+  /**
+   * Who moved the view, decided in one place. A position within `SCROLL_OURS_PX` of the one we last wrote
+   * is ours and never changes the near-bottom state: the scroll event of our own snap can arrive after the content grew
+   * again (a cold open grows in steps), and must not read the new distance as "the reader left". Any other position is
+   * foreign (the reader, a navigation jump, the browser clamping): it settles the near-bottom state and the send
+   * anchor's follow. Run from the scroll listener AND by every follow writer before it writes, so a foreign move whose
+   * `scroll` event has not arrived yet (a turn-key jump in the same frame as a growth) is never glided back.
+   * Returns whether the move was foreign.
+   */
+  const settleScroll = useCallback(
+    (container: HTMLElement): boolean => {
+      if (Math.abs(container.scrollTop - lastScrollTopRef.current) <= SCROLL_OURS_PX) return false;
+      // The content shrank under our position (the working indicator going at turn end, a fence swap) and the browser
+      // clamped scrollTop to the new end: nobody moved the view. Keep our last write, so the owner restores it once the
+      // tail is resized (the send anchor never steps backwards or re-aims).
+      // Still sitting where a clamp put it (the content may have grown back since): still not a move.
+      const clamped = clampedAtRef.current;
+      if (clamped != null && Math.abs(container.scrollTop - clamped) <= SCROLL_OURS_PX) return false;
+      const end = container.scrollHeight - container.clientHeight;
+      if (container.scrollTop < lastScrollTopRef.current && container.scrollTop >= end - 1) {
+        clampedAtRef.current = container.scrollTop;
+        return false;
+      }
+      // An armed own send (its row not landed yet) owns the position: a backward move now is the browser clamping to the
+      // old end as the composer collapses (a viewport-height change), even if the row already grew the content. Keep the
+      // pre-send position, so the landing restores it before paint.
+      const sid = sessionIdRef.current;
+      if (sid && hasArmedSend(sid) && container.scrollTop < lastScrollTopRef.current) {
+        clampedAtRef.current = container.scrollTop;
+        return false;
+      }
+      lastScrollTopRef.current = container.scrollTop;
+      clampedAtRef.current = null;
+      sendHoldRef.current = null; // the reader moved: nothing to hold for the send any more
+      const near = container.scrollHeight - container.scrollTop - container.clientHeight < 80 && !detachedRef.current;
+      applyAtBottom(near);
+      // A move away from the anchored view: follow only while near the bottom.
+      const anchor = sendAnchorRef.current;
+      if (anchor && Math.abs(container.scrollTop - anchor.target) >= 1) {
+        anchor.follow = near;
+        anchor.rowTop = null;
+        if (near) anchor.target = container.scrollTop;
+      }
+      return true;
+    },
+    [applyAtBottom],
+  );
+  // True while the anchor tween runs: the bottom-pinning writers and the near-bottom tracking stand down so they
+  // neither fight the tween nor flash the jump-to-bottom button.
+  const scrollTweenRef = useRef(false);
+  const cancelTweenRef = useRef<(() => void) | null>(null);
+  // Armed by an own send: the first reply row after it rises in (`--vs-dur-reply`, `--vs-rise-reply`).
+  const replyArmedRef = useRef<{ fromLen: number } | null>(null);
+  /** User rows seen by the primary scroll effect (detects an own send that lands as an event). */
+  const prevUserCountRef = useRef(0);
+  /** Size the tail so `scrollHeight >= target + clientHeight`, first ratcheting a following anchor's target down to
+   *  keep the reply's end (not the working indicator's) in view. */
+  const syncSendTail = useCallback(() => {
+    const tail = tailRef.current;
+    const container = listRef.current?.parentElement;
+    if (!tail || !container) return;
+    const anchor = sendAnchorRef.current;
+    const current = tail.offsetHeight;
+    let next = 0;
+    if (anchor) {
+      const withoutTail = container.scrollHeight - current;
+      const replyEnd = replyEndOf(listRef.current, container, withoutTail);
+      if (anchor.follow && replyEnd > anchor.target + container.clientHeight) {
+        anchor.target = Math.ceil(replyEnd - container.clientHeight);
+        anchor.rowTop = null;
+      }
+      next = Math.max(0, Math.ceil(anchor.target + container.clientHeight - withoutTail));
+    } else if (sendHoldRef.current != null) {
+      next = Math.max(0, Math.ceil(sendHoldRef.current + container.clientHeight - (container.scrollHeight - current)));
+    }
+    if (tail.style.height !== `${next}px`) tail.style.height = `${next}px`;
+  }, []);
+  /** An own send owns the scroll position: armed (its row not landed yet), held across a composer collapse, or its
+   *  lift running. The width-change reflow and the block hold stand down meanwhile. */
+  const sendInFlight = useCallback((): boolean => {
+    const sid = sessionIdRef.current;
+    return (!!sid && hasArmedSend(sid)) || sendHoldRef.current != null || scrollTweenRef.current;
+  }, []);
+  // The first row in view and its offset from the viewport top, kept current on every scroll: after a width change
+  // reflows the text, the reader who is not at the tail is put back on that same row.
+  // Held by KEY too (row index + block index): a clamp can make the virtualizer unmount the element, and the row is
+  // then found again (scrolled to if needed) instead of the place being lost.
+  const visibleRowRef = useRef<{
+    el: HTMLElement;
+    offset: number;
+    height: number;
+    rowIndex: number | null;
+    blockIndex: number;
+  } | null>(null);
+  /** The scroller width the reader's place was last taken at (set by the ResizeObserver). A scroll event at any other
+   *  width is the browser clamping the old `scrollTop` into the reflowed (shorter) page before the observer runs:
+   *  it is not the reader, so it neither moves the held place nor settles near-bottom. */
+  const observedWidthRef = useRef<number | null>(null);
+  const captureVisibleRow = useCallback((container: HTMLElement) => {
+    const list = listRef.current;
+    if (!list) return;
+    const top = container.getBoundingClientRect().top;
+    // The row at the top edge (virtualized rows sit in the sizer and need not be in visual order)...
+    let row: HTMLElement | null = null;
+    let rowTop = Infinity;
+    for (const el of Array.from(list.querySelectorAll<HTMLElement>(ROW_SELECTOR))) {
+      const r = el.getBoundingClientRect();
+      if (r.height > 0 && r.bottom > top && r.top < rowTop) {
+        row = el;
+        rowTop = r.top;
+      }
+    }
+    if (!row) return;
+    // ...then the block inside it: a reply is one row thousands of px tall, and its blocks reflow at different rates,
+    // so a row-level offset would land on other text after the width change.
+    const block = firstBlockBelow(row, top);
+    const el = block ?? row;
+    const r = el.getBoundingClientRect();
+    const idx = row.getAttribute("data-row-index");
+    visibleRowRef.current = {
+      el,
+      offset: r.top - top,
+      height: r.height,
+      rowIndex: idx != null ? Number(idx) : null,
+      blockIndex: block ? Array.prototype.indexOf.call(row.querySelectorAll(READ_BLOCKS), block) : -1,
+    };
+  }, []);
+  /** The held block now: the same element if still mounted, else found again by row index + block index. */
+  const resolveHeld = useCallback((seen: NonNullable<typeof visibleRowRef.current>): HTMLElement | null => {
+    if (seen.el.isConnected) return seen.el;
+    if (seen.rowIndex == null) return null;
+    const row = listRef.current?.querySelector<HTMLElement>(`.chat-vrow[data-row-index="${seen.rowIndex}"]`);
+    if (!row) return null;
+    if (seen.blockIndex < 0) return row;
+    return row.querySelectorAll<HTMLElement>(READ_BLOCKS)[seen.blockIndex] ?? row;
+  }, []);
+  /**
+   * The scroller's width changed (phone <-> desktop, a pane resize): text reflowed, so every stored offset is stale.
+   * A following send anchor is re-derived from the new geometry (the bubble at `--vs-anchor`, or the reply's end
+   * once it reaches the bottom edge) and the tail shrinks to it; an anchor nobody follows is dropped (its tail would
+   * leave blank space); a reader elsewhere is put back on the row they were reading.
+   */
+  const reflowAfterWidthChange = useCallback((container: HTMLElement) => {
+    const anchor = sendAnchorRef.current;
+    if (anchor) {
+      const follow = anchor.follow;
+      cancelTweenRef.current?.(); // a cancelled glide would read as "left the tail": keep the follow state
+      anchor.follow = follow;
+    }
+    if (anchor?.follow && !detachedRef.current) {
+      const tail = tailRef.current;
+      const withoutTail = container.scrollHeight - (tail?.offsetHeight ?? 0);
+      const replyEnd = replyEndOf(listRef.current, container, withoutTail);
+      const bubbleTop = anchor.rowEl?.isConnected
+        ? anchor.rowEl.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop
+        : null;
+      const byBubble = bubbleTop != null ? Math.round(bubbleTop - container.clientHeight * motionTokens().anchor) : 0;
+      anchor.target = Math.max(0, byBubble, Math.ceil(replyEnd - container.clientHeight));
+      anchor.rowTop = anchor.rowTop != null && bubbleTop != null ? bubbleTop : null;
+      syncSendTail();
+      writeScroll(container, anchor.target);
+      return;
+    }
+    const seen = visibleRowRef.current;
+    if (anchor) sendAnchorRef.current = null;
+    syncSendTail();
+    if (atBottomRef.current && !detachedRef.current) {
+      writeScroll(container, container.scrollHeight);
+    } else if (seen) {
+      // Re-derived from the held block's key every time, never from the (possibly clamped) scrollTop.
+      const restore = (): boolean => {
+        const el = resolveHeld(seen);
+        if (!el) {
+          // Unmounted by the virtualizer (the clamp moved the window away): bring its row back first.
+          if (seen.rowIndex != null && virtualizerRef.current) {
+            virtualizerRef.current.scrollToIndex(seen.rowIndex, { align: "start" });
+            lastScrollTopRef.current = container.scrollTop; // ours: the re-apply loop keeps going
+          }
+          return false;
+        }
+        const r = el.getBoundingClientRect();
+        const elTop = r.top - container.getBoundingClientRect().top + container.scrollTop;
+        // Cut by the top edge: keep the same FRACTION of it above the edge (its height changed with the width).
+        const offset = seen.offset < 0 && seen.height > 0 ? (seen.offset * r.height) / seen.height : seen.offset;
+        writeScroll(container, Math.max(0, Math.round(elTop - offset)));
+        return true;
+      };
+      restore();
+      // Virtualized rows re-measure after this callback and shift: re-apply until the place holds for two frames
+      // (at most 8) unless something else (the reader, a jump) moved the view meanwhile.
+      let frames = 8;
+      let stable = 0;
+      let last = container.scrollTop;
+      const again = () => {
+        if (sendInFlight()) return; // an own send took the position over
+        if (Math.abs(container.scrollTop - lastScrollTopRef.current) > SCROLL_OURS_PX) return;
+        const found = restore();
+        stable = found && Math.abs(container.scrollTop - last) < 1 ? stable + 1 : 0;
+        last = container.scrollTop;
+        if (stable < 2 && --frames > 0) requestAnimationFrame(again);
+      };
+      requestAnimationFrame(again);
+    }
+    lastScrollTopRef.current = container.scrollTop; // the reflowed position is ours
+  }, [syncSendTail, writeScroll, resolveHeld, sendInFlight]);
+  /** Near-bottom from the actual geometry (the jump button shows whenever this is false). */
+  const refreshAtBottom = useCallback(
+    (container: HTMLElement) => {
+      applyAtBottom(container.scrollHeight - container.scrollTop - container.clientHeight < 80 && !detachedRef.current);
+    },
+    [applyAtBottom],
+  );
+  /** The view left the tail on purpose (a find / outline / turn jump, or a cancelled follow): stop following until the
+   *  reader scrolls back near the bottom (the scroll listener's near-bottom test) or sends again. */
+  const leaveTail = useCallback(() => {
+    const anchor = sendAnchorRef.current;
+    if (anchor) {
+      anchor.follow = false;
+      anchor.rowTop = null;
+    }
+  }, []);
+  /** A navigation jump is about to move the view: end any follow / lift first and leave the live edge at once, so a
+   *  growth seen before the jump's `scroll` event can never glide it back. Its scroll event then settles the state. */
+  const onNavigate = useCallback(() => {
+    cancelTweenRef.current?.();
+    leaveTail();
+    applyAtBottom(false);
+  }, [leaveTail, applyAtBottom]);
+  /** A navigation jump just wrote the view: adopt that position as the view's (the reader asked for it) before any
+   *  observer of the same task reads it. Without this a jump to scrollTop 0 looked like a DOM move's silent reset and
+   *  the re-attach restore put the old position back. It stays foreign in kind: near-bottom is settled
+   *  from it, and nothing re-arms a follow. */
+  const onNavigated = useCallback(() => {
+    const container = listRef.current?.parentElement;
+    if (!container) return;
+    lastScrollTopRef.current = container.scrollTop;
+    clampedAtRef.current = null;
+    sendHoldRef.current = null;
+    refreshAtBottom(container);
+    // A jump that did not move the view fires no scroll event; the content may still grow (or the tail shrink) in this
+    // frame: decide near-bottom again from the geometry on the next one.
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => refreshAtBottom(container));
+  }, [refreshAtBottom]);
+  /**
+   * Smooth line scroll (M11): while a turn is live (and motion is allowed), a follow step a reply's new line makes
+   * eases toward the new end (`followScrollTop` with `--vs-follow-tau`) instead of snapping a line at a time. It runs
+   * in the one tween slot (`scrollTweenRef`), so the other writers stand down while it runs and it re-reads its target
+   * every frame; a gap over 48px inside it becomes the capped glide. Returns the time constant, or null (snap).
+   */
+  const smoothFollowTau = useCallback((): number | null => {
+    if (!turnActiveRef.current || prefersReducedMotion() || typeof requestAnimationFrame !== "function") return null;
+    const tau = motionTokens().followTau;
+    return tau > 0 ? tau : null;
+  }, []);
+  /** The follow was cancelled: settle the near-bottom state from the foreign position. A view the browser zeroed by
+   *  moving the scroller in the DOM (no reader can scroll to 0 within a frame) is left to the re-attach restore. */
+  const settleAfterCancel = useCallback(
+    (container: HTMLElement): boolean => {
+      if (container.scrollTop === 0 && lastScrollTopRef.current > SCROLL_OURS_PX) return false;
+      settleScroll(container);
+      return true;
+    },
+    [settleScroll],
+  );
+  /** Starts a follow glide in the one tween slot (the other writers stand down while it runs). `onCancel` runs when the
+   *  reader or another writer moved the view. */
+  const startFollow = useCallback(
+    (container: HTMLElement, to: () => number, tau: number | null, onCancel: () => void) => {
+      scrollTweenRef.current = true;
+      cancelTweenRef.current = followScrollTop(
+        container,
+        to,
+        (arrived) => {
+          scrollTweenRef.current = false;
+          cancelTweenRef.current = null;
+          if (!arrived) onCancel();
+        },
+        (top) => writeScroll(container, top),
+        tau ?? undefined,
+      );
+    },
+    [writeScroll],
+  );
+  /** While a send anchor exists, the bottom-pinning writers apply this instead of `scrollTop = scrollHeight`.
+   *  Returns false when there is no anchor (the ordinary rules apply). */
+  const holdSendAnchor = useCallback((container: HTMLElement): boolean => {
+    const anchor = sendAnchorRef.current;
+    if (!anchor) return false;
+    settleScroll(container); // a foreign move not yet seen by the scroll listener decides `follow` first
+    syncSendTail();
+    if (anchor.follow && !detachedRef.current && Math.abs(container.scrollTop - anchor.target) >= 1) {
+      const tau = anchor.target > container.scrollTop ? smoothFollowTau() : null;
+      if ((anchor.target - container.scrollTop > FOLLOW_MAX_STEP_PX || tau != null) && !scrollTweenRef.current) {
+        // A whole block landed at once (a diagram, an html card), or a paced line: glide instead of a one-frame jump.
+        // The glide re-reads the target per frame, so height that lands a frame later only lengthens it. Cancelled (a
+        // reader or a find / outline jump moved the view): the tail is left.
+        startFollow(container, () => sendAnchorRef.current?.target ?? container.scrollTop, tau, () => {
+          if (settleAfterCancel(container)) leaveTail();
+        });
+        return true;
+      }
+      writeScroll(container, anchor.target);
+    }
+    return true;
+  }, [syncSendTail, leaveTail, settleScroll, settleAfterCancel, smoothFollowTau, startFollow, writeScroll]);
+  /**
+   * No send anchor, the reader at the live edge (`atBottomRef`): keep them there. A whole block landing at once (a
+   * code block, a diagram) glides at the capped follow speed instead of a one-frame jump; a small step snaps. Used
+   * for every stream, an own send's or not (a turn started on another device, a subagent wake), so a block that
+   * lands without a `scroll` event never leaves the view stalled with the jump button hidden. Every gap
+   * over 48px glides (live turn or not: a message from elsewhere, a diagram rendering just after the turn) unless it
+   * is a load: the session still opening (`OPEN_SETTLE_MS`) or a gap past `PIN_GLIDE_MAX_VIEWPORTS[source]` (a replay
+   * batch), which must not crawl, so it snaps.
+   */
+  const pinToBottom = useCallback((container: HTMLElement, source: keyof typeof PIN_GLIDE_MAX_VIEWPORTS) => {
+    // A foreign move whose scroll event has not arrived yet (a turn-key jump in the frame the content grew) wins.
+    if (settleScroll(container) && !atBottomRef.current) return;
+    const end = () => Math.max(0, container.scrollHeight - container.clientHeight);
+    const gap = end() - container.scrollTop;
+    const maxGlide = container.clientHeight * PIN_GLIDE_MAX_VIEWPORTS[source];
+    const opening = performance.now() - openedAtRef.current < OPEN_SETTLE_MS;
+    const tau = !opening && gap > 0.5 && gap <= FOLLOW_MAX_STEP_PX ? smoothFollowTau() : null;
+    if (!opening && (gap > FOLLOW_MAX_STEP_PX || tau != null) && gap <= maxGlide && !scrollTweenRef.current) {
+      // Cancelled by the reader or another writer: settle the near-bottom state (and the jump button) from there.
+      startFollow(container, end, tau, () => settleAfterCancel(container));
+      return;
+    }
+    writeScroll(container, container.scrollHeight);
+  }, [settleScroll, settleAfterCancel, smoothFollowTau, startFollow, writeScroll]);
+  /**
+   * "Jump to latest" (the arrow, the find bar's button): an own write that lands AT the live edge, so it also re-arms
+   * what a cancelled glide or a jump switched off. With a send anchor its follow is set again and the target re-aimed
+   * on the reply's end (`syncSendTail` ratchets it), so the reply is followed from here; without one, the bottom pin
+   * owns it (`atBottom`). Own writes never re-arm by themselves (`settleScroll` only judges foreign moves), so this
+   * must.
+   */
+  const jumpToLatest = useCallback(
+    (container: HTMLElement) => {
+      cancelTweenRef.current?.();
+      const anchor = sendAnchorRef.current;
+      if (anchor && !detachedRef.current) {
+        anchor.follow = true;
+        anchor.rowTop = null;
+        const withoutTail = container.scrollHeight - (tailRef.current?.offsetHeight ?? 0);
+        anchor.target = Math.max(anchor.target, Math.ceil(replyEndOf(listRef.current, container, withoutTail) - container.clientHeight));
+        syncSendTail();
+        writeScroll(container, anchor.target);
+      } else {
+        writeScroll(container, container.scrollHeight);
+      }
+    },
+    [syncSendTail, writeScroll],
+  );
 
   // Opening find clears the list's at-bottom pin without scrolling; closing never re-pins.
   // A detached window's bottom is not the live edge either, so rejoining the
   // live tail there keeps the reader's place instead of snapping to the end.
-  const detachedRef = useRef(!!detached);
-  detachedRef.current = !!detached;
   useEffect(() => {
     if (findOpen || detached) {
       applyAtBottom(false);
@@ -775,10 +1202,10 @@ export function MessageList({
     if (detached || handledReturnSeqRef.current === returnSeq) return;
     handledReturnSeqRef.current = returnSeq;
     const container = listRef.current?.parentElement;
-    if (container) container.scrollTop = container.scrollHeight;
+    if (container) jumpToLatest(container);
     // While find is open the list is never pinned (see the rule above).
     if (!findOpen) applyAtBottom(true);
-  }, [detached, returnSeq, findOpen, applyAtBottom]);
+  }, [detached, returnSeq, findOpen, applyAtBottom, jumpToLatest]);
 
   // --- infinite-scroll-upward (auto "load earlier") state ---------------
   // Set the moment a load-earlier is initiated (by the scroll trigger OR the
@@ -901,11 +1328,18 @@ export function MessageList({
   const totalSize = virtualizer.getTotalSize();
   useLayoutEffect(() => {
     if (detached) return;
-    if (!atBottomRef.current) return;
+    syncSendTail();
+    if (scrollTweenRef.current) return;
     const container = listRef.current?.parentElement;
     if (!container) return;
-    container.scrollTop = container.scrollHeight;
-  }, [totalSize, virtualized, detached]);
+    if (holdSendAnchor(container)) return;
+    settleScroll(container);
+    if (!atBottomRef.current) return;
+    // A live reply's line steps ease (smooth line scroll); anything else snaps here, as before.
+    const gap = container.scrollHeight - container.clientHeight - container.scrollTop;
+    if (gap > 0.5 && gap <= FOLLOW_MAX_STEP_PX && smoothFollowTau() != null) pinToBottom(container, "growth");
+    else writeScroll(container, container.scrollHeight);
+  }, [totalSize, virtualized, detached, syncSendTail, holdSendAnchor, settleScroll, smoothFollowTau, pinToBottom, writeScroll]);
 
   /** Clear the pending-prepend state and restore the read position.
    *
@@ -930,16 +1364,16 @@ export function MessageList({
       const idx = itemsRef.current.findIndex((it) => itemKey(it) === anchor.key);
       if (idx >= 0) {
         const [offset] = virtualizerRef.current.getOffsetForIndex(idx, "start") ?? [container.scrollTop];
-        container.scrollTop = offset + anchor.offset;
+        writeScroll(container, offset + anchor.offset);
         prevScrollHeightRef.current = container.scrollHeight;
         return;
       }
     }
     // Fallback: total-height delta restore (non-virtualized, or anchor key gone).
     const delta = container.scrollHeight - prevScrollHeightRef.current;
-    if (delta !== 0) container.scrollTop += delta;
+    if (delta !== 0) writeScroll(container, container.scrollTop + delta);
     prevScrollHeightRef.current = container.scrollHeight;
-  }, []);
+  }, [writeScroll]);
 
   /** 2.5 — capture the key anchor for a pending prepend: the first visible item
    *  with index >= 1 (index 0 can be re-keyed by a turn merge at a page
@@ -989,6 +1423,8 @@ export function MessageList({
 
   // The outline's nav, cached turn nodes and the portaled chain live in one hook.
   const outline = useChatOutline({
+    onNavigate,
+    onNavigated,
     items,
     seqIndex,
     virtualizer,
@@ -1028,10 +1464,13 @@ export function MessageList({
     const container = listRef.current?.parentElement;
     if (!container) return;
     const onScroll = () => {
-      lastScrollTopRef.current = container.scrollTop;
-      const distance = container.scrollHeight - container.scrollTop - container.clientHeight;
-      const near = distance < 80 && !detachedRef.current;
-      applyAtBottom(near);
+      // The browser clamping the old position into a page a width change just shortened (scroll events run before
+      // the ResizeObserver): leave the held place and near-bottom state to `reflowAfterWidthChange`.
+      if (observedWidthRef.current != null && container.clientWidth !== observedWidthRef.current && !sendInFlight()) return;
+      // Ours (the position we last wrote, e.g. a pin's event arriving after the content grew again) changes nothing;
+      // a foreign position settles the near-bottom state and the anchor's follow.
+      settleScroll(container);
+      captureVisibleRow(container);
       if (container.scrollTop < NEAR_TOP_PX) startLoadEarlierRef.current();
       // While a load-earlier is pending, keep the key anchor current (the user
       // may keep scrolling during the fetch).
@@ -1039,7 +1478,7 @@ export function MessageList({
     };
     container.addEventListener("scroll", onScroll, { passive: true });
     return () => container.removeEventListener("scroll", onScroll);
-  }, [applyAtBottom, captureAnchor]);
+  }, [settleScroll, captureAnchor, captureVisibleRow, sendInFlight]);
 
   // MUST be useLayoutEffect, not useEffect: this needs to read/write layout
   // (scrollTop) before the browser paints the just-added content, so the
@@ -1056,8 +1495,23 @@ export function MessageList({
   // always snaps regardless, so sending still feels immediate.
   useLayoutEffect(() => {
     const container = listRef.current?.parentElement;
-    const ownSend = pending.length > prevPendingLenRef.current;
+    const pendingGrew = pending.length > prevPendingLenRef.current;
     prevPendingLenRef.current = pending.length;
+    // The user's own message can also land as the daemon's `user` event before the HTTP reply (then no optimistic
+    // bubble is ever added): a new user row while ChatPane has an own send armed counts as the same own send.
+    const all = itemsRef.current;
+    let lastUserIdx = -1;
+    let userCount = 0;
+    for (let i = 0; i < all.length; i++) {
+      if (all[i]!.type === "user") {
+        userCount++;
+        lastUserIdx = i;
+      }
+    }
+    const userGrew = userCount > prevUserCountRef.current;
+    prevUserCountRef.current = userCount;
+    const eventSend = !pendingGrew && userGrew && !!sessionId && hasArmedSend(sessionId);
+    const ownSend = pendingGrew || eventSend;
     if (!container) {
       bottomRef.current?.scrollIntoView({ block: "end" });
       return;
@@ -1068,8 +1522,70 @@ export function MessageList({
     // restore or overshoot past it. `ownSend` still wins: the user pressing
     // send always jumps to their own message.
     if (!ownSend && (prependPendingRef.current || detached)) return;
+    if (ownSend) {
+      const rows = eventSend ? null : listRef.current?.querySelectorAll<HTMLElement>(":scope > .chat-pending");
+      const row = eventSend
+        ? (listRef.current?.querySelector<HTMLElement>(`[data-row-index="${lastUserIdx}"]`) ?? null)
+        : rows && rows.length > 0
+          ? rows[rows.length - 1]!
+          : null;
+      if (row) {
+        // Anchor the new bubble (see `sendAnchorRef`): pad, then tween to it; the bubble rises in place once the
+        // tween has settled (M4, `sendRise.ts`).
+        // Where the reader was before this send's layouts: a composer that collapsed in an earlier layout of this same
+        // frame (a prompt that wrapped to 2 lines: the viewport grew 24px) already made the browser clamp the view
+        // back, and the row landing since means the view is no longer at the end, so the observer's hold never saw it.
+        // Read it, and cancel a running follow (the previous reply's line scroll), while the send is still armed: the
+        // cancel settles the scroll, and once consumed that clamp read as the reader's move and replaced `before`, so
+        // the lift started from the clamp, 128px back.
+        const before = lastScrollTopRef.current;
+        cancelTweenRef.current?.();
+        if (sessionId) consumeSend(sessionId);
+        const rowTop = row.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop;
+        const target = Math.max(0, Math.round(rowTop - container.clientHeight * motionTokens().anchor));
+        sendAnchorRef.current = { target, follow: true, rowTop, rowEl: row };
+        sendHoldRef.current = null; // the anchor's tail takes over the collapse hold
+        replyArmedRef.current = { fromLen: items.length };
+        syncSendTail();
+        // A send's first step is never backward: start the lift from there (the tail already reaches `target`, which
+        // is at or past it).
+        if (container.scrollTop < before - 1 && target >= before) writeScroll(container, before);
+        const by = target - container.scrollTop;
+        playSendRise(row, by);
+        scrollTweenRef.current = true;
+        // A long lift (the view far above the tail, e.g. after a find jump) snaps to within half a viewport of the
+        // anchor and glides the rest, so no frame streaks hundreds of pixels (the duration and ease stay the tween's).
+        const maxGlide = container.clientHeight * SEND_GLIDE_MAX_VIEWPORTS;
+        if (Math.abs(by) > maxGlide && !prefersReducedMotion()) writeScroll(container, target - Math.sign(by) * maxGlide);
+        cancelTweenRef.current = animateScrollTop(
+          container,
+          () => sendAnchorRef.current?.target ?? target,
+          (arrived) => {
+            scrollTweenRef.current = false;
+            cancelTweenRef.current = null;
+            if (!arrived) {
+              // The reader or a jump moved the view mid-lift: theirs decides.
+              settleScroll(container);
+              leaveTail();
+              return;
+            }
+            const distance = container.scrollHeight - container.scrollTop - container.clientHeight;
+            applyAtBottom(distance < 80 && !detachedRef.current);
+          },
+          (top) => writeScroll(container, top),
+        );
+        return;
+      }
+      // No row to anchor (a virtualized list has not mounted the new row yet): the send still ends here, with the
+      // jump to the bottom below. Left armed, every later upward move would read as a clamp and be put back.
+      if (sessionId) consumeSend(sessionId);
+    }
+    if (scrollTweenRef.current) return;
+    if (!ownSend && holdSendAnchor(container)) return;
+    if (!ownSend) settleScroll(container); // a foreign move not yet seen by the listener decides first
     if (ownSend || atBottomRef.current) {
-      container.scrollTop = container.scrollHeight;
+      if (ownSend || detached) writeScroll(container, container.scrollHeight);
+      else pinToBottom(container, "rows");
       // The scroll above doesn't fire a `scroll` event synchronously in every
       // environment (and even where it does, staying pinned at the bottom
       // should keep `atBottom` true regardless) — keep the tracked state in
@@ -1078,7 +1594,34 @@ export function MessageList({
     }
     // `turnActive` here so the WorkingIndicator's own appear/disappear (it
     // changes the feed's content height) re-triggers the scroll too.
-  }, [items.length, pending.length, thinking, turnActive, applyAtBottom, detached]);
+  }, [items.length, pending.length, thinking, turnActive, applyAtBottom, detached, sessionId, syncSendTail, holdSendAnchor, leaveTail, pinToBottom, settleScroll, writeScroll]);
+
+  // The first reply row after an own send rises in (`--vs-rise-reply` over `--vs-dur-reply`, `--vs-ease-out`;
+  // reduced motion: opacity only). `translate` (not `transform`) so a virtualized row keeps its own offset.
+  useLayoutEffect(() => {
+    const armed = replyArmedRef.current;
+    if (!armed || items.length <= armed.fromLen) return;
+    const last = items[items.length - 1]!;
+    if (last.type === "user") return;
+    replyArmedRef.current = null;
+    const el = listRef.current?.querySelector<HTMLElement>(`[data-row-index="${items.length - 1}"]`);
+    if (!el || typeof el.animate !== "function") return;
+    const t = motionTokens();
+    if (prefersReducedMotion()) {
+      el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: t.durReduced, easing: "linear" });
+      return;
+    }
+    el.animate(
+      [
+        { opacity: 0, translate: `0 ${t.riseReply}` },
+        { opacity: 1, translate: "0 0" },
+      ],
+      { duration: t.durReply, easing: t.easeOut },
+    );
+  }, [items]);
+
+  // Never leave a tween running against an unmounted list.
+  useEffect(() => () => cancelTweenRef.current?.(), []);
 
   // Scroll anchoring for prepended history. Declared AFTER the primary effect
   // on purpose: layout effects run in declaration order, so this is the last
@@ -1154,7 +1697,47 @@ export function MessageList({
     const container = listRef.current?.parentElement;
     if (!container || typeof ResizeObserver === "undefined") return;
     let prevClientHeight = container.clientHeight;
+    observedWidthRef.current = container.clientWidth;
+    let observedBoxWidth = container.offsetWidth;
     const ro = new ResizeObserver((entries?: ResizeObserverEntry[]) => {
+      if (container.clientWidth !== observedWidthRef.current) {
+        observedWidthRef.current = container.clientWidth;
+        // Only the scrollbar came or went (the box kept its width): a send anchor keeps holding the view (dropping it
+        // let the next shrink at the end clamp the view back 2px). The 6px of reflow is not a move.
+        const scrollbarOnly = container.offsetWidth === observedBoxWidth;
+        observedBoxWidth = container.offsetWidth;
+        // An own send in flight (armed, held, or its lift running) owns the position: a width change in its frames is
+        // the scrollbar appearing as the new row makes the chat overflow, next to the composer collapse. The held-block
+        // re-derive would adopt the clamped position as ours: fall through to the send's own handling.
+        if (!sendInFlight() && !(scrollbarOnly && sendAnchorRef.current)) {
+          prevClientHeight = container.clientHeight;
+          reflowAfterWidthChange(container);
+          return;
+        }
+      }
+      // The viewport resized while the send anchor can still be re-aimed: keep the bubble at `--vs-anchor` of the
+      // NEW height (the running tween reads the target per frame).
+      const anchor = sendAnchorRef.current;
+      if (anchor?.rowTop != null && container.clientHeight !== prevClientHeight) {
+        anchor.target = Math.max(0, Math.round(anchor.rowTop - container.clientHeight * motionTokens().anchor));
+      }
+      // The viewport grew (a send's composer collapsing) or the content shrank, and the browser clamped the view to the
+      // end. While an own send is in charge (armed, or its anchor holds the view) that is not a move: grow the tail and
+      // put the position back before paint, so a send never steps backward. An armed send whose
+      // row has not landed has no anchor yet, so the hold (`sendHoldRef`) sizes the tail until the anchor takes over.
+      const sid = sessionIdRef.current;
+      const armed = !!sid && hasArmedSend(sid);
+      if (sendHoldRef.current != null && (!armed || anchor)) sendHoldRef.current = null;
+      const own = lastScrollTopRef.current;
+      const clamped =
+        (armed || !!anchor) &&
+        container.scrollTop < own - 1 &&
+        (container.scrollTop >= container.scrollHeight - container.clientHeight - 1 ||
+          (clampedAtRef.current != null && Math.abs(container.scrollTop - clampedAtRef.current) <= 1));
+      if (clamped && !anchor) sendHoldRef.current = own;
+      syncSendTail();
+      if (clamped && own <= container.scrollHeight - container.clientHeight + 1) writeScroll(container, own);
+      if (scrollTweenRef.current) return;
       // Re-attached after a DOM move (e.g. the agent/tool-panel orientation
       // flip): the browser zeroed `scrollTop` without a `scroll` event, and the
       // size change of the move is what woke this observer. Put the reader
@@ -1163,11 +1746,25 @@ export function MessageList({
       // otherwise read the bogus 0 as "far from the bottom" and leave the
       // chat stranded at the top. The write fires a real `scroll` event, which
       // also re-syncs the tracked state and the virtualizer's own offset.
-      if (container.scrollTop === 0 && lastScrollTopRef.current > 0) {
+      // Only the scroller's OWN box changing size counts as that signal: growth inside the list alone never moves the
+      // scroller in the DOM, and a jump to the first row (scrollTop 0) in a growth frame was mistaken for a move and
+      // reverted.
+      const ownBoxChanged = !!entries?.some((e) => e.target === container);
+      if (ownBoxChanged && container.scrollTop === 0 && lastScrollTopRef.current > 0) {
         prevClientHeight = container.clientHeight;
-        container.scrollTop = atBottomRef.current ? container.scrollHeight : lastScrollTopRef.current;
+        writeScroll(container, atBottomRef.current ? container.scrollHeight : lastScrollTopRef.current);
         return;
       }
+      if (holdSendAnchor(container)) {
+        prevClientHeight = container.clientHeight;
+        // An anchor nobody follows (a nav jump ended the follow, even one that did not move the view) holds the view
+        // while the reply grows below it with no scroll event: near-bottom is re-derived from the geometry, so the
+        // "Jump to latest" button shows once the reply leaves the reader behind.
+        if (!sendAnchorRef.current?.follow) refreshAtBottom(container);
+        return;
+      }
+      // A foreign move whose scroll event has not arrived yet decides the near-bottom state first.
+      settleScroll(container);
       const distance = container.scrollHeight - container.scrollTop - container.clientHeight;
       // How far the scroller shrank since the last callback (footer grew in one big step, e.g. the task tray
       // opening or reduced motion). The reader was near the bottom BEFORE the shrink if `distance - shrink`
@@ -1181,14 +1778,19 @@ export function MessageList({
       // content under a `scrollTop` that no longer reaches the bottom, so the
       // fresh `distance` alone would drop them out of follow-mode.
       const resizedWhileFollowing = atBottomRef.current && !!entries?.some((e) => e.target === container);
-      if (distance < 80 || resizedWhileFollowing || wasNearBeforeShrink) {
-        // Not `bottomRef.current.scrollIntoView(...)`: that walks EVERY
+      if (resizedWhileFollowing || wasNearBeforeShrink) {
+        // The scroller itself changed size: re-pin at once. Not `bottomRef.current.scrollIntoView(...)`: that walks EVERY
         // scrollable ancestor (including `overflow: hidden` boxes, which are
         // still programmatically scrollable), so an unrelated resize (a
         // workspace-canvas divider drag, a sidebar collapse) could nudge
         // ancestor scroll positions too. Scrolling just this one container
         // keeps the effect local to the chat pane.
-        container.scrollTop = container.scrollHeight;
+        writeScroll(container, container.scrollHeight);
+      } else if (distance < 80 || (atBottomRef.current && !detachedRef.current)) {
+        // Content grew at the live edge, under the 80px threshold (a 57px step in one frame is a jump too) or past it
+        // with no `scroll` event (a code block or diagram landing): follow it, gliding, rather than jump or strand the
+        // reader with the jump button hidden.
+        pinToBottom(container, "growth");
       }
     });
     ro.observe(container);
@@ -1197,7 +1799,7 @@ export function MessageList({
     // misses every mid-block token append during markdown streaming.
     if (listRef.current) ro.observe(listRef.current);
     return () => ro.disconnect();
-  }, []);
+  }, [syncSendTail, holdSendAnchor, reflowAfterWidthChange, pinToBottom, settleScroll, writeScroll, refreshAtBottom, sendInFlight]);
 
   // Distinct loaded turns — the "load all" hatch warns once the window is large.
   const loadedTurns = useMemo(() => {
@@ -1273,7 +1875,8 @@ export function MessageList({
         return <TextMessage role="user" text={item.text} attachments={item.attachments} ts={item.ts} api={api} worktreeId={worktreeId} scope={scope} scheduled={isScheduled} findKeyPrefix={itemAnchorKey(item)} {...reviewProps(item)} />;
       }
       case "assistant":
-        return <TextMessage role="assistant" text={item.text} ts={item.ts} api={api} worktreeId={worktreeId} scope={scope} rowKey={itemKey(item)} findKeyPrefix={itemAnchorKey(item)} />;
+        // M11: the live tail of an active turn reveals its text at a steady pace (useStreamReveal).
+        return <TextMessage role="assistant" text={item.text} ts={item.ts} api={api} worktreeId={worktreeId} scope={scope} rowKey={itemKey(item)} findKeyPrefix={itemAnchorKey(item)} live={!!turnActive && i === items.length - 1} />;
       case "thinking":
         // The null-render gate for unclosed/empty thinking groups is folded
         // into the `items` memo (2.2b), so any thinking item that reaches here
@@ -1284,6 +1887,7 @@ export function MessageList({
             startedTs={item.startedTs}
             endedTs={item.endedTs}
             hadToolCall={item.hadToolCall}
+            live={!!turnActive && i === items.length - 1}
             rowKey={itemKey(item)}
             findKeyPrefix={itemAnchorKey(item)}
             api={api}
@@ -1438,6 +2042,8 @@ export function MessageList({
       {turnActive ? <WorkingIndicator label={workingLabel} /> : null}
 
       <div ref={bottomRef} />
+      {/* Send-anchor padding (see `sendAnchorRef`); 0 high and gap-neutral unless a send needs scroll room. */}
+      <div ref={tailRef} className="chat-send-tail" aria-hidden="true" />
 
       {/* Floating jump-to-bottom affordance — only needed once the scroll
        *  guard above can leave the user stranded above the live edge (Decision
@@ -1456,7 +2062,7 @@ export function MessageList({
             } else {
               const container = listRef.current?.parentElement;
               if (!container) return;
-              container.scrollTop = container.scrollHeight;
+              jumpToLatest(container);
               applyAtBottom(true);
             }
           }}

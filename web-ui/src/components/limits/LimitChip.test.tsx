@@ -25,7 +25,7 @@ describe("LimitChip", () => {
     render(<LimitChip harness="claude" window={w} nowMs={NOW} />);
     expect(screen.getByText("42%")).toBeInTheDocument();
     expect(screen.getByText("hr")).toBeInTheDocument();
-    expect(screen.getByText("↻ 2h 10m")).toBeInTheDocument();
+    expect(screen.getByText("2h 10m")).toBeInTheDocument();
     const btn = screen.getByRole("button");
     expect(btn.querySelector(".limit-chip__ring")).toBeNull();
     expect(btn.querySelector<HTMLElement>(".limit-chip__meter-fill")?.style.width).toBe("42%");
@@ -38,7 +38,7 @@ describe("LimitChip", () => {
   it("shows the countdown for a far-off reset too, and none once it has reset", () => {
     const far = win({ usedPct: 10, resetsAt: new Date(NOW + 3 * 24 * 60 * 60 * 1000).toISOString() });
     const { unmount } = render(<LimitChip harness="claude" window={far} nowMs={NOW} />);
-    expect(screen.getByText("↻ 3d")).toBeInTheDocument();
+    expect(screen.getByText("3d")).toBeInTheDocument();
     unmount();
     const past = win({ usedPct: 42, resetsAt: new Date(NOW - 1000).toISOString() });
     render(<LimitChip harness="claude" window={past} nowMs={NOW} />);

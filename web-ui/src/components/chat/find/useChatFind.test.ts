@@ -646,6 +646,60 @@ describe("useChatFind", () => {
     expect(result.current.matches).toHaveLength(2);
     expect(result.current.total).toBe(2);
   });
+
+  it("reopening restores the last query quietly: count and highlights, no jump until Enter or typing (M11)", async () => {
+    const scrollToAnchor = vi.fn().mockResolvedValue("test-key");
+    const reopenNavRef = { current: { ...mockNav, seqAnchor: vi.fn((seq: number) => `u:${seq}`), scrollToAnchor } };
+    const searchMock = vi.fn().mockImplementation(async (_s, req) => page(req.q, [sampleMatch(10, 0), sampleMatch(20, 0)]));
+    const { result } = renderHook(() =>
+      useChatFind({ sessionId: "s_reopen_quiet", api: onlineApi(searchMock), events: [], navRef: reopenNavRef }),
+    );
+    act(() => {
+      result.current.openFind();
+      result.current.setQuery("hello");
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(250);
+    });
+    await act(async () => {
+      await vi.runOnlyPendingTimersAsync();
+    });
+    expect(scrollToAnchor).toHaveBeenCalledTimes(1); // typing jumps
+    act(() => result.current.close());
+    scrollToAnchor.mockClear();
+
+    act(() => result.current.openFind()); // restores "hello"
+    await act(async () => {
+      vi.advanceTimersByTime(250);
+    });
+    await act(async () => {
+      await vi.runOnlyPendingTimersAsync();
+    });
+    expect(result.current.query).toBe("hello");
+    expect(result.current.matches).toHaveLength(2);
+    expect(result.current.current).toBeNull();
+    expect(scrollToAnchor).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await result.current.next(); // Enter
+    });
+    await act(async () => {
+      await vi.runOnlyPendingTimersAsync();
+    });
+    expect(result.current.current?.seq).toBe(10);
+    expect(scrollToAnchor).toHaveBeenCalledTimes(1);
+
+    // Typing a new query after a quiet restore jumps again.
+    scrollToAnchor.mockClear();
+    act(() => result.current.setQuery("hello world"));
+    await act(async () => {
+      vi.advanceTimersByTime(250);
+    });
+    await act(async () => {
+      await vi.runOnlyPendingTimersAsync();
+    });
+    expect(scrollToAnchor).toHaveBeenCalled();
+  });
   function deferred<T>() {
     let resolve!: (v: T) => void;
     let reject!: (e: unknown) => void;
@@ -745,6 +799,43 @@ describe("useChatFind", () => {
     });
     expect(result.current.status).toBe("ready");
     expect(result.current.matches).toHaveLength(1);
+  });
+
+  it("a find bar left open never jumps at turn end: the index catching up refreshes the count only (M11)", async () => {
+    // Own nav ref: an earlier test swaps the shared `navRef.current`.
+    const scrollToAnchor = vi.fn().mockResolvedValue("test-key");
+    const quietNavRef = { current: { ...mockNav, seqAnchor: vi.fn((seq: number) => `u:${seq}`), scrollToAnchor } };
+    let indexed = false;
+    const searchMock = vi.fn().mockImplementation(async () => (indexed ? page("zorblax", [sampleMatch(40, 0), sampleMatch(41, 0)]) : page("zorblax", [])));
+    const { result, rerender } = renderHook(
+      ({ active }) => useChatFind({ sessionId: "s_quiet_settle", api: onlineApi(searchMock), events: [], navRef: quietNavRef, turnActive: active }),
+      { initialProps: { active: false } },
+    );
+    act(() => {
+      result.current.openFind();
+      result.current.setQuery("zorblax");
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(250);
+    });
+    expect(result.current.status).toBe("empty");
+    rerender({ active: true }); // the reader sends; the term streams in
+    indexed = true;
+    await act(async () => {
+      rerender({ active: false }); // the turn ends, the index catches up
+    });
+    expect(result.current.matches).toHaveLength(2);
+    expect(result.current.current).toBeNull();
+    expect(scrollToAnchor).not.toHaveBeenCalled();
+    // Enter / F3 still navigates.
+    await act(async () => {
+      await result.current.next();
+    });
+    await act(async () => {
+      await vi.runOnlyPendingTimersAsync();
+    });
+    expect(result.current.current?.seq).toBe(40);
+    expect(scrollToAnchor).toHaveBeenCalled();
   });
 
   it("next() twice at the last loaded match fetches and appends the next page once", async () => {
@@ -994,6 +1085,56 @@ describe("useChatFind", () => {
       expect(nav.scrollToAnchor).toHaveBeenCalledTimes(1);
       expect(nav.scrollToAnchor).toHaveBeenCalledWith("u:20", expect.anything());
       expect(hook.result.current.current).toEqual({ seq: 20, occurrence: 0 });
+    });
+
+    it("a re-search of the same query while a window load is in flight does not cancel the jump (M11)", async () => {
+      const load = deferred<void>();
+      const nav = farNav();
+      const onViewAround = vi.fn(() => load.promise);
+      const { hook } = await openWithMatch(onViewAround, nav);
+      (nav.scrollToAnchor as ReturnType<typeof vi.fn>).mockClear();
+      let jump!: Promise<void>;
+      act(() => {
+        jump = hook.result.current.jumpTo(sampleMatch(10, 0)); // Enter: the match is ~far up, unloaded
+      });
+      await act(async () => {
+        hook.result.current.retry(); // a backfill retry / settle of the SAME query lands meanwhile
+      });
+      await act(async () => {
+        (nav.seqAnchor as ReturnType<typeof vi.fn>).mockImplementation((s: number) => `u:${s}`);
+        load.resolve();
+        await jump;
+      });
+      expect(nav.scrollToAnchor).toHaveBeenCalledWith("u:10", expect.anything());
+      expect(hook.result.current.current).toEqual({ seq: 10, occurrence: 0 });
+    });
+
+    it("a load that still leaves the match unreachable is reported, never a silent no-op (M11)", async () => {
+      const nav = farNav();
+      const onViewAround = vi.fn().mockResolvedValue(undefined); // resolves, but the row never appears
+      const { hook } = await openWithMatch(onViewAround, nav);
+      (nav.scrollToAnchor as ReturnType<typeof vi.fn>).mockClear();
+      await act(async () => {
+        await hook.result.current.jumpTo(sampleMatch(10, 0));
+      });
+      expect(nav.scrollToAnchor).not.toHaveBeenCalled();
+      expect(hook.result.current.jumpFailed).toBe(true);
+      expect(hook.result.current.announcement).toBe("Could not load that match");
+      expect(hook.result.current.current).toEqual({ seq: 200, occurrence: 0 });
+    });
+
+    it("a loaded match the nav could not land (false) is reported, never a silent no-op", async () => {
+      const nav = farNav();
+      (nav.seqAnchor as ReturnType<typeof vi.fn>).mockImplementation((s: number) => `u:${s}`);
+      const { hook } = await openWithMatch(vi.fn(), nav);
+      (nav.scrollToAnchor as ReturnType<typeof vi.fn>).mockResolvedValueOnce(false);
+      await act(async () => {
+        await hook.result.current.jumpTo(sampleMatch(10, 0));
+      });
+      expect(nav.scrollToAnchor).toHaveBeenCalledWith("u:10", expect.anything());
+      expect(hook.result.current.jumpFailed).toBe(true);
+      expect(hook.result.current.announcement).toBe("Could not load that match");
+      expect(hook.result.current.current).toEqual({ seq: 200, occurrence: 0 });
     });
 
     it("a failed window load keeps the previous match, reports it, and can be retried", async () => {

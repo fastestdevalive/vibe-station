@@ -69,10 +69,13 @@ export function LimitsBar() {
   const windowForSlot = (i: SlotIndex) => windowFor(slots[i]);
 
   /** The account mark for a chip — only when that harness has 2+ accounts
-   *  (Requirement 14: a single-login CLI's footer is unchanged). */
+   *  (Requirement 14: a single-login CLI's footer is unchanged) AND the slot is
+   *  not on the System login (the virtual `id === "system"` row, which is also
+   *  what an absent `accountId` resolves to): the default login needs no mark. */
   const accountFor = (ref: LimitSlotRef): AccountSummary | undefined => {
     if (!hasMultipleAccounts(accounts, ref.harness)) return undefined;
-    return accountOf(accounts, ref.harness, ref.accountId);
+    const acct = accountOf(accounts, ref.harness, ref.accountId);
+    return acct && acct.id !== "system" ? acct : undefined;
   };
 
   return (

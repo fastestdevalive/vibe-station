@@ -1,5 +1,6 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { __resetSendForTests, armSend, hasArmedSend } from "./motion/sendRise";
 import type { NormalizedEvent } from "@/api/types";
 import { createMockApi } from "@/api/mock";
 import { MessageList, groupEvents, mergeToolRuns } from "./MessageList";
@@ -360,6 +361,27 @@ describe("groupEvents acp-normalize-superset (Phase 3)", () => {
   });
 });
 
+/** Captures the ResizeObserver callback so a test can deliver entries by hand. */
+function mockResizeObserver() {
+  let captured: ((entries?: ResizeObserverEntry[]) => void) | null = null;
+  class MockResizeObserver {
+    constructor(cb: (entries?: ResizeObserverEntry[]) => void) {
+      captured = cb;
+    }
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+  const original = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver;
+  return {
+    trigger: (entries?: ResizeObserverEntry[]) => captured?.(entries),
+    restore: () => {
+      globalThis.ResizeObserver = original;
+    },
+  };
+}
+
 describe("MessageList queued-turn filtering (tray relocation)", () => {
   it("hides user turns listed in hiddenTurnIds from the inline log", () => {
     render(
@@ -548,9 +570,9 @@ describe("MessageList persistent working indicator", () => {
     const indicator = screen.getByRole("status", { name: "Agent is working" });
     expect(indicator).toBeTruthy();
     // Last item in the list's DOM order (only the invisible bottom-scroll
-    // sentinel div may follow it).
+    // sentinel div and the send-anchor tail may follow it).
     const list = container.querySelector(".chat-message-list")!;
-    const lastMeaningfulChild = list.children[list.children.length - 2];
+    const lastMeaningfulChild = list.children[list.children.length - 3];
     expect(lastMeaningfulChild).toBe(indicator);
   });
 
@@ -627,25 +649,6 @@ describe("MessageList footer-resize-aware auto-scroll", () => {
   // (`.chat-message-list`) — exactly the "scroll container" MessageList reads
   // via `listRef.current.parentElement`, so no extra DOM wiring is needed to
   // simulate it here.
-  function mockResizeObserver() {
-    let captured: ((entries?: ResizeObserverEntry[]) => void) | null = null;
-    class MockResizeObserver {
-      constructor(cb: (entries?: ResizeObserverEntry[]) => void) {
-        captured = cb;
-      }
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    }
-    const original = globalThis.ResizeObserver;
-    globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver;
-    return {
-      trigger: (entries?: ResizeObserverEntry[]) => captured?.(entries),
-      restore: () => {
-        globalThis.ResizeObserver = original;
-      },
-    };
-  }
 
   // The distance-to-bottom is computed FRESH inside the ResizeObserver
   // callback (not from a cached scroll-listener flag — see the source
@@ -673,9 +676,10 @@ describe("MessageList footer-resize-aware auto-scroll", () => {
       const { container } = render(<MessageList events={[userEvent("t1", "hi")]} pending={[]} />);
       Object.defineProperty(container, "scrollHeight", { value: 1000, configurable: true });
       Object.defineProperty(container, "clientHeight", { value: 300, configurable: true });
-      container.scrollTop = 0; // distance = 1000 - 0 - 300 = 700, >= 80 → not near bottom
+      container.scrollTop = 100; // distance = 1000 - 100 - 300 = 600, >= 80 → not near bottom
+      fireEvent.scroll(container); // a reader's scroll always fires one: they left the live edge
       act(() => ro.trigger());
-      expect(container.scrollTop).toBe(0);
+      expect(container.scrollTop).toBe(100);
     } finally {
       ro.restore();
     }
@@ -706,6 +710,7 @@ describe("MessageList footer-resize-aware auto-scroll", () => {
       Object.defineProperty(container, "scrollHeight", { value: 1000, configurable: true });
       Object.defineProperty(container, "clientHeight", { value: 400, configurable: true });
       container.scrollTop = 300; // distance 300
+      fireEvent.scroll(container);
       act(() => ro.trigger());
       Object.defineProperty(container, "clientHeight", { value: 280, configurable: true });
       act(() => ro.trigger());
@@ -713,6 +718,285 @@ describe("MessageList footer-resize-aware auto-scroll", () => {
     } finally {
       ro.restore();
     }
+  });
+
+  // a block (>= 80px) landing at the tail with no send anchor (a turn started elsewhere, or after a width
+  // change dropped the anchor) grows the content with no `scroll` event. The reader was at the live edge, so the view
+  // follows it, gliding at the capped speed, instead of stalling with the jump button hidden.
+  describe("a block landing at the tail with no send anchor (M11)", () => {
+    function setup(live = true, extra: Partial<Parameters<typeof MessageList>[0]> = {}, opened = true) {
+      const ro = mockResizeObserver();
+      const frames: FrameRequestCallback[] = [];
+      const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => (frames.push(cb), frames.length));
+      const r = render(<MessageList events={[userEvent("t1", "hi")]} pending={[]} turnActive={live} {...extra} />);
+      // Past the session-open window (`OPEN_SETTLE_MS`): content arriving now is not a load.
+      const t0 = performance.now();
+      const clock = opened ? vi.spyOn(performance, "now").mockImplementation(() => t0 + 2000) : null;
+      const metrics = (scrollHeight: number) => {
+        Object.defineProperty(r.container, "scrollHeight", { value: scrollHeight, configurable: true });
+        Object.defineProperty(r.container, "clientHeight", { value: 700, configurable: true });
+      };
+      metrics(2000);
+      r.container.scrollTop = 1300; // at the live edge
+      fireEvent.scroll(r.container);
+      /** Run frames, returning every per-frame scrollTop step. */
+      const run = () => {
+        const steps: number[] = [];
+        let guard = 0;
+        while (frames.length && guard++ < 200) {
+          const before = r.container.scrollTop;
+          frames.shift()!(performance.now() + guard * 16);
+          steps.push(r.container.scrollTop - before);
+        }
+        return steps;
+      };
+      return { ...r, ro, frames, metrics, run, restore: () => (raf.mockRestore(), clock?.mockRestore(), ro.restore()) };
+    }
+
+    it("a diagram (+512px) landing mid-stream: the view glides onto the new end, no step over 48px", () => {
+      const s = setup();
+      try {
+        s.metrics(2512);
+        act(() => s.ro.trigger());
+        expect(s.container.scrollTop).toBe(1300); // not jumped in one frame
+        const steps = s.run();
+        expect(s.container.scrollTop).toBe(1812);
+        expect(Math.max(...steps)).toBeLessThanOrEqual(48);
+        expect(Math.min(...steps)).toBeGreaterThanOrEqual(0);
+        expect(screen.queryByRole("button", { name: "Jump to latest message" })).toBeNull();
+      } finally {
+        s.restore();
+      }
+    });
+
+    it("a code block (+81px) then a diagram (+512px) landing during the glide: it follows both", () => {
+      const s = setup();
+      try {
+        s.metrics(2081);
+        act(() => s.ro.trigger());
+        s.frames.shift()!(performance.now());
+        s.metrics(2593); // lands a frame later: the glide re-reads the end
+        act(() => s.ro.trigger());
+        const steps = s.run();
+        expect(s.container.scrollTop).toBe(1893);
+        expect(Math.max(...steps)).toBeLessThanOrEqual(48);
+      } finally {
+        s.restore();
+      }
+    });
+
+    it("the reader leaving during the glide stops it and shows the jump button", () => {
+      const s = setup();
+      try {
+        s.metrics(2512);
+        act(() => s.ro.trigger());
+        s.frames.shift()!(performance.now());
+        act(() => {
+          s.container.dispatchEvent(new Event("wheel"));
+          s.container.scrollTop = 600;
+          fireEvent.scroll(s.container);
+        });
+        s.run();
+        expect(s.container.scrollTop).toBe(600);
+        expect(screen.getByRole("button", { name: "Jump to latest message" })).toBeTruthy();
+      } finally {
+        s.restore();
+      }
+    });
+
+    it("a diagram taller than two viewports (a phone) still glides", () => {
+      const s = setup();
+      try {
+        s.metrics(3500); // +1500 > 2 x 700, <= 4 x 700
+        act(() => s.ro.trigger());
+        expect(s.container.scrollTop).toBe(1300);
+        const steps = s.run();
+        expect(s.container.scrollTop).toBe(2800);
+        expect(Math.max(...steps)).toBeLessThanOrEqual(48);
+      } finally {
+        s.restore();
+      }
+    });
+
+    // who moved the view is decided in one place (`settleScroll`): our own writes are recorded; any other
+    // position is foreign and wins, even when the observer sees a growth before that move's `scroll` event.
+    it("a turn-key jump in the frame the content grows is never glided back", async () => {
+      const navRef = { current: null as import("./messageNav").MessageNav | null };
+      const s = setup(true, { navRef });
+      const into = vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(function () {
+        s.container.scrollTop = 500; // Alt+Up lands here...
+        s.metrics(2034); // ...while the reply grows in the same frame, and the observer runs before the scroll event
+        s.ro.trigger();
+      });
+      try {
+        await act(async () => {
+          await navRef.current!.scrollToAnchor("u:t1");
+        });
+        s.run();
+        fireEvent.scroll(s.container); // the jump's event, late
+        s.run();
+        expect(s.container.scrollTop).toBe(500);
+        expect(screen.getByRole("button", { name: "Jump to latest message" })).toBeTruthy();
+      } finally {
+        into.mockRestore();
+        s.restore();
+      }
+    });
+
+    // a find/outline jump to the first row lands at scrollTop 0. The re-attach guard ("scrollTop 0 and we
+    // last wrote > 0" = a DOM move's silent reset) restored the old position in the same task.
+    it("a jump to the first row (scrollTop 0) while the content grows stays there (growth only)", async () => {
+      const navRef = { current: null as import("./messageNav").MessageNav | null };
+      const s = setup(true, { navRef });
+      const into = vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(function () {
+        s.container.scrollTop = 0; // the first row is at the very top
+        s.metrics(2034); // the reply grows in the same frame: only the list's box changed
+        s.ro.trigger([{ target: s.container.firstElementChild } as unknown as ResizeObserverEntry]);
+      });
+      try {
+        await act(async () => {
+          await navRef.current!.scrollToAnchor("u:t1");
+        });
+        s.run();
+        fireEvent.scroll(s.container);
+        s.run();
+        expect(s.container.scrollTop).toBe(0);
+        expect(screen.getByRole("button", { name: "Jump to latest message" })).toBeTruthy();
+      } finally {
+        into.mockRestore();
+        s.restore();
+      }
+    });
+
+    it("a jump to the first row stays there even when the scroller's own box resizes in that frame", async () => {
+      const navRef = { current: null as import("./messageNav").MessageNav | null };
+      const s = setup(true, { navRef });
+      const into = vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(function () {
+        s.container.scrollTop = 0;
+      });
+      try {
+        await act(async () => {
+          await navRef.current!.scrollToAnchor("u:t1");
+        });
+        // Later in the same task the observer reports a growth AND the scroller's own box (the composer resized): the
+        // jump's position was adopted, so this is not a DOM move's silent reset.
+        s.metrics(2034);
+        act(() => s.ro.trigger([{ target: s.container } as unknown as ResizeObserverEntry]));
+        s.run();
+        fireEvent.scroll(s.container);
+        s.run();
+        expect(s.container.scrollTop).toBe(0);
+      } finally {
+        into.mockRestore();
+        s.restore();
+      }
+    });
+
+    it("a foreign move the observer sees before its scroll event wins over the follow (no nav hook)", () => {
+      const s = setup();
+      try {
+        s.container.scrollTop = 500; // a scrollbar drag / an outside writer: no event yet
+        s.metrics(2512); // a diagram lands in the same frame
+        act(() => s.ro.trigger());
+        s.run();
+        expect(s.container.scrollTop).toBe(500);
+        expect(screen.getByRole("button", { name: "Jump to latest message" })).toBeTruthy();
+      } finally {
+        s.restore();
+      }
+    });
+
+    it("cold open: our own pin's scroll event arriving after the content grew again keeps the reader at the bottom", () => {
+      const s = setup(false, {}, false); // still opening: content arriving is a load and snaps
+      // A real scroller clamps scrollTop to scrollHeight - clientHeight (jsdom does not).
+      let st = s.container.scrollTop;
+      Object.defineProperty(s.container, "scrollTop", {
+        configurable: true,
+        get: () => st,
+        set: (v: number) => {
+          st = Math.max(0, Math.min(v, s.container.scrollHeight - s.container.clientHeight));
+        },
+      });
+      const onAtBottomChange = vi.fn();
+      s.rerender(<MessageList events={[userEvent("t1", "hi")]} pending={[]} onAtBottomChange={onAtBottomChange} />);
+      try {
+        s.metrics(2040); // first step of the open
+        act(() => s.ro.trigger());
+        expect(s.container.scrollTop).toBe(1340);
+        s.metrics(2524); // second step, ~23 ms later: +484
+        fireEvent.scroll(s.container); // the event of our own pin, at 1340: 484 px from the new end
+        expect(onAtBottomChange).not.toHaveBeenCalledWith(false);
+        expect(screen.queryByRole("button", { name: "Jump to latest message" })).toBeNull();
+        act(() => s.ro.trigger());
+        expect(s.container.scrollTop).toBe(1824); // at the bottom
+      } finally {
+        s.restore();
+      }
+    });
+
+    it("outside a live turn (a diagram rendering just after the turn ended) it glides too", () => {
+      const s = setup(false);
+      try {
+        s.metrics(2287); // +287
+        act(() => s.ro.trigger());
+        expect(s.container.scrollTop).toBe(1300);
+        const steps = s.run();
+        expect(s.container.scrollTop).toBe(1587);
+        expect(Math.max(...steps)).toBeLessThanOrEqual(48);
+      } finally {
+        s.restore();
+      }
+    });
+
+    it("a message from elsewhere (+152px) arriving before the turn goes live glides, not one frame", () => {
+      const s = setup(false);
+      try {
+        s.metrics(2152);
+        s.rerender(<MessageList events={[userEvent("t1", "hi"), userEvent("t2", "from my phone")]} pending={[]} />);
+        expect(s.container.scrollTop).toBe(1300);
+        const steps = s.run();
+        expect(s.container.scrollTop).toBe(1452);
+        expect(Math.max(...steps)).toBeLessThanOrEqual(48);
+      } finally {
+        s.restore();
+      }
+    });
+
+    it("a step under the 80px threshold (+63px) glides too, not one frame", () => {
+      const s = setup();
+      try {
+        s.metrics(2063);
+        act(() => s.ro.trigger());
+        expect(s.container.scrollTop).toBe(1300);
+        const steps = s.run();
+        expect(s.container.scrollTop).toBe(1363);
+        expect(Math.max(...steps)).toBeLessThanOrEqual(48);
+      } finally {
+        s.restore();
+      }
+    });
+
+    it("while the session is still opening, or past four viewports (a load), it snaps as before", () => {
+      const opening = setup(true, {}, false);
+      try {
+        opening.metrics(2512);
+        act(() => opening.ro.trigger());
+        expect(opening.container.scrollTop).toBe(2512);
+      } finally {
+        opening.restore();
+      }
+      cleanup();
+      const s = setup(true);
+      try {
+        s.container.scrollTop = 1812;
+        fireEvent.scroll(s.container);
+        s.metrics(5500); // +2988 > 4 x 700
+        act(() => s.ro.trigger());
+        expect(s.container.scrollTop).toBe(5500);
+      } finally {
+        s.restore();
+      }
+    });
   });
 
   // Moving a scroller (or an ancestor) in the DOM — what React does to a keyed
@@ -734,7 +1018,7 @@ describe("MessageList footer-resize-aware auto-scroll", () => {
         container.scrollTop = 250; // distance = 450 → away from the bottom
         fireEvent.scroll(container);
         container.scrollTop = 0; // the move's silent reset (no scroll event)
-        act(() => ro.trigger());
+        act(() => ro.trigger([{ target: container } as unknown as ResizeObserverEntry])); // the scroller's own box changed
         expect(container.scrollTop).toBe(250);
       } finally {
         ro.restore();
@@ -748,7 +1032,7 @@ describe("MessageList footer-resize-aware auto-scroll", () => {
         container.scrollTop = 700; // distance = 0 → at the bottom
         fireEvent.scroll(container);
         container.scrollTop = 0;
-        act(() => ro.trigger());
+        act(() => ro.trigger([{ target: container } as unknown as ResizeObserverEntry]));
         expect(container.scrollTop).toBe(1000);
       } finally {
         ro.restore();
@@ -844,19 +1128,1007 @@ describe("MessageList primary scroll effect — atBottom guard + jump-to-bottom 
     expect(container.scrollTop).toBe(123);
   });
 
-  it("2.T3 — pending.length growing (own send) forces scroll even when atBottom is false", () => {
-    const { container, rerender } = render(<MessageList events={[userEvent("t1", "hi")]} pending={[]} />);
-    stubMetrics(container, 1000, 300);
-    container.scrollTop = 0;
-    fireEvent.scroll(container); // atBottomRef -> false
-    stubMetrics(container, 1200, 300); // content grew further (the new pending bubble)
-    rerender(
-      <MessageList
-        events={[userEvent("t1", "hi")]}
-        pending={[{ turnId: "p1", message: "just sent", attachments: [], queued: false }]}
-      />,
+  it("2.T3b — an own send that lands as the daemon's user event (no optimistic bubble) is anchored too", () => {
+    const reduce = vi.spyOn(window, "matchMedia").mockImplementation(
+      (q: string) => ({ matches: q.includes("reduce"), media: q, addEventListener() {}, removeEventListener() {} }) as unknown as MediaQueryList,
     );
-    expect(container.scrollTop).toBe(1200);
+    try {
+      const { container, rerender } = render(<MessageList sessionId="s-ev" events={[userEvent("t1", "hi")]} pending={[]} />);
+      // Content ends just after the new bubble (1000..1040): the anchored view (850..1150) holds all of it.
+      stubMetrics(container, 1100, 300);
+      container.scrollTop = 0;
+      fireEvent.scroll(container);
+      const proto = HTMLElement.prototype.getBoundingClientRect;
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+        if (this.dataset.rowIndex === "1") return { top: 1000, left: 0, width: 100, height: 40, bottom: 1040, right: 100, x: 0, y: 1000, toJSON() {} } as DOMRect;
+        return proto.call(this);
+      });
+      armSend("s-ev");
+      rerender(<MessageList sessionId="s-ev" events={[userEvent("t1", "hi"), userEvent("t2", "mine")]} pending={[]} />);
+      expect(container.scrollTop).toBe(850); // 1000 - 300 * 0.5
+      // The send was recognised once: a later user row is not anchored as the same send again.
+      expect(hasArmedSend("s-ev")).toBe(false);
+    } finally {
+      reduce.mockRestore();
+      vi.restoreAllMocks();
+      __resetSendForTests();
+    }
+  });
+
+  it("an own send whose new row is not mounted yet (virtualized) still ends the send: it jumps to the bottom", () => {
+    const { container, rerender } = render(<MessageList sessionId="s-nr" events={[userEvent("t1", "hi")]} pending={[]} />);
+    stubMetrics(container, 1100, 300);
+    container.scrollTop = 0;
+    fireEvent.scroll(container);
+    const qs = Element.prototype.querySelector;
+    const miss = vi.spyOn(Element.prototype, "querySelector").mockImplementation(function (this: Element, sel: string) {
+      return sel === '[data-row-index="1"]' ? null : qs.call(this, sel);
+    });
+    try {
+      armSend("s-nr");
+      rerender(<MessageList sessionId="s-nr" events={[userEvent("t1", "hi"), userEvent("t2", "mine")]} pending={[]} />);
+      expect(container.scrollTop).toBe(1100);
+      // Not left armed: a later upward move by the reader must not be taken for the browser's clamp.
+      expect(hasArmedSend("s-nr")).toBe(false);
+    } finally {
+      miss.mockRestore();
+      __resetSendForTests();
+    }
+  });
+
+  // on a phone with a 3-line prompt the composer collapsed (viewport 224 -> 320) a layout BEFORE the user
+  // row landed; the browser clamped the view 96px back and the lift started from there.
+  it("an own send whose composer collapses before its row lands never steps backward", () => {
+    const reduce = vi.spyOn(window, "matchMedia").mockImplementation(
+      (q: string) => ({ matches: q.includes("reduce"), media: q, addEventListener() {}, removeEventListener() {} }) as unknown as MediaQueryList,
+    );
+    const ro = mockResizeObserver();
+    try {
+      const { container: c, rerender } = render(<MessageList sessionId="s-col" events={[userEvent("t1", "hi")]} pending={[]} />);
+      // A container that lays out like a browser: the tail counts in scrollHeight and every write is clamped.
+      const tailPx = () => parseFloat((c.querySelector(".chat-send-tail") as HTMLElement | null)?.style.height ?? "") || 0;
+      let content = 1000;
+      let ch = 224;
+      let st = 0;
+      Object.defineProperty(c, "clientHeight", { get: () => ch, configurable: true });
+      Object.defineProperty(c, "scrollHeight", { get: () => content + tailPx(), configurable: true });
+      Object.defineProperty(c.querySelector(".chat-send-tail")!, "offsetHeight", { get: tailPx, configurable: true });
+      Object.defineProperty(c, "scrollTop", {
+        get: () => st,
+        set: (v: number) => (st = Math.max(0, Math.min(v, content + tailPx() - ch))),
+        configurable: true,
+      });
+      c.scrollTop = 776; // at the bottom
+      fireEvent.scroll(c);
+      act(() => ro.trigger([{ target: c } as unknown as ResizeObserverEntry])); // the observer knows the 224px viewport
+      expect(c.scrollTop).toBe(776);
+      const seen: number[] = [];
+      armSend("s-col");
+      // The composer collapses: the viewport grows by 96px and the browser clamps the view to the new end (680).
+      ch = 320;
+      st = Math.min(st, content + tailPx() - ch);
+      act(() => ro.trigger([{ target: c } as unknown as ResizeObserverEntry]));
+      seen.push(c.scrollTop);
+      expect(c.scrollTop).toBe(776); // held with the tail before paint
+      expect(tailPx()).toBe(96); // 776 + 320 - 1000
+      fireEvent.scroll(c); // the late event of that write is ours
+      // The row lands: the send anchor takes over the tail and lifts forward only.
+      content = 1040;
+      const proto = HTMLElement.prototype.getBoundingClientRect;
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+        if (this.classList.contains("chat-pending")) {
+          const top = 1000 - st;
+          return { top, left: 0, width: 100, height: 40, bottom: top + 40, right: 100, x: 0, y: top, toJSON() {} } as DOMRect;
+        }
+        return proto.call(this);
+      });
+      rerender(
+        <MessageList
+          sessionId="s-col"
+          events={[userEvent("t1", "hi")]}
+          pending={[{ turnId: "p1", message: "line 1\nline 2\nline 3", attachments: [], queued: false }]}
+        />,
+      );
+      seen.push(c.scrollTop);
+      expect(c.scrollTop).toBe(840); // bubble at 1000 - 50% of 320
+      expect(Math.min(...seen)).toBeGreaterThanOrEqual(776);
+    } finally {
+      ro.restore();
+      reduce.mockRestore();
+      vi.restoreAllMocks();
+      __resetSendForTests();
+    }
+  });
+
+  // a prompt that WRAPS to 2 lines (no Shift+Enter): the composer collapse (296 -> 320) and the row land
+  // in the same frame. The browser clamped in an intermediate layout (-24px) and, the row having landed, the view was
+  // no longer at the end, so the pre-row hold never engaged and the lift started from the clamped position.
+  it("an own send whose composer collapse and row land in the same frame never steps backward", () => {
+    const frames: FrameRequestCallback[] = [];
+    const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => (frames.push(cb), frames.length));
+    const ro = mockResizeObserver();
+    try {
+      const { container: c, rerender } = render(<MessageList sessionId="s-wrap" events={[userEvent("t1", "hi")]} pending={[]} />);
+      const tailPx = () => parseFloat((c.querySelector(".chat-send-tail") as HTMLElement | null)?.style.height ?? "") || 0;
+      let content = 1000;
+      let ch = 296;
+      let st = 0;
+      Object.defineProperty(c, "clientHeight", { get: () => ch, configurable: true });
+      Object.defineProperty(c, "scrollHeight", { get: () => content + tailPx(), configurable: true });
+      Object.defineProperty(c.querySelector(".chat-send-tail")!, "offsetHeight", { get: tailPx, configurable: true });
+      Object.defineProperty(c, "scrollTop", {
+        get: () => st,
+        set: (v: number) => (st = Math.max(0, Math.min(v, content + tailPx() - ch))),
+        configurable: true,
+      });
+      c.scrollTop = 704; // at the bottom (1000 - 296)
+      fireEvent.scroll(c);
+      act(() => ro.trigger([{ target: c } as unknown as ResizeObserverEntry]));
+      expect(c.scrollTop).toBe(704);
+      armSend("s-wrap");
+      // One frame: the composer collapses (+24 viewport) in a layout where the browser clamps (704 -> 680)...
+      ch = 320;
+      st = Math.min(st, content - ch);
+      expect(st).toBe(680);
+      // ...and the row lands in the same frame (+142), so by the time the list anchors the view is not at the end.
+      content = 1142;
+      const proto = HTMLElement.prototype.getBoundingClientRect;
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+        if (this.classList.contains("chat-pending")) {
+          const top = 1010 - st;
+          return { top, left: 0, width: 100, height: 60, bottom: top + 60, right: 100, x: 0, y: top, toJSON() {} } as DOMRect;
+        }
+        return proto.call(this);
+      });
+      rerender(
+        <MessageList
+          sessionId="s-wrap"
+          events={[userEvent("t1", "hi")]}
+          pending={[{ turnId: "p1", message: "Reply with exactly: ok(line two of the prompt)(line three of the prompt)", attachments: [], queued: false }]}
+        />,
+      );
+      act(() => ro.trigger([{ target: c } as unknown as ResizeObserverEntry]));
+      const seen = [c.scrollTop];
+      const t0 = performance.now();
+      let guard = 0;
+      while (frames.length && guard++ < 200) {
+        frames.shift()!(t0 + guard * 16);
+        seen.push(c.scrollTop);
+      }
+      // The first painted position is where the reader was, and every step after it is forward.
+      expect(seen[0]).toBe(704);
+      const steps = seen.slice(1).map((v, i) => v - seen[i]!);
+      expect(Math.min(...steps)).toBeGreaterThanOrEqual(0);
+      expect(c.scrollTop).toBe(850); // bubble at 1010 - 50% of 320
+    } finally {
+      raf.mockRestore();
+      ro.restore();
+      vi.restoreAllMocks();
+      __resetSendForTests();
+    }
+  });
+
+  // the same frame ALSO changes the scroller's width: the new row makes a short chat overflow, so the
+  // classic scrollbar appears (phone 386 -> 380). The browser's order is: layout (collapse + clamp + row), then the
+  // clamp's `scroll` event, then the ResizeObserver. The width-change logic (ignore that scroll, re-derive the held
+  // block) must stand down for an own send: the armed position wins.
+  it.each([
+    { name: "phone, short chat", content0: 652, ch0: 452, content1: 740, ch1: 604, bubble: 660, w0: 386, w1: 380 },
+    { name: "desktop", content0: 1000, ch0: 296, content1: 1142, ch1: 320, bubble: 1010, w0: 1440, w1: 1425 },
+    // The clamp's `scroll` event is handled before the landing commit, with the row's height already in the content: the
+    // clamped position is no longer at the end, so it read as a reader's move and the landing had nothing to restore.
+    { name: "phone, clamp event first", content0: 652, ch0: 452, content1: 740, ch1: 604, bubble: 660, w0: 386, w1: 380, clampFirst: true },
+    { name: "desktop, clamp event first", content0: 7765, ch0: 575, content1: 8101, ch1: 703, bubble: 7790, w0: 1225, w1: 1210, clampFirst: true },
+    // The previous reply's line scroll is still gliding when the send lands (the clamp's `scroll` event not dispatched
+    // yet): cancelling it settles the scroll, and that must not read the collapse's clamp as the reader's move (the
+    // measured -128px, desktop).
+    { name: "desktop, follow gliding", content0: 7765, ch0: 575, content1: 8101, ch1: 703, bubble: 7790, w0: 1225, w1: 1225, gliding: true },
+    { name: "phone, follow gliding", content0: 652, ch0: 452, content1: 760, ch1: 604, bubble: 680, w0: 380, w1: 380, gliding: true },
+  ])("an own send whose collapse, clamp, row and scrollbar land in one frame never steps backward ($name)", (g) => {
+    const frames: FrameRequestCallback[] = [];
+    const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => (frames.push(cb), frames.length));
+    const ro = mockResizeObserver();
+    try {
+      const { container: c, rerender } = render(<MessageList sessionId="s-sb" events={[userEvent("t1", "hi")]} pending={[]} />);
+      const tailPx = () => parseFloat((c.querySelector(".chat-send-tail") as HTMLElement | null)?.style.height ?? "") || 0;
+      let content = g.content0;
+      let ch = g.ch0;
+      let w = g.w0;
+      let st = 0;
+      Object.defineProperty(c, "clientHeight", { get: () => ch, configurable: true });
+      Object.defineProperty(c, "clientWidth", { get: () => w, configurable: true });
+      Object.defineProperty(c, "scrollHeight", { get: () => content + tailPx(), configurable: true });
+      Object.defineProperty(c.querySelector(".chat-send-tail")!, "offsetHeight", { get: tailPx, configurable: true });
+      Object.defineProperty(c, "scrollTop", {
+        get: () => st,
+        set: (v: number) => (st = Math.max(0, Math.min(v, content + tailPx() - ch))),
+        configurable: true,
+      });
+      act(() => ro.trigger([{ target: c } as unknown as ResizeObserverEntry])); // the observer knows the width
+      let start = g.content0 - g.ch0;
+      c.scrollTop = start; // at the bottom
+      fireEvent.scroll(c);
+      act(() => ro.trigger([{ target: c } as unknown as ResizeObserverEntry]));
+      expect(c.scrollTop).toBe(start);
+      const events = "gliding" in g ? [userEvent("t1", "hi"), textEvent("x1", "t1", "a reply line")] : [userEvent("t1", "hi")];
+      if ("gliding" in g) {
+        const realNow = performance.now.bind(performance);
+        vi.spyOn(performance, "now").mockImplementation(() => realNow() + 60_000); // past the open settle (no snap)
+        content += 20; // a paced reply line: the follow eases onto it
+        rerender(<MessageList sessionId="s-sb" events={events} pending={[]} turnActive />);
+        frames.shift()!(performance.now() + 16);
+        expect(c.scrollTop).toBeGreaterThan(start); // mid-glide
+        expect(c.scrollTop).toBeLessThan(start + 20);
+        start = c.scrollTop;
+      }
+      armSend("s-sb");
+      // One frame: the composer collapses, the browser clamps, the row lands and the scrollbar appears.
+      ch = g.ch1;
+      st = Math.min(st, content - ch);
+      content = g.content1;
+      w = g.w1;
+      const proto = HTMLElement.prototype.getBoundingClientRect;
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+        if (this.classList.contains("chat-pending")) {
+          const top = g.bubble - st;
+          return { top, left: 0, width: 100, height: 60, bottom: top + 60, right: 100, x: 0, y: top, toJSON() {} } as DOMRect;
+        }
+        return proto.call(this);
+      });
+      if ("clampFirst" in g) fireEvent.scroll(c);
+      rerender(
+        <MessageList
+          sessionId="s-sb"
+          events={events}
+          pending={[{ turnId: "p1", message: "a prompt long enough to wrap onto a second line of the composer", attachments: [], queued: false }]}
+        />,
+      );
+      fireEvent.scroll(c); // the clamp's event (before the observer, at the new width)
+      act(() => ro.trigger([{ target: c } as unknown as ResizeObserverEntry]));
+      const seen = [c.scrollTop];
+      const t0 = performance.now();
+      let guard = 0;
+      while (frames.length && guard++ < 200) {
+        frames.shift()!(t0 + guard * 16);
+        seen.push(c.scrollTop);
+      }
+      expect(seen[0]).toBe(start); // the first painted position is where the reader was
+      const steps = seen.slice(1).map((v, i) => v - seen[i]!);
+      expect(Math.min(...steps)).toBeGreaterThanOrEqual(0);
+      expect(Math.abs(c.scrollTop - (g.bubble - g.ch1 / 2))).toBeLessThanOrEqual(1); // the bubble at the anchor line
+    } finally {
+      raf.mockRestore();
+      ro.restore();
+      vi.restoreAllMocks();
+      __resetSendForTests();
+    }
+  });
+
+  // sends 2 and 3 go out while the first send's lift (400 ms) or its hold (900 / 1200 ms) is still
+  // running, during the turn (so they are not armed and land no row here). Each one's composer expands (paste) then
+  // collapses (Enter): the viewport grows past the view, the browser clamps it to the old end, and the lift's next
+  // frame read that clamp as a foreign move and cancelled, dropping the send's follow (the view was left short with
+  // "Jump to latest" showing); the resize pass then read it as the reader's move once the tail had grown. Sampled
+  // after each frame's resize pass (what paints): never backward, and the bubble ends at the anchor line.
+  it.each([
+    { name: "phone", content0: 652, ch0: 452, content1: 740, ch1: 604, bubble: 660 },
+    { name: "desktop", content0: 7765, ch0: 575, content1: 8101, ch1: 703, bubble: 7790 },
+  ].flatMap((g) => [400, 900, 1200].map((gap) => ({ ...g, gap }))))(
+    "sends 2 and 3 $gap ms apart, into the first send's lift/hold, never step backward ($name)",
+    (g) => {
+      const frames: FrameRequestCallback[] = [];
+      const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => (frames.push(cb), frames.length));
+      vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
+      const ro = mockResizeObserver();
+      try {
+        const events = [userEvent("t1", "hi")];
+        const { container: c, rerender } = render(<MessageList sessionId="s-b2b" events={events} pending={[]} />);
+        const tailPx = () => parseFloat((c.querySelector(".chat-send-tail") as HTMLElement | null)?.style.height ?? "") || 0;
+        let content = g.content0;
+        let ch = g.ch0;
+        let st = 0;
+        const end = () => Math.max(0, content + tailPx() - ch);
+        Object.defineProperty(c, "clientHeight", { get: () => ch, configurable: true });
+        Object.defineProperty(c, "clientWidth", { get: () => 400, configurable: true });
+        Object.defineProperty(c, "scrollHeight", { get: () => content + tailPx(), configurable: true });
+        Object.defineProperty(c.querySelector(".chat-send-tail")!, "offsetHeight", { get: tailPx, configurable: true });
+        // The browser clamps on layout: any read after the viewport grew sees the clamped position.
+        Object.defineProperty(c, "scrollTop", {
+          get: () => (st = Math.max(0, Math.min(st, end()))),
+          set: (v: number) => (st = Math.max(0, Math.min(v, end()))),
+          configurable: true,
+        });
+        const resize = () => act(() => ro.trigger([{ target: c } as unknown as ResizeObserverEntry]));
+        resize();
+        c.scrollTop = g.content0 - g.ch0;
+        fireEvent.scroll(c);
+        resize();
+        // Send 1 (armed, idle): the composer collapses and the row lands in one frame.
+        armSend("s-b2b");
+        ch = g.ch1;
+        content = g.content1;
+        const proto = HTMLElement.prototype.getBoundingClientRect;
+        vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+          if (this.classList.contains("chat-pending")) {
+            const top = g.bubble - c.scrollTop; // read through the (clamping) layout, like the browser
+            return { top, left: 0, width: 100, height: 60, bottom: top + 60, right: 100, x: 0, y: top, toJSON() {} } as DOMRect;
+          }
+          if (this.classList.contains("chat-working-indicator")) {
+            const top = g.bubble + 70 - c.scrollTop; // the reply has not started: the indicator sits under the bubble
+            return { top, left: 0, width: 100, height: 30, bottom: top + 30, right: 100, x: 0, y: top, toJSON() {} } as DOMRect;
+          }
+          return proto.call(this);
+        });
+        rerender(
+          <MessageList
+            sessionId="s-b2b"
+            events={events}
+            pending={[{ turnId: "p1", message: "a prompt long enough to wrap onto a second line", attachments: [], queued: false }]}
+            turnActive
+          />,
+        );
+        resize();
+        const painted = [c.scrollTop];
+        const t0 = performance.now();
+        let f = 0;
+        const frame = () => {
+          f++;
+          const cb = frames.shift();
+          if (cb) cb(t0 + f * 16);
+          resize(); // the resize pass of the same frame, before paint
+          fireEvent.scroll(c); // the frame's scroll event (a clamp's, if any)
+          painted.push(c.scrollTop);
+        };
+        const runFor = (ms: number) => {
+          for (let i = 0; i < Math.round(ms / 16); i++) frame();
+        };
+        for (let k = 0; k < 2; k++) {
+          runFor(g.gap);
+          ch = g.ch0; // the next prompt is pasted: the composer grows, the viewport shrinks
+          frame();
+          ch = g.ch1; // Enter: the composer collapses, the viewport grows past the view
+          frame();
+        }
+        runFor(1500);
+        const steps = painted.slice(1).map((v, i) => v - painted[i]!);
+        expect(Math.min(...steps)).toBeGreaterThanOrEqual(0);
+        expect(Math.abs(c.scrollTop - (g.bubble - g.ch1 / 2))).toBeLessThanOrEqual(1); // still on the anchor line
+        expect(c.querySelector(".chat-jump-to-bottom")).toBeNull(); // the follow was never dropped
+      } finally {
+        raf.mockRestore();
+        ro.restore();
+        vi.restoreAllMocks();
+        __resetSendForTests();
+      }
+    },
+  );
+
+  it("a long send lift snaps to within half a viewport, then glides the rest (no streaking frames)", () => {
+    const frames: FrameRequestCallback[] = [];
+    const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => (frames.push(cb), frames.length));
+    try {
+      const { container, rerender } = render(<MessageList events={[userEvent("t1", "hi")]} pending={[]} />);
+      stubMetrics(container, 1000, 300);
+      container.scrollTop = 0;
+      fireEvent.scroll(container);
+      stubMetrics(container, 1200, 300);
+      const proto = HTMLElement.prototype.getBoundingClientRect;
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+        if (this.classList.contains("chat-pending")) return { top: 1100, left: 0, width: 100, height: 40, bottom: 1140, right: 100, x: 0, y: 1100, toJSON() {} } as DOMRect;
+        return proto.call(this);
+      });
+      rerender(<MessageList events={[userEvent("t1", "hi")]} pending={[{ turnId: "p1", message: "just sent", attachments: [], queued: false }]} />);
+      // Target 950, 950px away: snapped to half a viewport (150px) short of it, the rest glides.
+      expect(container.scrollTop).toBe(800);
+      const seen = [container.scrollTop];
+      const t0 = performance.now();
+      let guard = 0;
+      while (frames.length && guard++ < 100) {
+        frames.shift()!(t0 + guard * 16);
+        seen.push(container.scrollTop);
+      }
+      expect(container.scrollTop).toBe(950);
+      const steps = seen.slice(1).map((v, i) => v - seen[i]!);
+      expect(Math.max(...steps)).toBeLessThanOrEqual(150);
+      expect(Math.min(...steps)).toBeGreaterThanOrEqual(0);
+    } finally {
+      raf.mockRestore();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("2.T3 — own send anchors the new bubble at --vs-anchor of the viewport (not the bottom), even when atBottom is false", () => {
+    const reduce = vi.spyOn(window, "matchMedia").mockImplementation(
+      (q: string) => ({ matches: q.includes("reduce"), media: q, addEventListener() {}, removeEventListener() {} }) as unknown as MediaQueryList,
+    );
+    try {
+      const { container, rerender } = render(<MessageList events={[userEvent("t1", "hi")]} pending={[]} />);
+      stubMetrics(container, 1000, 300);
+      container.scrollTop = 0;
+      fireEvent.scroll(container); // atBottomRef -> false
+      stubMetrics(container, 1200, 300); // content grew further (the new pending bubble)
+      const proto = HTMLElement.prototype.getBoundingClientRect;
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+        if (this.classList.contains("chat-pending")) return { top: 1100, left: 0, width: 100, height: 40, bottom: 1140, right: 100, x: 0, y: 1100, toJSON() {} } as DOMRect;
+        return proto.call(this);
+      });
+      rerender(
+        <MessageList
+          events={[userEvent("t1", "hi")]}
+          pending={[{ turnId: "p1", message: "just sent", attachments: [], queued: false }]}
+        />,
+      );
+      // bubble top (1100) - 50% of the 300px viewport = 950; reduced motion jumps straight there.
+      expect(container.scrollTop).toBe(950);
+      // The tail pads the end so the bubble can sit at the anchor: 950 + 300 - 1200 = 50px.
+      expect((container.querySelector(".chat-send-tail") as HTMLElement).style.height).toBe("50px");
+    } finally {
+      reduce.mockRestore();
+      vi.restoreAllMocks();
+    }
+  });
+
+  describe("send anchor holds through the reply (M5)", () => {
+    const pending = [{ turnId: "p1", message: "just sent", attachments: [], queued: false }];
+    // Anchored like 2.T3: bubble top 1100, viewport 300 -> target 950; content end without tail is `scrollHeight`
+    // (jsdom: the tail has no layout height). The working indicator's top is `indicatorTop` (the reply's end).
+    const motion = { reduce: true };
+    function setup(extra: Partial<Parameters<typeof MessageList>[0]> = {}) {
+      motion.reduce = true;
+      const reduce = vi.spyOn(window, "matchMedia").mockImplementation(
+        (q: string) => ({ matches: motion.reduce && q.includes("reduce"), media: q, addEventListener() {}, removeEventListener() {} }) as unknown as MediaQueryList,
+      );
+      const geo = { indicatorTop: 0 };
+      const proto = HTMLElement.prototype.getBoundingClientRect;
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+        if (this.classList.contains("chat-pending")) return { top: 1100, left: 0, width: 100, height: 40, bottom: 1140, right: 100, x: 0, y: 1100, toJSON() {} } as DOMRect;
+        // Viewport-relative: the scroller's own top is 0, so content y = top + scrollTop.
+        if (this.classList.contains("chat-working-indicator")) {
+          const top = geo.indicatorTop - (this.closest(".chat-message-list")!.parentElement as HTMLElement).scrollTop;
+          return { top, left: 0, width: 100, height: 30, bottom: top + 30, right: 100, x: 0, y: top, toJSON() {} } as DOMRect;
+        }
+        return proto.call(this);
+      });
+      const r = render(<MessageList events={[userEvent("t1", "hi")]} pending={[]} {...extra} />);
+      stubMetrics(r.container, 1200, 300);
+      r.rerender(<MessageList events={[userEvent("t1", "hi")]} pending={pending} {...extra} />);
+      expect(r.container.scrollTop).toBe(950);
+      const tail = () => (r.container.querySelector(".chat-send-tail") as HTMLElement).style.height;
+      return { ...r, geo, tail, restore: () => (reduce.mockRestore(), vi.restoreAllMocks()) };
+    }
+
+    it("a reply that fits does not move the view, even when the working indicator overflows the bottom edge", () => {
+      const { container, rerender, geo, restore } = setup();
+      try {
+        // Reply + indicator: content end 1292 > 950 + 300, but the reply itself ends at 1240 (fits).
+        geo.indicatorTop = 1240;
+        stubMetrics(container, 1292, 300);
+        rerender(<MessageList events={[userEvent("t1", "hi")]} pending={pending} turnActive />);
+        expect(container.scrollTop).toBe(950);
+      } finally {
+        restore();
+      }
+    });
+
+    it("when content shrinks (the indicator goes) the tail grows back and the view stays put", () => {
+      const { container, rerender, geo, tail, restore } = setup();
+      try {
+        geo.indicatorTop = 1240;
+        stubMetrics(container, 1292, 300);
+        rerender(<MessageList events={[userEvent("t1", "hi")]} pending={pending} turnActive />);
+        stubMetrics(container, 1240, 300);
+        rerender(<MessageList events={[userEvent("t1", "hi")]} pending={pending} />);
+        expect(container.scrollTop).toBe(950);
+        expect(tail()).toBe("10px"); // 950 + 300 - 1240
+      } finally {
+        restore();
+      }
+    });
+
+    it("follows once the reply's own end passes the bottom edge, and never moves back when it shrinks", () => {
+      const { container, rerender, geo, tail, restore } = setup();
+      try {
+        geo.indicatorTop = 1300; // reply ends 50px below the edge
+        stubMetrics(container, 1352, 300);
+        rerender(<MessageList events={[userEvent("t1", "hi")]} pending={pending} turnActive />);
+        expect(container.scrollTop).toBe(1000);
+        stubMetrics(container, 1300, 300); // indicator removed
+        rerender(<MessageList events={[userEvent("t1", "hi")]} pending={pending} />);
+        expect(container.scrollTop).toBe(1000);
+        expect(tail()).toBe("0px");
+      } finally {
+        restore();
+      }
+    });
+
+    it("a whole block landing at once glides (no one-frame jump); a paced line eases there (smooth line scroll, M11)", () => {
+      const { container, rerender, geo, restore } = setup();
+      const frames: FrameRequestCallback[] = [];
+      const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => (frames.push(cb), frames.length));
+      try {
+        motion.reduce = false;
+        geo.indicatorTop = 1270; // a paced line: the reply ends 20px below the edge
+        stubMetrics(container, 1322, 300);
+        rerender(<MessageList events={[userEvent("t1", "hi")]} pending={pending} turnActive />);
+        expect(container.scrollTop).toBe(950); // not snapped a line at once
+        const e0 = performance.now();
+        const eased = [container.scrollTop];
+        for (let g = 1; frames.length && g < 100; g++) {
+          frames.shift()!(e0 + g * 16);
+          eased.push(container.scrollTop);
+        }
+        const steps = eased.slice(1).map((v, i) => v - eased[i]!);
+        expect(Math.min(...steps)).toBeGreaterThanOrEqual(0); // never backwards
+        expect(Math.max(...steps)).toBeLessThan(4); // a drift, not a line-sized snap (1 - e^(-16/130) of 20px = 2.3px)
+        expect(container.scrollTop).toBe(970); // ends exactly at the reply's end
+        geo.indicatorTop = 1530; // a diagram lands: 260px at once
+        stubMetrics(container, 1582, 300);
+        rerender(<MessageList events={[userEvent("t1", "hi"), textEvent("x1", "t1", "diagram")]} pending={pending} turnActive />);
+        expect(container.scrollTop).toBe(970); // not jumped
+        const t0 = performance.now();
+        let guard = 0;
+        while (frames.length && guard++ < 100) frames.shift()!(t0 + guard * 16);
+        expect(container.scrollTop).toBe(1230); // glided onto the reply's end
+      } finally {
+        raf.mockRestore();
+        restore();
+      }
+    });
+
+    it("a jump while a follow glide runs (find Shift+Enter at turn end) ends the follow: never pulled back", () => {
+      const { container, rerender, geo, restore } = setup();
+      const frames: FrameRequestCallback[] = [];
+      const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => (frames.push(cb), frames.length));
+      try {
+        motion.reduce = false;
+        geo.indicatorTop = 1530; // a diagram lands: a glide starts
+        stubMetrics(container, 1582, 300);
+        rerender(<MessageList events={[userEvent("t1", "hi"), textEvent("x1", "t1", "diagram")]} pending={pending} turnActive />);
+        const t0 = performance.now();
+        frames.shift()!(t0 + 16);
+        frames.shift()!(t0 + 32);
+        expect(container.scrollTop).toBeGreaterThan(950);
+        container.scrollTop = 400; // the find bar jumps to an earlier match
+        let guard = 0;
+        while (frames.length && guard++ < 100) frames.shift()!(t0 + 48 + guard * 16);
+        expect(container.scrollTop).toBe(400);
+        // The turn ends and the reply grows a little more: still where find put it.
+        geo.indicatorTop = 1600;
+        stubMetrics(container, 1652, 300);
+        rerender(<MessageList events={[userEvent("t1", "hi"), textEvent("x1", "t1", "diagram and more")]} pending={pending} />);
+        while (frames.length && guard++ < 200) frames.shift()!(t0 + 48 + guard * 16);
+        expect(container.scrollTop).toBe(400);
+      } finally {
+        raf.mockRestore();
+        restore();
+      }
+    });
+
+    it("a navigation jump mid-stream (find / outline / turn keys) ends the follow before it moves the view", async () => {
+      const navRef = { current: null as import("./messageNav").MessageNav | null };
+      const { container, rerender, geo, restore } = setup({ navRef });
+      const into = vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(function () {
+        container.scrollTop = 300;
+      });
+      try {
+        geo.indicatorTop = 1300; // following: the reply ends 50px below the edge
+        stubMetrics(container, 1352, 300);
+        rerender(<MessageList events={[userEvent("t1", "hi")]} pending={pending} turnActive navRef={navRef} />);
+        expect(container.scrollTop).toBe(1000);
+        await act(async () => {
+          await navRef.current!.scrollToAnchor("u:t1");
+        });
+        expect(container.scrollTop).toBe(300);
+        geo.indicatorTop = 1400; // the reply keeps streaming
+        stubMetrics(container, 1452, 300);
+        rerender(<MessageList events={[userEvent("t1", "hi"), textEvent("x1", "t1", "more")]} pending={pending} turnActive navRef={navRef} />);
+        expect(container.scrollTop).toBe(300);
+      } finally {
+        into.mockRestore();
+        restore();
+      }
+    });
+
+    it("Jump to latest after leaving the tail mid-stream resumes the follow", () => {
+      const { container, rerender, geo, restore } = setup();
+      const frames: FrameRequestCallback[] = [];
+      const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => (frames.push(cb), frames.length));
+      try {
+        motion.reduce = false;
+        geo.indicatorTop = 1530; // a diagram lands: the follow glides
+        stubMetrics(container, 1582, 300);
+        rerender(<MessageList events={[userEvent("t1", "hi"), textEvent("x1", "t1", "diagram")]} pending={pending} turnActive />);
+        frames.shift()!(performance.now());
+        act(() => {
+          container.dispatchEvent(new Event("wheel")); // the reader wheels up: the glide ends, the tail is left
+          container.scrollTop = 400;
+          fireEvent.scroll(container);
+        });
+        let guard = 0;
+        while (frames.length && guard++ < 200) frames.shift()!(performance.now() + guard * 16);
+        fireEvent.click(screen.getByRole("button", { name: "Jump to latest message" }));
+        expect(container.scrollTop).toBe(1230); // the reply's end (1530) at the bottom edge
+        motion.reduce = true;
+        geo.indicatorTop = 1700; // the reply keeps growing: followed again
+        stubMetrics(container, 1752, 300);
+        rerender(<MessageList events={[userEvent("t1", "hi"), textEvent("x1", "t1", "diagram"), toolUseEvent("tool-1", "t1")]} pending={pending} turnActive />);
+        expect(container.scrollTop).toBe(1400);
+        expect(screen.queryByRole("button", { name: "Jump to latest message" })).toBeNull();
+      } finally {
+        raf.mockRestore();
+        restore();
+      }
+    });
+
+    it("a content shrink at turn end (the browser clamps) neither steps back nor re-aims the anchor", () => {
+      const { container, rerender, geo, tail, restore } = setup();
+      // A real scroller: its height includes the tail, and scrollTop is clamped to it on every read.
+      let content = 1268; // the reply fits; the working indicator ends at 1268
+      let st = container.scrollTop;
+      const max = () => content + parseFloat(tail() || "0") - 300;
+      Object.defineProperty(container, "scrollHeight", { configurable: true, get: () => content + parseFloat(tail() || "0") });
+      Object.defineProperty(container, "scrollTop", {
+        configurable: true,
+        get: () => (st = Math.max(0, Math.min(st, max()))),
+        set: (v: number) => {
+          st = Math.max(0, Math.min(v, max()));
+        },
+      });
+      try {
+        geo.indicatorTop = 1238;
+        rerender(<MessageList events={[userEvent("t1", "hi"), textEvent("x1", "t1", "short")]} pending={pending} turnActive />);
+        expect(container.scrollTop).toBe(950); // the bubble at 50%
+        content = 1250; // the turn ends: the indicator goes, 18px shorter; the browser clamps scrollTop to 932
+        rerender(<MessageList events={[userEvent("t1", "hi"), textEvent("x1", "t1", "short")]} pending={pending} />);
+        expect(container.scrollTop).toBe(950); // restored before paint: no backwards step
+        expect(tail()).toBe("0px"); // 950 + 300 - 1250
+        fireEvent.scroll(container); // the event arrives later: ours
+        content = 1240; // a later 10px shrink (a fence swap): the clamp's scroll event arrives first
+        act(() => fireEvent.scroll(container));
+        expect(container.scrollTop).toBe(940); // clamped, not yet restored
+        // ...and is not taken as the reader's move: the next write restores the anchor, it was never re-aimed.
+        content = 1268;
+        rerender(<MessageList events={[userEvent("t1", "hi"), textEvent("x1", "t1", "short.")]} pending={pending} turnActive />);
+        expect(container.scrollTop).toBe(950);
+      } finally {
+        restore();
+      }
+    });
+
+    it("a reader who scrolled up is not pulled back by the anchor", () => {
+      const { container, rerender, geo, restore } = setup();
+      try {
+        container.scrollTop = 200; // far from the bottom
+        fireEvent.scroll(container);
+        geo.indicatorTop = 1300;
+        stubMetrics(container, 1352, 300);
+        rerender(<MessageList events={[userEvent("t1", "hi")]} pending={pending} turnActive />);
+        expect(container.scrollTop).toBe(200);
+      } finally {
+        restore();
+      }
+    });
+  });
+
+  // a width change reflows the text, so a send anchor computed in the old geometry would leave the tail
+  // sized for a target far past the new content (a blank view). Geometry here is width-driven: phone (390) rows are
+  // tall, desktop (1440) rows are short. Content offsets; every rect is viewport-relative (minus `scrollTop`).
+  describe("a width change re-derives the send anchor from the new geometry (M11)", () => {
+    const pending = [{ turnId: "p1", message: "just sent", attachments: [], queued: false }];
+    type Geo = { bubbleTop: number; indicatorTop: number; rowH: number };
+    function setup() {
+      let roCb: (() => void) | null = null;
+      const originalRO = globalThis.ResizeObserver;
+      globalThis.ResizeObserver = class {
+        constructor(cb: () => void) {
+          roCb = cb;
+        }
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      } as unknown as typeof ResizeObserver;
+      const reduce = vi.spyOn(window, "matchMedia").mockImplementation(
+        (q: string) => ({ matches: q.includes("reduce"), media: q, addEventListener() {}, removeEventListener() {} }) as unknown as MediaQueryList,
+      );
+      const geo: Geo = { bubbleTop: 1100, indicatorTop: 0, rowH: 500 };
+      const proto = HTMLElement.prototype.getBoundingClientRect;
+      const rect = (top: number, height: number) => ({ top, left: 0, width: 100, height, bottom: top + height, right: 100, x: 0, y: top, toJSON() {} }) as DOMRect;
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+        const list = this.closest(".chat-message-list");
+        const st = list ? (list.parentElement as HTMLElement).scrollTop : 0;
+        if (this.classList.contains("chat-pending")) return rect(geo.bubbleTop - st, 40);
+        if (this.classList.contains("chat-working-indicator")) return rect(geo.indicatorTop - st, 30);
+        if (list && this.parentElement === list) {
+          const i = Array.from(list.children).indexOf(this);
+          return rect(i * geo.rowH - st, geo.rowH);
+        }
+        return proto.call(this);
+      });
+      const r = render(<MessageList events={[userEvent("t1", "hi")]} pending={[]} />);
+      const t0 = performance.now();
+      vi.spyOn(performance, "now").mockImplementation(() => t0 + 2000); // past the session-open window
+      const metrics = (scrollHeight: number, clientWidth: number) => {
+        Object.defineProperty(r.container, "scrollHeight", { value: scrollHeight, configurable: true });
+        Object.defineProperty(r.container, "clientHeight", { value: 300, configurable: true });
+        Object.defineProperty(r.container, "clientWidth", { value: clientWidth, configurable: true });
+        // The box itself resized (not just a scrollbar coming or going).
+        Object.defineProperty(r.container, "offsetWidth", { value: clientWidth, configurable: true });
+      };
+      return { ...r, geo, metrics, roCb: () => roCb, originalRO, reduce };
+    }
+    const tail = (c: HTMLElement) => (c.querySelector(".chat-send-tail") as HTMLElement).style.height;
+    function teardown(s: ReturnType<typeof setup>) {
+      globalThis.ResizeObserver = s.originalRO;
+      s.reduce.mockRestore();
+      vi.restoreAllMocks();
+    }
+    /** Phone send, then a streamed reply the view follows down to 1700. */
+    function sendAndFollow(s: ReturnType<typeof setup>, width: number) {
+      s.metrics(1200, width);
+      act(() => s.roCb()!()); // records the width
+      s.rerender(<MessageList events={[userEvent("t1", "hi")]} pending={pending} />);
+      expect(s.container.scrollTop).toBe(950); // bubble 1100 at half of 300
+      s.geo.indicatorTop = 2000;
+      s.metrics(2052, width);
+      s.rerender(<MessageList events={[userEvent("t1", "hi")]} pending={pending} turnActive />);
+      expect(s.container.scrollTop).toBe(1700);
+    }
+
+    it("phone -> desktop mid-stream: the view stays on the reply's end, the tail shrinks to it", () => {
+      const s = setup();
+      try {
+        sendAndFollow(s, 390);
+        // Wider: everything reflows shorter. The old target (1700) is past the new content (952).
+        Object.assign(s.geo, { bubbleTop: 600, indicatorTop: 900, rowH: 200 });
+        s.metrics(952, 1440);
+        act(() => s.roCb()!());
+        expect(s.container.scrollTop).toBe(600); // the reply's end (900) at the bottom edge
+        expect(tail(s.container)).toBe("0px");
+        // The stream continues and the follow still tracks it.
+        s.geo.indicatorTop = 1000;
+        s.metrics(1052, 1440);
+        s.rerender(<MessageList events={[userEvent("t1", "hi"), textEvent("x1", "t1", "more")]} pending={pending} turnActive />);
+        expect(s.container.scrollTop).toBe(700);
+      } finally {
+        teardown(s);
+      }
+    });
+
+    it("phone -> desktop after the turn: the anchor is re-derived, never a tail of blank space", () => {
+      const s = setup();
+      try {
+        sendAndFollow(s, 390);
+        s.metrics(2000, 390); // the turn ends: the indicator goes
+        s.rerender(<MessageList events={[userEvent("t1", "hi")]} pending={pending} />);
+        expect(s.container.scrollTop).toBe(1700);
+        Object.assign(s.geo, { bubbleTop: 600, rowH: 200 });
+        s.metrics(900, 1440);
+        act(() => s.roCb()!());
+        expect(s.container.scrollTop).toBe(600); // content end 900 at the bottom edge
+        expect(tail(s.container)).toBe("0px");
+      } finally {
+        teardown(s);
+      }
+    });
+
+    it("phone -> desktop with a short reply keeps the bubble at the anchor line", () => {
+      const s = setup();
+      try {
+        s.metrics(1200, 390);
+        act(() => s.roCb()!());
+        s.rerender(<MessageList events={[userEvent("t1", "hi")]} pending={pending} />);
+        expect(s.container.scrollTop).toBe(950);
+        Object.assign(s.geo, { bubbleTop: 500, rowH: 200 });
+        s.metrics(560, 1440);
+        act(() => s.roCb()!());
+        expect(s.container.scrollTop).toBe(350); // bubble 500 at half of 300
+        expect(tail(s.container)).toBe("90px"); // 350 + 300 - 560: just enough to reach it
+      } finally {
+        teardown(s);
+      }
+    });
+
+    it("desktop -> narrow mid-stream: the view follows the reply's new, lower end", () => {
+      const s = setup();
+      try {
+        sendAndFollow(s, 1440);
+        Object.assign(s.geo, { bubbleTop: 1800, indicatorTop: 3000, rowH: 800 });
+        s.metrics(3052, 390);
+        act(() => s.roCb()!());
+        expect(s.container.scrollTop).toBe(2700);
+        expect(tail(s.container)).toBe("0px");
+      } finally {
+        teardown(s);
+      }
+    });
+
+    it("a reader not at the tail keeps the row they were reading; the stale anchor and its tail go", () => {
+      const s = setup();
+      try {
+        sendAndFollow(s, 390);
+        s.container.scrollTop = 700; // the first row in view is the sent bubble (1100): 400px down the viewport
+        fireEvent.scroll(s.container);
+        Object.assign(s.geo, { bubbleTop: 600, indicatorTop: 900, rowH: 200 });
+        s.metrics(952, 1440);
+        act(() => s.roCb()!());
+        expect(s.container.scrollTop).toBe(200); // the bubble now at 600: still 400px down the viewport
+        expect(tail(s.container)).toBe("0px");
+      } finally {
+        teardown(s);
+      }
+    });
+
+    it("left the tail, changed width, came back: a block landing after that is followed", () => {
+      const s = setup();
+      try {
+        sendAndFollow(s, 390);
+        s.container.scrollTop = 700; // the reader leaves the tail mid-stream
+        fireEvent.scroll(s.container);
+        Object.assign(s.geo, { bubbleTop: 600, indicatorTop: 900, rowH: 200 });
+        s.metrics(952, 1440);
+        act(() => s.roCb()!()); // the width change drops the unfollowed anchor
+        s.container.scrollTop = 652; // back at the bottom
+        fireEvent.scroll(s.container);
+        s.geo.indicatorTop = 1412;
+        s.metrics(1464, 1440); // a diagram lands (+512): no render, no scroll event
+        act(() => s.roCb()!());
+        expect(s.container.scrollTop).toBe(1164); // followed onto the new end, 1464 - 300 (reduced motion: at once)
+      } finally {
+        teardown(s);
+      }
+    });
+
+    it("a block landing with a followed anchor, seen only by the observer, is followed too", () => {
+      const s = setup();
+      try {
+        sendAndFollow(s, 390);
+        s.geo.indicatorTop = 2512;
+        s.metrics(2564, 390);
+        act(() => s.roCb()!());
+        expect(s.container.scrollTop).toBe(2212); // the reply's end (2512) at the bottom edge
+      } finally {
+        teardown(s);
+      }
+    });
+
+    it("inside a tall reply the reader keeps the paragraph at the top edge, the same fraction of it cut off", () => {
+      const s = setup();
+      // The reply (row 1) holds three paragraphs at `para.top + i * para.h`; a reply is one row, so only its blocks
+      // keep the place exactly.
+      const para = { top: 1100, h: 300 };
+      const outer = vi.mocked(HTMLElement.prototype.getBoundingClientRect).getMockImplementation()!;
+      vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockImplementation(function (this: HTMLElement) {
+        const row = this.closest(".chat-vrow");
+        const list = this.closest(".chat-message-list");
+        if (this.tagName === "P" && row && list && Array.from(list.children).indexOf(row) === 1) {
+          const i = Array.from(row.querySelectorAll("p")).indexOf(this as HTMLParagraphElement);
+          const top = para.top + i * para.h - (list.parentElement as HTMLElement).scrollTop;
+          return { top, left: 0, width: 100, height: para.h, bottom: top + para.h, right: 100, x: 0, y: top, toJSON() {} } as DOMRect;
+        }
+        return outer.call(this);
+      });
+      try {
+        const events = [userEvent("t1", "hi"), textEvent("x1", "t1", "one\n\ntwo\n\nthree")];
+        s.metrics(3000, 390);
+        s.geo.rowH = 1000;
+        act(() => s.roCb()!());
+        s.rerender(<MessageList events={events} pending={[]} />);
+        expect(s.container.querySelectorAll(".chat-vrow")[1]!.querySelectorAll("p")).toHaveLength(3);
+        s.container.scrollTop = 1500; // paragraph two (1400..1700): its top 100 of 300 px above the edge
+        fireEvent.scroll(s.container);
+        Object.assign(para, { top: 440, h: 150 }); // wider: paragraph two at 590, 150 tall (blocks reflow unevenly)
+        s.geo.rowH = 400;
+        s.metrics(1200, 1440);
+        act(() => s.roCb()!());
+        expect(s.container.scrollTop).toBe(640); // 590 + 150 * (100 / 300); the row alone would give 600
+      } finally {
+        teardown(s);
+      }
+    });
+
+    // a nav jump (Alt+Up) that does not move the view still ends the follow; the reply then grows below a
+    // held view with no scroll event. Near-bottom was captured at the jump and never refreshed: no jump button.
+    it("a nav jump that does not move the view: once the reply grows away, the jump button shows", async () => {
+      const s = setup();
+      const navRef = { current: null as import("./messageNav").MessageNav | null };
+      const into = vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(() => {}); // already in view
+      try {
+        s.metrics(1200, 390);
+        act(() => s.roCb()!());
+        s.rerender(<MessageList events={[userEvent("t1", "hi")]} pending={pending} navRef={navRef} turnActive />);
+        expect(s.container.scrollTop).toBe(950);
+        await act(async () => {
+          await navRef.current!.scrollToAnchor("u:t1");
+        });
+        expect(s.container.scrollTop).toBe(950); // a no-op jump
+        expect(screen.queryByRole("button", { name: "Jump to latest message" })).toBeNull(); // still near the end
+        // The reply grows 1,600px below; nothing scrolls.
+        s.geo.indicatorTop = 2600;
+        s.metrics(2652 + 1000, 390);
+        s.rerender(
+          <MessageList events={[userEvent("t1", "hi"), textEvent("x1", "t1", "long")]} pending={pending} navRef={navRef} turnActive />,
+        );
+        act(() => s.roCb()!());
+        expect(s.container.scrollTop).toBe(950); // the follow ended: the view stays
+        expect(screen.getByRole("button", { name: "Jump to latest message" })).toBeTruthy();
+      } finally {
+        into.mockRestore();
+        teardown(s);
+      }
+    });
+
+    // going narrow -> wide deep in a long reply, the page shrinks (8.5k -> 3.5k) and the browser clamps the
+    // old scrollTop to the new end and fires `scroll` BEFORE the ResizeObserver runs. That event is not the reader: the
+    // place is re-derived from the held block, at every depth, both ways and on round trips.
+    it("a width change at any depth keeps the held paragraph despite the browser's clamp (both ways, round trips)", () => {
+      const s = setup();
+      const N = 14;
+      const para = { top: 1100, h: 600 };
+      const outer = vi.mocked(HTMLElement.prototype.getBoundingClientRect).getMockImplementation()!;
+      vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockImplementation(function (this: HTMLElement) {
+        const row = this.closest(".chat-vrow");
+        const list = this.closest(".chat-message-list");
+        if (this.tagName === "P" && row && list && Array.from(list.children).indexOf(row) === 1) {
+          const i = Array.from(row.querySelectorAll("p")).indexOf(this as HTMLParagraphElement);
+          const top = para.top + i * para.h - (list.parentElement as HTMLElement).scrollTop;
+          return { top, left: 0, width: 100, height: para.h, bottom: top + para.h, right: 100, x: 0, y: top, toJSON() {} } as DOMRect;
+        }
+        if (list && this.parentElement === list && Array.from(list.children).indexOf(this) === 1) {
+          // The reply row spans all its paragraphs.
+          const top = para.top - (list.parentElement as HTMLElement).scrollTop;
+          const height = N * para.h;
+          return { top, left: 0, width: 100, height, bottom: top + height, right: 100, x: 0, y: top, toJSON() {} } as DOMRect;
+        }
+        return outer.call(this);
+      });
+      const narrow = { top: 1100, h: 600, rowH: 1100 };
+      const wide = { top: 440, h: 240, rowH: 440 };
+      const heightOf = (g: typeof narrow) => g.top + N * g.h + 50;
+      const apply = (g: typeof narrow, width: number) => {
+        Object.assign(para, { top: g.top, h: g.h });
+        s.geo.rowH = g.rowH;
+        s.metrics(heightOf(g), width);
+      };
+      /** Change width like a browser: reflow, clamp + scroll event, then the observer. */
+      const resize = (g: typeof narrow, width: number) => {
+        apply(g, width);
+        const max = heightOf(g) - 300;
+        if (s.container.scrollTop > max) {
+          s.container.scrollTop = max;
+          fireEvent.scroll(s.container);
+        }
+        act(() => s.roCb()!());
+      };
+      const expected = (from: typeof narrow, to: typeof narrow, st: number) => {
+        const k = Math.floor((st - from.top) / from.h);
+        const cut = st - (from.top + k * from.h);
+        return Math.round(to.top + k * to.h + (cut * to.h) / from.h);
+      };
+      try {
+        const events = [userEvent("t1", "hi"), textEvent("x1", "t1", Array.from({ length: N }, (_, i) => `para ${i}`).join("\n\n"))];
+        apply(narrow, 390);
+        act(() => s.roCb()!());
+        s.rerender(<MessageList events={events} pending={[]} />);
+        expect(s.container.querySelectorAll(".chat-vrow")[1]!.querySelectorAll("p")).toHaveLength(N);
+        for (const depth of [0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]) {
+          // narrow -> wide
+          apply(narrow, 390);
+          act(() => s.roCb()!());
+          const st = Math.round(narrow.top + depth * N * narrow.h) + 37;
+          s.container.scrollTop = st;
+          fireEvent.scroll(s.container);
+          resize(wide, 1440);
+          const onWide = expected(narrow, wide, st);
+          expect([depth, s.container.scrollTop]).toEqual([depth, onWide]);
+          // ...and back (wide -> narrow): the same paragraph, the same fraction cut
+          resize(narrow, 390);
+          expect([depth, Math.abs(s.container.scrollTop - expected(wide, narrow, onWide)) <= 1]).toEqual([depth, true]);
+          expect(Math.abs(s.container.scrollTop - st)).toBeLessThanOrEqual(3);
+        }
+      } finally {
+        teardown(s);
+      }
+    });
   });
 
   it("2.T4 — jump-to-bottom button: absent when atBottom, appears + works when scrolled away, unmounts once back at bottom", () => {
@@ -864,7 +2136,9 @@ describe("MessageList primary scroll effect — atBottom guard + jump-to-bottom 
     expect(screen.queryByRole("button", { name: "Jump to latest message" })).toBeNull();
 
     stubMetrics(container, 1000, 300);
-    container.scrollTop = 0; // distance = 700 → far from bottom
+    // 100, not 0: the mount's own pin wrote 0 here (jsdom has no layout), and a position we wrote is never "the
+    // reader left". distance = 600 → far from bottom.
+    container.scrollTop = 100;
     fireEvent.scroll(container);
     const button = screen.getByRole("button", { name: "Jump to latest message" });
     expect(button).toBeTruthy();
@@ -892,7 +2166,7 @@ describe("MessageList primary scroll effect — atBottom guard + jump-to-bottom 
     expect(onAtBottomChange).not.toHaveBeenCalled();
 
     stubMetrics(container, 1000, 300);
-    container.scrollTop = 0; // distance = 700 → scrolled away
+    container.scrollTop = 100; // distance = 600 → scrolled away (not 0: the mount's own pin wrote 0)
     fireEvent.scroll(container);
     expect(onAtBottomChange).toHaveBeenLastCalledWith(false);
 

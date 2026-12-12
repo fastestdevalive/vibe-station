@@ -1,14 +1,16 @@
-import { useEffect, type ReactNode } from "react";
+import { forwardRef, useEffect, useImperativeHandle, type ReactNode } from "react";
 import { render, act, screen, fireEvent, within } from "@testing-library/react";
 import { DemoEnvProvider } from "@/context/DemoEnv";
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { useWorkspaceStore } from "@/hooks/useStore";
-import { Layout } from "./Layout";
+import { Layout, savedToolsExpandSize } from "./Layout";
 import { MemoryRouter } from "react-router-dom";
 import { createMockApi } from "@/api/mock";
 import { TabsStrip } from "./TabsStrip";
 import { ActionsHost } from "./TopActionsSlot";
 import { WorkspaceActions } from "./WorkspaceActions";
+import { ToolPanel } from "./ToolPanel";
+import { useToolsFit } from "@/context/ToolsFitContext";
 
 // Stub out PaneFullscreenChrome to focus only on Layout rendering/reconciling.
 vi.mock("@/components/layout/PaneFullscreenChrome", () => ({
@@ -26,16 +28,47 @@ vi.mock("@/components/background/BackgroundMount", () => ({
 // Mock react-resizable-panels components to avoid library side effects in DOM.
 // `order` is surfaced as `data-order` so Phase 5's tests can assert on it
 // without depending on the library's own internal panel-ordering behavior.
+// The imperative handle records collapse/expand per `order` (a collapsible Panel's calls) in `panelCalls`.
+const panelCalls = vi.hoisted(() => [] as string[]);
+// The collapsible (tools) Panel's latest `onResize`, so a test can play the library's own re-layout.
+const toolsOnResize = vi.hoisted(() => ({ current: null as ((size: number) => void) | null }));
+// What the mock's `getSize()` answers (the library's current size of a Panel).
+const mockPanelSize = vi.hoisted(() => ({ current: 60 }));
 vi.mock("react-resizable-panels", () => ({
   PanelGroup: ({ children }: { children: ReactNode }) => (
     <div data-testid="panel-group">{children}</div>
   ),
-  Panel: ({ children, order }: { children: ReactNode; order?: number }) => (
-    <div data-testid="panel" data-order={order}>
-      {children}
-    </div>
-  ),
-  PanelResizeHandle: () => <div data-testid="resize-handle" />,
+  Panel: forwardRef(function MockPanel(
+    {
+      children,
+      order,
+      style,
+      collapsible,
+      onResize,
+      className,
+    }: {
+      children: ReactNode;
+      order?: number;
+      style?: React.CSSProperties;
+      collapsible?: boolean;
+      onResize?: (size: number) => void;
+      className?: string;
+    },
+    ref: React.Ref<unknown>,
+  ) {
+    if (collapsible && onResize) toolsOnResize.current = onResize;
+    useImperativeHandle(ref, () => ({
+      collapse: () => collapsible && panelCalls.push("collapse"),
+      expand: () => collapsible && panelCalls.push("expand"),
+      getSize: () => mockPanelSize.current,
+    }));
+    return (
+      <div data-testid="panel" data-order={order} style={style} className={className}>
+        {children}
+      </div>
+    );
+  }),
+  PanelResizeHandle: ({ style }: { style?: React.CSSProperties }) => <div data-testid="resize-handle" style={style} />,
 }));
 
 let agentChildMounts = 0;
@@ -816,7 +849,8 @@ describe("actions chip never remounts or moves", () => {
     const toggle = screen.getByLabelText(TOGGLE);
     toggle.focus();
     fireEvent.click(toggle, { detail: 0 });
-    expect(screen.queryByTestId("tools-rail-column")).not.toBeInTheDocument();
+    // The rail slides out (M12) before it unmounts; the toggle is the same node throughout.
+    expect(screen.queryByTestId("tools-rail-column")).toHaveAttribute("data-tools-slide");
     expect(screen.getByLabelText(TOGGLE)).toBe(toggle);
     expect(document.activeElement).toBe(toggle);
     fireEvent.click(toggle, { detail: 0 });
@@ -924,5 +958,322 @@ describe("Layout wallpaper mount (4.T-layout)", () => {
 
     expect(shell.children[1]).toBe(container.querySelector("#workspace-layout"));
     expect(shell.lastElementChild).toBe(screen.getByTestId("bg-mount"));
+  });
+});
+
+describe("Layout tools fit (no content: the tools pane shrinks to what it shows)", () => {
+  /** Stands in for the window's ToolPanel: reports `px` along Layout's axis while `px` is not null. */
+  function FitProbe({ px }: { px: number | null }) {
+    const { axis, report } = useToolsFit();
+    useEffect(() => {
+      if (px == null || axis == null) return;
+      report(px);
+      return () => report(null);
+    }, [px, axis, report]);
+    return <div data-testid="tool-panel" data-axis={axis ?? ""} />;
+  }
+  function ui(px: number | null, extra: Partial<React.ComponentProps<typeof Layout>> = {}) {
+    return (
+      <Layout
+        topBar={<div />}
+        leftSidebar={<div />}
+        agentPane={<AgentChild />}
+        toolPanel={<div data-testid="tools-slot" />}
+        paneHostLayer={<FitProbe px={px} />}
+        terminalDock={<div />}
+        leftColumnPx={200}
+        isMobile={false}
+        mobileSidebarOpen={false}
+        onMobileSidebarClose={() => {}}
+        {...extra}
+      />
+    );
+  }
+  const toolsPanel = () => screen.getByTestId("tools-slot").closest('[data-testid="panel"]') as HTMLElement;
+  const splitHandle = () => toolsPanel().parentElement!.querySelector(':scope > [data-testid="resize-handle"]') as HTMLElement;
+
+  beforeEach(() => {
+    agentChildMounts = 0;
+    agentChildUnmounts = 0;
+    setLayoutState();
+  });
+
+  it("a reported fit sizes the tools Panel in px (style only), hides the split handle; releasing restores the split", () => {
+    const { rerender } = render(ui(null));
+    expect(screen.getByTestId("tool-panel")).toHaveAttribute("data-axis", "w");
+    expect(toolsPanel().style.flexBasis).toBe("");
+    rerender(ui(280));
+    expect(toolsPanel().style.flexBasis).toBe("280px");
+    expect(toolsPanel().style.flexGrow).toBe("0");
+    expect(toolsPanel().style.maxWidth).toBe("80%");
+    expect(splitHandle().style.display).toBe("none");
+    rerender(ui(null));
+    expect(toolsPanel().style.flexBasis).toBe("");
+    expect(splitHandle().style.display).toBe("");
+    expect(agentChildMounts).toBe(1);
+    expect(agentChildUnmounts).toBe(0);
+  });
+
+  it("vertical orientation fits the height; fullscreen tools gets no axis", () => {
+    setLayoutState({ toolSplitOrientation: "vertical" });
+    const { rerender } = render(ui(240));
+    const tools = toolsPanel();
+    expect(screen.getByTestId("tool-panel")).toHaveAttribute("data-axis", "h");
+    expect(tools.style.flexBasis).toBe("240px");
+    expect(tools.style.maxHeight).toBe("80%");
+    act(() => useWorkspaceStore.setState({ workspacePaneFullscreen: "tools" }));
+    rerender(ui(240));
+    expect(screen.getByTestId("tool-panel")).toHaveAttribute("data-axis", "");
+    act(() => useWorkspaceStore.setState({ workspacePaneFullscreen: null }));
+    expect(agentChildMounts).toBe(1);
+  });
+
+  it("a zero fit (list closed, nothing open) gives the chip's reserve to the agent row", () => {
+    render(
+      ui(0, {
+        isClassicLayout: true,
+        actionsGroup: <span />,
+        agentPane: (
+          <>
+            <AgentChild />
+            <ActionsHost zone="agent" />
+          </>
+        ),
+      }),
+    );
+    expect(toolsPanel().style.flexBasis).toBe("0px");
+    expect(document.querySelector(".actions-host__reserve[data-active]")).not.toBeNull();
+  });
+});
+
+describe("Layout tools Panel collapse when the group first appears", () => {
+  const props = {
+    topBar: <div />,
+    leftSidebar: <div />,
+    agentPane: <AgentChild />,
+    toolPanel: <div data-testid="tool-panel" />,
+    terminalDock: <div />,
+    leftColumnPx: 200,
+    isMobile: false,
+    mobileSidebarOpen: false,
+    onMobileSidebarClose: () => {},
+  };
+
+  it("dashboard -> regions with the tools pane closed collapses the new group's tools Panel", () => {
+    setLayoutState({ toolPanelVisible: false });
+    // `/draft/*`: no group, `toolsInSplit` already false.
+    const { rerender } = render(<Layout {...props} dashboardPane={<div />} />);
+    panelCalls.length = 0;
+    // Promotion lands on the worktree: the group mounts while `toolsInSplit` stays false.
+    rerender(<Layout {...props} />);
+    expect(panelCalls).toEqual(["collapse"]);
+  });
+
+  it("re-collapses when the library's own later layout pass reopens the closed tools Panel (chat stuck in the left 40%)", async () => {
+    setLayoutState({ toolPanelVisible: false });
+    render(<Layout {...props} />);
+    panelCalls.length = 0;
+    // The library's mount-time / re-registration pass restores the default [40, 60] after our collapse.
+    act(() => toolsOnResize.current?.(60));
+    await act(async () => {});
+    expect(panelCalls).toEqual(["collapse"]);
+    // Its own collapse notification (size 0) is not answered again.
+    act(() => toolsOnResize.current?.(0));
+    await act(async () => {});
+    expect(panelCalls).toEqual(["collapse"]);
+  });
+
+  it("an open pane whose layout comes back collapsed (split flip onto a layout saved while closed) is expanded again", async () => {
+    setLayoutState({ toolPanelVisible: true });
+    render(<Layout {...props} />);
+    panelCalls.length = 0;
+    // The library reloads the new orientation's saved [100, 0] a commit after our expand.
+    mockPanelSize.current = 0;
+    act(() => toolsOnResize.current?.(0));
+    await act(async () => {});
+    mockPanelSize.current = 60;
+    expect(panelCalls).toEqual(["expand"]);
+  });
+
+  it("an open pane is not re-expanded while the user drags its handle", async () => {
+    setLayoutState({ toolPanelVisible: true });
+    render(<Layout {...props} />);
+    panelCalls.length = 0;
+    const handle = document.createElement("div");
+    handle.className = "resize-handle";
+    handle.setAttribute("data-resize-handle-active", "pointer");
+    document.body.appendChild(handle);
+    mockPanelSize.current = 0;
+    act(() => toolsOnResize.current?.(0));
+    await act(async () => {});
+    mockPanelSize.current = 60;
+    handle.remove();
+    expect(panelCalls).toEqual([]);
+  });
+
+  it("savedToolsExpandSize reads the library's saved expand size for the tools Panel, tolerating junk", () => {
+    const id = "vs-ide-top-wt-x-horizontal";
+    localStorage.setItem(`react-resizable-panels:${id}`, JSON.stringify({ k: { expandToSizes: { "vs-tools": 35 }, layout: [100, 0] } }));
+    expect(savedToolsExpandSize(id)).toBe(35);
+    localStorage.setItem(`react-resizable-panels:${id}`, JSON.stringify({ k: { expandToSizes: { "vs-tools": 0 }, layout: [100, 0] } }));
+    expect(savedToolsExpandSize(id)).toBeNull();
+    localStorage.setItem(`react-resizable-panels:${id}`, "{not json");
+    expect(savedToolsExpandSize(id)).toBeNull();
+    localStorage.removeItem(`react-resizable-panels:${id}`);
+    expect(savedToolsExpandSize(id)).toBeNull();
+  });
+
+  it("an open tools pane is never collapsed by its resize callback", async () => {
+    setLayoutState({ toolPanelVisible: true });
+    render(<Layout {...props} />);
+    panelCalls.length = 0;
+    act(() => toolsOnResize.current?.(60));
+    await act(async () => {});
+    expect(panelCalls).toEqual([]);
+  });
+});
+
+describe("Layout tools pane slide (M12)", () => {
+  const props = {
+    topBar: <div />,
+    leftSidebar: <div />,
+    agentPane: <AgentChild />,
+    toolPanel: <div data-testid="tool-panel" />,
+    terminalDock: <div />,
+    leftColumnPx: 200,
+    isMobile: false,
+    mobileSidebarOpen: false,
+    onMobileSidebarClose: () => {},
+  };
+  let queue: FrameRequestCallback[] = [];
+  let now = 0;
+  const flush = (ms: number) => {
+    now += ms;
+    const q = queue;
+    queue = [];
+    act(() => q.forEach((cb) => cb(now)));
+  };
+  const group = () => document.querySelector(".tools-split-panel")!.parentElement as HTMLElement;
+  const toggle = () => act(() => useWorkspaceStore.getState().toggleToolPanel());
+
+  beforeEach(() => {
+    agentChildMounts = 0;
+    agentChildUnmounts = 0;
+    queue = [];
+    now = 0;
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => queue.push(cb));
+    vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    setLayoutState({ toolPanelVisible: true });
+    act(() => useWorkspaceStore.setState({ layoutTransitionHint: null }));
+    return () => vi.restoreAllMocks();
+  });
+
+  it("a toggled close keeps the pane mounted while it slides, then unmounts it; the agent never remounts", () => {
+    render(<Layout {...props} />);
+    toggle();
+    expect(screen.queryByTestId("tool-panel")).toBeInTheDocument();
+    expect(group()).toHaveAttribute("data-tools-slide", "h");
+    expect(group().style.getPropertyValue("--ts-px")).toBe("0px");
+    flush(200);
+    expect(screen.queryByTestId("tool-panel")).toBeInTheDocument();
+    flush(400);
+    expect(screen.queryByTestId("tool-panel")).toBeNull();
+    expect(group()).not.toHaveAttribute("data-tools-slide");
+    toggle();
+    expect(screen.queryByTestId("tool-panel")).toBeInTheDocument();
+    expect(group()).toHaveAttribute("data-tools-slide", "h");
+    flush(400);
+    expect(group()).not.toHaveAttribute("data-tools-slide");
+    expect(agentChildMounts).toBe(1);
+    expect(agentChildUnmounts).toBe(0);
+  });
+
+  it("a toggle mid-slide reverses it: the pane stays mounted and ends open", () => {
+    render(<Layout {...props} />);
+    toggle();
+    flush(100);
+    toggle();
+    expect(screen.queryByTestId("tool-panel")).toBeInTheDocument();
+    expect(group()).toHaveAttribute("data-tools-slide");
+    flush(400);
+    expect(screen.queryByTestId("tool-panel")).toBeInTheDocument();
+    expect(group()).not.toHaveAttribute("data-tools-slide");
+    expect(useWorkspaceStore.getState().layoutByWorktree["wt-rail"]?.toolPanelVisible).toBe(true);
+  });
+
+  // The content column coming / going (first file opened, last one closed) is a "content" motion: only the content
+  // column's clip moves. The box is anchored to the far (right) edge, and the docked list keeps its docking, size,
+  // class and position on every frame; the leaving content stays shown until the pane has covered it.
+  it("content coming / going: the docked list never changes, only the content column is revealed / covered", () => {
+    act(() =>
+      useWorkspaceStore.setState({
+        fileTreeVisible: true,
+        filesLeftPaneMode: { "wt-rail": "tree" },
+        filesLeftPaneWidthByWorktree: { "wt-rail": 300 },
+        openFileTabsByWorktree: {},
+        peekFile: null,
+      } as never),
+    );
+    const api = createMockApi();
+    render(<Layout {...props} toolPanel={<ToolPanel api={api} worktreeId="wt-rail" />} />);
+    const overlay = () => document.querySelector<HTMLElement>(".files-left-pane-overlay")!;
+    const contentCol = () => document.querySelector<HTMLElement>(".files-panel__content")!;
+    const listGeometry = () => {
+      const o = overlay();
+      return {
+        cls: o.className,
+        right: o.style.right,
+        left: o.style.left,
+        width: o.style.width,
+        listW: (o.parentElement as HTMLElement).style.getPropertyValue("--list-pane-w"),
+      };
+    };
+    const atRest = listGeometry();
+    expect(atRest.cls).not.toMatch(/--slide|--closing|--stacked/);
+    expect(contentCol()).toHaveAttribute("hidden");
+    const frames: ReturnType<typeof listGeometry>[] = [];
+    const runMotion = () => {
+      for (let i = 0; i < 6; i++) {
+        expect(group()).toHaveAttribute("data-tools-slide", "h");
+        expect(group()).toHaveAttribute("data-tools-anchor", "far");
+        frames.push(listGeometry());
+        flush(50);
+      }
+      flush(400);
+      expect(group()).not.toHaveAttribute("data-tools-slide");
+      expect(group()).not.toHaveAttribute("data-tools-anchor");
+      frames.push(listGeometry());
+    };
+    act(() => useWorkspaceStore.setState({ openFileTabsByWorktree: { "wt-rail": ["README.md"] } } as never));
+    expect(contentCol()).not.toHaveAttribute("hidden");
+    runMotion();
+    expect(contentCol()).not.toHaveAttribute("hidden");
+    act(() => useWorkspaceStore.setState({ openFileTabsByWorktree: { "wt-rail": [] } } as never));
+    // The leaving content column stays shown while the pane covers it, then goes in the commit the slide ends.
+    expect(contentCol()).not.toHaveAttribute("hidden");
+    flush(100);
+    // Interrupted mid-way: the next file opening reverses from where the pane is.
+    act(() => useWorkspaceStore.setState({ openFileTabsByWorktree: { "wt-rail": ["a.ts"] } } as never));
+    runMotion();
+    act(() => useWorkspaceStore.setState({ openFileTabsByWorktree: { "wt-rail": [] } } as never));
+    runMotion();
+    expect(contentCol()).toHaveAttribute("hidden");
+    for (const f of frames) expect(f).toEqual(atRest);
+    expect(agentChildMounts).toBe(1);
+  });
+
+  it("no toggle (a restored / switched layout) and reduced motion snap", () => {
+    render(<Layout {...props} />);
+    setLayoutState({ toolPanelVisible: false });
+    expect(screen.queryByTestId("tool-panel")).toBeNull();
+    setLayoutState({ toolPanelVisible: true });
+    expect(group()).not.toHaveAttribute("data-tools-slide");
+    vi.spyOn(window, "matchMedia").mockImplementation(
+      (q: string) => ({ matches: /reduce/.test(q), media: q, addEventListener() {}, removeEventListener() {} }) as unknown as MediaQueryList,
+    );
+    toggle();
+    expect(screen.queryByTestId("tool-panel")).toBeNull();
+    expect(group()).not.toHaveAttribute("data-tools-slide");
   });
 });

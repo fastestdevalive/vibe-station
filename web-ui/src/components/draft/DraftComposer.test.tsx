@@ -396,7 +396,7 @@ describe("DraftComposer new-directory creation", () => {
     const short = /\.draft-composer--short \.draft-composer__discard \{([^}]*)\}/.exec(css)?.[1] ?? "";
     expect(short).toMatch(/top:\s*var\(--space-2\)/);
     expect(short).toMatch(/right:\s*var\(--space-3\)/);
-    const band = /@container draft-pane \(max-width: 608px\) \{([^}]*)\}/.exec(css)?.[1] ?? "";
+    const band = /@container draft-pane \(max-width: 832px\) \{([^}]*)\}/.exec(css)?.[1] ?? "";
     expect(band).toMatch(/padding-top:\s*44px/);
   });
 
@@ -785,6 +785,28 @@ describe("Phase 4 — channel default follows the mode's CLI defaultChannel", ()
     await waitFor(() => expect(upload).toHaveBeenCalledWith("t1-draft", [file]));
     await waitFor(() => expect(send).toHaveBeenCalled());
     expect(send.mock.calls[0]![2]).toHaveLength(1);
+  });
+
+  it("no draft save after Start: an unmount while the first turn is in flight sends no PATCH (it would 400)", async () => {
+    vi.spyOn(api, "listModes").mockResolvedValue([makeMode({ id: "claude-mode", cli: "claude" })]);
+    vi.spyOn(api, "getSupportedClis").mockResolvedValue([makeCli({ id: "claude" })]);
+    vi.spyOn(api, "startDraft").mockResolvedValue({ ok: true });
+    let releaseSend!: () => void;
+    vi.spyOn(api, "sendChat").mockImplementation(() => new Promise((r) => (releaseSend = () => r(undefined as never))));
+    const update = vi.spyOn(api, "updateDraft");
+    const view = renderTier1(makeDraftSession({ modeId: "claude-mode" }));
+    await findChannelSwitch();
+    await typePrompt("go"); // arms the debounced save
+    update.mockClear();
+    await startTier1Draft();
+    await waitFor(() => expect(api.sendChat).toHaveBeenCalled());
+    // The promotion unmounts the draft while the first-turn send is still awaited.
+    view.unmount();
+    releaseSend();
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 1300)); // past the 1.2 s debounce
+    });
+    expect(update).not.toHaveBeenCalled();
   });
 
   it("start patches the session's accountId from the response", async () => {
@@ -1347,18 +1369,19 @@ describe("Phase 4 — channel default follows the mode's CLI defaultChannel", ()
     const start = css.indexOf("@media (max-width: 640px) {");
     expect(start).toBeGreaterThan(-1);
     const block = css.slice(start, css.indexOf("\n}\n", start));
-    for (const sel of [
-      ".chat-composer__attach",
-      ".draft-composer__discard",
-      ".chat-composer__channel-toggle",
-      ".draft-row__trigger",
-    ]) {
+    // The draft's own controls: a 44px box.
+    for (const sel of [".draft-composer__discard", ".draft-row__trigger"]) {
       const rule = new RegExp(`\\.draft-composer ${sel.replace(".", "\\.")}[^{]*\\{([^}]*)\\}`).exec(block)?.[1] ?? "";
       expect(rule, sel).toMatch(/min-height:\s*var\(--h-touch\)/);
     }
-    const send = /\.draft-composer \.chat-composer__send[^{]*\{([^}]*)\}/.exec(block)?.[1] ?? "";
-    expect(send).toMatch(/min-width:\s*var\(--h-touch\)/);
-    expect(send).toMatch(/min-height:\s*var\(--h-touch\)/);
+    // The composer's toolbar keeps the chat composer's visual sizes (M3) with a 44px invisible hit area.
+    for (const sel of [".chat-composer__attach", ".chat-composer__channel-toggle", ".draft-mode-chip", ".chat-composer__send"]) {
+      const esc = sel.replace(".", "\\.");
+      const hit = new RegExp(`\\.draft-composer ${esc}::after[^{]*\\{([^}]*)\\}`).exec(block)?.[1] ?? "";
+      expect(hit, sel).toMatch(/width:\s*max\(100%,\s*var\(--h-touch\)\)/);
+      expect(hit, sel).toMatch(/height:\s*max\(100%,\s*var\(--h-touch\)\)/);
+      expect(block, sel).toMatch(new RegExp(`\\.draft-composer ${esc},?[^{]*\\{[^}]*position:\\s*relative`));
+    }
   });
 
   describe("DraftComposer mentions (2.T7)", () => {

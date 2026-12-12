@@ -34,6 +34,10 @@ export const OUTLINE_LOAD_EARLIER_LIMIT = 200;
 export const OUTLINE_TRIM_HOLD_MS = 10_000;
 
 export interface UseChatOutlineArgs {
+  /** Passed to `useMessageNav`: a jump ends the list's live-tail follow. */
+  onNavigate?: () => void;
+  /** Called right after a navigation jump wrote the view (see `useMessageNav`). */
+  onNavigated?: () => void;
   items: RenderItem[];
   seqIndex: Map<number, string>;
   virtualizer: Virtualizer<HTMLElement, Element>;
@@ -111,6 +115,8 @@ export function unloadedOwnerOf(anchor: string, nodes: readonly TurnNode[]): num
  * only renders it.
  */
 export function useChatOutline({
+  onNavigate,
+  onNavigated,
   items,
   seqIndex,
   virtualizer,
@@ -132,7 +138,7 @@ export function useChatOutline({
   currentSeq,
   source,
 }: UseChatOutlineArgs): ReactNode {
-  const nav = useMessageNav({ items, seqIndex, virtualizer, virtualized, listRef, rowUiStore });
+  const nav = useMessageNav({ items, seqIndex, virtualizer, virtualized, listRef, rowUiStore, onNavigate, onNavigated });
 
   // Assigned during render (the same "latest value" pattern as `itemsRef` in
   // MessageList) so a caller that awaits a window swap and then reads

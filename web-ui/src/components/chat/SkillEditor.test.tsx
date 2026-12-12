@@ -547,6 +547,18 @@ describe("Slash grouping + Vibe Station entries (phase 3.7)", () => {
     expect(screen.queryByRole("option")).toBeNull();
     expect(screen.queryByText("Vibe Station")).toBeNull();
   });
+
+  it("the loading notice lives inside the one-line hint row, so the catalog's arrival never changes the composer's height (M3)", () => {
+    const { container, rerender } = render(
+      <Composer api={createMockApi()} sessionId="s-loading" onSend={vi.fn()} initialText="" />,
+    );
+    const rows = () => [...container.querySelectorAll(".chat-composer > .chat-composer__hint")];
+    expect(rows()).toHaveLength(1);
+    expect(rows()[0]!.textContent).toMatch(/Skills loading/);
+    rerender(<Composer api={createMockApi()} sessionId="s-loading" onSend={vi.fn()} initialText="" commands={GROUPED} />);
+    expect(rows()).toHaveLength(1);
+    expect(rows()[0]!.textContent).not.toMatch(/Skills loading/);
+  });
 });
 
 describe("SkillEditor disabled (live)", () => {

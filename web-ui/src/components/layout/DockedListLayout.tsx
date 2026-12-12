@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNo
 import { useDemoEnv } from "@/context/DemoEnv";
 import { DEFAULT_WORKTREE_LAYOUT, useWorkspaceStore } from "@/hooks/useStore";
 import { useIsMobile } from "@/hooks/useIsMobile";
+import { useToolsInset } from "@/context/ToolsInsetContext";
 import {
   FILES_LEFT_PANE_DEFAULT_HEIGHT,
   FILES_LEFT_PANE_DEFAULT_WIDTH,
@@ -74,6 +75,10 @@ interface DockedListLayoutProps {
  * for by the content. Its resize handle is on the list's LEFT edge (dragging left grows it); stacked
  * (`masterDetailVertical`) keeps a top overlay. On phones the size is clamped to the measured pane so the content
  * keeps >=144px wide / >=96px tall. The size persists per context in `filesLeftPane{Width,Height}ByWorktree` (Files) or `listSizeByContext` (`sizeKey`).
+ *
+ * Compact (`ToolsInsetContext.compactAxis`, nothing to show in the content column): the content column is not shown,
+ * the list keeps its own size docked along that axis (side-by-side for "w", stacked for "h") and reports that size,
+ * and the tools pane shrinks to it. Its clamps then never read the pane (which tracks the list).
  */
 export function DockedListLayout({
   wt,
@@ -90,9 +95,15 @@ export function DockedListLayout({
 }: DockedListLayoutProps) {
   const env = useDemoEnv();
   const isMobile = useIsMobile();
-  const masterDetailVertical = useWorkspaceStore(
+  const { compactAxis, reportListExtent, motion, onDrag } = useToolsInset();
+  // The tools pane machine's motion (`toolsPaneMachine`): the only input that makes anything here animate or hold.
+  // Compact as shown: not while the leaving content column is still being covered by the pane's slide.
+  const compact = compactAxis != null && !motion.holdContent;
+  const userVertical = useWorkspaceStore(
     (s) => !!(s.layoutByWorktree[wt] ?? DEFAULT_WORKTREE_LAYOUT).masterDetailVertical,
   );
+  // Compact: the list docks along the axis the tools pane shrinks on, whatever the user's split orientation.
+  const masterDetailVertical = compact ? compactAxis === "h" : userVertical;
   const isFilesKey = sizeKey === "files";
   const rawStoredWidth = useWorkspaceStore((s) =>
     isFilesKey ? s.filesLeftPaneWidthByWorktree[wt] : s.listSizeByContext[`${wt}|${sizeKey}`]?.w,
@@ -122,9 +133,18 @@ export function DockedListLayout({
   const [localDragWidth, setLocalDragWidth] = useState<number | null>(null);
   const [localDragHeight, setLocalDragHeight] = useState<number | null>(null);
   const [isDragging, setIsDragging] = useState(false);
-  // Padding transition only for an explicit toggle (toggleFileTree / setMasterDetailVertical raise this hint for
-  // ~300ms) — never derived from open/orientation/width changing, which a worktree switch also does.
-  const animatePadding = useWorkspaceStore((s) => s.layoutTransitionHint === "files");
+  // List slide (M12): the machine's "list" motion slides the list over the content (padding + transform); a leaving
+  // list stays shown (`holdList`) while it slides out, or while the content-less pane slides shut around it.
+  const animatePadding = motion.kind === "list";
+  const listClosing = motion.holdList && !open;
+  const listShown = open || listClosing;
+  const listSlides = !compact && animatePadding;
+  // A list drag is a drag for the machine too: everything snaps while it runs.
+  useEffect(() => {
+    if (!isDragging) return;
+    onDrag(true);
+    return () => onDrag(false);
+  }, [isDragging, onDrag]);
   // Desktop floor keeps the open list's header clear of the actions chip (see FILES_LEFT_PANE_MIN_WIDTH_DESKTOP); phones have no chip.
   const minWidth = isMobile ? FILES_LEFT_PANE_MIN_WIDTH : minWidthDesktop;
   const activeWidth = isMobile ? (localDragWidth ?? storedWidth) : Math.max(minWidth, localDragWidth ?? storedWidth);
@@ -154,7 +174,13 @@ export function DockedListLayout({
   }, [env.demo, env.scale]);
   const clampDim = useCallback(
     (px: number) => {
-      const rect = paneRef.current?.getBoundingClientRect();
+      // Compact: the pane tracks the list, so only the list's own bounds apply (Layout caps the pane).
+      const rect = compact ? undefined : paneRef.current?.getBoundingClientRect();
+      if (compact) {
+        return masterDetailVertical
+          ? Math.min(FILES_LEFT_PANE_MAX_HEIGHT, Math.max(FILES_LEFT_PANE_MIN_HEIGHT, px))
+          : Math.min(FILES_LEFT_PANE_MAX_WIDTH, Math.max(minWidth, px));
+      }
       if (masterDetailVertical) {
         const paneH = rect?.height ?? window.innerHeight;
         const room = isMobile ? paneH - TOPBAR_H - MOBILE_MIN_PREVIEW_H : paneH - 80;
@@ -167,16 +193,19 @@ export function DockedListLayout({
       const next = Math.min(max, Math.max(minWidth, px));
       return isMobile ? next : Math.max(DESKTOP_MIN_LIST_W, next);
     },
-    [masterDetailVertical, isMobile, minWidth],
+    [masterDetailVertical, isMobile, minWidth, compact],
   );
 
   // Effective phone list size (nothing stored -> half the pane, otherwise the stored/dragged size, always leaving
   // the content its minimum). Null without a measured pane (jsdom, a hidden tile): the unclamped size is used.
   const draggingW = localDragWidth != null;
   const draggingH = localDragHeight != null;
+  // Compact: no pane clamp (the pane follows the list), the stored / dragged size as is.
+  // A content motion: neither (the list keeps the size it has while only the content column comes / goes).
+  const measured = compact || motion.kind === "content" ? null : paneSize;
   const mobileListW =
-    isMobile && paneSize && !masterDetailVertical
-      ? mobileListSize(activeWidth, rawStoredWidth == null && !draggingW, paneSize.w, {
+    isMobile && measured && !masterDetailVertical
+      ? mobileListSize(activeWidth, rawStoredWidth == null && !draggingW, measured.w, {
           min: FILES_LEFT_PANE_MIN_WIDTH,
           floor: MOBILE_MIN_LIST_W,
           minPreview: MOBILE_MIN_PREVIEW_W,
@@ -185,10 +214,10 @@ export function DockedListLayout({
       : null;
   // Desktop: cap the (>=224) list to the measured pane so a narrow tools pane keeps its content column.
   const desktopListW =
-    !isMobile && paneSize && !masterDetailVertical ? desktopListWidth(activeWidth, paneSize.w) : null;
+    !isMobile && measured && !masterDetailVertical ? desktopListWidth(activeWidth, measured.w) : null;
   const mobileListH =
-    isMobile && paneSize && masterDetailVertical
-      ? mobileListSize(activeHeight, rawStoredHeight == null && !draggingH, paneSize.h - TOPBAR_H, {
+    isMobile && measured && masterDetailVertical
+      ? mobileListSize(activeHeight, rawStoredHeight == null && !draggingH, measured.h - TOPBAR_H, {
           min: FILES_LEFT_PANE_MIN_HEIGHT,
           floor: MOBILE_MIN_LIST_H,
           minPreview: MOBILE_MIN_PREVIEW_H,
@@ -199,6 +228,15 @@ export function DockedListLayout({
   // What the panel actually shows (phone clamps applied): drags and arrow keys start from it.
   const shownWidth = mobileListW ?? desktopListW ?? activeWidth;
   const shownHeight = mobileListH ?? activeHeight;
+
+  // Compact: tell the tools pane what it has to show along the axis (nothing while the list is closed).
+  // (Unclamped by the pane: compact never reads it, also while the leaving content column is still shown.)
+  const compactExtent = compactAxis == null ? null : !open ? 0 : compactAxis === "h" ? activeHeight : activeWidth;
+  useLayoutEffect(() => {
+    if (compactExtent == null) return;
+    reportListExtent(compactExtent);
+    return () => reportListExtent(null);
+  }, [compactExtent, reportListExtent]);
 
   const cleanupDragRef = useRef<(() => void) | null>(null);
   // Run the drag cleanup only on unmount.
@@ -302,21 +340,20 @@ export function DockedListLayout({
       {/* Content column (R4, R5, §4b): full width underneath, padded right/top to clear the overlay only when open */}
       <div
         className="files-panel__content"
+        hidden={compact || undefined}
         style={{
           flex: 1,
           minHeight: 0,
           minWidth: 0,
           width: "100%",
           height: "100%",
-          display: "flex",
+          display: compact ? "none" : "flex",
           flexDirection: "column",
           paddingRight: !masterDetailVertical && open ? LIST_PANE_W : "0px",
           paddingTop: masterDetailVertical && open ? LIST_PANE_H : "0px",
           transition: isDragging || !animatePadding
             ? "none"
-            : masterDetailVertical
-              ? "padding-top 0.15s ease"
-              : "padding-right 0.15s ease",
+            : `${masterDetailVertical ? "padding-top" : "padding-right"} var(--vs-dur-move) var(--vs-ease-move)`,
         }}
       >
         {/* Top bar, height matching the desktop TopBar (35px); hosts the pane controls and the global actions group. */}
@@ -340,7 +377,7 @@ export function DockedListLayout({
       <div
         className={`files-left-pane-overlay${open ? " files-left-pane-overlay--open" : ""}${
           masterDetailVertical ? " files-left-pane-overlay--stacked" : ""
-        }`}
+        }${listSlides ? " files-left-pane-overlay--slide" : ""}${listClosing ? " files-left-pane-overlay--closing" : ""}`}
         style={{
           position: "absolute",
           top: 0,
@@ -350,8 +387,11 @@ export function DockedListLayout({
           right: 0,
           width: masterDetailVertical ? undefined : LIST_PANE_W,
           height: masterDetailVertical ? LIST_PANE_H : undefined,
+          // Compact: a pane capped by Layout (agent keeps its minimum) never pushes the list past its edge.
+          maxWidth: compact ? "100%" : undefined,
+          maxHeight: compact ? "100%" : undefined,
           zIndex: 20,
-          display: open ? "flex" : "none",
+          display: listShown ? "flex" : "none",
           flexDirection: "column",
           overflow: "visible",
         }}

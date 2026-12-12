@@ -3,6 +3,28 @@
 /* Fonts are self-hosted (styles/fonts.css, @fontsource) — no runtime font CDN. */
 
 :root {
+  /* ── Composer motion (MINIMAL-UI item 7; prototype "design-composer-motion") ──
+     Theme-independent. Read by CSS (draft enter, view-transition groups) and by
+     components/chat/motion/motionTokens.ts (draft collapse, scroll tween, bubble/reply rise). */
+  --vs-ease-out: cubic-bezier(0.2, 0.8, 0.2, 1); /* draft enter, sent bubble, reply */
+  --vs-ease-move: cubic-bezier(0.32, 0.72, 0, 1); /* collapse, composer move, scroll */
+  --vs-dur-enter: 260ms;
+  --vs-rise-enter: 12px; /* new draft: up 12px, opacity 0 -> 1 */
+  --vs-dur-collapse: 220ms; /* draft -> live phase 1: rows above the composer -> 0 height, card fades */
+  --vs-dur-move: 380ms; /* draft -> live phase 2: the composer moves to .chat-composer__shell */
+  --vs-dur-sent: 260ms; /* sent bubble: fades in at its final place while rising --vs-rise-sent */
+  --vs-rise-sent: 8px;
+  --vs-dur-scroll: 420ms;
+  --vs-anchor: 0.5; /* in a chat: bubble top at 50% of the viewport */
+  --vs-dur-reply: 180ms;
+  --vs-rise-reply: 6px;
+  --vs-dur-reduced: 120ms; /* reduced motion: opacity only, 0px, scroll jumps */
+  --vs-reveal-wps: 40; /* streaming reply (M11): base reveal pace, words per second */
+  --vs-reveal-max-lag: 300ms; /* streaming reply: the most the display trails the received text */
+  --vs-stream-fade: 200ms; /* streaming reply: each newly revealed word fades in (ease-out, opacity 0 -> 1) */
+  --vs-stream-blur: 3px; /* streaming reply: the blur that clears with the fade */
+  --vs-follow-tau: 130ms; /* smooth line scroll: time constant of the eased follow toward the reply's new line */
+
   /* ── Type system (Geist / Geist Mono) ────────────────────────────────── */
   --font-ui: "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
   --font-prose: var(--font-ui);
@@ -92,6 +114,7 @@
   --radius-full: 9999px;
 
   --border-width: 1px;
+  --agent-slot-border-w: 2px; /* .agent-pane-slot status border; the draft insets its box by it too (M2) */
   --border-width-2: 2px;
 
   /* Max width for agent tabs / subagent chips. Desktop keeps the full 18rem so
@@ -241,6 +264,17 @@
   --fg-on-success: #fafafa;
   --fg-on-warning: #fafafa;
 }
+/* Stronger text for the places read over a wallpaper (chat prose, the draft screen): pushed away from the
+   background, lighter in dark themes and darker in light ones. `-base` keeps the theme's own colour reachable inside
+   a scope that remaps `--fg-*` (the draft's composer must match the chat composer). */
+:root {
+  --fg-primary-base: var(--fg-primary);
+  --fg-secondary-base: var(--fg-secondary);
+  --fg-muted-base: var(--fg-muted);
+  --fg-primary-strong: color-mix(in srgb, var(--fg-primary) 50%, white);
+  --fg-secondary-strong: color-mix(in srgb, var(--fg-secondary) 70%, white);
+  --fg-muted-strong: color-mix(in srgb, var(--fg-muted) 70%, white);
+}
 [data-appearance="light"] {
   --shadow-dock: -12px 0 24px -14px rgba(0, 0, 0, 0.18);
   --shadow-dock-stacked: 0 12px 24px -14px rgba(0, 0, 0, 0.18);
@@ -249,6 +283,9 @@
   --comment-hl-active: color-mix(in srgb, var(--comment) 30%, transparent);
   --ctx-warn: #c2410c;
   --ctx-danger: #dc2626;
+  --fg-primary-strong: color-mix(in srgb, var(--fg-primary) 50%, black);
+  --fg-secondary-strong: color-mix(in srgb, var(--fg-secondary) 70%, black);
+  --fg-muted-strong: color-mix(in srgb, var(--fg-muted) 70%, black);
 }
 
 [data-theme="vibestation-dark"] {

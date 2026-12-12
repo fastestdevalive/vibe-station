@@ -55,6 +55,7 @@ import { ChatFindResults } from "@/components/chat/find/ChatFindResults";
 import { registerFindPane, updateFindPaneFocus } from "@/components/chat/find/findRegistry";
 import { shortcutHints } from "@/lib/shortcutHints";
 import { countUserTurns } from "@/lib/chatTurns";
+import { armSend, disarmSend } from "@/components/chat/motion/sendRise";
 
 interface ChatPaneProps {
   api: ApiInstance;
@@ -712,7 +713,7 @@ export function ChatPane({ api, session, visible, focusOnMount = true }: ChatPan
 
   if (liveState === "not_started") {
     return (
-      <div className="chat-pane" style={chatFontVars}>
+      <div className="chat-pane" data-session-id={sessionId} style={chatFontVars}>
         <SpawningPlaceholder reason="spawning" />
       </div>
     );
@@ -721,6 +722,7 @@ export function ChatPane({ api, session, visible, focusOnMount = true }: ChatPan
   return (
     <div
       className="chat-pane"
+      data-session-id={sessionId}
       style={chatFontVars}
       ref={setPaneRef}
       onKeyDown={handlePaneKeyDown}
@@ -1033,6 +1035,9 @@ export function ChatPane({ api, session, visible, focusOnMount = true }: ChatPan
               else await api.scheduleMessage(sessionId, toPlainText(message), fireAt, ids);
             }}
             onSend={async (message, ids, queue, reviewIds) => {
+              // Composer motion (item 7): mark the own send so MessageList anchors the new bubble and rises it in
+              // place. A queued turn never becomes an in-log bubble, so it is not armed.
+              if (sessionId && !queue && !turnActive) armSend(sessionId);
               setSalvage(null);
               setSteerNotice(null);
               // Mirrors the daemon's OTHER can_attempt_steer conditions
@@ -1062,7 +1067,13 @@ export function ChatPane({ api, session, visible, focusOnMount = true }: ChatPan
                     ),
                   }
                 : undefined;
-              const delivery = review ? await send(message, ids, queue, review) : await send(message, ids, queue);
+              let delivery: Awaited<ReturnType<typeof send>>;
+              try {
+                delivery = review ? await send(message, ids, queue, review) : await send(message, ids, queue);
+              } catch (err) {
+                if (sessionId) disarmSend(sessionId);
+                throw err;
+              }
               if (requestSessionId !== sessionId) return; // switched sessions mid-send
               if (expectedSteer && delivery === "queued") {
                 setSteerNotice("Couldn't steer this turn — queued instead");
