@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useReducer, useRef } from "react";
 import type { ApiInstance } from "@/api";
 import { readBuffer } from "./buffer";
-import { engineFor, type DraftBinding } from "./engine";
+import { engineFor, onDraftEngineReady, type DraftBinding } from "./engine";
 import { legacyTextFor } from "./migrateLegacy";
 
 /**
@@ -44,11 +44,14 @@ export function useDraftText(
   useEffect(() => {
     if (engine || scope === null) return;
     // `ensureDraftTextSync` lives in a parent effect, and child effects run
-    // first: the engine can appear right after this render. Bind then.
-    const timer = setTimeout(() => {
-      if (engineFor(api)) rerender();
-    }, 0);
-    return () => clearTimeout(timer);
+    // first: the engine can appear after this render, possibly much later than
+    // one tick. Bind when it is created (a one-shot timer that fired before it
+    // existed left the editor unbound for good), or now if it already is.
+    if (engineFor(api)) {
+      rerender();
+      return;
+    }
+    return onDraftEngineReady(api, rerender);
   }, [api, scope, engine]);
 
   // Built once: a keystroke changes `initialText`, and an identity change there

@@ -286,6 +286,100 @@ describe("messageNav", () => {
     });
   });
 
+  // on a phone, a find jump in the frame the content grew sometimes never landed. TanStack's
+  // `scrollToIndex` keeps re-aiming at the ROW's start each frame while its offset changes; a re-measure in a growth
+  // frame scrolled a long reply back to its top, far from the mark, after the jump had already reported success.
+  describe("virtualized: the jump lands deterministically when content grows in the same frame", () => {
+    const items: RenderItem[] = [userItem("t1"), { type: "assistant", id: "a1", text: "long" }, userItem("t2")];
+
+    function world() {
+      const frames: FrameRequestCallback[] = [];
+      vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => (frames.push(cb), frames.length));
+      const geo = { rowStart: 1000, markInRow: 2000, viewport: 300 };
+      let scroller: HTMLElement | null = null;
+      // Models TanStack: scrollToIndex starts a per-frame reconcile that re-aims at the row's start whenever that
+      // offset changes; scrollToOffset replaces it with a fixed target.
+      let reconcile: { last: number } | null = null;
+      const tick = () => {
+        if (!reconcile || !scroller) return;
+        if (geo.rowStart !== reconcile.last) {
+          reconcile.last = geo.rowStart;
+          scroller.scrollTop = geo.rowStart;
+        }
+        frames.push(tick);
+      };
+      const virtualizer = {
+        getVirtualItems: () => [],
+        scrollToIndex: vi.fn(() => {
+          scroller ??= document.querySelector<HTMLElement>(".scroller");
+          scroller!.scrollTop = geo.rowStart;
+          reconcile = { last: geo.rowStart };
+          frames.push(tick);
+        }),
+        scrollToOffset: vi.fn(() => {
+          reconcile = null;
+        }),
+      } as unknown as Virtualizer<HTMLElement, Element>;
+      const bind = () => {
+        scroller = document.querySelector<HTMLElement>(".scroller")!;
+        scroller.getBoundingClientRect = () => ({ top: 0, bottom: geo.viewport }) as DOMRect;
+        const mark = document.querySelector<HTMLElement>('[data-find-key="a:a1/0:0"]')!;
+        const markTop = () => geo.rowStart + geo.markInRow - scroller!.scrollTop;
+        mark.getBoundingClientRect = () => ({ top: markTop(), bottom: markTop() + 18 }) as DOMRect;
+        mark.scrollIntoView = () => {
+          scroller!.scrollTop = geo.rowStart + geo.markInRow;
+          // The reply grows in this same frame and a row above re-measures (+27px): TanStack keeps the view on what
+          // it showed (scroll adjustment), but the target row's offset changed.
+          geo.rowStart += 27;
+          scroller!.scrollTop += 27;
+        };
+        return mark;
+      };
+      const run = () => {
+        for (let guard = 0; frames.length && guard < 100; guard++) frames.shift()!(performance.now());
+      };
+      return { virtualizer, bind, run, geo, frames, get scroller() { return scroller!; } };
+    }
+
+    it("a jump whose row re-measures in a growth frame still lands on the mark and only then resolves", async () => {
+      const w = world();
+      const navOut: { current: MessageNav | null } = { current: null };
+      render(
+        <Harness items={items} seqIndex={new Map([[10, "a:a1"]])} navOut={navOut} virtualizer={w.virtualizer}>
+          <div data-row-index={1} data-find-anchor="a:a1">
+            <mark className="find-hit" data-find-key="a:a1/0:0">history</mark>
+          </div>
+        </Harness>,
+      );
+      const mark = w.bind();
+      let result: string | null | false | undefined;
+      void navOut.current!.scrollToAnchor("a:a1", { ordinal: 0 }).then((k) => (result = k));
+      w.run();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(result).toBe("a:a1/0:0");
+      const top = mark.getBoundingClientRect().top;
+      expect(top).toBeGreaterThanOrEqual(0);
+      expect(top).toBeLessThanOrEqual(w.geo.viewport);
+    });
+
+    it("a row that never mounts reports a miss (false), never a silent null", async () => {
+      const w = world();
+      const navOut: { current: MessageNav | null } = { current: null };
+      render(
+        <Harness items={items} seqIndex={new Map([[10, "a:a1"]])} navOut={navOut} virtualizer={w.virtualizer}>
+          <div data-row-index={0} data-find-anchor="u:t1">
+            <mark className="find-hit" data-find-key="a:a1/0:0">history</mark>
+          </div>
+        </Harness>,
+      );
+      let result: string | null | false | undefined;
+      void navOut.current!.scrollToAnchor("a:a1").then((k) => (result = k));
+      w.run(); // no a:a1 row in the DOM at all
+      await new Promise((r) => setTimeout(r, 0));
+      expect(result).toBe(false);
+    });
+  });
+
   describe("messageNav: itemAnchorKey and matchItemAnchor", () => {
     it("itemAnchorKey returns i:<id> for error, status, system_event, session_break", () => {
       const errorItem: RenderItem = { type: "error", id: "err1", text: "Some error" };

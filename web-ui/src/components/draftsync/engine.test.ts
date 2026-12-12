@@ -674,6 +674,60 @@ describe("DraftTextEngine — legacy import (Decision 7)", () => {
   });
 });
 
+describe("DraftTextEngine — typed before the first doc", () => {
+  function heldListApi(server: FakeServer) {
+    const api = makeApi(server);
+    let resolveList: () => void = () => {};
+    const listHeld = new Promise<void>((resolve) => {
+      resolveList = resolve;
+    });
+    api.listDraftTexts = async () => {
+      await listHeld;
+      return [...server.rows.values()].map((r) => ({ ...r }));
+    };
+    return { api, release: () => resolveList() };
+  }
+
+  it("cold_reload_keystroke_before_the_doc_is_kept_and_the_server_draft_is_not_lost", async () => {
+    // Another device left "abc" in the row; this page reloads and paints an empty, editable editor until the list
+    // returns (~25-55 ms). A keystroke in that window used to win outright and overwrite "abc" everywhere.
+    const server = makeServer();
+    server.rows.set("s1", { scope: "s1", text: "abc", revision: 1, updatedAt: null, clientId: "phone" });
+    const { api, release: releaseList } = heldListApi(server);
+    const engine = new DraftTextEngine(api, "client-a");
+    engine.start();
+    started.push(engine);
+    const remote = vi.fn();
+    const binding = engine.bind("s1", remote);
+    expect(binding.initialText).toBe("");
+
+    binding.save("x");
+    releaseList();
+    await settle();
+    await vi.advanceTimersByTimeAsync(600); // past the typed text's debounce: it must not overwrite the merge
+    await settle();
+
+    expect(remote).toHaveBeenLastCalledWith("abc\nx");
+    expect(server.rows.get("s1")?.text).toBe("abc\nx");
+    expect(server.puts.map((p) => p.text)).toEqual(["abc\nx"]);
+  });
+
+  it("an empty row keeps the keystroke as is", async () => {
+    const server = makeServer();
+    const { api, release: releaseList } = heldListApi(server);
+    const engine = new DraftTextEngine(api, "client-a");
+    engine.start();
+    started.push(engine);
+    const binding = engine.bind("s1", vi.fn());
+    binding.save("x");
+    releaseList();
+    await settle();
+    await vi.advanceTimersByTimeAsync(600);
+    await settle();
+    expect(server.rows.get("s1")?.text).toBe("x");
+  });
+});
+
 describe("DraftTextEngine — offline conflict (Decision 6)", () => {
   it("offline_edit_then_server_change_converges_to_editor_on_reconnect", async () => {
     const server = makeServer();

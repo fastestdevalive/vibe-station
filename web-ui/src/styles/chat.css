@@ -6,7 +6,7 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
-  border: 2px solid transparent;
+  border: var(--agent-slot-border-w) solid transparent;
   box-sizing: border-box;
   transition: border-color 0.2s ease;
   container-type: inline-size;
@@ -783,10 +783,27 @@
 
 /* ── Markdown segments (prose + inline mermaid diagrams) ───────────────────── */
 
+/* Transcript prose reads a step stronger than the theme's text, so it holds up over a wallpaper. */
+.chat-pane__body .workspace-markdown-preview,
+.chat-pane__body .chat-bubble--user {
+  --fg-primary: var(--fg-primary-strong);
+  --fg-secondary: var(--fg-secondary-strong);
+  color: var(--fg-primary-strong);
+}
 .chat-md-segments {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
+}
+/* A diagram still rendering (async): laid out at the column width, out of flow and invisible, while its fence's code
+   block holds the space; one commit swaps them (MINIMAL-UI M11, never backwards). */
+.chat-mermaid--pending {
+  position: absolute;
+  inset-inline: 0;
+  top: 0;
+  visibility: hidden;
+  pointer-events: none;
 }
 .mermaid-view svg {
   max-width: 100%;

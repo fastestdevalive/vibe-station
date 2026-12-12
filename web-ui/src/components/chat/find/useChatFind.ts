@@ -138,6 +138,9 @@ export function useChatFind({
   const reqIdRef = useRef(0);
   /** Bumped by every jump: only the latest jump may commit after its awaits. */
   const jumpSeqRef = useRef(0);
+  /** Bumped only when the QUERY changes (or find closes): a re-search of the same query (backfill retry, turn settle,
+   *  a page) refreshes results but never cancels a jump in flight, so Enter / F3 always lands. */
+  const queryGenRef = useRef(0);
   /** True while a fresh search is in flight (settle and pagination wait for it). */
   const freshPendingRef = useRef(false);
   /** Token of the cursor (pagination/settle) request in flight: a second one
@@ -153,10 +156,15 @@ export function useChatFind({
   const peekMarksRef = useRef<HTMLElement[]>([]);
   const announceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const prevTurnActiveRef = useRef(turnActive);
+  /** Set by a typed (changed) query, spent by its first jump; re-searches nobody asked for never jump. */
+  const jumpArmedRef = useRef(false);
   /** The `q\0scope` of the last fresh (non-pagination/non-settle) search — lets
    *  a re-fetch of the SAME query (backfill retry, results-list toggle) keep the
    *  current match without re-scrolling. */
   const lastSearchKeyRef = useRef<string | null>(null);
+  /** The search key of a query restored on reopen (not typed): its search is quiet, count and highlights only, until
+   *  Enter / F3 or typing. Spent by the next fresh search. */
+  const restoredKeyRef = useRef<string | null>(null);
 
   // 120ms debounce for active terms (reaches FindMarksContext)
   useEffect(() => {
@@ -181,11 +189,11 @@ export function useChatFind({
       opts?: { wrap?: string; totals?: { total: number; totalCapped: boolean } },
     ) => {
       if (!stateRef.current.open) return;
-      const searchGen = reqIdRef.current;
+      const queryGen = queryGenRef.current;
       const jumpId = ++jumpSeqRef.current;
-      // A closed find, a newer search or a newer jump owns the view now.
+      // A closed find, a different query or a newer jump owns the view now (not a re-search of the same query).
       const superseded = () =>
-        !stateRef.current.open || reqIdRef.current !== searchGen || jumpSeqRef.current !== jumpId;
+        !stateRef.current.open || queryGenRef.current !== queryGen || jumpSeqRef.current !== jumpId;
       const source = list ?? matches;
       const prevCurrent = stateRef.current.current;
 
@@ -217,8 +225,11 @@ export function useChatFind({
         const rowDistance = oldestSeq - match.seq;
 
         try {
-          if (rowDistance <= 250 && rowDistance > 0) {
-            if (onLoadEarlierTo) await onLoadEarlierTo(match.seq);
+          if (rowDistance <= 250 && rowDistance > 0 && onLoadEarlierTo) {
+            await onLoadEarlierTo(match.seq);
+            // The live window can move under a prepend (trimming while the reply streams): if the row still is not
+            // there, swap the window around it instead of doing nothing.
+            if (!superseded() && !navRef.current?.seqAnchor(match.seq) && onViewAround) await onViewAround(match.seq);
           } else if (onViewAround) {
             await onViewAround(match.seq);
           }
@@ -236,6 +247,13 @@ export function useChatFind({
         // `nav` and assigned `navRef`.
         if (superseded()) return;
         anchor = navRef.current?.seqAnchor(match.seq);
+        if (!anchor) {
+          // Never a silent no-op: say so and offer the retry.
+          setCurrent(prevCurrent);
+          setFailedJump(match);
+          setAnnouncement("Could not load that match");
+          return;
+        }
       }
 
       const activeNav = navRef.current;
@@ -265,6 +283,13 @@ export function useChatFind({
 
         const key = await activeNav.scrollToAnchor(anchor, { ordinal, expectedMarks });
         if (superseded()) return;
+        if (key === false) {
+          // The nav retried and could not land it (the row never mounted or would not stay in view): never silent.
+          setCurrent(prevCurrent);
+          setFailedJump(match);
+          setAnnouncement("Could not load that match");
+          return;
+        }
         if (key) {
           setCurrentStyleKey(key);
           setFallbackRowAnchor(null);
@@ -295,6 +320,8 @@ export function useChatFind({
       opts?: {
         cursor?: string;
         isSettle?: boolean;
+        /** A re-search the reader did not ask for (the index caught up at turn end): never selects or scrolls. */
+        quiet?: boolean;
         /** Settle: how many held matches end at `cursor` (the total's base). */
         heldCount?: number;
         isPagination?: boolean;
@@ -355,6 +382,13 @@ export function useChatFind({
         const searchKey = `${trimmed}\u0000${currentScope}`;
         queryChanged = lastSearchKeyRef.current !== searchKey;
         lastSearchKeyRef.current = searchKey;
+        // Typing arms ONE jump to the first useful match; it stays armed through an empty page / backfill retry of
+        // the same query, and only a typed query (or Enter / F3) ever moves the view.
+        if (queryChanged) {
+          queryGenRef.current++;
+          jumpArmedRef.current = searchKey !== restoredKeyRef.current;
+        }
+        restoredKeyRef.current = null;
         // A new query must not inherit the previous query's "indexing" label.
         if (queryChanged) setBackfilling(false);
         setStatus("searching");
@@ -408,15 +442,17 @@ export function useChatFind({
 
         if (page.matches.length === 0) {
           clearResults("empty", page.total);
+          // Answered "no results": later matches (the live turn, the index catching up) never jump by themselves.
+          // A still-building index is not an answer yet, so its retry keeps the typed query's jump.
+          if (!page.backfilling) jumpArmedRef.current = false;
         } else {
           setStatus("ready");
-          const chosen = selectInitialMatch(
-            page.matches,
-            queryChanged,
-            stateRef.current.current,
-            navRef.current,
-          );
+          const chosen =
+            opts?.quiet || !jumpArmedRef.current
+              ? null
+              : selectInitialMatch(page.matches, queryChanged, stateRef.current.current, navRef.current);
           if (chosen) {
+            jumpArmedRef.current = false;
             void jumpTo(chosen, page.matches, { totals: { total: page.total, totalCapped: page.totalCapped } });
           }
         }
@@ -508,7 +544,9 @@ export function useChatFind({
         heldCount: heldMatches.length,
       });
     } else {
-      void performSearchRef.current(q, curScope);
+      // The index caught up with the finished turn: refresh the count, keep the view (no key was pressed). A typed
+      // search still in flight is re-run instead and keeps its one jump.
+      void performSearchRef.current(q, curScope, { quiet: !freshPendingRef.current });
     }
   }, []);
   settleRef.current = settle;
@@ -535,6 +573,8 @@ export function useChatFind({
           initialScope = remembered.scope;
         }
       }
+      // Restoring the last query is not typing it: that search is quiet. A seed (the selection, Ctrl/Cmd+F) is.
+      restoredKeyRef.current = seed == null && initialQuery ? `${initialQuery.trim()}\u0000${initialScope}` : null;
 
       setQueryState(initialQuery);
       setScope(initialScope);
@@ -545,6 +585,7 @@ export function useChatFind({
 
   const close = useCallback(() => {
     reqIdRef.current++;
+    queryGenRef.current++;
     jumpSeqRef.current++;
     freshPendingRef.current = false;
     cursorPendingRef.current = null;
@@ -635,6 +676,7 @@ export function useChatFind({
 
   const setQuery = useCallback(
     (q: string) => {
+      restoredKeyRef.current = null; // typed: its search may jump
       setQueryState(q);
       rememberFind(sessionId, { query: q, scope });
     },

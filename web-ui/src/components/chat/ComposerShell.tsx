@@ -47,8 +47,6 @@ interface ComposerShellProps {
   extraChips?: ReactNode;
   /** The outer `.chat-composer` element (the review lease refresh listens on it). */
   rootRef?: RefObject<HTMLDivElement | null>;
-  /** Extra rows after the hint (e.g. "Skills loading…"). */
-  footer?: ReactNode;
 }
 
 /**
@@ -71,7 +69,6 @@ export function ComposerShell({
   toolbarStart,
   toolbarEnd,
   hint,
-  footer,
   extraChips,
   rootRef,
 }: ComposerShellProps) {
@@ -202,7 +199,6 @@ export function ComposerShell({
       </div>
 
       {hint ? <div className="chat-composer__hint">{hint}</div> : null}
-      {footer}
     </div>
   );
 }

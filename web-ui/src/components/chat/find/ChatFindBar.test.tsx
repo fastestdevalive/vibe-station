@@ -40,6 +40,12 @@ describe("ChatFindBar", () => {
     expect(countBtn).toHaveTextContent("1 / 2");
   });
 
+  it("results with none chosen yet (a quiet re-search at turn end) read '– / N', not '1 / N' (M11)", () => {
+    render(<ChatFindBar {...defaultProps} current={null} currentStyleKey={null} />);
+    const countBtn = screen.getByRole("button", { name: "2 results, none selected, show list" });
+    expect(countBtn).toHaveTextContent("– / 2");
+  });
+
   it("renders count '{n} / 1,000+' when totalCapped", () => {
     render(
       <ChatFindBar
@@ -105,6 +111,13 @@ describe("ChatFindBar", () => {
     const countBtn = screen.getByRole("button", { name: "No results" });
     expect(countBtn).toHaveTextContent("No results");
     expect(countBtn).toHaveClass("fbar__count--danger");
+  });
+
+  it("nothing indexed yet but the live reply has matches: counts them, not 'No results' (M11)", () => {
+    render(<ChatFindBar {...defaultProps} status="empty" total={0} matches={[]} current={null} newCount={4} />);
+    const countBtn = screen.getByRole("button", { name: "4 new in the live reply" });
+    expect(countBtn).toHaveTextContent("+4 new");
+    expect(countBtn).not.toHaveClass("fbar__count--danger");
   });
 
   it("an empty page while the index is still catching up says Indexing, not No results", () => {

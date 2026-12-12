@@ -33,6 +33,7 @@ import { useServerStore } from "@/hooks/useServerStore";
 import { useWorkspaceStore } from "@/hooks/useStore";
 import { useGlobalDraftStore, type GlobalDraftState } from "@/store/globalDraftStore";
 import { sendJsonFirstTurn } from "@/api/firstTurn";
+import { armPromotion, disarmPromotion, navigateWithPromotion } from "./promotionTransition";
 import { useSkillCommands } from "@/hooks/useSkillCommands";
 import { globalDraftInitialText, useDraftComposerSync } from "@/components/draftsync/useDraftComposerSync";
 import { GLOBAL_NEW_SCOPE, setDraftText } from "@/components/draftsync";
@@ -254,6 +255,9 @@ function DraftComposerInner({
   // ── Short-pane fold (Phase 2). ────────────────────────────────────────────
   const rootRef = useRef<HTMLDivElement>(null);
   const shortPane = useShortPane(rootRef);
+  // Draft -> live motion (item 7): same navigation, same order, run inside a View Transition when supported.
+  const started = (result: { worktreeId?: string; sessionId?: string }) =>
+    navigateWithPromotion(result.sessionId, () => onStarted(result));
   const [fieldsExpanded, setFieldsExpanded] = useState(false);
 
   // ── Worktree-tab join header data (entryPoint "tab"). ─────────────────────
@@ -288,6 +292,10 @@ function DraftComposerInner({
   // Set true once Start or Discard succeeds, so the unmount cleanup skips
   // flushing a stale save (which would 403 after Start, or persist discarded data).
   const committedRef = useRef(false);
+  // True from Start press until the start settles. The start request carries the prompt and config itself, and the
+  // draft can unmount (promotion) before `committedRef` is set (first-turn send still awaited): a save in that
+  // window would PATCH a session that is no longer a draft (400).
+  const startingRef = useRef(false);
   // Latest prompt/config for the unmount flush (the cleanup effect would
   // otherwise capture stale values at render time).
   const latestSaveDataRef = useRef<{ prompt: string; currentConfig: DraftConfig | null }>(null);
@@ -473,6 +481,7 @@ function DraftComposerInner({
       clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
     }
+    if (committedRef.current || startingRef.current) return;
     if (isTier1 && draftSessionId) {
       void sync.updateDraft(draftSessionId, { draftPrompt: prompt, draftConfig: currentConfig }, opts).catch(() => {});
     } else {
@@ -509,7 +518,7 @@ function DraftComposerInner({
   // SPA-navigation case (the app stays alive long enough for a normal fetch).
   useEffect(() => {
     const handler = () => {
-      if (committedRef.current) return;
+      if (committedRef.current || startingRef.current) return;
       flushSave({ keepalive: true });
     };
     window.addEventListener("pagehide", handler);
@@ -527,7 +536,7 @@ function DraftComposerInner({
   useEffect(() => {
     return () => {
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-      if (!committedRef.current && latestSaveDataRef.current) {
+      if (!committedRef.current && !startingRef.current && latestSaveDataRef.current) {
         const { prompt: latestPrompt, currentConfig: latestConfig } = latestSaveDataRef.current;
         if (latestConfig) {
           if (isTier1 && draftSessionId) {
@@ -693,7 +702,7 @@ function DraftComposerInner({
         await sendJsonFirstTurn(api, draftSessionId, prompt, files);
       }
       committedRef.current = true;
-      onStarted({ worktreeId: res.worktreeId, sessionId: draftSessionId });
+      started({ worktreeId: res.worktreeId, sessionId: draftSessionId });
     } catch (err) {
       reportStartError(err, "Failed to start agent.");
     } finally {
@@ -838,7 +847,7 @@ function DraftComposerInner({
           void api.terminateSession(draftSessionId).catch(() => {});
         }
         committedRef.current = true;
-        onStarted({ worktreeId: undefined, sessionId });
+        started({ worktreeId: undefined, sessionId });
       }
     } catch (err) {
       reportStartError(err, "Failed to create project.");
@@ -877,7 +886,7 @@ function DraftComposerInner({
       void api.terminateSession(draftSessionId).catch(() => {});
     }
     committedRef.current = true;
-    onStarted({ worktreeId: wt.id, sessionId: sessionId ?? undefined });
+    started({ worktreeId: wt.id, sessionId: sessionId ?? undefined });
   }
 
   // Phase 4 (CUJ 3): git-init the project, then apply THIS client's own HTTP
@@ -933,13 +942,30 @@ function DraftComposerInner({
         await sendJsonFirstTurn(api, pending.sessionId, pending.prompt, files);
       }
       committedRef.current = true;
-      onStarted({ worktreeId: res.worktreeId, sessionId: pending.sessionId });
+      started({ worktreeId: res.worktreeId, sessionId: pending.sessionId });
     }
   }
 
   async function handleStart() {
     // A signed-out account blocks the draft until another one is picked.
     if (accountBlocked) return;
+    // Draft -> live motion (item 7): arm before anything can navigate; the first navigation plays it.
+    armPromotion(isJson, rootRef.current, draftSessionId ?? null);
+    // No draft save may race the start (see `startingRef`); the start request itself saves.
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    startingRef.current = true;
+    try {
+      await startDraft();
+    } finally {
+      startingRef.current = false;
+      disarmPromotion();
+    }
+  }
+
+  async function startDraft() {
     // Remember the mode for the next draft (fire-and-forget).
     if (modeId) void api.updateSettings({ lastModeId: modeId }).catch(() => {});
     // A global Tier 1 draft (server-backed but no project yet) cannot be started
@@ -998,7 +1024,7 @@ function DraftComposerInner({
           if (isJson) {
             await sendJsonFirstTurn(api, sess.id, prompt.trim(), files);
           }
-          onStarted({ sessionId: sess.id });
+          started({ sessionId: sess.id });
         } catch (startErr) {
           // Draft was created but failed to start — remove it from the store
           // so it doesn't linger as an orphan; server copy will be GC'd on reconnect.
@@ -1418,7 +1444,8 @@ function DraftComposerInner({
                         disabled={submitting || (!prompt.trim() && !hasReview) || accountBlocked}
                         aria-label="Start agent"
                       >
-                        <Play size={12} />
+                        {/* 13px: the chat Send's icon size, so the button is the same size (M3). */}
+                        <Play size={13} />
                         <span className="draft-composer__start-label">{submitting ? "Starting…" : "Start"}</span>
                       </button>
                     </>

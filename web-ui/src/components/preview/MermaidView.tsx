@@ -33,6 +33,8 @@ export function svgToXml(svg: string): string {
 interface MermaidViewProps {
   chart: string;
   theme: "dark" | "light";
+  /** Called once the async render has settled: `true` with the SVG in the DOM, `false` on failure (fallback shown). */
+  onSettled?: (ok: boolean) => void;
 }
 
 // Mermaid's lexer tokenizes `|` as PIPE even inside `{diamond}` node labels,
@@ -54,12 +56,14 @@ function sanitizeMermaidSource(src: string): string {
  * while the async render is still in flight. A failed render falls back to a
  * raw `<pre>` that is NOT clickable.
  */
-export function MermaidView({ chart, theme }: MermaidViewProps) {
+export function MermaidView({ chart, theme, onSettled }: MermaidViewProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const uid = useId().replace(/:/g, "");
   const [failed, setFailed] = useState(false);
   const [svgString, setSvgString] = useState<string | null>(null);
   const [fullscreenSrc, setFullscreenSrc] = useState<string | null>(null);
+  const onSettledRef = useRef(onSettled);
+  onSettledRef.current = onSettled;
 
   useEffect(() => {
     // Skip the mermaid.parse() pre-check — render() is the sole gate, already
@@ -83,9 +87,11 @@ export function MermaidView({ chart, theme }: MermaidViewProps) {
         const clean = sanitizeSvg(svg);
         el.innerHTML = clean;
         setSvgString(clean);
+        onSettledRef.current?.(true);
       } catch {
         if (cancelled) return;
         setFailed(true);
+        onSettledRef.current?.(false);
         // mermaid leaves a temporary `d`-prefixed element in <body> on failure.
         document.getElementById(`mmd-${uid}`)?.remove();
       }

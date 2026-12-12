@@ -17,6 +17,8 @@ import { alignForwardPage, firstLogSeq } from "./chatForwardPage";
 const MAX_LIVE_EVENTS = 5000;
 /** Keep this many most-recent events after a live trim. */
 const TRIM_TO = 4000;
+/** One stable empty queue while there is no meta yet (a fresh `[]` per render would change identity every render). */
+const NO_QUEUED: string[] = [];
 /** Bound on a cold-start load (no cached snapshot): with no `chat:replay` by
  *  then the pane shows an error + Retry instead of "Loading history…" forever.
  *  A daemon that never answers `chat:open` (e.g. a handler that died) must not
@@ -1155,7 +1157,9 @@ export function useChat(
     loadEarlier,
     loadEarlierTo,
     loadAll,
-    queuedTurnIds: meta?.queuedTurnIds ?? [],
+    // Exactly the daemon's queue. It never lists a turn it dispatches at once (M10, `enqueue_full`), and
+    // `turnState` is no signal for that: a `Result` reads `idle` while real turns still wait behind it.
+    queuedTurnIds: meta?.queuedTurnIds ?? NO_QUEUED,
     editingTurnIds: meta?.editingTurnIds ?? [],
     editingDrafts,
     send,

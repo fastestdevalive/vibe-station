@@ -35,6 +35,7 @@ import { sessionLabel } from "@/lib/sessionLabel";
 import { projectTabIds } from "@/lib/sessionVisibility";
 import { QuickOpen } from "@/components/dialogs/QuickOpen";
 import { DraftComposer } from "@/components/draft/DraftComposer";
+import { navigateWithPromotion, usePromotionHold } from "@/components/draft/promotionTransition";
 import { UpdateLayer } from "@/components/update/UpdateLayer";
 import { settingsSectionLabelFor } from "@/components/settings/settingsSections";
 
@@ -84,7 +85,15 @@ export function Workspace() {
   const activeSession = sessions.find((s) => s.id === activeSessionId) ?? null;
   // `session.state` (not `.lifecycleState`) — see AgentPaneSlot.tsx:74-80 for why:
   // the live WS handlers only patch `.state`, so `.lifecycleState` goes stale.
-  const activeSessionIsDrafting = activeSession?.state === "drafting";
+  // A tab draft being promoted stays on screen until the promotion transition switches it (draft -> live motion).
+  const promotionHeld = usePromotionHold(activeSession?.id);
+  const activeSessionIsDrafting = activeSession?.state === "drafting" || promotionHeld;
+  // The held tab draft went live: switch the slot through the promotion transition. The switch itself is the hold's
+  // release (in the transition's update callback), so the navigation here has nothing more to do.
+  const activeSessionLeftDrafting = promotionHeld && !!activeSession && activeSession.state !== "drafting";
+  useEffect(() => {
+    if (activeSessionLeftDrafting && activeSessionId) navigateWithPromotion(activeSessionId, () => {}, "flip");
+  }, [activeSessionLeftDrafting, activeSessionId]);
   const leftSidebarCollapsed = useWorkspaceStore((s) => s.leftSidebarCollapsed);
   const toggleLeftSidebarCollapsed = useWorkspaceStore((s) => s.toggleLeftSidebarCollapsed);
   const leftSidebarWidthPx = useWorkspaceStore((s) => s.leftSidebarWidthPx);
@@ -184,6 +193,10 @@ export function Workspace() {
   // workspace tab (`/project/:projectId/:id`).
   const handleAgentCreated = useCallback(
     (result: { worktreeId?: string; sessionId?: string }) => {
+      // A promoted draft can already be on its target (the stale-draft redirect ran first, inside the same
+      // promotion transition): replace instead of pushing a duplicate history entry. Read at call time, not from a
+      // render-time `location`, since this can run queued behind that redirect.
+      const go = (path: string) => navigate(path, window.location.pathname === path ? { replace: true } : undefined);
       if (result.worktreeId) {
         const serverStore = useServerStore.getState();
         const wt = serverStore.worktrees.find((w) => w.id === result.worktreeId);
@@ -211,7 +224,7 @@ export function Workspace() {
           // lands. Log so it's visible if this becomes common.
           console.warn(`[workspace] created worktree ${result.worktreeId} not yet in store`);
         }
-        navigate(`/worktree/${result.worktreeId}`);
+        go(`/worktree/${result.worktreeId}`);
       } else if (result.sessionId) {
         // A direct (worktree-less) session — land it in the project workspace.
         // `createDirectSession` has already registered it in the server store,
@@ -224,9 +237,9 @@ export function Workspace() {
           (s) => s.id === result.sessionId,
         );
         if (created && created.projectId) {
-          navigate(`/project/${created.projectId}/${created.id}`);
+          go(`/project/${created.projectId}/${created.id}`);
         } else {
-          navigate(`/session/${result.sessionId}`);
+          go(`/session/${result.sessionId}`);
         }
       }
     },
@@ -341,9 +354,18 @@ export function Workspace() {
     // `s.state` (not `.lifecycleState`) — see AgentPaneSlot.tsx:74-80 for why:
     // `.lifecycleState` is only set on the initial fetch, never patched live.
     if (s.state === "drafting") return;
-    if (s.worktreeId) navigate(`/worktree/${s.worktreeId}`, { replace: true });
-    else if (s.projectId) navigate(`/project/${s.projectId}/${s.id}`, { replace: true });
-    else navigate("/", { replace: true });
+    // A draft this tab just started lands through the promotion transition (same target, same order).
+    const wtId = s.worktreeId;
+    const projId = s.projectId;
+    navigateWithPromotion(
+      s.id,
+      () => {
+        if (wtId) navigate(`/worktree/${wtId}`, { replace: true });
+        else if (projId) navigate(`/project/${projId}/${s.id}`, { replace: true });
+        else navigate("/", { replace: true });
+      },
+      "redirect",
+    );
   }, [isDraft, draftSessionId, bundleLoaded, sessions, navigate]);
 
   useEffect(() => {

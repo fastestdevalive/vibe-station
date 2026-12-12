@@ -126,7 +126,7 @@ describe("wallpaper surfaces", () => {
     expect(on(".draft-composer").background).toBe("transparent");
     const box = on(".draft-composer__box");
     expect(box.background).toContain("color-mix");
-    expect(box.background).toContain("--wp-composer-alpha");
+    expect(box.background).toContain("--wp-draft-box-alpha");
     expect(box["backdrop-filter"]).toContain("--wp-blur-composer");
   });
 

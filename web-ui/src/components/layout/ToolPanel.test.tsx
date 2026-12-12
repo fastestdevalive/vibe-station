@@ -2,10 +2,12 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { createMockApi } from "@/api/mock";
+import { NO_TOOLS_MOTION } from "./toolsPaneMachine";
 import { ToolPanel } from "./ToolPanel";
 import { useWorkspaceStore, DEFAULT_WORKTREE_LAYOUT } from "@/hooks/useStore";
 import { createTopActionsStore, TopActionsProvider } from "@/context/TopActionsContext";
 import { TopActionsOwner } from "./TopActionsSlot";
+import { ToolsFitContext } from "@/context/ToolsFitContext";
 import type { ComponentProps } from "react";
 
 /** The ONE reserve span marked active by the registry (the row under the actions chip). */
@@ -33,6 +35,9 @@ function renderHosted(
 
 describe("ToolPanel", () => {
   const api = createMockApi();
+  afterEach(() => {
+    useWorkspaceStore.setState({ openFileTabsByWorktree: {}, peekFile: null } as never);
+  });
 
   beforeEach(() => {
     useWorkspaceStore.setState({
@@ -644,6 +649,156 @@ describe("ToolPanel", () => {
       expect(screen.getAllByLabelText("Search files")).toHaveLength(1);
       expect(container.querySelectorAll("#tools-pane")).toHaveLength(1);
       expect(screen.getAllByRole("button", { name: /fullscreen/i })).toHaveLength(2);
+    });
+  });
+
+  describe("compact: no content shrinks the tools pane to the open list", () => {
+    const filesLayout = (extra: Partial<typeof DEFAULT_WORKTREE_LAYOUT> = {}) => ({
+      "wt-1": { ...DEFAULT_WORKTREE_LAYOUT, toolPanelTab: "files" as const, ...extra },
+    });
+    /** Renders the window's panel under a Layout-like fit provider; `fits` records every report. */
+    function renderFit(axis: "w" | "h" = "w") {
+      const fits: (number | null)[] = [];
+      const store = createTopActionsStore();
+      const value = { axis, report: (px: number | null) => fits.push(px), motion: NO_TOOLS_MOTION, onDrag: () => {} };
+      const r = render(
+        <TopActionsProvider store={store}>
+          <ToolsFitContext.Provider value={value}>
+            <ToolPanel api={api} worktreeId="wt-1" scope="worktree" />
+          </ToolsFitContext.Provider>
+          <TopActionsOwner zones={["tools"]}>
+            <button type="button" aria-label="Search files">s</button>
+          </TopActionsOwner>
+        </TopActionsProvider>,
+      );
+      return { ...r, fits, last: () => fits[fits.length - 1] };
+    }
+    const listOverlay = (c: ParentNode) => c.querySelector(".files-left-pane-overlay") as HTMLElement;
+    const listVar = (c: ParentNode) => (c.querySelector(".files-panel") as HTMLElement).style.getPropertyValue("--list-pane-w");
+
+    for (const mode of ["tree", "search", "outline", "references", "artifacts"] as const) {
+      it(`Files list open, mode ${mode}, no file open: no content column, list at its own width, pane fits it`, () => {
+        useWorkspaceStore.setState({
+          activeWorktreeId: "wt-1",
+          layoutByWorktree: filesLayout({ masterDetailVertical: false }),
+          fileTreeVisible: true,
+          filesLeftPaneMode: { "wt-1": mode },
+          filesLeftPaneWidthByWorktree: { "wt-1": 300 },
+          openFileTabsByWorktree: {},
+          peekFile: null,
+        } as never);
+        const { container, unmount, last } = renderFit();
+        expect(container.querySelector(".files-panel__content")).toHaveAttribute("hidden");
+        // Its normal width (the persisted 300px), docked right, never stretched over the pane.
+        expect(listVar(container)).toBe("300px");
+        expect(listOverlay(container).style.width).toBe("var(--list-pane-w, 240px)");
+        expect(listOverlay(container).style.left).toBe("");
+        expect(last()).toBe(300);
+        // The list's own handle still resizes it (and so the pane).
+        expect(container.querySelector(".files-left-pane-resize-handle")).not.toBeNull();
+        // No split to orient: the layout toggle hides; Fullscreen and the reserve sit in the list (not the hidden bar).
+        expect(screen.queryByRole("button", { name: /Switch to (stacked|side-by-side) layout/ })).toBeNull();
+        const bar = container.querySelector(".files-topbar") as HTMLElement;
+        const reserve = activeReserve(container);
+        expect(reserve).not.toBeNull();
+        expect(bar.contains(reserve)).toBe(false);
+        const fs = screen.getAllByRole("button", { name: /fullscreen/i });
+        expect(fs.some((b) => bar.contains(b))).toBe(false);
+        unmount();
+      });
+    }
+
+    it("the list's keyboard resize is what the pane tracks", () => {
+      useWorkspaceStore.setState({
+        activeWorktreeId: "wt-1",
+        layoutByWorktree: filesLayout({ masterDetailVertical: false }),
+        fileTreeVisible: true,
+        filesLeftPaneMode: { "wt-1": "tree" },
+        filesLeftPaneWidthByWorktree: { "wt-1": 300 },
+        openFileTabsByWorktree: {},
+      } as never);
+      const { container, last } = renderFit();
+      const handle = container.querySelector(".files-left-pane-resize-handle") as HTMLElement;
+      act(() => {
+        handle.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+      });
+      expect(last()).toBe(310);
+    });
+
+    it("vertical Layout (tools above the agent): the list docks on top at its own height and the pane fits that height", () => {
+      useWorkspaceStore.setState({
+        activeWorktreeId: "wt-1",
+        layoutByWorktree: filesLayout({ masterDetailVertical: false }),
+        fileTreeVisible: true,
+        filesLeftPaneMode: { "wt-1": "tree" },
+        filesLeftPaneHeightByWorktree: { "wt-1": 260 },
+        openFileTabsByWorktree: {},
+      } as never);
+      const { container, last } = renderFit("h");
+      expect(listOverlay(container)).toHaveClass("files-left-pane-overlay--stacked");
+      expect(last()).toBe(260);
+    });
+
+    it("list closed + no content (desktop): no content area, the pane fits nothing", () => {
+      useWorkspaceStore.setState({
+        activeWorktreeId: "wt-1",
+        layoutByWorktree: filesLayout(),
+        fileTreeVisible: false,
+        filesLeftPaneMode: { "wt-1": "tree" },
+        openFileTabsByWorktree: {},
+      } as never);
+      const { container, last } = renderFit();
+      expect(container.querySelector(".files-panel__content")).toHaveAttribute("hidden");
+      expect(last()).toBe(0);
+    });
+
+    it("content appears -> the normal split returns (fit released); closing it shrinks again", () => {
+      useWorkspaceStore.setState({
+        activeWorktreeId: "wt-1",
+        layoutByWorktree: filesLayout({ masterDetailVertical: false }),
+        fileTreeVisible: true,
+        filesLeftPaneMode: { "wt-1": "tree" },
+        filesLeftPaneWidthByWorktree: { "wt-1": 300 },
+        openFileTabsByWorktree: {},
+      } as never);
+      const { container, last } = renderFit();
+      expect(last()).toBe(300);
+      act(() => useWorkspaceStore.setState({ openFileTabsByWorktree: { "wt-1": ["README.md"] } } as never));
+      expect(last()).toBeNull();
+      expect(container.querySelector(".files-panel__content")).not.toHaveAttribute("hidden");
+      expect(screen.getByRole("button", { name: /Switch to stacked layout/ })).toBeInTheDocument();
+      act(() => useWorkspaceStore.setState({ openFileTabsByWorktree: { "wt-1": [] } } as never));
+      expect(last()).toBe(300);
+      expect(container.querySelector(".files-panel__content")).toHaveAttribute("hidden");
+    });
+
+    it("VCS: no commit open compacts to the commit list; a selected commit restores the split", () => {
+      useWorkspaceStore.setState({
+        activeWorktreeId: "wt-1",
+        layoutByWorktree: filesLayout({ toolPanelTab: "vcs" as const }),
+        vcsSelectedCommitByWorktree: {},
+      } as never);
+      const { container, last } = renderFit();
+      expect(container.querySelector(".files-panel__content")).toHaveAttribute("hidden");
+      const head = container.querySelector(".vcs-list-pane > .vcs-list__head") as HTMLElement;
+      expect(head.contains(activeReserve(container))).toBe(true);
+      expect(screen.getAllByRole("button", { name: /fullscreen/i }).some((b) => head.contains(b))).toBe(true);
+      expect(typeof last()).toBe("number");
+      act(() => useWorkspaceStore.setState({ vcsSelectedCommitByWorktree: { "wt-1": { sha: "abc1234" } } } as never));
+      expect(last()).toBeNull();
+      expect(container.querySelector(".files-panel__content")).not.toHaveAttribute("hidden");
+    });
+
+    it("no fit axis (fullscreen / canvas / bare): main's split, nothing reported", () => {
+      useWorkspaceStore.setState({
+        activeWorktreeId: "wt-1",
+        layoutByWorktree: filesLayout({ masterDetailVertical: false }),
+        fileTreeVisible: true,
+        filesLeftPaneMode: { "wt-1": "tree" },
+        openFileTabsByWorktree: {},
+      } as never);
+      const { container } = renderHosted([{ api, worktreeId: "wt-1", scope: "worktree" }]);
+      expect(container.querySelector(".files-panel__content")).not.toHaveAttribute("hidden");
     });
   });
 });

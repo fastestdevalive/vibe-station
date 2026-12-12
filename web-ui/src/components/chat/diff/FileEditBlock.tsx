@@ -59,8 +59,10 @@ export function FileEditBlock({ tool, diffs, index = 0, cwd, defaultOpen = true,
   const long = c.lineCount > LONG_LINES;
   const [open, setOpen] = useRowOpen(key, defaultOpen && !c.collapsedByDefault);
   const [showAll, setShowAll] = useState(false);
-  const activeWorktree = useWorkspaceStore((s) => s.activeWorktreeId);
-  const wt = worktreeId ?? activeWorktree;
+  // The tools pane's context key: the worktree, or for a direct agent its project (`activeDirectContextId`) —
+  // the same `activeWorktreeId ?? activeDirectContextId` key `useLayout` uses, so Open file works in both.
+  const activeContext = useWorkspaceStore((s) => s.activeWorktreeId ?? s.activeDirectContextId);
+  const wt = worktreeId ?? activeContext;
   const findMarks = useFindMarks();
   const findInAll = findMarks?.scope === "all";
   const omitted = rel.find((d) => omittedDiffBytes(d) !== null);

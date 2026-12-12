@@ -567,6 +567,29 @@ describe("useChat queue controls (2.T2/2.T4)", () => {
     expect(result.current.queuedTurnIds).toEqual(["t1", "t2"]);
     expect(result.current.editingTurnIds).toEqual(["t3"]);
   });
+
+  // A `Result` sets turnState `idle` while the drain still runs and real turns wait behind it: every listed
+  // turn stays in the Queued tray (the daemon alone keeps a dispatched-at-once turn out of the list, M10).
+  it("a queued turn behind a finishing turn stays visible", () => {
+    const api = makeApi();
+    const { result } = renderHook(() => useChat(api as unknown as ApiInstance, "s1", true));
+    act(() => {
+      api.emit({
+        type: "session:meta",
+        sessionId: "s1",
+        meta: {
+          sessionId: "s1",
+          channel: "json",
+          cli: "claude",
+          turnState: "idle",
+          queueDepth: 1,
+          queuedTurnIds: ["waiting"],
+          editingTurnIds: [],
+        },
+      });
+    });
+    expect(result.current.queuedTurnIds).toEqual(["waiting"]);
+  });
 });
 
 describe("useChat reconnect gap (4.T3/4.T4)", () => {

@@ -22,19 +22,43 @@ describe("BulkMenu", () => {
     const user = userEvent.setup();
     renderMenu();
 
-    expect(screen.queryByRole("menu", { name: /bulk actions/i })).toBeNull();
-    await user.click(screen.getByRole("button", { name: /bulk actions/i }));
+    expect(screen.queryByRole("menu", { name: /projects options/i })).toBeNull();
+    await user.click(screen.getByRole("button", { name: /projects options/i }));
 
-    expect(screen.getByRole("menu", { name: /bulk actions/i })).toBeInTheDocument();
+    expect(screen.getByRole("menu", { name: /projects options/i })).toBeInTheDocument();
     expect(screen.getByRole("menuitem", { name: /archive worktrees/i })).toBeInTheDocument();
     expect(screen.getByRole("menuitem", { name: /delete worktrees/i })).toBeInTheDocument();
+  });
+
+  it("renders leading items above the bulk actions and closes on their close()", async () => {
+    const user = userEvent.setup();
+    let toggled = 0;
+    render(
+      <MemoryRouter>
+        <BulkMenu
+          leadingItems={(close) => (
+            <button type="button" role="menuitemcheckbox" aria-checked={false} onClick={() => { toggled++; close(); }}>
+              Hide done
+            </button>
+          )}
+        />
+      </MemoryRouter>,
+    );
+
+    await user.click(screen.getByRole("button", { name: /projects options/i }));
+    const first = screen.getByRole("menu", { name: /projects options/i }).querySelector("button");
+    expect(first).toHaveTextContent("Hide done");
+    await user.click(screen.getByRole("menuitemcheckbox", { name: /hide done/i }));
+
+    expect(toggled).toBe(1);
+    expect(screen.queryByRole("menu")).toBeNull();
   });
 
   it("choosing Delete worktrees… enters delete select mode", async () => {
     const user = userEvent.setup();
     renderMenu();
 
-    await user.click(screen.getByRole("button", { name: /bulk actions/i }));
+    await user.click(screen.getByRole("button", { name: /projects options/i }));
     await user.click(screen.getByRole("menuitem", { name: /delete worktrees/i }));
 
     expect(useBulkWorktrees.getState().mode).toBe("delete");
@@ -45,7 +69,7 @@ describe("BulkMenu", () => {
     const user = userEvent.setup();
     renderMenu();
 
-    await user.click(screen.getByRole("button", { name: /bulk actions/i }));
+    await user.click(screen.getByRole("button", { name: /projects options/i }));
     await user.click(screen.getByRole("menuitem", { name: /archive worktrees/i }));
 
     expect(useBulkWorktrees.getState().mode).toBe("archive");
@@ -64,7 +88,7 @@ describe("BulkMenu", () => {
     const user = userEvent.setup();
     renderMenu();
 
-    await user.click(screen.getByRole("button", { name: /bulk actions/i }));
+    await user.click(screen.getByRole("button", { name: /projects options/i }));
 
     const archive = screen.getByRole("menuitem", { name: /archive worktrees/i });
     const del = screen.getByRole("menuitem", { name: /delete worktrees/i });
@@ -77,10 +101,10 @@ describe("BulkMenu", () => {
     const user = userEvent.setup();
     renderMenu();
 
-    await user.click(screen.getByRole("button", { name: /bulk actions/i }));
-    await screen.findByRole("menu", { name: /bulk actions/i });
+    await user.click(screen.getByRole("button", { name: /projects options/i }));
+    await screen.findByRole("menu", { name: /projects options/i });
     await user.keyboard("{Escape}");
 
-    expect(screen.queryByRole("menu", { name: /bulk actions/i })).toBeNull();
+    expect(screen.queryByRole("menu", { name: /projects options/i })).toBeNull();
   });
 });
