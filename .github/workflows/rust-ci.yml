@@ -158,8 +158,19 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install minisign
-        run: brew install minisign
+      # Pinned, like release.yml's signing job: Homebrew's minisign 2.0.0 generates SLH-DSA keys by
+      # default, which cannot make the legacy `Ed` signatures release signing uses.
+      - name: Install minisign (pinned sha256)
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/minisign"
+          mkdir -p "$d"
+          curl -fsSL --proto '=https' -o "$d/minisign.zip" https://github.com/jedisct1/minisign/releases/download/0.11/minisign-0.11-macos.zip
+          echo "e7c410ae8b8960d7087392472b040bda9b2f307c76df0384ac37f9ad103fc893  $d/minisign.zip" | shasum -a 256 -c -
+          unzip -q -o "$d/minisign.zip" minisign -d "$d"
+          chmod +x "$d/minisign"
+          echo "$d" >> "$GITHUB_PATH"
+          "$d/minisign" -v
 
       - name: Release script tests (macOS)
         run: |
