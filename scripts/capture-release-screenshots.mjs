@@ -220,6 +220,21 @@ const UPDATE_STATUS = {
 };
 const UPDATE_ROUTE = ["**/api/update/check**", (r) => r.fulfill({ json: UPDATE_STATUS })];
 
+/** Downloaded update package (v0.0.12): the desktop app one release behind, with the daemon's verified .dmg saved
+ *  under its versioned name, injected for this browser only (on the host, so Install / Show in Finder show). */
+const UPDATE_DOWNLOADED = {
+  current: "0.0.11-beta", latest: "0.0.12-beta", behindCount: 1, updateAvailable: true, skipped: [],
+  changelog: readFileSync(join(ROOT, ".github", "release-notes", "v0.0.12-beta.md"), "utf8"),
+  releaseUrl: "https://github.com/fastestdevalive/vibe-station/releases/tag/v0.0.12-beta",
+  installMethod: "dmg", targets: [{ method: "dmg", path: "/Applications/vibe-station.app", version: "0.0.11-beta", auto: false }],
+  downloaded: {
+    version: "0.0.12-beta", kind: "dmg", path: "/Users/dev/Downloads/vibe-station-0.0.12-beta-aarch64-apple-darwin.dmg",
+    sha256: "9f2c4e7a1b0d3c5e8f6a2b4d7c9e1f3a5b7d9c2e4f6a8b0c1d3e5f7a9b2c4d6e", size: 48_213_504,
+  },
+  checkedAt: new Date().toISOString(), autoCheck: true, platform: "darwin-aarch64", noAsset: false,
+  canInstall: true, canDownload: true, canOpen: true,
+};
+
 /** Find in chat (v0.0.6): answer the transcript search route from an injected chat (as replayed by mockRichChat:
  *  seq = index + 1, a new turn at each user row), case-insensitive substring like `lib/findTerms.ts`. */
 function searchPage(chat, q) {
@@ -963,6 +978,71 @@ const SHOTS = [
       const fourth = await box(cards.nth(3));
       const clip = inView({ x: first.x - 16, y: head.y - 16, width: first.width + 32, height: fourth.y + fourth.height + 3 - (head.y - 16) });
       await page.screenshot({ path: join(RAW_DIR, this.file), clip });
+      await closeCtx(ctx);
+      return clip;
+    },
+  },
+  // ── v0.0.12-beta ──
+  {
+    release: "v0.0.12-beta",
+    file: "01-update-download.png",
+    title: "updates",
+    async run(browser) {
+      const route = ["**/api/update/check**", (r) => r.fulfill({ json: UPDATE_DOWNLOADED })];
+      // Over Settings > Updates: a quiet page behind the dialog (the chat's blocks would show around its edges).
+      const { ctx, page } = await openApp(browser, { path: "/settings/updates", routes: [route] });
+      const chip = page.locator(".update-chip__main").first();
+      await chip.waitFor();
+      if (process.env.FULL) await page.screenshot({ path: join(RAW_DIR, `full-page-${this.file}`) });
+      await chip.click();
+      const dialog = page.locator('[role="dialog"]').last();
+      await dialog.waitFor();
+      await dialog.getByRole("button", { name: "Install" }).waitFor();
+      await page.mouse.move(5, 400);
+      await page.waitForTimeout(900);
+      if (process.env.FULL) await page.screenshot({ path: join(RAW_DIR, `full-${this.file}`) });
+      // The dialog: saved file with its versioned name, the steps, and Install / Show in Finder.
+      // Exactly the dialog box: the dimmed Settings text behind sits just past its right edge.
+      const d = await box(dialog);
+      const clip = inView({ x: Math.ceil(d.x), y: Math.ceil(d.y), width: Math.floor(d.width), height: Math.floor(d.height) });
+      await page.screenshot({ path: join(RAW_DIR, this.file), clip });
+      await closeCtx(ctx);
+      return clip;
+    },
+  },
+  {
+    release: "v0.0.12-beta",
+    file: "02-pinned-tools-list.png",
+    title: "workspace",
+    async run(browser) {
+      // Pins are daemon state: THROWAWAY sandbox only. Pinned in order (newest first in the sidebar); undone at the end.
+      const PIN_WT = ["atls-3", "napi-2", "napi-1"];
+      const PIN_SESS = ["ldoc-d1"];
+      const pin = async (page, on) => {
+        const h = { headers: { "Content-Type": "application/json", "x-vst-csrf": "1" }, data: { pinned: on } };
+        for (const id of PIN_SESS) await page.request.patch(`${LIVE_URL}/api/sessions/${id}/pin`, h);
+        for (const id of PIN_WT) { await page.request.patch(`${LIVE_URL}/api/worktrees/${id}/pin`, h); await page.waitForTimeout(30); }
+      };
+      const { ctx, page } = await openApp(browser, { patchSessions: true, theme: LIGHT });
+      await pin(page, true);
+      await page.reload();
+      await page.waitForSelector('button[aria-label="Hide projects sidebar"]');
+      await page.addStyleTag({ content: ".agent-pane-slot { border-color: var(--border-default) !important; }" });
+      await page.locator(".pinned-row").first().waitFor({ timeout: 20_000 });
+      // Open the tools pane on Files with no file open: it fits to just its list.
+      const toggle = page.locator('button[aria-label^="Toggle tool panel"]').first();
+      if ((await toggle.getAttribute("aria-pressed")) !== "true") await toggle.click();
+      await page.getByRole("button", { name: "Files" }).first().click().catch(() => {});
+      await page.waitForTimeout(1500);
+      await page.mouse.move(700, 790);
+      await page.waitForTimeout(600);
+      if (process.env.FULL) await page.screenshot({ path: join(RAW_DIR, `full-${this.file}`) });
+      // Full window width (sidebar with the pinned rows ... tools pane shrunk to its list), top down to below the pins.
+      const last = await box(page.locator(".pinned-row").last());
+      const bottom = Number(process.env.CROP_BOTTOM ?? 0) || last.y + last.height + 160;
+      const clip = inView({ x: 0, y: 0, width: VIEW.w, height: bottom });
+      await page.screenshot({ path: join(RAW_DIR, this.file), clip });
+      await pin(page, false);
       await closeCtx(ctx);
       return clip;
     },
