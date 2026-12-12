@@ -543,6 +543,7 @@ pub fn normalize_session_update(
             // Mid-turn context-window snapshot: `used` = tokens in context,
             // `size` = window. Cost only when reported in USD.
             let mut ev = NormalizedEvent::default();
+            ev.context_tokens_used = i64::try_from(u.used).ok();
             ev.usage = Some(UsageInfo {
                 total_tokens: u.used as i64,
                 context_window: (u.size > 0).then_some(u.size as i64),

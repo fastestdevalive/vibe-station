@@ -2646,6 +2646,7 @@ export type FileScrollMap = "marks" | "minimap";
 
 /** User-configurable settings from GET/PATCH /settings */
 export interface Settings {
+  cacheAwareHandoff?: { codex: Record<string, boolean> } | null;
   defaultProjectsDir: string;
   /** Runtime-computed home dir (not persisted) — for `~` display/expansion. */
   homeDir?: string;

@@ -58,7 +58,7 @@ impl JsonAgentSession {
             s.model = Some(m.clone());
         }
 
-        // Update usage only for turns that actually made a model call (hasRealUsage gate).
+        let telemetry_usage = ev.usage.clone();
         if has_real_usage(ev.usage.as_ref()) {
             self.merge_usage_into_state(ev);
         }
@@ -71,7 +71,39 @@ impl JsonAgentSession {
         }
 
         cap_tool_result_content(ev);
-        self.persist_event(ev);
+        let persisted = self.persist_event_checked(ev);
+        if persisted {
+            // Update usage only for turns that actually made a model call (hasRealUsage gate).
+            if has_real_usage(telemetry_usage.as_ref()) {
+                if self.0.plugin.codex_telemetry() {
+                    if let Some(usage) = telemetry_usage.as_ref() {
+                        let used = ev.context_tokens_used;
+                        let mut state = self.0.state.lock().unwrap();
+                        if state.codex_telemetry_enabled {
+                            state.token_ledger.observe(usage, used);
+                        }
+                    }
+                }
+            }
+
+            // Only protocol error/status events are considered; assistant and
+            // user text can quote diagnostics without being diagnostic evidence.
+            if self.0.plugin.codex_telemetry()
+                && matches!(
+                    ev.kind,
+                    NormalizedEventKind::Error | NormalizedEventKind::Status
+                )
+            {
+                let mut state = self.0.state.lock().unwrap();
+                if state.codex_telemetry_enabled {
+                    if let Some(text) = ev.text.as_deref() {
+                        state.codex_diagnostic = crate::codex_telemetry::classify_diagnostic(text);
+                    }
+                }
+            }
+
+            self.persist_codex_telemetry();
+        }
         self.0.stream.emit_message(ev);
         self.update_turn_state(ev.kind);
         self.note_activity(ev);
@@ -79,6 +111,39 @@ impl JsonAgentSession {
         self.emit_meta();
         self.0.tasks.observe(ev);
         self.plan_from_tool_call(ev, true);
+    }
+
+    pub(super) fn persist_codex_telemetry(&self) {
+        if self.0.plugin.codex_telemetry() {
+            let snapshot = {
+                let state = self.0.state.lock().unwrap();
+                state.codex_telemetry_enabled.then(|| {
+                    let ledger = &state.token_ledger;
+                    vst_store::transcript::CodexTelemetry {
+                        input: ledger.input,
+                        cached_read: ledger.cached_read,
+                        cached_write: ledger.cached_write,
+                        output: ledger.output,
+                        context_window: ledger.context_window,
+                        remaining: ledger.remaining,
+                        burn: ledger.burn,
+                        projected_turns: ledger.projected_turns,
+                        hit_rate: ledger.hit_rate,
+                        diagnostic: state.codex_diagnostic,
+                    }
+                })
+            };
+            if let Some(snapshot) = snapshot {
+                self.with_store(
+                    |store| {
+                        if let Err(error) = store.set_codex_telemetry(&snapshot) {
+                            tracing::warn!(%error, "telemetry write failed");
+                        }
+                    },
+                    (),
+                );
+            }
+        }
     }
 
     /// Merge a usage-bearing event into `state.usage`, preserving the

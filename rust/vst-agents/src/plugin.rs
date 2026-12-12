@@ -261,6 +261,10 @@ pub type AsyncResult<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 /// Implementations are stateless singletons; `resolve_plugin` returns a fresh
 /// boxed instance per call, matching the TS `createXPlugin()` factories.
 pub trait AgentPlugin: Send + Sync {
+    /// Opt in to passive Codex telemetry; unsupported plugins stay inert.
+    fn codex_telemetry(&self) -> bool {
+        false
+    }
     fn name(&self) -> &str;
     /// Default model id for the UI when creating modes for this CLI.
     fn default_model(&self) -> &str;

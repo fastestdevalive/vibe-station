@@ -70,6 +70,7 @@ pub mod codex;
 pub mod codex_accounts;
 pub mod codex_import;
 pub mod codex_limits;
+pub mod codex_telemetry;
 pub mod context;
 pub mod cursor;
 pub mod cursor_accounts;

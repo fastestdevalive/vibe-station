@@ -194,6 +194,9 @@ pub fn create_codex_plugin() -> CodexPlugin {
 }
 
 impl AgentPlugin for CodexPlugin {
+    fn codex_telemetry(&self) -> bool {
+        true
+    }
     fn name(&self) -> &str {
         "codex"
     }

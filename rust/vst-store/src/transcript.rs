@@ -272,6 +272,31 @@ pub struct TranscriptStore {
     _permit: crate::store_budget::Permit,
 }
 
+/// Typed passive telemetry. No vendor text is stored in this record.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct CodexTelemetry {
+    pub input: Option<i64>,
+    pub cached_read: Option<i64>,
+    pub cached_write: Option<i64>,
+    pub output: Option<i64>,
+    pub context_window: Option<i64>,
+    pub remaining: Option<i64>,
+    pub burn: Option<i64>,
+    pub projected_turns: Option<f64>,
+    pub hit_rate: Option<f64>,
+    pub diagnostic: Option<CodexDiagnostic>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CodexDiagnostic {
+    RateLimit429,
+    TransientOverload,
+    UsageQuotaExhausted,
+    ContextWindowFull,
+    Compaction,
+}
+
 /// How long a locked database is retried before a statement fails.
 const TRANSCRIPT_BUSY_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -356,6 +381,10 @@ impl TranscriptStore {
               session_id TEXT PRIMARY KEY,
               cli TEXT,
               cursor TEXT
+            );
+            CREATE TABLE IF NOT EXISTS codex_telemetry (
+              session_id TEXT PRIMARY KEY,
+              payload TEXT NOT NULL
             );
         ",
         )?;
@@ -591,6 +620,36 @@ impl TranscriptStore {
     /// advanced (the next append reuses the seq) and `ev.log_seq` is reset to
     /// `None`, so the unpersisted event never carries a seq that a later row
     /// will own (a client cursor at that seq would skip the real row).
+    pub fn set_codex_telemetry(&self, telemetry: &CodexTelemetry) -> rusqlite::Result<()> {
+        let payload = serde_json::to_string(telemetry)
+            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+        self.conn.execute("INSERT INTO codex_telemetry (session_id, payload) VALUES (?1, ?2) ON CONFLICT(session_id) DO UPDATE SET payload=excluded.payload WHERE payload != excluded.payload", rusqlite::params![self.session_id, payload])?;
+        Ok(())
+    }
+
+    pub fn codex_telemetry(&self) -> rusqlite::Result<Option<CodexTelemetry>> {
+        use rusqlite::OptionalExtension;
+        let payload: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT payload FROM codex_telemetry WHERE session_id=?1",
+                [&self.session_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        payload
+            .map(|s| {
+                serde_json::from_str(&s).map_err(|e| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        0,
+                        rusqlite::types::Type::Text,
+                        Box::new(e),
+                    )
+                })
+            })
+            .transpose()
+    }
+
     pub fn try_append(&mut self, ev: &mut NormalizedEvent) -> rusqlite::Result<i64> {
         let seq = self.next_seq;
         ev.log_seq = Some(seq);

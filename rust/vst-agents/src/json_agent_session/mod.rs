@@ -213,6 +213,9 @@ pub(super) struct State {
     /// OBSERVED/display model (from harness events).
     pub(super) model: Option<String>,
     pub(super) usage: Option<UsageInfo>,
+    pub(super) token_ledger: crate::codex_telemetry::TokenLedger,
+    pub(super) codex_telemetry_enabled: bool,
+    pub(super) codex_diagnostic: Option<crate::codex_telemetry::Diagnostic>,
     pub(super) turn_state: TurnState,
     pub(super) first_turn_done: bool,
     pub(super) commands: Option<Vec<Command>>,
@@ -474,6 +477,7 @@ impl JsonAgentSession {
 
         // Seed display model from requested model, then from transcript tail.
         let meta_tail = store.last_meta();
+        let telemetry = store.codex_telemetry().ok().flatten().unwrap_or_default();
         // Decision 8: a native hand-over copies the rows AND writes a
         // `carry_over: native` marker, leaving 0 rows after the break — yet the
         // model already has the conversation, so turn 1 must not re-send the
@@ -503,6 +507,7 @@ impl JsonAgentSession {
         let initial_lifecycle = opts.session.lifecycle.state;
         let initial_reason = opts.session.lifecycle.reason.clone();
         let session_id = opts.session.id.clone();
+        let telemetry_enabled = crate::codex_telemetry::load_project_enabled(&opts.project.id);
         let state = State {
             project: opts.project,
             worktree: opts.worktree,
@@ -512,6 +517,19 @@ impl JsonAgentSession {
             requested_model: opts.model,
             model,
             usage,
+            token_ledger: crate::codex_telemetry::TokenLedger {
+                input: telemetry.input,
+                cached_read: telemetry.cached_read,
+                cached_write: telemetry.cached_write,
+                output: telemetry.output,
+                context_window: telemetry.context_window,
+                remaining: telemetry.remaining,
+                burn: telemetry.burn,
+                projected_turns: telemetry.projected_turns,
+                hit_rate: telemetry.hit_rate,
+            },
+            codex_telemetry_enabled: telemetry_enabled,
+            codex_diagnostic: telemetry.diagnostic,
             turn_state: TurnState::Idle,
             first_turn_done,
             commands,
