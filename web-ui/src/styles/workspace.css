@@ -581,11 +581,76 @@
    fight the resize math. :has() keeps this order-independent — in vertical
    orientation the tools panel precedes the handle, so a plain sibling
    combinator wouldn't reach it. */
-[data-panel-group][data-animate-collapse] [data-panel] {
+/* Not the tools Panel: its toggled open/close is the JS slide below (M12); a flex-grow transition there would re-run
+   from the slide's override when it drops and step the pane back. */
+[data-panel-group][data-animate-collapse] [data-panel]:not(.tools-split-panel) {
   transition: flex-grow var(--transition-fast);
 }
 [data-panel-group][data-animate-collapse]:has(.resize-handle[data-resize-handle-active]) [data-panel] {
   transition: none;
+}
+
+/* Tools pane slide (MINIMAL-UI M12, components/layout/useToolsSlide.ts): while a toggled open/close runs, the
+   driver sets these px vars on the top PanelGroup (and the rail) and these rules win over the library's inline
+   flex and the fit's flex-basis, which stay untouched underneath. The content box keeps one size (--ts-box), so it
+   is clipped instead of reflowing: anchored to the edge facing the agent for a pane slide (it slides in / out), to
+   the FAR edge for a content motion (data-tools-anchor="far": the docked list stays put while the content column
+   is revealed / covered on the agent's side). */
+[data-tools-slide] > .tools-split-panel {
+  flex: 0 0 var(--ts-px) !important;
+  max-width: none !important;
+  max-height: none !important;
+  /* clip, not hidden: a hidden box can still be scrolled by the browser (a file opening scrolls its editor into
+     view), which would shift the anchored content box, and the docked list with it, while the pane grows. */
+  overflow: clip !important;
+  position: relative;
+  transition: none !important;
+}
+[data-tools-slide="h"] > .tools-split-panel > .pane-shell {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: var(--ts-box);
+  height: auto;
+}
+[data-tools-slide="v"] > .tools-split-panel > .pane-shell {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: var(--ts-box);
+  width: auto;
+}
+[data-tools-slide="h"][data-tools-anchor="far"] > .tools-split-panel > .pane-shell {
+  left: auto;
+  right: 0;
+}
+[data-tools-slide="v"][data-tools-anchor="far"] > .tools-split-panel > .pane-shell {
+  bottom: auto;
+  top: 0;
+}
+[data-tools-slide] > .resize-handle {
+  display: block !important;
+  flex: 0 0 auto;
+  overflow: hidden;
+}
+[data-tools-slide="h"] > .resize-handle {
+  width: var(--ts-handle) !important;
+}
+[data-tools-slide="v"] > .resize-handle {
+  height: var(--ts-handle) !important;
+}
+.tools-rail[data-tools-slide] {
+  width: var(--ts-rail) !important;
+  /* The 1px edge is painted, not a border (a sub-pixel border still takes 1px): 0 is really 0. */
+  border-left-width: 0;
+  box-shadow: inset var(--border-width) 0 0 var(--border-default);
+  overflow: hidden;
+}
+.tools-rail[data-tools-slide] > * {
+  flex-shrink: 0;
+  width: calc(var(--tools-rail-col-w) - var(--border-width));
 }
 
 .sidebar-projects-heading {
@@ -1750,6 +1815,25 @@
      vertical middle of the two-line block. */
   padding-top: 5px;
   align-self: flex-start;
+}
+
+/* Leading glyph: the worktree icon (`WorktreeIcon`, the mobile app's dashboard glyph) or the agent glyph for a
+ * direct session, in the muted tone; the status dot follows the name on the first line (as on the dashboard
+ * worktree cards), so the row reads icon · name · status / project. */
+.pinned-row__icon {
+  color: var(--fg-muted);
+  padding-top: 2px;
+}
+
+.pinned-row__line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.pinned-row__line > .status-dot {
+  flex-shrink: 0;
 }
 
 .pinned-row__text {
@@ -8791,6 +8875,27 @@ button.dashboard-card {
   border-bottom: var(--border-width) solid var(--border-strong);
 }
 .files-left-pane-overlay--stacked.files-left-pane-overlay--open {
+  box-shadow: var(--shadow-dock-stacked);
+}
+/* List slide (M12, DockedListLayout): a toggled open slides in from the pane's edge (@starting-style = the frame it
+ * becomes displayed), a toggled close slides back out; a transition reverses from where it is when toggled mid-way. */
+.files-left-pane-overlay--slide {
+  transition: transform var(--vs-dur-move) var(--vs-ease-move);
+}
+@starting-style {
+  .files-left-pane-overlay--slide {
+    transform: translateX(100%);
+  }
+  .files-left-pane-overlay--slide.files-left-pane-overlay--stacked {
+    transform: translateY(-100%);
+  }
+}
+.files-left-pane-overlay--slide.files-left-pane-overlay--closing {
+  transform: translateX(100%);
+  box-shadow: var(--shadow-dock);
+}
+.files-left-pane-overlay--slide.files-left-pane-overlay--stacked.files-left-pane-overlay--closing {
+  transform: translateY(-100%);
   box-shadow: var(--shadow-dock-stacked);
 }
 

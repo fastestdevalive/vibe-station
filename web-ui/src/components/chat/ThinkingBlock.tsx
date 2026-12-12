@@ -1,5 +1,6 @@
 import { memo } from "react";
 import { StreamingMarkdown } from "./StreamingMarkdown";
+import { useStreamRevealFresh } from "./motion/useStreamReveal";
 import { useRowOpen } from "./rowUiState";
 import { useFindMarks, FindMarksContext } from "./find/FindMarksContext";
 import type { ApiInstance } from "@/api";
@@ -29,6 +30,8 @@ interface ThinkingBlockProps {
   api?: ApiInstance | null;
   worktreeId?: string | null;
   scope?: FileScope;
+  /** The live tail of an active turn: while open, its text is revealed at a steady pace, like the reply (M11). */
+  live?: boolean;
 }
 
 /** "Thought for Xs" once `endedTs` is set, else the live "Thinking" label —
@@ -58,8 +61,11 @@ function thinkingLabel(startedTs: string, endedTs: string | undefined, hadToolCa
  *  extended by Decision 4). Signature-only / redacted thinking events carry no
  *  text — those render as a plain label with no chevron, since there's
  *  nothing to expand. */
-export const ThinkingBlock = memo(function ThinkingBlock({ text, defaultOpen = false, rowKey, findKeyPrefix, startedTs, endedTs, hadToolCall, api, worktreeId, scope }: ThinkingBlockProps) {
+export const ThinkingBlock = memo(function ThinkingBlock({ text, defaultOpen = false, rowKey, findKeyPrefix, startedTs, endedTs, hadToolCall, api, worktreeId, scope, live = false }: ThinkingBlockProps) {
   const [open, setOpen] = useRowOpen(rowKey != null ? `think:${rowKey}` : undefined, defaultOpen);
+  // Paced only while it is open, still thinking and the live tail; opening it mid-stream shows what is there at once.
+  const streaming = live && open && !endedTs;
+  const { text: shownText, fresh } = useStreamRevealFresh(text, streaming, rowKey != null ? `th:${rowKey}` : undefined);
   const findMarks = useFindMarks();
   const findMarksForThinking = findMarks?.scope === "all" ? findMarks : null;
   const hasContent = text.trim().length > 0;
@@ -94,7 +100,7 @@ export const ThinkingBlock = memo(function ThinkingBlock({ text, defaultOpen = f
       {open ? (
         <div className="chat-thinking__body">
           <FindMarksContext.Provider value={findMarksForThinking}>
-            <StreamingMarkdown source={text} api={api} worktreeId={worktreeId} scope={scope} rowKey={rowKey} findKeyPrefix={findKeyPrefix} />
+            <StreamingMarkdown source={shownText} api={api} worktreeId={worktreeId} scope={scope} rowKey={rowKey} findKeyPrefix={findKeyPrefix} streaming={streaming} fresh={fresh} />
           </FindMarksContext.Provider>
         </div>
       ) : null}

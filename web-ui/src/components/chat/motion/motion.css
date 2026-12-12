@@ -1,0 +1,169 @@
+/*
+ * Composer motion (MINIMAL-UI item 7). Durations/easings come from the --vs-* tokens in styles/tokens.css;
+ * the JS side (motionTokens.ts) reads the same tokens, so tuning is a one-file change.
+ */
+
+/* Send anchor tail: a spacer after the last row that lets a just-sent bubble scroll to --vs-anchor of the viewport.
+   MessageList sizes it; the negative margin cancels the list's flex gap so an empty tail adds no space. */
+.chat-send-tail {
+  flex: none;
+  height: 0;
+  margin-top: calc(-1 * var(--space-3));
+  pointer-events: none;
+}
+
+/* New draft: the composer rises while fading in. */
+@keyframes vs-draft-enter {
+  from {
+    opacity: 0;
+    transform: translateY(var(--vs-rise-enter));
+  }
+}
+@keyframes vs-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+.draft-composer__box {
+  animation: vs-draft-enter var(--vs-dur-enter) var(--vs-ease-out) both;
+}
+
+/* Draft -> live, phase 2 (draft/promotionTransition.ts): ONE gesture. The composer moves to the chat composer with
+   its chrome (attach, toolbar, Start/Send, placeholder) and its shortcut bar while the card above it collapses into
+   its top edge (`vs-composer-card`) and the logo/caption ride on the card (`vs-composer-band`). Every group shares
+   the move's duration and curve, so the collapse and the move start on the same frame and end together. */
+::view-transition-group(vs-composer),
+::view-transition-group(vs-composer-hint),
+::view-transition-group(vs-composer-card),
+::view-transition-group(vs-composer-band) {
+  animation-duration: var(--vs-dur-move);
+  animation-timing-function: var(--vs-ease-move);
+}
+/* The card and the band are exit-only; their geometry keyframes are injected per run (`bandCss`). */
+::view-transition-group(vs-composer-card),
+::view-transition-group(vs-composer-band) {
+  animation-fill-mode: both;
+}
+::view-transition-image-pair(vs-composer-card),
+::view-transition-image-pair(vs-composer-band) {
+  overflow: hidden;
+}
+/* The card keeps its look until it has collapsed (owner: "cards keep background/border until they collapse"): its
+   snapshot is shown at full opacity, top-anchored, and only the group's height (its bottom edge is the composer's
+   top edge) takes it away. No fade, no background-loss step. */
+::view-transition-old(vs-composer-card) {
+  animation: none;
+  opacity: 1;
+}
+@keyframes vs-band-out {
+  0% {
+    opacity: 1;
+  }
+  60%,
+  100% {
+    opacity: 0;
+  }
+}
+/* The logo and caption (not the card) ride on the card's top edge and fade out by 60% of the move. */
+::view-transition-old(vs-composer-band) {
+  animation: vs-band-out var(--vs-dur-move) linear both;
+}
+/* NO CROSS-FADE, EVER (owner: "it shouldn't feel like a cross fade ever happens"). The composer is ONE object: only
+   the LIVE chat composer's image is shown, at full opacity from frame 0 to the end; the draft's image is never shown
+   (no ramp, no plus-lighter). Phase 1 made the draft composer pixel-identical to the chat composer except for the
+   controls that really differ (mode/Rich Chat chips vs model chip/Schedule/Stop, Start vs Send, the hint text), so
+   handing over to the new image at frame 0 IS the discrete swap of exactly those elements. The same holds for the
+   shortcut bar, and the page itself does not cross-fade either: the new page is there from frame 0 (old root never
+   shown), so nothing can blend behind or over the composer. Only the logo/caption band (not the composer, not the card) fades. Scoped to
+   the promotion by `html.vs-promote` (set by promotionTransition for the transition's lifetime). */
+html.vs-promote::view-transition-old(vs-composer),
+html.vs-promote::view-transition-old(vs-composer-hint),
+html.vs-promote::view-transition-old(root) {
+  animation: none;
+  opacity: 0;
+}
+html.vs-promote::view-transition-new(vs-composer),
+html.vs-promote::view-transition-new(vs-composer-hint),
+html.vs-promote::view-transition-new(root) {
+  animation: none;
+  opacity: 1;
+  mix-blend-mode: normal;
+}
+/* A shortcut bar with no counterpart on the other side (phones hide the draft's) shows or hides on its own, late in
+   the move: a fade of that one small element only, never of the composer. */
+@keyframes vs-late-out {
+  0%,
+  70% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+@keyframes vs-late-in {
+  0%,
+  70% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+html.vs-promote::view-transition-old(vs-composer-hint):only-child {
+  opacity: 1;
+  animation: vs-late-out var(--vs-dur-move) linear both;
+}
+html.vs-promote::view-transition-new(vs-composer-hint):only-child {
+  animation: vs-late-in var(--vs-dur-move) linear both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .draft-composer__box {
+    animation: vs-fade-in var(--vs-dur-reduced) linear both;
+  }
+  /* Under reduced motion the promotion runs no View Transition at all (an instant swap: a page cross-fade would blend
+     the draft and the chat composers); anything else that ever uses one stays short. */
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation-duration: var(--vs-dur-reduced) !important;
+    animation-delay: 0s !important;
+  }
+}
+
+/* Draft -> live (M3): Start disables the draft's controls while the request is in flight, but the composer must look
+   exactly like the chat composer it hands over to, so nothing brightens at the hand-over: the disabled look is
+   suppressed for the promotion (the controls stay inert). Start keeps its disabled look, which is the chat's disabled
+   Send. Set by promotionCollapse (PROMOTING_ATTR), removed on restore. */
+.draft-composer[data-vs-promoting] .chat-composer__shell {
+  pointer-events: none;
+}
+.draft-composer[data-vs-promoting] .chat-composer__shell :is(:disabled, [aria-disabled="true"]):not(.chat-composer__send) {
+  opacity: 1;
+}
+/* The draft's shortcut bar is brightened over a wallpaper (wallpaper.css: secondary colour + halo); the chat's sits on
+   the opaque pane in the muted colour. During the Start-press step it eases to the chat's look (that bar only), so
+   nothing about it changes at the hand-over except its text. */
+.draft-composer[data-vs-promoting] .draft-composer__stage-inner .draft-composer__hint {
+  color: var(--fg-muted);
+  text-shadow: none;
+  transition:
+    color var(--vs-dur-collapse) var(--vs-ease-move),
+    text-shadow var(--vs-dur-collapse) var(--vs-ease-move);
+}
+/* Start -> Send (M3): during the promotion Start keeps the chat's disabled Send look, not the draft's own disabled
+   colours (DraftComposer.css: `--bg-active` / `--fg-muted`, which brightened at the hand-over): the shared
+   `.btn--primary` colours at the `.btn:disabled` 0.5 opacity, exactly as the chat's Send. */
+.draft-composer[data-vs-promoting] .btn.btn--primary.chat-composer__send:disabled {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--bg-primary);
+}
+/* On a narrow composer the chat's Send is icon-only (chat.css, same container query). The draft composer only reaches
+   that width at Start press (phase 1 widens it, so "Starting…" would show again): Start goes icon-only there too (a
+   label swap, allowed), so its size does not change at the hand-over. */
+@container composer (max-width: 440px) {
+  .draft-composer[data-vs-promoting] .draft-composer__start-label {
+    display: none;
+  }
+}

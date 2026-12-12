@@ -22,6 +22,8 @@ import {
 } from "@/hooks/useStore";
 import { Layout } from "./Layout";
 import { FilesPanel } from "@/components/tools/FilesPanel";
+import { ToolsInsetProvider, type ToolsInsetContextValue } from "@/context/ToolsInsetContext";
+import { NO_TOOLS_MOTION, type ToolsMotionView } from "./toolsPaneMachine";
 
 vi.mock("@/components/layout/PaneFullscreenChrome", () => ({
   PaneFullscreenChrome: ({ children }: { children: ReactNode }) => <div>{children}</div>,
@@ -188,19 +190,36 @@ describe("FilesPanel — content padding transition", () => {
     return container.querySelector<HTMLElement>(".files-panel__content")!;
   }
 
-  it("is off at rest, on right after toggleFileTree / setMasterDetailVertical", () => {
-    const { container } = render(<FilesPanel api={api} worktreeId={WT_A} />);
-    expect(content(container).style.transition).toBe("none");
-
-    act(() => useWorkspaceStore.getState().toggleFileTree());
-    expect(content(container).style.transition).toBe("padding-right 0.15s ease");
-    act(() => {
-      vi.advanceTimersByTime(LAYOUT_TRANSITION_HINT_MS);
+  // The padding animates only under the tools pane machine's "list" motion (which a toggle of the list, or of its
+  // docking, starts: toolsPaneMachine.test.ts); the store hint alone no longer animates anything here.
+  it("is off at rest and for the hint alone, on under the machine's list motion", () => {
+    const inset = (motion: ToolsMotionView): ToolsInsetContextValue => ({
+      isPanelOpen: true,
+      listHostsPane: false,
+      hostScope: "s",
+      hostsGlobal: true,
+      listHostsGlobal: true,
+      filesMode: "tree",
+      compactAxis: null,
+      reportListExtent: () => {},
+      motion,
+      onDrag: () => {},
     });
+    const ui = (motion: ToolsMotionView) => (
+      <ToolsInsetProvider value={inset(motion)}>
+        <FilesPanel api={api} worktreeId={WT_A} />
+      </ToolsInsetProvider>
+    );
+    const { container, rerender } = render(ui(NO_TOOLS_MOTION));
     expect(content(container).style.transition).toBe("none");
-
+    act(() => useWorkspaceStore.getState().toggleFileTree());
+    expect(content(container).style.transition).toBe("none");
+    rerender(ui({ ...NO_TOOLS_MOTION, kind: "list" }));
+    expect(content(container).style.transition).toBe("padding-right var(--vs-dur-move) var(--vs-ease-move)");
     act(() => useWorkspaceStore.getState().setMasterDetailVertical(WT_A, true));
-    expect(content(container).style.transition).toBe("padding-top 0.15s ease");
+    expect(content(container).style.transition).toBe("padding-top var(--vs-dur-move) var(--vs-ease-move)");
+    rerender(ui(NO_TOOLS_MOTION));
+    expect(content(container).style.transition).toBe("none");
   });
 
   it("stays off when switching to a worktree with a different side-panel orientation and size", () => {

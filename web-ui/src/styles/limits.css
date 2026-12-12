@@ -36,6 +36,17 @@
   background: var(--bg-hover);
 }
 
+/* The two status-bar slots sit on a subtle tint so they read as controls
+ * (theme tokens only: a translucent fg mix works on both themes and over a
+ * wallpaper). Popup footer chips keep the plain style. */
+.limits-bar > .limit-chip {
+  background: color-mix(in srgb, var(--fg-primary) 6%, transparent);
+}
+
+.limits-bar > .limit-chip:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--fg-primary) 11%, transparent);
+}
+
 .limit-chip:focus-visible {
   outline: 2px solid var(--fg-muted);
   outline-offset: -1px;

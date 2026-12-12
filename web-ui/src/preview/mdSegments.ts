@@ -155,6 +155,12 @@ export function segmentMarkdown(
   return scanSegments(source, opts).map((x) => x.seg);
 }
 
+/** Same split as `segmentMarkdown`, each segment with the raw-source offset it starts at (a markdown segment's
+ *  content is exactly `source.slice(start, start + content.length)`). */
+export function segmentMarkdownWithStarts(source: string, opts?: { html?: boolean }): Array<MdSegment & { start: number }> {
+  return scanSegments(source, opts).map(({ seg, start }) => ({ ...seg, start }));
+}
+
 /** `MdSegment` plus the 1-based line of the ORIGINAL source its first line sits on. */
 export type MdSegmentWithLine = MdSegment & { startLine: number };
 

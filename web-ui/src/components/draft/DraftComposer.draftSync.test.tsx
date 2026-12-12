@@ -349,20 +349,34 @@ describe("DraftComposer draft-sync fixes (final review)", () => {
     const held = new Promise<void>((resolve) => {
       releaseList = resolve;
     });
-    vi.spyOn(api, "listDraftTexts").mockImplementation(async () => {
-      await held;
-      return list();
+    let listing: Promise<unknown> = Promise.resolve();
+    vi.spyOn(api, "listDraftTexts").mockImplementation(() => {
+      const p = (async () => {
+        await held;
+        return list();
+      })();
+      listing = p;
+      return p;
     });
     useGlobalDraftStore.setState({ draft: { draftPrompt: "", draftConfig: { entryPoint: "global" } } });
     await renderTier2(api);
     const put = vi.spyOn(api, "putDraftText");
 
-    ensureDraftTextSync(api);
+    // Deterministic order (this flaked under full-suite load): the editor mounted with no engine, a full macrotask
+    // passes (the old one-shot bind timer fired here and found nothing), and only THEN the engine appears. The editor
+    // must bind on the engine's creation, not on a later unrelated rerender.
     await act(async () => {
-      await new Promise((r) => setTimeout(r, 0)); // the delayed bind
+      await new Promise((r) => setTimeout(r, 0));
     });
+    act(() => {
+      ensureDraftTextSync(api);
+    });
+    // The doc arrives and is folded INSIDE this act (the list call is awaited here), so its updates are flushed on
+    // exit; before, the list resolved after the act had returned and the bind was left to scheduler timing.
     await act(async () => {
       releaseList();
+      await listing;
+      await Promise.resolve();
     });
 
     await waitFor(() => expect(promptInput().value).toBe("abc"));

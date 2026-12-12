@@ -13,7 +13,7 @@ import { toolActivityLabel } from "@/lib/toolActivityLabel";
 import type { WorktreeCardModel } from "@/lib/worktreeCards";
 import { sessionStatus } from "@/lib/worktreeStatus";
 import { useModeIcon } from "@/store/modesStore";
-import { WorktreeIcon } from "./WorktreeIcon";
+import { WorktreeIcon } from "@/components/shared/WorktreeIcon";
 import "./worktreeCard.css";
 
 /** Agent rows shown before the "N more agents" row. */

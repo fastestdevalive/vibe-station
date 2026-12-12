@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { CHAT_COMPOSER_PLACEHOLDER } from "./composerCopy";
 import { Clock } from "lucide-react";
 import type { ApiInstance } from "@/api";
 import type { Attachment, Command, UsageInfo } from "@/api/types";
@@ -326,6 +327,26 @@ export function Composer({
           { keys: ["Shift + Enter"], label: "newline" },
         ];
 
+  // Requirement 11 / Decision "catalog-unloaded": no popover — "/" renders as plain text until the session's
+  // command catalog loads. The notice sits inside the one-line hint row, never as a row of its own: its arrival
+  // would otherwise move the composer (28px) right after a draft lands here (M3).
+  const skillsLoading =
+    commands === undefined ? (
+      <span className="chat-composer__hint--skills">Skills loading… "/" inserts plain text until the catalog is ready.</span>
+    ) : null;
+  const dropHint = argFocused ? null : (
+    <>
+      <span aria-hidden>⤓</span> Drop files here
+    </>
+  );
+  const hintPrefix =
+    skillsLoading && dropHint ? (
+      <>
+        {skillsLoading} · {dropHint}
+      </>
+    ) : (
+      (skillsLoading ?? dropHint)
+    );
   return (
     <ComposerShell
       rootRef={rootRef}
@@ -410,17 +431,8 @@ export function Composer({
       hint={
         <ComposerHint
           items={hintItems}
-          {...(argFocused ? {} : { prefix: <><span aria-hidden>⤓</span> Drop files here</> })}
+          {...(hintPrefix ? { prefix: hintPrefix } : {})}
         />
-      }
-      footer={
-        commands === undefined ? (
-          // Requirement 11 / Decision "catalog-unloaded": no row, no popover —
-          // "/" renders as plain text until the session's command catalog loads.
-          <div className="chat-composer__hint chat-composer__hint--skills">
-            Skills loading… "/" inserts plain text until the catalog is ready.
-          </div>
-        ) : null
       }
     >
       <SkillEditor
@@ -437,7 +449,7 @@ export function Composer({
           </>
         }
         ariaLabel="Message"
-        placeholder="Type a message…"
+        placeholder={CHAT_COMPOSER_PLACEHOLDER}
         className="chat-composer__textarea"
         onChangeText={(next, content) => {
           const echo = appliedRemote.current === next;

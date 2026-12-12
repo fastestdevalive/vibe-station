@@ -120,7 +120,23 @@ export type DocArrival =
   /** The stored buffer sits on exactly this revision: it is newer, PUT it. */
   | { kind: "flushBuffer"; text: string; serverText: string; revision: number }
   | { kind: "apply"; text: string; revision: number }
-  | { kind: "pend"; text: string; revision: number };
+  | { kind: "pend"; text: string; revision: number }
+  /** Typed onto a first paint the server had moved past: the typed part goes on top of the doc. */
+  | { kind: "merge"; text: string; serverText: string; revision: number };
+
+/**
+ * Text typed before the first doc arrived, merged onto that doc. The editor showed `base` (its first paint, e.g. ""
+ * on a cold reload) and the reader added `typed` after it; the doc is what the server really held. Returns null when
+ * the local text no longer extends its base (it was rewritten, not appended to), where no clean merge exists.
+ */
+function mergeTypedOntoDoc(base: string, local: string, doc: string): string | null {
+  if (!local.startsWith(base)) return null;
+  const typed = local.slice(base.length);
+  if (typed === "") return doc;
+  if (doc === "") return typed;
+  // Same rule as `append`: a new line unless one side already supplies the break.
+  return /\s$/.test(doc) || /^\s/.test(typed) ? `${doc}${typed}` : `${doc}\n${typed}`;
+}
 
 /**
  * Decision 6 + Decision 4 for one fetched doc: a buffer based on exactly the
@@ -142,9 +158,15 @@ export function planDocArrival(
   }
 
   if (!rec.docLoaded) {
-    // Typed before the first doc arrived: a dirty editor keeps its text and the
-    // doc pends (Decision 4), exactly as for any later refetch.
+    // Typed before the first doc arrived (a cold reload shows an editable, still empty editor for ~25-55 ms). The
+    // typed text is never lost; when the server held something else, the typed part goes on top of it instead of the
+    // local text overwriting a draft the reader never saw. A rewrite with no clean merge keeps the
+    // old rule: the dirty editor keeps its text and the doc pends (Decision 4).
     if (rec.localText !== rec.lastSynced) {
+      if (doc.text !== rec.lastSynced) {
+        const merged = mergeTypedOntoDoc(rec.lastSynced, rec.localText, doc.text);
+        if (merged !== null) return { kind: "merge", text: merged, serverText: doc.text, revision: doc.revision };
+      }
       return { kind: "pend", text: doc.text, revision: doc.revision };
     }
     // First doc for a record seeded from local storage (Decision 7).
@@ -228,6 +250,16 @@ export function foldDocArrival(
   rec.heldRevision = Math.max(rec.heldRevision, plan.revision);
 
   switch (plan.kind) {
+    case "merge":
+      rec.localText = plan.text;
+      rec.lastSynced = plan.serverText;
+      rec.heldRevision = plan.revision;
+      rec.pendingRemote = null;
+      rec.seed = null;
+      for (const listener of rec.listeners) listener(plan.text);
+      // `flush` drops the typed text's debounced PUT (it would overwrite the merge), buffers the merge and sends it.
+      deps.flush(rec);
+      return;
     case "flushBuffer":
       rec.localText = plan.text;
       rec.lastSynced = plan.serverText;

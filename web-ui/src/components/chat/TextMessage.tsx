@@ -7,6 +7,7 @@ import { parseDraftSegments } from "@/lib/mentions";
 import { MentionChipView } from "@/components/mentions/MentionChipView";
 import { FindText } from "./find/FindText";
 import { StreamingMarkdown } from "./StreamingMarkdown";
+import { useStreamRevealFresh } from "./motion/useStreamReveal";
 import { AttachmentChip } from "./AttachmentChip";
 import { ReviewFooter } from "@/components/comments/ReviewFooter";
 
@@ -36,6 +37,8 @@ interface TextMessageProps {
   /** Session and turn of a sent bubble: `Restore to comments` needs both. */
   sessionId?: string;
   turnId?: string;
+  /** Assistant only: this message is the live tail of an active turn, so its text is revealed at a steady pace (M11). */
+  live?: boolean;
 }
 
 /** "14:32" for today, "Oct 22, 14:32" otherwise (seconds in the tooltip). */
@@ -53,8 +56,10 @@ function formatSentTime(ts: string): { label: string; full: string } | null {
  * plain-text bubble; assistant messages render GFM markdown (streaming-tolerant,
  * raw-HTML off — Decision 9).
  */
-export const TextMessage = memo(function TextMessage({ role, text, attachments, pending, api, worktreeId, scope, scheduled, rowKey, findKeyPrefix, ts, review, reviewParsed, sessionId, turnId }: TextMessageProps) {
+export const TextMessage = memo(function TextMessage({ role, text, attachments, pending, api, worktreeId, scope, scheduled, rowKey, findKeyPrefix, ts, review, reviewParsed, sessionId, turnId, live = false }: TextMessageProps) {
   const isUser = role === "user";
+  const streaming = live && !isUser;
+  const { text: shownText, fresh } = useStreamRevealFresh(text, streaming, rowKey != null ? `a:${rowKey}` : undefined);
   const [showTime, setShowTime] = useState(false);
   const sent = ts ? formatSentTime(ts) : null;
   const onBubbleClick = (e: React.MouseEvent) => {
@@ -105,7 +110,7 @@ export const TextMessage = memo(function TextMessage({ role, text, attachments, 
             )}
           </div>
         ) : !isUser ? (
-          <StreamingMarkdown source={text} api={api} worktreeId={worktreeId} scope={scope} renderHtml chatImages rowKey={rowKey} findKeyPrefix={findKeyPrefix} />
+          <StreamingMarkdown source={shownText} api={api} worktreeId={worktreeId} scope={scope} renderHtml chatImages rowKey={rowKey} findKeyPrefix={findKeyPrefix} streaming={streaming} fresh={fresh} />
         ) : null}
         {attachments && attachments.length > 0 ? (
           <div className="chat-bubble__attachments">

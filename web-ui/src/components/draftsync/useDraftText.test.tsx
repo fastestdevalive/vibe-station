@@ -52,6 +52,21 @@ describe("useDraftText", () => {
     expect(legacy.result.current.initialText).toBe("legacy text");
   });
 
+  it("binds_when_the_engine_appears_late_with_no_other_rerender", async () => {
+    // The editor mounted before the engine and nothing else re-renders it: a one-shot timer that fired before
+    // `ensureDraftTextSync` left it unbound for good (a server doc never reached it; DraftComposer flake, M11).
+    const api = createMockApi();
+    await api.putDraftText("s1", "server text", "other-client");
+    const onRemote = vi.fn();
+    renderHook(() => useDraftText(api, "s1", { onRemote }));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0)); // well past the old one-shot timer
+    });
+    act(() => startEngine(api));
+    await flushFetch();
+    expect(onRemote).toHaveBeenCalledWith("server text");
+  });
+
   it("no_engine_is_inert", () => {
     const api = createMockApi();
     localStorage.setItem("vst-chat-draft-s1", "legacy text");

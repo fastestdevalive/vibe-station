@@ -1,8 +1,8 @@
-import ReactMarkdown, { defaultUrlTransform, type UrlTransform } from "react-markdown";
+import ReactMarkdown, { defaultUrlTransform, type Components, type UrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeHighlight from "rehype-highlight";
 import type { ComponentPropsWithoutRef, ReactNode } from "react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { CodeBlock, type WideScroller } from "./CodeBlock";
 import { ImageZoomOverlay } from "./ImageZoomOverlay";
 import { resolveImagePath } from "@/lib/imageFile";
@@ -19,6 +19,9 @@ import type { PinTarget } from "@/components/comments/pinMeasurer";
 import { usePinHost } from "@/components/comments/usePinHost";
 import { asRehypePlugin, rehypeSourceLines } from "@/components/comments/rehypeSourceLines";
 import { rehypeFindMarks } from "@/lib/rehypeFindMarks";
+import { rehypeFreshWords, syncFreshAnimations, type FreshRange } from "@/lib/rehypeFreshWords";
+import { clipFresh, freshKey, parseFreshKey } from "@/components/chat/motion/streamReveal";
+import { motionTokens } from "@/components/chat/motion/motionTokens";
 
 interface MarkdownImageProps {
   src?: string;
@@ -167,8 +170,67 @@ function MarkdownImage({ src, alt, api, worktreeId, scope, fileDir, external = f
 const chatUrlTransform: UrlTransform = (url, key, node) =>
   key === "src" && node.tagName === "img" && /^data:image\//i.test(url) ? url : defaultUrlTransform(url);
 
+const REMARK_PLUGINS = [remarkGfm];
+
+/**
+ * One finished block of a streaming message (`blocks` mode): parsed once, re-rendered only when its own source, the
+ * find terms or the renderers change. It renders no wrapper, so the blocks sit in the one
+ * `.workspace-markdown-preview` exactly as a whole-source render's children do.
+ */
+const MarkdownBlock = memo(function MarkdownBlock({
+  source,
+  findTermsKey,
+  findTerms,
+  findKey,
+  fresh,
+  components,
+  urlTransform,
+}: {
+  source: string;
+  /** This block's just-revealed ranges (`freshKey`), "" for none: the soft fade (M11). */
+  fresh: string;
+  findTermsKey: string | null;
+  findTerms: string[] | null;
+  findKey: string;
+  components: Components;
+  urlTransform: UrlTransform | undefined;
+}) {
+  const rehypePlugins = useMemo(
+    () => [
+      rehypeHighlight,
+      // Before find marks: they split text nodes and drop the source positions the fade maps by.
+      ...(fresh ? [asRehypePlugin(rehypeFreshWords(parseFreshKey(fresh)))] : []),
+      ...(findTerms && findTerms.length ? [asRehypePlugin(rehypeFindMarks({ terms: findTerms, keyPrefix: findKey }))] : []),
+    ],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [findTermsKey, findKey, fresh],
+  );
+  return (
+    <ReactMarkdown remarkPlugins={REMARK_PLUGINS} rehypePlugins={rehypePlugins} components={components} {...(urlTransform ? { urlTransform } : {})}>
+      {source}
+    </ReactMarkdown>
+  );
+}, (a, b) =>
+  a.source === b.source &&
+  a.fresh === b.fresh &&
+  a.findTermsKey === b.findTermsKey &&
+  a.findKey === b.findKey &&
+  a.components === b.components &&
+  a.urlTransform === b.urlTransform);
+
 interface MarkdownViewProps {
   source: string;
+  /**
+   * Streaming (MINIMAL-UI M11): `source` split into top-level blocks (`preview/mdBlocks.ts`). Each block renders on
+   * its own, memoized, inside the same wrapper, so a growing message re-parses only its last block. Ignored with
+   * `commentSource` (file previews).
+   */
+  blocks?: readonly string[];
+  /**
+   * Soft fade (M11, `blocks` mode only): the just-revealed ranges of `source` (its own offsets). Each block gets only
+   * its part; a block with none renders (and memoizes) exactly as without it, so the turn's end leaves no spans.
+   */
+  fresh?: readonly FreshRange[];
   api?: ApiInstance | null;
   worktreeId?: string | null;
   scope?: FileScope;
@@ -194,7 +256,7 @@ interface MarkdownViewProps {
   scroller?: WideScroller;
 }
 
-export function MarkdownView({ source, api = null, worktreeId = null, scope = "worktree", filePath = null, external = false, commentSource, find, scroller: Scroller, renderImage }: MarkdownViewProps) {
+export function MarkdownView({ source, blocks, fresh, api = null, worktreeId = null, scope = "worktree", filePath = null, external = false, commentSource, find, scroller: Scroller, renderImage }: MarkdownViewProps) {
   const cs = useCommentSurface();
   const startLine = commentSource?.startLine;
   const commentsOn = startLine != null && !!cs && cs.enabled && (filePath === cs.path || filePath?.endsWith(`/${cs.path}`) === true);
@@ -281,16 +343,50 @@ export function MarkdownView({ source, api = null, worktreeId = null, scope = "w
       : {}),
   }), [api, worktreeId, scope, fileDir, external, rowsByPath, Scroller, renderImage]);
 
+  // Each block's share of the fade, in its own offsets (finished blocks are exact slices of `source`).
+  const blockFresh = useMemo(() => {
+    if (!blocks || !fresh || fresh.length === 0) return null;
+    let start = 0;
+    return blocks.map((b) => {
+      const key = freshKey(clipFresh(fresh, start, b.length));
+      start += b.length;
+      return key;
+    });
+  }, [blocks, fresh]);
+  const freshAll = blockFresh?.join("|") ?? "";
+  // Every commit while anything is fresh (a re-render for another reason may re-create a span mid-fade).
+  useLayoutEffect(() => {
+    if (freshAll) syncFreshAnimations(hostRef.current, motionTokens);
+  });
+
   return (
     <div className="workspace-markdown-preview" ref={hostRef}>
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
-        rehypePlugins={rehypePlugins}
-        components={markdownComponents}
-        {...(renderImage ? { urlTransform: chatUrlTransform } : {})}
-      >
-        {source}
-      </ReactMarkdown>
+      {blocks && startLine == null ? (
+        blocks.map((b, j) => (
+          // The "\n" a whole render puts between top-level elements, so the DOM (and copied text) is the same.
+          <Fragment key={j}>
+            {j > 0 ? "\n" : null}
+            <MarkdownBlock
+              source={b}
+              fresh={blockFresh?.[j] ?? ""}
+              findTermsKey={findTermsKey ?? null}
+              findTerms={find?.terms ?? null}
+              findKey={`${find?.keyPrefix ?? ""}.${j}`}
+              components={markdownComponents}
+              urlTransform={renderImage ? chatUrlTransform : undefined}
+            />
+          </Fragment>
+        ))
+      ) : (
+        <ReactMarkdown
+          remarkPlugins={REMARK_PLUGINS}
+          rehypePlugins={rehypePlugins}
+          components={markdownComponents}
+          {...(renderImage ? { urlTransform: chatUrlTransform } : {})}
+        >
+          {source}
+        </ReactMarkdown>
+      )}
       <PinGutter placements={placements} targets={targets} />
     </div>
   );

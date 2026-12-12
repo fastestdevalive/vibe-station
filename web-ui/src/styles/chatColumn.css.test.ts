@@ -104,4 +104,30 @@ describe("chat column (Decision 9)", () => {
     const hash = createHash("sha256").update(body.replace(/\s+/g, " ").trim()).digest("hex");
     expect(hash).toBe("35948e74de895c5278b394be699a9395d6c624227511907263b7ff46b5402fd8");
   });
+
+  it("the draft composer box is exactly the chat composer's width (draft -> live morph)", () => {
+    const draft = readFileSync(resolve(__dirname, "../components/draft/DraftComposer.css"), "utf8");
+    const colW = /--chat-col-w:\s*([^;]+);/.exec(rule(css, ".chat-pane"))![1]!.trim();
+    expect(rule(draft, ".draft-composer__stage-inner")).toContain(`width: min(${colW}, 100%)`);
+    const gutter = /--chat-gutter-left:\s*([^;]+);/.exec(rule(css, ".chat-pane"))![1]!.trim();
+    // The chat gutter plus the slot border the chat column sits inside (no draft is rendered in a slot).
+    expect(rule(draft, ".draft-composer__body")).toMatch(
+      new RegExp(`padding:\\s*var\\(--space-6\\) calc\\(${gutter} \\+ var\\(--agent-slot-border-w\\)\\)`),
+    );
+  });
+
+  it("every draft insets its box like the agent pane slot it lands in, so the moving composer never changes width (M2)", () => {
+    const draft = readFileSync(resolve(__dirname, "../components/draft/DraftComposer.css"), "utf8");
+    // The slot's status border is the token the draft adds to its gutter.
+    expect(rule(css, ".agent-pane-slot")).toContain("border: var(--agent-slot-border-w) solid transparent");
+    // Tab drafts sit in a `.pane-shell`, /draft/* in the dashboard pane: neither is inside a slot, so the base does it.
+    expect(rule(draft, ".draft-composer--short .draft-composer__body")).toContain(
+      "padding: var(--space-3) calc(16px + var(--agent-slot-border-w)) var(--space-6)",
+    );
+    expect(draft).toContain("padding-inline: calc(8px + var(--agent-slot-border-w))");
+    // The dashboard pane's own right border (`.pane`, workspace.css) is taken back out on that side.
+    expect(rule(draft, ".pane-dashboard:not(:last-child) .draft-composer__body")).toContain(
+      "padding-right: calc(16px + var(--agent-slot-border-w) - var(--border-width))",
+    );
+  });
 });

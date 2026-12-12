@@ -1,5 +1,5 @@
 import { useViewportWidth, usePortalRoot, useEventTargets, useDemoEnv } from "../../context/DemoEnv";
-import { AlertTriangle, Bot, Check, ChevronDown, ChevronRight, Eye, EyeOff, Filter, Folder, FolderOpen, FolderPlus, FolderTree, Github, Home, MoreHorizontal, Pin, Plus, Settings, Trash2, X } from "lucide-react";
+import { AlertTriangle, Bot, Check, ChevronDown, ChevronRight, Eye, EyeOff, Folder, FolderOpen, FolderPlus, FolderTree, Github, Home, MoreHorizontal, Pin, Plus, Settings, Trash2, X } from "lucide-react";
 import { fuzzyScore } from "@/lib/fuzzyMatch";
 import { createPortal } from "react-dom";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
@@ -60,6 +60,7 @@ import { ProjectPlusMenu } from "@/components/layout/ProjectPlusMenu";
 import { clampPopupPosition } from "@/lib/popupPosition";
 import { WallpaperMenuRow } from "@/components/background/WallpaperMenuRow";
 import { RelativeTime } from "@/components/layout/RelativeTime";
+import { WorktreeIcon } from "@/components/shared/WorktreeIcon";
 import { sessionActivityAt } from "@/lib/sessionActivity";
 import { useSidebarRowLongPress } from "@/components/layout/useSidebarRowLongPress";
 import { buildWorktreeActivityMap } from "@/lib/sessionActivity";
@@ -988,7 +989,6 @@ export function LeftSidebar({
    *  mount with an already-open sidebar still snaps once. */
   const visible = isMobile ? mobileSidebarOpen : !collapsed;
   const prevVisibleRef = useRef<boolean>(!visible);
-  const [filterMenuRect, setFilterMenuRect] = useState<DOMRect | null>(null);
   /** Id of the project whose "Archived worktrees" dialog is open, or null when closed. */
   const [hiddenWtDialogProjectId, setHiddenWtDialogProjectId] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState<Worktree | null>(null);
@@ -1136,30 +1136,6 @@ export function LeftSidebar({
     };
   }, [plusMenu]);
 
-  useEffect(() => {
-    if (!filterMenuRect) return undefined;
-    let removeListeners: (() => void) | undefined;
-    const timer = window.setTimeout(() => {
-      function onDocClick(ev: MouseEvent) {
-        const t = ev.target as HTMLElement;
-        if (t.closest("[data-filter-menu-panel]") || t.closest("[data-filter-menu-trigger]")) return;
-        setFilterMenuRect(null);
-      }
-      function onKey(ev: KeyboardEvent) {
-        if (ev.key === "Escape") setFilterMenuRect(null);
-      }
-      doc.addEventListener("click", onDocClick);
-      doc.addEventListener("keydown", onKey);
-      removeListeners = () => {
-        doc.removeEventListener("click", onDocClick);
-        doc.removeEventListener("keydown", onKey);
-      };
-    }, 0);
-    return () => {
-      window.clearTimeout(timer);
-      removeListeners?.();
-    };
-  }, [filterMenuRect]);
 
   async function confirmDeleteWorktree() {
     if (!pendingDelete) return;
@@ -1819,13 +1795,8 @@ export function LeftSidebar({
                                 }}
                                 tabIndex={-1}
                               />
-                              <span className="wt-leading-slot pinned-row__leading">
-                                <StatusDot
-                                  status={sessionStateToStatus(sessionStates[sess.id] ?? sess.state)}
-                                  // Direct session — no worktree to branch-guard a PR against, so
-                                  // it can never show one (docs/STATUS-INDICATORS.md).
-                                  pr={null}
-                                />
+                              <span className="wt-leading-slot pinned-row__leading pinned-row__icon">
+                                <Bot size={14} aria-hidden />
                               </span>
                               <div className="pinned-row__text">
                                 {inlineRename?.kind === "session" &&
@@ -1849,7 +1820,15 @@ export function LeftSidebar({
                                     maxLength={60}
                                   />
                                 ) : (
-                                  <span className="pinned-row__primary">{label}</span>
+                                  <span className="pinned-row__line">
+                                    <span className="pinned-row__primary">{label}</span>
+                                    <StatusDot
+                                      status={sessionStateToStatus(sessionStates[sess.id] ?? sess.state)}
+                                      // Direct session — no worktree to branch-guard a PR against, so
+                                      // it can never show one (docs/STATUS-INDICATORS.md).
+                                      pr={null}
+                                    />
+                                  </span>
                                 )}
                                 <span className="pinned-row__subhead" title={proj?.path}>
                                   {proj?.name ?? sess.projectId}
@@ -1935,12 +1914,8 @@ export function LeftSidebar({
                                 }}
                                 tabIndex={-1}
                               />
-                              <span className="wt-leading-slot pinned-row__leading">
-                                <StatusDot
-                                  status={rollup.status}
-                                  pr={worktreePrStatus(wtSessions, w.branch)}
-                                  detail={workingDriversDetail(rollup)}
-                                />
+                              <span className="wt-leading-slot pinned-row__leading pinned-row__icon">
+                                <WorktreeIcon size={14} />
                               </span>
                               <div className="pinned-row__text">
                                 {inlineRename?.kind === "worktree" &&
@@ -1964,7 +1939,14 @@ export function LeftSidebar({
                                     maxLength={60}
                                   />
                                 ) : (
-                                  <span className="pinned-row__primary">{label}</span>
+                                  <span className="pinned-row__line">
+                                    <span className="pinned-row__primary">{label}</span>
+                                    <StatusDot
+                                      status={rollup.status}
+                                      pr={worktreePrStatus(wtSessions, w.branch)}
+                                      detail={workingDriversDetail(rollup)}
+                                    />
+                                  </span>
                                 )}
                                 <span className="pinned-row__subhead" title={proj?.path}>
                                   {proj?.name ?? w.projectId}
@@ -2167,25 +2149,22 @@ export function LeftSidebar({
                 <FolderTree size={12} />
               </span>
               <span className="sidebar-projects-heading__title">Projects</span>
-              <BulkMenu />
-              <button
-                type="button"
-                data-filter-menu-trigger
-                className="icon-btn"
-                title={hideInactiveWorktrees ? "Showing active only" : "Filter worktrees"}
-                aria-label="Filter worktrees"
-                aria-pressed={hideInactiveWorktrees}
-                onClick={(e) => {
-                  const rect = e.currentTarget.getBoundingClientRect();
-                  setFilterMenuRect((r) => (r ? null : rect));
-                }}
-              >
-                <Filter
-                  size={13}
-                  fill={hideInactiveWorktrees ? "currentColor" : "none"}
-                  color={hideInactiveWorktrees ? "var(--accent-color, var(--accent))" : undefined}
-                />
-              </button>
+              <BulkMenu
+                leadingItems={(close) => (
+                  <button
+                    type="button"
+                    role="menuitemcheckbox"
+                    aria-checked={hideInactiveWorktrees}
+                    className={`menu-pop__item menu-pop__item--check${hideInactiveWorktrees ? " menu-pop__item--active" : ""}`}
+                    onClick={(e) => { e.stopPropagation(); toggleInactiveWorktreesFilter(); close(); }}
+                  >
+                    <span className="menu-pop__check" aria-hidden>
+                      {hideInactiveWorktrees ? <Check size={13} strokeWidth={2.5} /> : null}
+                    </span>
+                    Hide done
+                  </button>
+                )}
+              />
               <button
                 type="button"
                 className="icon-btn sidebar-projects-heading__add"
@@ -3705,65 +3684,6 @@ export function LeftSidebar({
                     Archive
                   </button>
                 </div>
-              </div>,
-              portalRoot,
-            );
-          })()
-        : null}
-      {filterMenuRect
-        ? (() => {
-            const popupWidth = 140;
-            const popupHeight = 45;
-            const { top, left } = clampPopupPosition(
-              filterMenuRect,
-              popupWidth,
-              popupHeight,
-              envWidth,
-              envHeight,
-            );
-            return createPortal(
-              <div
-                ref={(node) => {
-                  if (!node) return;
-                  const rect = node.getBoundingClientRect();
-                  if (rect.width > 0 && rect.height > 0) {
-                    const adjusted = clampPopupPosition(
-                      filterMenuRect,
-                      rect.width,
-                      rect.height,
-                      envWidth,
-                      envHeight,
-                    );
-                    node.style.top = `${adjusted.top}px`;
-                    node.style.left = `${adjusted.left}px`;
-                  }
-                }}
-                className="menu-pop wt-menu-pop--portal"
-                data-filter-menu-panel
-                role="menu"
-                aria-label="Filter options"
-                style={{
-                  position: "fixed",
-                  top,
-                  left,
-                  minWidth: 140,
-                  maxHeight: Math.max(80, envHeight - 16),
-                  overflowY: "auto",
-                  zIndex: 4000,
-                }}
-              >
-                <button
-                  type="button"
-                  role="menuitemcheckbox"
-                  aria-checked={hideInactiveWorktrees}
-                  className={`menu-pop__item menu-pop__item--check${hideInactiveWorktrees ? " menu-pop__item--active" : ""}`}
-                  onClick={() => { toggleInactiveWorktreesFilter(); setFilterMenuRect(null); }}
-                >
-                  <span className="menu-pop__check" aria-hidden>
-                    {hideInactiveWorktrees ? <Check size={13} strokeWidth={2.5} /> : null}
-                  </span>
-                  Hide done
-                </button>
               </div>,
               portalRoot,
             );

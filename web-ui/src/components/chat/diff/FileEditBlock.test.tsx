@@ -82,6 +82,24 @@ describe("FileEditBlock", () => {
     useWorkspaceStore.setState({ setActiveFilePathAtLine: orig } as never);
   });
 
+  it("direct agent (no worktree): Open file targets the project's tools pane", () => {
+    const spy = vi.fn();
+    const prev = useWorkspaceStore.getState();
+    useWorkspaceStore.setState({
+      setActiveFilePathAtLine: spy,
+      activeWorktreeId: null,
+      activeDirectContextId: "proj-1",
+    } as never);
+    render(<FileEditBlock tool={tool({ locations: [{ path: "/app/src/a.ts", line: 55 }] })} diffs={[diff()]} />);
+    fireEvent.click(screen.getByLabelText(/Open file/));
+    expect(spy).toHaveBeenCalledWith("proj-1", "/app/src/a.ts", 55);
+    useWorkspaceStore.setState({
+      setActiveFilePathAtLine: prev.setActiveFilePathAtLine,
+      activeWorktreeId: prev.activeWorktreeId,
+      activeDirectContextId: prev.activeDirectContextId,
+    } as never);
+  });
+
   it("D3: Find text only inside a folded diff unfolds the block", () => {
     const store = createRowUiStore();
     render(

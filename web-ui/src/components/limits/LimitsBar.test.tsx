@@ -300,7 +300,7 @@ describe("LimitsBar", () => {
   });
 
   // ── Per-account footer chips (plan B3.9) ────────────────────────────────
-  it("shows an account mark on a slot only when the harness has several accounts", () => {
+  it("shows an account mark only for a non-System account on a multi-account harness", () => {
     mocks.snapshot = snapshot({
       slots: [
         { harness: "claude", windowId: "five_hour", accountId: "acc_work" },
@@ -310,8 +310,23 @@ describe("LimitsBar", () => {
     render(<LimitsBar />);
     const chips = chipButtons();
     expect(chips[0].querySelector(".account-chip--mark")).toHaveAttribute("aria-label", "Account: Work");
-    // The System login is named like Settings names it, not "System".
-    expect(chips[1].querySelector(".account-chip--mark")).toHaveAttribute("aria-label", "Account: System login");
+    // The System login (absent accountId) carries no mark: it is the default.
+    expect(chips[1].querySelector(".account-chip--mark")).toBeNull();
+    // The chip's accessible name still says which window it is.
+    expect(chips[1].getAttribute("aria-label")).not.toMatch(/System login/);
+  });
+
+  it("hides the mark for an explicit \"system\" accountId too", () => {
+    mocks.snapshot = snapshot({
+      slots: [
+        { harness: "claude", windowId: "five_hour", accountId: "system" },
+        { harness: "claude", windowId: "seven_day", accountId: "acc_work" },
+      ],
+    });
+    render(<LimitsBar />);
+    const chips = chipButtons();
+    expect(chips[0].querySelector(".account-chip--mark")).toBeNull();
+    expect(chips[1].querySelector(".account-chip--mark")).toHaveAttribute("aria-label", "Account: Work");
   });
 
   it("hides the account suffix for a single-account CLI", () => {

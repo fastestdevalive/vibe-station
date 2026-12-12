@@ -140,7 +140,9 @@ export interface WorktreeLayout {
 }
 
 export const DEFAULT_WORKTREE_LAYOUT: WorktreeLayout = {
-  toolPanelVisible: true,
+  // A context with no saved layout (a new worktree, a project's direct agents) starts with the tools pane
+  // closed; the user opens it. Creating an agent never changes an existing context's layout.
+  toolPanelVisible: false,
   toolPanelTab: "files",
   terminalDockVisible: false,
   toolSplitOrientation: "horizontal",
@@ -414,7 +416,8 @@ export interface WorkspaceState {
    * `LAYOUT_TRANSITION_HINT_MS`; also force-cleared by every context switch
    * (`setActiveWorktree`/`setActiveDirectContext`/`selectProject`).
    *
-   * Layout.tsx / FilesPanel.tsx gate their CSS transitions on THIS, never on a
+   * Layout.tsx gates its transitions on THIS (the split's collapse animation, and the toggle intent the tools
+   * pane machine `toolsPaneMachine.ts` reads), never on a
    * change in the derived layout values (`toolsInSplit`, orientation,
    * `isPanelOpen`, `masterDetailVertical`, panel width…): a worktree switch
    * can flip those exact same values (the destination has a different
@@ -1728,8 +1731,8 @@ export const useWorkspaceStore = create<WorkspaceState>()(
                 }
               : {}),
           })),
-        // An explicit toggle like `toggleFileTree`: raises the "files" hint so the content column's padding
-        // animates when the dock opens / slides away.
+        // An explicit toggle like `toggleFileTree`: raises the "files" hint, so the tools pane machine slides the
+        // dock in / out (`toolsPaneMachine.ts`).
         setVcsSidebarVisible: (worktreeId, visible) =>
           set((s) =>
             withTransitionHint("files", {
