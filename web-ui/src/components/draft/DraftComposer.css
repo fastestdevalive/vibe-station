@@ -40,13 +40,15 @@
   min-height: 0;
   overflow-y: auto;
   display: flex;
-  padding: var(--space-6) var(--space-4);
+  /* + the slot border: every draft lands in an `.agent-pane-slot` (2px status border each side) but none is
+     rendered inside one, so the box's column is the chat column to the pixel only with it (M2). */
+  padding: var(--space-6) calc(16px + var(--agent-slot-border-w));
 }
 
 /* Short pane (W9): no logo, caption kept for a11y only, tighter top padding.
    Bottom padding stays --space-6 so Start never sits on the status bar (owner #5). */
 .draft-composer--short .draft-composer__body {
-  padding: var(--space-3) var(--space-4) var(--space-6);
+  padding: var(--space-3) calc(16px + var(--agent-slot-border-w)) var(--space-6);
 }
 .draft-composer--short .draft-composer__logo {
   display: none;
@@ -68,18 +70,21 @@
   top: var(--space-2);
   right: var(--space-3);
 }
-/* When the box can reach the ✕ horizontally (box 520 max, centred, so any
-   pane < 608px), give the ✕ its own band above the box: 8 + 28 + 8 = 44px.
+/* When the box can reach the ✕ horizontally (box 744 max, centred, so any
+   pane < 832px), give the ✕ its own band above the box: 8 + 28 + 8 = 44px.
    Bottom padding stays --space-6 (owner #5). */
-@container draft-pane (max-width: 608px) {
+@container draft-pane (max-width: 832px) {
   .draft-composer--short .draft-composer__body {
     padding-top: 44px;
   }
 }
 
+/* The box is exactly as wide as the chat composer it becomes on Start (the draft -> live morph, MINIMAL-UI
+   item 7): the chat column's `--chat-col-w` (744px, styles/chat.css) between the same 16px side gutters
+   (8px on phones). `chatColumn.css.test.ts` keeps the two equal. */
 .draft-composer__stage-inner {
   margin: auto;
-  width: min(520px, 100%);
+  width: min(744px, 100%);
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
@@ -151,6 +156,17 @@
   text-align: center;
   padding: 0 var(--space-2);
   text-shadow: 0 1px 10px color-mix(in srgb, var(--bg-primary) 90%, transparent);
+}
+
+/* Draft screen text reads a step stronger (it usually sits on a wallpaper). The composer and its hint are left
+   alone: they must match the chat composer they hand over to. */
+.draft-composer__caption,
+.draft-composer__summary,
+.draft-composer__rows,
+.draft-quote-line {
+  --fg-primary: var(--fg-primary-strong);
+  --fg-secondary: var(--fg-secondary-strong);
+  --fg-muted: var(--fg-muted-strong);
 }
 
 /* The one outer box: bordered, rounded, no overflow hidden (a popover overflows
@@ -820,6 +836,11 @@
 /* ── Phone scale (≤640px): prompt 16px (iOS no-zoom floor), title 16px,
    44px controls, agent picker icon-only, composer anchored at the top. ───── */
 @media (max-width: 640px) {
+  /* 8px gutters, like the chat footer, + the slot border (the box matches the chat composer's width). */
+  .draft-composer__body,
+  .draft-composer--short .draft-composer__body {
+    padding-inline: calc(8px + var(--agent-slot-border-w));
+  }
   .draft-composer .chat-skill-editor__content,
   .draft-composer .chat-skill-editor__placeholder {
     font-size: var(--fs-input);
@@ -830,19 +851,29 @@
     font-size: var(--fs-title);
   }
 
-  .draft-mode-chip {
-    min-height: var(--h-touch);
-  }
-
-  .draft-composer .chat-composer__send {
-    min-width: var(--h-touch);
-    min-height: var(--h-touch);
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-  }
-
+  /* The composer's own toolbar (attach, Rich Chat, mode chip, Start) keeps the CHAT composer's sizes, so the
+     composer that moves on Start is the same picture as the one it lands as (M3: same button positions). Their
+     44px touch target (R1F-04) is an invisible hit area centred on the button, so it adds no layout size. The
+     draft's own controls outside the composer keep a 44px box. */
   .draft-composer .chat-composer__attach,
+  .draft-composer .chat-composer__channel-toggle,
+  .draft-composer .draft-mode-chip,
+  .draft-composer .chat-composer__send {
+    position: relative;
+  }
+  .draft-composer .chat-composer__attach::after,
+  .draft-composer .chat-composer__channel-toggle::after,
+  .draft-composer .draft-mode-chip::after,
+  .draft-composer .chat-composer__send::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: max(100%, var(--h-touch));
+    height: max(100%, var(--h-touch));
+    transform: translate(-50%, -50%);
+  }
+
   .draft-composer .draft-composer__discard {
     min-width: var(--h-touch);
     min-height: var(--h-touch);
@@ -851,7 +882,6 @@
     justify-content: center;
   }
 
-  .draft-composer .chat-composer__channel-toggle,
   .draft-composer .draft-row__trigger {
     min-height: var(--h-touch);
     display: inline-flex;
@@ -878,4 +908,23 @@
   .draft-composer .draft-composer__hint {
     display: none;
   }
+}
+
+/* /draft/* is hosted in the dashboard pane, which draws its own right border (`.pane`, workspace.css) unless it is the
+   last child; the base gutters already include the slot border. Subtract it so the box's column is the chat column to
+   the pixel (M2: the moving composer never animates its width). */
+.pane-dashboard:not(:last-child) .draft-composer__body {
+  padding-right: calc(16px + var(--agent-slot-border-w) - var(--border-width));
+}
+@media (max-width: 640px) {
+  .pane-dashboard:not(:last-child) .draft-composer__body {
+    padding-right: calc(8px + var(--agent-slot-border-w) - var(--border-width));
+  }
+}
+
+/* The composer's own base text size is the chat pane's (`.chat-pane { font-size: var(--font-size-base) }`), so the
+   draft composer is pixel-identical to the chat composer it hands over to at the promotion's frame 0 (M3: no
+   cross-fade, discrete swaps only; inherited sizes such as em-sized icons must not differ). */
+.draft-composer .chat-composer__shell {
+  font-size: var(--font-size-base);
 }

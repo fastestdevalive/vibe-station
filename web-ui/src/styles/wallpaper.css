@@ -9,6 +9,8 @@
 :root {
   --wp-card-alpha: 78%;
   --wp-composer-alpha: 58%;
+  /* The draft's tall box (rows + composer) is a touch more solid than a lone composer. */
+  --wp-draft-box-alpha: 70%;
   --wp-blur-chrome: 12px;
   --wp-blur-composer: 14px;
   /* Halo for text that sits on no surface at all (design App.dc.html:273): the
@@ -52,7 +54,7 @@
    open (ModePopover, Select, AccountPicker) renders inline with no fixed node, so
    a backdrop-filter here cannot trap a fixed descendant. */
 :root[data-wallpaper="on"] .draft-composer__box {
-  background: color-mix(in srgb, var(--bg-card) var(--wp-composer-alpha), transparent);
+  background: color-mix(in srgb, var(--bg-card) var(--wp-draft-box-alpha), transparent);
   backdrop-filter: blur(var(--wp-blur-composer));
   -webkit-backdrop-filter: blur(var(--wp-blur-composer));
   /* The blur makes the box a stacking context; z-index keeps its popovers above the quote and hint row. */

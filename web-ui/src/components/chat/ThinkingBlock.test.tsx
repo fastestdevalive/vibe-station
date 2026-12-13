@@ -1,6 +1,7 @@
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { __resetStreamRevealForTests } from "./motion/useStreamReveal";
 import { ThinkingBlock } from "./ThinkingBlock";
 
 describe("ThinkingBlock label (1.T4 — Decision 4 'Thought for Xs')", () => {
@@ -68,5 +69,42 @@ describe("ThinkingBlock label (1.T4 — Decision 4 'Thought for Xs')", () => {
   it("keeps the LIVE label as 'Thinking' even when hadToolCall is set (no 'Working' variant)", () => {
     render(<ThinkingBlock text="" startedTs="2024-01-01T00:00:00.000Z" hadToolCall />);
     expect(screen.getByText("Thinking")).toBeTruthy();
+  });
+});
+
+describe("ThinkingBlock live pacing (M11)", () => {
+  it("open + live + still thinking: text is revealed at a steady pace; when thinking ends it shows in full at once", () => {
+    const frames: FrameRequestCallback[] = [];
+    let now = 0;
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => (frames.push(cb), frames.length));
+    vi.stubGlobal("cancelAnimationFrame", () => {});
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const tick = () => {
+      now += 16;
+      const run = frames.splice(0);
+      act(() => run.forEach((cb) => cb(now)));
+    };
+    try {
+      const long = Array.from({ length: 60 }, (_, i) => `step${i}`).join(" ");
+      const props = { rowKey: "th1", startedTs: "2024-01-01T00:00:00.000Z", defaultOpen: true, live: true };
+      const { container, rerender } = render(<ThinkingBlock {...props} text="" />);
+      rerender(<ThinkingBlock {...props} text={long} />);
+      const shown = () => container.querySelector(".chat-thinking__body")?.textContent?.length ?? 0;
+      const seen: number[] = [];
+      for (let i = 0; i < 10; i++) {
+        tick();
+        seen.push(shown());
+      }
+      // Growing, never all at once, and in small steps (the base pace or the lag cap, not a dump).
+      expect(seen[seen.length - 1]).toBeGreaterThan(0);
+      expect(seen[seen.length - 1]).toBeLessThan(long.length);
+      for (let i = 1; i < seen.length; i++) expect(seen[i]! - seen[i - 1]!).toBeLessThanOrEqual(60);
+      rerender(<ThinkingBlock {...props} text={long} endedTs="2024-01-01T00:00:03.000Z" />);
+      expect(shown()).toBeGreaterThanOrEqual(long.length);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
+      __resetStreamRevealForTests();
+    }
   });
 });

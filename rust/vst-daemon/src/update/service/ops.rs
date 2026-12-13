@@ -9,18 +9,19 @@ use std::time::{Duration, Instant};
 
 use vst_types::rest::update::UpdateApiErrorCode;
 use vst_types::rest::update::{
-    InstallProgress, InstallResult, InstallStage, StartedBy, UpdateError, UpdateErrorKind,
-    UpdateReason, UpdateStatus,
+    InstallMethod, InstallProgress, InstallResult, InstallStage, OpenDownloadedAction, StartedBy,
+    UpdateError, UpdateErrorKind, UpdateReason, UpdateStatus,
 };
 
 use super::{PublishKind, UpdateService};
 use crate::lock::LockWait;
 use crate::update::detect::{DetectEnv, RealEnv};
 use crate::update::install::cancel::CancelToken;
-use crate::update::install::{run_install, InstallCtx, InstallOutcome};
-use crate::update::paths;
+use crate::update::install::{run_install, save, InstallCtx, InstallOutcome};
+use crate::update::opener::{self, OpenError};
 use crate::update::state::{PendingRestart, RestartKind};
 use crate::update::version::{parse, update_available};
+use crate::update::{exec, paths};
 
 /// Install progress is published on a stage change, or when it advanced by at
 /// least this many percent AND this long has passed (keeps the WS quiet).
@@ -29,6 +30,24 @@ const PROGRESS_MIN_INTERVAL: Duration = Duration::from_millis(250);
 
 /// Minimum gap between `<exe> --version` probes of the same pending restart.
 const PENDING_PROBE_INTERVAL: Duration = Duration::from_secs(30);
+
+/// How long the host opener (`open` / `xdg-open`) may take to fail. A
+/// launcher still running after this (xdg-open can wait on the app it
+/// started) counts as opened; it is reaped in the background, never killed.
+const OPEN_GRACE: Duration = Duration::from_secs(2);
+
+/// What an install may touch. A Mobile-started install is limited to the
+/// dmg/deb downloads (re-applied after re-detection, so a phone can never
+/// trigger a binary replace).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InstallScope {
+    Full,
+    PackagesOnly,
+}
+
+fn is_package(m: &InstallMethod) -> bool {
+    matches!(m, InstallMethod::Dmg | InstallMethod::Deb)
+}
 
 fn install_error(reason: UpdateReason, message: &str) -> UpdateError {
     UpdateError {
@@ -138,6 +157,9 @@ impl UpdateService {
                 .pending_restart
                 .as_ref()
                 .is_some_and(|p| self.pending_is_live(p)),
+            downloads_dir: save::downloads_dir(&self.env.home(), self.store.dir()),
+            reuse_download: None,
+            package_platform: crate::update::platform::platform_key(),
         })
     }
 
@@ -147,6 +169,15 @@ impl UpdateService {
     /// fallback holding `.update.lock`) is already running; any other `Err`
     /// means nothing to install.
     pub fn start_install(self: &Arc<Self>, by: StartedBy) -> Result<UpdateStatus, UpdateError> {
+        self.start_install_with(by, InstallScope::Full)
+    }
+
+    /// [`Self::start_install`] limited to `scope`.
+    pub fn start_install_with(
+        self: &Arc<Self>,
+        by: StartedBy,
+        scope: InstallScope,
+    ) -> Result<UpdateStatus, UpdateError> {
         self.install_ctx()?; // fail fast: nothing to install
         let cancel = Arc::new(CancelToken::new());
         let lock = {
@@ -181,14 +212,24 @@ impl UpdateService {
         let snap = self.snapshot();
         self.publish(PublishKind::Progress, &snap);
         let this = self.clone();
-        tokio::spawn(async move { this.drive_install(by, cancel, lock).await });
+        tokio::spawn(async move { this.drive_install(by, scope, cancel, lock).await });
         Ok(snap)
     }
 
-    async fn drive_install(self: Arc<Self>, by: StartedBy, cancel: Arc<CancelToken>, lock: File) {
+    async fn drive_install(
+        self: Arc<Self>,
+        by: StartedBy,
+        scope: InstallScope,
+        cancel: Arc<CancelToken>,
+        lock: File,
+    ) {
         self.redetect().await;
         let result = match self.install_ctx() {
-            Ok(ctx) => {
+            Ok(mut ctx) => {
+                if scope == InstallScope::PackagesOnly {
+                    ctx.targets.retain(|t| is_package(&t.method));
+                    ctx.reuse_download = self.verified_download().await;
+                }
                 let this = self.clone();
                 // (last stage, last pct, last publish time)
                 let last = Mutex::new((None::<InstallStage>, 0u8, Instant::now()));
@@ -223,7 +264,10 @@ impl UpdateService {
 
     /// Persist the outcome of an install and publish it (shared by the
     /// background task and [`UpdateService::install_foreground`]).
-    async fn finish_install(self: &Arc<Self>, result: Result<InstallOutcome, UpdateError>) {
+    pub(super) async fn finish_install(
+        self: &Arc<Self>,
+        result: Result<InstallOutcome, UpdateError>,
+    ) {
         match result {
             Ok(outcome) => {
                 {
@@ -232,6 +276,9 @@ impl UpdateService {
                     s.rolled_back = None;
                     if outcome.pending_restart.is_some() {
                         s.pending_restart = outcome.pending_restart;
+                    }
+                    if let Some(d) = &outcome.result.downloaded {
+                        s.last_download = Some(d.clone());
                     }
                     self.persist(&s);
                 }
@@ -277,6 +324,84 @@ impl UpdateService {
         let res = run_install(ctx, progress, cancel).await;
         self.finish_install(res.clone()).await;
         res.map(|o| o.result)
+    }
+
+    /// Whether the only work an install would do is a dmg/deb download:
+    /// targets detected, none `auto`, at least one dmg/deb (Mobile may start
+    /// such an install).
+    pub fn package_download_only(&self) -> bool {
+        let det = self.detected.lock().unwrap();
+        !det.targets.is_empty()
+            && !det.targets.iter().any(|t| t.auto)
+            && det.targets.iter().any(|t| is_package(&t.method))
+    }
+
+    /// The two folders a recorded download may live in.
+    fn download_dirs(&self) -> Vec<PathBuf> {
+        vec![
+            self.env.home().join("Downloads"),
+            self.store.dir().join("downloads"),
+        ]
+    }
+
+    /// The recorded download and its verified path, after
+    /// [`opener::verify`] (hashing runs on the blocking pool). The one place
+    /// that copies the record out of the state lock and verifies it.
+    async fn verify_recorded(
+        &self,
+    ) -> Result<(vst_types::rest::update::DownloadedFile, PathBuf), OpenError> {
+        let (rec, latest_seen) = {
+            let s = self.state.lock().unwrap();
+            (s.last_download.clone(), s.latest_seen.clone())
+        };
+        let rec = rec.ok_or(OpenError::NoDownload)?;
+        let allowed = self.download_dirs();
+        let current = self.current_version.clone();
+        tokio::task::spawn_blocking(move || {
+            opener::verify(Some(&rec), &current, latest_seen.as_ref(), &allowed)
+                .map(|path| (rec, path))
+        })
+        .await
+        .map_err(|e| OpenError::CannotOpen(format!("verify task failed: {e}")))?
+    }
+
+    /// The recorded download, if it still passes [`opener::verify`].
+    async fn verified_download(&self) -> Option<vst_types::rest::update::DownloadedFile> {
+        self.verify_recorded().await.ok().map(|(rec, _)| rec)
+    }
+
+    /// Why this host cannot open files at all (`None` = it can): an
+    /// unsupported OS, or Linux without a graphical session.
+    fn open_blocker(&self) -> Option<OpenError> {
+        opener::host_open_blocker(opener::host_os(), &|k| self.env.var(k))
+    }
+
+    /// Whether Install / Reveal can work on this host (`canOpen`).
+    pub fn can_open_on_host(&self) -> bool {
+        self.open_blocker().is_none()
+    }
+
+    /// Open (`Install`) or reveal the recorded downloaded package on the host,
+    /// after [`opener::verify`]. Never takes a path from the caller.
+    pub(crate) async fn open_downloaded(
+        self: &Arc<Self>,
+        action: OpenDownloadedAction,
+    ) -> Result<(), OpenError> {
+        // Checked before verify, so a host that can never open anything
+        // does not hash the file first.
+        if let Some(e) = self.open_blocker() {
+            return Err(e);
+        }
+        let (rec, path) = self.verify_recorded().await?;
+        let kind = rec.kind;
+        let (prog, args) = opener::open_argv(action, &path, opener::host_os())?;
+        tokio::task::spawn_blocking(move || {
+            exec::launch(&prog, &args, OPEN_GRACE).map_err(OpenError::CannotOpen)
+        })
+        .await
+        .map_err(|e| OpenError::CannotOpen(format!("open task failed: {e}")))??;
+        tracing::info!(action = ?action, kind = ?kind, "opened downloaded update");
+        Ok(())
     }
 
     /// Request cancellation. Only possible while downloading.

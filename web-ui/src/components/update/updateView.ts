@@ -1,4 +1,4 @@
-import type { UpdateStatus } from "@/api/types";
+import type { DownloadKind, InstallResult, ManualStep, UpdateStatus } from "@/api/types";
 import { installLabel } from "./installProgress";
 
 /**
@@ -21,6 +21,27 @@ export function formatVersion(version: string): string {
   return SEMVER.test(version) ? `v${version.replace(/^v/, "")}` : version;
 }
 
+/** The deb relaunch line (mirrors `DEB_RELAUNCH_TEXT` in `install/save.rs`). */
+export const DEB_RELAUNCH_TEXT = "Then quit and relaunch vibe-station.";
+
+/**
+ * A package kind this UI knows how to finish. Any other (added by a newer
+ * daemon) is shown as its path only: no command, no steps, no Install/Show.
+ */
+export function isKnownDownloadKind(kind: DownloadKind): kind is "dmg" | "deb" {
+  return kind === "dmg" || kind === "deb";
+}
+
+/**
+ * `r.manual` without the daemon's `compat` steps: those repeat the saved
+ * package's own steps for older clients, and `DownloadedFileBlock` renders
+ * the package itself, so they are dropped before rendering or deciding the
+ * dialog state.
+ */
+export function visibleManual(r: InstallResult): ManualStep[] {
+  return r.manual.filter((s) => !s.compat);
+}
+
 /**
  * An install replaced only OTHER copies (e.g. a curl CLI next to a Tauri-hosted
  * daemon): `lastResult.updated` is set but there is no `restartPending` and no
@@ -30,7 +51,12 @@ export function formatVersion(version: string): string {
 export function isInstalledDone(status: UpdateStatus): boolean {
   const r = status.lastResult;
   return Boolean(
-    r && status.latest && r.version === status.latest && r.updated.length > 0 && r.manual.length === 0,
+    r &&
+      status.latest &&
+      r.version === status.latest &&
+      r.updated.length > 0 &&
+      visibleManual(r).length === 0 &&
+      !status.downloaded,
   );
 }
 
@@ -147,9 +173,10 @@ export function dialogState(status: UpdateStatus): DialogState {
   if (status.noAsset) return "no_asset";
   if (status.install) return "installing";
   if (status.restartPending) return "restart_pending";
-  if (status.lastResult && status.lastResult.manual.length > 0) return "manual";
+  if (status.lastResult && visibleManual(status.lastResult).length > 0) return "manual";
   if (isInstalledDone(status)) return "done";
   if (status.lastError?.kind === "install") return "error";
+  if (status.downloaded) return "manual";
   return "available";
 }
 
@@ -159,8 +186,9 @@ export function dialogTitle(status: UpdateStatus): string {
   if (status.install) return `Updating to ${latest}`;
   if (status.restartPending) return `${formatVersion(status.restartPending.version)} installed`;
   if (isInstalledDone(status)) return `${latest} installed`;
-  if (status.lastResult && status.lastResult.manual.length > 0) {
+  if (status.lastResult && visibleManual(status.lastResult).length > 0) {
     return status.lastResult.updated.length > 0 ? `${latest} installed` : `Update to ${latest}`;
   }
+  if (status.downloaded) return `Update to ${latest}`;
   return `vibe-station ${latest} available`;
 }

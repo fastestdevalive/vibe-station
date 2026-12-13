@@ -1,14 +1,24 @@
 import { useDemoEnv } from "../../context/DemoEnv";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import { Panel, PanelGroup, PanelResizeHandle, type ImperativePanelHandle } from "react-resizable-panels";
 import { useLayout } from "@/hooks/useLayout";
 import { useWorktreeFocusHint } from "@/hooks/useWorktreeFocusHint";
 import { PaneFullscreenChrome, type PaneFullscreenPlacement } from "@/components/layout/PaneFullscreenChrome";
-import { useWorkspaceStore, LEFT_SIDEBAR_MIN_WIDTH, LEFT_SIDEBAR_MAX_WIDTH } from "@/hooks/useStore";
+import {
+  useWorkspaceStore,
+  DEFAULT_WORKTREE_LAYOUT,
+  effectiveToolTab,
+  LEFT_SIDEBAR_MIN_WIDTH,
+  LEFT_SIDEBAR_MAX_WIDTH,
+} from "@/hooks/useStore";
 import { ToolsRailColumn } from "@/components/layout/ToolsRailColumn";
+import { useToolsPaneMachine, useToolsSlide } from "@/components/layout/useToolsSlide";
+import { toolsHasContent, toolsListOpen } from "@/lib/toolsPaneView";
 import { TopActionsProvider, createTopActionsStore } from "@/context/TopActionsContext";
 import { TopActionsOwner } from "@/components/layout/TopActionsSlot";
 import type { GroupZone } from "@/context/TopActionsContext";
+import { ToolsFitContext, type ToolsFitValue } from "@/context/ToolsFitContext";
 import { BackgroundMount } from "@/components/background/BackgroundMount";
 
 interface LayoutProps {
@@ -75,6 +85,7 @@ export function Layout({
     toolSplitOrientationUserSet,
     activeWorktreeId,
     activeDirectContextId,
+    toolPanelTab,
     // ⚠️ `layoutMode` here is the per-worktree pane-arrangement mode
     // ("classic" | "workspace") from useLayout()/WorktreeLayout — unrelated to
     // TopBar's page-routing `layoutMode` prop. Alias it to avoid collisions.
@@ -149,7 +160,7 @@ export function Layout({
   // `null` slots mean the region is unavailable in this mode (direct sessions
   // are terminal-only) — treat them as hidden no matter what the persisted
   // per-worktree layout says (activeWorktreeId is null there, so the DEFAULT
-  // layout with toolPanelVisible:true would otherwise apply).
+  // layout would otherwise apply).
   const hasToolPanel = toolPanel != null;
   const hasTerminalDock = terminalDock != null;
   const showToolPanel = toolPanelVisible && hasToolPanel;
@@ -166,13 +177,103 @@ export function Layout({
   // regardless of which branch (dashboard vs. agent view) is taken.
   const toolsInSplit = showToolPanel && paneFullscreen !== "tools";
   const toolsPanelRef = useRef<ImperativePanelHandle>(null);
+  // Tools pane machine (M12, `toolsPaneMachine.ts`): what the window's tools pane shows (the same store rule its
+  // ToolPanel renders), so the change and what it animates are decided in this one render. A toggled close keeps the
+  // pane (its fit, rail and chip zone) until its slide has reached zero (`holdPane`); `toolsShown` is that state.
+  const toolsCtx = activeWorktreeId ?? activeDirectContextId ?? null;
+  const toolsCtxKey = toolsCtx ?? "__none__";
+  const toolsList = useWorkspaceStore((s) => toolsListOpen(s, toolsCtxKey, toolPanelTab));
+  const toolsContent = useWorkspaceStore((s) => toolsHasContent(s, toolsCtxKey, toolPanelTab));
+  const toolsDock = useWorkspaceStore((s) =>
+    (s.layoutByWorktree[toolsCtxKey] ?? DEFAULT_WORKTREE_LAYOUT).masterDetailVertical ? "stacked" : "side",
+  );
+  const toolsPane = useToolsPaneMachine(
+    {
+      open: showToolPanel,
+      list: toolsList,
+      content: toolsContent,
+      dock: toolsDock,
+      key: `${toolsCtx}|${effectiveToolTab(toolPanelTab)}`,
+      frame: `${effectiveOrientation}|${isMobile}|${paneFullscreen === "tools"}|${paneLayoutMode}|${dashboardPane == null}`,
+    },
+    layoutHint === "split" || layoutHint === "files" ? layoutHint : null,
+  );
+  const toolsClosing = toolsPane.motion.holdPane;
+  const toolsShown = toolsInSplit || toolsClosing;
+  const layoutRef = useRef<HTMLDivElement>(null);
+  // Also re-applied when the top PanelGroup appears (dashboard -> regions return) or switches context (its
+  // `autoSaveId`): a context with no saved layout mounts at the tools Panel's `defaultSize` (60), and when
+  // `toolsInSplit` was already false before (e.g. on `/draft/*`, where no group exists) nothing else would collapse it.
+  // The library can re-run its own layout pass AFTER that collapse (panel (re)registration recomputes the default
+  // or autosaved layout; StrictMode's effect replay does it on every mount), seen as [0,100] -> [60,40] within a
+  // millisecond: the chat then sat in the left 40% with an empty right side until a reload. So the tools Panel's
+  // `onResize` is the guard: whenever the library gives it a size while the pane is closed, it is collapsed again
+  // (in a microtask, not re-entrantly inside the library's callback loop, and flushed so the fix commits before
+  // the next paint instead of a scheduled render a frame later). Collapsing (not a 0
+  // `defaultSize`, cf. the dock below) keeps 60 as the size the first open restores.
+  const topGroupKey = dashboardPane == null && hasToolPanel ? (activeWorktreeId ?? activeDirectContextId ?? "__none__") : null;
+  const toolsInSplitRef = useRef(toolsInSplit);
+  useLayoutEffect(() => {
+    toolsInSplitRef.current = toolsInSplit;
+  }, [toolsInSplit]);
+  // Opening always lands on a usable size: the size this orientation's pane had before it was collapsed (the
+  // library's `expandToSizes`, persisted under the stable Panel id) or the default 60, never a stale collapsed one.
+  const toolsSaveIdRef = useRef("");
+  toolsSaveIdRef.current = `vs-ide-top-${topGroupKey ?? "__none__"}-${effectiveOrientation}`;
+  const openToolsPanel = useCallback(() => {
+    const h = toolsPanelRef.current;
+    if (!h || h.getSize() > 0) return;
+    h.expand(savedToolsExpandSize(toolsSaveIdRef.current) ?? TOOLS_DEFAULT_SIZE);
+  }, []);
+  // The guard runs both ways. Closed: a size from the library is collapsed again. Open: a collapsed size (the
+  // library reloads the new orientation's SAVED layout a commit after our expand on a split flip, and that layout
+  // was saved while the pane was closed) is expanded again, unless the user is dragging the handle.
+  const keepToolsClosed = useCallback(
+    (size: number) => {
+      if (toolsInSplitRef.current) {
+        if (size > 0) return;
+        queueMicrotask(() => {
+          if (toolsInSplitRef.current && !document.querySelector(".resize-handle[data-resize-handle-active]")) {
+            flushSync(() => openToolsPanel());
+          }
+        });
+        return;
+      }
+      if (size <= 0) return;
+      queueMicrotask(() => {
+        if (!toolsInSplitRef.current) flushSync(() => toolsPanelRef.current?.collapse());
+      });
+    },
+    [openToolsPanel],
+  );
   useEffect(() => {
-    if (toolsInSplit) {
-      toolsPanelRef.current?.expand();
-    } else {
-      toolsPanelRef.current?.collapse();
-    }
-  }, [toolsInSplit, effectiveOrientation]);
+    if (toolsInSplit) openToolsPanel();
+    else toolsPanelRef.current?.collapse();
+  }, [toolsInSplit, effectiveOrientation, topGroupKey, openToolsPanel]);
+
+  // Tools pane fit (ToolsFitContext): with nothing in its content column, the window's ToolPanel reports the pixels
+  // it shows along the split axis and the tools Panel takes exactly that, as a STYLE override on top of the library's
+  // layout. Never `resize()`: that would be autosaved over the user's split; dropping the override restores it as is.
+  const canvasMode = paneLayoutMode === "workspace" && workspaceCanvas != null;
+  const fitAxis =
+    dashboardPane == null && toolsShown && !canvasMode ? (effectiveOrientation === "vertical" ? "h" : "w") : null;
+  const [reportedFit, setReportedFit] = useState<number | null>(null);
+  const toolsDispatch = toolsPane.dispatch;
+  const onToolsDrag = useCallback(
+    (on: boolean) => toolsDispatch({ type: on ? "DRAG_START" : "DRAG_END" }),
+    [toolsDispatch],
+  );
+  const toolsFit = useMemo<ToolsFitValue>(
+    () => ({ axis: fitAxis, report: setReportedFit, motion: toolsPane.motion, onDrag: onToolsDrag }),
+    [fitAxis, toolsPane.motion, onToolsDrag],
+  );
+  const fitPx = fitAxis != null ? reportedFit : null;
+  useToolsSlide(layoutRef, toolsPanelRef, openToolsPanel, toolsPane, {
+    inSplit: toolsInSplit,
+    fitPx,
+    rail: showToolPanel && !isMobile && !canvasMode,
+    vertical: effectiveOrientation === "vertical",
+  });
 
   // Terminal dock ↔ collapsed via the imperative ref, same reasoning as the
   // tools panel above: `topRow` (which holds the agent pane's live
@@ -270,6 +371,7 @@ export function Layout({
   if (dashboardPane != null) {
     return (
       <TopActionsProvider store={topActionsStore}>
+      <ToolsFitContext.Provider value={toolsFit}>
       <div className="app-shell">
         {topBar}
         <div
@@ -297,6 +399,7 @@ export function Layout({
             Appending it changes no earlier sibling's tree position (AGENTS.md "Terminal"). */}
         <BackgroundMount />
       </div>
+      </ToolsFitContext.Provider>
       </TopActionsProvider>
     );
   }
@@ -313,14 +416,13 @@ export function Layout({
 
   // Canvas mode is `workspace` WITH a canvas node. A project route can be in workspace mode
   // with no canvas and renders the classic split, so `paneLayoutMode` alone is not enough.
-  const isCanvas = paneLayoutMode === "workspace" && workspaceCanvas != null;
   // The desktop window rail is a trailing SIBLING of the main column (never a wrapper of `topRow`),
   // rendered only while the tools pane is shown. Removing/adding a trailing child never changes the
   // main column's tree position, so the agent PanelGroup / TerminalPane never remount (R92).
   // Phones have no window rail: each ToolPanel carries its own right-edge rail.
   // The actions chip (Search, "…", toggle) is the LAST child of `#workspace-layout` (absolute top-right; never
   // re-parented, so it never remounts or moves); the rail's head cell is only a spacer under it.
-  const showRail = showToolPanel && !isMobile && !isCanvas;
+  const showRail = (showToolPanel || toolsClosing) && !isMobile && !canvasMode;
 
   function wrap(node: ReactNode, placement: PaneFullscreenPlacement = "panel") {
     return <PaneFullscreenChrome placement={placement}>{node}</PaneFullscreenChrome>;
@@ -356,6 +458,13 @@ export function Layout({
   // Agent pane ↔ tool panel split: horizontal (side by side) or vertical
   // (stacked). In vertical orientation, the tool panel goes on top of the agent pane.
   const vertical = effectiveOrientation === "vertical";
+  // The fit: exactly `fitPx` along the axis (the agent Panel, flex-basis 0, takes the rest), capped so the agent keeps
+  // its 20% minimum. 0 = nothing to show (desktop list closed): only the window rail remains.
+  const toolsFitStyle =
+    fitPx != null
+      ? { flexGrow: 0, flexShrink: 0, flexBasis: `${fitPx}px`, [vertical ? "maxHeight" : "maxWidth"]: "80%" }
+      : undefined;
+  const splitHandleShown = toolsShown && fitPx == null;
 
   // When a tool panel is available, always keep the PanelGroup in the tree so the
   // agent panel (and its TerminalPane) stays at a stable React tree position. The
@@ -375,25 +484,30 @@ export function Layout({
             ref={toolsPanelRef}
             collapsible
             collapsedSize={0}
-            defaultSize={60}
+            defaultSize={TOOLS_DEFAULT_SIZE}
             minSize={20}
             key="tools"
+            id="vs-tools"
+            className="tools-split-panel"
             order={1}
+            style={toolsFitStyle}
+            onResize={keepToolsClosed}
           >
-            {toolsInSplit ? wrapTools("panel") : null}
+            {toolsShown ? wrapTools("panel") : null}
           </Panel>
         ) : (
-          <Panel defaultSize={40} minSize={20} key="agent" order={1}>
+          <Panel defaultSize={40} minSize={20} key="agent" id="vs-agent" order={1}>
             {agentWrapper()}
           </Panel>
         ),
         <PanelResizeHandle
           className={`resize-handle ${vertical ? "resize-handle--row" : "resize-handle--col"}`}
           key="handle"
-          style={toolsInSplit ? undefined : { display: "none" }}
+          onDragging={onToolsDrag}
+          style={splitHandleShown ? undefined : { display: "none" }}
         />,
         vertical ? (
-          <Panel defaultSize={40} minSize={20} key="agent" order={2}>
+          <Panel defaultSize={40} minSize={20} key="agent" id="vs-agent" order={2}>
             {agentWrapper()}
           </Panel>
         ) : (
@@ -401,12 +515,16 @@ export function Layout({
             ref={toolsPanelRef}
             collapsible
             collapsedSize={0}
-            defaultSize={60}
+            defaultSize={TOOLS_DEFAULT_SIZE}
             minSize={20}
             key="tools"
+            id="vs-tools"
+            className="tools-split-panel"
             order={2}
+            style={toolsFitStyle}
+            onResize={keepToolsClosed}
           >
-            {toolsInSplit ? wrapTools("panel") : null}
+            {toolsShown ? wrapTools("panel") : null}
           </Panel>
         ),
       ]}
@@ -463,16 +581,16 @@ export function Layout({
     topRow
   );
 
-  const mainColumnInner = isCanvas ? workspaceCanvas : classicMainColumnInner;
+  const mainColumnInner = canvasMode ? workspaceCanvas : classicMainColumnInner;
 
   // Which hosts may carry the Search / "..." group (first zone with a registered host wins).
   // No zone in any fullscreen (the row shows only "Exit fullscreen").
   const zones: GroupZone[] =
     paneFullscreen != null
       ? []
-      : isCanvas
+      : canvasMode
         ? ["canvas"]
-        : showToolPanel
+        : (showToolPanel || toolsClosing) && fitPx !== 0
           ? ["tools", "agent"]
           : ["agent"];
 
@@ -500,7 +618,7 @@ export function Layout({
   // mount a second outlet for the same pane key and leave one of them an
   // empty ghost window.
   const fullscreenOverlay =
-    !isCanvas && paneFullscreen === "tools" && hasToolPanel ? (
+    !canvasMode && paneFullscreen === "tools" && hasToolPanel ? (
       <div
         className={`pane-viewport-fullscreen${showRail ? " pane-viewport-fullscreen--keep-rail" : ""}`}
         key="viewport-fs-tools"
@@ -511,10 +629,12 @@ export function Layout({
 
   return (
     <TopActionsProvider store={topActionsStore}>
+    <ToolsFitContext.Provider value={toolsFit}>
     <div className="app-shell">
       {!classic ? topBar : null}
       <div
         id="workspace-layout"
+        ref={layoutRef}
         className="layout-main"
         data-ide="regions"
         data-rail={showRail || undefined}
@@ -536,6 +656,30 @@ export function Layout({
       {/* LAST child — same wallpaper layer as the dashboard return (Decision 5). */}
       <BackgroundMount />
     </div>
+    </ToolsFitContext.Provider>
     </TopActionsProvider>
   );
+}
+
+/** The tools Panel's default share of the top split (percent). */
+const TOOLS_DEFAULT_SIZE = 60;
+
+/**
+ * The size the library saved for the tools Panel (id `vs-tools`) to expand back to, under `autoSaveId`, or null.
+ * Read-only and tolerant: the library's own localStorage entry (`react-resizable-panels:<id>`); anything unexpected
+ * is ignored and the default is used.
+ */
+export function savedToolsExpandSize(autoSaveId: string): number | null {
+  try {
+    const raw = localStorage.getItem(`react-resizable-panels:${autoSaveId}`);
+    if (!raw) return null;
+    const state = JSON.parse(raw) as Record<string, { expandToSizes?: Record<string, unknown> }>;
+    for (const entry of Object.values(state)) {
+      const v = entry?.expandToSizes?.["vs-tools"];
+      if (typeof v === "number" && v >= 20 && v <= 80) return v;
+    }
+  } catch {
+    // unreadable storage: use the default
+  }
+  return null;
 }

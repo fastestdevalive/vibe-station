@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Dialog } from "@/components/dialogs/Dialog";
 import { useUpdateStore } from "@/hooks/useUpdateStore";
-import type { UpdateStatus } from "@/api/types";
-import { installUpdate, cancelUpdate, skipUpdate } from "@/api/update";
+import type { OpenDownloadedAction, UpdateStatus } from "@/api/types";
+import { ApiError } from "@/api/errors";
+import { installUpdate, cancelUpdate, openDownloaded, skipUpdate } from "@/api/update";
 import { actionErrorCopy } from "./errorRecovery";
 import { copyText } from "@/lib/copyText";
 import { dialogState, dialogTitle } from "./updateView";
@@ -18,15 +19,23 @@ import {
 import { restartPendingView } from "./RestartPendingView";
 import { manualUpdateView } from "./ManualUpdateView";
 
+/** Open failures meaning the recorded file is gone/changed: offer Download again instead. */
+const OPEN_GONE_CODES = ["download_changed", "download_missing", "no_download"];
+
 export function UpdateDialog() {
   const status = useUpdateStore((s) => s.status);
   const canInstall = useUpdateStore((s) => s.canInstall);
+  const canDownload = useUpdateStore((s) => s.canDownload);
+  const canOpen = useUpdateStore((s) => s.canOpen);
   const dialogOpen = useUpdateStore((s) => s.dialogOpen);
   const setDialogOpen = useUpdateStore((s) => s.setDialogOpen);
   const setRemindedFor = useUpdateStore((s) => s.setRemindedFor);
 
   const [busy, setBusy] = useState(false);
   const [cancelling, setCancelling] = useState(false);
+  const [opening, setOpening] = useState<OpenDownloadedAction | null>(null);
+  const [opened, setOpened] = useState<OpenDownloadedAction | null>(null);
+  const [openFailed, setOpenFailed] = useState(false);
   const [copiedCommand, setCopiedCommand] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [cancelledElsewhere, setCancelledElsewhere] = useState(false);
@@ -59,8 +68,22 @@ export function UpdateDialog() {
   }, [hasInstall, noOutcome]);
 
   useEffect(() => {
-    if (!dialogOpen) setCancelledElsewhere(false);
+    // Any close (Close, Skip, Remind later, outside) drops the "Opened…" notice.
+    if (!dialogOpen) {
+      setCancelledElsewhere(false);
+      setOpened(null);
+    }
   }, [dialogOpen]);
+
+  // A new download (different path or hash) can be opened again.
+  const downloadedPath = status?.downloaded?.path;
+  const downloadedSha = status?.downloaded?.sha256;
+  useEffect(() => {
+    // A different file (or none): the open outcome and its error were about the old one.
+    setOpenFailed(false);
+    setOpened(null);
+    setActionError(null);
+  }, [downloadedPath, downloadedSha]);
 
   if (!dialogOpen || !status) return null;
 
@@ -95,17 +118,41 @@ export function UpdateDialog() {
     }
   };
 
+  const handleOpenDownloaded = async (action: OpenDownloadedAction) => {
+    setOpening(action);
+    setOpened(null);
+    setOpenFailed(false);
+    setActionError(null);
+    try {
+      await openDownloaded(action);
+      setOpened(action);
+    } catch (err) {
+      setOpenFailed(err instanceof ApiError && OPEN_GONE_CODES.includes(err.code ?? ""));
+      setActionError(actionErrorCopy(err));
+    } finally {
+      setOpening(null);
+    }
+  };
+
   const latest = status.latest ?? "";
   const ctx: DialogCtx = {
     status,
     canInstall,
+    canDownload,
+    canOpen,
+    opening,
+    opened,
+    openFailed,
     busy,
     cancelling,
     copiedCommand,
     cancelledElsewhere,
     restart,
     onClose: handleClose,
-    onUpdateNow: () => void run(installUpdate),
+    onUpdateNow: () => {
+      setOpened(null);
+      void run(installUpdate);
+    },
     onCancel: () => void handleCancel(),
     onSkip: () => {
       if (!latest) return;
@@ -122,6 +169,7 @@ export function UpdateDialog() {
       setDialogOpen(false);
     },
     onCopyCommand: (cmd) => void handleCopyCommand(cmd),
+    onOpenDownloaded: (action) => void handleOpenDownloaded(action),
   };
 
   const view: DialogView = (() => {

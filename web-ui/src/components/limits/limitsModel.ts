@@ -196,22 +196,22 @@ export function resetCountdown(resetsAt: string | null, nowMs: number): string {
   return `resets in ${d}d`;
 }
 
-/** Compact countdown for the bottom status bar: "↻ 12m" / "↻ 2h 10m" / "↻ 21d"
- *  (uses the cycle symbol ↻ to keep the bar compact). */
+/** Compact countdown for the bottom status bar: "12m" / "2h 10m" / "21d" (no cycle glyph: the slot sits
+ *  beside the meter, so the bare time left reads unambiguously and keeps the bar minimal). */
 export function compactResetCountdown(resetsAt: string | null, nowMs: number): string {
   if (!resetsAt) return "";
   const target = new Date(resetsAt).getTime();
   const diffMs = target - nowMs;
   if (diffMs <= 0) return "reset";
   const diffMin = Math.floor(diffMs / 60000);
-  if (diffMin < 60) return `↻ ${diffMin}m`;
+  if (diffMin < 60) return `${diffMin}m`;
   if (diffMin < 48 * 60) {
     const h = Math.floor(diffMin / 60);
     const m = diffMin % 60;
-    return m === 0 ? `↻ ${h}h` : `↻ ${h}h ${m}m`;
+    return m === 0 ? `${h}h` : `${h}h ${m}m`;
   }
   const d = Math.floor(diffMin / (60 * 24));
-  return `↻ ${d}d`;
+  return `${d}d`;
 }
 
 /** Format the exact local end time for popup rows.

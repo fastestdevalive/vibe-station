@@ -51,6 +51,10 @@ export interface SessionChipProps {
   pr: PrStatus | null;
   sessionLabel: string;          // Agent name / session name
   worktreeLabel?: string | null; // Worktree / branch name
+  /** The worktree's branch, when `worktreeLabel` may be its custom name: added
+   *  to the tooltip, and the label is set in the branch (mono) font only when
+   *  it IS the branch. Omit when `worktreeLabel` is always the branch. */
+  branchLabel?: string | null;
   projectLabel?: string | null;  // Project name
   groupLabel?: string;           // Fallback when no worktree/project pair
   isDirect?: boolean;            // Direct agent (no worktree)
@@ -76,6 +80,7 @@ export function SessionChip({
   pr,
   sessionLabel,
   worktreeLabel,
+  branchLabel,
   projectLabel,
   groupLabel,
   isDirect,
@@ -98,11 +103,13 @@ export function SessionChip({
   const showPrChip = !direct && hasPrChip(pr);
   const showBand = activity != null || showPrChip;
 
+  const namedWorktree = Boolean(branchLabel && worktreeLabel && branchLabel !== worktreeLabel);
+  const wtTitle = namedWorktree ? `${worktreeLabel} (${branchLabel})` : worktreeLabel;
   const pathTitle = direct
     ? (projectLabel ? `${projectLabel} · project` : "project")
-    : worktreeLabel && projectLabel
-      ? `${projectLabel} / ${worktreeLabel}`
-      : (worktreeLabel ?? groupLabel ?? projectLabel ?? "");
+    : wtTitle && projectLabel
+      ? `${projectLabel} / ${wtTitle}`
+      : (wtTitle ?? groupLabel ?? projectLabel ?? "");
 
   const path = direct ? (
     <div className="acard__path acard__path--direct" title={pathTitle}>
@@ -118,7 +125,9 @@ export function SessionChip({
       <span className="acard__sep">/</span>
       <span className="acard__wt">
         <WorktreeGlyph />
-        <span className="acard__branch">{worktreeLabel}</span>
+        <span className={namedWorktree ? "acard__branch acard__branch--name" : "acard__branch"}>
+          {worktreeLabel}
+        </span>
       </span>
       {accountMark}
     </div>

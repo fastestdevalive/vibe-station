@@ -1711,6 +1711,48 @@ mod tests {
         assert_eq!(meta.queue_depth, 1, "queued item must be counted");
     }
 
+    /// A send to an idle session is dispatched at once, so no meta may list it as queued (the
+    /// web UI drew a transient "Queued" row above the composer from that broadcast). The drain is
+    /// `tokio::spawn`'d, so on a current-thread runtime nothing has popped the turn yet when we look.
+    #[tokio::test]
+    async fn enqueue_on_idle_session_never_broadcasts_the_turn_as_queued() {
+        let s = session();
+        let seen: Arc<std::sync::Mutex<Vec<SessionMeta>>> = Arc::default();
+        let sink = seen.clone();
+        let _guard = s
+            .stream()
+            .subscribe_meta(Box::new(move |m| sink.lock().unwrap().push(m.clone())));
+
+        let res = s.enqueue("hello".into(), vec![], None, None);
+
+        assert_eq!(res.queue_position, 0);
+        let seen = seen.lock().unwrap();
+        assert!(
+            seen.iter()
+                .all(|m| !m.queued_turn_ids.contains(&res.turn_id)),
+            "an immediately dispatched turn must not be broadcast as queued: {:?}",
+            seen.iter().map(|m| &m.queued_turn_ids).collect::<Vec<_>>()
+        );
+    }
+
+    /// Counterpart: a send behind a running turn really waits, and is broadcast at once.
+    #[test]
+    fn enqueue_behind_running_turn_broadcasts_it_as_queued() {
+        let s = session();
+        s.0.state.lock().unwrap().running = true;
+        let seen: Arc<std::sync::Mutex<Vec<SessionMeta>>> = Arc::default();
+        let sink = seen.clone();
+        let _guard = s
+            .stream()
+            .subscribe_meta(Box::new(move |m| sink.lock().unwrap().push(m.clone())));
+
+        let res = s.enqueue("later".into(), vec![], None, None);
+
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1, "exactly one meta for the enqueue");
+        assert_eq!(seen[0].queued_turn_ids, vec![res.turn_id.clone()]);
+    }
+
     /// Enqueuing while NOT running must still set turn_state to Queued when the
     /// new turn lands behind already-queued work (regression guard — the fix
     /// must not break the existing correct not-running behaviour).

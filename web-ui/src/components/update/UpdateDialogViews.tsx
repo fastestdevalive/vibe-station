@@ -119,6 +119,7 @@ export function installErrorView({ status, canInstall, busy, onUpdateNow, onClos
 export function availableView({
   status,
   canInstall,
+  canDownload,
   busy,
   cancelledElsewhere,
   onUpdateNow,
@@ -135,9 +136,11 @@ export function availableView({
           You're on {formatVersion(status.current)} · {METHOD_LABEL[status.installMethod]}
         </p>
 
-        {!canInstall ? (
+        {canInstall ? null : canDownload ? (
+          <div className="update-dialog__readonly-notice">Downloads to the host computer's Downloads folder</div>
+        ) : (
           <div className="update-dialog__readonly-notice">Update available — install from your computer</div>
-        ) : null}
+        )}
 
         {cancelledElsewhere ? (
           <div className="update-dialog__notice" role="status">
@@ -178,6 +181,13 @@ export function availableView({
             </button>
             <button type="button" className="btn btn--primary" disabled={busy} onClick={onUpdateNow}>
               {busy ? "Starting…" : "Update now"}
+            </button>
+          </>
+        ) : canDownload ? (
+          <>
+            <CloseButton onClose={onClose} />
+            <button type="button" className="btn btn--primary" disabled={busy} onClick={onUpdateNow}>
+              {busy ? "Starting…" : "Download on host"}
             </button>
           </>
         ) : (

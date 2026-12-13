@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type RefObject } from "react";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type { Virtualizer } from "@tanstack/react-virtual";
 import type { RenderItem } from "./MessageList";
 import type { RowUiStore } from "./rowUiState";
@@ -7,6 +7,10 @@ import { groupAnchorMarks } from "./find/anchorMarks";
 
 /** Animation frames to wait for a virtualized row to mount after `scrollToIndex`. */
 const NAV_MOUNT_FRAMES = 10;
+/** Frames a placed jump target must stay in view before the jump counts as landed. */
+const NAV_VERIFY_FRAMES = 2;
+/** Times a target knocked out of view (a re-measure, a remount) is placed again before the jump reports a miss. */
+const NAV_REPLACE_ATTEMPTS = 3;
 
 export interface MessageNav {
   seqAnchor(seq: number): string | undefined;
@@ -15,11 +19,13 @@ export interface MessageNav {
   anchorWhere(anchor: string): "in-view" | "above" | "below";
   /** Scrolls to the `ordinal`-th distinct find mark inside `anchor` and returns
    *  its key, or scrolls the row and returns null when that mark is missing or
-   *  the row renders a different number of marks than `expectedMarks`. */
+   *  the row renders a different number of marks than `expectedMarks`. Resolves
+   *  only once the target was verified in view; `false` when it could not be
+   *  landed (the row never mounted, or would not stay in view). */
   scrollToAnchor(
     anchor: string,
     opts?: { ordinal?: number; expectedMarks?: number },
-  ): Promise<string | null>;
+  ): Promise<string | null | false>;
   visibleItemRange(): [number, number];
   /** This pane's row holding `anchor`, or null. Never another pane's row. */
   rowFor(anchor: string): HTMLElement | null;
@@ -71,6 +77,10 @@ interface UseMessageNavParams {
   virtualized: boolean;
   listRef: RefObject<HTMLDivElement | null>;
   rowUiStore?: RowUiStore | null;
+  /** Called before a jump moves the view (find, outline, turn keys): the list stops following its live tail. */
+  onNavigate?: () => void;
+  /** Called right after every write of a jump (each placement): the list records that position as the view's. */
+  onNavigated?: () => void;
 }
 
 export function useMessageNav({
@@ -80,8 +90,18 @@ export function useMessageNav({
   virtualized,
   listRef,
   rowUiStore,
+  onNavigate,
+  onNavigated,
 }: UseMessageNavParams): MessageNav {
   const [jumpFlash] = useState(createJumpFlash);
+  /** Bumped by every `scrollToAnchor`: an older jump's landing loop stops re-placing once a newer one starts. */
+  const jumpSeqRef = useRef(0);
+  const onNavigateRef = useRef(onNavigate);
+  const onNavigatedRef = useRef(onNavigated);
+  useEffect(() => {
+    onNavigateRef.current = onNavigate;
+    onNavigatedRef.current = onNavigated;
+  }, [onNavigate, onNavigated]);
   useEffect(() => () => jumpFlash.clear(), [jumpFlash]);
 
   return useMemo<MessageNav>(() => {
@@ -187,58 +207,123 @@ export function useMessageNav({
       async scrollToAnchor(
         anchor: string,
         opts: { ordinal?: number; expectedMarks?: number } = {},
-      ): Promise<string | null> {
+      ): Promise<string | null | false> {
         const itemIndex = items.findIndex((it) => matchItemAnchor(it, anchor));
         if (itemIndex === -1) return null;
+        onNavigateRef.current?.();
 
         revealAnchor(anchor);
 
-        const findKeyInElement = (el: HTMLElement): string | null => {
-          const { distinctKeys, keyFirstMark } = groupAnchorMarks(el, anchor);
+        const jumpId = ++jumpSeqRef.current;
+        const scroller = () => listRef.current?.parentElement ?? listRef.current;
 
+        /** Scrolls the match's mark (or the row) to the top edge; null while the row is not mounted. */
+        const place = (): { key: string | null; target: HTMLElement } | null => {
+          const el = rowFor(anchor);
+          if (!el) return null;
+          const { distinctKeys, keyFirstMark } = groupAnchorMarks(el, anchor);
           // A row whose rendered marks do not line up with the indexed
           // occurrences cannot say which mark is the match: outline the row.
           const countsAgree = opts.expectedMarks == null || opts.expectedMarks === distinctKeys.length;
           const targetKey = countsAgree ? distinctKeys[opts.ordinal ?? 0] : undefined;
-          if (targetKey && keyFirstMark.has(targetKey)) {
-            const mark = keyFirstMark.get(targetKey)!;
-            mark.scrollIntoView({ block: "start" });
-            return targetKey;
+          const mark = targetKey ? keyFirstMark.get(targetKey) : undefined;
+          const target = mark ?? el;
+          target.scrollIntoView({ block: "start" });
+          if (virtualized) {
+            // Hand the scroll over from `scrollToIndex`: TanStack keeps re-aiming at the ROW's start each frame until its
+            // offset settles, so a re-measure in a growth frame would scroll a long reply back to its top and lose the
+            // mark. A fixed-offset `scrollToOffset` at our own position replaces that loop.
+            const s = scroller();
+            if (s) virtualizer.scrollToOffset(s.scrollTop);
           }
+          // The list adopts the new position at once, before any observer of the same task can read it (a jump to
+          // scrollTop 0 looked like a DOM move's silent reset and was restored).
+          onNavigatedRef.current?.();
+          return { key: mark ? targetKey! : null, target };
+        };
 
-          el.scrollIntoView({ block: "start" });
-          return null;
+        const inView = (el: HTMLElement): boolean => {
+          const s = scroller();
+          if (!s || !el.isConnected) return false;
+          const sr = s.getBoundingClientRect();
+          const r = el.getBoundingClientRect();
+          return r.bottom >= sr.top - 1 && r.top <= sr.bottom + 1;
         };
 
         if (!virtualized) {
-          const el = rowFor(anchor);
-          if (el) {
-            return findKeyInElement(el);
+          // Normal flow: a row that is there lands now; the result is returned at once (callers await it in the same
+          // task), and the same 2-frame verification keeps running after it, placing the target again if anything
+          // (a writer reacting to a growth in the same frame) moved it out of view.
+          const placed = place();
+          if (placed && inView(placed.target)) {
+            let heldFrames = 0;
+            let replacesLeft = NAV_REPLACE_ATTEMPTS;
+            let current = placed;
+            const guard = () => {
+              if (jumpSeqRef.current !== jumpId) return;
+              if (inView(current.target)) {
+                if (++heldFrames < NAV_VERIFY_FRAMES) requestAnimationFrame(guard);
+                return;
+              }
+              heldFrames = 0;
+              const again = replacesLeft-- > 0 ? place() : null;
+              if (again) {
+                current = again;
+                requestAnimationFrame(guard);
+              }
+            };
+            requestAnimationFrame(guard);
+            return placed.key;
           }
-          return null;
+        } else {
+          virtualizer.scrollToIndex(itemIndex, { align: "start" });
         }
 
-        virtualizer.scrollToIndex(itemIndex, { align: "start" });
+        // Deterministic landing: wait for the row to mount, place it, then confirm on the next frames that the target is
+        // still in view (a re-measure or remount in the same frame as a growth can move it) and place it again if not.
+        // Only a row that never mounts, or a target that will not stay in view, reports a miss (`false`).
+        return new Promise<string | null | false>((resolve) => {
+          let mountFrames = NAV_MOUNT_FRAMES;
+          let replacesLeft = NAV_REPLACE_ATTEMPTS;
+          let heldFrames = 0;
+          let placed: { key: string | null; target: HTMLElement } | null = null;
 
-        return new Promise<string | null>((resolve) => {
-          let framesLeft = NAV_MOUNT_FRAMES;
-
-          const check = () => {
-            const el = rowFor(anchor);
-            if (el) {
-              resolve(findKeyInElement(el));
+          const step = () => {
+            if (jumpSeqRef.current !== jumpId) {
+              resolve(null); // a newer jump owns the view
               return;
             }
-
-            framesLeft--;
-            if (framesLeft > 0) {
-              requestAnimationFrame(check);
-            } else {
-              resolve(null);
+            if (placed) {
+              if (inView(placed.target)) {
+                if (++heldFrames >= NAV_VERIFY_FRAMES) {
+                  resolve(placed.key);
+                  return;
+                }
+                requestAnimationFrame(step);
+                return;
+              }
+              // Knocked out of view (or unmounted): place it again, a bounded number of times.
+              heldFrames = 0;
+              if (--replacesLeft < 0) {
+                resolve(false);
+                return;
+              }
             }
+            const next = place();
+            if (next) {
+              placed = next;
+            } else {
+              if (placed && virtualized) virtualizer.scrollToIndex(itemIndex, { align: "start" }); // it was unmounted
+              placed = null;
+              if (--mountFrames <= 0) {
+                resolve(false);
+                return;
+              }
+            }
+            requestAnimationFrame(step);
           };
 
-          requestAnimationFrame(check);
+          requestAnimationFrame(step);
         });
       },
 

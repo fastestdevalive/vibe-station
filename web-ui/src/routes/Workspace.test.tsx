@@ -9,7 +9,7 @@ import { api } from "@/api";
 import type { Session } from "@/api/types";
 import { Workspace } from "./Workspace";
 import { useServerStore } from "@/hooks/useServerStore";
-import { useWorkspaceStore } from "@/hooks/useStore";
+import { DEFAULT_WORKTREE_LAYOUT, useWorkspaceStore } from "@/hooks/useStore";
 import { projectTabIds } from "@/lib/sessionVisibility";
 import { useCommentStore } from "@/components/comments/useCommentStore";
 import { makeComment } from "@/components/comments/testFixtures";
@@ -652,7 +652,11 @@ describe("Workspace project workspace (Phase 4)", () => {
       useTmux: true,
     });
     useServerStore.getState().applySessionCreated(term);
-    useWorkspaceStore.setState({ activeTerminalSessionId: term.id });
+    useWorkspaceStore.setState((s) => ({
+      activeTerminalSessionId: term.id,
+      // The tools pane is closed by default; open it so its mounts can be counted.
+      layoutByWorktree: { ...s.layoutByWorktree, "proj-a": { ...DEFAULT_WORKTREE_LAYOUT, toolPanelVisible: true } },
+    }));
 
     renderProjectWorkspace(["/project/proj-a"], { current: null });
     await waitFor(() => {

@@ -124,6 +124,11 @@ export type UpdateApiErrorCode =
   | "tauri_hosted"
   | "not_cancellable"
   | "invalid_version"
+  | "no_download"
+  | "download_missing"
+  | "download_changed"
+  | "cannot_open_on_host"
+  | "not_on_host"
   | UpdateReason
   // eslint-disable-next-line @typescript-eslint/no-redundant-type-constituents
   | (string & {});
@@ -175,6 +180,11 @@ export interface ManualStep {
   kind: "open_url" | "command" | "text";
   text: string;
   url?: string;
+  /**
+   * Kept only for older clients (the saved package's own steps): this UI
+   * renders `InstallResult.downloaded` itself and drops these. Absent = false.
+   */
+  compat?: boolean;
 }
 
 export interface InstallResult {
@@ -182,7 +192,27 @@ export interface InstallResult {
   updated: string[];
   manual: ManualStep[];
   debPath?: string;
+  /** The package this run saved into the host's downloads folder. */
+  downloaded?: DownloadedFile;
 }
+
+/** `string & {}`: a kind a newer daemon added (shown as a path only, never opened). */
+// eslint-disable-next-line @typescript-eslint/no-redundant-type-constituents
+export type DownloadKind = "dmg" | "deb" | (string & {});
+
+/** A release package the daemon saved into the host's downloads folder (mirrors `DownloadedFile`). */
+export interface DownloadedFile {
+  /** Release the file belongs to, no "v" prefix. */
+  version: string;
+  kind: DownloadKind;
+  /** Absolute path on the daemon host. */
+  path: string;
+  sha256: string;
+  size: number;
+}
+
+/** `POST /api/update/downloaded/open` action (mirrors `OpenDownloadedAction`). */
+export type OpenDownloadedAction = "install" | "reveal";
 
 /** The only update shape clients see; always replaced wholesale, never merged. */
 export interface UpdateStatus {
@@ -204,6 +234,8 @@ export interface UpdateStatus {
   restartPending?: RestartPending;
   rolledBack?: RolledBack;
   lastResult?: InstallResult;
+  /** The last saved package while it is still current and on disk. */
+  downloaded?: DownloadedFile;
   /** e.g. "linux-x86_64" */
   platform: string;
   noAsset: boolean;
@@ -213,6 +245,10 @@ export interface UpdateStatus {
 export type UpdateCheckResponse = UpdateStatus & {
   /** false for Mobile-scope tokens. */
   canInstall: boolean;
+  /** Mobile may start a package-only download; absent from an older daemon. */
+  canDownload?: boolean;
+  /** On the daemon host: may open/reveal the downloaded package; absent from an older daemon. */
+  canOpen?: boolean;
 };
 
 export interface Project {

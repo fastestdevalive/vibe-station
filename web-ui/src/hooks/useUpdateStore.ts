@@ -10,6 +10,11 @@ interface UpdateStoreState {
   status: UpdateStatus | null;
   /** false for Mobile-scope tokens. Only the HTTP check response carries it. */
   canInstall: boolean;
+  /** Mobile may start a package-only download (true whenever `canInstall` is). */
+  canDownload: boolean;
+  /** Viewer is on the daemon host: may open/reveal the downloaded package.
+   *  Like `canInstall`/`canDownload`, only the HTTP check response carries it. */
+  canOpen: boolean;
   /** Version the user chose "Remind me later" for (session-local). */
   remindedFor: string | null;
   dialogOpen: boolean;
@@ -20,7 +25,7 @@ interface UpdateStoreState {
    *  baseline, so a daemon that is already gone (or already back) when the
    *  overlay mounts is still detected as a new boot. */
   loadBootId: string | null;
-  /** Replace `status` + `canInstall` from a check response. */
+  /** Replace `status` + `canInstall` + `canDownload` + `canOpen` from a check response. */
   setFromCheck: (resp: UpdateCheckResponse) => void;
   /** Replace `status` only (WS events don't carry `canInstall`). */
   setStatus: (status: UpdateStatus) => void;
@@ -34,15 +39,23 @@ interface UpdateStoreState {
 export const useUpdateStore = create<UpdateStoreState>((set) => ({
   status: null,
   canInstall: false,
+  canDownload: false,
+  canOpen: false,
   remindedFor: null,
   dialogOpen: false,
   undoSkipVersion: null,
   restarting: false,
   loadBootId: null,
   setFromCheck: (resp) => {
-    // Strip `canInstall` so `status` is exactly the daemon's UpdateStatus.
-    const { canInstall, ...status } = resp;
-    set({ status, canInstall });
+    // Strip the caller flags so `status` is exactly the daemon's UpdateStatus.
+    // An older daemon omits `canDownload`/`canOpen`: fall back to `canInstall`.
+    const { canInstall, canDownload, canOpen, ...status } = resp;
+    set({
+      status,
+      canInstall,
+      canDownload: canDownload ?? canInstall,
+      canOpen: canOpen ?? canInstall,
+    });
   },
   setStatus: (status) => set({ status }),
   setRemindedFor: (remindedFor) => set({ remindedFor }),

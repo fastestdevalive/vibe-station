@@ -13,6 +13,7 @@ pub(crate) mod exec;
 pub(crate) mod github;
 pub(crate) mod http;
 pub(crate) mod impact;
+pub(crate) mod opener;
 pub(crate) mod paths;
 pub(crate) mod routes;
 pub(crate) mod timing;
@@ -34,6 +35,7 @@ pub mod watch;
 
 // The surface `vst-cli` uses.
 pub use install::cancel::CancelToken;
+pub use install::save::{deb_install_command, DEB_RELAUNCH_TEXT};
 pub use paths::{try_update_lock, vst_home};
 pub use platform::{assets_for, platform_key};
 pub use service::{api_base_from_env, UpdateConfig, UpdateService};

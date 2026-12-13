@@ -1,9 +1,11 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Columns2, Rows2, X } from "lucide-react";
 import type { ApiInstance } from "@/api";
 import type { FileScope, PrStatus } from "@/api/types";
-import { useWorkspaceStore, DEFAULT_WORKTREE_LAYOUT, effectiveToolTab, isFilesLeftPaneOpen } from "@/hooks/useStore";
+import { useWorkspaceStore, DEFAULT_WORKTREE_LAYOUT, effectiveToolTab } from "@/hooks/useStore";
+import { toolsHasContent, toolsListOpen } from "@/lib/toolsPaneView";
+import { NO_TOOLS_MOTION } from "@/components/layout/toolsPaneMachine";
 import { useServerStore } from "@/hooks/useServerStore";
 import { worktreePrStatus } from "@/lib/statusColor";
 import { useLayout } from "@/hooks/useLayout";
@@ -13,6 +15,7 @@ import { VcsPanel } from "@/components/tools/VcsPanel";
 import { ToolFullscreenButton } from "@/components/tools/ToolFullscreenButton";
 import { FilesLeftRail } from "@/components/layout/FilesLeftRail";
 import { ToolsInsetProvider } from "@/context/ToolsInsetContext";
+import { useToolsFit } from "@/context/ToolsFitContext";
 import { useActionsHost } from "@/context/TopActionsContext";
 import { ToolActionsHost } from "@/components/layout/TopActionsSlot";
 import { handleToolsEsc } from "@/lib/toolsEsc";
@@ -73,7 +76,6 @@ export function ToolPanel({
   const inPaneRail = hidePanelControls || isMobile;
 
   const filesWt = worktreeId ?? "__none__";
-  const fileTreeVisible = useWorkspaceStore((s) => s.fileTreeVisible);
   // References mode reveals the files left pane without flipping the persisted
   // `fileTreeVisible` preference (see `revealReferences`).
   const filesLeftPaneMode = useWorkspaceStore((s) => s.filesLeftPaneMode[filesWt] ?? "tree");
@@ -101,11 +103,11 @@ export function ToolPanel({
 
   // The VCS tab always docks its commit list exactly like the Files list (right side, same size/handle), with or
   // without a commit open; the VCS rail icon owns its visibility (`vcsSidebarVisibleByWorktree`).
-  const vcsDockOpen = useWorkspaceStore(
-    (s) => effectiveTab === "vcs" && (s.vcsSidebarVisibleByWorktree[filesWt] ?? true),
-  );
-  const isPanelOpen =
-    vcsDockOpen || (effectiveTab === "files" && isFilesLeftPaneOpen(fileTreeVisible, filesLeftPaneMode));
+  const isPanelOpen = useWorkspaceStore((s) => toolsListOpen(s, filesWt, toolPanelTab));
+  const vcsDockOpen = effectiveTab === "vcs" && isPanelOpen;
+  // Content beside the list: an open file tab / peek (Files, Search, Outline, References, Artifacts all open
+  // into the same file tabs) or, on the VCS tab, an open commit (its first changed file opens with it).
+  const hasContent = useWorkspaceStore((s) => toolsHasContent(s, filesWt, toolPanelTab));
   const stackedList = isPanelOpen && masterDetailVertical;
 
   // One host per panel: `hostScope` selects this panel's host for the pane controls, and
@@ -118,7 +120,31 @@ export function ToolPanel({
   const listHostsGlobal = hostsGlobal && isPanelOpen && !masterDetailVertical && !isMobile;
   // An open list's mode header carries the pane controls: stacked on any size, side-by-side on phones.
   const phoneSideList = isPanelOpen && !masterDetailVertical && isMobile;
-  const listHostsPane = stackedList || phoneSideList;
+
+  // Nothing to show in the content column: the window's tools pane shrinks to what it does show (Layout owns the
+  // size; `axis` is null outside the classic split). Desktop, list closed: nothing at all (the window rail stays).
+  // Phones keep the pane with the list closed: their only rail is inside it.
+  const { axis: fitAxis, report: reportFit, motion: windowMotion, onDrag } = useToolsFit();
+  const compactAxis =
+    hostsGlobal && worktreeId != null && fitAxis != null && !hasContent && (isPanelOpen || !isMobile) ? fitAxis : null;
+  // A compact list carries the pane controls too: the content column (and its bar) is not shown.
+  // (Not while the leaving content column is still shown by the tools pane's slide: its own bar hosts them.)
+  const shownCompact = compactAxis != null && !(hostsGlobal && windowMotion.holdContent);
+  const listHostsPane = stackedList || phoneSideList || (shownCompact && isPanelOpen);
+  // The docked list's shown size along `compactAxis` (DockedListLayout is its one owner and reports it).
+  const [listExtent, setListExtent] = useState<number | null>(null);
+  // The phone's in-pane rail sits beside the list, so it counts along the width.
+  const railRef = useRef<HTMLElement>(null);
+  const [railW, setRailW] = useState(0);
+  useLayoutEffect(() => {
+    setRailW(railRef.current?.offsetWidth ?? 0);
+  }, [inPaneRail, isMobile]);
+  const fitPx = compactAxis != null && listExtent != null ? listExtent + (compactAxis === "w" ? railW : 0) : null;
+  useLayoutEffect(() => {
+    if (fitPx == null) return;
+    reportFit(fitPx);
+    return () => reportFit(null);
+  }, [fitPx, reportFit]);
 
   const insetContextValue = useMemo(
     () => ({
@@ -128,8 +154,23 @@ export function ToolPanel({
       hostsGlobal,
       listHostsGlobal,
       filesMode: vcsDockOpen ? ("commit" as const) : filesLeftPaneMode,
+      compactAxis,
+      reportListExtent: setListExtent,
+      motion: hostsGlobal ? windowMotion : NO_TOOLS_MOTION,
+      onDrag,
     }),
-    [isPanelOpen, listHostsPane, hostScope, hostsGlobal, listHostsGlobal, filesLeftPaneMode, vcsDockOpen],
+    [
+      isPanelOpen,
+      listHostsPane,
+      hostScope,
+      hostsGlobal,
+      listHostsGlobal,
+      filesLeftPaneMode,
+      vcsDockOpen,
+      compactAxis,
+      windowMotion,
+      onDrag,
+    ],
   );
 
   // R16: Escape-key handling order when both expanded panel and fullscreen are
@@ -170,7 +211,9 @@ export function ToolPanel({
   const paneHost = useActionsHost({ scope: hostScope });
   const toolsFullscreen = useWorkspaceStore((s) => s.workspacePaneFullscreen === "tools");
   // Fullscreen row (board Layouts D) shows only Exit fullscreen; Ctrl+/ still toggles layout.
-  const showLayoutToggle = (effectiveTab === "files" || vcsDockOpen) && !(hostsGlobal && toolsFullscreen);
+  // A compact pane has no split to orient, so the toggle hides until content opens.
+  const showLayoutToggle =
+    (effectiveTab === "files" || vcsDockOpen) && compactAxis == null && !(hostsGlobal && toolsFullscreen);
   // The layout toggle moves the pane controls to another host (the Files bar <-> the list header), which remounts
   // the very button that was clicked. Remember that the toggle had focus and hand it to the new host's toggle.
   // One-shot: armed by the toggle's click, consumed by the next host change (found a button or not). It only moves
@@ -303,7 +346,7 @@ export function ToolPanel({
         {/* In-pane rail on the right edge: canvas tiles (board C) and phones (no window rail at
             <=768px). A trailing sibling of the content column; ToolPanel holds no PTY. */}
         {inPaneRail ? (
-          <aside className={`tool-panel__tile-rail${isMobile ? " tool-panel__tile-rail--touch" : ""}`}>
+          <aside ref={railRef} className={`tool-panel__tile-rail${isMobile ? " tool-panel__tile-rail--touch" : ""}`}>
             <FilesLeftRail worktreeId={filesWt} />
           </aside>
         ) : null}

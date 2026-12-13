@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Archive, MoreHorizontal, Trash2 } from "lucide-react";
 import {
@@ -12,7 +12,7 @@ import { useBulkWorktrees } from "./useBulkWorktrees";
 
 /** Estimated menu box for the first clamp; the ref re-clamps to the real one. */
 const MENU_WIDTH = 180;
-const MENU_HEIGHT = 80;
+const MENU_HEIGHT = 120;
 
 /**
  * The Projects heading's `⋯` trigger + menu (design `Main.dc.html`): same
@@ -22,7 +22,16 @@ const MENU_HEIGHT = 80;
  * Items are disabled while a bulk job is unfinished — the runner refuses a
  * second job, so offering one would silently do nothing.
  */
-export function BulkMenu() {
+export interface BulkMenuProps {
+  /**
+   * Items rendered above the bulk actions (the sidebar's "Hide done" filter
+   * lives here so the Projects heading carries a single `⋯` trigger). Each
+   * item calls `close()` after acting.
+   */
+  leadingItems?: (close: () => void) => ReactNode;
+}
+
+export function BulkMenu({ leadingItems }: BulkMenuProps = {}) {
   const { doc } = useEventTargets();
   const portalRoot = usePortalRoot();
   const envWidth = useViewportWidth();
@@ -72,8 +81,8 @@ export function BulkMenu() {
         type="button"
         data-bulk-menu-trigger
         className="icon-btn"
-        title="Bulk actions"
-        aria-label="Bulk actions"
+        title="Projects options"
+        aria-label="Projects options"
         aria-haspopup="menu"
         aria-expanded={menuRect != null}
         onClick={(e) => {
@@ -112,7 +121,7 @@ export function BulkMenu() {
                 className="menu-pop wt-menu-pop--portal"
                 data-bulk-menu-panel
                 role="menu"
-                aria-label="Bulk actions"
+                aria-label="Projects options"
                 style={{
                   position: "fixed",
                   top,
@@ -123,6 +132,12 @@ export function BulkMenu() {
                   zIndex: 4000,
                 }}
               >
+                {leadingItems ? (
+                  <>
+                    {leadingItems(() => setMenuRect(null))}
+                    <div className="menu-pop__divider" aria-hidden />
+                  </>
+                ) : null}
                 <button
                   type="button"
                   role="menuitem"

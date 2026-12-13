@@ -204,6 +204,9 @@ mod tests {
             boot_exe: dir.join("vst"),
             appimage_env: None,
             keep_prev: false,
+            downloads_dir: vst_home.join("downloads"),
+            reuse_download: None,
+            package_platform: "other",
         }
     }
 

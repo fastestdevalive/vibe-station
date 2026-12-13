@@ -344,6 +344,8 @@ impl NotifyDeps for ProductionNotifyDeps {
 
 #[cfg(test)]
 mod notify_listener_tests;
+#[cfg(test)]
+mod remote_parts_tests;
 mod spa_cache;
 mod tasks_route;
 mod transcript_outline_route;
@@ -1348,19 +1350,31 @@ pub fn is_local_origin(origin: &str) -> bool {
 /// - Token scope is Mobile
 /// - Origin header is present and not local
 pub fn is_remote_request(req: &Request) -> bool {
-    let headers = req.headers();
+    is_remote_parts(
+        req.headers(),
+        req.extensions()
+            .get::<ConnectInfo<SocketAddr>>()
+            .map(|ci| ci.0.ip()),
+        req.extensions().get::<TokenPayload>().map(|p| p.scope),
+    )
+}
+
+/// The rules of [`is_remote_request`] over already-extracted parts, for
+/// handlers that read headers / peer / scope via extractors. A missing peer
+/// (tests, no `ConnectInfo`) counts as loopback.
+pub fn is_remote_parts(
+    headers: &HeaderMap,
+    peer: Option<IpAddr>,
+    scope: Option<TokenScope>,
+) -> bool {
     if headers.contains_key("cf-connecting-ip") {
         return true;
     }
-    if let Some(ci) = req.extensions().get::<ConnectInfo<SocketAddr>>() {
-        if !ci.0.ip().is_loopback() {
-            return true;
-        }
+    if peer.is_some_and(|ip| !ip.is_loopback()) {
+        return true;
     }
-    if let Some(payload) = req.extensions().get::<TokenPayload>() {
-        if payload.scope == TokenScope::Mobile {
-            return true;
-        }
+    if scope == Some(TokenScope::Mobile) {
+        return true;
     }
     if let Some(origin_val) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
         if !is_local_origin(origin_val) {
@@ -1368,6 +1382,30 @@ pub fn is_remote_request(req: &Request) -> bool {
         }
     }
     false
+}
+
+/// [`is_remote_parts`] plus `X-Forwarded-For`: whether the caller may be off
+/// the daemon host. Use this for anything that acts on the host's own screen
+/// (open/reveal a file). It only ever adds remote-ness, never removes it.
+pub fn is_off_host(headers: &HeaderMap, peer: Option<IpAddr>, scope: Option<TokenScope>) -> bool {
+    is_remote_parts(headers, peer, scope) || forwarded_off_host(headers)
+}
+
+/// A same-host reverse proxy (Vite's `xfwd`, a user's nginx) connects from
+/// loopback; `X-Forwarded-For` names the real client. Any entry that is not
+/// a loopback IP, or does not parse, is off the host (fails closed).
+fn forwarded_off_host(headers: &HeaderMap) -> bool {
+    headers
+        .get_all("x-forwarded-for")
+        .iter()
+        .any(|v| match v.to_str() {
+            Ok(s) => s.split(',').any(|e| {
+                e.trim()
+                    .parse::<IpAddr>()
+                    .map_or(true, |ip| !ip.to_canonical().is_loopback())
+            }),
+            Err(_) => true,
+        })
 }
 
 /// Extract authentication token from request headers or query params (P2).

@@ -1,41 +1,67 @@
+import { DownloadedFileBlock } from "./DownloadedFileBlock";
 import { ManualStepsBlock } from "./ManualStepsBlock";
 import type { DialogCtx, DialogView } from "./dialogContext";
+import { isKnownDownloadKind } from "./updateView";
 
-/** The install could not finish on its own (dmg / deb / other copies): show the manual steps. */
+/**
+ * The install could not finish on its own: the package the daemon saved on the
+ * host (Install / Show in Finder, offered only to a viewer on the host), and
+ * any manual steps for other copies.
+ */
 export function manualUpdateView({
   status,
   canInstall,
+  canDownload,
+  canOpen,
   busy,
+  opening,
+  opened,
+  openFailed,
   copiedCommand,
   onSkip,
   onClose,
   onCopyCommand,
+  onUpdateNow,
+  onOpenDownloaded,
 }: DialogCtx): DialogView {
-  const result = status.lastResult!;
-  const isDmg = result.manual.some((s) => s.url?.endsWith(".dmg") || s.text.toLowerCase().includes(".dmg"));
-  const isDeb = Boolean(
-    result.debPath || result.manual.some((s) => s.kind === "command" || s.text.toLowerCase().includes(".deb")),
-  );
-  const dmgUrl =
-    result.manual.find(
-      (s) => s.kind === "open_url" && (s.url?.endsWith(".dmg") || s.text.toLowerCase().includes(".dmg")),
-    )?.url ?? result.manual.find((s) => s.kind === "open_url" && !s.url?.endsWith(".sha256"))?.url;
-  const debCmd =
-    result.manual.find((s) => s.kind === "command")?.text ??
-    (result.debPath ? `sudo apt install ${result.debPath}` : "");
+  const d = status.downloaded;
+  // `openFailed` is only reachable with `canOpen` (its buttons render only then),
+  // so the off-host copy needs no stale variant.
+  const outcome = openFailed ? "saved file can't be opened" : "downloaded and verified ✓";
+  const sub =
+    d?.kind === "dmg"
+      ? `macOS app — ${outcome}`
+      : d?.kind === "deb"
+        ? `.deb package — ${outcome}`
+        : "Manual update required";
 
   return {
     body: (
       <div className="update-dialog__body">
-        <p className="update-dialog__sub">
-          {isDeb ? ".deb package verified ✓" : isDmg ? "macOS app" : "Manual update required"}
-        </p>
-        <ManualStepsBlock
-          result={result}
-          targets={status.targets}
-          onCopyCommand={onCopyCommand}
-          copiedCommand={copiedCommand}
-        />
+        <p className="update-dialog__sub">{sub}</p>
+        {d ? (
+          <DownloadedFileBlock
+            downloaded={d}
+            onHost={canOpen}
+            stale={openFailed}
+            copiedCommand={copiedCommand}
+            onCopyCommand={onCopyCommand}
+          />
+        ) : null}
+        {status.lastResult ? (
+          <ManualStepsBlock
+            result={status.lastResult}
+            targets={status.targets}
+            downloadedKind={d?.kind}
+            onCopyCommand={onCopyCommand}
+            copiedCommand={copiedCommand}
+          />
+        ) : null}
+        {opened ? (
+          <div className="update-dialog__notice" role="status">
+            {opened === "install" ? "Opened on the host computer — finish the steps above." : "Shown on the host computer."}
+          </div>
+        ) : null}
       </div>
     ),
     footer: (
@@ -48,15 +74,35 @@ export function manualUpdateView({
         <button type="button" className="btn btn--ghost" onClick={onClose}>
           Close
         </button>
-        {isDmg && dmgUrl && (
-          <a href={dmgUrl} target="_blank" rel="noopener noreferrer" className="btn btn--primary">
-            Download .dmg
-          </a>
-        )}
-        {isDeb && debCmd && (
-          <button type="button" className="btn btn--primary" onClick={() => onCopyCommand(debCmd)}>
-            {copiedCommand ? "Copied" : "Copy command"}
+        {d && canDownload && (
+          <button
+            type="button"
+            className={openFailed ? "btn btn--primary" : "btn btn--ghost"}
+            disabled={busy}
+            onClick={onUpdateNow}
+          >
+            Download again
           </button>
+        )}
+        {d && canOpen && !openFailed && isKnownDownloadKind(d.kind) && (
+          <>
+            <button
+              type="button"
+              className="btn btn--ghost"
+              disabled={opening !== null}
+              onClick={() => onOpenDownloaded("reveal")}
+            >
+              {d.kind === "dmg" ? "Show in Finder" : "Show in folder"}
+            </button>
+            <button
+              type="button"
+              className="btn btn--primary"
+              disabled={opening !== null}
+              onClick={() => onOpenDownloaded("install")}
+            >
+              {opening === "install" ? "Opening…" : "Install"}
+            </button>
+          </>
         )}
       </div>
     ),

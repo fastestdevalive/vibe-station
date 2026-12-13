@@ -31,6 +31,20 @@ export function engineFor(api: ApiInstance): DraftTextEngine | undefined {
   return engines.get(api as unknown as object);
 }
 
+const readyListeners = new WeakMap<object, Set<() => void>>();
+
+/** Calls `cb` once when `api`'s engine is created (an editor that mounted first binds then, however late that is).
+ *  Returns the unsubscribe. */
+export function onDraftEngineReady(api: ApiInstance, cb: () => void): () => void {
+  const key = api as unknown as object;
+  let set = readyListeners.get(key);
+  if (!set) readyListeners.set(key, (set = new Set()));
+  set.add(cb);
+  return () => {
+    set.delete(cb);
+  };
+}
+
 /** Create (once) the page's draft-sync engine: subscribe the WS event, fetch
  *  once now, and refetch on `ws:open` / `ws:resync` (Decision 9). */
 export function ensureDraftTextSync(api: ApiInstance): void {
@@ -39,6 +53,9 @@ export function ensureDraftTextSync(api: ApiInstance): void {
   const engine = new DraftTextEngine(api as DraftTextApi);
   engines.set(key, engine);
   engine.start();
+  const waiting = readyListeners.get(key);
+  readyListeners.delete(key);
+  for (const cb of waiting ?? []) cb();
 }
 
 /** Append to a scope's draft with no editor mounted (Decision 9). Inert without

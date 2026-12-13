@@ -238,9 +238,16 @@
 
 .update-dialog__footer {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: var(--space-2);
   width: 100%;
+}
+
+/* Labels never break; the row wraps instead (phone width, five manual-view buttons). */
+.update-dialog__footer > .btn {
+  white-space: nowrap;
+  flex: 0 0 auto;
 }
 
 .update-dialog__error-box {
@@ -407,14 +414,38 @@
   background: var(--bg-primary);
   border: 1px solid var(--border-default);
   border-radius: var(--radius-sm);
-  font-family: var(--font-mono);
   font-size: var(--font-size-xs);
 }
 
 .update-dialog__cmd-text {
+  font-family: var(--font-mono);
   overflow-x: auto;
   white-space: pre;
   color: var(--fg-primary);
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.update-dialog__cmd-box > .btn {
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+
+/* "Copied" keeps the "Copy command" width: both labels share one grid cell. */
+.update-dialog__cmd-box > .update-dialog__copy-btn {
+  display: inline-grid;
+  justify-items: center;
+  align-items: center;
+}
+
+.update-dialog__copy-btn > span {
+  grid-area: 1 / 1;
+}
+
+.update-dialog__copy-btn::after {
+  grid-area: 1 / 1;
+  content: "Copy command";
+  visibility: hidden;
 }
 
 .update-dialog__step-list {

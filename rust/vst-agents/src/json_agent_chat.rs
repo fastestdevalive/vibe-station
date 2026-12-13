@@ -211,7 +211,7 @@ pub(crate) fn build_system_prompt(ctx: &JsonSessionContext, mode: &ResolvedMode)
             mode_context: mode.context.clone(),
             user_prompt: None,
             rich_chat: true,
-            self_name: resolve_self_name(&ctx.session, worktree.is_auto_named()),
+            self_name: resolve_self_name(&ctx.session, Some(&worktree)),
         })
         .system_prompt
     } else {
@@ -220,7 +220,7 @@ pub(crate) fn build_system_prompt(ctx: &JsonSessionContext, mode: &ResolvedMode)
             mode_context: mode.context.clone(),
             user_prompt: None,
             rich_chat: true,
-            self_name: resolve_self_name(&ctx.session, false),
+            self_name: resolve_self_name(&ctx.session, None),
         })
         .system_prompt
     }

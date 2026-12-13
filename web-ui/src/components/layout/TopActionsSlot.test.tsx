@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { NO_TOOLS_MOTION } from "./toolsPaneMachine";
 import { render, screen, act } from "@testing-library/react";
 import { useState, type ReactNode } from "react";
 import { createTopActionsStore, TopActionsProvider } from "@/context/TopActionsContext";
@@ -121,6 +122,10 @@ describe("ToolActionsHost flags", () => {
       hostsGlobal: true,
       listHostsGlobal: true,
       filesMode: "tree",
+      compactAxis: null,
+      reportListExtent: () => {},
+      motion: NO_TOOLS_MOTION,
+      onDrag: () => {},
     });
     const store = createTopActionsStore();
     render(

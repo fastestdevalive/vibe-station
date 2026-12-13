@@ -99,7 +99,8 @@ export function ChatFindBar({
   const curIdx = current
     ? matches.findIndex((m) => m.seq === current.seq && m.occurrence === current.occurrence)
     : -1;
-  const matchNum = curIdx !== -1 ? curIdx + 1 : matches.length > 0 ? 1 : 0;
+  // Nothing chosen yet (a quiet re-search, M11): "– / N" until Enter / F3 or a click picks one.
+  const matchNum: number | string = curIdx !== -1 ? curIdx + 1 : matches.length > 0 ? "–" : 0;
   const totalDisplay = totalCapped ? TOTAL_CAPPED_LABEL : `${total}`;
 
   // Count text logic
@@ -114,6 +115,10 @@ export function ChatFindBar({
     // The index is still catching up: an empty page is not an answer yet.
     countText = "Indexing…";
     countAria = "Indexing the chat, results may be incomplete";
+  } else if (newCount > 0 && matches.length === 0 && (status === "empty" || status === "ready")) {
+    // Nothing indexed yet but the live turn already has (highlighted) matches: count those, not "No results".
+    countText = `+${newCount} new`;
+    countAria = `${newCount} new in the live reply`;
   } else if (status === "empty" || (total === 0 && [...query.trim()].length >= 3 && status === "ready")) {
     countText = "No results";
     countAria = "No results";
@@ -138,7 +143,7 @@ export function ChatFindBar({
         </>
       );
     }
-    countAria = `${matchNum} of ${totalDisplay}, show list`;
+    countAria = curIdx === -1 && matches.length > 0 ? `${totalDisplay} results, none selected, show list` : `${matchNum} of ${totalDisplay}, show list`;
   }
 
   if (matches.length === 0) {

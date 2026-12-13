@@ -161,25 +161,25 @@ describe("compactResetCountdown", () => {
   it("past → reset", () => {
     expect(compactResetCountdown(new Date(1000).toISOString(), 2000)).toBe("reset");
   });
-  it("15 min → ↻ 15m", () => {
+  it("15 min → 15m", () => {
     const now = new Date("2026-01-01T00:00:00Z").getTime();
     const target = now + 15 * 60 * 1000;
-    expect(compactResetCountdown(new Date(target).toISOString(), now)).toBe("↻ 15m");
+    expect(compactResetCountdown(new Date(target).toISOString(), now)).toBe("15m");
   });
-  it("130 min → ↻ 2h 10m", () => {
+  it("130 min → 2h 10m", () => {
     const now = new Date("2026-01-01T00:00:00Z").getTime();
     const target = now + 130 * 60 * 1000;
-    expect(compactResetCountdown(new Date(target).toISOString(), now)).toBe("↻ 2h 10m");
+    expect(compactResetCountdown(new Date(target).toISOString(), now)).toBe("2h 10m");
   });
-  it("120 min (exact hour) → ↻ 2h", () => {
+  it("120 min (exact hour) → 2h", () => {
     const now = new Date("2026-01-01T00:00:00Z").getTime();
     const target = now + 120 * 60 * 1000;
-    expect(compactResetCountdown(new Date(target).toISOString(), now)).toBe("↻ 2h");
+    expect(compactResetCountdown(new Date(target).toISOString(), now)).toBe("2h");
   });
-  it("3 days → ↻ 3d", () => {
+  it("3 days → 3d", () => {
     const now = new Date("2026-01-01T00:00:00Z").getTime();
     const target = now + 3 * 24 * 60 * 60 * 1000;
-    expect(compactResetCountdown(new Date(target).toISOString(), now)).toBe("↻ 3d");
+    expect(compactResetCountdown(new Date(target).toISOString(), now)).toBe("3d");
   });
 });
 
