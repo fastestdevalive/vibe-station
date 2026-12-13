@@ -501,7 +501,7 @@ async fn old_session_row_without_pr_stale_since_reads_none() {
     assert!(pr.stale_since.is_none());
 }
 
-/// Two-axis status regression test (AGENTS.md § Status indicators; part 10,
+/// Two-axis status regression test (docs/STATUS-INDICATORS.md; part 10,
 /// task 2, bug 3). The historical bug: the lifecycle poller and the PR poller
 /// shared ONE `LifecycleState` slot (`needs_review`) with uncoordinated
 /// writers, so a PR write raced with a lifecycle write and silently destroyed

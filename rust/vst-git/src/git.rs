@@ -56,7 +56,7 @@ pub enum GitError {
 type GitResult<T> = Result<T, GitError>;
 
 /// Bounded timeout for ordinary git plumbing (rev-parse, diff, status, log…).
-/// A hung `git` must never pin a caller forever (AGENTS.md § external probes
+/// A hung `git` must never pin a caller forever (docs/ARCHITECTURE.md § external probes
 /// are bounded).
 pub const DEFAULT_GIT_TIMEOUT: Duration = Duration::from_secs(30);
 

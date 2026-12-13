@@ -389,8 +389,8 @@ Coalescing: server debounces rapid changes (~200ms) so 5 saves in a burst → 1 
 
 ### The invariant
 
-The daemon mounts REST routes under `/api`. Protocol and bootstrap endpoints such as
-`/health`, `/mobile-auth`, `/ws` and `/continue` stay at the root. An unmatched root GET
+The daemon mounts REST routes under `/api`. Exactly four protocol and bootstrap endpoints stay at
+the root: `/health`, `/mobile-auth`, `/ws` and `/continue`. An unmatched root GET
 can return SPA HTML with status 200. Without a UI, the fallback returns 404.
 
 This bit us for real: every `vst-cli` call site built its request path root-relative (`"/sessions"`,

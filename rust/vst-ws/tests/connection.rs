@@ -3,7 +3,7 @@
 //! `send()` backpressure coalescing (socket-cycling fix).
 //!
 //! Ports `daemon/src/__tests__/connection.test.ts` and adds the plan's mandated
-//! concurrency regression tests (Gotcha #1 / AGENTS.md § WebSocket):
+//! concurrency regression tests (Gotcha #1 / docs/agent-guide/terminal-runtime.md § WebSocket):
 //!
 //! - Interleaved `session:open`/`session:close` on the same
 //!   `(connection, sessionId)` must never yield >1 live stream at any instant

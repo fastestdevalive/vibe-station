@@ -1,7 +1,7 @@
 //! Agent plugin registry — ports `agent-plugins/registry.ts`.
 //!
 //! Resolves a concrete [`AgentPlugin`] implementation by CLI id. Per
-//! `AGENTS.md` § Agent plugin + arch Gotcha #2 / System Boundaries, callers
+//! `docs/PLUGINS.md` § Agent plugin + arch Gotcha #2 / System Boundaries, callers
 //! dispatch through the returned trait object — they never match on a `CliId`
 //! enum after resolving.
 

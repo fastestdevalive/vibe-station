@@ -1965,7 +1965,7 @@ async fn handle_socket(
                             // TS daemon (daemon/src/ws/server.ts) started its
                             // `socket.on("message", async ...)` handlers
                             // synchronously in arrival order, which is what lets
-                            // `WSConnection.withSessionLock` (AGENTS.md: "WebSocket
+                            // `WSConnection.withSessionLock` (docs/agent-guide/terminal-runtime.md: "WebSocket
                             // — serialize session:open / session:close") preserve
                             // FIFO ordering per (connection, sessionId). A
                             // session:close immediately followed by a session:open

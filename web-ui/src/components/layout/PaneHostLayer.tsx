@@ -47,7 +47,7 @@ interface PaneHostLayerProps {
  * Keeps every live pane (agent chat, terminal, tools) PERMANENTLY mounted at
  * a single, stable position in the React tree — this component's own render
  * — for the pane's entire session lifetime. Per the repo's hard invariant
- * (see AGENTS.md): unmounting a live pane sends `session:close` to the
+ * (see docs/agent-guide/workspace-layout.md): unmounting a live pane sends `session:close` to the
  * daemon and kills the underlying PTY/stream, so panes must never be
  * removed from the tree just because a layout transition (classic <->
  * workspace tiling, tab switches, etc.) changes where they're displayed.

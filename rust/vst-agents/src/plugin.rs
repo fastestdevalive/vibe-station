@@ -3,7 +3,7 @@
 //! the plugins, not `vst-proc`).
 //!
 //! The trait is the single extension point for CLI-specific behaviour
-//! (`AGENTS.md` § Agent plugin): every behaviour that differs between
+//! (`docs/PLUGINS.md` § Agent plugin): every behaviour that differs between
 //! `claude`, `cursor`, `opencode` and `agy` is a method on this trait, never
 //! an `if/else` on a `CliId` in calling code (Gotcha #2). Calling code
 //! resolves the plugin once via [`crate::registry::resolve_plugin`] and then
@@ -200,7 +200,7 @@ pub type OnPromptDispatched = Arc<dyn Fn() + Send + Sync>;
 
 /// The lazy create-or-return callback for this session's ONE persistent
 /// `AcpConnection`. The plugin builds the launch spec (argv/env — CLI-specific,
-/// AGENTS.md § Agent plugin) and an optional per-CLI `enrich` hook; the core
+/// docs/PLUGINS.md § Agent plugin) and an optional per-CLI `enrich` hook; the core
 /// (`JsonAgentSession`) owns caching, `initialize`, `session/new`-or-`load`,
 /// and disposal. Only present for plugins that call it.
 ///
@@ -633,7 +633,7 @@ pub trait AgentPlugin: Send + Sync {
     /// backfilled into Rich Chat on a tty→json toggle (Decision 1).
     ///
     /// Default `None` ⇒ toggle reports `historyImported: false` and the UI warns.
-    /// Every harness SHOULD override once its store is readable (AGENTS.md:
+    /// Every harness SHOULD override once its store is readable (docs/PLUGINS.md:
     /// importing history is preferred). See `native_history_importer::NativeHistoryImporter`.
     fn native_history_importer(&self) -> Option<&'static dyn NativeHistoryImporter> {
         None
@@ -657,7 +657,7 @@ pub trait AgentPlugin: Send + Sync {
 
     /// Optional extension metadata payload passed in `session/new` and `session/load`.
     /// Enables plugins (e.g. Claude) to pass CLI-specific options (model, betas, etc.)
-    /// without calling code inspecting CLI IDs (AGENTS.md Plugin Invariant).
+    /// without calling code inspecting CLI IDs (docs/PLUGINS.md Plugin Invariant).
     fn acp_meta(&self, _model: &str) -> Option<serde_json::Value> {
         None
     }

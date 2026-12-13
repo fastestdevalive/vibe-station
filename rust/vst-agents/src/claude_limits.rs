@@ -8,7 +8,7 @@
 //! `get_usage` `control_request` line to stdin, read stdout until the matching
 //! `control_response`, then kill the child.
 //!
-//! Boundaries (AGENTS.md § System Boundaries): never reads tokens, credential
+//! Boundaries (docs/ARCHITECTURE.md § Data flow & contracts): never reads tokens, credential
 //! files or user config; never panics; bounded by [`PROBE_TIMEOUT`]; every
 //! failure is folded into `LimitsResult.status` (the caller never sees an
 //! `Err`). `get_usage` is experimental on the vendor side, so the parser here

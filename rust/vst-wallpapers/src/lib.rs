@@ -5,7 +5,7 @@
 //! bytes (`WallpaperHandle`, wrapped by the daemon's thin `/api/wallpapers*`
 //! routes).
 //!
-//! Dependency direction (AGENTS.md): this crate depends on `vst-types` only;
+//! Dependency direction (docs/ARCHITECTURE.md): this crate depends on `vst-types` only;
 //! no other library crate depends on this one.
 
 pub mod cache;

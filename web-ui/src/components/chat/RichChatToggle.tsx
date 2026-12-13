@@ -10,7 +10,7 @@ interface RichChatToggleProps {
 
 /**
  * Composer-toolbar switch choosing a new agent's channel: ON = Rich Chat,
- * OFF = Terminal. "Rich Chat" in the UI, `json` in the code (AGENTS.md § UI
+ * OFF = Terminal. "Rich Chat" in the UI, `json` in the code (docs/RICH-CHAT-ACP.md § UI
  * terminology) — the "(json based)" qualifier only appears in the tooltip.
  */
 export function RichChatToggle({ checked, onChange, disabled, disabledReason }: RichChatToggleProps) {

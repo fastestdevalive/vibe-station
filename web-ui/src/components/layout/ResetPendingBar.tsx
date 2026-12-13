@@ -13,7 +13,7 @@ interface ResetPendingBarProps {
  * usable (chat composer disabled separately), and this bar says what is
  * happening and offers Cancel → `POST /sessions/:id/reset/cancel`. Rendered in
  * `ChatPane` where the chip was, and in the terminal header overlay — never by
- * restructuring `TerminalPane` (AGENTS.md § Terminal).
+ * restructuring `TerminalPane` (docs/agent-guide/workspace-layout.md § Terminal).
  */
 export function ResetPendingBar({ api, sessionId }: ResetPendingBarProps) {
   const kind = useResetProgress((s) => (sessionId ? s.active[sessionId] : undefined));

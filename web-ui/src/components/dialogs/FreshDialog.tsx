@@ -74,7 +74,7 @@ const CARRY_OPTIONS: { value: CarryOver; name: string; sub: string }[] = [
  * - Mid-turn: Stop now (default) / Let it finish first, plus a "send the queued
  *   messages" checkbox (hidden at 0 queued or when waiting).
  *
- * UI label is "Rich Chat"; the channel value is `"json"` (AGENTS.md).
+ * UI label is "Rich Chat"; the channel value is `"json"` (docs/RICH-CHAT-ACP.md).
  */
 export function FreshDialog({
   open,

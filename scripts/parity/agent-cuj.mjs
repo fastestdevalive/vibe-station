@@ -4,7 +4,7 @@
 //
 //   node scripts/parity/agent-cuj.mjs --bin <codex-acp-or-wrapper> --out DIR [--port 7198] [--label rust]
 //
-// Safety (AGENTS.md "Killing processes you started"): throw-away native vst-daemon, isolated HOME, free port,
+// Safety (docs/agent-guide/development-sandbox.md "Killing processes you started"): throw-away native vst-daemon, isolated HOME, free port,
 // the daemon PID is captured at spawn and exactly that PID is stopped; refuses 7421; no pkill. Credentials:
 // nothing is copied/read — only CODEX_HOME is pointed at the user's own codex dir so the host login is used in place.
 // Note: vst's ACP client auto-answers adapter permission requests (prefers allow_always, then allow_once; it never

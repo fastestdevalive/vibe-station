@@ -469,7 +469,7 @@ export function Workspace() {
   // ONCE via a single, always-mounted <PaneHostLayer> below, regardless of
   // classic vs. workspace mode, so a mode toggle (or a tab switch) never
   // remounts a live TerminalPane/AgentPaneSlot (ghost-PTY-stream bug, see
-  // AGENTS.md). Direct sessions are exempt — they keep their own direct
+  // docs/agent-guide/workspace-layout.md). Direct sessions are exempt — they keep their own direct
   // rendering untouched (workspace mode is worktree-only).
   const worktreeAgentSessions = useMemo(
     () => sessions.filter((s) => s.worktreeId === activeWorktreeId && s.type === "agent"),
@@ -757,7 +757,7 @@ export function Workspace() {
   // `tools:<projectId>`. Terminal session keys are deliberately excluded:
   // the terminal dock's TerminalPane renders directly in `terminalDock`
   // below, keyed only by `activeTerminalSessionId`, so it never remounts on a
-  // Project↔agent switch (AGENTS.md TerminalPane invariant).
+  // Project↔agent switch (docs/agent-guide/workspace-layout.md TerminalPane invariant).
   const projectPaneKeys = useMemo<PaneKey[]>(() => {
     if (!isProjectView || !projectId) return [];
     const keys: PaneKey[] = [];

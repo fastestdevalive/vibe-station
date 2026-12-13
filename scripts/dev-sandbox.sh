@@ -362,7 +362,7 @@ case "$CMD" in
     # independently (a $VST/.seeded marker vs. a project-registration check)
     # — neither knows about the other, so switching --seed on a worktree-name
     # whose volume was already seeded in the OTHER mode does not cleanly
-    # swap datasets; it merges/corrupts them (see AGENTS.md's "Docker dev
+    # swap datasets; it merges/corrupts them (see docs/agent-guide/development-sandbox.md's "Docker dev
     # sandboxes" section for specifics). Start with a fresh worktree-name (or
     # `docker volume rm "$VST_SANDBOX_DATA_VOLUME" "$VST_SANDBOX_PROJECTS_VOLUME"`)
     # to actually change an existing sandbox's seed mode.

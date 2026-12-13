@@ -5,7 +5,7 @@
 //! ([`new_session_account`], the `select_account` precedence + spawn-time
 //! validation) and for the only effect of a sign-out
 //! ([`SessionRoutes::halt_sessions_for_account`]: release the runtimes, never
-//! write lifecycle — AGENTS.md "Status indicators" has one lifecycle writer),
+//! write lifecycle — docs/STATUS-INDICATORS.md has one lifecycle writer),
 //! plus the read-only usage twin. The switch planner lives in
 //! `account_sessions/switch.rs`, its hand-over table in `account_sessions/handover.rs`.
 //!

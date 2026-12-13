@@ -15,7 +15,7 @@ export async function fetchWallpaperCatalog(): Promise<WallpaperCatalogResponse>
 }
 
 /**
- * Tolerant parse of the catalog body (AGENTS.md "parse tolerantly", one place):
+ * Tolerant parse of the catalog body (docs/ARCHITECTURE.md "parse tolerantly", one place):
  * a 200 the daemon never meant to send must fail HERE, with a named error, so
  * the consumer's retry budget still applies. Entries without a usable `id` are
  * dropped; anything else is passed through as-is.

@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use vst_types::rest::mobile_auth::CloudflaredBinary;
 
-/// Upper bound on `cloudflared --version` (AGENTS.md "external probes are bounded").
+/// Upper bound on `cloudflared --version` (docs/ARCHITECTURE.md "external probes are bounded").
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// What the stat walk found, before any probe.

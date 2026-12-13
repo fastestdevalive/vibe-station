@@ -3245,7 +3245,7 @@ impl SessionRoutes {
     /// session back up. Branches on restore-argv vs fresh-launch, self-heals a
     /// missing `agentChatId`, and deliberately resets the lifecycle axis to
     /// `working` (mirrors the two-axis lifecycle model — this is a documented
-    /// invariant, see AGENTS.md).
+    /// invariant, see docs/STATUS-INDICATORS.md).
     pub async fn resume_session(&self, id: &str) -> Result<Session, ResumeError> {
         let ctx = find_session_context(&self.store, id)
             .await
@@ -8150,7 +8150,7 @@ fn cleanup_direct_session_data_dir(project_id: &str, session_id: &str) {
 
 /// Serialize a `WorktreeRecord` to the REST wire shape as a JSON map (for the
 /// `worktree:created` broadcast). `mainSessionId` is computed from the
-/// worktree's (already-persisted) sessions — see AGENTS.md's draft-promotion
+/// worktree's (already-persisted) sessions — see docs/API-CONTRACT.md's draft-promotion
 /// note: never serialize the pre-mutation `sessions: []` object.
 fn serialize_worktree_json(
     project_id: &str,

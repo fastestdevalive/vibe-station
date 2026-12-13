@@ -12,7 +12,7 @@ interface ToolsRailColumnProps {
  * Desktop window rail (R1, R5, R92): a 35px head cell (a spacer under the actions chip's toggle) + `FilesLeftRail`.
  * A stable trailing SIBLING of the main column in `Layout`, never a wrapper of the
  * agent `PanelGroup`, so mounting/unmounting it can never remount the agent terminal
- * (AGENTS.md "Terminal"). Layout renders it only while the tools pane is shown. The actions chip (rendered once
+ * (docs/agent-guide/workspace-layout.md "Terminal"). Layout renders it only while the tools pane is shown. The actions chip (rendered once
  * by Layout, absolute top-right) covers the head cell; its toggle is centred on this column.
  */
 export function ToolsRailColumn({ contextId }: ToolsRailColumnProps) {

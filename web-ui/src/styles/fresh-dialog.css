@@ -2,7 +2,7 @@
    Previous sessions dialog and the fallback notice, plus the ResetPendingBar.
    All of them live inside `.agent-pane-slot` (position: relative), so the
    overlay covers only that agent's pane and TerminalPane never remounts
-   (AGENTS.md § Terminal). Values mirror the FreshDialog design frame. */
+   (docs/agent-guide/workspace-layout.md § Terminal). Values mirror the FreshDialog design frame. */
 
 .pane-dialog-host {
   position: absolute;

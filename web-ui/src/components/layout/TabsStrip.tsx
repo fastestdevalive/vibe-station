@@ -86,7 +86,7 @@ interface SortableTabProps {
 /**
  * Drag-reorder wrapper for a single tab.
  *
- * IMPORTANT (AGENTS.md TerminalPane invariant): this wraps the tab *button*
+ * IMPORTANT (docs/agent-guide/workspace-layout.md TerminalPane invariant): this wraps the tab *button*
  * itself — no extra DOM node — and only ever changes `transform`/`transition`
  * CSS via dnd-kit, never React tree position. The tab strip never renders
  * TerminalPane/ChatPane directly (Workspace.tsx renders those once, outside

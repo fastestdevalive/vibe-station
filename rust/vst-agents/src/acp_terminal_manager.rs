@@ -10,7 +10,7 @@
 //! abstraction the arch predicted — `vst-agents`' ACP child processes and tmux
 //! PTYs share one spawn contract), NOT a hand-rolled `tokio::process::Command`.
 //!
-//! Zero CLI-specific logic (AGENTS.md) — identical for every plugin.
+//! Zero CLI-specific logic (docs/PLUGINS.md) — identical for every plugin.
 
 use std::collections::HashMap;
 use std::path::PathBuf;

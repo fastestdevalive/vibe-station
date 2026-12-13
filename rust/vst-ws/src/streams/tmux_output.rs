@@ -11,8 +11,8 @@
 //! (invoked directly with a socket) for the pre-flight checks + option set +
 //! window resize, and portable-pty to spawn `tmux attach-session`.
 //!
-//! The attach/detach semantics here are the subject of Gotcha #6 / AGENTS.md §
-//! Terminal + § WebSocket: killing the PTY (SIGHUP) detaches this client
+//! The attach/detach semantics here are the subject of Gotcha #6 / docs/agent-guide/workspace-layout.md §
+//! Terminal + docs/agent-guide/terminal-runtime.md § WebSocket: killing the PTY (SIGHUP) detaches this client
 //! without touching the underlying tmux session — the session keeps running for
 //! the next attach.
 //!

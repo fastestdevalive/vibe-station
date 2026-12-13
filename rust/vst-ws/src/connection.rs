@@ -5,7 +5,7 @@
 //! #1), the refcounted file/tree watcher maps (Decision 8), and `send()`'s
 //! backpressure coalescing (the socket-cycling fix).
 //!
-//! ## The keyed session lock (Gotcha #1 / AGENTS.md § WebSocket)
+//! ## The keyed session lock (Gotcha #1 / docs/agent-guide/terminal-runtime.md § WebSocket)
 //!
 //! [`WsConnection::with_session_lock`] serializes `session:open`/`session:close`
 //! for the **same `(connection, sessionId)`** pair. It is deliberately a

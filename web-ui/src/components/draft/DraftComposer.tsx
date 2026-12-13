@@ -263,7 +263,7 @@ function DraftComposerInner({
   // ── Worktree-tab join header data (entryPoint "tab"). ─────────────────────
   // The "+" on a worktree's agent tabs creates a draft with the project and
   // worktree already fixed — show them as a read-only join header, not rows.
-  // Live status always resolves `sessionStates[id] ?? x.state` (AGENTS.md).
+  // Live status always resolves `sessionStates[id] ?? x.state` (docs/STATUS-INDICATORS.md).
   const tabWorktree = useServerStore((s) => s.worktrees.find((w) => w.id === session?.worktreeId) ?? null);
   const sessionStates = useWorkspaceStore((s) => s.sessionStates);
   const allSessions = useServerStore((s) => s.sessions);

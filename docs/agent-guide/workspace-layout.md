@@ -26,7 +26,7 @@ This was the root cause of the "double input after fullscreen toggle" bug.
 `Layout.tsx` keeps the terminal in its panel slot. `dockWrapper` uses `regionWrapper` to apply
 `.pane-viewport-fullscreen` (`position: fixed; inset: 0; z-index: 200`). This covers the viewport
 without moving the terminal in the React tree. Classic tools use `fullscreenOverlay`.
-The terminal dock and agent pane fullscreen their existing wrappers.
+The terminal dock and agent pane fullscreen their existing wrappers: never render them in `fullscreenOverlay`, and never render the same pane element from two call sites.
 
 ### What to watch for
 

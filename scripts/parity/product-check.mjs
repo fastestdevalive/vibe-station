@@ -4,7 +4,7 @@
 //   node scripts/parity/product-check.mjs --cli codex|claude --bin <adapter> --out DIR [--port 7198]
 //
 // Starts a throw-away native vst-daemon (rust/target/debug/vst-daemon, built with insecure-no-auth) with an
-// ISOLATED HOME and a free port, per AGENTS.md "Killing processes you started": the daemon PID is captured
+// ISOLATED HOME and a free port, per docs/agent-guide/development-sandbox.md "Killing processes you started": the daemon PID is captured
 // at spawn and that exact PID is killed at the end. The user's daemon (7421) is never touched.
 // Credentials: nothing is copied or read. The harness only points the vendor CLI at its OWN dir through
 // the vendor's documented env var (CODEX_HOME / CLAUDE_CONFIG_DIR), so the host login is used in place.

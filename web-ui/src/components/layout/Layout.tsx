@@ -280,7 +280,7 @@ export function Layout({
   // TerminalPane) must stay at ONE stable React tree position regardless of
   // whether the dock is shown, or toggling the dock (⌘/Ctrl+Shift+Z, the
   // dock's close button) unmounts+remounts the agent pane's terminal — see
-  // AGENTS.md "Terminal — never unmount TerminalPane during UI transitions".
+  // docs/agent-guide/workspace-layout.md "Terminal — never unmount TerminalPane during UI transitions".
   const dockInSplit = showTerminalDock;
   const dockPanelRef = useRef<ImperativePanelHandle>(null);
   useEffect(() => {
@@ -396,7 +396,7 @@ export function Layout({
         {paneHostLayer}
         {isMobile ? globalStatusBar : null}
         {/* LAST child: the whole-window wallpaper paints at z-index:-1 behind every panel.
-            Appending it changes no earlier sibling's tree position (AGENTS.md "Terminal"). */}
+            Appending it changes no earlier sibling's tree position (docs/agent-guide/workspace-layout.md "Terminal"). */}
         <BackgroundMount />
       </div>
       </ToolsFitContext.Provider>
@@ -430,7 +430,7 @@ export function Layout({
 
   // The agent pane and terminal dock both contain a live xterm that must never
   // remount on a fullscreen toggle (a remount kills + recreates the PTY stream
-  // and leaves a ghost — see AGENTS.md). So they always render in their slot;
+  // and leaves a ghost — see docs/agent-guide/workspace-layout.md). So they always render in their slot;
   // fullscreen only swaps the wrapper class to position:fixed (covers the
   // viewport, escaping Panel's overflow:hidden). The tool panel holds no PTY,
   // so it can safely use the duplicate-in-overlay pattern.

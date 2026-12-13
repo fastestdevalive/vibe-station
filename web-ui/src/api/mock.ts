@@ -1200,7 +1200,7 @@ export function createMockApi(seed: MockSeed = {}) {
       emit({ type: "session:updated", sessionId: id, name: s.name, channel: s.channel, draftConfig: cfg });
       // Mirror the daemon: a draft that already lives in a worktree (entryPoint
       // "tab" / existing worktree) returns its `worktreeId` so the caller lands
-      // on `/worktree/:id` (AGENTS.md "Draft promotion" invariant), and the
+      // on `/worktree/:id` (docs/API-CONTRACT.md "Draft promotion" invariant), and the
       // lifecycle leaves "drafting" via a `session:state` broadcast — without
       // it the store copy stays "drafting" and the composer re-renders.
       emit({ type: "session:state", sessionId: id, state: "not_started" });

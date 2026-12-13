@@ -29,7 +29,7 @@
 //!
 //! ## The two session identities (ACP)
 //!
-//! `AGENTS.md` § Agent plugin is the authoritative method table. The
+//! `docs/PLUGINS.md` § Agent plugin is the authoritative method table. The
 //! `identical` / `bridged` / `unavailable` strategy determines which optional
 //! methods a plugin implements:
 //! - `claude` / `opencode` / `agy` — `identical`: implement neither

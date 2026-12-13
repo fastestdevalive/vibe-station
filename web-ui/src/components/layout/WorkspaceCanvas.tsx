@@ -174,7 +174,7 @@ function findTopRightFreeTileId(tiles: TileSpec[], freeRects: Record<string, Fre
  *
  * Per tile it renders a chrome wrapper hosting a <PaneOutlet> that
  * PaneHostLayer (mounted once, unconditionally, by the caller) portals the
- * live pane into — panes are never mounted here (AGENTS.md invariant).
+ * live pane into — panes are never mounted here (docs/agent-guide/workspace-layout.md invariant).
  */
 export function WorkspaceCanvas({
   worktreeId,
@@ -1045,7 +1045,7 @@ export function WorkspaceCanvas({
     // whatever position/size `style` would otherwise give it (free-mode %
     // rect, or tiled-mode flex sizing) via `position: fixed` — same escape-
     // the-container technique as the classic agent/tools/terminal pane
-    // fullscreen (`.pane-viewport-fullscreen`, Layout.tsx/AGENTS.md), which
+    // fullscreen (`.pane-viewport-fullscreen`, Layout.tsx/docs/agent-guide/workspace-layout.md), which
     // works regardless of DOM nesting depth (tiled mode can nest a tile
     // several split levels deep). Every OTHER tile hides via `display: none`
     // (not unmounted — panes stay mounted per the never-unmount invariant,

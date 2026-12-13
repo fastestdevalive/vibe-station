@@ -5,7 +5,7 @@
 //!
 //! The two high-risk invariants are exercised here:
 //! 1. `resume` resets the lifecycle axis to `working` (the two-axis lifecycle
-//!    model — a documented invariant, see AGENTS.md).
+//!    model — a documented invariant, see docs/STATUS-INDICATORS.md).
 //! 2. `reset` archives the old row + appends the replacement in the SAME
 //!    `mutate_project` call (a worktree never has zero live main sessions in
 //!    persisted state), clearing the old row's `isMain`.

@@ -2,7 +2,7 @@
  * xterm font setup. Geist Mono is self-hosted (@fontsource), so the first
  * `term.open()` can happen before the webfont is decoded — xterm would then
  * measure cells with the fallback and keep those metrics. We never `await`
- * before `open()` (AGENTS.md "never unmount TerminalPane" relies on mount
+ * before `open()` (docs/agent-guide/workspace-layout.md "never unmount TerminalPane" relies on mount
  * timing); instead the font is refreshed after it loads.
  */
 import type { Terminal } from "@xterm/xterm";

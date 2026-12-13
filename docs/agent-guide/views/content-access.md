@@ -6,7 +6,7 @@ Evidence revision: `P` = vibe-station@`9082bd73e0f1e648a5e7607ac9877a0e7458e023`
 
 ## Requested path → authorized bytes
 
-- **Ordinary file** — Canonical path under the project or worktree root → `gate_read` → `Gated::InRoot`. A symlink can escape the root after lexical validation. Tree and gutter use `confine_only`. [P/file gate](../../../rust/vst-routes/src/artifact_gate.rs)
+- **Ordinary file** — Canonical path under the project or worktree root → `gate_read` → `Gated::InRoot`. Lexical validation alone would let a symlink escape, so `gate_read` re-checks the canonical target and serves an outside target only as a live artifact row. Tree and gutter use `confine_only`. [P/file gate](../../../rust/vst-routes/src/artifact_gate.rs)
 - **External content** — Scoped `artifactId` → `read_content` and the artifact name/prefix denylist. A workspace-scoped LSP external-peek token resolves from a bounded in-memory map before a prefix check. Both gates check the canonical target. [P/artifact read gate](../../../rust/vst-artifacts/src/maintenance.rs) · [P/LSP route](../../../rust/vst-routes/src/lsp.rs) · [P/LSP manager](../../../rust/vst-lsp/src/manager.rs) · [File previews and content boundaries](../content-preview.md)
 
 ## Authorized bytes → preview

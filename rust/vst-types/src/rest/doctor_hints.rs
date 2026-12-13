@@ -45,7 +45,7 @@ const OPENCODE_WINDOWS: &str = "curl -fsSL https://opencode.ai/install | bash  (
 /// GitHub's official apt repo for `gh` (the distro package is often older than 2.40).
 const GH_LINUX_APT: &str = "sudo mkdir -p -m 755 /etc/apt/keyrings \\\n&& wget -qO- https://cli.github.com/packages/githubcli-archive-keyring.gpg \\\n | sudo tee /etc/apt/keyrings/githubcli-archive-keyring.gpg >/dev/null \\\n&& echo \"deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main\" \\\n | sudo tee /etc/apt/sources.list.d/github-cli.list >/dev/null \\\n&& sudo apt update && sudo apt install gh -y";
 
-const AGY_TEXT: &str = "Install the agy CLI itself — see AGENTS.md or docs/RICH-CHAT-ACP.md";
+const AGY_TEXT: &str = "Install the agy CLI itself — see docs/RICH-CHAT-ACP.md";
 
 static TMUX: HintSpec = HintSpec {
     why: "Required. Every agent runs inside a tmux session.",
@@ -101,7 +101,7 @@ static PLUGIN_OPENCODE: HintSpec = HintSpec {
     fallback_text: None,
 };
 static PLUGIN_AGY: HintSpec = HintSpec {
-    why: "Optional agent CLI. No public installer — see AGENTS.md or docs/RICH-CHAT-ACP.md.",
+    why: "Optional agent CLI. No public installer — see docs/RICH-CHAT-ACP.md.",
     commands: &[],
     docs_url: None,
     action: None,
@@ -460,7 +460,7 @@ mod tests {
         assert_eq!(hint_for("github-auth", "linux"), Some("gh auth login"));
         assert_eq!(
             hint_for("plugin-agy", "linux"),
-            Some("Install the agy CLI itself — see AGENTS.md or docs/RICH-CHAT-ACP.md")
+            Some("Install the agy CLI itself — see docs/RICH-CHAT-ACP.md")
         );
     }
 

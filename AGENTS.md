@@ -6,7 +6,7 @@ Some guides record historical `daemon/src/…` and `cli/…` paths. Check the eq
 
 ## Use this index
 
-When planning or implementing, read the relevant indexed references for each matching When tag; for every feature also read [Architecture](docs/ARCHITECTURE.md#architecture--modular-contained-boring-read-before-adding-any-feature). Choose applicable skills independently or together; if none fits, use the guides and source. If a guide is stale, follow current source and label unchecked findings. Search `docs/` for legacy section headings.
+When planning or implementing, read the relevant indexed references for each matching When tag; for every feature also read [Architecture](docs/ARCHITECTURE.md#architecture--modular-contained-boring-read-before-adding-any-feature). Choose applicable skills independently or together; if none fits, use the guides and source. If a guide is stale, follow current source and label unchecked findings. Code comments citing "AGENTS.md § <heading>" refer to sections now in `docs/`; find them with `rg -n -F '## <heading>' docs`. Tag meanings: [index rules](docs/agent-guide/index-rules.md#tags).
 
 ## Rules
 
@@ -15,10 +15,15 @@ When planning or implementing, read the relevant indexed references for each mat
 - Never remount `TerminalPane` during UI transitions. See [terminal invariant](docs/agent-guide/workspace-layout.md#terminal--never-unmount-terminalpane-during-ui-transitions).
 - Use “Rich Chat” in the UI and `json` in code. See [terminology](docs/RICH-CHAT-ACP.md#ui-terminology--rich-chat-in-the-ui-json-in-the-code).
 - Never add `/api` at CLI call sites; `api_path()` prefixes it. See [CLI contract](docs/API-CONTRACT.md#cli--every-rest-route-lives-under-api-the-cli-must-prefix-every-path-with-it).
-- Never give an HTML preview iframe `allow-scripts` or `allow-same-origin`. See [HTML rendering](docs/agent-guide/content-preview.md#html-rendering--untrusted-html-only-enters-an-iframe-via-htmldocumentbuildhtmlsrcdoc).
+- Never give an HTML preview iframe `allow-scripts` or `allow-same-origin`; untrusted HTML reaches an iframe only through `buildHtmlSrcdoc`. See [HTML rendering](docs/agent-guide/content-preview.md#html-rendering--untrusted-html-only-enters-an-iframe-via-htmldocumentbuildhtmlsrcdoc).
 - tmux delivery never answers approval prompts. See [terminal delivery](docs/agent-guide/terminal-runtime.md#terminal-delivery-safety--scheduled-pastes-into-a-tmux-agent).
-- Follow [architecture](docs/ARCHITECTURE.md#architecture--modular-contained-boring-read-before-adding-any-feature) for ownership, wire types, persistence and vendor credentials; follow the [status matrix](docs/STATUS-INDICATORS.md) when changing status indicators.
-- Follow [sandbox and process safety](docs/agent-guide/development-sandbox.md), including Docker preference, isolated native daemons, and trusted networks for no-auth sandboxes.
+- Stop processes you started by verified PID only, never by name or pattern (`pkill`, `killall`); prefer the Docker sandbox for daemon checks. See [process safety](docs/agent-guide/development-sandbox.md#killing-processes-you-started--by-pid-only-never-by-name).
+- Daemon-spawning tests are gated and guarded, and run only in Docker/CI. See [native-daemon tests](docs/agent-guide/development-sandbox.md#tests-that-start-a-real-binary--dockerci-only-always-behind-the-guard).
+- Update the status matrix in the same commit as any status value, colour, glyph, PR-mapping or bucket change. See [status rule](docs/STATUS-INDICATORS.md#rule-a-status-change-is-a-two-file-change).
+- Mirror Rust REST/WS type changes in `web-ui/src/api/types.ts` in the same commit; keep persisted data backwards-compatible. See [data flow](docs/ARCHITECTURE.md#data-flow--contracts).
+- One writer per state field; CLI-specific logic only in `AgentPlugin`. See [architecture](docs/ARCHITECTURE.md#architecture--modular-contained-boring-read-before-adding-any-feature) and [agent plugin](docs/PLUGINS.md#agent-plugin--all-cli-specific-logic-lives-in-the-plugin-nowhere-else).
+- Never read vendor credential files or keychains, reuse tokens, or edit users' CLI config; keep typed account API keys (the one documented exception) out of responses, logs, argv and `Debug`. See [data flow](docs/ARCHITECTURE.md#data-flow--contracts).
+- Run the no-auth dev sandbox only on trusted networks. See [dev sandboxes](docs/agent-guide/development-sandbox.md#docker-dev-sandboxes--two-different-tools-dont-conflate-them).
 
 ## Knowledge
 
