@@ -1364,15 +1364,15 @@ export function LeftSidebar({
   const globalDraftClear = useGlobalDraftStore((s) => s.clearDraft);
 
   /** Navigate to a draft by id, closing any open plus menu first. */
-  function gotoDraft(id: string) {
+  function gotoDraft(id: string, state?: { newProject: boolean }) {
     setPlusMenu(null);
-    navigate(`/draft/${id}`);
+    navigate(`/draft/${id}`, state ? { state } : undefined);
   }
 
   /** Global "+ Create new agent" → a FRESH Tier 2 draft at /draft/new.
    *  Always resets the slot — "new" should start empty, not re-focus whatever
    *  was left from a previous session (PRD journey 12). */
-  function handleGlobalNewAgent() {
+  function handleGlobalNewAgent(opts?: { newProject: boolean }) {
     if (isMobile) setMobileSidebarOpen(false);
     setDraftError(null);
     void (async () => {
@@ -1383,7 +1383,7 @@ export function LeftSidebar({
           draftConfig: { entryPoint: "global" },
         });
         useServerStore.getState().applySessionCreated(s);
-        gotoDraft(s.id);
+        gotoDraft(s.id, opts);
       } catch (err) {
         setDraftError(err instanceof Error ? err.message : "Couldn't create a new draft. Please try again.");
       }
@@ -1675,7 +1675,7 @@ export function LeftSidebar({
             className="left-sidebar__nav-item"
             aria-label="Create new agent"
             title="Create new agent"
-            onClick={handleGlobalNewAgent}
+            onClick={() => handleGlobalNewAgent()}
           >
             <Plus size={16} aria-hidden />
             {!collapsed ? "Create new agent" : null}
@@ -2170,7 +2170,7 @@ export function LeftSidebar({
                 className="icon-btn sidebar-projects-heading__add"
                 title="New project"
                 aria-label="New project"
-                onClick={handleGlobalNewAgent}
+                onClick={() => handleGlobalNewAgent({ newProject: true })}
               >
                 <FolderPlus size={14} />
               </button>
