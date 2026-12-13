@@ -44,12 +44,20 @@ vi.mock("./ProjectCombobox", () => ({
     projects,
     onAddPath,
     onSelectExisting,
+    onNewName,
   }: {
     projects: Project[];
+    onNewName: (name: string, parentDir: string) => void;
     onAddPath: (path: string) => void;
     onSelectExisting: (p: Project) => void;
   }) => (
     <>
+      <button data-testid="short-name-btn" onClick={() => onNewName("ab", "")}>
+        Short name
+      </button>
+      <button data-testid="good-name-btn" onClick={() => onNewName("fresh-app", "")}>
+        Good name
+      </button>
       <button data-testid="add-path-btn" onClick={() => onAddPath("/tmp/brand-new-dir")}>
         Add directory
       </button>
@@ -365,7 +373,8 @@ describe("DraftComposer new-directory creation", () => {
     const css = readFileSync(resolve(process.cwd(), "src/components/draft/DraftComposer.css"), "utf8");
     const block = /\.draft-composer \.draft-row__label \{([^}]*)\}/.exec(css)?.[1] ?? "";
     expect(block).toMatch(/flex:\s*none/);
-    expect(block).toMatch(/width:\s*84px/);
+    expect(block).toMatch(/width:\s*var\(--draft-label-w\)/);
+    expect(css).toMatch(/--draft-label-w:\s*84px/);
   });
 
   it("`.draft-composer__composer` zeroes the shell's own padding so the draft inset aligns with the rows (R1F-02)", () => {
@@ -1764,6 +1773,50 @@ describe("Phase B3 — draft account picker", () => {
     await waitFor(() => expect(createWorktreeSpy).toHaveBeenCalledTimes(1));
     const body = createWorktreeSpy.mock.calls[0]![0] as { accountId?: string };
     expect(body.accountId).toBe("acc_work");
+  });
+
+  it("keeps Start blocked, also via handleStart, while the new project name is invalid", async () => {
+    const createProject = vi.spyOn(api, "createProject");
+
+    renderTier2();
+    await findChannelSwitch();
+    await typePrompt("do the thing");
+    await act(async () => {
+      screen.getByTestId("short-name-btn").click();
+    });
+
+    expect(screen.getByRole("button", { name: "Start agent" })).toBeDisabled();
+    // The editor's Enter submit skips the disabled button and must be refused too.
+    await act(async () => {
+      screen.getByTestId("start-btn").click();
+    });
+    expect(createProject).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert").textContent).toMatch(/at least 3/);
+  });
+
+  it("reuses the created project when the worktree step fails and Start is retried", async () => {
+    const createProject = vi.spyOn(api, "createProject").mockResolvedValue({ project: tier2Project });
+    const createWorktree = vi
+      .spyOn(api, "createWorktree")
+      .mockRejectedValueOnce(new ApiError(JSON.stringify({ error: "no such base" }), 400));
+
+    renderTier2();
+    await findChannelSwitch();
+    await typePrompt("do the thing");
+    await act(async () => {
+      screen.getByTestId("good-name-btn").click();
+    });
+    await act(async () => {
+      startButton().click();
+    });
+    // The error shows the daemon's sentence, not its JSON body.
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toBe("no such base"));
+    await act(async () => {
+      startButton().click();
+    });
+
+    await waitFor(() => expect(createWorktree).toHaveBeenCalledTimes(2));
+    expect(createProject).toHaveBeenCalledTimes(1);
   });
 
   it("sends no accountId to createWorktree when the draft keeps the default", async () => {

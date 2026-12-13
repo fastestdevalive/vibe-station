@@ -224,11 +224,11 @@
   align-items: center;
   gap: var(--space-3);
   min-height: 40px;
-  padding: 0 14px;
+  padding: var(--space-1) 14px;
 }
 
 .draft-composer .draft-row__label {
-  width: 84px;
+  width: var(--draft-label-w);
   flex: none;
   min-width: 0;
   overflow: visible;
@@ -251,11 +251,63 @@
 
 /* R1F-09: form controls don't inherit the font by default, so row inputs /
    selects and the project-popover search render in the system sans font.
-   Make them inherit the draft pane's mono font (JetBrains Mono). */
+   Make them inherit the draft pane's font. */
 .draft-composer .draft-row__control input,
 .draft-composer .draft-row__control select,
 .draft-composer .draft-popover__search input {
   font-family: inherit;
+}
+
+/* Fields: one width, height and font size; a neutral focus line in place of
+   the browser's blue ring. `outline`, because `ui/Input` sets `border` inline. */
+.draft-composer {
+  --draft-field-w: 260px;
+  --draft-label-w: 84px;
+}
+
+.draft-composer .draft-row__control :is(input, select),
+.draft-composer .draft-row__control .path-ghost-field--field {
+  font-size: var(--font-size-sm);
+}
+
+.draft-composer .draft-row__control .path-ghost-field--field {
+  --path-ghost-h: var(--h-md);
+}
+
+.draft-composer .draft-row__control :is(input, select):focus {
+  outline: var(--border-width) solid var(--chat-accent);
+  outline-offset: calc(-1 * var(--border-width));
+}
+
+.draft-composer .draft-row__control :is(input, select)[aria-invalid="true"] {
+  outline: var(--border-width) solid var(--destructive);
+  outline-offset: calc(-1 * var(--border-width));
+}
+
+.draft-composer__box button:focus-visible {
+  outline: var(--border-width-2) solid var(--chat-accent);
+  outline-offset: 2px;
+}
+
+/* The segmented control clips, so its ring is drawn inside. */
+.draft-composer__box .draft-seg__btn:focus-visible {
+  outline-offset: calc(-1 * var(--border-width-2));
+}
+
+.draft-select {
+  position: relative;
+  display: block;
+  width: var(--draft-field-w);
+  max-width: 100%;
+}
+
+.draft-select__chev {
+  position: absolute;
+  right: var(--space-2);
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--fg-muted);
+  pointer-events: none;
 }
 
 .draft-row__hint {
@@ -264,7 +316,8 @@
 }
 
 .draft-row__msg {
-  padding: 0 14px var(--space-2) 110px;
+  padding: 0 14px var(--space-2)
+    max(calc(14px + var(--draft-label-w) + var(--space-3)), calc(100% - var(--draft-field-w) - 14px));
   font-size: var(--font-size-xs);
   color: var(--fg-muted);
 }
@@ -273,9 +326,23 @@
    worktree row gets its own top padding and a bottom divider, so it reads as a
    separate band (W6 .note) instead of touching the divider above and merging
    into the row below. */
+/* Sentences (not field errors) span the row instead of the field column. */
+.draft-composer .draft-row__msg--wide {
+  padding-left: 14px;
+  text-align: right;
+}
+
 .draft-row__note {
   padding-top: var(--space-2);
   border-bottom: 1px solid var(--border-subtle);
+}
+
+/* Wrap a long path at its separators, not mid-name. */
+.draft-composer .new-agent__will-create-path {
+  display: inline-block;
+  max-width: 100%;
+  word-break: normal;
+  overflow-wrap: anywhere;
 }
 
 .draft-row__icon-btn {
@@ -375,7 +442,8 @@
 }
 
 .draft-seg__btn {
-  padding: 3px 10px;
+  height: calc(var(--h-md) - 2 * var(--border-width));
+  padding: 0 10px;
   font-size: var(--font-size-sm);
   background: none;
   border: 0;
@@ -716,12 +784,8 @@
 }
 
 @media (max-width: 480px) {
-  .draft-composer .draft-row__label {
-    width: 64px;
-  }
-
-  .draft-row__msg {
-    padding-left: 90px;
+  .draft-composer {
+    --draft-label-w: 64px;
   }
 }
 
@@ -836,6 +900,19 @@
 /* ── Phone scale (≤640px): prompt 16px (iOS no-zoom floor), title 16px,
    44px controls, agent picker icon-only, composer anchored at the top. ───── */
 @media (max-width: 640px) {
+  .draft-composer .draft-switch,
+  .draft-composer .draft-row__link,
+  .draft-composer .draft-row__icon-btn {
+    min-height: var(--h-touch);
+    min-width: var(--h-touch);
+    justify-content: flex-end;
+  }
+
+  .draft-composer .draft-row__control :is(input, select),
+  .draft-composer .draft-row__control .path-ghost-field--field {
+    font-size: var(--fs-input);
+  }
+
   /* 8px gutters, like the chat footer, + the slot border (the box matches the chat composer's width). */
   .draft-composer__body,
   .draft-composer--short .draft-composer__body {
