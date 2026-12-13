@@ -1,0 +1,82 @@
+# Workspace layout
+
+[Agent / Coding Guidelines](../../AGENTS.md)
+
+---
+
+## Terminal — never unmount TerminalPane during UI transitions
+
+Read [Terminal dock and reaping](../STATUS-INDICATORS.md#terminal-dock-and-reaping) before changing dock visibility, exit handling or shell creation.
+
+**Files:** `web-ui/src/components/layout/Layout.tsx` · `web-ui/src/components/layout/PaneHostLayer.tsx`
+
+### The invariant
+
+`TerminalPane` must stay at the **same React tree position** for the entire lifetime of a worktree session. Any React tree-position change (different parent path, different branch of a conditional) causes an unmount + remount, which:
+
+1. Sends `session:close` to the daemon → kills the current PTY stream.
+2. Mounts fresh → sends `session:open` → daemon creates a **new** stream.
+3. The old stream is not always cleaned up synchronously; it can linger and keep emitting output.
+4. Result: one extra ghost stream per remount. Input echoes N+1 times after N remounts.
+
+This was the root cause of the "double input after fullscreen toggle" bug.
+
+### How fullscreen is implemented (correct approach)
+
+`Layout.tsx` keeps the terminal in its panel slot. `dockWrapper` uses `regionWrapper` to apply
+`.pane-viewport-fullscreen` (`position: fixed; inset: 0; z-index: 200`). This covers the viewport
+without moving the terminal in the React tree. Classic tools use `fullscreenOverlay`.
+The terminal dock and agent pane fullscreen their existing wrappers.
+
+### What to watch for
+
+- **Conditional tree branches:** if terminal appears in two different `if/else` arms at different depths, React will remount it on the branch switch. Use a single render site with prop/style changes instead.
+- **Portal traps:** keep the same React render site and portal target node. Switching between inline rendering and a portal, or changing the portal target, remounts its children. See `PaneHostLayer.tsx`.
+- **Fullscreen visibility:** keep the terminal rendering in its panel slot while fullscreen is active.
+- **`key` prop changes:** changing the `key` on a container that wraps `TerminalPane` forces an unmount. Never derive `key` from `paneFullscreen`.
+
+---
+
+## Tools rail — a stable sibling of the main column, never a wrapper
+
+**Files:** `web-ui/src/components/layout/Layout.tsx` · `ToolsRailColumn.tsx`
+
+`ToolsRailColumn` is a trailing child of `#workspace-layout` (phones: each `ToolPanel` carries its own
+vertical rail instead). It must stay a *sibling* of the main column: wrapping or reparenting
+`topRow`/the agent `PanelGroup` changes its tree path and remounts `TerminalPane` (see "Terminal" above).
+It renders only while the tools pane is shown (`showRail`), and Layout marks that with `data-rail` on
+`#workspace-layout`. Its head cell is an empty 35px spacer under the actions chip's toggle (below).
+`Layout.test.tsx` asserts `agentChildMounts === 1` across hide/show, orientation and fullscreen; keep it
+green. Both `Layout` returns sit under the same `TopActionsProvider` with `#workspace-layout` at child index 1
+**and `paneHostLayer` at index 3** (the dashboard return holds a `{null}` in the regions return's
+`fullscreenOverlay` slot) so `div.app-shell`/the sidebar and every live agent/terminal pane do not remount on
+dashboard <-> worktree navigation; keep a test (`Layout.test.tsx`) if you add a child before `paneHostLayer`.
+
+---
+
+## Search / "..." / toggle chip — one stable box, hosts only reserve its width
+
+**Files:** `web-ui/src/context/TopActionsContext.tsx` · `components/layout/TopActionsSlot.tsx` · `Layout.tsx` · `styles/workspace.css` (`.top-actions-anchor`, `.top-bar-floating-actions`, `.actions-host__reserve`)
+
+The chip renders exactly once: `Layout` renders `<TopActionsOwner zones>` as the LAST child of
+`#workspace-layout`, an absolute top-right box (`main`'s chrome: `--bg-elevated`, 1px left border, 6px
+bottom-left radius, soft shadow) that is never re-parented, so it never remounts, moves or hides during
+tools / rail / list transitions (hidden only by `#workspace-layout[data-pane-fullscreen]`). Do not portal
+it into rows, do not add transition holds (visibility/opacity timers, `data-*-transition` attributes) and
+do not measure it: portaling it into rows remounted it on every host change, and the transition hold that hid that was the flicker.
+
+Panes mount `ActionsHost`/`ToolActionsHost`/`ModeHeaderActionsHost` in their top row. The registry picks
+the ONE row under the chip (`reserveHost()`), whose empty `.actions-host__reserve` span takes the chip's
+width from tokens (`--top-actions-w` = 105px, three buttons: Search, "...", toggle; minus the rail's 36px under `[data-rail]`, plus the offline
+pill). Pane controls (layout toggle, Fullscreen) portal into the host's pane span by scope; on phones an
+open side-by-side list's header carries them (`listHostsPane`). A new tool tab must mount a
+`ToolActionsHost` in its header bar; a new top-row item must stay left of the reserve. The "..." menu is
+portaled to `usePortalRoot()` (`position: fixed`) because host rows clip overflow.
+
+The chip is an overlay: anything that ends up at the top-right of `#workspace-layout` is under it unless its row reserves. **New header row** that can be the window's top-right row: put the `actions-row` class on it and mount `ToolActionsHost`/`ActionsHost` as its LAST item, in a zone listed in Layout's `zones` (a new pane kind = a new `GroupZone` + `HOST_PRIORITY` entry). Without a host its right end silently slides under the chip. **New button in the chip:** add it in `WorkspaceActions` AND bump the button count in `--top-actions-w` (`workspace.css`) and `CHIP_W` (`anchorCss.test.ts`), and re-check `FILES_LEFT_PANE_MIN_WIDTH_DESKTOP` (`lib/layoutSizes.ts`; `anchorCss.test.ts` fails if the open list's header no longer fits beside the chip's reserve); the count test in `WorkspaceActions.test.tsx` fails until you do. **New tool tab:** mount a `ToolActionsHost` in its header bar (or rely on `ToolPanel`'s host bar). **Docked lists:** the Files list AND the VCS commit list use the one `DockedListLayout` (`components/layout/`: right dock, left-edge handle, persisted size per `sizeKey`: Files keeps its own fields, VCS uses `sizeKey="vcs"` in `listSizeByContext`; phone clamps; phones dock it beside the content exactly like Files, never full-width); a new docked list reuses it (never a second resize/clamp copy) and its header mounts `ModeHeaderActionsHost` (`ListHeaderMode`; `ToolPanel` derives `isPanelOpen`/`filesMode` for it). Shared sizes: `--pane-row-h`/`--tools-toggle-size`/`--tools-rail-col-w` on `.app-shell`, mirrored in `lib/layoutSizes.ts` (`DockedListLayout` is the one owner of the list size var `--list-pane-w/h`); phone breakpoint `MOBILE_QUERY`. **Chat options is NOT in the chip:** `components/chat-options/ChatOptionsButton` (text size, Terminal <-> Rich Chat switch, Previous sessions) sits inside the agent pane and acts on THAT pane's `sessionId` — Rich Chat: immediately left of the in-chat Find button (`.chat-font-overlay`, `ChatPane`); Terminal agent: immediately right of the Schedule button (`AgentPaneSlot` header). Being in the pane it stays visible in pane fullscreen, so `PaneTools` carries no copy; never add it back to the chip (width/`CHIP_W`/`FILES_LEFT_PANE_MIN_WIDTH_DESKTOP` are for three buttons). Never render a second toggle; `HOST_PRIORITY` ranks competing hosts.
+
+---
+
+## Dashboard layout pref
+
+`rust/vst-daemon/src/dashboard_layout/` (`DashboardLayoutHandle`) is the single writer of `shared_prefs` key `dashboardLayout`: every PUT runs a locked read-merge-prune against `StoreHandle::worktree_id_set()`, and `spawn_worktree_deleted_subscriber()` prunes deleted worktrees (GC writes carry `clientId: null`). On the client, `dashboardLayoutStore` + `useDashboardLayoutSync` (mounted once in `Workspace.tsx` and `gallery/main.tsx`) is the single source for both `dashboardLayout` and `dashboardGrouping`.

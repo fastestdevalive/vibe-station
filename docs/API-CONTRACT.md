@@ -1,5 +1,7 @@
 # vibe-station — API Contract
 
+[Agent / Coding Guidelines](../AGENTS.md)
+
 > Complete surface area: CLI commands, REST endpoints, WebSocket events. Brief by design — exact request/response types live in `apps/cli/src/types.ts` once implemented.
 
 ---
@@ -378,3 +380,70 @@ Coalescing: server debounces rapid changes (~200ms) so 5 saves in a burst → 1 
 | Draft prompt | `draftPrompt` (REST, camelCase; `draft_prompt` in stored records) is **draft-form** text: it may contain `{@kind ["id","label"]}` mention tokens and `{/skill}` tokens exactly as typed in the composer. It is converted to plain text + `mentions` (wire form) only when the draft is started (`POST /sessions/:id/start`); consumers other than the web UI composer must not treat it as plain prompt text. |
 | User-message text (skill grammar) | Every user-authored message string a client sends — chat `message` (`POST /sessions/:id/chat`, `/send` `data`, queue `resubmit`), session/worktree/project create `prompt`, scheduled-message text, and the prompt a draft is started with (`draftPrompt`-derived) — is in **skill grammar** ("wire text"): in plain text `\` -> `\\` and `{` -> `\{`, plus `{/name args}` skill tokens. The daemon converts it to plain agent-facing text **exactly once, at the point of delivery to the agent** (Rich Chat turn run, including instant and queued-head steer; tmux/pty launch prompts; `/send` to a terminal). Rich Chat resolves skill tokens against the catalog; terminal deliveries have no skill directive, so they flatten each `{/name args}` token to `/name args` exactly as Rich Chat does for an unresolved token; stored, echoed, queued and edit-returned text stays in wire form, which clients re-hydrate with `fromWire`/`parseSkillSegments`. Raw senders (old CLIs, old mobile versions, ad-hoc scripts) that send unescaped text get any `\\` / `\{` sequences in it un-escaped (a lone `\d` is unchanged); the `vst` CLI escapes its own `--prompt`/`--file`/`send` text (including `POST /sessions/:id/reset` `prompt`, which is wire form; `handoffText` there is PLAIN text and is escaped by the daemon when it joins the new session's prompt). The `carry=transcript` export un-escapes user rows to plain text for the agent that reads it. Version skew: a new CLI against an old daemon shows the agent `\\` / `\{` (the old daemon does not un-escape); an old CLI against a new daemon only has literal `\\` / `\{` sequences collapsed. Daemon-generated text that enters the same pipeline (notice turns, handoff instruction/summary) is escaped by the daemon before it is enqueued. |
 | Auth | None in v1. v1.1 adds `Authorization: Bearer <token>` on REST + token on WS handshake. |
+
+---
+
+## CLI — every REST route lives under `/api`; the CLI must prefix every path with it
+
+**Files:** `rust/vst-daemon/src/server.rs` (`.nest("/api", api)`) · `rust/vst-cli/src/client.rs` (`api_path`)
+
+### The invariant
+
+The daemon mounts REST routes under `/api`. Protocol and bootstrap endpoints such as
+`/health`, `/mobile-auth`, `/ws` and `/continue` stay at the root. An unmatched root GET
+can return SPA HTML with status 200. Without a UI, the fallback returns 404.
+
+This bit us for real: every `vst-cli` call site built its request path root-relative (`"/sessions"`,
+`"/worktrees"`, …) with no `/api` prefix anywhere, so every CLI command — including `vst session create` and
+`vst worktree create`, which is literally how an agent following `skill/SKILL.md` spawns a subagent — silently
+200'd against the SPA HTML instead of hitting its route. Worse, `client.rs`'s old response parsing swallowed
+the real "this isn't JSON" error and replaced it with `serde_json::from_value(Value::Null)`, which then failed
+with the misleading `invalid type: null, expected a sequence` — nothing in that message points at routing, so
+an agent hitting it reasonably (but wrongly) suspects DB/daemon corruption instead. `vst doctor`/`vst status`
+still reported "Daemon is running" throughout, because `/health` is one of the root routes that *does*
+work, masking the outage from the one diagnostic an agent would naturally reach for.
+
+The fix: `client.rs` has a single `api_path()` helper that every `daemon_request*` call routes through, which
+prefixes `/api` onto anything except `ROOT_PATHS` (`/health`, `/mobile-auth`, `/ws` — three, not the daemon's
+four root routes above, since the CLI itself never requests `/continue`; it's browser-opened only).
+**Do not add `/api` at individual call sites** —
+if a new CLI command needs a new route, add the route under `.nest("/api", ...)` in `server.rs` as usual and
+call it root-relative from the CLI; `api_path()` handles the prefix.
+
+### What to watch for
+
+- **A non-2xx-looking response that still parses as valid JSON `null` is not proof of success.** If you ever
+  need to loosen `client.rs`'s JSON-parse error again (e.g. to special-case another status code), keep it
+  narrow — the whole point of surfacing the real parse error (status + content-type + body snippet) is so a
+  routing/prefix mismatch like this one fails loudly instead of masquerading as a deserialization bug three
+  layers away from the actual cause.
+- **Mock servers in `vst-cli/tests/*.rs` must mount their routes under `/api/...`** to match what
+  `daemon_request_with_base` actually requests (except `/health`, which stays at root) — a contract test with
+  an unprefixed mock route will pass while encoding the wrong convention, which is exactly how this shipped
+  undetected.
+- **`vst doctor`/`preflight()` only prove `/health` works**, not that the rest of the API is reachable. Don't
+  treat "daemon is running" as evidence that `vst session create`/`vst worktree create`/etc. will work.
+
+---
+
+## Draft promotion (`POST /sessions/:id/start`) — the HTTP response must be self-sufficient, not just the WS broadcast
+
+**Files:** `rust/vst-routes/src/sessions.rs` (the `/sessions/:id/start` handler) · `web-ui/src/components/draft/DraftComposer.tsx`
+
+### The invariant
+
+When a draft is promoted to a live session, the web-ui navigates off the **HTTP response** of `startDraft` synchronously — it does not, and must not have to, wait for the corresponding `worktree:created`/`session:updated` WS broadcasts to be processed first. Those broadcasts exist for OTHER connected clients (other tabs, other devices); the client that made the request already has a perfectly good response to use immediately.
+
+Two bugs shipped from forgetting this:
+
+- The brand-new-worktree branch's response only ever included `worktreeId`, not the worktree record itself. The caller had no way to register the worktree in its own store without waiting on the `worktree:created` broadcast — which could lose the race against the client's own navigation (reconnect, event ordering), leaving the pane blank until a manual refresh re-fetched everything over REST.
+- The already-existing-worktree branch (entryPoint `"tab"`, or `"worktree"` + `worktreeChoice: "existing"`) didn't return `worktreeId` in its response AT ALL. The caller saw `worktreeId: undefined` and fell through to the direct-session `/session/:id` route instead of `/worktree/:id`, even though the session was now living inside a worktree.
+
+Return the worktree ID and record for a new worktree, only the ID for an existing worktree,
+and neither for a direct start. `DraftComposer.tsx` applies the response before navigating.
+See [first-turn ownership](agent-guide/views/session-start.md#start-response--live-pane).
+
+### What to watch for
+
+- **A new `/start`-like promotion path:** if the client needs to know about a worktree/session/anything-else right after the call succeeds, put it in the response body — don't make the client wait on a WS broadcast for data the server already has in hand while building the reply.
+- **`serializeWorktree(projectId, worktree)` needs the worktree's REAL `sessions` array to compute `mainSessionId` correctly.** The brand-new-worktree branch builds its `WorktreeRecord` with `sessions: []` (via `buildSessions: () => []`) and only attaches the real session afterward via `mutateProject` — serializing the original (still-empty) object gives `mainSessionId: null` in both the HTTP response and the `worktree:created` broadcast. Serialize `{ ...worktree, sessions: [theRealSession] }`, not the pre-mutation object.
