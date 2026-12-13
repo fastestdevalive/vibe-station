@@ -1,5 +1,7 @@
 # Release notes format
 
+[Agent / Coding Guidelines](../AGENTS.md#sdlc-processes)
+
 Each release has a hand-curated notes file at `.github/release-notes/<tag>.md`
 (for example `v0.0.1-beta.md`). `release.yml` publishes it as the GitHub Release body. If the file for
 a tag does not exist, the workflow falls back to GitHub's auto-generated notes (a flat PR list).

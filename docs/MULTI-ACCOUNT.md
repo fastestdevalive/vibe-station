@@ -1,5 +1,7 @@
 # Multi-account — the mental map
 
+[Agent / Coding Guidelines](../AGENTS.md)
+
 Status: implemented + Add-account directory rework (plan 02). Boards: https://claude.ai/artifact/9Z37b7rzze2umRv1KnR4LD
 Scope: all supported CLIs ship together; there is no later phase.
 
@@ -20,7 +22,7 @@ Scope: all supported CLIs ship together; there is no later phase.
    - *Rejected:* permanently symlinking every account's history into one shared root (supermux's default, with an `isolated` opt-out). It makes switching trivial but mixes work and personal chats in one folder.
 7. **A signed-out account stops its sessions.** No silent fallback to another login.
 8. **Shown only when it matters:** badge, composer label and footer name appear only for a CLI with more than one account.
-9. **API keys** (typed once) live in a daemon-owned 0600 file beside the account's managed folder (`~/.vibe-station/accounts/<cli>/<id>.key`). An API-key account asks for no folder (its managed folder is still created and isolated), so a key never sits in a user-chosen folder. Injected as env at launch, never returned by the API, never logged. This is a stated exception to "no credentials" and must be added to `AGENTS.md` in the same commit.
+9. **API keys** (typed once) live in a daemon-owned 0600 file beside the account's managed folder (`~/.vibe-station/accounts/<cli>/<id>.key`). An API-key account asks for no folder (its managed folder is still created and isolated), so a key never sits in a user-chosen folder. Injected as env at launch, never returned by the API, never logged. The project-wide exception lives in [Agent / Coding Guidelines](../AGENTS.md#rules).
 
 10. **Labels follow supermux / nodeterm.** `label` is optional and editable. Display name = label, else the email the CLI reports (read through the vendor's own command, never from credential files), else the folder's own name, else the id; the System login is always "System login" unless renamed. The Add dialog prefills the name with the email; Rename lives in Settings. The email is always shown as secondary text beside a custom label, so a name can't hide which login it is. Labels are unique per CLI; the same email twice is rejected by the duplicate check.
 
@@ -162,3 +164,49 @@ no account value (email/plan) is recorded here. Binaries present locally: `claud
 
 - **Routes with no web-UI caller.** `POST /api/accounts/sign-in`, `POST /api/accounts/sign-in/:attemptId/finish` and `DELETE /api/accounts/sign-in/:attemptId` (terminal-first sign-in, the original design) are kept for non-UI clients such as a mobile app or the CLI. The web UI signs in through the copyable steps plus `POST /api/accounts/:cli/:id/refresh`, and re-signs-in through `POST /api/accounts/:cli/:id/sign-in`. Removing the three routes is a safe follow-up if no other client adopts them.
 - **Pending rows and daemon restarts.** On boot the daemon drops pending rows of CLIs that cannot verify identity (pi, omp), because nothing could ever confirm them; an add interrupted by a restart must be redone. Rows of CLIs that can verify are kept and confirmed by "Check again".
+
+---
+
+## Accounts — `vst-accounts` is the single writer; spawn env goes through `merge_account_env`
+
+**Files:** `rust/vst-accounts/src/*` · `rust/vst-routes/src/account_sessions.rs` (+ `account_sessions/{handover,switch}.rs`) · `rust/vst-agents/src/account_env.rs` · `rust/vst-daemon/src/{accounts_wiring,account_routes,account_signin,account_errors}.rs`
+
+- **One owner per fact (R4):** the registry file, folders, shared-entry symlinks, API-key files, labels, sign-in
+  attempts and the "limited" state live only in `vst-accounts::AccountsHandle`; limits state only in
+  `vst-harness-limits`. Per-CLI account facts are `AgentPlugin` methods ([Current plugin methods](PLUGINS.md#current-plugin-methods)) — nothing outside a plugin
+  file names a harness.
+- **One env application:** `merge_account_env` is the only function that turns an account into process env. It runs
+  at the three terminal spawn sites (resume, restore/toggle, fresh) and the ACP connection, and a typed `Err`
+  means "do NOT spawn" (no silent fallback, R7). The limits probe applies `plugin.account_env` through
+  `AccountsHandle::locate` (a signed-out account must stay probe-able).
+- **One vocabulary, one drawing component:** the UI draws an account only through `AccountChip`, and account words
+  come only from `ACCOUNT_WORDS` ("Signed out", "Sign in", "Waiting for sign-in", "Not verified"); daemon messages use
+  the same words. Do not reintroduce the old wording (see [The rules in one screen](#the-rules-in-one-screen)).
+- **Sign-in steps come from `account.signIn`, System login included;** a terminal opens only on request.
+- **Claude's conversation file is located by chat id** (`find_claude_conversation`), never by a re-derived slug.
+- **tmux launches never carry the API key in the env map** (tmux would put it in argv):
+  `account_sessions::tmux_key_safe_launch` makes the pane read it from the account's 0600 key file.
+- **Account switch = `reset_session` + `accountId`**, ONE path (Decision 7): the replacement gets a new session id,
+  the hand-over is native where the plugin supports it, a transcript otherwise, and a Rich Chat switch always
+  writes a break marker.
+- **Sign-out is decided ONLY by the identity command** (`signed_in == Some(false)`), never by a limits read. A
+  non-System account's sessions have their runtime released by `halt_sessions_for_account` — **no lifecycle write**
+  (the 1 s poller owns that axis), so `docs/STATUS-INDICATORS.md` needs NO change: the signed-out banner derives
+  from `account.auth` + `session.accountId`. The System login is never auto-halted.
+- **Sign-in** runs in a normal Terminal session (login line pasted, exit == done); completion runs the identity
+  command, never scrapes the pane. Re-sign-in of an existing signed-out account keeps the same account id.
+- **The spawn-time lookup (`AccountPort::resolve`) is for spawn only;** sign-in, identity, `/refresh` and limits
+  probes use `AccountsHandle::locate`, which ignores `auth`/`pending`.
+- **An account is a directory.** Created folders (`createdByUs`) live at `<accounts root>/<cli>/<id>`; a chosen folder
+  is referenced, never created or linked into. Remove deletes a created folder (guarded by `folders::is_managed_dir`,
+  symlinks unlinked, never followed) and its key file; for a chosen folder it only forgets the record (`folderDeleted:false`).
+- **Unset on every launch path:** `account_unset_argv` wraps the argv in `/usr/bin/env -u …` at every terminal spawn
+  (tmux and direct PTY, restore and fresh), the ACP connection wraps its command, and the identity run / limits probe
+  remove the same vars with `env_remove`. A tmux or PTY child inherits the daemon/server env, so a map entry alone cannot unset.
+- **Background identity never un-pends an unverifiable row** (pi/omp): only `POST /accounts/:cli/:id/refresh`
+  (`confirm_pending`) finishes it. Limits, boot and restart triggers un-pend only on `signed_in == Some(true)`, and
+  `probe_targets` / `on_limits_updated` skip pending rows.
+- **Hand-over never clobbers:** `vst_accounts::handover::apply` replaces an existing target only when it is a byte prefix
+  of the source (an earlier copy of the same append-only chat); never loosen this to a length or mtime check.
+- **One display-name rule in the UI:** `accountName()` is the only one; `SwitchAccountMenu` places itself (portal,
+  fixed); do not add per-mount CSS positioning.
