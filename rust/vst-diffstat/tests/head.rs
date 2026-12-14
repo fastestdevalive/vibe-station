@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::sync::broadcast::Receiver;
@@ -385,5 +385,160 @@ async fn base_moved_by_successful_fetch_emits_one_event() {
     // A later compute with nothing moved and the fetch now spaced out: silence.
     tick(&poller).await;
     assert!(head_events(&mut rx).is_empty());
+    handle.abort();
+}
+
+/// A checkout whose worktree is based on `feature-a`, with `main` as default.
+async fn stacked_store() -> (tempfile::TempDir, StoreHandle, Paths) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = StoreHandle::open(dir.path().join("test.db")).expect("store");
+    let mut record = project("p1", "wt-1");
+    record.worktrees[0].base_branch = "origin/feature-a".into();
+    store.add_project(record).await.expect("add project");
+    let paths = Paths::with_home(dir.path().join("home"));
+    (dir, store, paths)
+}
+
+fn recording_fetch(ok_for: &'static str) -> (FetchFn, Arc<Mutex<Vec<String>>>) {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    let fetch: FetchFn = Arc::new(move |_repo: String, branch: String| {
+        let ok = branch == ok_for;
+        log.lock().unwrap().push(branch);
+        Box::pin(async move { ok }) as BoxFuture<'static, bool>
+    });
+    (fetch, seen)
+}
+
+#[tokio::test(start_paused = true)]
+async fn default_branch_is_fetched_only_when_it_differs_from_the_base() {
+    // Base == default: one fetch.
+    let (_dir, store, paths) = seed_store().await;
+    let _wt = write_checkout(&paths, &sha('a'), &sha('b'));
+    let (fetch, seen) = recording_fetch("main");
+    let poller = build(store, Broadcaster::new(256), paths, ok_compute(), fetch);
+    let handle = poller.clone().start();
+    settle().await;
+    tick(&poller).await;
+    assert_eq!(*seen.lock().unwrap(), vec!["main".to_string()]);
+    handle.abort();
+
+    // Stacked base: both, once each; the failing base does not delay the
+    // default and the default's success does not reset the base backoff.
+    let (_dir, store, paths) = stacked_store().await;
+    let _wt = write_checkout(&paths, &sha('a'), &sha('b'));
+    let (fetch, seen) = recording_fetch("main");
+    let poller = build(store, Broadcaster::new(256), paths, ok_compute(), fetch);
+    let handle = poller.clone().start();
+    settle().await;
+    tick(&poller).await;
+    let mut first = seen.lock().unwrap().clone();
+    first.sort();
+    assert_eq!(first, vec!["feature-a".to_string(), "main".to_string()]);
+    for _ in 0..8 {
+        tick(&poller).await;
+    }
+    let all = seen.lock().unwrap().clone();
+    assert!(all.iter().filter(|b| *b == "feature-a").count() >= 2);
+    assert_eq!(all.iter().filter(|b| *b == "main").count(), 1);
+    handle.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn moved_default_tip_announces_with_an_unchanged_payload() {
+    let (_dir, store, paths) = stacked_store().await;
+    let wt = write_checkout(&paths, &sha('a'), &sha('b'));
+    write_ref(&wt, "refs/remotes/origin/feature-a", &sha('f'));
+    let broadcaster = Broadcaster::new(256);
+    let mut rx = broadcaster.subscribe();
+    let poller = build(store, broadcaster, paths, ok_compute(), inert_fetch());
+    let handle = poller.clone().start();
+    settle().await;
+
+    tick(&poller).await;
+    let first = head_events(&mut rx);
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].1.as_deref(), Some(sha('f').as_str()));
+
+    write_ref(&wt, "refs/remotes/origin/main", &sha('d'));
+    tick(&poller).await;
+    let second = head_events(&mut rx);
+    assert_eq!(second.len(), 1, "default tip moved: {second:?}");
+    assert_eq!(second[0].0, first[0].0);
+    assert_eq!(second[0].1, first[0].1);
+    assert!(second[0].2 > first[0].2);
+    handle.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn worktrees_of_one_repo_share_the_default_fetch_and_all_announce() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = StoreHandle::open(dir.path().join("test.db")).expect("store");
+    let mut record = project("p1", "wt-1");
+    record.worktrees[0].base_branch = "feature-a".into();
+    let mut second = record.worktrees[0].clone();
+    second.id = "wt-2".into();
+    second.sessions = vec![session("wt-2-s1", "wt-2", "p1")];
+    record.worktrees.push(second);
+    store.add_project(record).await.expect("add project");
+    let paths = Paths::with_home(dir.path().join("home"));
+    let wt1 = write_checkout(&paths, &sha('a'), &sha('b'));
+    let wt2 = paths.worktree_path("p1", "wt-2");
+    for sub in ["refs/heads", "refs/remotes/origin"] {
+        std::fs::create_dir_all(wt2.join(".git").join(sub)).unwrap();
+    }
+    std::fs::write(wt2.join(".git/HEAD"), "ref: refs/heads/feat\n").unwrap();
+    write_ref(&wt2, "refs/heads/feat", &sha('a'));
+    write_ref(&wt2, "refs/remotes/origin/main", &sha('b'));
+
+    // The default fetch parks until both worktrees have been observed, then
+    // moves the default tip in both fake checkouts.
+    let release = Arc::new(Notify::new());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let fetch: FetchFn = {
+        let (release, seen) = (release.clone(), seen.clone());
+        let checkouts = [wt1, wt2];
+        Arc::new(move |_repo: String, branch: String| {
+            seen.lock().unwrap().push(branch.clone());
+            let (release, checkouts) = (release.clone(), checkouts.clone());
+            Box::pin(async move {
+                if branch != "main" {
+                    return false;
+                }
+                release.notified().await;
+                for wt in &checkouts {
+                    write_ref(wt, "refs/remotes/origin/main", &sha('d'));
+                }
+                true
+            }) as BoxFuture<'static, bool>
+        })
+    };
+    let broadcaster = Broadcaster::new(256);
+    let mut rx = broadcaster.subscribe();
+    let poller = build(store.clone(), broadcaster, paths, ok_compute(), fetch);
+    let handle = poller.clone().start();
+    settle().await;
+    poller.mark_dirty("wt-2");
+    tick(&poller).await;
+    let mains =
+        |seen: &Mutex<Vec<String>>| seen.lock().unwrap().iter().filter(|b| *b == "main").count();
+    assert_eq!(head_events(&mut rx).len(), 2, "one first observation each");
+    assert_eq!(mains(&seen), 1, "one fetch for both worktrees");
+
+    release.notify_one();
+    settle().await;
+    assert_eq!(head_events(&mut rx).len(), 2, "both announce the moved tip");
+
+    // A changed default has its own, immediately due schedule.
+    store
+        .mutate_project("p1", |p| {
+            p.default_branch = Some("trunk".into());
+            Ok(p.clone())
+        })
+        .await
+        .expect("mutate");
+    poller.snapshot().await;
+    tick(&poller).await;
+    assert!(seen.lock().unwrap().iter().any(|b| b == "trunk"));
     handle.abort();
 }

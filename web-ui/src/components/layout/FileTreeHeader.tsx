@@ -1,4 +1,5 @@
-import type { DiffScope } from "@/api/types";
+import type { CompareBase, DiffScope } from "@/api/types";
+import { useFilesCompareBase } from "@/hooks/useDefaultCompare";
 import { useServerStore } from "@/hooks/useServerStore";
 import { useWorkspaceStore } from "@/hooks/useStore";
 import { RailHeader } from "@/components/layout/RailHeader";
@@ -13,6 +14,14 @@ interface FileTreeHeaderProps {
    *  itself still shows: a direct session's git status is always "local",
    *  so there's nothing to pick, just something to view. */
   isProject?: boolean;
+}
+
+/** One "Compare against" menu entry. */
+interface CompareOption {
+  key: "local" | CompareBase;
+  scope: "local" | "branch";
+  base: CompareBase;
+  label: string;
 }
 
 /**
@@ -85,8 +94,20 @@ export function FileTreeHeader({ contextId, isProject = false }: FileTreeHeaderP
     }
   }
 
+  const setCompareBaseForWorktree = useWorkspaceStore((s) => s.setCompareBaseForWorktree);
+  const { defaultBranch, compareBase } = useFilesCompareBase(contextId, isProject ? "project" : "worktree");
+
   // The compare-base label reads the worktree's real base branch ("vs main"); project scope has none.
   const baseBranch = useServerStore((s) => (contextId ? s.worktrees.find((w) => w.id === contextId)?.baseBranch : undefined)) || "main";
+
+  const compareOptions: CompareOption[] = [
+    { key: "local", scope: "local", base: "base", label: "vs HEAD" },
+    { key: "base", scope: "branch", base: "base", label: `vs ${baseBranch}` },
+    ...(defaultBranch ? [{ key: "default", scope: "branch", base: "default", label: `vs ${defaultBranch}` } as const] : []),
+  ];
+  // Before the server store loads there is no default entry yet, even if the stored compare base is "default".
+  const selectedKey = effectiveTreeScope === "local" ? "local" : defaultBranch ? compareBase : "base";
+  const selectedLabel = compareOptions.find((o) => o.key === selectedKey)?.label ?? "vs HEAD";
 
   return (
     <RailHeader
@@ -124,29 +145,26 @@ export function FileTreeHeader({ contextId, isProject = false }: FileTreeHeaderP
           <RailMenu
             label="Compare against"
             variant="text"
-            text={effectiveTreeScope === "branch" ? `vs ${baseBranch}` : "vs HEAD"}
-            itemCount={2}
+            text={selectedLabel}
+            itemCount={compareOptions.length}
           >
             {(close) => (
               <>
-                {(
-                  [
-                    ["local", "vs HEAD"],
-                    ["branch", `vs ${baseBranch}`],
-                  ] as const
-                ).map(([value, label]) => (
+                {compareOptions.map((o) => (
                   <button
-                    key={value}
+                    key={o.key}
                     type="button"
                     role="menuitemradio"
-                    aria-checked={effectiveTreeScope === value}
+                    aria-checked={selectedKey === o.key}
                     className="rail-menu__item"
                     onClick={() => {
-                      handleTreeScopeChipChange(value);
+                      // "vs HEAD" leaves the stored compare base alone; only the branch entries choose it.
+                      if (o.scope === "branch" && contextId) setCompareBaseForWorktree(contextId, o.base);
+                      handleTreeScopeChipChange(o.scope);
                       close(true);
                     }}
                   >
-                    {label}
+                    {o.label}
                   </button>
                 ))}
               </>

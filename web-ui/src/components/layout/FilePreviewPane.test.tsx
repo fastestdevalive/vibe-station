@@ -222,7 +222,7 @@ describe("FilePreviewPane — Phase 9 (diff-stat/scope-toggle in plain mode)", (
 
     await waitFor(() => {
       expect(getFileSpy).toHaveBeenCalledWith("proj-1", "README.md", "project");
-      expect(getDiffSpy).toHaveBeenCalledWith("proj-1", "README.md", "branch", undefined, "project", undefined);
+      expect(getDiffSpy).toHaveBeenCalledWith("proj-1", "README.md", "branch", undefined, "project", undefined, "base");
     });
 
     getFileSpy.mockRestore();

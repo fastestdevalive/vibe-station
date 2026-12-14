@@ -25,7 +25,7 @@ describe("useSubmodules", () => {
     expect(result.current.status).toBe("loading");
     await waitFor(() => expect(result.current.status).toBe("ready"));
     expect(result.current.list.map((s) => s.path)).toEqual(["a"]);
-    expect(fn).toHaveBeenCalledWith("wt1", "worktree");
+    expect(fn).toHaveBeenCalledWith("wt1", "worktree", "base");
   });
 
   it("surfaces an error (not swallowed) and refresh recovers", async () => {

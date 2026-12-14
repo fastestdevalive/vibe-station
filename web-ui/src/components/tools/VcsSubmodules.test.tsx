@@ -52,9 +52,9 @@ function setup(over: Partial<VcsSubmodulesProps> = {}) {
     onLoadMore: vi.fn(),
     onRetryCommits: vi.fn(),
     onOpenDiff: vi.fn(),
-    sinceMainEff: true,
+    ownCommitsOnly: true,
     isProject: false,
-    baseLabel: "main",
+    compareBranch: "main",
     onSwitchToAllHistory: vi.fn(),
     ...over,
   };
@@ -115,7 +115,7 @@ describe("VcsSubmodules", () => {
 
   it("all history: divider before the first base commit, hides the range, Load more", () => {
     const many = [commit(1, true), commit(2, false), ...Array.from({ length: 50 }, (_, i) => commit(10 + i, false))];
-    const { props } = setup({ sinceMainEff: false, states: { [P]: state(many) } });
+    const { props } = setup({ ownCommitsOnly: false, states: { [P]: state(many) } });
     expect(screen.getByText("from main")).toBeTruthy();
     expect(screen.queryByText("3 since main")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Load 50 more" }));
@@ -132,7 +132,7 @@ describe("VcsSubmodules", () => {
 
   it("all history with a missing pin shows no divider and no range text", () => {
     setup({
-      sinceMainEff: false,
+      ownCommitsOnly: false,
       submodules: [sub({ base: { kind: "missing", pin: PIN } })],
       states: { [P]: state([commit(1, true), commit(2, false)]) },
     });

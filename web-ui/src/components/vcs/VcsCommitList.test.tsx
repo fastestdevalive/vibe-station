@@ -42,8 +42,8 @@ function renderList(props: Partial<Parameters<typeof VcsCommitList>[0]> & { api:
       scope="worktree"
       baseBranch="main"
       onOpen={vi.fn()}
-      sinceMain={true}
-      onSinceMainChange={vi.fn()}
+      range="base"
+      onRangeChange={vi.fn()}
       {...props}
     />,
   );
@@ -65,13 +65,13 @@ describe("VcsCommitList", () => {
 
   it("'from main' divider sits before the first upstream row when all history is shown", () => {
     const api = seeded([commit(1, true), commit(2, true), commit(3, false), commit(4, false)]);
-    const { container, rerender } = renderList({ api, sinceMain: false });
+    const { container, rerender } = renderList({ api, range: "all" });
     const items = Array.from(container.querySelectorAll(".vcs-list > li"));
     expect(items[2]).toHaveClass("vcs-list__divider");
     expect(items[2]).toHaveTextContent("from main");
     expect(items).toHaveLength(5);
     rerender(
-      <VcsCommitList id="wt1" scope="worktree" baseBranch="main" api={api} onOpen={vi.fn()} sinceMain onSinceMainChange={vi.fn()} />,
+      <VcsCommitList id="wt1" scope="worktree" baseBranch="main" api={api} onOpen={vi.fn()} range="base" onRangeChange={vi.fn()} />,
     );
     expect(container.querySelector(".vcs-list__divider")).toBeNull();
     expect(container.querySelectorAll(".vcs-list > li")).toHaveLength(2);
@@ -161,7 +161,7 @@ describe("VcsCommitList", () => {
 
   it("all history: the `from main` divider precedes the upstream rows (dashed-rail siblings)", () => {
     const api = seeded([commit(1, true), commit(2, false), commit(3, false)]);
-    const { container } = renderList({ api, sinceMain: false });
+    const { container } = renderList({ api, range: "all" });
     const divider = container.querySelector(".vcs-list__divider");
     expect(divider).not.toBeNull();
     const after = [...container.querySelectorAll(".vcs-list__divider ~ .vcs-row")];

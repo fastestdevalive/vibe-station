@@ -1,8 +1,11 @@
 //! Worktree head/base observation and the bounded background base refresh
 //! (plan `tools-pane-rework` Decisions 1-2). `DiffStatPollerHandle` is the
 //! single writer of `worktree:head`: it observes after every compute, and its
-//! background `git fetch origin <base>` is never run from a request.
+//! background `git fetch origin <base>` is never run from a request. The
+//! project's default branch, when it differs from the base, is watched and
+//! fetched the same way, on one schedule per (repo, default branch).
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -11,7 +14,7 @@ use vst_git::git::GitService;
 use vst_types::ServerEvent;
 
 use crate::compute::{git_dirs, read_head_file, read_ref_file, RefLookup};
-use crate::{unix_ms_now, BoxFuture, DiffStatPollerHandle};
+use crate::{unix_ms_now, BoxFuture, DiffStatPollerHandle, WorktreeMeta};
 
 /// Background fetch seam: `(repo_path, base_branch) -> fetched ok`. Tests
 /// replace it so no `git` process is spawned.
@@ -24,11 +27,15 @@ const FETCH_BACKOFF_BASE_SECS: u64 = 30;
 /// Failure backoff cap.
 const FETCH_BACKOFF_CAP_SECS: u64 = 900;
 
-/// What one observation saw: the checked-out head and the base-branch tip.
+/// What one observation saw: the checked-out head, the base-branch tip and
+/// (when watched) the default-branch tip.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct HeadObservation {
     pub(crate) head: Option<String>,
     pub(crate) base: Option<String>,
+    /// `None` unless the default branch differs from the base branch. Not part
+    /// of the `worktree:head` payload; its movement only triggers the event.
+    pub(crate) default_tip: Option<String>,
 }
 
 /// Per-worktree head tracker state (lives on the poller handle).
@@ -38,22 +45,72 @@ pub(crate) struct HeadState {
     /// known yet", so a first observation that knows nothing emits nothing.
     pub(crate) last: HeadObservation,
     pub(crate) rev: u64,
-    pub(crate) failures: u32,
-    pub(crate) next_fetch_at: Option<Instant>,
-    pub(crate) fetching: bool,
+    pub(crate) base_fetch: FetchSchedule,
 }
 
-/// Read the head sha and the base-branch tip from the ref files (no git exec).
-/// The base prefers `refs/remotes/origin/<b>` over `refs/heads/<b>`.
-pub(crate) fn observe_refs(worktree: &Path, base_branch: &str) -> HeadObservation {
+/// Default-branch fetch schedules, keyed `(repo_path, branch)`: shared by every
+/// worktree of a repo, fresh when the default changes, and apart from the base
+/// schedules so a failing default fetch never delays a base fetch.
+pub(crate) type DefaultFetches = HashMap<(String, String), FetchSchedule>;
+
+/// Spacing/backoff state of one branch's background fetch.
+#[derive(Debug, Default)]
+pub(crate) struct FetchSchedule {
+    failures: u32,
+    next_fetch_at: Option<Instant>,
+    fetching: bool,
+}
+
+impl FetchSchedule {
+    /// Claim an attempt if one is due (marks it in flight).
+    fn claim(&mut self, now: Instant) -> bool {
+        let due = !self.fetching && self.next_fetch_at.map_or(true, |at| now >= at);
+        if due {
+            self.fetching = true;
+        }
+        due
+    }
+
+    fn finish(&mut self, ok: bool, now: Instant) {
+        self.fetching = false;
+        self.next_fetch_at = Some(next_allowed_after(ok, &mut self.failures, now));
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FetchTarget {
+    Base,
+    Default,
+}
+
+fn strip_origin(branch: &str) -> &str {
+    branch.strip_prefix("origin/").unwrap_or(branch)
+}
+
+/// The default branch to watch besides the base: `None` when it is unknown or
+/// names the same branch as the base (ignoring an `origin/` prefix).
+fn watched_default<'a>(base_branch: &str, default_branch: Option<&'a str>) -> Option<&'a str> {
+    default_branch
+        .map(strip_origin)
+        .filter(|d| !d.is_empty() && *d != strip_origin(base_branch))
+}
+
+/// Read the head sha, the base-branch tip and the watched default-branch tip
+/// from the ref files (no git exec). Tips prefer `refs/remotes/origin/<b>` over
+/// `refs/heads/<b>`.
+pub(crate) fn observe_refs(
+    worktree: &Path,
+    base_branch: &str,
+    default_branch: Option<&str>,
+) -> HeadObservation {
     let Some(dirs) = git_dirs(worktree) else {
         return HeadObservation::default();
     };
     let head = read_head_file(&dirs.gitdir, &dirs.common_dir);
-    let branch = base_branch.strip_prefix("origin/").unwrap_or(base_branch);
-    let base = if branch.is_empty() {
-        None
-    } else {
+    let tip = |branch: &str| {
+        if branch.is_empty() {
+            return None;
+        }
         [
             format!("refs/remotes/origin/{branch}"),
             format!("refs/heads/{branch}"),
@@ -64,7 +121,11 @@ pub(crate) fn observe_refs(worktree: &Path, base_branch: &str) -> HeadObservatio
             RefLookup::Absent | RefLookup::Unreadable => None,
         })
     };
-    HeadObservation { head, base }
+    HeadObservation {
+        head,
+        base: tip(strip_origin(base_branch)),
+        default_tip: watched_default(base_branch, default_branch).and_then(tip),
+    }
 }
 
 /// Earliest instant of the next background fetch: success spaces it by
@@ -97,25 +158,52 @@ pub(crate) fn inert_fetch() -> FetchFn {
 }
 
 impl DiffStatPollerHandle {
-    /// Observe the worktree's head/base: emit `worktree:head` on any change
-    /// (including the first observation), and start a background base fetch
-    /// when one is due. Never holds a lock across an await.
-    pub(crate) fn observe_head(
-        &self,
-        worktree_id: &str,
-        path: &Path,
-        base_branch: &str,
-        repo_path: &str,
-    ) {
-        let observation = observe_refs(path, base_branch);
-        let branch = base_branch
-            .strip_prefix("origin/")
-            .unwrap_or(base_branch)
-            .to_string();
+    /// Observe the worktree's head/base/default tips: emit `worktree:head` on
+    /// any change (including the first observation), and start the background
+    /// fetches that are due. Never holds a lock across an await.
+    pub(crate) fn observe_head(&self, worktree_id: &str, path: &Path, meta: &WorktreeMeta) {
+        if !self.announce_head(worktree_id, path, meta) {
+            return;
+        }
         let now = crate::now();
-        let (announce, fetch_due) = {
+        let base = strip_origin(&meta.base_branch);
+        let base_due = !base.is_empty()
+            && self.heads.lock().is_ok_and(|mut heads| {
+                heads
+                    .get_mut(worktree_id)
+                    .is_some_and(|state| state.base_fetch.claim(now))
+            });
+        if base_due {
+            self.spawn_fetch(worktree_id, path, &meta.repo_path, base, FetchTarget::Base);
+        }
+        let Some(default) = watched_default(&meta.base_branch, meta.default_branch.as_deref())
+        else {
+            return;
+        };
+        let default_due = self.default_fetches.lock().is_ok_and(|mut fetches| {
+            fetches
+                .entry((meta.repo_path.clone(), default.to_string()))
+                .or_default()
+                .claim(now)
+        });
+        if default_due {
+            self.spawn_fetch(
+                worktree_id,
+                path,
+                &meta.repo_path,
+                default,
+                FetchTarget::Default,
+            );
+        }
+    }
+
+    /// Emit `worktree:head` if the observation changed. `false` when the
+    /// worktree is no longer known (nothing was read into the state).
+    fn announce_head(&self, worktree_id: &str, path: &Path, meta: &WorktreeMeta) -> bool {
+        let observation = observe_refs(path, &meta.base_branch, meta.default_branch.as_deref());
+        let announce = {
             let Ok(mut heads) = self.heads.lock() else {
-                return;
+                return false;
             };
             // (0) `forget` removes the index entry before the heads entry. A
             // compute that finished after that must not re-create state.
@@ -124,55 +212,88 @@ impl DiffStatPollerHandle {
                 .lock()
                 .is_ok_and(|index| index.worktrees.contains_key(worktree_id));
             if !known {
-                return;
+                return false;
             }
             let state = heads.entry(worktree_id.to_string()).or_default();
-            let announce = if state.last == observation {
+            if state.last == observation {
                 None
             } else {
                 // `rev = max(prev + 1, unix_ms_now)` — monotonic and restart-safe.
                 state.rev = state.rev.saturating_add(1).max(unix_ms_now());
                 state.last = observation.clone();
                 Some(state.rev)
-            };
-            let fetch_due = !branch.is_empty()
-                && !state.fetching
-                && state.next_fetch_at.map_or(true, |at| now >= at);
-            if fetch_due {
-                state.fetching = true;
             }
-            (announce, fetch_due)
         };
 
         if let Some(rev) = announce {
             self.broadcaster.send(ServerEvent::WorktreeHead {
                 worktree_id: worktree_id.to_string(),
-                head_sha: observation.head.clone(),
-                base_sha: observation.base.clone(),
+                head_sha: observation.head,
+                base_sha: observation.base,
                 rev,
             });
         }
+        true
+    }
 
-        if fetch_due {
-            let this = self.clone();
-            let fetch = self.fetch.clone();
-            let worktree_id = worktree_id.to_string();
-            let path = path.to_path_buf();
-            let base_branch = base_branch.to_string();
-            let repo_path = repo_path.to_string();
-            tokio::spawn(async move {
-                let ok = fetch(repo_path.clone(), branch).await;
+    fn spawn_fetch(
+        &self,
+        worktree_id: &str,
+        path: &Path,
+        repo_path: &str,
+        branch: &str,
+        target: FetchTarget,
+    ) {
+        let this = self.clone();
+        let fetch = self.fetch.clone();
+        let worktree_id = worktree_id.to_string();
+        let path = path.to_path_buf();
+        let repo_path = repo_path.to_string();
+        let branch = branch.to_string();
+        tokio::spawn(async move {
+            let ok = fetch(repo_path.clone(), branch.clone()).await;
+            // Re-announce: a moved tip is reported now, without starting fetches.
+            if target == FetchTarget::Base {
                 if let Ok(mut heads) = this.heads.lock() {
                     if let Some(state) = heads.get_mut(&worktree_id) {
-                        state.fetching = false;
-                        state.next_fetch_at =
-                            Some(next_allowed_after(ok, &mut state.failures, crate::now()));
+                        state.base_fetch.finish(ok, crate::now());
                     }
                 }
-                // Re-observe: a moved base is announced now. `next_fetch_at`
-                // is in the future, so this cannot start another fetch.
-                this.observe_head(&worktree_id, &path, &base_branch, &repo_path);
-            });
+                if let Some(meta) = this.meta(&worktree_id) {
+                    this.announce_head(&worktree_id, &path, &meta);
+                }
+                return;
+            }
+            let key = (repo_path, branch);
+            if let Ok(mut fetches) = this.default_fetches.lock() {
+                if let Some(schedule) = fetches.get_mut(&key) {
+                    schedule.finish(ok, crate::now());
+                }
+            }
+            this.announce_watchers(&key.0, &key.1);
+        });
+    }
+
+    /// Re-announce every already-observed worktree of `repo_path` that watches
+    /// `default` (one shared fetch moves the tip for all of them).
+    fn announce_watchers(&self, repo_path: &str, default: &str) {
+        let observed: Vec<String> = self
+            .heads
+            .lock()
+            .map(|heads| heads.keys().cloned().collect())
+            .unwrap_or_default();
+        for id in observed {
+            let Some(meta) = self.meta(&id) else {
+                continue;
+            };
+            if meta.repo_path != repo_path
+                || watched_default(&meta.base_branch, meta.default_branch.as_deref())
+                    != Some(default)
+            {
+                continue;
+            }
+            let path = self.paths.worktree_path(&meta.project_id, &id);
+            self.announce_head(&id, &path, &meta);
         }
     }
 
@@ -231,9 +352,10 @@ mod tests {
         let want = HeadObservation {
             head: Some(head.clone()),
             base: Some(base.clone()),
+            default_tip: None,
         };
-        assert_eq!(observe_refs(dir.path(), "main"), want);
-        assert_eq!(observe_refs(dir.path(), "origin/main"), want);
+        assert_eq!(observe_refs(dir.path(), "main", None), want);
+        assert_eq!(observe_refs(dir.path(), "origin/main", Some("main")), want);
     }
 
     #[test]
@@ -244,7 +366,7 @@ mod tests {
         let head = "c".repeat(40);
         std::fs::write(git.join("HEAD"), "ref: refs/heads/feat\n").unwrap();
         std::fs::write(git.join("refs/heads/feat"), format!("{head}\n")).unwrap();
-        let obs = observe_refs(dir.path(), "main");
+        let obs = observe_refs(dir.path(), "main", None);
         assert_eq!(obs.head, Some(head));
         assert_eq!(obs.base, None);
     }
@@ -264,7 +386,7 @@ mod tests {
             ),
         )
         .unwrap();
-        let obs = observe_refs(dir.path(), "main");
+        let obs = observe_refs(dir.path(), "main", None);
         assert_eq!(obs.head, Some(head));
         assert_eq!(obs.base, Some(base));
     }

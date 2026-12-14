@@ -2349,6 +2349,10 @@ export interface AuthSession {
 
 export type DiffScope = "local" | "branch" | "none" | "commit";
 
+/** Which fork point a worktree's "branch" views compare against: its base branch, or the project's default
+ *  branch (sent to the daemon as `base=default`; `"base"` sends nothing). */
+export type CompareBase = "base" | "default";
+
 /** Aggregate insertions/deletions against the worktree's base branch — see
  *  `GET /worktrees/:id/diffstat`. */
 export interface DiffStat {

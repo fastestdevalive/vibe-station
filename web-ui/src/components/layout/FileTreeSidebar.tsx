@@ -5,6 +5,7 @@ import type { DetailsTarget } from "@/components/details/detailsStore";
 import { useRowContextMenu } from "@/components/details/useRowContextMenu";
 import type { ApiInstance } from "@/api";
 import type { ChangedPathEntry, DiffScope, FileScope, GitStatusChar, TreeEntry } from "@/api/types";
+import { useFilesCompareBase } from "@/hooks/useDefaultCompare";
 import { useWorkspaceStore } from "@/hooks/useStore";
 import { useTreeWatch } from "@/hooks/useSubscription";
 import { useRovingListNav, type RovingRow } from "@/hooks/useRovingListNav";
@@ -155,6 +156,10 @@ export function FileTreeSidebar({ api, contextId, scope: fileScope = "worktree" 
       ? "branch"
       : "local"
     : treeScope;
+
+  const { defaultBranch, compareBase } = useFilesCompareBase(activeWorktreeId, fileScope);
+  // What the branch-scope counts are against, for row menus and Details.
+  const branchBaseLabel = compareBase === "default" && defaultBranch ? defaultBranch : "base branch";
 
   // Plain-tree badge/LOC source: local scope keeps today's behavior (the
   // local-only changed-paths fetch); branch scope reflects the diff against
@@ -346,6 +351,11 @@ export function FileTreeSidebar({ api, contextId, scope: fileScope = "worktree" 
     };
   }, [api, activeWorktreeId, fileScope, lastChanged]);
 
+  // Entries of the other compare base must not show while the new ones load (or after that load fails).
+  useEffect(() => {
+    setBranchChanged([]);
+  }, [compareBase]);
+
   useEffect(() => {
     // Fetch whenever EITHER scope source currently needs "branch" data — the
     // flat Changes list's own `scope`, or the plain tree's independent
@@ -362,7 +372,7 @@ export function FileTreeSidebar({ api, contextId, scope: fileScope = "worktree" 
     setBranchError(null);
     void (async () => {
       try {
-        const list = await api.listChangedPaths(activeWorktreeId, "branch", undefined, fileScope);
+        const list = await api.listChangedPaths(activeWorktreeId, "branch", undefined, fileScope, undefined, compareBase);
         if (!cancelled) {
           setBranchChanged(list);
           setBranchLoading(false);
@@ -377,7 +387,7 @@ export function FileTreeSidebar({ api, contextId, scope: fileScope = "worktree" 
     return () => {
       cancelled = true;
     };
-  }, [api, activeWorktreeId, effectiveTreeScope, lastChanged]);
+  }, [api, activeWorktreeId, effectiveTreeScope, compareBase, lastChanged]);
 
   function toggle(path: string) {
     // Ignored dirs get no live updates (the daemon prunes them), so collapsing
@@ -466,7 +476,7 @@ export function FileTreeSidebar({ api, contextId, scope: fileScope = "worktree" 
           path,
           name: path.split("/").pop() ?? path,
           isDir: row.dataset.rowKind === "dir",
-          git: git ? { status: git as GitStatusChar, baseLabel: effectiveTreeScope === "branch" ? "base branch" : "HEAD" } : undefined,
+          git: git ? { status: git as GitStatusChar, baseLabel: effectiveTreeScope === "branch" ? branchBaseLabel : "HEAD" } : undefined,
         },
       };
     },
@@ -546,7 +556,7 @@ export function FileTreeSidebar({ api, contextId, scope: fileScope = "worktree" 
               detailsScope={{
                 scope: fileScope,
                 scopeId: activeWorktreeId,
-                baseLabel: effectiveTreeScope === "branch" ? "base branch" : "HEAD",
+                baseLabel: effectiveTreeScope === "branch" ? branchBaseLabel : "HEAD",
               }}
             />
           ) : (
