@@ -271,12 +271,46 @@ pub struct AcpContextProbe {
     pub parse: fn(&serde_json::Value) -> Option<ContextSnapshot>,
 }
 
+/// A task the agent says it moved to the background, as its vendor
+/// notification names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BackgroundedTask<'a> {
+    /// The agent's task id: a `terminal/create` id when the agent uses one,
+    /// otherwise its own id (grok: the tool-call id).
+    pub task_id: &'a str,
+    /// The command the task runs, for when `task_id` names no terminal.
+    pub command: Option<&'a str>,
+    /// Its working directory, if the notification says.
+    pub cwd: Option<&'a str>,
+}
+
+/// How a CLI says which of its host terminals now run in the background
+/// (`AgentPlugin::acp_backgrounded_terminal`). Both functions are pure.
+#[derive(Clone, Copy)]
+pub struct AcpBackgroundedTerminal {
+    /// Reads one vendor ACP ext notification `(method, params)`.
+    pub read: for<'a> fn(&str, &'a serde_json::Value) -> Option<BackgroundedTask<'a>>,
+    /// Whether a `terminal/create` `(command, args)` ran exactly
+    /// [`BackgroundedTask::command`]. Used only when the task id names no
+    /// terminal; when it is not sure, it must say `false`.
+    pub ran: fn(&str, &[String], &str) -> bool,
+}
+
 /// The agent-plugin extension point (`AgentPlugin` in `spawn.ts`).
 ///
 /// Implementations are stateless singletons; `resolve_plugin` returns a fresh
 /// boxed instance per call, matching the TS `createXPlugin()` factories.
 pub trait AgentPlugin: Send + Sync {
     fn acp_context_probe(&self) -> Option<AcpContextProbe> {
+        None
+    }
+    /// For a CLI that keeps a `terminal/wait_for_exit` pending on its
+    /// background commands: how it says which terminals those are, so Stop
+    /// (which kills the waited-on commands) spares them. A terminal is spared
+    /// when the task id names it, or else when it is the only live terminal
+    /// that `ran` the task's command; with none or several, nothing is spared
+    /// (a foreground command must not outlive Stop). Default: `None`.
+    fn acp_backgrounded_terminal(&self) -> Option<AcpBackgroundedTerminal> {
         None
     }
     fn name(&self) -> &str;
@@ -684,9 +718,6 @@ pub trait AgentPlugin: Send + Sync {
         None
     }
 
-    /// Insert model-specific launch arguments before the plugin's transport subcommand.
-    fn apply_acp_model_args(&self, _model: &str, _args: &mut Vec<String>) {}
-
     /// Session-scoped metadata for each establish round, including retries.
     fn acp_session_meta(
         &self,
@@ -726,19 +757,26 @@ pub trait AgentPlugin: Send + Sync {
         BTreeMap::new()
     }
 
+    /// Why the daemon's own environment keeps the launch env from carrying a
+    /// session's model (and effort) to this CLI, or `None` when nothing stands
+    /// in the way. grok: `GROK_CONFIG_PATH` is set without a valid
+    /// `GROK_CONFIG`, so the model overlay is left out to keep the user's file
+    /// in force; Terminal sessions lose the model, Rich Chat still sets it
+    /// over ACP, and the text says both. Shown as a Rich Chat Status row when a
+    /// connection for a session with a model starts, and as a warning in
+    /// `/api/doctor` (Settings → Doctor), which covers Terminal; the CLI
+    /// `vst doctor` does not list it. Never edits the user's config. Default:
+    /// `None`.
+    fn launch_env_warning(&self) -> Option<String> {
+        None
+    }
+
     /// `true` when `list_models()` is the live, authoritative model list (the
     /// CLI reports exactly what the account can use), so a model outside it
     /// — or a failure to fetch it — is a hard error. Default `false`: the
     /// list is best-effort and callers validate softly.
     fn model_list_is_authoritative(&self) -> bool {
         false
-    }
-
-    /// Whether `stored` is allowed given a catalog from [`Self::list_models`].
-    /// Default: exact string membership. Plugins that encode extra fields in the
-    /// model string (e.g. `[effort=…]` beside a known base id) override this.
-    fn model_allowed_in_catalog(&self, stored: &str, catalog: &[String]) -> bool {
-        catalog.iter().any(|m| m == stored)
     }
 
     /// Map a starter-bundle model name (e.g. `"fable"`) onto an id from this
@@ -775,14 +813,15 @@ pub trait AgentPlugin: Send + Sync {
     }
 
     /// Extra `(config_id, value)` pairs applied via `session/set_config_option`
-    /// right after the ACP session is created/loaded, before any prompt. Best
+    /// after the ACP session is created/loaded and its model set, before any
+    /// prompt. `model` is the model the connection is set up for. Best
     /// effort: a failure is logged and ignored. Unlike
     /// `acp_initial_config_option` these are never compared or retried.
     ///
     /// For adapters whose default session mode is a sandboxed/approval-gated
     /// one and must be switched to match vst's unattended-agent model (e.g.
     /// codex-acp's `mode` = `agent-full-access`). Default: none.
-    fn acp_session_config_options(&self) -> Vec<(String, String)> {
+    fn acp_session_config_options(&self, _model: &str) -> Vec<(String, String)> {
         Vec::new()
     }
 

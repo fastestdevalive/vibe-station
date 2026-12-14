@@ -158,9 +158,6 @@ impl JsonAgentSession {
             round_spec
                 .env
                 .extend(self.0.plugin.acp_model_env(&active_model));
-            self.0
-                .plugin
-                .apply_acp_model_args(&active_model, &mut round_spec.args);
             // The account LAST: the CLI's own login dir must win over the
             // daemon env, the launch spec and the model env (Decision 3). A
             // resolved-account error means this session must NOT spawn (R7) —
@@ -215,15 +212,17 @@ impl JsonAgentSession {
                 alt_prior_session_id: alt_prior_id.as_deref(),
                 acp_meta,
                 model_option,
-                extra_options: self.0.plugin.acp_session_config_options(),
+                extra_options: self.0.plugin.acp_session_config_options(&active_model),
                 refusal_is_final: self.0.plugin.acp_model_refusal_is_final(),
                 on_first_retry: Some(&notify_retry),
             };
+            let backgrounded = self.0.plugin.acp_backgrounded_terminal();
             let est = establish_with_recovery(
                 || {
                     let spec = round_spec.clone();
                     async move {
                         let conn = AcpConnection::new(spec);
+                        conn.set_backgrounded_terminal_reader(backgrounded);
                         match conn.initialize().await {
                             Ok(init) => Ok((conn, init)),
                             Err(e) => {
@@ -300,6 +299,13 @@ impl JsonAgentSession {
                 self.emit_status(
                     "resumed with a fresh agent session — prior context may not be visible to the CLI",
                 );
+            }
+            // The daemon env keeps the model out of the CLI's launch env: said
+            // in the chat too (the plugin's text names what is affected).
+            if !active_model.is_empty() {
+                if let Some(warning) = self.0.plugin.launch_env_warning() {
+                    self.emit_status(&warning);
+                }
             }
 
             if let ModelState::Mismatch { actual } = &est.model {

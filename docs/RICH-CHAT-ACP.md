@@ -59,7 +59,20 @@ flowchart TB
 
 A turn ends when the `session/prompt` call **resolves**, not when a process
 exits. Stop sends `session/cancel` over the same connection, so the connection
-and any background terminal survive.
+and any background terminal survive. Stop also kills each host terminal the
+agent is still waiting on (`terminal/wait_for_exit` in flight), because an
+agent may end its turn without sending `terminal/kill` (grok 1.0.112 does):
+the turn's foreground command stops, as Ctrl-C would stop it in the agent's
+own TUI, and a background terminal keeps running. Background means nothing
+waits on it, or the agent announced it as such: grok 1.0.112 keeps a
+`wait_for_exit` pending on its background commands too and sends
+`_x.ai/task_backgrounded`, which the plugin reads (`acp_backgrounded_terminal`).
+For a command started in the background its `task_id` is the terminal id. For
+a foreground command still running after `block_until_ms` (30 s by default) it
+is the tool-call id, so the terminal is found by `command` and `cwd`: the only
+live terminal whose `terminal/create` ran that command. If two terminals run
+the same command, neither is spared, so a foreground command never outlives
+Stop. The idle-timeout cancel does the same.
 
 ```mermaid
 stateDiagram-v2
@@ -122,7 +135,8 @@ sequenceDiagram
 ### 3.1 History across the toggle (native import)
 
 On terminal → json the daemon imports native-transcript turns Rich Chat does
-not have yet (claude/opencode/codex importers; cursor/agy have none). Rules:
+not have yet (claude/opencode/codex/omp/grok importers; cursor/agy have none;
+grok's rewind-aware rules are in §5). Rules:
 
 - User text is the first text block that is not the vst system-prompt marker
   (`# vibe-station Agent Skill`) — claude appends the system prompt as a 2nd
@@ -266,7 +280,7 @@ each plugin declares it only by which optional methods it implements:
 | codex | `bridged` | No — but `codex-acp`'s `session/new` sets `sessionId` directly to codex's native `thread_id`, so the native id is trivially recoverable with no separate lookup | `capture_native_chat_id` (trivial: adopts ACP session id verbatim) | `true` (default) | Resumes correctly via `codex resume <id>` |
 | pi | no ACP / no json channel | N/A — no ACP layer exists for pi | not implemented | `true` (default, but meaningless — json channel is never offered for pi) | N/A — terminal only |
 | omp | `identical` | Yes | not implemented | `true` (default) | Resumes correctly via `omp --resume <id>` |
-| grok | `identical` | Yes | not implemented | `true` (default) | ACP `session/new` id matches native store; terminal resumes via `grok -r <id>`; model + `reasoning_effort` from stored `base[effort=level]` (catalog lists synthetic rows — `docs/PLUGINS.md`) |
+| grok | `identical` | Yes (`acp_session_id_is_native`) | not implemented | `true` (default) | Resumes correctly via `grok -r <id>`. A Terminal start passes `--session-id <id>`, an id derived from the vst session id, so an uncaptured session still resumes its own conversation once grok has written it |
 
 > **History import for omp:** omp's terminal turns are imported into Rich Chat
 > after a tty→json toggle (`historyImported: true`) by reading its session
@@ -275,6 +289,28 @@ each plugin declares it only by which optional methods it implements:
 > Implemented via `AgentPlugin::native_history_importer()`; see
 > `rust/vst-agents/src/omp_import.rs` and the "History import" section of
 > `docs/PLUGINS.md`.
+
+> **History import for grok** (`rust/vst-agents/src/grok/import.rs`): grok
+> 1.0.112 keeps each session as an `updates.jsonl` event log under
+> `~/.grok/sessions/<cwd>/<id>/`, read directly; that is the path seen live.
+> The importer also reads a session from grok's SQLite store
+> (`~/.grok/agent-host/sessions/<id>/session.sqlite`) through `grok export <id>`
+> (markdown; bounded run, never the database directly), for grok builds that
+> have that store. 1.0.112 has no `agent-host` folder, so this path is covered
+> by captured export fixtures only, not live runs. Rewind can rewrite earlier turns, so the watermark is not a
+> line or entry id but a JSON cursor holding a digest of every native turn
+> (whitespace-insensitive) and the transcript turn it was imported as.
+> `read_history` compares the native turns with that cursor: the unchanged
+> prefix is skipped, turns after a change are imported, and the imported turns
+> they replace are returned as `superseded_turn_ids` and superseded in the same
+> store transaction. `seal_with_transcript` (json→tty) links each native turn
+> to the Rich Chat turn with the same digest; when grok's history cannot be read
+> at seal time, the live turns are kept as `pending` digests so the next import
+> recognises them instead of importing them twice. Legacy turns keep their
+> tool calls: grok logs them as ACP `tool_call` / `tool_call_update` session
+> updates, mapped by the live `normalize_session_update` in log order. The
+> digest covers text only. `grok export` markdown names tools but has no ids or
+> results, so turns read that way import as text only.
 
 Per-CLI native-id resolvers live in `rust/vst-agents/src/native_chat_id.rs`; opencode's
 absence there is meaningful (its id never needs out-of-band discovery).
@@ -336,7 +372,7 @@ extension); otherwise the message is queued (cancel-and-resend is the ceiling).
 | codex | **Supported** | The `codex-acp` adapter (npm 2.2.2 and the Rust port alike) answers `_session/steering` with `injected` on a running turn and reports `_meta.steering.supported`; the plugin opts in via `supports_mid_turn_steering()` |
 | omp | **Supported, verified omp 18.12.6 (injected + promptRequired)** | Model re-streams the answer so text can appear duplicated |
 | pi | N/A | Terminal only — no Rich Chat channel at all |
-| grok | Not supported | grok 2.0.13 (identity spike baseline): no verified `_session/steering`; queue-only |
+| grok | Not supported | grok 1.0.112: `initialize` advertises no `_meta.steering`; queue-only |
 
 **Two gates, both required:** `supportsSteering` (what the CLI *claims* in
 `initialize`) **and** `plugin.supportsMidTurnSteering()` (what we *verified*,

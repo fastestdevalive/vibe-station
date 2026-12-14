@@ -12,8 +12,8 @@ use vst_agents::agy::create_agy_plugin;
 use vst_agents::claude::create_claude_plugin;
 use vst_agents::codex::create_codex_plugin;
 use vst_agents::cursor::create_cursor_plugin;
-use vst_agents::home::with_home;
 use vst_agents::grok::create_grok_plugin;
+use vst_agents::home::with_home;
 use vst_agents::omp::create_omp_plugin;
 use vst_agents::opencode::create_opencode_plugin;
 use vst_agents::paths::Paths;
@@ -1991,19 +1991,6 @@ mod grok_plugin {
         assert!(p.supports_acp());
         assert!(!p.supports_mid_turn_steering());
         assert!(p.acp_session_id_is_native());
-    }
-
-    #[test]
-    fn model_allowed_accepts_effort_rows_not_bare_grok_base() {
-        let p = create_grok_plugin();
-        let catalog = vec![
-            "grok-4.6[effort=high]".to_string(),
-            "composer-2.5".to_string(),
-        ];
-        assert!(p.model_allowed_in_catalog("grok-4.6[effort=high]", &catalog));
-        assert!(!p.model_allowed_in_catalog("grok-4.6", &catalog));
-        assert!(!p.model_allowed_in_catalog("grok-4.6[effort=medium]", &catalog));
-        assert!(p.model_allowed_in_catalog("composer-2.5", &catalog));
     }
 }
 

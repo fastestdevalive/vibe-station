@@ -876,12 +876,13 @@ impl TranscriptStore {
         opts: ImportOptions,
     ) -> ImportOutcome {
         let cursor = opts.cursor.clone();
-        self.import_reconciled_transaction(events, opts, &[], true).unwrap_or(ImportOutcome {
-            imported: 0,
-            turns_imported: 0,
-            turns_skipped: 0,
-            cursor,
-        })
+        self.import_reconciled_transaction(events, opts, &[], true)
+            .unwrap_or(ImportOutcome {
+                imported: 0,
+                turns_imported: 0,
+                turns_skipped: 0,
+                cursor,
+            })
     }
 
     pub fn import_reconciled_transaction(
@@ -1023,8 +1024,8 @@ impl TranscriptStore {
                     .filter(|e| e.kind == NormalizedEventKind::ToolUse)
                     .filter_map(|e| e.tool_id.as_deref())
                     .any(|id| existing_tool_ids.contains(id));
-                let dup_by_content = dedupe_content
-                    && fp.as_ref().is_some_and(|f| existing_fps.contains(f));
+                let dup_by_content =
+                    dedupe_content && fp.as_ref().is_some_and(|f| existing_fps.contains(f));
                 if dup_by_turn || dup_by_tool || dup_by_content {
                     turns_skipped += 1;
                     continue;

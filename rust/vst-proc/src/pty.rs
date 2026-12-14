@@ -29,7 +29,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use portable_pty::{ChildKiller, MasterPty, PtySize};
-use tokio::sync::{broadcast, oneshot};
+use tokio::sync::{broadcast, oneshot, watch};
 
 use crate::child_stdio::{classify_child_stdio_error, StdioErrorClass};
 use crate::error::ProcError;
@@ -155,6 +155,9 @@ struct PtyInner {
     chunk_tx: broadcast::Sender<String>,
     close_tx: broadcast::Sender<()>,
     opened_tx: broadcast::Sender<()>,
+    /// `None` until the child is reaped, then its exit code (`Some(None)` if
+    /// the wait itself failed). Written only by the wait thread.
+    exit_code: watch::Receiver<Option<Option<u32>>>,
 }
 
 impl Drop for PtyInner {
@@ -413,6 +416,21 @@ impl PtyHandle {
         self.0.state.lock().unwrap().exited
     }
 
+    /// The child's exit code, or `None` while it has not been reaped yet.
+    /// Independent of [`is_exited`](Self::is_exited), which tracks output EOF.
+    pub fn try_exit_code(&self) -> Option<u32> {
+        self.0.exit_code.borrow().flatten()
+    }
+
+    /// Wait for the child to be reaped and return its exit code (`None` if the
+    /// wait itself failed).
+    pub async fn wait_exit_code(&self) -> Option<u32> {
+        let mut rx = self.0.exit_code.clone();
+        let code = rx.wait_for(Option::is_some).await;
+        // A closed channel means the wait thread died without a status.
+        code.ok().and_then(|c| (*c).flatten())
+    }
+
     /// Subscribe to live output chunks.
     pub fn on_chunk(&self) -> broadcast::Receiver<String> {
         self.0.chunk_tx.subscribe()
@@ -450,6 +468,15 @@ impl PtyHandle {
 /// the caller's `opts.env` on top, and forces `TERM=xterm-256color` — the same
 /// merge order tmux mode uses.
 pub fn spawn_child(opts: SpawnChildOptions) -> Result<PtyHandle, ProcError> {
+    spawn_child_subscribed(opts).map(|(handle, _)| handle)
+}
+
+/// [`spawn_child`], plus an output receiver subscribed before the reader thread
+/// starts, so not even a child that exits at once can lose a chunk.
+/// ([`PtyHandle::on_chunk`] only sees what is sent after the call.)
+pub fn spawn_child_subscribed(
+    opts: SpawnChildOptions,
+) -> Result<(PtyHandle, broadcast::Receiver<String>), ProcError> {
     let pty_system = portable_pty::native_pty_system();
     let pair = pty_system.openpty(PtySize {
         rows: opts.rows,
@@ -469,14 +496,18 @@ pub fn spawn_child(opts: SpawnChildOptions) -> Result<PtyHandle, ProcError> {
     cmd.env("TERM", "xterm-256color");
 
     let mut child = pair.slave.spawn_command(cmd)?;
-    drop(pair.slave);
+    // Our slave handle stays open until the child is reaped (see the wait
+    // thread): macOS discards unread output when a fast child's exit is the
+    // slave's last close, so the reader would see EOF with nothing.
+    let slave = pair.slave;
 
     let killer = child.clone_killer();
     let mut reader = pair.master.try_clone_reader()?;
     let writer = pair.master.take_writer()?;
     let master = pair.master;
 
-    let (chunk_tx, _) = broadcast::channel::<String>(1024);
+    let (chunk_tx, chunk_rx) = broadcast::channel::<String>(1024);
+    let (exit_tx, exit_rx) = watch::channel(None);
     let (close_tx, _) = broadcast::channel::<()>(64);
     let (opened_tx, _) = broadcast::channel::<()>(64);
 
@@ -491,6 +522,7 @@ pub fn spawn_child(opts: SpawnChildOptions) -> Result<PtyHandle, ProcError> {
         chunk_tx,
         close_tx,
         opened_tx,
+        exit_code: exit_rx,
     });
 
     // Reader thread: drain master output until EOF (child died), feeding chunks.
@@ -572,18 +604,17 @@ pub fn spawn_child(opts: SpawnChildOptions) -> Result<PtyHandle, ProcError> {
         });
     }
 
-    // Wait thread: block on child exit purely to reap it (avoid a zombie). The
-    // close event is signalled by the reader thread on EOF, not here.
-    {
-        let weak = Arc::downgrade(&inner);
-        std::thread::spawn(move || {
-            let _ = child.wait();
-            // Drop `weak` so the reader's EOF path is the sole exit signal.
-            drop(weak);
-        });
-    }
+    // Wait thread: block on child exit to reap it (avoid a zombie) and publish
+    // the exit code. The close event is signalled by the reader thread on EOF,
+    // not here.
+    std::thread::spawn(move || {
+        let code = child.wait().ok().map(|status| status.exit_code());
+        exit_tx.send_replace(Some(code));
+        // Last, so the reader gets the output and then EOF.
+        drop(slave);
+    });
 
-    Ok(PtyHandle(inner))
+    Ok((PtyHandle(inner), chunk_rx))
 }
 
 /// Create a detached tmux session via the tmux command wrappers.

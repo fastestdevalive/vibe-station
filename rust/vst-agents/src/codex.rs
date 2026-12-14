@@ -611,7 +611,7 @@ impl AgentPlugin for CodexPlugin {
         Some(("model".to_string(), model.to_string()))
     }
 
-    fn acp_session_config_options(&self) -> Vec<(String, String)> {
+    fn acp_session_config_options(&self, _model: &str) -> Vec<(String, String)> {
         // codex-acp defaults to its "Approve for me" mode (workspace-write
         // sandbox via bubblewrap). bwrap can't create user namespaces in
         // containers/restricted hosts, so EVERY shell command fails. The

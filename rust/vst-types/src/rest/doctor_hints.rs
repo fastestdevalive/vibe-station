@@ -114,6 +114,16 @@ static PLUGIN_CODEX: HintSpec = HintSpec {
     action: None,
     fallback_text: None,
 };
+static PLUGIN_GROK: HintSpec = HintSpec {
+    why: "Optional agent CLI for Grok Build agents.",
+    commands: &[
+        (HintOs::Any, "curl -fsSL https://x.ai/cli/install.sh | bash"),
+        (HintOs::Windows, "irm https://x.ai/cli/install.ps1 | iex"),
+    ],
+    docs_url: None,
+    action: None,
+    fallback_text: None,
+};
 static CLAUDE_ACP: HintSpec = HintSpec {
     why: "Claude is installed but its Rich Chat adapter (claude-acp) is missing, so Claude Rich Chat sessions will fail (Terminal still works).",
     commands: &[(
@@ -262,6 +272,7 @@ pub fn hint_spec(check_name: &str) -> Option<&'static HintSpec> {
         "plugin-opencode" => &PLUGIN_OPENCODE,
         "plugin-agy" => &PLUGIN_AGY,
         "plugin-codex" => &PLUGIN_CODEX,
+        "plugin-grok" => &PLUGIN_GROK,
         "claude-acp" => &CLAUDE_ACP,
         "codex-acp" => &CODEX_ACP,
         "plugin-pi" => &PLUGIN_PI,
@@ -410,6 +421,7 @@ mod tests {
         "plugin-opencode",
         "plugin-agy",
         "plugin-codex",
+        "plugin-grok",
         "claude-acp",
         "codex-acp",
         "plugin-pi",
@@ -461,6 +473,18 @@ mod tests {
             Some("bun install -g @oh-my-pi/pi-coding-agent")
         );
         assert!(hint_for("omp-bun", "linux").is_some_and(|c| c.contains("bun.sh/install")));
+    }
+
+    #[test]
+    fn grok_has_an_install_command_per_os() {
+        assert_eq!(
+            hint_for("plugin-grok", "macos"),
+            Some("curl -fsSL https://x.ai/cli/install.sh | bash")
+        );
+        assert_eq!(
+            hint_for("plugin-grok", "windows"),
+            Some("irm https://x.ai/cli/install.ps1 | iex")
+        );
     }
 
     #[test]

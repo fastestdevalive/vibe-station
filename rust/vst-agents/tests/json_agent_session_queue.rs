@@ -999,8 +999,11 @@ impl AgentPlugin for SteerPlugin {
     fn name(&self) -> &str {
         "steer-mock"
     }
+    /// `DEFAULT_MODEL` overrides it (`""` like grok: no model unless chosen).
     fn default_model(&self) -> &str {
-        "mock-model"
+        self.env
+            .get("DEFAULT_MODEL")
+            .map_or("mock-model", String::as_str)
     }
     fn default_mode_icon(&self, _model: Option<&str>) -> &'static str {
         "mock"
@@ -1046,6 +1049,28 @@ impl AgentPlugin for SteerPlugin {
         vst_agents::registry::resolve_plugin(vst_types::CliId::Grok).acp_context_probe()
     }
 
+    fn acp_backgrounded_terminal(&self) -> Option<vst_agents::plugin::AcpBackgroundedTerminal> {
+        vst_agents::registry::resolve_plugin(vst_types::CliId::Grok).acp_backgrounded_terminal()
+    }
+
+    fn launch_env_warning(&self) -> Option<String> {
+        self.env.get("LAUNCH_ENV_WARNING").cloned()
+    }
+
+    /// With `GROK_RULES_META`, `_meta` comes from the real grok plugin (the
+    /// session's prompt file as `rules`).
+    fn acp_session_meta(
+        &self,
+        model: &str,
+        system_prompt_file: &std::path::Path,
+    ) -> vst_agents::plugin::AsyncResult<Option<serde_json::Value>> {
+        if !self.env.contains_key("GROK_RULES_META") {
+            return Box::pin(async { None });
+        }
+        vst_agents::registry::resolve_plugin(vst_types::CliId::Grok)
+            .acp_session_meta(model, system_prompt_file)
+    }
+
     fn supports_mid_turn_steering(&self) -> bool {
         true
     }
@@ -1057,7 +1082,8 @@ impl AgentPlugin for SteerPlugin {
     ) -> mpsc::UnboundedReceiver<NormalizedEvent> {
         let (tx, rx) = mpsc::unbounded_channel();
         let mut env = self.env.clone();
-        env.entry("FAKE_ACP_MODE".into()).or_insert_with(|| "steering_strict".into());
+        env.entry("FAKE_ACP_MODE".into())
+            .or_insert_with(|| "steering_strict".into());
         let spec = vst_agents::acp_connection::AcpLaunchSpec {
             command: "node".to_string(),
             args: vec![format!(
@@ -2137,7 +2163,6 @@ async fn grok_context_cancel_during_result_probe_keeps_result() {
     );
 }
 
-
 #[tokio::test]
 async fn grok_context_seeds_again_after_idle_reap_and_load() {
     let dir = tempfile::tempdir().unwrap();
@@ -2148,7 +2173,11 @@ async fn grok_context_seeds_again_after_idle_reap_and_load() {
     ]);
     h.finish_first_turn().await;
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        while !h.session.reap_agent_if_idle(std::time::Duration::ZERO).await {
+        while !h
+            .session
+            .reap_agent_if_idle(std::time::Duration::ZERO)
+            .await
+        {
             sleep_ms(10).await;
         }
     })
@@ -2164,8 +2193,198 @@ async fn grok_context_seeds_again_after_idle_reap_and_load() {
             .lines()
             .collect::<Vec<_>>(),
         [
-            "probe:123/256000", "prompt", "result", "probe:456/256000",
-            "load", "probe:123/256000", "prompt", "result", "probe:456/256000",
+            "probe:123/256000",
+            "prompt",
+            "result",
+            "probe:456/256000",
+            "load",
+            "probe:123/256000",
+            "prompt",
+            "result",
+            "probe:456/256000",
         ]
     );
+}
+
+// Grok's rules `_meta` through the real establish loop (`connection.rs`), for
+// two sessions set up at the same time: each round of each session carries its
+// own prompt file, including the round redone after a model switch lands
+// mid-setup and the `session/load` after an idle reap.
+#[tokio::test]
+async fn grok_rules_meta_is_per_session_on_every_establish_round() {
+    let dir = tempfile::tempdir().unwrap();
+    let _home = vst_agents::home::with_home(dir.path().to_path_buf());
+    let paths = vst_agents::paths::Paths::default();
+    let (tx, _rx) = tokio::sync::broadcast::channel(64);
+    let mut sessions = vec![];
+    for id in ["s1", "s2"] {
+        let prompt = paths.direct_system_prompt_path("p1", id);
+        std::fs::create_dir_all(prompt.parent().unwrap()).unwrap();
+        std::fs::write(&prompt, format!("rules of {id}")).unwrap();
+        let log = dir.path().join(format!("{id}-meta.jsonl"));
+        let env = [
+            ("FAKE_ACP_MODE", "normal"),
+            ("GROK_RULES_META", "1"),
+            ("SESSION_NEW_DELAY_MS", "800"),
+            ("META_LOG_FILE", log.to_str().unwrap()),
+        ]
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .into_iter()
+        .collect();
+        let session = JsonAgentSession::new(JsonAgentSessionOptions {
+            project: common::make_project("p1"),
+            worktree: None,
+            session: common::make_session(id),
+            plugin: Arc::new(SteerPlugin { env }),
+            daemon_port: 0,
+            cli: vst_types::NormalizedEventProvider::Claude,
+            model: None,
+            mode_id: None,
+            mode_name: None,
+            store_handle: vst_store::StoreHandle::open(dir.path().join(format!("{id}.db")))
+                .unwrap(),
+            broadcaster: vst_types::Broadcaster(tx.clone()),
+        });
+        sessions.push((id, session, log));
+    }
+    let rounds = |log: &std::path::Path| -> Vec<serde_json::Value> {
+        std::fs::read_to_string(log)
+            .unwrap_or_default()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    };
+
+    for (_, session, _) in &sessions {
+        session.enqueue("first".into(), vec![], None, None);
+    }
+    // s1's first session/new is held open: switch its model so the round is redone.
+    let (_, s1, s1_log) = &sessions[0];
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while rounds(s1_log).is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("s1 reaches session/new");
+    s1.set_model(Some("m2".into()), None).await;
+    for (_, session, _) in &sessions {
+        wait_idle(session).await;
+    }
+    for (_, session, _) in &sessions {
+        assert!(session.reap_agent_if_idle(std::time::Duration::ZERO).await);
+        session.enqueue("second".into(), vec![], None, None);
+        wait_idle(session).await;
+    }
+
+    for (id, _, log) in &sessions {
+        let rounds = rounds(log);
+        let methods: Vec<_> = rounds.iter().map(|r| r["method"].clone()).collect();
+        assert_eq!(methods.last().unwrap(), "session/load", "{id}: {methods:?}");
+        for round in &rounds {
+            assert_eq!(
+                round["meta"],
+                serde_json::json!({ "rules": format!("rules of {id}") }),
+                "{id}: {rounds:?}"
+            );
+        }
+    }
+    let s1_new = rounds(s1_log)
+        .iter()
+        .filter(|r| r["method"] == "session/new")
+        .count();
+    assert!(s1_new >= 2, "the model switch redid s1's setup round");
+}
+
+// `launch_env_warning` reaches the chat as a Status row when a connection for a
+// session with a model starts, and not for a session without one.
+#[tokio::test]
+async fn launch_env_warning_is_a_status_row_only_when_a_model_is_set() {
+    let dir = tempfile::tempdir().unwrap();
+    let _home = vst_agents::home::with_home(dir.path().to_path_buf());
+    let (tx, _rx) = tokio::sync::broadcast::channel(64);
+    for (id, model) in [("with-model", Some("m1".to_string())), ("no-model", None)] {
+        let env = [
+            ("FAKE_ACP_MODE", "normal"),
+            ("LAUNCH_ENV_WARNING", "model not applied"),
+            ("DEFAULT_MODEL", ""),
+        ]
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .into_iter()
+        .collect();
+        let session = JsonAgentSession::new(JsonAgentSessionOptions {
+            project: common::make_project("p1"),
+            worktree: None,
+            session: common::make_session(id),
+            plugin: Arc::new(SteerPlugin { env }),
+            daemon_port: 0,
+            cli: vst_types::NormalizedEventProvider::Claude,
+            model: model.clone(),
+            mode_id: None,
+            mode_name: None,
+            store_handle: vst_store::StoreHandle::open(dir.path().join(format!("{id}.db")))
+                .unwrap(),
+            broadcaster: vst_types::Broadcaster(tx.clone()),
+        });
+        session.enqueue("hi".into(), vec![], None, None);
+        wait_idle(&session).await;
+        let warned = session
+            .read_transcript()
+            .iter()
+            .filter(|e| e.kind == NormalizedEventKind::Status)
+            .filter(|e| e.text.as_deref() == Some("model not applied"))
+            .count();
+        assert_eq!(warned, usize::from(model.is_some()), "{id}");
+    }
+}
+
+// The session installs the plugin's `acp_backgrounded_terminal` on its
+// connection (`connection.rs`), so Stop spares a backgrounded command.
+#[tokio::test]
+async fn stop_spares_a_command_the_plugin_reads_as_backgrounded() {
+    let dir = tempfile::tempdir().unwrap();
+    let _home = vst_agents::home::with_home(dir.path().to_path_buf());
+    let (tx, _rx) = tokio::sync::broadcast::channel(64);
+    let log = dir.path().join("terminals");
+    let env = [
+        ("FAKE_ACP_MODE", "cancel_awaited_terminal"),
+        ("TERM_OUT_FILE", log.to_str().unwrap()),
+    ]
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .into_iter()
+    .collect();
+    let session = JsonAgentSession::new(JsonAgentSessionOptions {
+        project: common::make_project("p1"),
+        worktree: None,
+        session: common::make_session("bg"),
+        plugin: Arc::new(SteerPlugin { env }),
+        daemon_port: 0,
+        cli: vst_types::NormalizedEventProvider::Claude,
+        model: None,
+        mode_id: None,
+        mode_name: None,
+        store_handle: vst_store::StoreHandle::open(dir.path().join("bg.db")).unwrap(),
+        broadcaster: vst_types::Broadcaster(tx),
+    });
+    session.enqueue("hi".into(), vec![], None, None);
+    let wait_for = |prefix: &'static str| {
+        let log = log.clone();
+        async move {
+            tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                loop {
+                    let lines = std::fs::read_to_string(&log).unwrap_or_default();
+                    if let Some(line) = lines.lines().find(|l| l.starts_with(prefix)) {
+                        return line.to_string();
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("no `{prefix}` line"))
+        }
+    };
+    wait_for("waiting").await;
+    assert!(session.stop_active_turn(None));
+    assert_eq!(wait_for("background ").await, "background running");
+    wait_idle(&session).await;
 }

@@ -1,11 +1,79 @@
 //! Parse `grok models` stdout into bare model ids and Codex-style effort rows.
+//!
+//! Which efforts a model takes is not in `grok models` output, and ACP only
+//! reports them for a session's current model, so they come from grok's own
+//! model catalog cache, `$GROK_HOME/models_cache.json` (the `/v1/models` rows
+//! grok fetched). Only `models.<id>.info.supports_reasoning_effort` and
+//! `models.<id>.info.reasoning_efforts[].value` are read; the file's other
+//! fields (account identity among them) are never looked at or logged.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
 
-use super::acp::split_effort;
+use serde_json::Value;
 
-/// Reasoning levels accepted by `grok agent --reasoning-effort` / ACP `reasoning_effort`.
-pub const GROK_EFFORT_LEVELS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+/// Display order of the effort rows; a value grok lists outside it sorts last.
+const EFFORT_ORDER: &[&str] = &["low", "medium", "high", "xhigh"];
+
+/// The cache is a few KiB; anything far larger is not the file we expect.
+const MAX_CACHE_BYTES: u64 = 1024 * 1024;
+
+/// Per-model effort values, read from grok's catalog cache. Missing,
+/// oversized or unparsable → empty, which leaves every model on its bare row.
+pub(crate) fn read_effort_catalog(grok_home: &Path) -> HashMap<String, Vec<String>> {
+    let path = grok_home.join("models_cache.json");
+    let small_file = path
+        .symlink_metadata()
+        .is_ok_and(|m| m.is_file() && m.len() <= MAX_CACHE_BYTES);
+    if !small_file {
+        return HashMap::new();
+    }
+    std::fs::read(&path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .map(|cache| parse_effort_catalog(&cache))
+        .unwrap_or_default()
+}
+
+/// `models.<id>.info.reasoning_efforts[].value` per model id, in
+/// [`EFFORT_ORDER`]; empty for a model that does not support effort. Models
+/// whose entry is malformed are left out.
+fn parse_effort_catalog(cache: &Value) -> HashMap<String, Vec<String>> {
+    let Some(models) = cache.get("models").and_then(Value::as_object) else {
+        return HashMap::new();
+    };
+    models
+        .iter()
+        .filter_map(|(id, entry)| {
+            let info = entry.get("info")?;
+            if info
+                .get("supports_reasoning_effort")
+                .and_then(Value::as_bool)
+                == Some(false)
+            {
+                return Some((id.clone(), Vec::new()));
+            }
+            let mut levels: Vec<String> = info
+                .get("reasoning_efforts")?
+                .as_array()?
+                .iter()
+                .filter_map(|e| e.get("value")?.as_str())
+                // Values become part of the stored `[effort=…]` string.
+                .filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_lowercase()))
+                .map(str::to_owned)
+                .collect();
+            let rank = |v: &String| {
+                EFFORT_ORDER
+                    .iter()
+                    .position(|o| o == v)
+                    .unwrap_or(EFFORT_ORDER.len())
+            };
+            levels.sort_by_key(rank);
+            levels.dedup();
+            Some((id.clone(), levels))
+        })
+        .collect()
+}
 
 /// Lines under `Available models:` look like `  - composer-2.5` or `  * grok-4.7 (default)`.
 pub(crate) fn parse_grok_list_models(stdout: &str) -> Vec<String> {
@@ -33,45 +101,22 @@ pub(crate) fn parse_grok_list_models(stdout: &str) -> Vec<String> {
         .collect()
 }
 
-fn grok_model_id_offers_effort_variants(base: &str) -> bool {
-    !base.is_empty() && base != "default" && base.starts_with("grok-")
-}
-
-/// Expand each native `grok-*` id into its regular (plain base) row first, then the
-/// `base[effort=level]` rows. The plain row keeps the regular version selectable and
-/// first, so pickers default to regular; other ids stay as-is.
-pub(crate) fn expand_grok_models_with_effort(bases: Vec<String>) -> Vec<String> {
+/// Each id's bare row first (the regular version, so pickers default to it),
+/// then a `base[effort=level]` row per effort `efforts` lists for it. An id
+/// `efforts` does not know gets its bare row only, which grok always accepts.
+pub(crate) fn expand_grok_models_with_effort(
+    bases: Vec<String>,
+    efforts: &HashMap<String, Vec<String>>,
+) -> Vec<String> {
     let mut out = Vec::new();
     for base in bases {
-        if grok_model_id_offers_effort_variants(&base) {
-            out.push(base.clone());
-            for level in GROK_EFFORT_LEVELS {
-                out.push(format!("{base}[effort={level}]"));
-            }
-        } else {
-            out.push(base);
-        }
+        let levels = efforts.get(&base).map(Vec::as_slice).unwrap_or_default();
+        out.extend(levels.iter().map(|level| format!("{base}[effort={level}]")));
+        // Bare row in front of its own effort rows.
+        let at = out.len() - levels.len();
+        out.insert(at, base);
     }
     out
-}
-
-/// Catalog membership for stored mode/session model strings.
-pub(crate) fn grok_model_allowed_in_catalog(stored: &str, catalog: &[String]) -> bool {
-    if catalog.iter().any(|m| m == stored) {
-        return true;
-    }
-    let (base, effort) = split_effort(stored);
-    let Some(effort) = effort else {
-        if grok_model_id_offers_effort_variants(&base) {
-            return false;
-        }
-        return catalog.iter().any(|m| m.as_str() == base);
-    };
-    if !GROK_EFFORT_LEVELS.iter().any(|l| *l == effort) {
-        return false;
-    }
-    let synthetic = format!("{base}[effort={effort}]");
-    catalog.iter().any(|m| m.as_str() == synthetic)
 }
 
 #[cfg(test)]
@@ -110,47 +155,66 @@ Available models:
         assert!(parse_grok_list_models("no bullet lines\n").is_empty());
     }
 
-    #[test]
-    fn expand_adds_effort_rows_for_grok_prefix_only() {
-        let bases = vec![
-            "grok-4.6".to_string(),
-            "composer-2.5".to_string(),
-            "default".to_string(),
-        ];
-        let expanded = expand_grok_models_with_effort(bases);
-        // Regular (plain base) row stays and sorts first, so pickers default to it.
-        assert_eq!(expanded.first(), Some(&"grok-4.6".to_string()));
-        assert!(expanded.contains(&"composer-2.5".to_string()));
-        assert!(expanded.contains(&"grok-4.6[effort=high]".to_string()));
-        assert!(!expanded.iter().any(|m| m.starts_with("composer-2.5[effort=")));
-        assert_eq!(expanded.iter().filter(|m| m.starts_with("grok-4.6[effort=")).count(), 5);
+    /// Effort fields of a real `models_cache.json` (grok 1.0.112); every other
+    /// field, account identity included, removed.
+    fn fixture_catalog() -> HashMap<String, Vec<String>> {
+        parse_effort_catalog(
+            &serde_json::from_str(include_str!("../../tests/fixtures/grok/models_cache.json"))
+                .unwrap(),
+        )
     }
 
     #[test]
-    fn catalog_allows_effort_rows_and_non_grok_bases() {
-        let catalog = vec![
-            "grok-4.6[effort=high]".to_string(),
-            "composer-2.5".to_string(),
-        ];
-        assert!(!grok_model_allowed_in_catalog("grok-4.6", &catalog));
-        // New-style catalogs carry the regular row, which is then allowed as-is.
-        let with_regular = vec![
-            "grok-4.6".to_string(),
-            "grok-4.6[effort=low]".to_string(),
-            "grok-4.6[effort=high]".to_string(),
-            "composer-2.5".to_string(),
-        ];
-        assert!(grok_model_allowed_in_catalog("grok-4.6", &with_regular));
-        assert!(grok_model_allowed_in_catalog(
-            "grok-4.6[effort=low]",
-            &with_regular
-        ));
-        assert!(grok_model_allowed_in_catalog(
-            "grok-4.6[effort=high]",
-            &catalog
-        ));
-        assert!(grok_model_allowed_in_catalog("composer-2.5", &catalog));
-        assert!(!grok_model_allowed_in_catalog("grok-4.6[effort=notalevel]", &catalog));
-        assert!(!grok_model_allowed_in_catalog("missing[effort=high]", &catalog));
+    fn each_model_lists_only_the_efforts_grok_gives_it() {
+        let bases = ["grok-4.7", "grok-4.5", "composer-2.5", "default"].map(String::from);
+        assert_eq!(
+            expand_grok_models_with_effort(bases.to_vec(), &fixture_catalog()),
+            [
+                "grok-4.7",
+                "grok-4.7[effort=low]",
+                "grok-4.7[effort=medium]",
+                "grok-4.7[effort=high]",
+                "grok-4.7[effort=xhigh]",
+                "grok-4.5",
+                "grok-4.5[effort=low]",
+                "grok-4.5[effort=medium]",
+                "grok-4.5[effort=high]",
+                "composer-2.5",
+                "default",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_missing_or_odd_cache_leaves_bare_rows_only() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(read_effort_catalog(dir.path()).is_empty());
+        std::fs::write(dir.path().join("models_cache.json"), "not json").unwrap();
+        assert!(read_effort_catalog(dir.path()).is_empty());
+        let odd = serde_json::json!({"models": {
+            "a": {"info": {"reasoning_efforts": "high"}},
+            "b": {"info": {"supports_reasoning_effort": false,
+                           "reasoning_efforts": [{"value": "high"}]}},
+            "c": {"info": {"reasoning_efforts": [{"value": "HIGH"}, {"value": "x]y"}, {}, {"value": "high"}]}},
+        }});
+        let catalog = parse_effort_catalog(&odd);
+        assert_eq!(catalog.get("a"), None);
+        assert_eq!(catalog["b"], Vec::<String>::new());
+        assert_eq!(catalog["c"], ["high"]);
+        assert_eq!(
+            expand_grok_models_with_effort(vec!["a".into(), "b".into()], &catalog),
+            ["a", "b"]
+        );
+    }
+
+    #[test]
+    fn the_cache_file_is_read_from_grok_home() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("models_cache.json"),
+            include_str!("../../tests/fixtures/grok/models_cache.json"),
+        )
+        .unwrap();
+        assert_eq!(read_effort_catalog(dir.path()), fixture_catalog());
     }
 }

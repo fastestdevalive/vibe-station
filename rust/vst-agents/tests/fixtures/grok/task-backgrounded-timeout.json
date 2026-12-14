@@ -1,0 +1,35 @@
+{
+  "_comment": "grok 1.0.112, scrubbed capture: a foreground command still running after block_until_ms. The terminal/create it ran under (env dropped), then the notification moving it to the background.",
+  "terminal_create": {
+    "jsonrpc": "2.0",
+    "id": 0,
+    "method": "terminal/create",
+    "params": {
+      "sessionId": "00000000-0000-7000-8000-000000000001",
+      "command": "/bin/bash -lc 'sleep 90; echo finished-90'",
+      "cwd": "/workspace",
+      "outputByteLimit": 20000
+    }
+  },
+  "task_backgrounded": {
+    "jsonrpc": "2.0",
+    "method": "_x.ai/task_backgrounded",
+    "params": {
+      "sessionId": "00000000-0000-7000-8000-000000000001",
+      "update": {
+        "sessionUpdate": "task_backgrounded",
+        "tool_call_id": "call-00000000-0000-0000-0000-000000000001-0",
+        "task_id": "call-00000000-0000-0000-0000-000000000001-0",
+        "command": "sleep 90; echo finished-90",
+        "cwd": "/workspace",
+        "output_file": "/home/user/.grok/sessions/workspace/00000000-0000-7000-8000-000000000001/terminal/call-00000000-0000-0000-0000-000000000001-0.log",
+        "description": "Sleep 90 seconds then echo finished",
+        "background_reason": "timeout"
+      },
+      "_meta": {
+        "eventId": "00000000-0000-7000-8000-000000000001-30",
+        "agentTimestampMs": 1700000000010
+      }
+    }
+  }
+}

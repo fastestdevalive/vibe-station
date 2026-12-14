@@ -1,8 +1,8 @@
 # Grok Revision 2
 
 - **Status:** Implemented, reviewed, and validated in the isolated Docker environment.
-- **Review:** [Fork PR #8](https://github.com/parth-bst/vibe-station/pull/8) and [upstream PR #310](https://github.com/fastestdevalive/vibe-station/pull/310).
-- **Deployment:** Jetson runs the verified R1 build. R2 validation ran in isolation.
+- **Review:** [PR #310](https://github.com/fastestdevalive/vibe-station/pull/310).
+- **Validation:** R2 validation ran in isolation.
 
 ## Contracts
 

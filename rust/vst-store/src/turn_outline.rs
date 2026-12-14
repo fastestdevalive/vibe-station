@@ -514,12 +514,8 @@ fn catch_up_locked(
     Ok(w.caught_up)
 }
 
-/// Supersedes every row at or after `seq`. The message update never depends on the
-/// outline: with the outline disabled it runs alone, and if the index statements
-/// fail the supersede still commits while the index is wiped and disabled for this
-/// open. Otherwise the index rows of the turns the rows opened are dropped in the
-/// same transaction; the surviving last turn is recounted by the next catch-up,
-/// since `through_seq` is pulled back below `seq`.
+/// Mark live rows superseded: those at or after `from_seq`, plus those of the
+/// turns named in `turn_ids` (a JSON array). Returns how many rows changed.
 fn supersede_rows(
     txn: &Transaction<'_>,
     sid: &str,
@@ -558,6 +554,12 @@ pub(crate) fn supersede_imported_turns(
     Ok(())
 }
 
+/// Supersedes every row at or after `seq`. The message update never depends on the
+/// outline: with the outline disabled it runs alone, and if the index statements
+/// fail the supersede still commits while the index is wiped and disabled for this
+/// open. Otherwise the index rows of the turns the rows opened are dropped in the
+/// same transaction; the surviving last turn is recounted by the next catch-up,
+/// since `through_seq` is pulled back below `seq`.
 pub(crate) fn supersede_from(
     conn: &mut Connection,
     w: &mut OutlineWriter,

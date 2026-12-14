@@ -234,8 +234,11 @@ function AccountGroupRows({
           );
         }),
       )}
+      {/* No window row to carry it: the harness's own message says why. */}
       {empty && results[0] && results[0].status !== "ok" ? (
-        <div className="limits-popup__reason">{statusReason(results[0].status, results[0].message)}</div>
+        <div className="limits-popup__reason">
+          {results[0].message ?? statusReason(results[0].status, null)}
+        </div>
       ) : null}
     </div>
   );

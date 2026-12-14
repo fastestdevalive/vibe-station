@@ -318,6 +318,27 @@ async fn io() {
     }
 }
 
+/// Wait in real time (up to 10 s) until `cond` holds, without advancing the
+/// paused clock, so no timer fires early. `io()` gives background work only
+/// ~80 ms of real time, which a loaded machine can overrun; asserts that read
+/// what that work publishes wait here first, then assert as before.
+async fn settle(h: &mut H, cond: impl Fn(&mut H) -> bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !cond(h) && std::time::Instant::now() < deadline {
+        tokio::task::yield_now().await;
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn task_done(h: &mut H) -> bool {
+    h.s.task_snapshot()
+        .is_some_and(|(_, tasks)| tasks.first().is_some_and(|t| t.state == TaskState::Done))
+}
+
+fn last_is(h: &mut H, want: (LifecycleState, Option<&str>)) -> bool {
+    h.states().last().is_some_and(|e| is(e, want))
+}
+
 async fn adv(d: Duration) {
     tokio::time::advance(d).await;
     io().await;
@@ -358,6 +379,7 @@ async fn dead_command_settles_after_grace_exactly_once() {
     let mut h = harness(false, Liveness::NoWriter).await;
     h.start_turn().await;
     until_dead().await;
+    settle(&mut h, |h| task_done(h) && last_is(h, WORKING_BG)).await;
     let (_, tasks) = h.s.task_snapshot().unwrap();
     assert_eq!(tasks[0].state, TaskState::Done);
     assert!(
@@ -370,6 +392,7 @@ async fn dead_command_settles_after_grace_exactly_once() {
         u64::try_from(TASK_END_GRACE_MS).unwrap() + 500,
     ))
     .await;
+    settle(&mut h, |h| last_is(h, WAITING_NONE)).await;
     assert!(is(&h.last(), WAITING_NONE), "{:?}", h.states());
     adv(Duration::from_secs(120)).await;
     assert_eq!(h.count(WAITING_NONE), 1, "{:?}", h.states());
@@ -660,6 +683,7 @@ async fn structured_end_settles_after_grace_exactly_once() {
     adv(Duration::from_secs(40)).await;
     h.s.ingest_ext_notification_for_test(&task_completed());
     io().await;
+    settle(&mut h, |h| task_done(h) && last_is(h, WORKING_BG)).await;
     let (_, tasks) = h.s.task_snapshot().unwrap();
     assert_eq!(tasks[0].state, TaskState::Done);
     assert!(is(&h.last(), WORKING_BG), "grace: {:?}", h.states());
@@ -668,6 +692,7 @@ async fn structured_end_settles_after_grace_exactly_once() {
         u64::try_from(TASK_END_GRACE_MS).unwrap() + 500,
     ))
     .await;
+    settle(&mut h, |h| last_is(h, WAITING_NONE)).await;
     assert!(is(&h.last(), WAITING_NONE), "{:?}", h.states());
     adv(Duration::from_secs(120)).await;
     assert_eq!(h.count(WAITING_NONE), 1, "{:?}", h.states());

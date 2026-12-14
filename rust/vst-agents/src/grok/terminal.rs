@@ -19,90 +19,56 @@ pub(super) fn initial_chat_id(session_id: &str) -> String {
         .to_string()
 }
 
-/// Non-empty persisted system prompt at this path becomes `--system-prompt-file`.
-/// Inline `--rules` would blow tmux's argv limit (full skill + mode context).
-fn append_system_prompt_file(argv: &mut Vec<String>, path: &Path) {
-    if !path.is_file() {
-        return;
-    }
-    if std::fs::metadata(path).is_ok_and(|m| m.len() > 0) {
-        argv.push("--system-prompt-file".to_string());
-        argv.push(path.to_string_lossy().into_owned());
-    }
+/// `--system-prompt-file <path>` when a non-empty system prompt is persisted
+/// there. Inline `--rules` would blow tmux's argv limit (full skill + mode
+/// context).
+pub(super) fn system_prompt_file_args(path: &Path) -> Option<Vec<String>> {
+    std::fs::metadata(path)
+        .is_ok_and(|m| m.is_file() && m.len() > 0)
+        .then(|| {
+            vec![
+                "--system-prompt-file".to_string(),
+                path.to_string_lossy().into_owned(),
+            ]
+        })
 }
 
-/// Launch argv: `grok --no-auto-update`, optional `--model`, optional `--system-prompt-file`.
+/// The start of every TUI command line. Neither launch nor resume passes model
+/// flags: grok would save them as the user's defaults, so the model and effort
+/// travel in the environment (`config.rs`). `--always-approve` matches Rich
+/// Chat (`grok agent --always-approve`) and every other harness's Terminal:
+/// vst agents run unattended. grok does not save it (only the opt-in
+/// `features.remember_mode` would remember a mode).
+fn base_argv() -> Vec<String> {
+    ["grok", "--no-auto-update", "--always-approve"]
+        .map(String::from)
+        .into()
+}
+
+/// Fresh launch argv. `sessions.rs` appends the `launch_args` of
+/// [`compose_launch_prompt`] (the system prompt file).
 pub fn launch_argv(cfg: &LaunchConfig) -> Vec<String> {
-    let mut argv = vec!["grok".to_string(), "--no-auto-update".to_string()];
-    if let Some(model) = cfg.model.as_deref().filter(|m| !m.is_empty()) {
-        let (model_id, effort) = super::acp::split_effort(model);
-        if !model_id.is_empty() {
-            argv.push("--model".to_string());
-            argv.push(model_id);
-        }
-        if let Some(effort) = effort {
-            argv.push("--reasoning-effort".to_string());
-            argv.push(effort);
-        }
-    }
-    argv.extend(["--session-id".to_owned(), initial_chat_id(&cfg.session.id)]);
+    let mut argv = base_argv();
+    argv.extend(["--session-id".to_string(), initial_chat_id(&cfg.session.id)]);
     argv
 }
 
-pub fn launch_argv_with_system_prompt_file(
-    cfg: &LaunchConfig,
-    system_prompt_file: &Path,
-) -> Vec<String> {
-    let mut argv = launch_argv(cfg);
-    append_system_prompt_file(&mut argv, system_prompt_file);
+/// Resume argv: the system prompt file, then `-r <id>`.
+pub fn restore_argv(agent_chat_id: &str, system_prompt_file: &Path) -> Vec<String> {
+    let mut argv = base_argv();
+    argv.extend(system_prompt_file_args(system_prompt_file).unwrap_or_default());
+    argv.extend(["-r".to_string(), agent_chat_id.to_string()]);
     argv
 }
 
-pub fn restore_argv(
-    model: Option<&str>,
-    agent_chat_id: &str,
-    system_prompt_file: &Path,
-) -> Vec<String> {
-    let mut argv = vec!["grok".to_string(), "--no-auto-update".to_string()];
-    if let Some(model) = model.filter(|m| !m.is_empty()) {
-        let (model_id, effort) = super::acp::split_effort(model);
-        if !model_id.is_empty() {
-            argv.push("--model".to_string());
-            argv.push(model_id);
-        }
-        if let Some(effort) = effort {
-            argv.push("--reasoning-effort".to_string());
-            argv.push(effort);
-        }
-    }
-    append_system_prompt_file(&mut argv, system_prompt_file);
-    argv.push("-r".to_string());
-    argv.push(agent_chat_id.to_string());
-    argv
-}
-
+/// The system prompt file as extra launch flags, and the task alone as the
+/// first message: grok history ids are deterministic, so no verification
+/// marker is needed, and one would show up in the imported chat.
 pub fn compose_launch_prompt(input: ComposePromptInput) -> ComposePromptResult {
-    if input.task_prompt.is_none() && input.system_prompt.is_empty() {
-        return ComposePromptResult::default();
-    }
-    let mut parts: Vec<String> = Vec::new();
-    if let Some(task) = &input.task_prompt {
-        parts.push(task.clone());
-    }
-    if parts.is_empty() {
-        return ComposePromptResult::default();
-    }
-    parts.push(format!(
-        "<!-- {} -->",
-        crate::plugin::prompt_verification_needle(&input.session_id)
-    ));
     ComposePromptResult {
-        post_launch_input: if parts.is_empty() {
-            None
-        } else {
-            Some(parts.join("\n\n"))
-        },
-        post_launch_submit: true,
+        launch_args: system_prompt_file_args(Path::new(&input.system_prompt_file)),
+        post_launch_submit: input.task_prompt.is_some(),
+        post_launch_input: input.task_prompt,
         ..Default::default()
     }
 }
@@ -123,7 +89,7 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
-    use crate::plugin::{LaunchConfig, PluginContext};
+    use crate::plugin::{AgentPlugin, LaunchConfig, PluginContext};
 
     fn sample_cfg() -> LaunchConfig {
         LaunchConfig {
@@ -216,35 +182,99 @@ mod tests {
         assert!(uuid::Uuid::parse_str(&launch[index + 1]).is_ok());
     }
 
+    /// `sessions.rs` appends `launch_args` to `get_launch_command`, so the two
+    /// together must be one `grok` invocation with no prompt positional.
     #[test]
-    fn launch_argv_has_no_auto_update_and_no_task() {
+    fn launch_command_plus_launch_args_is_a_single_invocation() {
         let dir = tempfile::tempdir().unwrap();
         let prompt = dir.path().join("system.md");
         std::fs::write(&prompt, "system rules").unwrap();
-        let argv = launch_argv_with_system_prompt_file(&sample_cfg(), &prompt);
-        assert!(argv.iter().any(|a| a == "--no-auto-update"));
-        assert!(argv.iter().any(|a| a == "--system-prompt-file"));
-        assert!(argv.iter().any(|a| a == prompt.to_string_lossy().as_ref()));
-        assert!(!argv.iter().any(|a| a.as_str() == "-p"));
-        assert!(!argv.iter().any(|a| a == "--single"));
+        let cfg = sample_cfg();
+        let plugin = crate::grok::create_grok_plugin();
+        let composed = plugin.compose_launch_prompt(ComposePromptInput {
+            launch_cfg: cfg.clone(),
+            session_id: cfg.session.id.clone(),
+            system_prompt: "system rules".into(),
+            system_prompt_file: prompt.to_string_lossy().into_owned(),
+            task_prompt: Some("do the task".into()),
+        });
+        let mut argv = plugin.get_launch_command(&cfg);
+        argv.extend(composed.launch_args.expect("system prompt flag"));
+
+        assert_eq!(argv.iter().filter(|a| *a == "grok").count(), 1);
+        assert_eq!(argv[..3], ["grok", "--no-auto-update", "--always-approve"]);
+        // Every flag after those takes exactly one value.
+        for pair in argv[3..].chunks(2) {
+            assert_eq!(pair.len(), 2, "{argv:?}");
+            assert!(pair[0].starts_with("--"), "{argv:?}");
+            assert!(!pair[1].starts_with('-'), "{argv:?}");
+        }
+        assert_eq!(argv.last().map(String::as_str), prompt.to_str());
         assert!(!argv.iter().any(|a| a == "do the task"));
     }
 
     #[test]
-    fn launch_argv_splits_model_and_reasoning_effort() {
-        let argv = launch_argv(&sample_cfg());
-        let i = argv.iter().position(|a| a == "--model").expect("--model");
-        assert_eq!(argv.get(i + 1).map(String::as_str), Some("grok-4.6"));
-        let j = argv
-            .iter()
-            .position(|a| a == "--reasoning-effort")
-            .expect("--reasoning-effort");
-        assert_eq!(argv.get(j + 1).map(String::as_str), Some("high"));
+    fn empty_or_missing_system_prompt_file_adds_no_launch_args() {
+        let dir = tempfile::tempdir().unwrap();
+        let empty = dir.path().join("empty.md");
+        std::fs::write(&empty, "").unwrap();
+        for file in [empty, dir.path().join("missing.md")] {
+            let composed =
+                crate::grok::create_grok_plugin().compose_launch_prompt(ComposePromptInput {
+                    launch_cfg: sample_cfg(),
+                    session_id: "s1".into(),
+                    system_prompt: "system rules".into(),
+                    system_prompt_file: file.to_string_lossy().into_owned(),
+                    task_prompt: None,
+                });
+            assert_eq!(composed.launch_args, None);
+        }
+    }
+
+    #[test]
+    fn model_and_effort_go_in_the_environment_not_on_argv() {
+        let cfg = sample_cfg();
+        let plugin = crate::grok::create_grok_plugin();
+        for argv in [
+            plugin.get_launch_command(&cfg),
+            super::restore_argv("uuid-1", Path::new("/nonexistent")),
+        ] {
+            assert!(
+                !argv
+                    .iter()
+                    .any(|a| a == "--model" || a == "--reasoning-effort"),
+                "{argv:?}"
+            );
+        }
+        // Skipped when the developer's own file overlay is in play.
+        if std::env::var_os("GROK_CONFIG_PATH").is_none() {
+            for env in [
+                plugin.get_environment(&cfg),
+                plugin.acp_model_env("grok-4.6[effort=high]"),
+            ] {
+                let overlay: serde_json::Value = serde_json::from_str(&env["GROK_CONFIG"]).unwrap();
+                assert_eq!(overlay["models"]["default"], "grok-4.6");
+                assert_eq!(overlay["models"]["default_reasoning_effort"], "high");
+            }
+        }
+        let unset = LaunchConfig { model: None, ..cfg };
+        assert!(plugin.get_environment(&unset).is_empty());
+        assert!(plugin.acp_model_env("").is_empty());
+    }
+
+    #[test]
+    fn launch_and_restore_always_approve() {
+        for argv in [
+            launch_argv(&sample_cfg()),
+            super::restore_argv("uuid-1", Path::new("/nonexistent")),
+        ] {
+            assert!(argv.iter().any(|a| a == "--always-approve"), "{argv:?}");
+        }
     }
 
     #[test]
     fn restore_ends_with_resume_flag() {
-        let argv = super::restore_argv(None, "uuid-1", Path::new("/nonexistent"));
+        let argv = super::restore_argv("uuid-1", Path::new("/nonexistent"));
         assert_eq!(argv[argv.len() - 2], "-r");
         assert_eq!(argv[argv.len() - 1], "uuid-1");
         assert!(!argv.iter().any(|a| a == "--rules"));
@@ -255,7 +285,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let prompt = dir.path().join("p.md");
         std::fs::write(&prompt, "x".repeat(50_000)).unwrap();
-        let argv = super::restore_argv(Some("grok-4.6"), "uuid-1", &prompt);
+        let argv = super::restore_argv("uuid-1", &prompt);
         assert!(argv.iter().any(|a| a == "--system-prompt-file"));
         let path_arg = argv
             .iter()
@@ -277,10 +307,7 @@ mod tests {
         };
         let out = compose_launch_prompt(input);
         assert!(out.post_launch_submit);
-        assert!(out
-            .post_launch_input
-            .as_deref()
-            .is_some_and(|s| s.contains("secret task")));
+        assert_eq!(out.post_launch_input.as_deref(), Some("secret task"));
         assert!(!launch_argv(&cfg).iter().any(|a| a == "secret task"));
     }
 }
