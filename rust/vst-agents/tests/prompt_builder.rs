@@ -577,9 +577,23 @@ fn resolver_picks_the_section() {
     let mut named = main.clone();
     named.name_source = Some(SessionNameSource::User);
     assert_eq!(resolve_self_name(&named, auto_wt), SelfName::Off);
-    let mut sub = main.clone();
+    // `vst worktree create` run by an agent links the new main agent to it;
+    // it still names itself and its worktree.
+    let mut spawned = main.clone();
+    spawned.parent_session_id = Some("p".into());
+    spawned.worktree_id = Some("w1".into());
+    assert_eq!(
+        resolve_self_name(&spawned, auto_wt),
+        SelfName::SessionAndWorktree
+    );
+    assert_eq!(resolve_self_name(&spawned, named_wt), SelfName::MainSession);
+    let mut sub = sibling.clone();
     sub.parent_session_id = Some("p".into());
     assert_eq!(resolve_self_name(&sub, auto_wt), SelfName::Off);
+    // A parented direct session stays a subagent.
+    let mut direct = spawned.clone();
+    direct.worktree_id = None;
+    assert_eq!(resolve_self_name(&direct, None), SelfName::Off);
 }
 
 #[test]
