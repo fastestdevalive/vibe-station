@@ -25,7 +25,7 @@
 //! - `PR_TICK_INTERVAL_MS = 45_000`, `PR_MIN_SPACING_MS = 20_000`,
 //!   `PR_DEBOUNCE_MS = 2_000`, `PR_HINT_DEBOUNCE_MS = 1_000`
 //! - `classify_pr_state(merged=true, _, _)` → `Merged`
-//! - `classify_pr_state(false, draft=true, _)` → `Draft`
+//! - `classify_pr_state(false, draft=true, closed=false)` → `Draft`
 //! - `classify_pr_state(false, false, closed=true)` → `Closed`
 //! - `classify_pr_state(false, false, false)` → `Open`
 //! - `pr_status_equivalent` ignores `checked_at` and error text; compares
@@ -307,7 +307,7 @@ fn pr_poller_classify_draft() {
     use vst_lifecycle::pr_poller::classify_pr_state;
     use vst_types::domain::PrState;
     assert_eq!(classify_pr_state(false, true, false), PrState::Draft);
-    assert_eq!(classify_pr_state(false, true, true), PrState::Draft);
+    assert_eq!(classify_pr_state(false, true, true), PrState::Closed);
 }
 
 #[test]
@@ -337,6 +337,7 @@ fn pr_status_equivalent_ignores_checked_at_and_error_text() {
         error_kind: None,
         pr_branch: Some("feat".to_string()),
         stale_since: None,
+        provider: None,
     };
     let b = PrStatus {
         checked_at: "2025-06-01T12:00:00Z".to_string(), // different timestamp
@@ -359,6 +360,7 @@ fn pr_status_equivalence_tracks_staleness_as_a_boolean() {
         error_kind: None,
         pr_branch: Some("feat".to_string()),
         stale_since: None,
+        provider: None,
     };
     let stale = PrStatus {
         stale_since: Some("2025-01-01T00:00:00Z".to_string()),
@@ -387,9 +389,32 @@ fn pr_status_not_equivalent_on_state_change() {
         error_kind: None,
         pr_branch: None,
         stale_since: None,
+        provider: None,
     };
     let b = PrStatus {
         state: PrState::Merged,
+        ..a.clone()
+    };
+    assert!(!pr_status_equivalent(&a, &b));
+}
+
+#[test]
+fn pr_status_not_equivalent_on_provider_change() {
+    use vst_lifecycle::pr_poller::pr_status_equivalent;
+    use vst_types::domain::{ForgeProvider, PrState, PrStatus};
+    let a = PrStatus {
+        state: PrState::Open,
+        number: Some(7),
+        url: None,
+        checked_at: "2025-01-01T00:00:00Z".to_string(),
+        error: None,
+        error_kind: None,
+        pr_branch: Some("feat".to_string()),
+        stale_since: None,
+        provider: None,
+    };
+    let b = PrStatus {
+        provider: Some(ForgeProvider::Gitlab),
         ..a.clone()
     };
     assert!(!pr_status_equivalent(&a, &b));

@@ -154,6 +154,44 @@ pub struct SessionLifecycle {
     pub last_transition_at: String,
 }
 
+/// Forge that produced a PR/MR status. Wire values are `github` / `gitlab`.
+/// Absent on rows written before the field existed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ForgeProvider {
+    Github,
+    Gitlab,
+}
+
+impl ForgeProvider {
+    /// Every supported forge, in registry/display order.
+    pub const ALL: [Self; 2] = [Self::Github, Self::Gitlab];
+
+    /// Wire and DB value (equals the serde string).
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Github => "github",
+            Self::Gitlab => "gitlab",
+        }
+    }
+
+    /// Inverse of [`Self::as_str`]; unknown strings are `None`.
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|forge| forge.as_str() == s)
+    }
+
+    /// Human-readable name used in messages and logs.
+    #[must_use]
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::Github => "GitHub",
+            Self::Gitlab => "GitLab",
+        }
+    }
+}
+
 /// VCS-outcome axis for a session's branch — orthogonal to `LifecycleState`.
 /// Mirrors `PrStatus` in types.ts.
 #[skip_serializing_none]
@@ -171,12 +209,16 @@ pub struct PrStatus {
     pub error: Option<String>,
     /// Categorized error kind for PR status failures.
     pub error_kind: Option<PrErrorKind>,
-    /// The branch `prPoller` queried GitHub for (D20).
+    /// The branch `prPoller` queried the forge for (D20).
     pub pr_branch: Option<String>,
     /// ISO8601 — set when the shown value went stale (the poller failed
     /// transiently and kept the last-known value). Absent means fresh.
     #[serde(default)]
     pub stale_since: Option<String>,
+    /// Forge that owns this status. Absent on older rows; the UI may then
+    /// fall back to the request URL.
+    #[serde(default)]
+    pub provider: Option<ForgeProvider>,
 }
 
 /// The `state` discriminator of `PrStatus`.
@@ -198,7 +240,7 @@ pub enum PrErrorKind {
     Auth,
     NotFound,
     Transient,
-    /// The remote is not a GitHub-hosted repo this poller can query (e.g. a
+    /// The remote is not on a forge host this poller can query (e.g. a
     /// GitHub Enterprise host) — a permanent, visible state, never a transient
     /// retry.
     Unsupported,
@@ -1305,5 +1347,32 @@ mod tests {
         let src = legacy_session("resumed name", None);
         none.overwrite_preserving_explicit_name(src);
         assert_eq!(none.name.as_deref(), Some("resumed name"));
+    }
+}
+
+#[cfg(test)]
+mod forge_provider_tests {
+    use super::ForgeProvider;
+
+    #[test]
+    fn all_lists_every_variant() {
+        // Exhaustive: a new variant does not compile until it is chained here.
+        let next = |forge| match forge {
+            ForgeProvider::Github => Some(ForgeProvider::Gitlab),
+            ForgeProvider::Gitlab => None,
+        };
+        let chain: Vec<_> =
+            std::iter::successors(Some(ForgeProvider::Github), |&forge| next(forge)).collect();
+        assert_eq!(chain, ForgeProvider::ALL);
+    }
+
+    #[test]
+    fn as_str_matches_serde_and_parse_round_trips() {
+        for forge in ForgeProvider::ALL {
+            let wire = serde_json::to_value(forge).expect("serialize");
+            assert_eq!(wire, serde_json::Value::String(forge.as_str().into()));
+            assert_eq!(ForgeProvider::parse(forge.as_str()), Some(forge));
+        }
+        assert_eq!(ForgeProvider::parse("bitbucket"), None);
     }
 }

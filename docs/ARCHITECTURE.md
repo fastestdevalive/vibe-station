@@ -192,6 +192,7 @@ to refactor it in an unrelated PR.
   `vst-review -> vst-artifacts` edge is one-way); `vst-routes` and `vst-daemon` also depend on
   `vst-review`; `vst-diffstat` (deps: `vst-git`, `vst-store`, `vst-types` only) sits beside
   `vst-lifecycle`/`vst-ws` and is depended on only by `vst-daemon`;
+  `vst-scm` (deps: `vst-types` only) is used by `vst-lifecycle`, `vst-routes`, and `vst-daemon`;
   `vst-agy-stream-acp` is a leaf crate with no `vst-*` deps, depended on only by
   `vst-daemon` (hidden `agy-stream-acp` subcommand); `vst-accounts` (deps: `vst-types` only) sits beside
   `vst-store` and is depended on by `vst-routes`/`vst-daemon` — `vst-agents` reaches it ONLY through the
@@ -202,6 +203,13 @@ to refactor it in an unrelated PR.
   scheduling and cache. Don't grow `vst-lifecycle` (already a grab-bag), `vst-agents` or `vst-routes`.
 - **New feature crates stay CLI-agnostic (target):** take per-CLI behaviour by injection (closure/trait
   object built in `run.rs`) rather than adding another `vst-agents` dep edge.
+- **Forge specifics live only in `vst-scm`** (CLI calls, credentials, API, remote classification, doctor
+  rows via `ScmProvider::diagnose`); callers go through `Multi` and `ForgeProvider`. To add a forge:
+  1. a `vst-scm/src/<forge>/` module implementing `ScmProvider`, registered in `Multi::from_env`;
+  2. a `ForgeProvider` variant (`vst-types/src/domain.rs`), also listed in `ALL` — the compiler then flags
+     every exhaustive `match`; mirror it in `web-ui/src/api/types.ts`;
+  3. its `{forge}-cli` / `{forge}-auth` hints in `rest/doctor_hints.rs` (a test walks `ForgeProvider::ALL`);
+  4. one row in `web-ui/src/lib/forge.ts` (the `Record` type requires it).
 - **CLI-specific behaviour** follows [Agent plugins](PLUGINS.md). A new per-harness query is one `AgentPlugin`
   method with a safe default, shaped like `list_models()` → `{ models, error: Option<String> }`.
 - **Routes are thin (target):** parse, call the owner, serialise. `projects.rs`/`worktrees.rs`/
@@ -218,6 +226,10 @@ to refactor it in an unrelated PR.
   only, last-known value kept on transient error.
 - **External probes are bounded** (timeout, kill-on-drop, backoff). "Unknown / unsupported / signed out"
   are distinct visible states, never a fake `0` or blank.
+  One exception to kill-on-drop: the `glab api user` child that refreshes an expired GitLab OAuth token
+  (`vst-scm/src/gitlab/auth.rs`). `glab` spends a single-use refresh token before saving the new one, so
+  killing it in between signs the user out. It is single-flight (later callers read "transient" while it
+  runs), callers wait 10 s, and only a child still running after 120 s is killed.
 - **Wire types are hand-mirrored:** `vst-types` is the source of truth, no codegen — a REST/WS type change
   updates `web-ui/src/api/types.ts` in the same commit.
 - **Persisted data stays readable:** new stored fields are `Option`/`#[serde(default)]`; never rename or

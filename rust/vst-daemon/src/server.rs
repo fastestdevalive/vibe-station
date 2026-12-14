@@ -195,6 +195,8 @@ pub struct AppState {
     /// The PR-status poller (sole writer of `session.pr`). Built here so
     /// `run.rs` can start it off the state and the focus route can hint it.
     pub pr_poller: Arc<PrPollerHandle>,
+    /// The forge providers, shared by the poller, the `/pr` route and doctor.
+    pub scm: Arc<vst_scm::Multi>,
     /// The diffstat poller (cached worktree diffstats). Built here so `run.rs`
     /// can start it off the state and the focus route can hint it.
     pub diffstat_poller: Arc<DiffStatPollerHandle>,
@@ -456,9 +458,11 @@ pub fn build_state(opts: BuildServerOptions) -> AppState {
     // `AppState` can reach the same handle `run.rs` starts. Hooks are bound
     // here like `limits.bind_client_counter` above — no new
     // `BuildServerOptions` field, so every test's struct literal stays valid.
+    let scm = Arc::new(vst_scm::Multi::from_env());
     let pr_poller = Arc::new(PrPollerHandle::new(
         opts.store.clone(),
         opts.broadcaster.clone(),
+        scm.clone(),
     ));
 
     // Draft-text owner: built here off the same store/broadcaster (no new
@@ -575,6 +579,7 @@ pub fn build_state(opts: BuildServerOptions) -> AppState {
         opts.json_registry.clone(),
         opts.tmux.clone(),
         opts.port,
+        scm.clone(),
     );
     let ds_for_routes = diffstat_poller.clone();
     let mut worktree_routes = worktree_routes
@@ -780,6 +785,7 @@ pub fn build_state(opts: BuildServerOptions) -> AppState {
         dashboard_layout,
         accounts: None,
         pr_poller,
+        scm: scm.clone(),
         diffstat_poller,
         focus_hints,
         health_routes,
@@ -4645,7 +4651,7 @@ async fn handle_oobe_step2(State(state): State<AppState>) -> Json<ConfirmStep2Re
 }
 
 async fn handle_doctor(State(state): State<AppState>) -> Json<DoctorReport> {
-    Json(crate::doctor::build_report(&state.store, &state.tmux, &state.paths).await)
+    Json(crate::doctor::build_report(&state.store, &state.tmux, &state.paths, &state.scm).await)
 }
 
 /// Thin wrapper: all validation lives in `doctor::kill_orphan_session`.

@@ -3223,7 +3223,6 @@ dependencies = [
  "libc",
  "mockito",
  "percent-encoding",
- "regex",
  "reqwest",
  "ring",
  "rusqlite",
@@ -3255,6 +3254,7 @@ dependencies = [
  "vst-review",
  "vst-routes",
  "vst-rpc",
+ "vst-scm",
  "vst-store",
  "vst-testkit",
  "vst-types",
@@ -3331,7 +3331,6 @@ version = "0.0.12-beta"
 dependencies = [
  "mockito",
  "regex",
- "reqwest",
  "serde",
  "serde_json",
  "sha1",
@@ -3343,6 +3342,7 @@ dependencies = [
  "vst-agents",
  "vst-git",
  "vst-proc",
+ "vst-scm",
  "vst-store",
  "vst-types",
 ]
@@ -3429,6 +3429,7 @@ dependencies = [
  "vst-lsp",
  "vst-proc",
  "vst-review",
+ "vst-scm",
  "vst-store",
  "vst-tasks",
  "vst-types",
@@ -3442,6 +3443,22 @@ dependencies = [
  "serde_json",
  "thiserror 1.0.69",
  "tokio",
+ "vst-types",
+]
+
+[[package]]
+name = "vst-scm"
+version = "0.0.12-beta"
+dependencies = [
+ "mockito",
+ "percent-encoding",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 1.0.69",
+ "tokio",
+ "tracing",
  "vst-types",
 ]
 

@@ -19,9 +19,11 @@ use serde::{Deserialize, Serialize};
 use vst_agents::registry::SUPPORTED_CLIS;
 use vst_git::paths::Paths;
 use vst_proc::tmux::Tmux;
+use vst_scm::{Multi, ToolCheck};
 use vst_store::StoreHandle;
 use vst_types::rest::doctor::{DoctorAction, DoctorHintDto, DoctorItemDto};
 use vst_types::rest::doctor_hints::hint_dto;
+use vst_types::ForgeProvider;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -444,165 +446,6 @@ pub async fn check_orphan_worktrees(store: &StoreHandle, paths: &Paths) -> Docto
     }
 }
 
-/// Check that `gh` CLI is installed and >= 2.40.
-pub async fn check_github_cli() -> DoctorCheck {
-    let output = match tokio::time::timeout(
-        Duration::from_secs(5),
-        tokio::process::Command::new("gh").arg("--version").output(),
-    )
-    .await
-    {
-        Ok(Ok(o)) => o,
-        _ => {
-            return DoctorCheck {
-                name: "github-cli".to_string(),
-                status: DoctorStatus::Error,
-                required: false,
-                group: CheckGroup::Feature,
-                message: "gh CLI not installed (requires 2.40+)".to_string(),
-                resolved_path: None,
-                install_hint: Some("https://cli.github.com".to_string()),
-                ..Default::default()
-            };
-        }
-    };
-
-    let text = String::from_utf8_lossy(&output.stdout);
-    let re = regex::Regex::new(r"(\d+)\.(\d+)").unwrap();
-    let caps = re.captures(&text);
-
-    match caps {
-        Some(caps) => {
-            let major: u32 = caps[1].parse().unwrap_or(0);
-            let minor: u32 = caps[2].parse().unwrap_or(0);
-            let version_str = format!("{major}.{minor}");
-
-            if (major, minor) >= (2, 40) {
-                DoctorCheck {
-                    name: "github-cli".to_string(),
-                    status: DoctorStatus::Ok,
-                    required: false,
-                    group: CheckGroup::Feature,
-                    message: format!("gh {version_str}"),
-                    resolved_path: None,
-                    ..Default::default()
-                }
-            } else {
-                DoctorCheck {
-                    name: "github-cli".to_string(),
-                    status: DoctorStatus::Error,
-                    required: false,
-                    group: CheckGroup::Feature,
-                    message: format!("gh {version_str} found, requires 2.40+"),
-                    resolved_path: None,
-                    install_hint: Some("https://cli.github.com".to_string()),
-                    ..Default::default()
-                }
-            }
-        }
-        None => DoctorCheck {
-            name: "github-cli".to_string(),
-            status: DoctorStatus::Error,
-            required: false,
-            group: CheckGroup::Feature,
-            message: "gh CLI not installed (requires 2.40+)".to_string(),
-            resolved_path: None,
-            install_hint: Some("https://cli.github.com".to_string()),
-            ..Default::default()
-        },
-    }
-}
-
-/// Check GitHub auth status for PR lookups.
-///
-/// Priority: `GITHUB_TOKEN`/`GH_TOKEN` env var → `gh auth login` accounts.
-pub async fn check_github_auth() -> DoctorCheck {
-    // First check env token — this path must NOT depend on gh being installed.
-    if vst_lifecycle::github_auth::env_generic_token().is_some() {
-        return DoctorCheck {
-            name: "github-auth".to_string(),
-            status: DoctorStatus::Ok,
-            required: false,
-            group: CheckGroup::Feature,
-            message: "PR status active via GITHUB_TOKEN env var".to_string(),
-            resolved_path: None,
-            ..Default::default()
-        };
-    }
-
-    // If no env token, gh CLI is required.
-    let cli_check = check_github_cli().await;
-    if cli_check.status == DoctorStatus::Error {
-        return DoctorCheck {
-            name: "github-auth".to_string(),
-            status: DoctorStatus::Error,
-            required: false,
-            group: CheckGroup::Feature,
-            message: "requires gh CLI (see github-cli check)".to_string(),
-            resolved_path: None,
-            ..Default::default()
-        };
-    }
-
-    // Check accounts. A `gh` timeout / exec error is `Transient`, never
-    // "Not logged in" — that false positive is what flipped sessions to
-    // `no_credentials` when `gh` was merely slow (Decision 8).
-    let outcome = match tokio::time::timeout(
-        Duration::from_secs(10),
-        vst_lifecycle::github_auth::list_accounts_with(std::path::Path::new("gh"), |key: &str| {
-            std::env::var(key).ok()
-        }),
-    )
-    .await
-    {
-        Ok(outcome) => outcome,
-        Err(_) => vst_lifecycle::github_auth::AccountsOutcome::Transient(
-            "gh auth status timed out".to_string(),
-        ),
-    };
-
-    github_auth_check_from_outcome(&outcome)
-}
-
-/// Pure mapping from a credential resolution to the doctor's `github-auth`
-/// check (Decision 8): a transient `gh` failure must read as "couldn't check",
-/// not as "Not logged in".
-fn github_auth_check_from_outcome(
-    outcome: &vst_lifecycle::github_auth::AccountsOutcome,
-) -> DoctorCheck {
-    use vst_lifecycle::github_auth::AccountsOutcome;
-
-    let failure = |message: String| DoctorCheck {
-        name: "github-auth".to_string(),
-        status: DoctorStatus::Error,
-        required: false,
-        group: CheckGroup::Feature,
-        message,
-        resolved_path: None,
-        ..Default::default()
-    };
-
-    match outcome {
-        AccountsOutcome::Accounts(accounts) => {
-            if !accounts.iter().any(|a| a.token.is_some()) {
-                return failure("Not logged in — run gh auth login".to_string());
-            }
-            let logins: Vec<String> = accounts.iter().map(|a| a.login.clone()).collect();
-            DoctorCheck {
-                name: "github-auth".to_string(),
-                status: DoctorStatus::Ok,
-                required: false,
-                group: CheckGroup::Feature,
-                message: format!("Logged in as {}", logins.join(", ")),
-                resolved_path: None,
-                ..Default::default()
-            }
-        }
-        AccountsOutcome::NoCredentials => failure("Not logged in — run gh auth login".to_string()),
-        AccountsOutcome::Transient(message) => failure(format!("gh auth check failed: {message}")),
-    }
-}
-
 pub fn resolve_hostname() -> String {
     std::process::Command::new("hostname")
         .output()
@@ -618,6 +461,50 @@ pub fn resolve_hostname() -> String {
 // failure (PRD §1) — it degrades to a soft warning, not a hard block.
 pub fn passes(status: DoctorStatus) -> bool {
     matches!(status, DoctorStatus::Ok | DoctorStatus::Timeout)
+}
+
+fn forge_check_name(forge: ForgeProvider, part: &str) -> String {
+    format!("{}-{part}", forge.as_str())
+}
+
+/// One forge row from a provider's [`ToolCheck`].
+fn forge_check(forge: ForgeProvider, part: &str, check: ToolCheck) -> DoctorCheck {
+    DoctorCheck {
+        name: forge_check_name(forge, part),
+        status: if check.ok {
+            DoctorStatus::Ok
+        } else {
+            DoctorStatus::Error
+        },
+        required: false,
+        group: CheckGroup::Feature,
+        message: check.message,
+        ..Default::default()
+    }
+}
+
+/// Only one forge is required for PR/MR status: when any forge's auth is OK,
+/// downgrade the other forge checks from `Error` → `Warn` so Doctor shows
+/// yellow Warning, not red Missing.
+pub fn relax_forge_checks_when_any_auth_ok(checks: &mut [DoctorCheck]) {
+    let is_forge_check = |name: &str, part: &str| {
+        ForgeProvider::ALL
+            .iter()
+            .any(|&forge| forge_check_name(forge, part) == name)
+    };
+    let any_auth_ok = checks
+        .iter()
+        .any(|c| is_forge_check(&c.name, "auth") && c.status == DoctorStatus::Ok);
+    if !any_auth_ok {
+        return;
+    }
+    for check in checks.iter_mut() {
+        if check.status == DoctorStatus::Error
+            && (is_forge_check(&check.name, "cli") || is_forge_check(&check.name, "auth"))
+        {
+            check.status = DoctorStatus::Warn;
+        }
+    }
 }
 
 pub fn compute_hard_ok(checks: &[DoctorCheck]) -> bool {
@@ -702,7 +589,12 @@ async fn check_acp_adapter(
 }
 
 /// Run all doctor health checks.
-pub async fn run_doctor(store: &StoreHandle, tmux: &Tmux, paths: &Paths) -> Vec<DoctorCheck> {
+pub async fn run_doctor(
+    store: &StoreHandle,
+    tmux: &Tmux,
+    paths: &Paths,
+    scm: &Multi,
+) -> Vec<DoctorCheck> {
     let mut checks = Vec::new();
 
     // 1. tmux (Required, true)
@@ -859,11 +751,13 @@ pub async fn run_doctor(store: &StoreHandle, tmux: &Tmux, paths: &Paths) -> Vec<
     // 10. orphan-worktrees (Diagnostic, false)
     checks.push(check_orphan_worktrees(store, paths).await);
 
-    // 11. github-cli (Feature, false)
-    checks.push(check_github_cli().await);
+    // 11+. `{forge}-cli` and `{forge}-auth` (Feature, false), in registry order.
+    for (forge, diagnosis) in scm.diagnose_all().await {
+        checks.push(forge_check(forge, "cli", diagnosis.cli));
+        checks.push(forge_check(forge, "auth", diagnosis.auth));
+    }
 
-    // 12. github-auth (Feature, false)
-    checks.push(check_github_auth().await);
+    relax_forge_checks_when_any_auth_ok(&mut checks);
 
     // Central hint population for all non-Ok checks: `installHint` (host-OS
     // command, back-compat) and the structured `hint`, both from the one table.
@@ -924,10 +818,14 @@ pub async fn build_report(
     store: &StoreHandle,
     tmux: &Tmux,
     paths: &Paths,
+    scm: &Multi,
 ) -> vst_types::rest::doctor::DoctorReport {
-    let checks = run_doctor(store, tmux, paths).await;
+    let checks = run_doctor(store, tmux, paths, scm).await;
     let hard_ok = compute_hard_ok(&checks);
     let ok = compute_ok(&checks);
+    // Forge rows are already downgraded by
+    // relax_forge_checks_when_any_auth_ok in run_doctor; feature_ok must
+    // reflect every remaining Feature error (ACP adapters included).
     let feature_ok = !checks
         .iter()
         .any(|c| c.group == CheckGroup::Feature && c.status == DoctorStatus::Error);
@@ -965,52 +863,6 @@ mod tests {
     }
 
     use super::*;
-
-    #[test]
-    fn github_auth_check_ok_for_logged_in_account() {
-        use vst_lifecycle::github_auth::{AccountsOutcome, GithubAccount};
-        let outcome = AccountsOutcome::Accounts(vec![GithubAccount {
-            login: "alice".into(),
-            token: Some("tok".into()),
-        }]);
-        let check = github_auth_check_from_outcome(&outcome);
-        assert_eq!(check.status, DoctorStatus::Ok);
-        assert!(check.message.contains("alice"), "{}", check.message);
-    }
-
-    #[test]
-    fn github_auth_check_not_logged_in_for_clean_zero_logins() {
-        use vst_lifecycle::github_auth::AccountsOutcome;
-        let check = github_auth_check_from_outcome(&AccountsOutcome::NoCredentials);
-        assert_eq!(check.status, DoctorStatus::Error);
-        assert!(check.message.contains("Not logged in"), "{}", check.message);
-    }
-
-    #[test]
-    fn github_auth_check_not_logged_in_when_every_account_lacks_a_token() {
-        use vst_lifecycle::github_auth::{AccountsOutcome, GithubAccount};
-        let outcome = AccountsOutcome::Accounts(vec![GithubAccount {
-            login: "alice".into(),
-            token: None,
-        }]);
-        let check = github_auth_check_from_outcome(&outcome);
-        assert_eq!(check.status, DoctorStatus::Error);
-        assert!(check.message.contains("Not logged in"), "{}", check.message);
-    }
-
-    #[test]
-    fn github_auth_check_transient_gh_is_not_not_logged_in() {
-        use vst_lifecycle::github_auth::AccountsOutcome;
-        let outcome = AccountsOutcome::Transient("`gh auth status` timed out after 5s".to_string());
-        let check = github_auth_check_from_outcome(&outcome);
-        assert_eq!(check.status, DoctorStatus::Error);
-        assert!(check.message.contains("timed out"), "{}", check.message);
-        assert!(
-            !check.message.contains("Not logged in"),
-            "a slow gh must never read as signed out: {}",
-            check.message
-        );
-    }
 
     // 3.T1
     #[test]
@@ -1132,6 +984,57 @@ mod tests {
         assert!(!script_needs_bun(&write("c", b"\x7fELF\x02\x01 bun")));
         assert!(!script_needs_bun(&dir.join("missing")));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn relax_forge_checks_downgrades_sibling_errors_when_one_auth_ok() {
+        let mut checks = vec![
+            DoctorCheck {
+                name: "github-auth".to_string(),
+                status: DoctorStatus::Ok,
+                group: CheckGroup::Feature,
+                ..Default::default()
+            },
+            DoctorCheck {
+                name: "gitlab-cli".to_string(),
+                status: DoctorStatus::Error,
+                group: CheckGroup::Feature,
+                message: "glab CLI not installed".to_string(),
+                ..Default::default()
+            },
+            DoctorCheck {
+                name: "gitlab-auth".to_string(),
+                status: DoctorStatus::Error,
+                group: CheckGroup::Feature,
+                message: "requires glab CLI".to_string(),
+                ..Default::default()
+            },
+        ];
+        relax_forge_checks_when_any_auth_ok(&mut checks);
+        assert_eq!(checks[0].status, DoctorStatus::Ok);
+        assert_eq!(checks[1].status, DoctorStatus::Warn);
+        assert_eq!(checks[2].status, DoctorStatus::Warn);
+    }
+
+    #[test]
+    fn relax_forge_checks_keeps_errors_when_no_auth_ok() {
+        let mut checks = vec![
+            DoctorCheck {
+                name: "github-auth".to_string(),
+                status: DoctorStatus::Error,
+                group: CheckGroup::Feature,
+                ..Default::default()
+            },
+            DoctorCheck {
+                name: "gitlab-auth".to_string(),
+                status: DoctorStatus::Error,
+                group: CheckGroup::Feature,
+                ..Default::default()
+            },
+        ];
+        relax_forge_checks_when_any_auth_ok(&mut checks);
+        assert_eq!(checks[0].status, DoctorStatus::Error);
+        assert_eq!(checks[1].status, DoctorStatus::Error);
     }
 
     #[test]

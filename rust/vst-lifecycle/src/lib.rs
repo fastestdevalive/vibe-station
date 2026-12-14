@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 //! `vst-lifecycle` — session lifecycle + PR-status pollers, subagent notify,
-//! channel/manifest helpers, GitHub auth/API, tunnel management.
+//! channel/manifest helpers, forge PR/MR polling, tunnel management.
 //!
 //! Two-axis status model (Gotcha #3):
 //!   - `lifecycle.state` is written **only** by `lifecycle.rs` (1s poller).
@@ -13,8 +13,6 @@
 
 pub mod channel;
 pub mod cloudflared;
-pub mod github;
-pub mod github_auth;
 pub mod handoff;
 pub mod lifecycle;
 pub mod manifest;

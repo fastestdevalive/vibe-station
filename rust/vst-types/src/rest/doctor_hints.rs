@@ -213,6 +213,29 @@ static GITHUB_AUTH: HintSpec = HintSpec {
     action: None,
     fallback_text: None,
 };
+static GITLAB_CLI: HintSpec = HintSpec {
+    why: "MR status on GitLab remotes uses glab when no token env is set.",
+    commands: &[(
+        HintOs::Any,
+        "# See https://gitlab.com/gitlab-org/cli#installation",
+    )],
+    docs_url: Some("https://gitlab.com/gitlab-org/cli"),
+    action: None,
+    fallback_text: Some("https://gitlab.com/gitlab-org/cli"),
+};
+static GITLAB_AUTH: HintSpec = HintSpec {
+    why: "Sign in so open merge requests can be read for GitLab worktrees.",
+    commands: &[
+        (HintOs::Any, "glab auth login"),
+        (
+            HintOs::Any,
+            "# or export GITLAB_TOKEN (optional VST_GITLAB_TOKEN overrides GITLAB_TOKEN)",
+        ),
+    ],
+    docs_url: None,
+    action: None,
+    fallback_text: None,
+};
 static ORPHAN_SESSIONS: HintSpec = HintSpec {
     why: "tmux sessions left behind by agents vibe-station no longer tracks.",
     commands: &[],
@@ -248,6 +271,8 @@ pub fn hint_spec(check_name: &str) -> Option<&'static HintSpec> {
         "tailscale" => &TAILSCALE,
         "github-cli" => &GITHUB_CLI,
         "github-auth" => &GITHUB_AUTH,
+        "gitlab-cli" => &GITLAB_CLI,
+        "gitlab-auth" => &GITLAB_AUTH,
         "orphan-sessions" => &ORPHAN_SESSIONS,
         "orphan-worktrees" => &ORPHAN_WORKTREES,
         _ => return None,
@@ -394,6 +419,8 @@ mod tests {
         "tailscale",
         "github-cli",
         "github-auth",
+        "gitlab-cli",
+        "gitlab-auth",
         "orphan-sessions",
         "orphan-worktrees",
     ];
@@ -404,6 +431,18 @@ mod tests {
             let spec = hint_spec(name).unwrap_or_else(|| panic!("no spec for {name}"));
             assert!(!spec.why.is_empty(), "{name} has an empty why");
             assert!(hint_dto(name).is_some());
+        }
+    }
+
+    #[test]
+    fn every_forge_has_cli_and_auth_hints() {
+        for forge in crate::domain::ForgeProvider::ALL {
+            for suffix in ["cli", "auth"] {
+                let name = format!("{}-{suffix}", forge.as_str());
+                for os in ["linux", "macos", "windows"] {
+                    assert!(hint_for(&name, os).is_some(), "{name} on {os}");
+                }
+            }
         }
     }
 

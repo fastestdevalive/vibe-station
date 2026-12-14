@@ -22,6 +22,7 @@ vst-git = { workspace = true }
 vst-rpc = { workspace = true }
 vst-agents = { workspace = true }
 vst-lifecycle = { workspace = true }
+vst-scm = { workspace = true }
 vst-activity = { workspace = true }
 vst-harness-limits = { workspace = true }
 vst-ws = { workspace = true }
@@ -43,7 +44,6 @@ tower-http = { version = "0.5", features = ["cors", "fs"] }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 futures = "0.3"
-regex = "1"
 ring = "0.17"
 # Decodes minisign key / signature lines (already in Cargo.lock at 0.22.1).
 base64 = "0.22"
