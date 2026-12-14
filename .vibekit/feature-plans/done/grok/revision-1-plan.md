@@ -9,8 +9,8 @@ RULES — read before writing or implementing:
 # Grok Build Revision 1 — Plan limits and Rich Chat context
 
 - **Branch** `feat/grok-build`
-- **Status** Automated verification and authenticated isolated browser smoke passed in part; remaining device variants are pending
-- **Baseline** [Grok Build v1 plan](plan-grok.md) and [PR #8](https://github.com/parth-bst/vibe-station/pull/8)
+- **Status** Done; merged as part of [PR #310](https://github.com/fastestdevalive/vibe-station/pull/310)
+- **Baseline** [Grok Build v1 plan](plan-grok.md)
 - **PRD** The acceptance requirements below cover the two existing VST surfaces.
 
 ## Problem & Concept
@@ -70,11 +70,11 @@ web-ui/src/components/limits/
 
 | Evidence | Finding |
 |---|---|
-| Jetson Grok 2.0.13, successful native probe | `grok usage --json` returned `status: "ok"`, `period: "weekly"`, `usedPercent`, `resetsAt`, `plan`, `payAsYouGo.mode: "limited"`, integer `usedCents` and `limitCents`, and `partialFailure: null`. |
-| Jetson Grok 2.0.13, limits CLI help | Omitting the session ID selects account usage and requires the background service. |
-| Jetson Grok 2.0.13, failure probe | A custom nonexistent socket still returned a successful response, so missing-service and signed-out wire shapes remain unverified. |
-| Jetson Grok 2.0.13, fresh signed-in ACP turn | The turn completed without a standard `usage_update` and returned billed token fields in prompt-result metadata without a verified context pair. |
-| Jetson Grok 2.0.13, explicit ACP read | `_x.ai/session/info` succeeded before and after the same prompt and exposed `used`, `total`, `freeTokens` and `usagePct` under the inner `result.context`. |
+| Grok 2.0.13, successful native probe | `grok usage --json` returned `status: "ok"`, `period: "weekly"`, `usedPercent`, `resetsAt`, `plan`, `payAsYouGo.mode: "limited"`, integer `usedCents` and `limitCents`, and `partialFailure: null`. |
+| Grok 2.0.13, limits CLI help | Omitting the session ID selects account usage and requires the background service. |
+| Grok 2.0.13, failure probe | A custom nonexistent socket still returned a successful response, so missing-service and signed-out wire shapes remain unverified. |
+| Grok 2.0.13, fresh signed-in ACP turn | The turn completed without a standard `usage_update` and returned billed token fields in prompt-result metadata without a verified context pair. |
+| Grok 2.0.13, explicit ACP read | `_x.ai/session/info` succeeded before and after the same prompt and exposed `used`, `total`, `freeTokens` and `usagePct` under the inner `result.context`. |
 | [Grok source](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-shell/src/session/acp_session_impl/session_setup.rs) and [ACP client precedent](https://github.com/phuryn/grok-build-vscode/blob/main/src/acp.ts) | The session-info request obtains structured context without a model prompt. |
 | `rust/vst-agents/src/agy_limits.rs:201`, `rust/vst-daemon/src/limits_wiring.rs:28`, `rust/vst-harness-limits/src/merge.rs:12` | VST already owns bounded CLI probes, System targets and stale-reading retention. |
 | `rust/vst-agents/src/normalize.rs:497`, `rust/vst-agents/src/json_agent_session/events.rs:81` and `web-ui/src/components/chat/ContextMeter.tsx:15` | The context display already consumes a normalized occupancy/capacity pair and the session merge protects it from aggregate turn usage. |
@@ -211,16 +211,16 @@ type GrokPlanUsage = {
 | 1 | Vendor failure, paid and partial variants were not fully sampled. | Test the verified success shape plus synthetic malformed/partial inputs, and classify unknown vendor failures conservatively. |
 | 2 | `weekly` does not reveal whether the window is rolling or calendar aligned. | Use the vendor reset and avoid deriving a window start or recurring reset. |
 | 3 | ACP extension availability and envelope may vary by CLI version. | Probe capability from the actual response and cache only a definitive method-not-found for the current transport. |
-| 4 | Context was verified around one real turn on 2.0.13. | Use fixtures for compaction, resumption and zero occupancy, and record Jetson model/version and live limits of coverage. |
+| 4 | Context was verified around one real turn on 2.0.13. | Use fixtures for compaction, resumption and zero occupancy, and record the CLI version and live limits of coverage. |
 | 5 | Slow ACP replies can affect turn latency. | Bound both dispatch and caller wait, and test that the next prompt and cancellation still progress. |
 
 ## Implementer Handoff
 
-- Work in `/home/parth/.ao/data/worktrees/vibe-station/vibe-station-1` on `feat/grok-build`; confirm both before editing.
+- Work on `feat/grok-build`; confirm the branch before editing.
 - Complete and verify Phase 1 before opening Phase 2, and use the exact test commands at each phase stop.
 - Use small edits and report the last completed checklist ID, test results and changed paths at each phase boundary.
 - Leave the v1 trust/history findings and any Revision 2 work outside this implementation.
-- Stop after automated verification and report any Jetson checks requiring the main agent's environment.
+- Stop after automated verification and report any live checks requiring the main agent's environment.
 
 ### Phase 2 implementation recipe
 
@@ -288,11 +288,11 @@ pnpm exec tsc --noEmit
 pnpm exec vitest run src/components/chat/ContextMeter.test.tsx
 ```
 
-### Phase 3 — Jetson verification and review
+### Phase 3 — Live verification and review
 
-- [x] **3.1** Build the ARM64 release with the embedded Web UI using `.github/workflows/release.yml:187`.
+- [x] **3.1** Build the release with the embedded Web UI using `.github/workflows/release.yml:187`.
 - [x] **3.2** Verify the two UI surfaces with an isolated development daemon and the vendor's existing login.
-- [x] **3.3** Record the release commit, Grok version, verified cases and untested vendor variants in PR #8 (user updated the PR description; reporting only).
+- [x] **3.3** Record the release commit, Grok version, verified cases and untested vendor variants in the PR description (reporting only).
 
 **Verify phase 3**
 
@@ -303,11 +303,11 @@ pnpm exec vitest run src/components/chat/ContextMeter.test.tsx
 
 ## Verification checkpoint
 
-- Implementation commit `ecf6c861` built successfully for native ARM64 with the production Web UI embedded.
+- Implementation commit `ecf6c861` built successfully with the production Web UI embedded.
 - An isolated network-disabled container booted the release and served the expected Web UI asset, with no main daemon data mounted.
 - Verified 292 agent unit tests, 46 session-queue tests, 13 ACP bridge and out-of-band tests, 27 limits scheduler tests and 86 targeted Web UI tests.
 - The independent context review found missing lifecycle tests, and automated coverage now exercises cancelled refresh, load seeding, measured zero and a delayed response across model replacement.
-- Signed-in R1 verification completed on the isolated Grok stack and Jetson.
+- Signed-in R1 verification completed on the isolated Grok stack.
 - Continuation attempt on 2026-12-06: checkout `d701ad55bca98c3abc1d026205776c1f5ae27abf`, Grok CLI `2.0.13` (public `1.0.104`), Docker server `29.10.1`.
 - The standard development sandbox mounts and seeds other providers' data, including OpenCode, and has no Grok login integration; it was not started.
 - Historical blocker from that attempt: `grok login --help` offered device authentication, but login reuse in an isolated container was not established. A subsequent isolated device sign-in succeeded; no credentials were read or copied.
@@ -321,7 +321,7 @@ pnpm exec vitest run src/components/chat/ContextMeter.test.tsx
 - A controlled Grok usage probe failure reached the isolated wrapper: a started manual refresh reported error while retaining both cached numeric windows. After the cooldown and sentinel removal, another started refresh recovered to `ok`; the wrapper was restored.
 - Dropping the localhost relay produced the browser reconnecting indicator; after restoring it, the indicator cleared and the transcript and numeric context meter remained visible, without restarting the daemon.
 - Authenticated isolated sidecar verification: on initial establishment and after a confirmed `session/load`, the composer metadata `totalTokens` and `contextWindow` matched the correlated vendor `used` and `total` while the first prompt response was held. Earlier browser checks matched two completed turns.
-- The isolated Codex device authorization expired. The cross-provider test instead used the Jetson host’s existing Codex System login in a disposable VST project. The Rich Chat turn completed and its assistant marker persisted in the transcript. No credential files were read or copied.
+- The isolated Codex device authorization expired. The cross-provider test instead used the test host’s existing Codex System login in a disposable VST project. The Rich Chat turn completed and its assistant marker persisted in the transcript. No credential files were read or copied.
 - Independent direct signed-in vendor ACP verification: in a fresh session, `_x.ai/session/info` exposed numeric `used` and `total` in the raw JSON-RPC `result.result.context` before and after a turn, matching the R1 parser input after SDK unwrapping.
 - Independent native stdio verification found numeric context pairs both for a new session and after loading it in a second process. These observations do not establish VST composer parity.
 - A disposable ACP identity matched the native TUI resume command on clean exit. A subsequent `/compact` attempt on that identity did not yield an explicit completion signal within the observation window; a subsequent instrumented run completed the comparison below.

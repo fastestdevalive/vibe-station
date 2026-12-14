@@ -37,7 +37,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use agent_client_protocol::schema::v1::{
@@ -62,12 +62,12 @@ use agent_client_protocol::{
 use tokio::sync::{mpsc, oneshot};
 
 use crate::acp_file_system;
-use crate::acp_terminal_manager::{TerminalCreateParams, TerminalManager};
+use crate::acp_terminal_manager::{TerminalCreateParams, TerminalExitStatus, TerminalManager};
 use crate::acp_transport::{
     AcpTransport, AcpTransportError, InitializeOutcome, LoadSessionOutcome, NewSessionOutcome,
     PromptTurn, PromptTurnOutcome, SteerOutcome,
 };
-use crate::plugin::{AcpContextProbe, ContextSnapshot};
+use crate::plugin::{AcpBackgroundedTerminal, AcpContextProbe, BackgroundedTask, ContextSnapshot};
 
 /// Largest ext-notification `params` (serialized) forwarded to the ext sink.
 pub const MAX_EXT_NOTIFICATION_BYTES: usize = 64 * 1024;
@@ -258,11 +258,23 @@ struct Shared {
     /// otherwise reach the agent while it is still unwinding the old one, and
     /// opencode rejects that with "Session already has an active ACP prompt".
     prompt_gate: tokio::sync::Mutex<()>,
+    /// The connection's host terminals, so a cancel can stop the commands the
+    /// turn is waiting on (`do_cancel`). Set when the connection starts and
+    /// taken when it ends, so terminals still die with the connection.
+    terminals: Mutex<Option<TerminalManager>>,
+    /// The plugin's `acp_backgrounded_terminal`, applied to ext notifications.
+    backgrounded_terminal: OnceLock<AcpBackgroundedTerminal>,
 }
 
 /// Longest a new prompt waits for a cancelled predecessor to finish unwinding
 /// before it is sent anyway (a wedged agent must not block the session).
 const PROMPT_GATE_WAIT: Duration = Duration::from_secs(15);
+
+/// Bound on one context-occupancy probe (`AgentPlugin::acp_context_probe`),
+/// applied both to the request in the command loop and to the caller's wait.
+/// The reading is cosmetic and runs between turns and on the command loop, so
+/// a slow or silent agent may hold back the next prompt or a Stop only this long.
+const CONTEXT_PROBE_TIMEOUT: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
 struct ContextState {
@@ -288,6 +300,8 @@ impl Shared {
             root_tag: uuid::Uuid::new_v4().to_string(),
             descendants: Mutex::new(Vec::new()),
             prompt_gate: tokio::sync::Mutex::new(()),
+            terminals: Mutex::new(None),
+            backgrounded_terminal: OnceLock::new(),
         }
     }
 }
@@ -401,7 +415,7 @@ impl AcpConnection {
             }
             rx
         };
-        let _ = tokio::time::timeout(Duration::from_secs(1), rx).await;
+        let _ = tokio::time::timeout(CONTEXT_PROBE_TIMEOUT, rx).await;
     }
 
     /// Whether `initialize` advertised `loadSession`, i.e. a respawned agent can
@@ -444,6 +458,15 @@ impl AcpConnection {
     /// out-of-band sink so history replay is never ingested.
     pub fn set_ext_notification_sink(&self, tx: Option<mpsc::UnboundedSender<AcpExtNotification>>) {
         *self.0.shared.ext_notification.lock().unwrap() = tx;
+    }
+
+    /// Install the plugin's reader of "this terminal is now in the
+    /// background" notifications. Set once, before the first prompt.
+    pub fn set_backgrounded_terminal_reader(&self, reader: Option<AcpBackgroundedTerminal>) {
+        if let Some(reader) = reader {
+            // A second install is ignored: a connection has one plugin.
+            let _ = self.0.shared.backgrounded_terminal.set(reader);
+        }
     }
 
     /// Set (or clear) the `fs/write_text_file` observer. Stored in `shared`
@@ -635,6 +658,32 @@ impl AcpTransport for AcpConnection {
     }
 }
 
+fn acp_exit_status(status: TerminalExitStatus) -> AcpTerminalExitStatus {
+    AcpTerminalExitStatus::new().exit_code(status.code)
+}
+
+/// Marks the connection dead when dropped, so `is_alive()` reports false, late
+/// commands fail fast and the turn's update sinks close. A drop guard because a
+/// panic in the actor task must not leave the connection looking alive.
+struct ConnectionDeathGuard(Arc<Shared>);
+
+impl Drop for ConnectionDeathGuard {
+    fn drop(&mut self) {
+        // Poisoned locks are recovered: this may run during an unwind, where a
+        // second panic would abort the daemon.
+        fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+            m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        }
+        let shared = &self.0;
+        shared.disposed.store(true, Ordering::SeqCst);
+        lock(&shared.active_update).take();
+        lock(&shared.open_tools).clear();
+        lock(&shared.out_of_band).take();
+        lock(&shared.ext_notification).take();
+        lock(&shared.fs_write_observer).take();
+    }
+}
+
 /// Spawn the actor task that owns the `connect_with` connection.
 fn spawn_actor(
     spec: Arc<AcpLaunchSpec>,
@@ -642,6 +691,9 @@ fn spawn_actor(
     cmd_rx: mpsc::UnboundedReceiver<Command>,
 ) {
     tokio::spawn(async move {
+        // First, so it also runs when anything below panics.
+        let death_guard = ConnectionDeathGuard(Arc::clone(&shared));
+
         // Surface the child's stderr to the daemon's own logs. Without this,
         // a failure the adapter only reports on stderr (e.g. agy's
         // "jetski: no output produced — a tool required the ... permission
@@ -670,7 +722,8 @@ fn spawn_actor(
             }
         });
 
-        let terminals = TerminalManager::default();
+        let terminals = TerminalManager::with_base_env(spec.env.clone());
+        *shared.terminals.lock().unwrap() = Some(terminals.clone());
         let cwd = spec.cwd.clone();
 
         // Notification handler: route session/update to the active prompt sink.
@@ -720,9 +773,18 @@ fn spawn_actor(
         // the typed handler declined. Always `Ok(())` — a bad ext frame must
         // never tear the connection down.
         let ext_shared = Arc::clone(&shared);
+        let ext_terminals = terminals.clone();
         let ext_handler = async move |msg: UntypedMessage, _cx| {
             if msg.method() == "session/update" {
                 return Ok(());
+            }
+            // Before the session filter: a terminal id is unique to this
+            // connection, whichever (sub)session the notification names. In the
+            // dispatch loop, so it is in place before a later Stop.
+            if let Some(reader) = ext_shared.backgrounded_terminal.get() {
+                if let Some(task) = (reader.read)(msg.method(), msg.params()) {
+                    mark_backgrounded(&ext_terminals, reader, &task);
+                }
             }
             let current = ext_shared.session_id.lock().unwrap().clone();
             let for_current = current.is_some()
@@ -845,13 +907,19 @@ fn spawn_actor(
                     .collect(),
                 output_byte_limit: request.output_byte_limit.map(|l| l as usize),
             };
-            let terminal_id = mgr.create(
+            match mgr.create(
                 params,
                 &request.session_id.to_string(),
                 &request.session_id.to_string(),
                 None,
-            );
-            let _ = responder.respond(CreateTerminalResponse::new(terminal_id));
+            ) {
+                Ok(terminal_id) => {
+                    let _ = responder.respond(CreateTerminalResponse::new(terminal_id));
+                }
+                Err(e) => {
+                    let _ = responder.respond_with_internal_error(e.to_string());
+                }
+            }
             Ok(())
         };
 
@@ -861,8 +929,9 @@ fn spawn_actor(
                                               _cx| {
             match mgr.output(&request.terminal_id.to_string()) {
                 Ok(out) => {
-                    let _ =
-                        responder.respond(TerminalOutputResponse::new(out.output, out.truncated));
+                    let response = TerminalOutputResponse::new(out.output, out.truncated)
+                        .exit_status(out.exit_status.map(acp_exit_status));
+                    let _ = responder.respond(response);
                 }
                 Err(e) => {
                     let _ = responder.respond_with_internal_error(e.to_string());
@@ -872,23 +941,26 @@ fn spawn_actor(
         };
 
         let mgr = terminals.clone();
-        let term_wait_handler = async move |request: WaitForTerminalExitRequest,
-                                            responder: Responder<WaitForTerminalExitResponse>,
-                                            _cx| {
-            match mgr.wait_for_exit(&request.terminal_id.to_string()).await {
-                Ok(status) => {
-                    let mut s = AcpTerminalExitStatus::new();
-                    if status.exited {
-                        s = s.exit_code(0);
+        // Callbacks run in the dispatch loop, so the wait is spawned: awaiting
+        // it here would hold back every other message until the command exits.
+        let term_wait_handler =
+            async move |request: WaitForTerminalExitRequest,
+                        responder: Responder<WaitForTerminalExitResponse>,
+                        cx: ConnectionTo<Agent>| {
+                let mgr = mgr.clone();
+                cx.spawn(async move {
+                    match mgr.wait_for_exit(&request.terminal_id.to_string()).await {
+                        Ok(status) => {
+                            let _ = responder
+                                .respond(WaitForTerminalExitResponse::new(acp_exit_status(status)));
+                        }
+                        Err(e) => {
+                            let _ = responder.respond_with_internal_error(e.to_string());
+                        }
                     }
-                    let _ = responder.respond(WaitForTerminalExitResponse::new(s));
-                }
-                Err(e) => {
-                    let _ = responder.respond_with_internal_error(e.to_string());
-                }
-            }
-            Ok(())
-        };
+                    Ok(())
+                })
+            };
 
         let mgr = terminals.clone();
         let term_kill_handler = async move |request: KillTerminalRequest,
@@ -930,14 +1002,10 @@ fn spawn_actor(
             .await;
 
         // The connection has closed for any reason (crash, our dispose, or the
-        // command loop ending). Mark it dead so `is_alive()` reports false and
-        // any late commands fail fast.
-        shared_after.disposed.store(true, Ordering::SeqCst);
-        shared_after.active_update.lock().unwrap().take();
-        shared_after.open_tools.lock().unwrap().clear();
-        shared_after.out_of_band.lock().unwrap().take();
-        shared_after.ext_notification.lock().unwrap().take();
-        shared_after.fs_write_observer.lock().unwrap().take();
+        // command loop ending).
+        drop(death_guard);
+        // The last manager handle: dropping it stops the terminals left.
+        drop(shared_after.terminals.lock().unwrap().take());
 
         // `AcpAgent` has already SIGKILLed the child's process group. Finish
         // the job for descendants that left it (snapshotted at close).
@@ -1153,7 +1221,7 @@ async fn command_loop(
                 );
                 let result = match request {
                     Ok(request) => tokio::time::timeout(
-                        Duration::from_secs(1),
+                        CONTEXT_PROBE_TIMEOUT,
                         cx.send_request(request).block_task(),
                     )
                     .await
@@ -1586,11 +1654,52 @@ fn extract_usage(response: &PromptResponse) -> Option<vst_types::UsageInfo> {
     None
 }
 
+/// Exempt the terminal of a task the agent moved to the background from
+/// Stop: the one its id names, else the only live one that ran its command
+/// (and in its directory, when the agent says which). When that is not
+/// certain, nothing is exempted, so a foreground command never outlives Stop.
+fn mark_backgrounded(
+    terminals: &TerminalManager,
+    reader: &AcpBackgroundedTerminal,
+    task: &BackgroundedTask<'_>,
+) {
+    if terminals.mark_backgrounded(task.task_id) {
+        return;
+    }
+    let Some(command) = task.command else {
+        return;
+    };
+    let marked = terminals.mark_backgrounded_matching(|launch| {
+        task.cwd.map_or(true, |cwd| Path::new(cwd) == launch.cwd)
+            && (reader.ran)(launch.command, launch.args, command)
+    });
+    if !marked {
+        // Never the command itself: it may hold secrets.
+        tracing::info!(
+            "acp: a backgrounded task matches no single host terminal; Stop will still stop it"
+        );
+    }
+}
+
+/// Cancel the running turn, and stop the host commands it is waiting on: the
+/// agent may answer `session/cancel` without killing them (grok 1.0.112 sends
+/// no `terminal/kill`), as Ctrl-C would in its own TUI. Background terminals
+/// (nothing waits on them, or the agent announced them as such) keep running.
 fn do_cancel(cx: &ConnectionTo<Agent>, shared: &Arc<Shared>) {
     let Some(session_id) = shared.session_id.lock().unwrap().clone() else {
         return;
     };
     let _ = cx.send_notification(CancelNotification::new(SessionId::new(session_id)));
+    let terminals = shared.terminals.lock().unwrap().clone();
+    if let Some(terminals) = terminals {
+        let killed = terminals.kill_awaited();
+        if killed > 0 {
+            tracing::info!(
+                killed,
+                "acp cancel: stopped host commands the turn was waiting on"
+            );
+        }
+    }
 }
 
 /// `_session/steering` — inject a mid-turn user message. Any failure (error
@@ -1649,140 +1758,8 @@ async fn do_set_config_option(
 }
 
 #[cfg(test)]
-mod wire_tests {
-    use super::*;
-
-    #[test]
-    fn launch_spec_debug_hides_env_values() {
-        let spec = AcpLaunchSpec {
-            command: "agent".into(),
-            args: vec![],
-            cwd: std::path::PathBuf::from("/tmp"),
-            env: [("K".to_string(), "sk-secret".to_string())].into(),
-            initialize_timeout_ms: None,
-            prompt_timeout_ms: None,
-            reap_detached_descendants: false,
-            open_tool_idle_timeout_ms: None,
-        };
-        let shown = format!("{spec:?}");
-        assert!(
-            shown.contains("\"K\"") && !shown.contains("sk-secret"),
-            "{shown}"
-        );
-    }
-
-    /// No child of the daemon carries the tag (agent already gone): graceful
-    /// empty result, not a panic.
-    #[test]
-    fn snapshot_with_missing_root_pid_is_a_noop() {
-        assert!(snapshot_descendants("no-such-root-tag-0000").is_empty());
-        kill_descendants(&[]);
-    }
-
-    /// ACP is camelCase on the wire. A snake_case `session_id` makes the agent
-    /// reject `_session/steering`, which silently degrades steering to queueing.
-    #[test]
-    fn steering_request_serializes_camel_case_session_id() {
-        let v = serde_json::to_value(SteeringRequest {
-            session_id: "abc".into(),
-            prompt: vec![],
-            meta: serde_json::json!({ "steering": { "idleBehavior": "promptRequired" } }),
-        })
-        .unwrap();
-        assert_eq!(v["sessionId"], "abc");
-        assert!(v.get("session_id").is_none());
-        assert_eq!(v["_meta"]["steering"]["idleBehavior"], "promptRequired");
-    }
-
-    // `client_capabilities(...)` is actually reached by `do_initialize` and
-    // observed on the wire by `initialize_sends_fs_and_terminal_client_capabilities_on_the_wire`
-    // in tests/acp_transport.rs, rather than re-asserted here against an
-    // isolated builder call (which would still pass if `do_initialize` never
-    // called `.client_capabilities(...)` at all).
-
-    // ---- extract_usage (typed `response.usage` + `_meta.usage` paths) ----
-
-    #[test]
-    fn extract_usage_typed_path_maps_all_fields() {
-        use agent_client_protocol::schema::v1::{StopReason, Usage};
-        let resp = PromptResponse::new(StopReason::EndTurn).usage(Usage::new(50, 30, 20));
-        let u = extract_usage(&resp).expect("typed usage extracted");
-        assert_eq!(
-            (
-                u.total_tokens,
-                u.input_tokens,
-                u.output_tokens,
-                u.cache_read_tokens,
-                u.cache_create_tokens
-            ),
-            (50, 30, 20, 0, 0)
-        );
-        assert_eq!(u.context_window, None);
-        assert_eq!(u.cost_usd, None);
-    }
-
-    #[test]
-    fn extract_usage_typed_path_zero_total_sums_parts() {
-        use agent_client_protocol::schema::v1::{StopReason, Usage};
-        let resp = PromptResponse::new(StopReason::EndTurn).usage(Usage::new(0, 7, 5));
-        let u = extract_usage(&resp).expect("typed usage extracted");
-        assert_eq!(u.total_tokens, 12, "total 0 falls back to the parts sum");
-    }
-
-    #[test]
-    fn extract_usage_meta_path_camel_case() {
-        let mut meta = serde_json::Map::new();
-        meta.insert(
-            "usage".to_string(),
-            serde_json::json!({
-                "inputTokens": 10,
-                "outputTokens": 4,
-                "cacheReadTokens": 6,
-                "cacheCreateTokens": 2,
-                "totalTokens": 22,
-            }),
-        );
-        let resp =
-            PromptResponse::new(agent_client_protocol::schema::v1::StopReason::EndTurn).meta(meta);
-        let u = extract_usage(&resp).expect("_meta.usage extracted");
-        assert_eq!(
-            (
-                u.total_tokens,
-                u.input_tokens,
-                u.output_tokens,
-                u.cache_read_tokens,
-                u.cache_create_tokens
-            ),
-            (22, 10, 4, 6, 2)
-        );
-    }
-
-    #[test]
-    fn extract_usage_meta_path_snake_case_and_total_fallback() {
-        let mut meta = serde_json::Map::new();
-        meta.insert(
-            "usage".to_string(),
-            serde_json::json!({
-                "input_tokens": 3,
-                "output_tokens": 2,
-                "cache_read_tokens": 1,
-                "cache_create_tokens": 1,
-                "total_tokens": 0,
-            }),
-        );
-        let resp =
-            PromptResponse::new(agent_client_protocol::schema::v1::StopReason::EndTurn).meta(meta);
-        let u = extract_usage(&resp).expect("_meta.usage extracted");
-        assert_eq!(u.total_tokens, 7, "snake_case keys + total-0 sum fallback");
-        assert_eq!((u.input_tokens, u.output_tokens), (3, 2));
-    }
-
-    #[test]
-    fn extract_usage_none_when_neither_path_present() {
-        let resp = PromptResponse::new(agent_client_protocol::schema::v1::StopReason::EndTurn);
-        assert!(extract_usage(&resp).is_none());
-    }
-}
+#[path = "acp_connection_wire_tests.rs"]
+mod wire_tests;
 
 #[cfg(test)]
 mod tool_tracking_tests {
@@ -1873,5 +1850,28 @@ mod tool_tracking_tests {
         release_turn_sink(&shared, &new_tx);
         assert!(shared.active_update.lock().unwrap().is_none());
         assert!(shared.open_tools.lock().unwrap().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod death_guard_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_panicked_connection_task_is_marked_disposed() {
+        let shared = Arc::new(Shared::new());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        *shared.active_update.lock().unwrap() = Some(tx);
+
+        let task_shared = Arc::clone(&shared);
+        let joined = tokio::spawn(async move {
+            let _guard = ConnectionDeathGuard(task_shared);
+            panic!("handler panic");
+        })
+        .await;
+
+        assert!(joined.is_err());
+        assert!(shared.disposed.load(Ordering::Relaxed));
+        assert!(rx.recv().await.is_none(), "the turn's sink must close");
     }
 }

@@ -13,6 +13,13 @@ RULES — read before writing or implementing:
 **Issue:** grok
 **Branch:** `feat/grok-build`
 **Status:** Implemented and verified. R2 trust and history work is complete in the [R2 plan](revision-2-plan.md).
+
+> **Changed after this plan (PR #310 takeover).** Current behaviour lives in `docs/PLUGINS.md` and
+> `rust/vst-agents/src/grok/`; where they disagree with this plan, they win. Main differences:
+> model and effort reach grok through a process-local `GROK_CONFIG` overlay, never `--model` /
+> `--reasoning-effort` (grok saves those flags as the user's defaults); there is no `max` effort;
+> ACP runs `grok agent --always-approve --no-leader stdio`; a Terminal launch passes
+> `--session-id <stable id>` and resumes with `-r`; the subagent tray stays on the default (hidden).
 **PRD:** none — requirements below are the acceptance list
 
 **Reference files:**
@@ -450,7 +457,7 @@ ComposePromptResult {
 - [x] **7.2** Toggle to Terminal: TUI shows, task is not on the process argv, one terminal turn, toggle back, history visible or Risks row 2 filled in
 - [x] **7.3** Reload the daemon: the same conversation resumes with `session/load` and with `-r`
 - [x] **7.4** Subagent tray, or an explicit "no fixture" note on the PR — no subagent fixture captured; tray stays hidden (R6)
-- [x] **7.5** PR test plan lists `grok version`, OS, and the commit — https://github.com/parth-bst/vibe-station/pull/8
+- [x] **7.5** PR test plan lists `grok version`, OS, and the commit
 
 **Verify phase 7:**
 - [x] **7.T1** The five boxes above are checked on the PR before merge
@@ -459,7 +466,7 @@ ComposePromptResult {
 
 ## Verification checkpoint
 
-- The user confirmed the native ARM64 release build runs on the NVIDIA Jetson AGX Orin. The restarted daemon served the expected embedded Web UI asset. Grok CLI version was 2.0.13.
+- The release build ran on a Linux test host; the restarted daemon served the expected embedded Web UI asset. Grok CLI version was 2.0.13.
 - 19 Grok Rust tests passed across the plugin, registry and TUI history importer. Both TUI history fixtures are required for these tests.
 - 19 targeted Web UI tests passed and `tsc --noEmit` exited successfully. The full Web UI lint run reported 128 errors and one warning.
 - Open coverage includes the automated live ACP turn, captured ACP tool and subagent notifications, and rewind-aware history import. The live-turn test described under 3.T3 is absent. The subagent tray remains hidden until a real notification is available.

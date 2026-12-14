@@ -1,0 +1,21 @@
+{
+  "jsonrpc": "2.0",
+  "method": "_x.ai/task_backgrounded",
+  "params": {
+    "sessionId": "00000000-0000-7000-8000-000000000001",
+    "update": {
+      "sessionUpdate": "task_backgrounded",
+      "tool_call_id": "call-00000000-0000-0000-0000-000000000001-0",
+      "task_id": "term-0-1700000000000",
+      "command": "sleep 301",
+      "cwd": "/workspace",
+      "output_file": "/workspace/.grok-output.log",
+      "description": "Start 301s sleep in background",
+      "background_reason": "requested"
+    },
+    "_meta": {
+      "eventId": "00000000-0000-7000-8000-000000000001-29",
+      "agentTimestampMs": 1700000000010
+    }
+  }
+}

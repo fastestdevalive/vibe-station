@@ -1,4 +1,11 @@
 //! Grok account usage: sanitized, bounded System-login probe.
+//!
+//! `grok usage --json` outcomes, per grok's own guide (1.0.112, "The grok usage
+//! Subcommand"), each a distinct state: plan JSON (`Ok`); not signed in, on
+//! stderr, exit 1 (`SignedOut`); "Usage limits are managed by your team.",
+//! exit 0 (`NoPlanLimits`); "Run /usage inside grok" when this route cannot
+//! read the plan, exit 1 (`NoData`). Anything else, including a timeout, is an
+//! outage (`Error`). Vendor text is matched, never echoed.
 use std::{process::Stdio, time::Duration};
 use tokio::io::AsyncReadExt;
 use vst_types::{LimitDollars, LimitStatus, LimitWindow, LimitsResult};
@@ -113,7 +120,7 @@ async fn probe_with(binary: &str, search_path: &str, timeout: Duration) -> Limit
         .env("PATH", search_path)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .kill_on_drop(true);
     #[cfg(unix)]
     command.process_group(0);
@@ -124,21 +131,25 @@ async fn probe_with(binary: &str, search_path: &str, timeout: Duration) -> Limit
     let group = child.id();
 
     let run = async {
+        let mut stdout = child.stdout.take()?;
+        let mut stderr = child.stderr.take()?;
         let mut output = Vec::new();
-        child
-            .stdout
-            .take()?
-            .take(MAX_OUTPUT + 1)
-            .read_to_end(&mut output)
-            .await
-            .ok()?;
+        let mut errors = Vec::new();
+        let mut capped = (&mut stdout).take(MAX_OUTPUT + 1);
+        // Both at once, so a full stderr pipe cannot stall stdout.
+        let (read, _) = tokio::join!(capped.read_to_end(&mut output), async {
+            let mut head = (&mut stderr).take(MAX_OUTPUT);
+            head.read_to_end(&mut errors).await?;
+            tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await
+        },);
+        read.ok()?;
         if output.len() as u64 > MAX_OUTPUT {
             return None;
         }
         let status = child.wait().await.ok()?;
-        Some((status, output))
+        Some((status, output, errors))
     };
-    let Ok(Some((status, output))) = tokio::time::timeout(timeout, run).await else {
+    let Ok(Some((status, output, errors))) = tokio::time::timeout(timeout, run).await else {
         // An inherited stdout can outlive the CLI, so stop the group even if
         // the immediate child has already exited.
         #[cfg(unix)]
@@ -155,7 +166,30 @@ async fn probe_with(binary: &str, search_path: &str, timeout: Duration) -> Limit
         return failure(LimitStatus::Error, &as_of);
     };
     if !status.success() {
-        return failure(LimitStatus::Error, &as_of);
+        let errors = String::from_utf8_lossy(&errors).to_lowercase();
+        let (status, message) = if errors.contains("not signed in") {
+            (
+                LimitStatus::SignedOut,
+                "Not signed in to Grok (run `grok login`)",
+            )
+        } else if errors.contains("/usage inside grok") {
+            (
+                LimitStatus::NoData,
+                "Run /usage inside grok to see plan usage",
+            )
+        } else {
+            return failure(LimitStatus::Error, &as_of);
+        };
+        return LimitsResult::failure(HARNESS, status, message, &as_of, &[]);
+    }
+    if String::from_utf8_lossy(&output).contains("managed by your team") {
+        return LimitsResult::failure(
+            HARNESS,
+            LimitStatus::NoPlanLimits,
+            "Usage limits are managed by your team",
+            &as_of,
+            &[],
+        );
     }
     match serde_json::from_slice::<serde_json::Value>(&output) {
         Ok(value) => interpret(&value, &as_of),
@@ -198,6 +232,65 @@ mod tests {
     }
     #[cfg(unix)]
     #[tokio::test]
+    async fn a_cli_that_cannot_report_usage_says_where_to_look() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let probe = dir.path().join("fake-grok");
+        std::fs::write(
+            &probe,
+            "#!/bin/sh\necho \"can't show your plan's usage here yet. Run /usage inside grok instead.\" >&2\nexit 1\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(probe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let result = probe_with(
+            "fake-grok",
+            dir.path().to_str().unwrap(),
+            Duration::from_secs(10),
+        )
+        .await;
+        assert_eq!(result.status, LimitStatus::NoData);
+        assert_eq!(
+            result.message.as_deref(),
+            Some("Run /usage inside grok to see plan usage")
+        );
+    }
+
+    /// Each documented `grok usage` outcome is its own visible state.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn signed_out_team_managed_and_outage_are_distinct() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let probe = dir.path().join("fake-grok");
+        let path = dir.path().to_str().unwrap();
+        let cases = [
+            (
+                "echo 'Error: Not signed in. Run `grok login` to authenticate.' >&2; exit 1",
+                LimitStatus::SignedOut,
+                "Not signed in to Grok (run `grok login`)",
+            ),
+            (
+                "echo 'Usage limits are managed by your team.'",
+                LimitStatus::NoPlanLimits,
+                "Usage limits are managed by your team",
+            ),
+            (
+                "echo 'connection refused' >&2; exit 1",
+                LimitStatus::Error,
+                "Grok usage unavailable",
+            ),
+        ];
+        for (body, status, message) in cases {
+            std::fs::write(&probe, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&probe, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let result = probe_with("fake-grok", path, Duration::from_secs(10)).await;
+            assert_eq!(result.status, status, "{body}");
+            assert_eq!(result.message.as_deref(), Some(message), "{body}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn timeout_stops_descendants_holding_stdout() {
         use std::os::unix::fs::PermissionsExt;
 
@@ -205,19 +298,20 @@ mod tests {
         let probe = dir.path().join("fake-grok");
         std::fs::write(
             &probe,
-            "#!/bin/sh\n(/bin/sleep 1; : > \"${0%/*}/survived\") &\n: > \"${0%/*}/started\"\nwait\n",
+            "#!/bin/sh\n(/bin/sleep 4; : > \"${0%/*}/survived\") &\n: > \"${0%/*}/started\"\nwait\n",
         )
         .unwrap();
         std::fs::set_permissions(probe, std::fs::Permissions::from_mode(0o755)).unwrap();
         let result = probe_with(
             "fake-grok",
             dir.path().to_str().unwrap(),
-            Duration::from_millis(250),
+            // Generous: the first exec of a new script can be slow on a loaded macOS host.
+            Duration::from_secs(2),
         )
         .await;
         assert_eq!(result.status, LimitStatus::Error);
         assert!(dir.path().join("started").exists());
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        tokio::time::sleep(Duration::from_secs(3)).await;
         assert!(!dir.path().join("survived").exists());
     }
 

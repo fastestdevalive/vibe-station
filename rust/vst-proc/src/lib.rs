@@ -36,8 +36,8 @@ pub use error::{ProcError, TmuxError};
 pub use flock::{try_lock_exclusive, try_lock_with_retry};
 pub use posix::{effective_uid, free_bytes, kill_pid, pid_alive, raise_nofile_limit};
 pub use pty::{
-    spawn_child, spawn_tmux, NativePtyBackend, PtyBackend, PtyHandle, SpawnChildOptions,
-    TmuxSpawnOptions,
+    spawn_child, spawn_child_subscribed, spawn_tmux, NativePtyBackend, PtyBackend, PtyHandle,
+    SpawnChildOptions, TmuxSpawnOptions,
 };
 pub use raw_fd_write::write_borrowed_fd;
 pub use resolve_use_tmux::resolve_use_tmux;

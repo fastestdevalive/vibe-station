@@ -266,8 +266,7 @@ export function capitalize(s: string): string {
 }
 
 export function harnessLabel(harness: string): string {
-  if (harness === "grok") return cliDisplayName(harness);
-  return harness.charAt(0).toUpperCase() + harness.slice(1);
+  return cliDisplayName(harness);
 }
 
 export function statusReason(status: LimitStatus, message: string | null): string | null {

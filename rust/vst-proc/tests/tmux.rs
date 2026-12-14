@@ -660,3 +660,57 @@ fn a_command_that_exits_at_once_keeps_its_session_and_status() {
         Some(7)
     );
 }
+
+#[test]
+fn display_message_reaches_an_attached_client_without_typing() {
+    use portable_pty::{native_pty_system, CommandBuilder, PtySize};
+    use std::io::Read;
+
+    let Some(server) = Server::new() else { return };
+    let out = server.raw_cat("notice");
+    // A real terminal client, as a user has: tmux 3.3a (Linux CI) does not
+    // report status messages to a control-mode client.
+    let pty = native_pty_system()
+        .openpty(PtySize {
+            rows: 24,
+            cols: 80,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .expect("openpty");
+    let mut cmd = CommandBuilder::new("tmux");
+    cmd.args(["-L", &server.socket, "attach-session", "-t", "=notice"]);
+    cmd.env("TERM", "xterm-256color");
+    cmd.env_remove("TMUX");
+    let mut reader = pty.master.try_clone_reader().expect("pty reader");
+    let mut client = pty.slave.spawn_command(cmd).expect("tmux client");
+    drop(pty.slave);
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut screen = Vec::new();
+        let mut buf = [0u8; 4096];
+        // Keep draining after the match: an undrained PTY stops the killed
+        // client from exiting on macOS, and `wait` below would hang.
+        while let Ok(n @ 1..) = reader.read(&mut buf) {
+            screen.extend_from_slice(&buf[..n]);
+            if String::from_utf8_lossy(&screen).contains("not delivered") {
+                let _ = tx.send(());
+            }
+        }
+    });
+    wait_for("client attach", || {
+        !server.tmux_cmd(&["list-clients"]).is_empty()
+    });
+
+    let pane = server
+        .tmux
+        .pane_id(&vst_proc::tmux::exact_pane("notice"))
+        .expect("pane id");
+    server.tmux.display_message(&pane, "task not delivered");
+
+    let seen = rx.recv_timeout(Duration::from_secs(10));
+    let _ = client.kill();
+    let _ = client.wait();
+    assert!(seen.is_ok(), "the client never saw the notice");
+    assert!(read(&out).is_empty(), "the notice must not reach the pane");
+}

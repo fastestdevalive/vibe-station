@@ -2159,15 +2159,19 @@ export function createMockApi(seed: MockSeed = {}) {
           importsNativeHistory: true,
           supportsJsonToTerminalResume: true,
           detected: false,
-          starterBundleNames: ["Generic"],
+          starterBundleNames: ["Grok Build"],
           usingFallbackOnly: false,
           defaultChannel: "json",
           defaultChannelOverridden: false,
+          // Mirrors `plugin-grok` in rust/vst-types/src/rest/doctor_hints.rs.
           installHint: {
             title: null,
-            why: "Optional agent CLI (Grok Build). Rich Chat uses grok agent stdio ACP.",
-            commands: [{ os: "any", command: "curl -fsSL https://grok.com/install | bash" }],
-            docsUrl: "https://github.com/xai-org/grok-cli",
+            why: "Optional agent CLI for Grok Build agents.",
+            commands: [
+              { os: "any", command: "curl -fsSL https://x.ai/cli/install.sh | bash" },
+              { os: "windows", command: "irm https://x.ai/cli/install.ps1 | iex" },
+            ],
+            docsUrl: null,
             action: null,
           },
         },

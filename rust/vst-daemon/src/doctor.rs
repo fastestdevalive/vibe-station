@@ -588,6 +588,28 @@ async fn check_acp_adapter(
     }
 }
 
+/// One `<cli>-config` warning per installed CLI with a
+/// `AgentPlugin::launch_env_warning`, from `(cli name, warning)` pairs.
+fn launch_env_checks(
+    warnings: impl IntoIterator<Item = (String, Option<String>)>,
+    installed: impl Fn(&str) -> bool,
+) -> Vec<DoctorCheck> {
+    warnings
+        .into_iter()
+        .filter(|(name, _)| installed(name))
+        .filter_map(|(name, message)| {
+            Some(DoctorCheck {
+                name: format!("{name}-config"),
+                message: message?,
+                status: DoctorStatus::Warn,
+                required: false,
+                group: CheckGroup::Feature,
+                ..Default::default()
+            })
+        })
+        .collect()
+}
+
 /// Run all doctor health checks.
 pub async fn run_doctor(
     store: &StoreHandle,
@@ -746,6 +768,18 @@ pub async fn run_doctor(
         checks.push(check);
     }
 
+    // 8c. `<cli>-config`: the daemon's environment keeps a mode's model out of
+    // an installed CLI's launch env (grok: `GROK_CONFIG_PATH` without a valid
+    // `GROK_CONFIG`, which affects Terminal sessions). Read from this process's env, which is what every
+    // session spawn inherits; listed only when there is something to say.
+    checks.extend(launch_env_checks(
+        SUPPORTED_CLIS.into_iter().map(|cli| {
+            let plugin = vst_agents::registry::resolve_plugin(cli);
+            (plugin.name().to_string(), plugin.launch_env_warning())
+        }),
+        |name| resolve_bin_path(name).is_some(),
+    ));
+
     // 9. orphan-sessions (Diagnostic, false)
     checks.push(check_orphan_sessions(store, tmux).await);
 
@@ -845,6 +879,21 @@ pub async fn build_report(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn launch_env_warnings_become_config_warnings_for_installed_clis_only() {
+        let warnings = [
+            ("grok".to_string(), Some("model not applied".to_string())),
+            ("claude".to_string(), None),
+            ("omp".to_string(), Some("not installed here".to_string())),
+        ];
+        let checks = launch_env_checks(warnings, |name| name != "omp");
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[0].name, "grok-config");
+        assert_eq!(checks[0].status, DoctorStatus::Warn);
+        assert!(!checks[0].required);
+        assert_eq!(checks[0].message, "model not applied");
+    }
+
     #[tokio::test]
     async fn acp_adapter_present_but_not_executable_warns() {
         let dir = tempfile::tempdir().unwrap();

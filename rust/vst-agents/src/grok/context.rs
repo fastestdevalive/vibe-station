@@ -19,6 +19,21 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// A captured `_x.ai/session/info` reply, ids and paths removed.
+    #[test]
+    fn parses_a_captured_session_info_reply() {
+        let reply =
+            serde_json::from_str(include_str!("../../tests/fixtures/grok/session-info.json"))
+                .unwrap();
+        assert_eq!(
+            parse(&reply),
+            Some(ContextSnapshot {
+                used: 1325,
+                capacity: 256000
+            })
+        );
+    }
+
     #[test]
     fn accepts_only_valid_context_pairs_in_inner_result() {
         assert_eq!(

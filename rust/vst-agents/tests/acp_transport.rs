@@ -1057,3 +1057,118 @@ async fn plain_plugin_with_open_tool_times_out_at_normal_limit() {
         "got: {err}"
     );
 }
+
+/// A pending `terminal/wait_for_exit` must not stall the dispatch loop: the
+/// agent's `terminal/kill` is still answered, which then resolves the wait.
+#[tokio::test]
+async fn a_pending_terminal_wait_does_not_block_other_requests() {
+    let conn = make_connection("wait_then_kill");
+    conn.initialize().await.expect("initialize");
+    let session_id = conn
+        .new_session(&PathBuf::from("/tmp"), None)
+        .await
+        .expect("new_session")
+        .session_id;
+    let turn = conn.send_prompt(
+        &session_id,
+        vec![ContentBlock::Text(TextContent::new("hi"))],
+    );
+    let result = tokio::time::timeout(Duration::from_secs(10), turn.result)
+        .await
+        .expect("the wait blocked the dispatch loop")
+        .expect("result resolves")
+        .expect("turn succeeds");
+    assert!(matches!(result.stop_reason, StopReason::EndTurn));
+    conn.dispose().await;
+}
+
+/// Stop, and the idle-timeout cancel, kill the command the turn is blocked on
+/// and spare the one grok announced as backgrounded, although both have a
+/// `wait_for_exit` pending (grok sends no `terminal/kill`). Both of grok's
+/// forms: by terminal id (`requested`) and by command (`timeout`). When the
+/// foreground runs the same command, which one grok meant is unknown, so both
+/// are stopped (`timeout_same`).
+#[tokio::test]
+async fn cancel_stops_awaited_host_commands_and_spares_backgrounded_ones() {
+    let cases = [
+        ("requested", None, "background running"),
+        ("requested", Some(1_500), "background running"),
+        ("timeout", None, "background running"),
+        ("timeout_same", None, "background exited"),
+    ];
+    for (form, idle_timeout_ms, background) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("terminals");
+        let mut env = HashMap::new();
+        env.insert(
+            "FAKE_ACP_MODE".to_string(),
+            "cancel_awaited_terminal".to_string(),
+        );
+        env.insert("TERM_OUT_FILE".to_string(), log.display().to_string());
+        env.insert("FAKE_BG_FORM".to_string(), form.to_string());
+        let conn = AcpConnection::new(AcpLaunchSpec {
+            command: "node".to_string(),
+            args: vec![fake_agent()],
+            cwd: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
+            env,
+            initialize_timeout_ms: None,
+            prompt_timeout_ms: idle_timeout_ms,
+            reap_detached_descendants: false,
+            open_tool_idle_timeout_ms: None,
+        });
+        conn.set_backgrounded_terminal_reader(
+            vst_agents::registry::resolve_plugin(vst_types::CliId::Grok)
+                .acp_backgrounded_terminal(),
+        );
+        conn.initialize().await.expect("initialize");
+        let session_id = conn
+            .new_session(&PathBuf::from("/tmp"), None)
+            .await
+            .expect("new_session")
+            .session_id;
+        let turn = conn.send_prompt(
+            &session_id,
+            vec![ContentBlock::Text(TextContent::new("hi"))],
+        );
+        let lines = || {
+            std::fs::read_to_string(&log)
+                .unwrap_or_default()
+                .lines()
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        };
+        let wait_for = |prefix: &'static str| async move {
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while !lines().iter().any(|l| l.starts_with(prefix)) {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("no `{prefix}` line: {:?}", lines()));
+        };
+        wait_for("waiting").await;
+
+        if idle_timeout_ms.is_none() {
+            conn.cancel_active_prompt();
+        }
+        let result = tokio::time::timeout(Duration::from_secs(10), turn.result)
+            .await
+            .expect("the awaited command was not stopped")
+            .expect("result resolves");
+        match idle_timeout_ms {
+            None => assert!(matches!(
+                result.expect("turn succeeds").stop_reason,
+                StopReason::Cancelled
+            )),
+            Some(_) => assert!(result.is_err(), "the idle timeout fails the turn"),
+        }
+        wait_for("background ").await;
+        let lines = lines();
+        assert!(lines.iter().any(|l| l.starts_with("waited ")), "{lines:?}");
+        assert!(
+            lines.contains(&background.to_string()),
+            "{form}, idle timeout {idle_timeout_ms:?}: {lines:?}"
+        );
+        conn.dispose().await;
+    }
+}

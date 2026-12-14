@@ -1,0 +1,122 @@
+{
+  "models": {
+    "grok-4.7": {
+      "info": {
+        "supports_reasoning_effort": true,
+        "reasoning_efforts": [
+          {
+            "id": "xhigh",
+            "value": "xhigh",
+            "label": "Extra High",
+            "default": false
+          },
+          {
+            "id": "high",
+            "value": "high",
+            "label": "High",
+            "default": true
+          },
+          {
+            "id": "medium",
+            "value": "medium",
+            "label": "Medium",
+            "default": false
+          },
+          {
+            "id": "low",
+            "value": "low",
+            "label": "Low",
+            "default": false
+          }
+        ]
+      }
+    },
+    "grok-4.7-build-fast": {
+      "info": {
+        "supports_reasoning_effort": true,
+        "reasoning_efforts": [
+          {
+            "id": "xhigh",
+            "value": "xhigh",
+            "label": "Extra High",
+            "default": false
+          },
+          {
+            "id": "high",
+            "value": "high",
+            "label": "High",
+            "default": true
+          },
+          {
+            "id": "medium",
+            "value": "medium",
+            "label": "Medium",
+            "default": false
+          },
+          {
+            "id": "low",
+            "value": "low",
+            "label": "Low",
+            "default": false
+          }
+        ]
+      }
+    },
+    "grok-4.6": {
+      "info": {
+        "supports_reasoning_effort": true,
+        "reasoning_efforts": [
+          {
+            "id": "xhigh",
+            "value": "xhigh",
+            "label": "Extra High",
+            "default": false
+          },
+          {
+            "id": "high",
+            "value": "high",
+            "label": "High",
+            "default": true
+          },
+          {
+            "id": "medium",
+            "value": "medium",
+            "label": "Medium",
+            "default": false
+          },
+          {
+            "id": "low",
+            "value": "low",
+            "label": "Low",
+            "default": false
+          }
+        ]
+      }
+    },
+    "grok-4.5": {
+      "info": {
+        "supports_reasoning_effort": true,
+        "reasoning_efforts": [
+          {
+            "id": "high",
+            "value": "high",
+            "label": "High",
+            "default": true
+          },
+          {
+            "id": "medium",
+            "value": "medium",
+            "label": "Medium",
+            "default": false
+          },
+          {
+            "id": "low",
+            "value": "low",
+            "label": "Low",
+            "default": false
+          }
+        ]
+      }
+    }
+  }
+}

@@ -157,7 +157,7 @@ describe("LimitsBar", () => {
     let dialog = screen.getByRole("dialog");
     expect(within(dialog).getByText("Grok Build")).toBeInTheDocument();
     const plan = within(dialog).getByText(/Weekly plan/).closest('[role="menuitemradio"]')!;
-    expect(plan.textContent).toMatch(/resets in/);
+    expect(plan.textContent).toMatch(/Resets in/);
     fireEvent.click(plan);
     expect(mocks.assignSlot).toHaveBeenCalledWith(0, { harness: "grok", windowId: "plan" });
     mocks.snapshot = snapshot({ slots: [{ harness: "grok", windowId: "plan" }, SLOTS[1]], harnesses: [claudeHarness(), grok] });
@@ -268,7 +268,7 @@ describe("LimitsBar", () => {
     fireEvent.click(chipButtons()[1]);
     const dialog = screen.getByRole("dialog");
     const titles = Array.from(dialog.querySelectorAll(".limits-popup__group-label")).map((n) => n.textContent);
-    expect(titles).toContain("Agy");
+    expect(titles).toContain("Antigravity");
     expect(within(dialog).getByText(/Gemini · 5h/)).toBeInTheDocument();
   });
 

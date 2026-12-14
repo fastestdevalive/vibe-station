@@ -3,13 +3,14 @@
 use std::sync::Arc;
 
 use agent_client_protocol::schema::v1::{ContentBlock, TextContent};
+use serde_json::Value;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use vst_types::{NormalizedEvent, NormalizedEventKind, NormalizedEventProvider};
 
 use crate::acp_connection::AcpLaunchSpec;
 use crate::acp_run_turn::{run_turn_acp, RunTurnAcpParams};
-use crate::plugin::{base_event, TurnContext, TurnInput};
+use crate::plugin::{base_event, BackgroundedTask, TurnContext, TurnInput};
 
 fn launch_spec(cwd: std::path::PathBuf) -> AcpLaunchSpec {
     AcpLaunchSpec {
@@ -48,19 +49,85 @@ pub fn split_effort(model: &str) -> (String, Option<String>) {
     (base.to_string(), effort)
 }
 
-pub fn apply_model_args(model: &str, args: &mut Vec<String>) {
-    let (model, effort) = split_effort(model);
-    let Some(stdio) = args.last().filter(|arg| arg.as_str() == "stdio").cloned() else {
-        return;
-    };
-    args.pop();
-    if !model.is_empty() {
-        args.extend(["--model".into(), model]);
+/// The task grok moved to the background, from its `_x.ai/task_backgrounded`
+/// notification. grok keeps a `terminal/wait_for_exit` pending on such a
+/// terminal too (to notice when it ends), so Stop must be told to spare it.
+/// Two forms were captured on 1.0.112:
+/// - started in the background (`background_reason: "requested"`): `task_id`
+///   is the `terminal/create` id;
+/// - a foreground command still running after its `block_until_ms` (30 s by
+///   default; `"timeout"`): `task_id` is the tool-call id, so only `command`
+///   and `cwd` lead to the terminal ([`ran_command`]).
+pub(super) fn backgrounded_task<'a>(
+    method: &str,
+    params: &'a Value,
+) -> Option<BackgroundedTask<'a>> {
+    if method != "_x.ai/task_backgrounded" {
+        return None;
     }
-    if let Some(effort) = effort {
-        args.extend(["--reasoning-effort".into(), effort]);
+    let update = params.get("update")?;
+    if update.get("sessionUpdate")?.as_str()? != "task_backgrounded" {
+        return None;
     }
-    args.push(stdio);
+    Some(BackgroundedTask {
+        task_id: update.get("task_id")?.as_str()?,
+        command: update.get("command").and_then(Value::as_str),
+        cwd: update.get("cwd").and_then(Value::as_str),
+    })
+}
+
+/// grok's `terminal/create` for a shell command: `/bin/bash -lc <command as
+/// one quoted shell word>`, no args. True only when `launch` is that form and
+/// the quoted word reads back as exactly `command`. Anything unexpected
+/// (another shell, args, an unquoted expansion) is `false`, which leaves the
+/// command to be stopped.
+pub(super) fn ran_command(launch: &str, args: &[String], command: &str) -> bool {
+    args.is_empty()
+        && launch
+            .strip_prefix("/bin/bash -lc ")
+            .and_then(single_shell_word)
+            .is_some_and(|word| word == command)
+}
+
+/// The literal text of `s` when it is exactly one POSIX shell word made of
+/// quoted and plain parts (`'…'`, `"…"`, backslash escapes), as either common
+/// quoting style writes it. `None` for anything the shell would split, expand
+/// or glob.
+fn single_shell_word(s: &str) -> Option<String> {
+    let mut word = String::new();
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' => loop {
+                match chars.next()? {
+                    '\'' => break,
+                    c => word.push(c),
+                }
+            },
+            '"' => loop {
+                match chars.next()? {
+                    '"' => break,
+                    '\\' => match chars.next()? {
+                        c @ ('$' | '`' | '"' | '\\') => word.push(c),
+                        '\n' => {}
+                        c => {
+                            word.push('\\');
+                            word.push(c);
+                        }
+                    },
+                    '$' | '`' => return None,
+                    c => word.push(c),
+                }
+            },
+            '\\' => match chars.next()? {
+                '\n' => {}
+                c => word.push(c),
+            },
+            c if c.is_whitespace() || "|&;<>()$`*?[#~".contains(c) => return None,
+            c => word.push(c),
+        }
+    }
+    Some(word)
 }
 
 pub fn run_turn(
@@ -114,50 +181,72 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn concurrent_establish_rounds_keep_rules_and_model_args_local() {
-        use crate::plugin::AgentPlugin;
-
-        let dir = tempfile::tempdir().unwrap();
-        let a = dir.path().join("first.txt");
-        let b = dir.path().join("second.txt");
-        tokio::fs::write(&a, "first session rules").await.unwrap();
-        tokio::fs::write(&b, "second session rules").await.unwrap();
-        let plugin = super::super::GrokPlugin;
-        let (first, second) = tokio::join!(
-            plugin.acp_session_meta("grok-4.6[effort=low]", &a),
-            plugin.acp_session_meta("grok-4.6[effort=medium]", &b),
-        );
+    #[test]
+    fn a_requested_background_task_names_its_terminal() {
+        let note: Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/grok/task-backgrounded.json"
+        ))
+        .unwrap();
+        let method = note["method"].as_str().unwrap();
+        let task = backgrounded_task(method, &note["params"]).expect("read");
+        assert_eq!(task.task_id, "term-0-1700000000000");
+        assert_eq!(task.command, Some("sleep 301"));
+        // Other notifications carrying a task id are not it.
         assert_eq!(
-            first,
-            Some(serde_json::json!({"rules": "first session rules"}))
+            backgrounded_task("_x.ai/session_notification", &note["params"]),
+            None
         );
-        assert_eq!(
-            second,
-            Some(serde_json::json!({"rules": "second session rules"}))
-        );
-        assert_eq!(
-            plugin.acp_session_meta("grok-4.6[effort=high]", &a).await,
-            first
-        );
-
-        let spec = launch_spec("/workspace".into());
-        for effort in ["low", "medium", "high"] {
-            let mut args = spec.args.clone();
-            plugin.apply_acp_model_args(&format!("grok-4.6[effort={effort}]"), &mut args);
-            assert_eq!(
-                args,
-                [
-                    "agent",
-                    "--always-approve",
-                    "--no-leader",
-                    "--model",
-                    "grok-4.6",
-                    "--reasoning-effort",
-                    effort,
-                    "stdio"
-                ]
-            );
-        }
+        let mut completed = note["params"].clone();
+        completed["update"]["sessionUpdate"] = "task_completed".into();
+        assert_eq!(backgrounded_task(method, &completed), None);
     }
+
+    /// The timeout form names a tool call, not a terminal: the captured
+    /// `terminal/create` must read back as the notification's command.
+    #[test]
+    fn a_timed_out_command_leads_to_its_terminal_by_command() {
+        let capture: Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/grok/task-backgrounded-timeout.json"
+        ))
+        .unwrap();
+        let note = &capture["task_backgrounded"];
+        let task = backgrounded_task(note["method"].as_str().unwrap(), &note["params"]).unwrap();
+        assert!(task.task_id.starts_with("call-"), "{task:?}");
+        let create = &capture["terminal_create"]["params"];
+        assert_eq!(task.cwd, create["cwd"].as_str());
+        let launch = create["command"].as_str().unwrap();
+        assert!(ran_command(launch, &[], task.command.unwrap()));
+
+        // A different or merely similar command, args, or another shell: no.
+        assert!(!ran_command(launch, &[], "sleep 9"));
+        assert!(!ran_command(launch, &[], "sleep 90"));
+        assert!(!ran_command(launch, &["x".into()], task.command.unwrap()));
+        assert!(!ran_command(
+            "/bin/sh -c 'sleep 90; echo finished-90'",
+            &[],
+            "sleep 90; echo finished-90"
+        ));
+    }
+
+    #[test]
+    fn the_quoted_command_reads_back_in_either_quoting_style() {
+        assert!(ran_command(r"/bin/bash -lc 'it'\''s'", &[], "it's"));
+        assert!(ran_command(r#"/bin/bash -lc 'it'"'"'s'"#, &[], "it's"));
+        assert!(ran_command(
+            r#"/bin/bash -lc "a \"b\" \$c""#,
+            &[],
+            r#"a "b" $c"#
+        ));
+        assert!(ran_command("/bin/bash -lc ls", &[], "ls"));
+        // Split, expanded or unterminated: never a match.
+        assert!(!ran_command("/bin/bash -lc sleep 1", &[], "sleep 1"));
+        assert!(!ran_command("/bin/bash -lc sleep 1", &[], "sleep"));
+        assert!(!ran_command(r#"/bin/bash -lc "$X""#, &[], "$X"));
+        assert!(!ran_command("/bin/bash -lc 'sleep 1", &[], "sleep 1"));
+        assert!(!ran_command("/bin/bash -lc *", &[], "*"));
+    }
+
+    // Rules `_meta` per session and per establish round: see
+    // `tests/json_agent_session_queue.rs`
+    // `grok_rules_meta_is_per_session_on_every_establish_round`.
 }

@@ -4,19 +4,39 @@
 //! `git`, so they never touch the process-global `PATH` and never depend on a
 //! network or a repo.
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use vst_git::git::GitError;
 use vst_git::GitRunner;
 
+/// Write an executable script from a child `sh`, never from this process.
+///
+/// Tests in this binary spawn children in parallel. If this process held the
+/// script's write fd while another test forked, the forked child would carry
+/// that fd until its own `exec`, and executing the script in that window fails
+/// with ETXTBSY ("Text file busy"). Only the short-lived `sh` ever has the
+/// file open for writing, so no fork of ours can inherit it.
 fn script(dir: &std::path::Path, name: &str, body: &str) -> PathBuf {
+    use std::io::Write;
     let path = dir.join(name);
-    std::fs::write(&path, body).unwrap();
-    let mut perms = std::fs::metadata(&path).unwrap().permissions();
-    perms.set_mode(0o755);
-    std::fs::set_permissions(&path, perms).unwrap();
+    let mut child = std::process::Command::new("/bin/sh")
+        .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(&path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(body.as_bytes())
+        .unwrap();
+    assert!(
+        child.wait().unwrap().success(),
+        "writing {}",
+        path.display()
+    );
     path
 }
 

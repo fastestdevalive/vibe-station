@@ -1,11 +1,11 @@
 //! Grok Build (`grok`) plugin — Rich Chat (ACP) + tmux TUI.
 
 mod acp;
+mod config;
 mod context;
 pub mod import;
 mod limits;
 mod models;
-mod subagents;
 mod terminal;
 
 use std::collections::BTreeMap;
@@ -23,6 +23,24 @@ use crate::plugin::{
     ListModelsResult, PromptDelivery, ReadySignal, RestoreArgs, SkillInvocation,
     StarterBundleEntry, TurnContext, TurnInput,
 };
+
+/// grok's data directory: `$GROK_HOME`, else `~/.grok`. Read only.
+fn grok_home() -> std::path::PathBuf {
+    std::env::var_os("GROK_HOME")
+        .filter(|value| !value.is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| crate::home::home_dir().join(".grok"))
+}
+
+/// The native id to resume with `-r`, or `None` for a fresh launch.
+///
+/// A launch is made with `--session-id <initial_id>`, so an uncaptured session
+/// is that id: grok refuses to create it twice, and resumes it with `-r` even
+/// before the first prompt. `session_exists` says whether grok has `initial_id`.
+fn resume_id(captured: Option<&str>, initial_id: &str, session_exists: bool) -> Option<String> {
+    let id = captured.filter(|id| !id.is_empty()).unwrap_or(initial_id);
+    (id != initial_id || session_exists).then(|| id.to_string())
+}
 
 /// Grok Build plugin.
 pub struct GrokPlugin;
@@ -79,8 +97,8 @@ impl AgentPlugin for GrokPlugin {
         terminal::launch_argv(cfg)
     }
 
-    fn get_environment(&self, _cfg: &LaunchConfig) -> BTreeMap<String, String> {
-        BTreeMap::new()
+    fn get_environment(&self, cfg: &LaunchConfig) -> BTreeMap<String, String> {
+        config::model_env(cfg.model.as_deref().unwrap_or_default())
     }
 
     fn capture_chat_id(&self, args: CaptureArgs<'_>) -> AsyncResult<Option<String>> {
@@ -93,24 +111,18 @@ impl AgentPlugin for GrokPlugin {
         })
     }
 
-    fn terminal_launch_readiness(&self) -> Option<fn(&PaneSnapshot) -> vst_types::TerminalReadiness> {
+    fn terminal_launch_readiness(
+        &self,
+    ) -> Option<fn(&PaneSnapshot) -> vst_types::TerminalReadiness> {
         Some(terminal::launch_readiness)
     }
 
     fn compose_launch_prompt(&self, input: ComposePromptInput) -> ComposePromptResult {
-        let mut out = terminal::compose_launch_prompt(input.clone());
-        if !input.system_prompt.trim().is_empty() {
-            out.launch_args = Some(terminal::launch_argv_with_system_prompt_file(
-                &input.launch_cfg,
-                Path::new(&input.system_prompt_file),
-            ));
-        }
-        out
+        terminal::compose_launch_prompt(input)
     }
 
     fn get_restore_command(&self, args: RestoreArgs<'_>) -> AsyncResult<Option<Vec<String>>> {
         let agent_chat_id = args.session.agent_chat_id.clone();
-        let model = args.model.map(str::to_string);
         let paths = Paths::default();
         let prompt_path = match args.session.worktree_id.as_deref() {
             Some(w) => paths.system_prompt_path(&args.project.id, w, &args.session.id),
@@ -118,11 +130,13 @@ impl AgentPlugin for GrokPlugin {
         };
         let initial_id = terminal::initial_chat_id(&args.session.id);
         Box::pin(async move {
-            let id = agent_chat_id.filter(|id| !id.is_empty())?;
-            if id == initial_id && !import::native_history_exists(&id) {
-                return None;
-            }
-            Some(terminal::restore_argv(model.as_deref(), &id, &prompt_path))
+            let probe_id = initial_id.clone();
+            let session_exists =
+                tokio::task::spawn_blocking(move || import::native_session_exists(&probe_id))
+                    .await
+                    .unwrap_or(false);
+            let id = resume_id(agent_chat_id.as_deref(), &initial_id, session_exists)?;
+            Some(terminal::restore_argv(&id, &prompt_path))
         })
     }
 
@@ -150,8 +164,13 @@ impl AgentPlugin for GrokPlugin {
                     if bases.is_empty() {
                         fail("`grok models` returned no parseable model ids.".to_string())
                     } else {
+                        let efforts = tokio::task::spawn_blocking(|| {
+                            models::read_effort_catalog(&grok_home())
+                        })
+                        .await
+                        .unwrap_or_default();
                         ListModelsResult {
-                            models: models::expand_grok_models_with_effort(bases),
+                            models: models::expand_grok_models_with_effort(bases, &efforts),
                             error: None,
                         }
                     }
@@ -185,6 +204,13 @@ impl AgentPlugin for GrokPlugin {
         })
     }
 
+    fn acp_backgrounded_terminal(&self) -> Option<crate::plugin::AcpBackgroundedTerminal> {
+        Some(crate::plugin::AcpBackgroundedTerminal {
+            read: acp::backgrounded_task,
+            ran: acp::ran_command,
+        })
+    }
+
     fn acp_initial_config_option(&self, model: &str) -> Option<(String, String)> {
         let (model_id, _) = acp::split_effort(model);
         if model_id.is_empty() {
@@ -194,12 +220,21 @@ impl AgentPlugin for GrokPlugin {
         }
     }
 
-    fn apply_acp_model_args(&self, model: &str, args: &mut Vec<String>) {
-        acp::apply_model_args(model, args);
+    fn acp_model_env(&self, model: &str) -> BTreeMap<String, String> {
+        config::model_env(model)
     }
 
-    fn model_allowed_in_catalog(&self, stored: &str, catalog: &[String]) -> bool {
-        models::grok_model_allowed_in_catalog(stored, catalog)
+    fn launch_env_warning(&self) -> Option<String> {
+        config::env_warning()
+    }
+
+    fn acp_session_config_options(&self, model: &str) -> Vec<(String, String)> {
+        // Applies to the current model without changing it (grok agent mode docs).
+        acp::split_effort(model)
+            .1
+            .map(|effort| ("reasoning_effort".to_string(), effort))
+            .into_iter()
+            .collect()
     }
 
     fn native_history_importer(
@@ -214,10 +249,6 @@ impl AgentPlugin for GrokPlugin {
         skill_invocations: Option<&[SkillInvocation]>,
     ) -> String {
         format_skill_directive(message, skill_invocations)
-    }
-
-    fn task_observations(&self, ev: &NormalizedEvent) -> Vec<vst_tasks::TaskObservation> {
-        subagents::grok_task_observations(ev)
     }
 
     fn starter_bundle(&self) -> Vec<StarterBundleEntry> {
@@ -235,5 +266,34 @@ impl AgentPlugin for GrokPlugin {
         cancel: CancellationToken,
     ) -> mpsc::UnboundedReceiver<NormalizedEvent> {
         acp::run_turn(input, ctx, cancel)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn acp_reasoning_effort_is_set_only_when_the_model_names_one() {
+        let plugin = create_grok_plugin();
+        assert_eq!(
+            plugin.acp_session_config_options("grok-4.6[effort=low]"),
+            [("reasoning_effort".to_string(), "low".to_string())]
+        );
+        assert!(plugin.acp_session_config_options("grok-4.6").is_empty());
+        assert!(plugin.acp_session_config_options("").is_empty());
+    }
+
+    #[test]
+    fn an_uncaptured_session_resumes_its_launch_id_only_once_grok_has_it() {
+        let initial = Some("initial".to_string());
+        assert_eq!(resume_id(None, "initial", true), initial);
+        assert_eq!(resume_id(Some(""), "initial", true), initial);
+        assert_eq!(resume_id(None, "initial", false), None);
+        assert_eq!(resume_id(Some("initial"), "initial", false), None);
+        assert_eq!(
+            resume_id(Some("other"), "initial", false),
+            Some("other".to_string())
+        );
     }
 }
