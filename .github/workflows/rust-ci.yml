@@ -3,9 +3,9 @@ name: Rust CI
 on:
   push:
     branches: [main]
-    paths: ["rust/**", "package.json", "desktop/package.json", "web-ui/package.json", "desktop/src-tauri/**", "scripts/check-version-sync.sh", "scripts/check-native-daemon-tests.sh", ".github/workflows/rust-ci.yml", "scripts/install.sh", ".github/workflows/release.yml", "scripts/check-*.sh", "scripts/macos-*.sh", "scripts/*release*.sh", "scripts/test-*.sh", "scripts/check-workflow-policy.rb", ".github/workflows/desktop-build.yml"]
+    paths: ["rust/**", "package.json", "desktop/package.json", "web-ui/package.json", "desktop/src-tauri/**", "scripts/check-version-sync.sh", "scripts/check-native-daemon-tests.sh", ".github/workflows/rust-ci.yml", "scripts/install.sh", ".github/workflows/release.yml", "scripts/check-*.sh", "scripts/macos-*.sh", "scripts/*release*.sh", "scripts/test-*.sh", "scripts/sync-forge-tokens-to-env.sh", "scripts/check-workflow-policy.rb", ".github/workflows/desktop-build.yml"]
   pull_request:
-    paths: ["rust/**", "package.json", "desktop/package.json", "web-ui/package.json", "desktop/src-tauri/**", "scripts/check-version-sync.sh", "scripts/check-native-daemon-tests.sh", ".github/workflows/rust-ci.yml", "scripts/install.sh", ".github/workflows/release.yml", "scripts/check-*.sh", "scripts/macos-*.sh", "scripts/*release*.sh", "scripts/test-*.sh", "scripts/check-workflow-policy.rb", ".github/workflows/desktop-build.yml"]
+    paths: ["rust/**", "package.json", "desktop/package.json", "web-ui/package.json", "desktop/src-tauri/**", "scripts/check-version-sync.sh", "scripts/check-native-daemon-tests.sh", ".github/workflows/rust-ci.yml", "scripts/install.sh", ".github/workflows/release.yml", "scripts/check-*.sh", "scripts/macos-*.sh", "scripts/*release*.sh", "scripts/test-*.sh", "scripts/sync-forge-tokens-to-env.sh", "scripts/check-workflow-policy.rb", ".github/workflows/desktop-build.yml"]
 
 # Least privilege: nothing here writes to the repo.
 permissions:
@@ -70,6 +70,9 @@ jobs:
           bash scripts/test-release-signing.sh
           bash scripts/test-install-verify.sh
           bash scripts/test-release-policy.sh
+
+      - name: Forge token sync script test
+        run: bash scripts/test-sync-forge-tokens-to-env.sh
 
       # install.sh's PINNED_PUBKEYS and vst-release.pub must be the SAME key set
       # (the Rust test pinned_keys_parse_and_match_install_sh is one-directional).

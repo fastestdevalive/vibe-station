@@ -51,6 +51,7 @@ async fn test_lsp_root_matches_get_file_exactly() {
         json_registry.clone(),
         tmux.clone(),
         4000,
+        Arc::new(vst_scm::Multi::with_providers(Vec::new())),
     );
     worktree_routes.paths = paths.clone();
 

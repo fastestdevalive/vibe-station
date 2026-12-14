@@ -18,6 +18,8 @@ Background/rationale: `.vibekit/reports/2026-08-16-pr-detection-broken-root-caus
 | **Lifecycle** — is the agent busy? | `session.lifecycle.state` (`LifecycleState`) | `not_started, working, idle, waiting_for_human, done, exited, drafting` | tmux agents: `rust/vst-lifecycle/src/lifecycle.rs` poller, 1s. Rich Chat: `reconcile_lifecycle_locked` (`rust/vst-agents/src/json_agent_session/lifecycle.rs`). The stale sweeper (`rust/vst-daemon/src/stale/`) *requests* `idle(stale)` — it never writes (see § Stale demotion) |
 | **PR** — what happened to the branch? | `session.pr` (`PrStatus`) | `none, draft, open, merged, closed` | `rust/vst-lifecycle/src/pr_poller.rs`, event-driven with a 45 s fallback |
 
+GitLab merge requests (open, draft, merged, and closed — the MR query has no state filter, like GitHub's) populate the same `session.pr` axis as GitHub pull requests, with the same colours and buckets (UI copy may say MR vs PR). A closed draft reads `closed`, not `draft`, on both forges. SSH aliases are resolved before forge classification. Self-managed GitLab hosts need an entry in `VST_GITLAB_ALLOWED_HOSTS` and a matching `host=token` entry in `VST_GITLAB_HOST_TOKENS` (both comma-separated). GitLab.com credentials from `VST_GITLAB_TOKEN`, `GITLAB_TOKEN`, or `glab` apply only to GitLab.com (`altssh.gitlab.com` counts as gitlab.com).
+
 - **Invariant:** each poller writes **only** its own field. Neither ever touches the other's.
   This is what removed the three-writer clobber race — do not reintroduce cross-writes.
 - `session.pr.prBranch` records the branch the PR was found on. A PR is only ever rendered when
@@ -222,23 +224,32 @@ covers every project's branches.
 
 | State | Wire (`session.pr`) | UI cue | Dashboard PR-error chip |
 |---|---|---|---|
-| PR found | `state: open`/`draft`/`merged`/`closed`, `number`, `url`, `prBranch`, no `staleSince` | PR banner / chip | — (not an error) |
+| PR found | `state: open`/`draft`/`merged`/`closed`, `number`, `url`, `prBranch`, `provider` (`github`/`gitlab`, absent on older rows), no `staleSince` | PR banner / chip | — (not an error) |
 | No PR on the branch | `state: none`, no `errorKind`, `prBranch` set | nothing | — |
 | **Stale** (transient failure, last value held) | previous `state`/`number`/`url` kept, `staleSince` set | VCS panel: "PR status may be stale — the last lookup failed" | **no** — informational |
 | **Unavailable** (no account can see the repo) | `state: none`, `errorKind: not_found` | VCS panel: "Repo not visible to configured accounts" | yes |
-| **Signed out** | `state: none`, `errorKind: no_credentials` | VCS panel: "No GitHub credentials — run gh auth login" | yes |
-| Token lacks `repo` scope | `state: none`, `errorKind: auth` | VCS panel: "GitHub token can't access this repo" | yes |
-| **Unsupported host** (GHE-like, permanent) | `state: none`, `errorKind: unsupported` | VCS panel: "Unsupported GitHub host — PR status unavailable" | **no** — permanent, never retried |
+| **Signed out** | `state: none`, `errorKind: no_credentials`, `provider` | VCS panel: "No GitHub credentials — run gh auth login" (GitLab: the `glab` equivalent) | yes — once per forge, naming it |
+| Token lacks `repo` scope (GitHub) | `state: none`, `errorKind: auth` | VCS panel: "GitHub token can't access this repo" | yes |
+| Token rejected or too narrow (GitLab) | `state: none`, `errorKind: auth` | VCS panel: "GitLab token was rejected or can't access this repo" | yes |
+| **Unsupported host** (GHE-like, permanent) | `state: none`, `errorKind: unsupported` | VCS panel: "Unsupported forge host — PR/MR status unavailable" | **no** — permanent, never retried |
 | Transient, no prior value | nothing written | nothing | — |
 
 - A transient failure (`gh` timeout, 5xx, network) **never** writes a failure state over a good
   value and never writes `no_credentials`; it only sets `staleSince`. `no_credentials` requires a
-  clean zero-login credential resolution or every account answering 401.
+  clean zero-login credential resolution or every account answering 401 — except GitLab: a 401
+  against a configured `VST_GITLAB_HOST_TOKENS` token (any host, gitlab.com included) surfaces
+  `errorKind: auth` ("GitLab token rejected or cannot access this repository") instead, and never
+  evicts the public account cache. A refused `GITLAB_TOKEN`/`VST_GITLAB_TOKEN` with no `glab`
+  sign-in is `auth` too. It stays rejected until a probe succeeds (a throttled or failing re-probe
+  does not clear it), and is re-probed at most every 10 minutes (running Doctor probes it at once).
 - `errorKind`/`staleSince` remain **informational**: dot colour and dashboard bucket are unchanged
   (the two-axis matrix above still applies). Only `auth`/`no_credentials`/`not_found` raise the
-  dashboard header chip — `unsupported` and `stale` deliberately do not.
-- `pr_status_equivalent` compares state/number/url/`errorKind`/`prBranch` and *whether* the value is
+  dashboard header chip — `unsupported` and `stale` deliberately do not. The chip counts worktrees
+  for `auth`/`not_found`; `no_credentials` is one item per forge ("sign in to GitLab"). When both
+  apply, the sign-in comes first and the count follows it ("…; check access for 2 worktrees").
+- `pr_status_equivalent` compares state/number/url/`errorKind`/`prBranch`/`provider` and *whether* the value is
   stale — never the free-text `error`, never `checkedAt` — so error-text churn cannot re-broadcast.
+  `provider` is informational: it names the forge and never changes dot colour or bucket.
 
 ## Tokens
 

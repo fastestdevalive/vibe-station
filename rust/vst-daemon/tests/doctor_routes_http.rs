@@ -16,13 +16,17 @@ use vst_agents::home::with_home;
 use vst_agents::json_agent_registry::JsonAgentRegistry;
 use vst_agents::json_agent_session::JsonAgentSession;
 use vst_git::paths::Paths;
+use vst_scm::provider::{BoxFuture, ScmProvider};
+use vst_scm::remote::{RemoteClass, ResolvedRemote, ScmRepo};
+use vst_scm::{ForgeDiagnosis, PollBatchOutcome, ToolCheck};
 use vst_store::StoreHandle;
 use vst_types::events::Broadcaster;
 use vst_types::rest::doctor::DoctorReport;
 use vst_types::rest::oobe::OobeStateResponse;
+use vst_types::ForgeProvider;
 
 use vst_daemon::network::NetworkControl;
-use vst_daemon::server::{build_app, BuildServerOptions};
+use vst_daemon::server::{build_app, build_state, router_from_state, BuildServerOptions};
 
 fn make_opts(tmp: &std::path::Path, store: StoreHandle) -> BuildServerOptions {
     let broadcaster = Broadcaster::new(16);
@@ -51,6 +55,13 @@ fn make_opts(tmp: &std::path::Path, store: StoreHandle) -> BuildServerOptions {
     }
 }
 
+/// The app with an empty forge registry, so doctor runs no real `gh`/`glab`.
+fn app_without_forges(opts: BuildServerOptions) -> axum::Router {
+    let mut state = build_state(opts);
+    state.scm = Arc::new(vst_scm::Multi::with_providers(Vec::new()));
+    router_from_state(state)
+}
+
 #[tokio::test]
 async fn test_get_api_doctor_returns_report_with_checks() {
     let tmp = tempdir().unwrap();
@@ -59,7 +70,7 @@ async fn test_get_api_doctor_returns_report_with_checks() {
     let db_path = tmp.path().join("test.db");
     let store = StoreHandle::open(&db_path).unwrap();
 
-    let router = build_app(make_opts(tmp.path(), store));
+    let router = app_without_forges(make_opts(tmp.path(), store));
 
     let resp = router
         .oneshot(
@@ -198,7 +209,7 @@ async fn test_get_api_doctor_every_check_carries_an_items_array() {
     let tmp = tempdir().unwrap();
     let _guard = with_home(tmp.path().to_path_buf());
     let store = StoreHandle::open(tmp.path().join("test.db")).unwrap();
-    let router = build_app(make_opts(tmp.path(), store));
+    let router = app_without_forges(make_opts(tmp.path(), store));
 
     let resp = router
         .oneshot(
@@ -227,4 +238,126 @@ async fn test_get_api_doctor_every_check_carries_an_items_array() {
             check["name"]
         );
     }
+}
+
+/// A forge whose two doctor rows are fixed.
+struct FakeForge {
+    kind: ForgeProvider,
+    cli_ok: bool,
+    auth_ok: bool,
+}
+
+impl ScmProvider for FakeForge {
+    fn kind(&self) -> ForgeProvider {
+        self.kind
+    }
+
+    fn classify(&self, _remote: &ResolvedRemote) -> RemoteClass {
+        RemoteClass::Unknown
+    }
+
+    fn poll(
+        &self,
+        _queries: Vec<(ScmRepo, String)>,
+        _deadline: tokio::time::Instant,
+    ) -> BoxFuture<'_, PollBatchOutcome> {
+        Box::pin(async { PollBatchOutcome::NoCredentials })
+    }
+
+    fn invalidate_if_no_credentials(&self) {}
+
+    fn diagnose(&self) -> BoxFuture<'_, ForgeDiagnosis> {
+        let check = |ok: bool, part: &str| ToolCheck {
+            ok,
+            message: format!("{} {part}", self.kind.as_str()),
+        };
+        let diagnosis = ForgeDiagnosis {
+            cli: check(self.cli_ok, "cli"),
+            auth: check(self.auth_ok, "auth"),
+        };
+        Box::pin(async move { diagnosis })
+    }
+}
+
+/// `(name, status, installHint)` of the forge rows of `GET /api/doctor`.
+async fn forge_rows(github_auth_ok: bool) -> Vec<(String, String, Option<String>)> {
+    let tmp = tempdir().unwrap();
+    let _guard = with_home(tmp.path().to_path_buf());
+    let store = StoreHandle::open(tmp.path().join("test.db")).unwrap();
+    let mut state = build_state(make_opts(tmp.path(), store));
+    state.scm = Arc::new(vst_scm::Multi::with_providers(vec![
+        Arc::new(FakeForge {
+            kind: ForgeProvider::Github,
+            cli_ok: false,
+            auth_ok: github_auth_ok,
+        }),
+        Arc::new(FakeForge {
+            kind: ForgeProvider::Gitlab,
+            cli_ok: false,
+            auth_ok: false,
+        }),
+    ]));
+
+    let resp = router_from_state(state)
+        .oneshot(
+            Request::builder()
+                .uri("/api/doctor")
+                .method("GET")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    body["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|check| {
+            let name = check["name"].as_str()?;
+            (name.starts_with("github-") || name.starts_with("gitlab-")).then(|| {
+                (
+                    name.to_string(),
+                    check["status"].as_str().unwrap().to_string(),
+                    check["installHint"].as_str().map(str::to_string),
+                )
+            })
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn test_get_api_doctor_maps_forge_rows_and_relaxes_errors() {
+    let row = |name: &str, status: &str| {
+        let hint = (status != "ok").then(|| {
+            vst_types::rest::doctor_hints::hint_for(name, std::env::consts::OS)
+                .expect("every forge row has a hint")
+                .to_string()
+        });
+        (name.to_string(), status.to_string(), hint)
+    };
+
+    // One forge signed in: every other forge failure is only a warning.
+    assert_eq!(
+        forge_rows(true).await,
+        [
+            row("github-cli", "warn"),
+            row("github-auth", "ok"),
+            row("gitlab-cli", "warn"),
+            row("gitlab-auth", "warn"),
+        ]
+    );
+    // No forge signed in: the failures stay errors.
+    assert_eq!(
+        forge_rows(false).await,
+        [
+            row("github-cli", "error"),
+            row("github-auth", "error"),
+            row("gitlab-cli", "error"),
+            row("gitlab-auth", "error"),
+        ]
+    );
 }

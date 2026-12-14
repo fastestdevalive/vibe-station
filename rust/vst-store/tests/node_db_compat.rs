@@ -67,16 +67,17 @@ fn rust_open_of_node_db_is_a_schema_noop() {
     let expected = std::fs::read_to_string(dir.join("schema-dump.sql")).unwrap();
 
     // The Node fixture stays pristine. Since then the Rust migration has added
-    // exactly TWO columns to `sessions` (plus one new table, below) via `add_column_if_missing`:
-    // `prStaleSince` (poller-redesign Phase 1) and `accountId` (multi-account,
-    // appended last); anything else would still be drift.
+    // exactly three columns to `sessions` (plus one new table, below) via `add_column_if_missing`:
+    // `prStaleSince` (poller-redesign Phase 1), `accountId` (multi-account),
+    // and `prProvider` (forge of the stored PR status, appended last).
+    // Anything else would still be drift.
     let expected = expected.replace(
         "prErrorKind TEXT, modeIcon",
         "prErrorKind TEXT, prStaleSince TEXT, modeIcon",
     );
     let expected = expected.replace(
         "handoffCarryOver TEXT)",
-        "handoffCarryOver TEXT, accountId TEXT)",
+        "handoffCarryOver TEXT, accountId TEXT, prProvider TEXT)",
     );
 
     // ...and one additive TABLE, `draft_texts` (draft-text-sync), which sorts
