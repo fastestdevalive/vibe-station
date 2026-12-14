@@ -7,6 +7,7 @@ import { useSubscription } from "@/hooks/useSubscription";
 import { useWorkspaceStore } from "@/hooks/useStore";
 import { useServerStore } from "@/hooks/useServerStore";
 import { worktreePrStatus } from "@/lib/statusColor";
+import { prErrorChipLabel } from "./prErrorChip";
 import { useDashboardGrouping } from "@/hooks/useDashboardGrouping";
 import { DashboardGroupingToggle } from "@/components/dashboard/DashboardGroupingToggle";
 import { DashboardSkeleton } from "@/components/dashboard/DashboardSkeleton";
@@ -65,19 +66,15 @@ export function DashboardPanel({ api, projectFilter }: DashboardPanelProps) {
   );
   useSubscription(sessionIdKey ? sessionIdKey.split(",").filter(Boolean) : [], api);
 
-  const prErrorWorktreeCount = useMemo(() => {
-    const affected = new Set<string>();
+  const prErrorLabel = useMemo(() => {
+    const statuses = [];
     for (const wt of worktrees) {
       if (projectFilter != null && wt.projectId !== projectFilter) continue;
       if (projects.find((p) => p.id === wt.projectId)?.hidden) continue;
       const sessionsForWt = sessions.filter((s) => s.worktreeId === wt.id);
-      const prStatus = worktreePrStatus(sessionsForWt, wt.branch);
-      const kind = prStatus?.errorKind;
-      if (kind === "auth" || kind === "no_credentials" || kind === "not_found") {
-        affected.add(wt.id);
-      }
+      statuses.push(worktreePrStatus(sessionsForWt, wt.branch));
     }
-    return affected.size;
+    return prErrorChipLabel(statuses);
   }, [worktrees, sessions, projectFilter, projects]);
 
   const scopeIds = useMemo(
@@ -108,14 +105,14 @@ export function DashboardPanel({ api, projectFilter }: DashboardPanelProps) {
       >
         <div className="dashboard-header">
           <div className="dashboard-header__wordmark">vibe-station</div>
-          {prErrorWorktreeCount > 0 ? (
+          {prErrorLabel ? (
             <button
               type="button"
               className="dashboard-pr-error-chip"
               onClick={() => navigate("/settings/doctor")}
               title="PR status unavailable — click to open Doctor"
             >
-              ⚠ PR status unavailable ({prErrorWorktreeCount} worktree{prErrorWorktreeCount !== 1 ? "s" : ""})
+              ⚠ {prErrorLabel}
             </button>
           ) : null}
           <span

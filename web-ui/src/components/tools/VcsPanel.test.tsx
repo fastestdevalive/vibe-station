@@ -66,51 +66,11 @@ function prStatusFixture(overrides: Partial<PrStatus> = {}): PrStatus {
 describe("prStatusMessage", () => {
   it("renders a distinct row per PR poll state", () => {
     const cases: Array<[PrErrorKind | undefined, string]> = [
-      ["no_credentials", "No GitHub credentials — run gh auth login"],
-      ["auth", "GitHub token can't access this repo"],
+      ["no_credentials", "No forge credentials — run gh auth login or glab auth login"],
+      ["auth", "Forge token can't access this repo"],
       ["not_found", "Repo not visible to configured accounts"],
       ["transient", "PR lookup failed, retrying…"],
-      ["unsupported", "Unsupported GitHub host — PR status unavailable"],
-    ];
-    for (const [kind, text] of cases) {
-      expect(prStatusMessage(prStatusFixture({ errorKind: kind }))?.text).toBe(text);
-    }
-  });
-
-  it("has no row for a healthy status", () => {
-    expect(prStatusMessage(prStatusFixture())).toBeNull();
-    expect(prStatusMessage(null)).toBeNull();
-  });
-
-  it("flags a held last-known value as stale, with the last check in the tooltip", () => {
-    const message = prStatusMessage(
-      prStatusFixture({
-        state: "open",
-        number: 7,
-        url: "https://github.com/acme/repo/pull/7",
-        staleSince: "2026-01-02T00:00:00.000Z",
-      }),
-    );
-    expect(message?.text).toContain("stale");
-    expect(message?.title).toContain("2026-01-01T00:00:00.000Z");
-  });
-
-  it("shows the stale marker even when a failure kind is also held", () => {
-    const message = prStatusMessage(
-      prStatusFixture({ errorKind: "not_found", staleSince: "2026-01-02T00:00:00.000Z" }),
-    );
-    expect(message?.text).toContain("stale");
-  });
-});
-
-describe("prStatusMessage", () => {
-  it("renders a distinct row per PR poll state", () => {
-    const cases: Array<[PrErrorKind | undefined, string]> = [
-      ["no_credentials", "No GitHub credentials — run gh auth login"],
-      ["auth", "GitHub token can't access this repo"],
-      ["not_found", "Repo not visible to configured accounts"],
-      ["transient", "PR lookup failed, retrying…"],
-      ["unsupported", "Unsupported GitHub host — PR status unavailable"],
+      ["unsupported", "Unsupported forge host — PR/MR status unavailable"],
     ];
     for (const [kind, text] of cases) {
       expect(prStatusMessage(prStatusFixture({ errorKind: kind }))?.text).toBe(text);

@@ -470,6 +470,9 @@ export type CreateDraftSessionBody = {
   | { target: "global"; projectId?: never; worktreeId?: never }
 );
 
+/** Forge that produced a PR/MR status. Absent on rows written before the field existed. */
+export type ForgeProvider = "github" | "gitlab";
+
 /**
  * VCS outcome axis for a session's branch (mirror of daemon `PrStatus`,
  * `daemon/src/types.ts`) — orthogonal to `SessionState` (agent-activity
@@ -486,7 +489,7 @@ export interface PrStatus {
   /** Set on `no_credentials`/`error` results; `state` is held, not guessed (R4). */
   error?: string;
   /**
-   * The branch the daemon's `prPoller` queried GitHub for when it produced
+   * The branch the daemon's `prPoller` queried the forge for when it produced
    * this status (D20). `worktreePrStatus` only returns this status when it
    * matches the worktree's CURRENT branch — otherwise a branch switch would
    * show a stale PR colour until the next poll tick.
@@ -500,6 +503,8 @@ export interface PrStatus {
    * Absent means the value is fresh.
    */
   staleSince?: string;
+  /** Forge that owns this status. Absent on older rows. */
+  provider?: ForgeProvider;
 }
 
 export type PrErrorKind =
@@ -507,7 +512,7 @@ export type PrErrorKind =
   | "auth"
   | "not_found"
   | "transient"
-  /** Non-GitHub-hosted remote (e.g. GitHub Enterprise): permanent, not retried. */
+  /** Remote not on a supported forge (e.g. GitHub Enterprise): permanent, not retried. */
   | "unsupported";
 
 /** Token / cost usage numbers (mirror of daemon `UsageInfo`). */
@@ -2485,9 +2490,11 @@ export interface PrInfo {
   merged: boolean;
   draft: boolean;
   author: string | null;
+  /** Forge that served this lookup. Absent when an older daemon answered. */
+  provider?: ForgeProvider;
 }
 
-/** Mirrors daemon `PrLookupResult` (`daemon/src/services/github.ts`) — the
+/** Mirrors daemon `PrLookupResult` (Rust `vst_types::rest::worktrees::PrLookupResult`) — the
  *  body shape of `GET /worktrees/:id/pr`. A tagged union so "couldn't check"
  *  is never confused with "definitely no PR" (the bug this replaced). */
 export type PrLookupResult =
