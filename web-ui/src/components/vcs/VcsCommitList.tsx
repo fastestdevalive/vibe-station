@@ -86,6 +86,8 @@ export interface VcsCommitListProps {
   /** Worktree id (or project id under project scope). */
   id: string;
   scope: FileScope;
+  /** The worktree's actual checked-out branch, forwarded to the PR slot. */
+  branch?: string;
   baseBranch?: string;
   prStatus?: PrStatus | null;
   /** Opens a commit (docks the sidebar). */
@@ -120,6 +122,7 @@ export function VcsCommitList({
   api,
   id,
   scope,
+  branch,
   baseBranch,
   prStatus = null,
   onOpen,
@@ -335,7 +338,7 @@ export function VcsCommitList({
   return (
     <div className="vcs-list-pane">
       {header}
-      <VcsPrSlot api={api} worktreeId={id} scope={scope} prStatus={prStatus} />
+      <VcsPrSlot api={api} worktreeId={id} branch={branch} scope={scope} prStatus={prStatus} />
       {status === "ready" && error ? (
         <div className="vcs-refresh-bar" role="status">
           <span>Couldn’t refresh. Showing the list from {ageText(staleAgeMs)} ago.</span>

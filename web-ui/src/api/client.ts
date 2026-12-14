@@ -1319,8 +1319,8 @@ export function createClientApi() {
       return commits;
     },
 
-    /** Best-effort GitHub PR lookup for the worktree's branch; null if there
-     *  is none, the remote isn't GitHub, or the lookup couldn't be checked
+    /** Best-effort PR/MR lookup for the worktree's branch; null if there
+     *  is none, the remote isn't a supported forge, or the lookup couldn't be checked
      *  (transient failure, no credentials) — switches on `kind` rather than
      *  blindly casting the response, so a shape change here fails loudly
      *  instead of silently blanking the PR banner. */
