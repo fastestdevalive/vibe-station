@@ -292,6 +292,45 @@ impl WsSink for AxumWsSink {
     }
 }
 
+/// The label a parent sees for a child in its wake-up notice. Every worktree's
+/// main agent is called "Main", so one spawned with `vst worktree create` also
+/// carries its worktree's name.
+fn notice_name(
+    project: &vst_types::ProjectRecord,
+    session: &vst_types::SessionRecord,
+) -> Option<String> {
+    let worktree = project
+        .worktrees
+        .iter()
+        .find(|w| session.is_main && w.sessions.iter().any(|s| s.id == session.id));
+    Some(qualify_name(
+        session.name.clone()?,
+        worktree.and_then(|w| w.name.as_deref()),
+    ))
+}
+
+fn qualify_name(name: String, worktree_name: Option<&str>) -> String {
+    match worktree_name {
+        Some(wt) if wt != name => format!("{name} ({wt})"),
+        _ => name,
+    }
+}
+
+#[cfg(test)]
+mod notice_name_tests {
+    use super::qualify_name;
+
+    #[test]
+    fn main_agent_notice_names_its_worktree() {
+        assert_eq!(
+            qualify_name("Main".into(), Some("Draft tab polish")),
+            "Main (Draft tab polish)"
+        );
+        assert_eq!(qualify_name("slug".into(), Some("slug")), "slug");
+        assert_eq!(qualify_name("Review".into(), None), "Review");
+    }
+}
+
 struct ProductionNotifyDeps {
     store: StoreHandle,
     json_registry: Arc<JsonAgentRegistry<JsonAgentSession>>,
@@ -299,12 +338,13 @@ struct ProductionNotifyDeps {
 
 impl NotifyDeps for ProductionNotifyDeps {
     fn lookup(&self, id: &str) -> Option<SessionLookup> {
-        let (_project, session) = self.store.find_session_cached(id)?;
+        let (project, session) = self.store.find_session_cached(id)?;
+        let name = notice_name(&project, &session);
         Some(SessionLookup {
             id: session.id,
             channel: session.channel.unwrap_or(vst_types::Channel::Tmux),
             parent_session_id: session.parent_session_id,
-            name: session.name,
+            name,
             archived_at: session.archived_at,
             superseded_by: session.superseded_by,
             lifecycle_state: Some(session.lifecycle.state),

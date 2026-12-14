@@ -129,13 +129,16 @@ pub fn resolve_self_name(s: &SessionRecord, worktree: Option<&WorktreeRecord>) -
 /// session whose name is still a placeholder (heuristic or "Agent N").
 ///
 /// - Subagents are excluded: the parent's `--prompt` already describes them.
+///   A worktree's MAIN agent is not a subagent here even when it has a parent:
+///   `vst worktree create` run by an agent links it to that agent, and it still
+///   owns a new worktree that only has a placeholder name.
 /// - "Fresh" = no native or ACP conversation yet. A restored or reconnected
 ///   session is mid-task; renaming it (and its worktree) then would rename
 ///   something the user already recognises.
 #[must_use]
 pub fn wants_self_name(s: &SessionRecord) -> bool {
     s.r#type == SessionType::Agent
-        && s.parent_session_id.is_none()
+        && (s.parent_session_id.is_none() || (s.is_main && s.worktree_id.is_some()))
         && s.agent_chat_id.is_none()
         && s.acp_session_id.is_none()
         && !s.name_source.is_some_and(SessionNameSource::is_explicit)
