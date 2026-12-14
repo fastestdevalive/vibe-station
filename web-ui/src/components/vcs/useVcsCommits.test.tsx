@@ -63,7 +63,7 @@ describe("useVcsCommits", () => {
     const { result } = renderHook(() => useVcsCommits({ api, id: "wt1", scope: "worktree" }));
     expect(result.current.status).toBe("ready");
     expect(result.current.commits.map((c) => c.sha)).toEqual([FULL(1)]);
-    expect(listCommits).toHaveBeenCalledWith("wt1", 51, "worktree", undefined);
+    expect(listCommits).toHaveBeenCalledWith("wt1", 51, "worktree", undefined, "base");
 
     await act(async () => {
       d.resolve([commit(1), commit(2)]);
@@ -125,7 +125,7 @@ describe("useVcsCommits", () => {
     const StrictWrapper = ({ children }: { children: ReactNode }) => <StrictMode>{children}</StrictMode>;
     renderHook(() => useVcsCommits({ api, id: "wt1", scope: "worktree" }), { wrapper: StrictWrapper });
     expect(listCommits).toHaveBeenCalledTimes(1);
-    expect(listCommits).toHaveBeenCalledWith("wt1", 51, "worktree", undefined);
+    expect(listCommits).toHaveBeenCalledWith("wt1", 51, "worktree", undefined, "base");
   });
 
   it("a stale entry at mount revalidates once: the stale effect joins the mount request (R2F-03)", () => {
@@ -136,7 +136,7 @@ describe("useVcsCommits", () => {
     const { api } = makeApi(listCommits as unknown as ApiInstance["listCommits"]);
     renderHook(() => useVcsCommits({ api, id: "wt1", scope: "worktree" }));
     expect(listCommits).toHaveBeenCalledTimes(1);
-    expect(listCommits).toHaveBeenCalledWith("wt1", 51, "worktree", undefined);
+    expect(listCommits).toHaveBeenCalledWith("wt1", 51, "worktree", undefined, "base");
   });
 
   it("a head change while a request is in flight starts a fresh request whose result wins (R2F-03)", async () => {

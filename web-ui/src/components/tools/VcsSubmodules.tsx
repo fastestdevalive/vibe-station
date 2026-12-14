@@ -18,11 +18,11 @@ export interface VcsSubmodulesProps {
   onLoadMore: (path: string) => void;
   onRetryCommits: (path: string) => void;
   onOpenDiff: (sha: string, submodule: string) => void;
-  /** "since main" effective flag (already false under project scope). */
-  sinceMainEff: boolean;
+  /** A "since <branch>" range is selected (already false under project scope). */
+  ownCommitsOnly: boolean;
   isProject: boolean;
-  /** The worktree's base branch name, for wording ("since main"). */
-  baseLabel: string;
+  /** Name of the branch the range is measured from (base or default branch), for wording ("since main"). */
+  compareBranch: string;
   /** Submodule path of the commit open in the detail view, if any. */
   activePath?: string | null;
   /** Sha of the commit open in the detail view, if any. */
@@ -78,9 +78,9 @@ export function VcsSubmodules({
   onLoadMore,
   onRetryCommits,
   onOpenDiff,
-  sinceMainEff,
+  ownCommitsOnly,
   isProject,
-  baseLabel,
+  compareBranch,
   activePath = null,
   activeSha = null,
   onSwitchToAllHistory,
@@ -107,7 +107,7 @@ export function VcsSubmodules({
     );
   }
   if (submodules.length === 0) return null;
-  const sinceMain = sinceMainEff && !isProject;
+  const ownOnly = ownCommitsOnly && !isProject;
   // The header names the submodule whose history is open (expanded) and holds the open commit.
   const openPath = activePath && states[activePath]?.expanded ? activePath : null;
   return (
@@ -125,11 +125,11 @@ export function VcsSubmodules({
         {submodules.map((s) => {
           const state = states[s.path];
           const expanded = state?.expanded ?? false;
-          const model = describeSubmodule(s, sinceMain, baseLabel, !isProject);
+          const model = describeSubmodule(s, ownOnly, compareBranch, !isProject);
           const active = activePath === s.path;
           const RangeIconCmp = model.range?.icon ? RANGE_ICONS[model.range.icon] : null;
           const uninit = s.status === "uninitialized";
-          const missing = sinceMain && s.base?.kind === "missing";
+          const missing = ownOnly && s.base?.kind === "missing";
           return (
             <li
               key={s.path}
@@ -195,8 +195,8 @@ export function VcsSubmodules({
                   ) : missing ? (
                     <div className="vcs-submodules__reason">
                       <div>
-                        {baseLabel} pins <code>{(s.base?.pin ?? "").slice(0, 7)}</code>, which this checkout does not
-                        have, so “since {baseLabel}” cannot be worked out. Fetch the submodule, or look at its whole
+                        {compareBranch} pins <code>{(s.base?.pin ?? "").slice(0, 7)}</code>, which this checkout does not
+                        have, so “since {compareBranch}” cannot be worked out. Fetch the submodule, or look at its whole
                         history.
                       </div>
                       <button type="button" className="vcs-submodules__retry" onClick={onSwitchToAllHistory}>
@@ -218,8 +218,8 @@ export function VcsSubmodules({
                     <SubmoduleCommitList
                       path={s.path}
                       state={state}
-                      sinceMain={sinceMain}
-                      baseLabel={baseLabel}
+                      ownOnly={ownOnly}
+                      compareBranch={compareBranch}
                       dividerOk={!!s.base && s.base.kind !== "missing" && s.base.kind !== "new"}
                       activeSha={active ? activeSha : null}
                       onLoadMore={onLoadMore}
@@ -239,8 +239,8 @@ export function VcsSubmodules({
 function SubmoduleCommitList({
   path,
   state,
-  sinceMain,
-  baseLabel,
+  ownOnly,
+  compareBranch,
   dividerOk,
   activeSha,
   onLoadMore,
@@ -248,8 +248,8 @@ function SubmoduleCommitList({
 }: {
   path: string;
   state: SubmoduleCommitState;
-  sinceMain: boolean;
-  baseLabel: string;
+  ownOnly: boolean;
+  compareBranch: string;
   dividerOk: boolean;
   activeSha: string | null;
   onLoadMore: (path: string) => void;
@@ -262,14 +262,14 @@ function SubmoduleCommitList({
   // Under "since <base>" the base boundary ends the list: once a pre-base commit is in the fetched data (the
   // lookahead entry included), loading more can add no rows.
   const hasMore =
-    commits.length > state.pageLimit && (!sinceMain || splitOwnCommits(commits).length === commits.length);
-  const shown = sinceMain ? own : page;
-  const dividerAt = !sinceMain && dividerOk && own.length < page.length ? own.length : -1;
+    commits.length > state.pageLimit && (!ownOnly || splitOwnCommits(commits).length === commits.length);
+  const shown = ownOnly ? own : page;
+  const dividerAt = !ownOnly && dividerOk && own.length < page.length ? own.length : -1;
   return (
     <>
       {shown.length === 0 ? (
         <div className="vcs-submodules__empty">
-          {sinceMain ? `No commits since ${baseLabel}` : "No commits"}
+          {ownOnly ? `No commits since ${compareBranch}` : "No commits"}
         </div>
       ) : (
         <ol className="vcs-list vcs-submodules__commits">
@@ -277,7 +277,7 @@ function SubmoduleCommitList({
             <Fragment key={c.sha}>
               {i === dividerAt ? (
                 <li className="vcs-list__divider" role="presentation">
-                  from {baseLabel}
+                  from {compareBranch}
                 </li>
               ) : null}
               <VcsCommitRow c={c} compact active={activeSha === c.sha} onOpen={(sha) => onOpenDiff(sha, path)} />

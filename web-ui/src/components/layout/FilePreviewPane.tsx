@@ -40,6 +40,7 @@ import { previewDiffHunks, summarizeDiffLines } from "@/preview/diffParser";
 import { PreviewScrollMap } from "@/components/preview/scrollmap/PreviewScrollMap";
 import { getShaDiff, setShaDiff, vcsKey } from "@/components/vcs/vcsCacheStore";
 import type { EffectiveScrollMap } from "@/components/preview/scrollmap/effectiveScrollMapMode";
+import { useFilesCompareBase } from "@/hooks/useDefaultCompare";
 
 /** Decision 6 — bypasses the global store's `activeFilePath`/`diffScopeByWorktree`
  *  slices so a caller outside the Files tab (the VCS commit view) doesn't steal
@@ -75,6 +76,7 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
   const { path, scope, external } = previewInfo;
   const isExternalPeek = Boolean(external);
   const baseSha = useServerStore((s) => s.worktrees.find((w) => w.id === worktreeId)?.baseSha);
+  const { defaultBranch, compareBase } = useFilesCompareBase(worktreeId, fileScope);
   // Artifact seam (plan 8.4): an ABSOLUTE path with no LSP token is only readable through an artifact row, so
   // its bytes come from `getArtifactContent` and every worktree-relative pipeline (watch, gutter, diff, LSP,
   // outline) is off for it. `none` keeps today's behaviour (relative paths, LSP external peeks).
@@ -137,7 +139,7 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
   // A watcher-triggered refetch keeps the same key, so the old body stays on
   // screen until the fresh one lands — no "Loading…" flash on every save.
   const bodyKey =
-    worktreeId && path ? `${fileScope}\0${worktreeId}\0${path}\0${scope}\0${commitSha ?? ""}\0${submodule ?? ""}\0${externalToken ?? ""}` : null;
+    worktreeId && path ? `${fileScope}\0${worktreeId}\0${path}\0${scope}\0${commitSha ?? ""}\0${submodule ?? ""}\0${externalToken ?? ""}\0${scope === "branch" ? compareBase : ""}` : null;
   const [loaded, setLoaded] = useState<{ key: string; fileBody: string | null; diffBody: string | null } | null>(null);
   // Artifact-only: text cut by the daemon at 1 MiB, and the panel for a failed/absent read — both keyed to
   // `bodyKey` so a tab switch never shows the previous file's banner or panel.
@@ -217,11 +219,12 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
   // (direct-session) scope has no base branch, so it is always local.
   const treeScopeRaw = useWorkspaceStore((s) => (worktreeId ? s.treeScopeByWorktree[worktreeId] : undefined));
   const gutterScope: "local" | "branch" = fileScope === "worktree" && treeScopeRaw === "branch" ? "branch" : "local";
-  // `fileScope:worktreeId:path:gutterScope` whose gutter fetch 404'd (or 422'd:
+  const gutterBase = gutterScope === "branch" ? compareBase : "base";
+  // `fileScope:worktreeId:path:gutterScope:gutterBase` whose gutter fetch 404'd (or 422'd:
   // no resolvable branch base) — the file doesn't
   // exist in this context, so stop polling it until the path changes (L7).
   const [gutterMissingKey, setGutterMissingKey] = useState<string | null>(null);
-  const gutterKey = worktreeId && path ? `${fileScope}:${worktreeId}:${path}:${gutterScope}` : null;
+  const gutterKey = worktreeId && path ? `${fileScope}:${worktreeId}:${path}:${gutterScope}:${gutterBase}` : null;
   const gutterMissing = gutterKey != null && gutterMissingKey === gutterKey;
   useEffect(() => {
     if (!worktreeId || !path || scope !== "none" || gutterMissing || artifactSourced) return;
@@ -306,7 +309,7 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
           // unconditionally, exactly like local scope, no new endpoint.
           const [text, d] = await Promise.all([
             api.getFile(worktreeId, rootedPath, fileScope),
-            api.getDiff(worktreeId, path, "branch", undefined, fileScope, submodule),
+            api.getDiff(worktreeId, path, "branch", undefined, fileScope, submodule, compareBase),
           ]);
           if (!cancelled) setLoaded({ key: bodyKey, fileBody: text, diffBody: d });
         } else {
@@ -354,7 +357,7 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
     return () => {
       cancelled = true;
     };
-  }, [api, bodyKey, worktreeId, path, scope, fileScope, lastChanged, treeLastChanged, commitSha, reconnectTick, submodule, artifactSource.kind, artifactRowId, artifactStamp]);
+  }, [api, bodyKey, worktreeId, path, scope, compareBase, fileScope, lastChanged, treeLastChanged, commitSha, reconnectTick, submodule, artifactSource.kind, artifactRowId, artifactStamp]);
 
   // Populate the content cache whenever a fresh load completes.
   useEffect(() => {
@@ -432,7 +435,7 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
     let cancelled = false;
     void (async () => {
       try {
-        const result = await api.getGutter(worktreeId, path, undefined, fileScope, gutterScope);
+        const result = await api.getGutter(worktreeId, path, undefined, fileScope, gutterScope, gutterBase);
         if (cancelled) return;
         const marks = new Map<number, Set<GutterMarkKind>>();
         const addMark = (lineNum: number, kind: GutterMarkKind) => {
@@ -473,14 +476,14 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
         gutterSigRef.current = null;
         setGutterMarks(null);
         if (!cancelled && e instanceof ApiError && (e.status === 404 || e.status === 422)) {
-          setGutterMissingKey(`${fileScope}:${worktreeId}:${path}:${gutterScope}`);
+          setGutterMissingKey(`${fileScope}:${worktreeId}:${path}:${gutterScope}:${gutterBase}`);
         }
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [api, worktreeId, path, scope, fileScope, lastChanged, treeLastChanged, reconnectTick, vcsTick, commitSha, gutterScope, artifactSourced]);
+  }, [api, worktreeId, path, scope, fileScope, lastChanged, treeLastChanged, reconnectTick, vcsTick, commitSha, gutterScope, gutterBase, artifactSourced]);
 
   // ── Scroll persistence ────────────────────────────────────────────────
   // Why a callback ref instead of useEffect: fullscreen toggling moves the
@@ -864,7 +867,13 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
   const shownPath = path ?? "";
   const stripVariant: FileStripProps["variant"] = viewScope === "commit" ? "commit" : artifactSourced ? "artifact" : "file";
   const statsTitle =
-    viewScope === "branch" ? "Compared to fork base" : viewScope === "commit" ? "Commit diff" : "Compared to HEAD";
+    viewScope === "branch"
+      ? compareBase === "default" && defaultBranch
+        ? `Compared to ${defaultBranch} fork point`
+        : "Compared to fork base"
+      : viewScope === "commit"
+        ? "Commit diff"
+        : "Compared to HEAD";
   const pinRow = artifactRow ?? stripRow ?? null;
   // A submodule file's `path` is submodule-relative; stat/copy targets resolve against the worktree root.
   const rootedShownPath = submodule && path ? `${submodule}/${path}` : path;
@@ -1055,7 +1064,8 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
       rootEl={scrollEl}
       disabledReason={commentDisabledReason}
       diffScope={viewScope}
-      baseSha={baseSha}
+      // The worktree's `baseSha` is not the old side of a default-branch diff, so none is recorded there.
+      baseSha={viewScope === "branch" && compareBase === "default" ? undefined : baseSha}
       fileText={fileBody}
     >
     <div

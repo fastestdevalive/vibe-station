@@ -2853,6 +2853,7 @@ async fn handle_worktree_get_file(
 #[derive(Deserialize)]
 struct GutterQuery {
     scope: Option<String>,
+    base: Option<String>,
 }
 
 async fn handle_worktree_gutter(
@@ -2862,7 +2863,7 @@ async fn handle_worktree_gutter(
 ) -> Result<Json<vst_types::rest::worktrees::GutterResult>, (StatusCode, Json<serde_json::Value>)> {
     state
         .worktree_routes
-        .gutter(&id, &file_path, q.scope.as_deref())
+        .gutter(&id, &file_path, q.scope.as_deref(), q.base.as_deref())
         .await
         .map(Json)
         .map_err(worktree_err_to_response)
@@ -2873,6 +2874,8 @@ struct DiffQuery {
     scope: Option<String>,
     sha: Option<String>,
     submodule: Option<String>,
+    /// `default` = compare against the default branch (worktree routes only).
+    base: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -2884,6 +2887,12 @@ struct DiffstatQuery {
 struct CommitsQuery {
     limit: Option<usize>,
     submodule: Option<String>,
+    base: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SubmodulesQuery {
+    base: Option<String>,
 }
 
 async fn handle_worktree_diff(
@@ -2899,6 +2908,7 @@ async fn handle_worktree_diff(
             q.scope.as_deref(),
             q.sha.as_deref(),
             q.submodule.as_deref(),
+            q.base.as_deref(),
         )
         .await
         .map_err(worktree_err_to_response)?;
@@ -2929,6 +2939,7 @@ async fn handle_worktree_changed_paths(
             q.scope.as_deref(),
             q.sha.as_deref(),
             q.submodule.as_deref(),
+            q.base.as_deref(),
         )
         .await
         .map(Json)
@@ -2955,7 +2966,7 @@ async fn handle_worktree_commits(
 ) -> Result<Json<CommitsResult>, (StatusCode, Json<serde_json::Value>)> {
     state
         .worktree_routes
-        .commits(&id, q.limit, q.submodule.as_deref())
+        .commits(&id, q.limit, q.submodule.as_deref(), q.base.as_deref())
         .await
         .map(Json)
         .map_err(worktree_err_to_response)
@@ -2964,10 +2975,11 @@ async fn handle_worktree_commits(
 async fn handle_worktree_submodules(
     State(state): State<AppState>,
     axum::extract::Path(id): axum::extract::Path<String>,
+    Query(q): Query<SubmodulesQuery>,
 ) -> Result<Json<SubmodulesResult>, (StatusCode, Json<serde_json::Value>)> {
     state
         .worktree_routes
-        .submodules(&id)
+        .submodules(&id, q.base.as_deref())
         .await
         .map(Json)
         .map_err(worktree_err_to_response)

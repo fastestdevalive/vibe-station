@@ -36,14 +36,14 @@ const short = (s: string | null | undefined): string => (s ? s.slice(0, 7) : "")
  * the range comes from `base` (vs the worktree's base pin), the flags from
  * `recorded` / `dirty` / `status === "uninitialized"`.
  *
- * `sinceMain` is the EFFECTIVE flag (false under project scope or "all history"):
+ * `ownCommitsOnly` is the EFFECTIVE flag (false under project scope or "all history"):
  * then the range text is hidden but the flags stay. `hasBase` is false when the
  * worktree has no base branch to compare with (project scope).
  */
 export function describeSubmodule(
   s: SubmoduleInfo,
-  sinceMain: boolean,
-  baseLabel: string,
+  ownCommitsOnly: boolean,
+  compareBranch: string,
   hasBase: boolean,
 ): SubmoduleRowModel {
   const flags: SubmoduleRowModel["flags"] = [];
@@ -74,7 +74,7 @@ export function describeSubmodule(
   }
 
   let range: SubmoduleRowModel["range"] = null;
-  if (sinceMain && hasBase && !uninit) {
+  if (ownCommitsOnly && hasBase && !uninit) {
     if (s.probeFailed) {
       range = { text: "—", icon: null, tone: "muted", kind: "calm", title: "Couldn't compare with the base" };
     } else if (s.base) {
@@ -82,36 +82,36 @@ export function describeSubmodule(
       const pin = short(b.pin);
       switch (b.kind) {
         case "same":
-          range = { text: `same as ${baseLabel}`, icon: "equal", tone: "muted", kind: "calm", title: `Same commit as ${baseLabel}'s pin ${pin}`.trim() };
+          range = { text: `same as ${compareBranch}`, icon: "equal", tone: "muted", kind: "calm", title: `Same commit as ${compareBranch}'s pin ${pin}`.trim() };
           break;
         case "ahead":
           range = {
-            text: `${b.ahead ?? 0} since ${baseLabel}`,
+            text: `${b.ahead ?? 0} since ${compareBranch}`,
             icon: "arrow-up",
             tone: "secondary",
             kind: "chg",
-            title: `${b.ahead ?? 0} commit${b.ahead === 1 ? "" : "s"} past ${baseLabel}'s pin ${pin}`.trim(),
+            title: `${b.ahead ?? 0} commit${b.ahead === 1 ? "" : "s"} past ${compareBranch}'s pin ${pin}`.trim(),
           };
           break;
         case "differs":
           range = {
-            text: `differs from ${baseLabel}`,
+            text: `differs from ${compareBranch}`,
             icon: "diff",
             tone: "secondary",
             kind: "chg",
-            title: `${b.behind ?? 0} behind, ${b.ahead ?? 0} ahead of ${baseLabel}'s pin ${pin} (where this branch forked; ${baseLabel} may have moved it since)`,
+            title: `${b.behind ?? 0} behind, ${b.ahead ?? 0} ahead of ${compareBranch}'s pin ${pin} (where this branch forked; ${compareBranch} may have moved it since)`,
           };
           break;
         case "new":
-          range = { text: `new since ${baseLabel}`, icon: "plus", tone: "secondary", kind: "chg", title: `${baseLabel} does not have this submodule` };
+          range = { text: `new since ${compareBranch}`, icon: "plus", tone: "secondary", kind: "chg", title: `${compareBranch} does not have this submodule` };
           break;
         case "missing":
           range = {
-            text: `${baseLabel}'s pin missing`,
+            text: `${compareBranch}'s pin missing`,
             icon: "alert",
             tone: "warning",
             kind: "warn",
-            title: `${baseLabel} pins ${pin}, which this checkout does not have.`,
+            title: `${compareBranch} pins ${pin}, which this checkout does not have.`,
           };
           break;
       }

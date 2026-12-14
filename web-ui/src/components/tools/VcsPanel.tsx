@@ -1,21 +1,23 @@
 import { FileText } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ApiInstance } from "@/api";
-import type { ChangedPathEntry, CommitLogEntry, FileScope, PrStatus } from "@/api/types";
+import type { ChangedPathEntry, CommitLogEntry, CompareBase, FileScope, PrStatus } from "@/api/types";
 import { DockedListLayout } from "@/components/layout/DockedListLayout";
 import { VCS_LIST_DEFAULT_HEIGHT, VCS_LIST_DEFAULT_WIDTH } from "@/lib/layoutSizes";
 import { FilePreviewPane } from "@/components/layout/FilePreviewPane";
 import { ToolActionsHost } from "@/components/layout/TopActionsSlot";
 import { splitOwnCommits } from "@/components/tools/VcsCommitRow";
 import { VcsSubmodules } from "@/components/tools/VcsSubmodules";
+import type { VcsRange } from "@/components/vcs/VcsCommitList";
 import { VcsEmptyState } from "@/components/vcs/VcsEmptyState";
 import { VcsSidebar } from "@/components/vcs/VcsSidebar";
 import { useSidebarLevel } from "@/components/vcs/useSidebarLevel";
 import { useSubmodules } from "@/components/vcs/useSubmodules";
-import { getShaFiles, setShaFiles, useVcsCacheStore, vcsKey } from "@/components/vcs/vcsCacheStore";
+import { getShaFiles, setShaFiles, useVcsCacheStore, vcsKey, vcsListKey } from "@/components/vcs/vcsCacheStore";
 import { VCS_PAGE_SIZE, useVcsCommits } from "@/components/vcs/useVcsCommits";
 import { HOST_PRIORITY } from "@/context/TopActionsContext";
 import { useToolsInset } from "@/context/ToolsInsetContext";
+import { useDefaultCompareBranch } from "@/hooks/useDefaultCompare";
 import { useSubmoduleCommits } from "@/hooks/useSubmoduleCommits";
 import { useWorkspaceStore } from "@/hooks/useStore";
 
@@ -25,8 +27,20 @@ export { prStatusMessage } from "@/components/vcs/VcsPrSlot";
  * Keeps the open commit's list in the cache while the sidebar is docked (no commit list is mounted then, and the
  * sidebar's subject, older/newer and `]`/`[` read that cache). Renders nothing; `useVcsCommits` is the owner.
  */
-function VcsCommitNavSource({ api, id, scope, submodule }: { api: ApiInstance; id: string; scope: FileScope; submodule?: string }) {
-  useVcsCommits({ api, id, scope, submodule });
+function VcsCommitNavSource({
+  api,
+  id,
+  scope,
+  submodule,
+  compareBase,
+}: {
+  api: ApiInstance;
+  id: string;
+  scope: FileScope;
+  submodule?: string;
+  compareBase: CompareBase;
+}) {
+  useVcsCommits({ api, id, scope, submodule, compareBase });
   return null;
 }
 
@@ -80,29 +94,46 @@ export function VcsPanel({ api, worktreeId, baseBranch, scope = "worktree", prSt
   const sha = selected?.sha ?? null;
   const sub = selected?.submodule;
 
-  // "since <base>" (true) / "all history" (false): the list's view option, owned here so the sidebar's older/newer
+  // "since <base>" / "since <default>" / "all history": the list's view option, owned here so the sidebar's older/newer
   // steps through the same list the user sees. Project scope never filters (see `VcsCommitList`).
-  const [sinceMain, setSinceMain] = useState(true);
+  const [range, setRange] = useState<VcsRange>("base");
+  // The compare base last chosen; "all history" only turns the filter off, so it keeps this one.
+  const [rangeBase, setRangeBase] = useState<CompareBase>("base");
+  const changeRange = (next: VcsRange) => {
+    setRange(next);
+    if (next !== "all") setRangeBase(next);
+  };
+  // A worktree switch resets the range during render, so no request goes out with the previous worktree's choice.
+  const rangeOwner = `${scope}:${worktreeId}`;
+  const [seenRangeOwner, setSeenRangeOwner] = useState(rangeOwner);
+  if (seenRangeOwner !== rangeOwner) {
+    setSeenRangeOwner(rangeOwner);
+    setRange("base");
+    setRangeBase("base");
+  }
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [files, setFiles] = useState<CommitFiles>(NO_FILES);
   const sidebarRef = useRef<HTMLDivElement>(null);
   const showCommitsRef = useRef<HTMLButtonElement>(null);
-  const baseLabel = baseBranch || "main";
+  const baseBranchName = baseBranch || "main";
 
-  const sinceMainEff = !isProject && sinceMain;
-  const submodulesState = useSubmodules(api, worktreeId, scope);
+  const ownCommitsOnly = !isProject && range !== "all";
+  const defaultBranch = useDefaultCompareBranch(worktreeId, scope);
+  const compareBase: CompareBase = rangeBase === "default" && defaultBranch ? "default" : "base";
+  // The name of the branch `compareBase` stands for, used in every label.
+  const compareBranch = compareBase === "default" && defaultBranch ? defaultBranch : baseBranchName;
+  const submodulesState = useSubmodules(api, worktreeId, scope, compareBase);
   const submodules = submodulesState.list;
   const uninitializedPaths = useMemo(
     () => new Set(submodules.filter((s) => s.status === "uninitialized").map((s) => s.path)),
     [submodules],
   );
-  const submoduleCommits = useSubmoduleCommits(api, worktreeId, scope, uninitializedPaths);
+  const submoduleCommits = useSubmoduleCommits(api, worktreeId, scope, uninitializedPaths, compareBase);
   const { reset: resetSubmodules, expandOnly: expandSubmodule, refresh: refreshSubmoduleCommits } = submoduleCommits;
   const { refresh: refreshSubmodules, status: submodulesStatus } = submodulesState;
 
-  // A worktree switch resets the since-main option and the open submodule rows (the level hook resets itself).
+  // A worktree switch resets the open submodule rows (the range resets above; the level hook resets itself).
   useEffect(() => {
-    setSinceMain(true);
     resetSubmodules();
   }, [worktreeId, scope, resetSubmodules]);
 
@@ -159,14 +190,14 @@ export function VcsPanel({ api, worktreeId, baseBranch, scope = "worktree", prSt
   }, [api, worktreeId, scope, sha, sub]);
 
   // The list the sidebar's older/newer steps through: the cached page in the open commit's scope.
-  const navKey = vcsKey(scope, worktreeId, sub);
+  const navKey = vcsListKey(scope, worktreeId, sub, compareBase);
   const cachedEntry = useVcsCacheStore((s) => s.entries[navKey]);
   const pageCommits = useMemo<CommitLogEntry[]>(
     () =>
       cachedEntry ? cachedEntry.commits.slice(0, cachedEntry.pageLimit > 0 ? cachedEntry.pageLimit : VCS_PAGE_SIZE) : [],
     [cachedEntry],
   );
-  const hasRows = useVcsCacheStore((s) => (s.entries[vcsKey(scope, worktreeId)]?.commits.length ?? 0) > 0);
+  const hasRows = useVcsCacheStore((s) => (s.entries[vcsListKey(scope, worktreeId, undefined, compareBase)]?.commits.length ?? 0) > 0);
 
   // The level state machine and every focus move (dock show, open, Back) live in the hook.
   const sidebarLevel = useSidebarLevel({
@@ -182,11 +213,11 @@ export function VcsPanel({ api, worktreeId, baseBranch, scope = "worktree", prSt
   const currentFiles = files.key === `${sha}|${sub ?? ""}` ? files : NO_FILES;
   const entries = currentFiles.entries;
 
-  const navList = useMemo(() => (sinceMainEff ? splitOwnCommits(pageCommits) : pageCommits), [pageCommits, sinceMainEff]);
+  const navList = useMemo(() => (ownCommitsOnly ? splitOwnCommits(pageCommits) : pageCommits), [pageCommits, ownCommitsOnly]);
   // "since <base>" cannot be stepped for a submodule whose base pin this checkout does not have: no range, so
   // older/newer are forced off (not just titled).
-  const pinMissing = !!sub && sinceMainEff && submodules.find((m) => m.path === sub)?.base?.kind === "missing";
-  const navDisabledReason = pinMissing ? `${baseLabel}'s pin missing: range unknown` : undefined;
+  const pinMissing = !!sub && ownCommitsOnly && submodules.find((m) => m.path === sub)?.base?.kind === "missing";
+  const navDisabledReason = pinMissing ? `${compareBranch}'s pin missing: range unknown` : undefined;
   const idx = sha === null ? -1 : navList.findIndex((c) => c.sha === sha);
   const canOlder = !pinMissing && idx >= 0 && idx < navList.length - 1;
   const canNewer = !pinMissing && idx > 0;
@@ -231,12 +262,12 @@ export function VcsPanel({ api, worktreeId, baseBranch, scope = "worktree", prSt
       onLoadMore={submoduleCommits.loadMore}
       onRetryCommits={submoduleCommits.retry}
       onOpenDiff={(nextSha, nextSub) => openCommit(nextSha, nextSub)}
-      sinceMainEff={sinceMainEff}
+      ownCommitsOnly={ownCommitsOnly}
       isProject={isProject}
-      baseLabel={baseLabel}
+      compareBranch={compareBranch}
       activePath={sub ?? null}
       activeSha={sub ? sha : null}
-      onSwitchToAllHistory={() => setSinceMain(false)}
+      onSwitchToAllHistory={() => changeRange("all")}
     />
   );
 
@@ -277,7 +308,9 @@ export function VcsPanel({ api, worktreeId, baseBranch, scope = "worktree", prSt
       defaultHeight={VCS_LIST_DEFAULT_HEIGHT}
       list={
         <div ref={sidebarRef} className="vcs-sidebar">
-          {sha !== null ? <VcsCommitNavSource api={api} id={worktreeId} scope={scope} submodule={sub} /> : null}
+          {sha !== null ? (
+            <VcsCommitNavSource api={api} id={worktreeId} scope={scope} submodule={sub} compareBase={compareBase} />
+          ) : null}
           <VcsSidebar
             // With nothing open there is only the list; the dock itself is never re-keyed.
             level={sidebarLevel.level}
@@ -294,8 +327,11 @@ export function VcsPanel({ api, worktreeId, baseBranch, scope = "worktree", prSt
               baseBranch,
               prStatus,
               onOpen: (nextSha) => openCommit(nextSha),
-              sinceMain,
-              onSinceMainChange: setSinceMain,
+              range,
+              onRangeChange: changeRange,
+              compareBase,
+              compareBranch,
+              defaultBranch,
               onRefresh: refreshAll,
             }}
             detail={{

@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { ChangedPathEntry, CommitLogEntry, FileScope } from "@/api/types";
+import type { ChangedPathEntry, CommitLogEntry, CompareBase, FileScope } from "@/api/types";
 
 /** Commit SHAs whose per-sha data (file list, diffs) stay cached: a full 40-hex SHA is immutable. */
 export const MAX_SHAS = 200;
@@ -7,6 +7,10 @@ const FULL_SHA = /^[0-9a-f]{40}$/;
 
 export const vcsKey = (scope: FileScope, id: string, submodule?: string): string =>
   `${scope}:${id}:${submodule ?? ""}`;
+
+/** Commit-list key: the compare base goes AFTER the `worktree:<id>:` prefix, so `markWorktreeStale` still matches. */
+export const vcsListKey = (scope: FileScope, id: string, submodule?: string, compareBase?: CompareBase): string =>
+  compareBase === "default" ? `${vcsKey(scope, id, submodule)}\u0000default` : vcsKey(scope, id, submodule);
 
 export type VcsStatus = "idle" | "loading" | "ready" | "error";
 

@@ -130,6 +130,8 @@ struct WorktreeMeta {
     branch: String,
     base_branch: String,
     base_sha: String,
+    /// The owning project's default branch (watched and fetched besides the base).
+    default_branch: Option<String>,
 }
 
 /// Incrementally maintained worktree / session index.
@@ -168,6 +170,8 @@ pub struct DiffStatPollerHandle {
     fetch: head::FetchFn,
     /// Per-worktree head/base tracker (`worktree:head` single writer).
     heads: Arc<Mutex<HashMap<String, head::HeadState>>>,
+    /// Background default-branch fetch schedules, shared across worktrees.
+    default_fetches: Arc<Mutex<head::DefaultFetches>>,
     /// The production computer, kept so eviction can reach its per-worktree
     /// choice cache. `None` when the compute seam was replaced.
     computer: Option<Arc<DiffStatComputer>>,
@@ -208,6 +212,7 @@ impl DiffStatPollerHandle {
             compute,
             fetch: head::production_fetch(),
             heads: Arc::new(Mutex::new(HashMap::new())),
+            default_fetches: Arc::default(),
             computer: Some(computer),
             compute_permits: Arc::new(Semaphore::new(DIFFSTAT_IN_FLIGHT)),
             sweep_cursor: Arc::new(Mutex::new(0)),
@@ -633,13 +638,16 @@ impl DiffStatPollerHandle {
             let input = ComputeInput {
                 worktree_id: worktree_id.clone(),
                 path: path.clone(),
-                base_branch: meta.base_branch.clone(),
+                base_branch: meta.base_branch,
                 base_sha: meta.base_sha,
             };
             let outcome = (this.compute)(input).await;
             drop(permit);
             this.apply(&worktree_id, outcome);
-            this.observe_head(&worktree_id, &path, &meta.base_branch, &meta.repo_path);
+            // Re-read: the project's default branch may have changed meanwhile.
+            if let Some(meta) = this.meta(&worktree_id) {
+                this.observe_head(&worktree_id, &path, &meta);
+            }
         });
     }
 
@@ -722,16 +730,23 @@ impl DiffStatPollerHandle {
     async fn refresh_from_store(&self) {
         self.store_refreshes.fetch_add(1, Ordering::Relaxed);
         let projects = self.store.get_all_projects().await;
+        let mut default_changed = Vec::new();
         {
             let Ok(mut index) = self.index.lock() else {
                 return;
             };
-            index.worktrees.clear();
+            let previous = std::mem::take(&mut index.worktrees);
             index.sessions.clear();
             for project in &projects {
                 for worktree in &project.worktrees {
                     if worktree.hidden_at.is_some() {
                         continue;
+                    }
+                    if previous
+                        .get(&worktree.id)
+                        .is_some_and(|meta| meta.default_branch != project.default_branch)
+                    {
+                        default_changed.push(worktree.id.clone());
                     }
                     index.worktrees.insert(
                         worktree.id.clone(),
@@ -741,6 +756,7 @@ impl DiffStatPollerHandle {
                             branch: worktree.branch.clone(),
                             base_branch: worktree.base_branch.clone(),
                             base_sha: worktree.base_sha.clone(),
+                            default_branch: project.default_branch.clone(),
                         },
                     );
                     for session in &worktree.sessions {
@@ -752,6 +768,9 @@ impl DiffStatPollerHandle {
             }
         }
         self.evict_absent();
+        for id in default_changed {
+            self.mark_dirty(&id);
+        }
     }
 
     fn evict_absent(&self) {
@@ -799,7 +818,9 @@ impl DiffStatPollerHandle {
                     self.mark_dirty(&worktree_id);
                 }
             }
-            ServerEvent::ProjectCreated { .. } | ServerEvent::ProjectDeleted { .. } => {
+            ServerEvent::ProjectCreated { .. }
+            | ServerEvent::ProjectUpdated { .. }
+            | ServerEvent::ProjectDeleted { .. } => {
                 self.refresh_from_store().await;
             }
             ServerEvent::WorktreeCreated { worktree } => {

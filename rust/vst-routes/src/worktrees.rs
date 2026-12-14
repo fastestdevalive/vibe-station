@@ -387,6 +387,65 @@ pub async fn untracked_numstat_cmd(wt_path: &Path, rel_path: &str) -> PathNumsta
     })
 }
 
+const BASE_FORK_POINT_ERROR: &str = "Could not resolve base branch fork point";
+const DEFAULT_FORK_POINT_ERROR: &str = "Could not resolve default branch fork point";
+
+/// The fork point a worktree's "branch" views compare against, resolved in
+/// `repo_dir`. `base` is the query param: absent means the worktree's base
+/// branch (falling back to its stored `base_sha`), `"default"` means the
+/// project's default branch, which never falls back to `base_sha`. An
+/// unresolvable fork point is an error.
+async fn required_fork_point(
+    project: &ProjectRecord,
+    worktree: &WorktreeRecord,
+    repo_dir: &str,
+    base: Option<&str>,
+    redact: &[&Path],
+) -> Result<String, WorktreeRouteError> {
+    let (branch, fallback, missing) = match base {
+        None => (
+            Some(worktree.base_branch.as_str()),
+            Some(worktree.base_sha.as_str()),
+            BASE_FORK_POINT_ERROR,
+        ),
+        Some("default") => (
+            project
+                .default_branch
+                .as_deref()
+                .map(|b| b.strip_prefix("origin/").unwrap_or(b)),
+            None,
+            DEFAULT_FORK_POINT_ERROR,
+        ),
+        Some(_) => {
+            return Err(WorktreeRouteError::Validation(
+                "Unsupported base; only 'default' is supported".to_string(),
+            ))
+        }
+    };
+    let unresolved = || WorktreeRouteError::Unprocessable(missing.to_string());
+    let branch = branch.ok_or_else(unresolved)?;
+    resolve_base_sha(repo_dir, Some(branch), fallback)
+        .await
+        .map_err(|e| WorktreeRouteError::Internal(redact_paths(&e.to_string(), redact)))?
+        .ok_or_else(unresolved)
+}
+
+/// [`required_fork_point`] for views that stay quiet without a `base`: the
+/// plain request reads a failure as "no fork point", an explicit one errors.
+async fn quiet_fork_point(
+    project: &ProjectRecord,
+    worktree: &WorktreeRecord,
+    repo_dir: &str,
+    base: Option<&str>,
+    redact: &[&Path],
+) -> Result<Option<String>, WorktreeRouteError> {
+    match required_fork_point(project, worktree, repo_dir, base, redact).await {
+        Ok(sha) => Ok(Some(sha)),
+        Err(_) if base.is_none() => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 /// Resolve an optional `submodule` query param (a repo-relative path, exactly
 /// as in `GET .../submodules` `path`) to its checkout dir. `None` means "the
 /// checkout root" (no submodule). Returns an error message for the caller to
@@ -1851,6 +1910,7 @@ impl WorktreeRoutes {
         scope: Option<&str>,
         sha: Option<&str>,
         submodule: Option<&str>,
+        base: Option<&str>,
     ) -> Result<DiffResponse, WorktreeRouteError> {
         let project = self.find_project_for_worktree(wt_id).await?;
         let worktree = project
@@ -1891,23 +1951,14 @@ impl WorktreeRoutes {
 
         match scope {
             "branch" => {
-                let base_sha = resolve_base_sha(
+                let base_sha = required_fork_point(
+                    &project,
+                    worktree,
                     &git_dir_str,
-                    Some(&worktree.base_branch),
-                    Some(&worktree.base_sha),
+                    base,
+                    &[&wt_path, &git_dir],
                 )
-                .await
-                .map_err(|e| {
-                    WorktreeRouteError::Internal(redact_paths(
-                        &e.to_string(),
-                        &[&wt_path, &git_dir],
-                    ))
-                })?
-                .ok_or_else(|| {
-                    WorktreeRouteError::Unprocessable(
-                        "Could not resolve base branch fork point".to_string(),
-                    )
-                })?;
+                .await?;
                 cmd.arg(base_sha).arg("--").arg(file_path);
             }
             "commit" => {
@@ -1984,6 +2035,7 @@ impl WorktreeRoutes {
         scope: Option<&str>,
         sha: Option<&str>,
         submodule: Option<&str>,
+        base: Option<&str>,
     ) -> Result<Vec<ChangedPath>, WorktreeRouteError> {
         let project = self.find_project_for_worktree(wt_id).await?;
         let worktree = project
@@ -2057,20 +2109,14 @@ impl WorktreeRoutes {
         }
 
         if scope == "branch" {
-            let branch_base_sha = resolve_base_sha(
+            let branch_base_sha = required_fork_point(
+                &project,
+                worktree,
                 &git_dir_str,
-                Some(&worktree.base_branch),
-                Some(&worktree.base_sha),
+                base,
+                &[&wt_path, &git_dir],
             )
-            .await
-            .map_err(|e| {
-                WorktreeRouteError::Internal(redact_paths(&e.to_string(), &[&wt_path, &git_dir]))
-            })?
-            .ok_or_else(|| {
-                WorktreeRouteError::Unprocessable(
-                    "Could not resolve base branch fork point".to_string(),
-                )
-            })?;
+            .await?;
 
             let mut cmd = Command::new("git");
             cmd.args([
@@ -2189,6 +2235,7 @@ impl WorktreeRoutes {
         wt_id: &str,
         limit: Option<usize>,
         submodule: Option<&str>,
+        base: Option<&str>,
     ) -> Result<CommitsResult, WorktreeRouteError> {
         let limit = limit.unwrap_or(200).clamp(1, 1000);
         let project = self.find_project_for_worktree(wt_id).await?;
@@ -2211,15 +2258,9 @@ impl WorktreeRoutes {
         };
         let git_dir_str = git_dir.to_string_lossy().to_string();
 
-        // The worktree's base: the merge-base with its base branch.
-        let wt_base = resolve_base_sha(
-            &wt_str,
-            Some(&worktree.base_branch),
-            Some(&worktree.base_sha),
-        )
-        .await
-        .ok()
-        .flatten();
+        // The merge-base with the base branch (or the default branch). Only an
+        // explicit `base` surfaces a failure; the plain view stays quiet.
+        let wt_base = quiet_fork_point(&project, worktree, &wt_str, base, &[&wt_path]).await?;
 
         let mut base_pin_missing = false;
         let base_for_filter = if let Some(sub) = submodule {
@@ -2273,7 +2314,11 @@ impl WorktreeRoutes {
     }
 
     // --- 17. GET /worktrees/:id/submodules ---
-    pub async fn submodules(&self, wt_id: &str) -> Result<SubmodulesResult, WorktreeRouteError> {
+    pub async fn submodules(
+        &self,
+        wt_id: &str,
+        base: Option<&str>,
+    ) -> Result<SubmodulesResult, WorktreeRouteError> {
         let project = self.find_project_for_worktree(wt_id).await?;
         let wt_path = self.paths.worktree_path(&project.id, wt_id);
         let wt_str = wt_path.to_string_lossy().to_string();
@@ -2283,14 +2328,7 @@ impl WorktreeRoutes {
             .iter()
             .find(|w| w.id == wt_id)
             .ok_or_else(|| WorktreeRouteError::NotFound(format!("Worktree '{wt_id}' not found")))?;
-        let wt_base = resolve_base_sha(
-            &wt_str,
-            Some(&worktree.base_branch),
-            Some(&worktree.base_sha),
-        )
-        .await
-        .ok()
-        .flatten();
+        let wt_base = quiet_fork_point(&project, worktree, &wt_str, base, &[&wt_path]).await?;
         let spec = wt_base
             .as_deref()
             .map_or(BaseSpec::Unresolved, BaseSpec::Rev);
@@ -2612,6 +2650,7 @@ impl WorktreeRoutes {
         wt_id: &str,
         file_path: &str,
         scope: Option<&str>,
+        base: Option<&str>,
     ) -> Result<GutterResult, WorktreeRouteError> {
         let project = self.find_project_for_worktree(wt_id).await?;
         let wt_path = self.paths.worktree_path(&project.id, wt_id);
@@ -2630,26 +2669,17 @@ impl WorktreeRoutes {
             .to_string();
 
         // `branch` diffs against the base-branch fork point (same base the
-        // diff/diffstat endpoints use); anything else is local (HEAD).
-        let base = if scope == Some("branch") {
+        // diff/diffstat endpoints use), or the default branch's with
+        // `base=default`; anything else is local (HEAD).
+        let against = if scope == Some("branch") {
             let worktree = project
                 .worktrees
                 .iter()
                 .find(|w| w.id == wt_id)
                 .ok_or_else(|| WorktreeRouteError::NotFound("worktree not found".to_string()))?;
             let git_dir_str = wt_path.to_string_lossy().to_string();
-            let sha = resolve_base_sha(
-                &git_dir_str,
-                Some(&worktree.base_branch),
-                Some(&worktree.base_sha),
-            )
-            .await
-            .map_err(|e| WorktreeRouteError::Internal(e.to_string()))?
-            .ok_or_else(|| {
-                WorktreeRouteError::Unprocessable(
-                    "Could not resolve base branch fork point".to_string(),
-                )
-            })?;
+            let sha =
+                required_fork_point(&project, worktree, &git_dir_str, base, &[&wt_path]).await?;
             if !is_valid_commit_sha(&sha) {
                 return Err(WorktreeRouteError::Unprocessable(
                     "Could not resolve base branch fork point".to_string(),
@@ -2660,7 +2690,7 @@ impl WorktreeRoutes {
             "HEAD".to_string()
         };
 
-        compute_git_gutter_against(&wt_path, &rel_path, &abs_path, file_path, &base)
+        compute_git_gutter_against(&wt_path, &rel_path, &abs_path, file_path, &against)
             .await
             .map_err(|e| match e {
                 GutterError::NotFound(msg) => WorktreeRouteError::NotFound(msg),
