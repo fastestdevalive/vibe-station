@@ -508,6 +508,7 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
   // mounted + scrolled in virtual mode, so the jump effect below re-runs and
   // finds (and highlights) the row that is now guaranteed in the DOM.
   const [revealKey, setRevealKey] = useState(0);
+  const virtualRevealedKeyRef = useRef<string | null>(null);
 
   // Line-jump highlight: briefly marks the target row so a jump to a line
   // already on screen (no visible scroll) still reads as "something
@@ -515,14 +516,20 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
   // the target once it stops moving.
   const HIGHLIGHT_MS = 5_000;
   const highlightedElRef = useRef<HTMLElement | null>(null);
+  /** The other rows/blocks of a line range flashed with the start row. */
+  const rangeElsRef = useRef<HTMLElement[]>([]);
+  const [flashRange, setFlashRange] = useState<{ line: number; endLine: number } | null>(null);
   const highlightTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const clearHighlight = useCallback(() => {
     if (highlightTimeoutRef.current != null) {
       clearTimeout(highlightTimeoutRef.current);
       highlightTimeoutRef.current = null;
     }
+    setFlashRange(null);
     highlightedElRef.current?.classList.remove("workspace-line-highlight");
     highlightedElRef.current = null;
+    for (const el of rangeElsRef.current) el.classList.remove("workspace-line-highlight");
+    rangeElsRef.current = [];
   }, []);
   useEffect(() => clearHighlight, [clearHighlight]);
 
@@ -563,7 +570,21 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
   const pendingActive =
     !!pendingLineTarget && pendingLineTarget.worktreeId === worktreeId && pendingLineTarget.path === path;
   const effectiveTarget = peekActive ? peekFile : pendingActive ? pendingLineTarget : null;
-  const effectiveLine = effectiveTarget ? effectiveTarget.line : null;
+  // A line past EOF clamps to the last line (else the jump would stay pending forever).
+  const fileLineCount = useMemo(() => {
+    if (fileBody == null) return null;
+    let count = 1;
+    for (let i = 0; i < fileBody.length; i++) {
+      if (fileBody.charCodeAt(i) === 10) count++;
+    }
+    return count;
+  }, [fileBody]);
+  const clampLine = (n: number) => (fileLineCount != null ? Math.max(1, Math.min(n, fileLineCount)) : n);
+  const effectiveLine = effectiveTarget ? clampLine(effectiveTarget.line) : null;
+  const effectiveEndLine =
+    effectiveTarget?.endLine != null && effectiveLine != null && clampLine(effectiveTarget.endLine) > effectiveLine
+      ? clampLine(effectiveTarget.endLine)
+      : null;
   const effectiveMatchText = effectiveTarget ? effectiveTarget.matchText : null;
   const effectiveColumn = effectiveTarget?.column ?? null;
   const effectiveEndColumn = effectiveTarget?.endColumn ?? null;
@@ -571,7 +592,7 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
   // reference/outline row after manually scrolling away is a new jump and
   // must scroll back, even though path+line are unchanged (L5).
   const effectiveLineKey =
-    effectiveLine != null ? `${path}#${effectiveLine}#${effectiveTarget?.seq ?? ""}` : null;
+    effectiveLine != null ? `${path}#${effectiveLine}${effectiveEndLine != null ? `-${effectiveEndLine}` : ""}#${effectiveTarget?.seq ?? ""}` : null;
   // Decision 11 — a search/LSP line-jump on an HTML file defaults to Source;
   // clicking Rendered sets the override so the user stays in control.
   const [renderOverrideKey, setRenderOverrideKey] = useState<string | null>(null);
@@ -688,14 +709,28 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
     // changed in between (B-2).
     if (lineIsConsumed) return;
     if (!fileBody) return; // still loading this file's content
-    const targetElement = bodyRef.current.querySelector<HTMLElement>(`[data-line="${effectiveLine}"]`);
+    const isVirtual = codeViewRef.current?.isVirtualized?.() ?? false;
+    if (isVirtual && virtualRevealedKeyRef.current !== effectiveLineKey) return;
+    let targetElement = bodyRef.current.querySelector<HTMLElement>(`[data-line="${effectiveLine}"]`);
+    // Rendered markdown has no `data-line`, only `data-sl`/`data-el` blocks: flash the
+    // innermost blocks overlapping the range (block granularity), scroll to the first.
+    let blockEls: HTMLElement[] = [];
+    if (!targetElement) {
+      const hi = effectiveEndLine ?? effectiveLine;
+      const overlapping = Array.from(bodyRef.current.querySelectorAll<HTMLElement>("[data-sl]")).filter((el) => {
+        const sl = Number(el.dataset.sl);
+        const el2 = Number(el.dataset.el);
+        return sl <= hi && el2 >= effectiveLine;
+      });
+      blockEls = overlapping.filter((el) => !overlapping.some((o) => o !== el && el.contains(o)));
+      targetElement = blockEls[0] ?? null;
+    }
     if (targetElement) {
       // Virtual mode: CodeView's `onRevealReady`/`scrollToIndex` is the sole
       // scroller (pixels are meaningless before rows are measured), so this
       // effect only adds the highlight class and persists position — it does
       // NOT call `scrollIntoView`. `revealKey` re-runs this effect after the
       // target row is mounted and scrolled into view.
-      const isVirtual = codeViewRef.current?.isVirtualized?.() ?? false;
       if (!isVirtual) {
         // `block: "center"` measures against the pane's own current scroll
         // container, so it already centers relative to whatever height is
@@ -709,8 +744,22 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
       const tokenMark = targetElement.querySelector<HTMLElement>(".workspace-code-match");
       tokenMark?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
       clearHighlight();
-      targetElement.classList.add("workspace-line-highlight");
-      highlightedElRef.current = targetElement;
+      if (codeViewRef.current) {
+        setFlashRange({ line: effectiveLine, endLine: effectiveEndLine ?? effectiveLine });
+      } else {
+        targetElement.classList.add("workspace-line-highlight");
+        highlightedElRef.current = targetElement;
+        // The rest of the range: DiffView rows or the other overlapping markdown blocks.
+        const rest: HTMLElement[] = blockEls.slice(1);
+        if (blockEls.length === 0 && effectiveEndLine != null) {
+          for (let l = effectiveLine + 1; l <= effectiveEndLine; l++) {
+            const row = bodyRef.current.querySelector<HTMLElement>(`[data-line="${l}"]`);
+            if (row) rest.push(row);
+          }
+        }
+        for (const el of rest) el.classList.add("workspace-line-highlight");
+        rangeElsRef.current = rest;
+      }
       highlightTimeoutRef.current = setTimeout(clearHighlight, HIGHLIGHT_MS);
       // Persist the NEW position immediately, synchronously. Without this,
       // marking the key consumed below re-renders with `lineIsConsumed` true,
@@ -722,7 +771,7 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
       // but only a frame late — after that effect has already stomped it.
       if (worktreeId && scrollKey && path) {
         const value = isVirtual
-          ? (codeViewRef.current?.getFirstVisibleLine?.() ?? bodyRef.current.scrollTop)
+          ? { lineIndex: effectiveLine - 1, offsetInRow: -Math.round(bodyRef.current.clientHeight / 2) }
           : (bodyRef.current.scrollTop as number);
         useWorkspaceStore.getState().setFileScroll(worktreeId, path, value);
       }
@@ -737,7 +786,7 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
     // re-render, so listing it below would not change when this effect
     // fires — only `effectiveLineKey` changing (already listed) can.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [effectiveLine, effectiveLineKey, fileBody, scope, worktreeId, scrollKey, clearHighlight, hunksVersion, revealKey]);
+  }, [effectiveLine, effectiveEndLine, effectiveLineKey, fileBody, scope, worktreeId, scrollKey, clearHighlight, hunksVersion, revealKey]);
   // ─────────────────────────────────────────────────────────────────────
 
   // One derivation of the diff hunks (DiffView's rule), shared by the diff-stat
@@ -1005,6 +1054,7 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
           scope={fileScope}
           interactive
           revealLine={effectiveLine ?? undefined}
+          highlightEndLine={effectiveEndLine ?? undefined}
           onRevealReady={() => setHunksVersion((v) => v + 1)}
         />
       );
@@ -1042,9 +1092,16 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
         themeMode={themeMode}
         gutterMarks={gutterMarks ?? undefined}
         highlightLine={effectiveLine}
+        highlightEndLine={effectiveEndLine}
+        flashLine={flashRange?.line ?? null}
+        flashEndLine={flashRange?.endLine ?? null}
         highlightMatchText={effectiveMatchText}
         scrollElRef={scrollElRef}
-        onRevealReady={() => setRevealKey((k) => k + 1)}
+        revealToken={effectiveLineKey}
+        onRevealReady={(tok) => {
+          virtualRevealedKeyRef.current = tok;
+          setRevealKey((k) => k + 1);
+        }}
         highlightColumn={effectiveColumn}
         highlightEndColumn={effectiveEndColumn}
       />

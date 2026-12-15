@@ -4,6 +4,9 @@ import { __resetSendForTests, armSend, hasArmedSend } from "./motion/sendRise";
 import type { NormalizedEvent } from "@/api/types";
 import { createMockApi } from "@/api/mock";
 import { MessageList, groupEvents, mergeToolRuns } from "./MessageList";
+import { useWorkspaceStore } from "@/hooks/useStore";
+import { setLinkNavigator } from "@/lib/links/linkNavigator";
+import type { ApiInstance } from "@/api";
 
 function userEvent(turnId: string, text: string, edited = false): NormalizedEvent {
   return {
@@ -2990,5 +2993,38 @@ describe("groupEvents + render — session_break card (Phase 3)", () => {
 
     // Tool run body should be open again
     expect(container.querySelector(".chat-tool-run__body")).toBeTruthy();
+  });
+});
+describe("MessageList links", () => {
+  it("a path clicked in a chat whose worktree is not active navigates to that chat's route, then opens the file there", async () => {
+    const navigate = vi.fn((path: string) => {
+      window.history.pushState({}, "", path);
+      useWorkspaceStore.setState({ activeWorktreeId: "B" });
+    });
+    setLinkNavigator(navigate);
+    const mockApi = {
+      resolveLink: vi.fn().mockResolvedValue({ status: "ok", rel: "src/main.rs", kind: "file", size: 10, binary: false }),
+      openFileDurable: vi.fn().mockResolvedValue({ paths: [] }),
+    };
+    useWorkspaceStore.setState({ activeWorktreeId: "A", activeDirectContextId: null, openFileTabsByWorktree: {}, activeFileTabIdxByWorktree: {} });
+    window.history.pushState({}, "", "/worktree/A/s0");
+
+    const { container } = render(
+      <MessageList
+        events={[textEvent("e1", "t1", "Look at `src/main.rs` for details")]}
+        pending={[]}
+        api={mockApi as unknown as ApiInstance}
+        worktreeId="B"
+        sessionId="s1"
+        onForkTurn={vi.fn()}
+      />,
+    );
+    fireEvent.click(container.querySelector("a.md-path-link")!);
+
+    await waitFor(() => {
+      expect(navigate).toHaveBeenCalledWith("/worktree/B/s1");
+      expect(useWorkspaceStore.getState().openFileTabsByWorktree["B"]).toContain("src/main.rs");
+    });
+    setLinkNavigator(null);
   });
 });

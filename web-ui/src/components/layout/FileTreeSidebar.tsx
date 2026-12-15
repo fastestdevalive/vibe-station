@@ -114,6 +114,9 @@ export function FileTreeSidebar({ api, contextId, scope: fileScope = "worktree" 
   const openFileTabNew = useWorkspaceStore((s) => s.openFileTabNew);
   const setToolPanelTab = useWorkspaceStore((s) => s.setToolPanelTab);
   const setFocusedPane = useWorkspaceStore((s) => s.setFocusedPane);
+  const pendingReveal = useWorkspaceStore((s) => s.pendingTreeReveal);
+  const clearTreeReveal = useWorkspaceStore((s) => s.clearTreeReveal);
+  const [flashPath, setFlashPath] = useState<string | null>(null);
 
   const scopeRaw = useWorkspaceStore((s) =>
     activeWorktreeId ? s.diffScopeByWorktree[activeWorktreeId] : undefined,
@@ -454,6 +457,44 @@ export function FileTreeSidebar({ api, contextId, scope: fileScope = "worktree" 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visibleRows, activeFilePath]);
 
+  // Folder reveal (a tapped folder link): expand the folder and its ancestors, then, once the row exists,
+  // put the cursor on it, scroll it to the middle, flash it and clear the request. Other contexts ignore it.
+  const revealPath =
+    pendingReveal && pendingReveal.contextId === activeWorktreeId ? pendingReveal.path.split("/").filter(Boolean).join("/") : null;
+  useEffect(() => {
+    if (revealPath === null || revealPath === "") return;
+    const parts = revealPath.split("/");
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      let acc = "";
+      for (const p of parts) {
+        acc = acc ? `${acc}/${p}` : p;
+        next.add(acc);
+      }
+      return next.size === prev.size ? prev : next;
+    });
+  }, [revealPath, pendingReveal]);
+  useEffect(() => {
+    if (revealPath === null) return;
+    if (revealPath === "") {
+      clearTreeReveal(); // the root: the tree being open is the whole reveal
+      return;
+    }
+    if (diffMode || !visibleRows.some((r) => r.path === revealPath)) return;
+    const el = rowRefs.current.get(revealPath);
+    if (!el) return;
+    el.scrollIntoView?.({ block: "center" });
+    setCursorPath(revealPath);
+    setFlashPath(revealPath);
+    clearTreeReveal();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [revealPath, pendingReveal, visibleRows, diffMode]);
+  useEffect(() => {
+    if (!flashPath) return;
+    const t = setTimeout(() => setFlashPath(null), 1500);
+    return () => clearTimeout(t);
+  }, [flashPath]);
+
   // Scroll the active file into view when the active tab changes (7.1).
   useEffect(() => {
     if (!activeFilePath) return;
@@ -576,7 +617,7 @@ export function FileTreeSidebar({ api, contextId, scope: fileScope = "worktree" 
                     if (el) rowRefs.current.set(row.path, el);
                     else rowRefs.current.delete(row.path);
                   }}
-                  className={`tree-row${gitRowClass}${row.ignored ? " tree-row--ignored" : ""}${isCursor ? " tree-row--cursor" : ""}`}
+                  className={`tree-row${gitRowClass}${row.ignored ? " tree-row--ignored" : ""}${isCursor ? " tree-row--cursor" : ""}${flashPath === row.path ? " tree-row--flash" : ""}`}
                   title={row.ignored ? "Ignored by .gitignore" : undefined}
                   role="treeitem"
                   aria-expanded={isDir ? isOpen : undefined}

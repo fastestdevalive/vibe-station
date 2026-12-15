@@ -1,7 +1,16 @@
-import { Fragment, memo } from "react";
+import { Fragment, memo, useMemo, type ComponentPropsWithoutRef } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { DiffView } from "@/components/preview/DiffView";
+import { ExternalLink } from "lucide-react";
+import { MarkdownLink } from "@/components/links/MarkdownLink";
+import { fileTargetHref, linkUrlTransform } from "@/lib/links/classifyLink";
+import { dispatchLink } from "@/lib/links/linkHandlers";
+import { canLink, useLinkContext } from "@/components/links/LinkContextReact";
+import { LinkedText } from "@/components/links/LinkedText";
+import { REMARK_PLUGINS_LINKIFY } from "@/lib/links/remarkLinkifyPaths";
+import { toolFileTarget } from "@/lib/links/toolPathHints";
+import type { LinkContext } from "@/lib/links/types";
 import type { ToolDiff } from "@/api/types";
 import { ScrollRegion } from "./ScrollRegion";
 import { useRowOpen } from "./rowUiState";
@@ -25,6 +34,9 @@ import {
   type ToolCallEntry,
   isToolPending,
 } from "./toolFormat";
+
+const NO_FILE_CTX: LinkContext = { api: null, contextId: null, scope: "worktree" };
+const PLAIN_PLUGINS = [remarkGfm];
 
 const BASH_TOOL_NAMES = new Set(["bash", "terminal"]);
 // Read-only/search tool names (Claude Code native names, lowercased).
@@ -259,9 +271,30 @@ function ToolRunEntryRow({ tool, running, cwd }: { tool: ToolCallEntry; running:
   const done = tool.status ? tool.status === "completed" : (!hasBody && !!result);
   const findMarks = useFindMarks();
   const findInAll = findMarks?.scope === "all";
+  // Links resolve through the chat's context; without one (or without a file context) text stays plain.
+  const linkCtx = useLinkContext();
+  const linkable = canLink(linkCtx);
+  const mdCtx = linkCtx ?? NO_FILE_CTX;
+  const mdComponents = useMemo(
+    () => ({
+      a: ({ href, children }: ComponentPropsWithoutRef<"a">) => (
+        <MarkdownLink href={href} ctx={mdCtx}>
+          {children}
+        </MarkdownLink>
+      ),
+    }),
+    [mdCtx],
+  );
+  // The raw path (the daemon resolves it against the cwd) + start line, only for read/edit/write rows.
+  const fileTarget = linkable && isPathInline ? toolFileTarget(tool) : null;
+  const openFile = () => {
+    if (!fileTarget || !linkCtx) return;
+    dispatchLink({ kind: "file", ...fileTarget }, { ...linkCtx, ...(cwd ? { cwd } : {}) });
+  };
 
   return (
     <div className={`chat-tool-entry${isError ? " chat-tool-entry--error" : ""}`}>
+      <div className="chat-tool-entry__header-row">
       <button
         type="button"
         className="chat-tool-entry__header"
@@ -314,11 +347,29 @@ function ToolRunEntryRow({ tool, running, cwd }: { tool: ToolCallEntry; running:
           ) : null}
         </span>
       </button>
+      {fileTarget ? (
+        <button
+          type="button"
+          className="chat-tool-entry__open-file"
+          aria-label={`Open file ${fileTarget.path}`}
+          title="Open file"
+          onClick={openFile}
+        >
+          <ExternalLink size={14} aria-hidden />
+        </button>
+      ) : null}
+      </div>
       {open && hasBody ? (
         <div className="chat-tool-entry__body">
           {pathParts && pathParts.dir ? (
             <div className="chat-tool-entry__dir">
-              <code>{pathParts.dir + pathParts.name}</code>
+              {fileTarget ? (
+                <MarkdownLink href={fileTargetHref(fileTarget)} ctx={mdCtx}>
+                  <code>{pathParts.dir + pathParts.name}</code>
+                </MarkdownLink>
+              ) : (
+                <code>{pathParts.dir + pathParts.name}</code>
+              )}
             </div>
           ) : null}
           {hasInputBody && !hasDiffs ? (
@@ -339,8 +390,10 @@ function ToolRunEntryRow({ tool, running, cwd }: { tool: ToolCallEntry; running:
             ) : isBash ? (
               <div className="chat-tool-entry__md workspace-markdown-preview">
                 <ReactMarkdown
-                  remarkPlugins={[remarkGfm]}
+                  remarkPlugins={linkable && !findInAll ? REMARK_PLUGINS_LINKIFY : PLAIN_PLUGINS}
                   rehypePlugins={findInAll && findMarks ? [rehypeFindMarks({ terms: findMarks.terms, keyPrefix: `t:${tool.id}/output` })] : undefined}
+                  urlTransform={linkUrlTransform}
+                  components={mdComponents}
                 >
                   {resultText}
                 </ReactMarkdown>
@@ -348,7 +401,7 @@ function ToolRunEntryRow({ tool, running, cwd }: { tool: ToolCallEntry; running:
             ) : (
               <ScrollRegion label="Tool output" className="scroll-region--tool">
                 <pre className="chat-tool-entry__pre">
-                  <code>{findInAll ? <FindText text={resultText} keyPrefix={`t:${tool.id}/output`} /> : resultText}</code>
+                  <code>{findInAll ? <FindText text={resultText} keyPrefix={`t:${tool.id}/output`} /> : <LinkedText text={resultText} />}</code>
                 </pre>
               </ScrollRegion>
             )

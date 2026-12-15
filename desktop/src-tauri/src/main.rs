@@ -9,18 +9,40 @@ use std::path::PathBuf;
 use tauri::{Manager, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_shell::ShellExt;
 
+/// Dev server port; must match `build.devUrl` in `tauri.conf.json`.
+const DEV_SERVER_PORT: u16 = 5180;
+
+/// localhost is internal only for the dev server origin; in-app links are intercepted in JS (web-ui/src/lib/links)
 fn is_internal_url(url: &tauri::Url) -> bool {
-    url.host_str() == Some("localhost")
-        || url.scheme() == "tauri"
-        || (url.scheme() == "https" && url.host_str() == Some("tauri.localhost"))
-        || url.scheme() == "about"
-        || url.scheme() == "blob"
+    match url.scheme() {
+        "tauri" | "about" | "blob" => true,
+        "http" | "https" => {
+            let host = url.host_str();
+            host == Some("tauri.localhost")
+                || (cfg!(debug_assertions) && url.scheme() == "http" && host == Some("localhost") && url.port() == Some(DEV_SERVER_PORT))
+        }
+        _ => false,
+    }
+}
+
+fn is_allowed_external_scheme(s: &str) -> bool {
+    matches!(s, "http" | "https" | "mailto" | "tel")
+}
+
+#[tauri::command]
+fn open_external(app: tauri::AppHandle, url: String) -> Result<(), String> {
+    let parsed = tauri::Url::parse(&url).map_err(|e| e.to_string())?;
+    if !is_allowed_external_scheme(parsed.scheme()) {
+        return Err(format!("scheme not allowed: {}", parsed.scheme()));
+    }
+    #[allow(deprecated)]
+    app.shell().open(parsed.to_string(), None).map_err(|e| e.to_string())
 }
 
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
-        .invoke_handler(tauri::generate_handler![open_project_window])
+        .invoke_handler(tauri::generate_handler![open_project_window, open_external])
         .setup(|app| {
             let app_handle = app.handle().clone();
 
@@ -271,4 +293,49 @@ fn build_init_script(port: u16, token: &str, os_name: &str, label: &str) -> Stri
            }}\
          }})();"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_is_allowed_external_scheme() {
+        for s in &["http", "https", "mailto", "tel"] {
+            assert!(is_allowed_external_scheme(s), "expected {s} to be allowed");
+        }
+        for s in &["javascript", "file", "vst", "data", "ftp", ""] {
+            assert!(!is_allowed_external_scheme(s), "expected {s} to be disallowed");
+        }
+    }
+
+    #[test]
+    fn test_is_internal_url() {
+        let internal = &[
+            "tauri://localhost",
+            "http://tauri.localhost/",
+            "https://tauri.localhost/",
+            "about:blank",
+        ];
+        for u in internal {
+            let parsed = tauri::Url::parse(u).unwrap();
+            assert!(is_internal_url(&parsed), "expected {u} to be internal");
+        }
+
+        let external = &[
+            "http://localhost:3000/",
+            "http://127.0.0.1:5180/",
+            "https://example.com/",
+        ];
+        for u in external {
+            let parsed = tauri::Url::parse(u).unwrap();
+            assert!(!is_internal_url(&parsed), "expected {u} to be external");
+        }
+
+        #[cfg(debug_assertions)]
+        {
+            let dev_url = tauri::Url::parse("http://localhost:5180/").unwrap();
+            assert!(is_internal_url(&dev_url));
+        }
+    }
 }

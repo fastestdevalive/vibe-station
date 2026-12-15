@@ -48,6 +48,8 @@ import type {
   NetworkAccess,
   Project,
   ProjectBranchesResponse,
+  ResolveLinkResult,
+  ResolveRefsResult,
   SearchResult,
   FileSearchResult,
   ResetBody,
@@ -1740,6 +1742,22 @@ export function createMockApi(seed: MockSeed = {}) {
         set.add(path);
       }
       return { paths: [...set] };
+    },
+
+    async resolveLink(
+      _id: string,
+      body: { path: string; cwd?: string },
+      _scope: FileScope = "worktree"
+    ): Promise<ResolveLinkResult> {
+      return { status: "ok", rel: body.path, kind: "file", size: 0, binary: false };
+    },
+
+    async resolveRefs(
+      _id: string,
+      _body: { shas: string[] },
+      _scope: FileScope = "worktree"
+    ): Promise<ResolveRefsResult> {
+      return { commits: {}, forge: null };
     },
 
     async closeFileDurable(id: string, path: string, _scope: FileScope = "worktree"): Promise<{ paths: string[] }> {

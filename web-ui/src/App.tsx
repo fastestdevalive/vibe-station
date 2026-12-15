@@ -12,6 +12,8 @@ import { api } from "./api";
 import { useOpenFilesChanged } from "./hooks/usePendingFileOpens";
 import { useOobeGate } from "./hooks/useOobeGate";
 import { OobeFlow } from "./components/oobe/OobeFlow";
+import { setLinkNavigator } from "./lib/links/linkNavigator";
+import { LinkNoticeHost } from "./components/links/LinkNoticeHost";
 
 /**
  * Pure decision for the `navigate` WS handler — extracted so the cold-start
@@ -47,6 +49,11 @@ function AppShell() {
   const oobe = useOobeGate(api, { enabled: authed });
   const navigate = useNavigate();
   const location = useLocation();
+
+  useEffect(() => {
+    setLinkNavigator(navigate);
+    return () => setLinkNavigator(null);
+  }, [navigate]);
 
   // Always-mounted durable open-files sync (Phase 7, Fix E): the
   // `openFiles:changed` WS subscription must run unconditionally (not only
@@ -240,6 +247,7 @@ function AppShell() {
         </Routes>
       </ErrorBoundary>
       <DevStatePanel />
+      <LinkNoticeHost />
     </>
   );
 }

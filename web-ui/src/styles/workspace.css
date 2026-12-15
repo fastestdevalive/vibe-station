@@ -2636,6 +2636,30 @@
   background: var(--bg-active);
 }
 
+/* A saved-workspace tile focused by a tapped session/worktree id. */
+.workspace-tile--flash {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+/* A folder revealed by a tapped link: a tint that fades out over 1.5s. */
+.tree-row--flash {
+  animation: tree-row-flash 1.5s ease-out;
+}
+@keyframes tree-row-flash {
+  from {
+    background: color-mix(in srgb, var(--accent) 30%, transparent);
+  }
+  to {
+    background: transparent;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tree-row--flash {
+    animation: none;
+    background: color-mix(in srgb, var(--accent) 30%, transparent);
+  }
+}
+
 .tree-row[data-active="true"] .wt-row__label {
   color: var(--fg-primary);
   font-weight: var(--font-weight-normal);
@@ -3763,6 +3787,12 @@
  * results list and the opened file. `.workspace-code-line` repeated to match
  * `:hover`'s specificity so hovering the target line doesn't blank the tint. */
 .workspace-code-line.workspace-code-line--target {
+  background: var(--bg-active);
+}
+
+.workspace-code-line.workspace-code-line--range,
+.workspace-code-line--range .workspace-code-gutter,
+.diff-line.diff-line--range {
   background: var(--bg-active);
 }
 
@@ -4940,6 +4970,50 @@
 
 .workspace-markdown-preview a:hover {
   text-decoration: underline;
+}
+
+/* File / entity links in rendered markdown and tool rows: dotted until hovered, never a "visited" colour. */
+:is(.workspace-markdown-preview, .chat-tool-entry__dir, .chat-tool-entry__pre) a:is(.md-path-link, .md-entity-link),
+:is(.workspace-markdown-preview, .chat-tool-entry__dir, .chat-tool-entry__pre) a:is(.md-path-link, .md-entity-link):visited {
+  color: var(--md-link-color);
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+:is(.workspace-markdown-preview, .chat-tool-entry__dir, .chat-tool-entry__pre) a:is(.md-path-link, .md-entity-link):hover {
+  text-decoration-style: solid;
+}
+
+.md-path-link code {
+  color: inherit;
+}
+
+.md-link-disabled {
+  color: inherit;
+  cursor: default;
+  text-decoration: none;
+}
+
+.link-notice-host {
+  position: fixed;
+  bottom: var(--space-6);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 9999;
+  pointer-events: none;
+}
+
+.link-notice-toast {
+  background: var(--bg-elevated);
+  color: var(--fg-primary);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: var(--space-2) var(--space-4);
+  box-shadow: var(--shadow-md);
+  font-size: var(--font-size-sm);
+  line-height: var(--line-height-normal);
+  pointer-events: auto;
 }
 
 .markdown-img {

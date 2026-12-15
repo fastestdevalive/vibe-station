@@ -3,7 +3,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { act, fireEvent } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
 import { WorkspaceCanvas } from "./WorkspaceCanvas";
 import { PaneOutletProvider, ToolbarOutlet, WORKSPACE_CANVAS_TOOLBAR_KEY } from "./paneOutlets";
 import { DEFAULT_WORKTREE_LAYOUT, useWorkspaceStore, type CanvasGeometry } from "@/hooks/useStore";
@@ -732,5 +732,63 @@ describe("WorkspaceCanvas - DemoEnv event root and portal root", () => {
     await user.click(host);
     expect(container.querySelector("[data-workspace-canvas-picker-panel]")).toBeFalsy();
     host.remove();
+  });
+});
+
+describe("WorkspaceCanvas - tile focus request (clickable-file-links 02, Phase 6)", () => {
+  const docId = "doc-focus";
+  function renderDoc(id = docId) {
+    return render(
+      <MemoryRouter>
+        <PaneOutletProvider>
+          <WorkspaceCanvas
+            worktreeId={W1}
+            agentSessions={[]}
+            terminalSessions={[]}
+            hasTools
+            toolPanelVisible
+            terminalDockVisible
+            allSessions={[]}
+            worktrees={[]}
+            projects={[]}
+            canvasToolbarVisible
+            detachedWorkspaceId={id}
+          />
+        </PaneOutletProvider>
+      </MemoryRouter>,
+    );
+  }
+
+  beforeEach(() => {
+    localStorage.clear();
+    useWorkspaceStore.persist.clearStorage?.();
+    useWorkspaceStore.setState({
+      layoutByWorktree: {},
+      pendingTileFocus: null,
+      workspaceDocs: { [docId]: { id: docId, name: "Doc", contextKey: W1, ...oneTileCanvas() } },
+    });
+  });
+
+  it("6.T2b a request for this doc scrolls the data-tile-id wrapper into view, flashes it and clears the request", async () => {
+    const scroll = vi.fn();
+    Element.prototype.scrollIntoView = scroll;
+    renderDoc();
+    const tile = document.querySelector('[data-tile-id="tile-a"]') as HTMLElement;
+    expect(tile).toBeTruthy();
+    act(() => useWorkspaceStore.getState().requestTileFocus(docId, "tile-a"));
+    expect(scroll).toHaveBeenCalledWith({ block: "nearest", inline: "nearest" });
+    expect(scroll.mock.instances[0]).toBe(tile);
+    expect(tile.className).toContain("workspace-tile--flash");
+    expect(useWorkspaceStore.getState().pendingTileFocus).toBeNull();
+  });
+
+  it("6.T2b a request for another docId is ignored (and left pending)", () => {
+    const scroll = vi.fn();
+    Element.prototype.scrollIntoView = scroll;
+    renderDoc();
+    act(() => useWorkspaceStore.getState().requestTileFocus("other-doc", "tile-a"));
+    expect(scroll).not.toHaveBeenCalled();
+    expect(document.querySelector(".workspace-tile--flash")).toBeNull();
+    expect(useWorkspaceStore.getState().pendingTileFocus?.docId).toBe("other-doc");
   });
 });

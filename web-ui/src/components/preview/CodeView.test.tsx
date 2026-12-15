@@ -164,6 +164,26 @@ describe("CodeView", () => {
     expect(lines[2]!.className).not.toContain("workspace-code-line--target");
   });
 
+  it("2.T3 — a range: start row carries --target (and the match mark), rows 11..20 --range only, 9 and 21 neither", () => {
+    const code = Array.from({ length: 25 }, (_, i) => `const v${i + 1} = 1;`).join("\n");
+    const { container } = render(
+      <CodeView code={code} filePath="test.txt" highlightLine={10} highlightEndLine={20} highlightMatchText="v10" />,
+    );
+    const row = (n: number) => container.querySelector(`[data-line="${n}"]`)!;
+    expect(row(10)).toHaveClass("workspace-code-line--target");
+    expect(row(10)).not.toHaveClass("workspace-code-line--range");
+    expect(row(10).querySelector("mark.workspace-code-match")).toBeTruthy();
+    for (let n = 11; n <= 20; n++) {
+      expect(row(n)).toHaveClass("workspace-code-line--range");
+      expect(row(n)).not.toHaveClass("workspace-code-line--target");
+      expect(row(n).querySelector("mark.workspace-code-match")).toBeNull();
+    }
+    for (const n of [9, 21]) {
+      expect(row(n)).not.toHaveClass("workspace-code-line--range");
+      expect(row(n)).not.toHaveClass("workspace-code-line--target");
+    }
+  });
+
   it("highlightMatchText marks the matched substring within the target line", () => {
     const code = "const x = 1;\nconst hello = 2;\nconst z = 3;";
     const { container } = render(
@@ -1370,6 +1390,34 @@ describe("CodeView", () => {
       expect(onRevealReady).toHaveBeenCalled();
     });
 
+    it("2.T3 / R1F-08 — virtualized range: mounted rows carry the tint and the jump flash, the start row is the target", async () => {
+      const scroller = makeScroller();
+      const { container } = render(
+        <CodeView
+          code={bigCode(40_000)}
+          scrollElRef={{ current: scroller }}
+          highlightLine={31204}
+          highlightEndLine={31208}
+          flashLine={31204}
+          flashEndLine={31208}
+        />,
+      );
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 0));
+      });
+      // Every MOUNTED row follows the rule (the window decides which rows are mounted).
+      const rows = Array.from(container.querySelectorAll<HTMLElement>(".workspace-code-line"));
+      expect(rows.length).toBeGreaterThan(1);
+      // The loop below would pass vacuously if the jump target were never mounted.
+      expect(container.querySelector('[data-line="31204"]')).toHaveClass("workspace-code-line--target");
+      for (const r of rows) {
+        const n = Number(r.dataset.line);
+        expect(r.classList.contains("workspace-code-line--target")).toBe(n === 31204);
+        expect(r.classList.contains("workspace-code-line--range")).toBe(n > 31204 && n <= 31208);
+        expect(r.classList.contains("workspace-line-highlight")).toBe(n >= 31204 && n <= 31208);
+      }
+    });
+
     it("column-pinned jump to a windowed-out row marks exactly that column range once mounted", async () => {
       const scroller = makeScroller();
       const onRevealReady = vi.fn();
@@ -1390,6 +1438,39 @@ describe("CodeView", () => {
       const marks = container.querySelectorAll('[data-line="31204"] mark.workspace-code-match');
       expect(marks).toHaveLength(1);
       expect(marks[0]!.textContent).toBe("line31203");
+    });
+
+    describe("reveal token (R1F-01)", () => {
+      /** Render (or re-render) a virtualized view jumping to line 10 under `token`, then let effects settle. */
+      async function jump(token: string, scroller: HTMLElement, onRevealReady: () => void, rerender?: (ui: React.ReactElement) => void) {
+        const ui = <CodeView code={CODE} scrollElRef={{ current: scroller }} highlightLine={10} revealToken={token} onRevealReady={onRevealReady} />;
+        const r = rerender ?? render(ui).rerender;
+        if (rerender) rerender(ui);
+        await act(async () => {
+          await new Promise((res) => setTimeout(res, 0));
+        });
+        return r;
+      }
+      const CODE = bigCode(3_000);
+
+      it("a repeat jump to the same line with a new token fires onRevealReady again", async () => {
+        const scroller = makeScroller();
+        const onRevealReady = vi.fn();
+        const rerender = await jump("k#1", scroller, onRevealReady);
+        await jump("k#2", scroller, onRevealReady, rerender);
+        expect(onRevealReady.mock.calls).toEqual([["k#1"], ["k#2"]]);
+      });
+
+      it("a scroller with clientHeight 0 defers the reveal until it has a height", async () => {
+        const scroller = makeScroller();
+        Object.defineProperty(scroller, "clientHeight", { value: 0, configurable: true });
+        const onRevealReady = vi.fn();
+        const rerender = await jump("k#1", scroller, onRevealReady);
+        expect(onRevealReady).not.toHaveBeenCalled();
+        Object.defineProperty(scroller, "clientHeight", { value: 500, configurable: true });
+        await jump("k#1", scroller, onRevealReady, rerender);
+        expect(onRevealReady.mock.calls).toEqual([["k#1"]]);
+      });
     });
 
     it("3.T5 — LSP ctrl-click on a mounted row in virtual mode resolves the correct 0-indexed line", async () => {

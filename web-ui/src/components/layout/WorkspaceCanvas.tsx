@@ -258,6 +258,41 @@ export function WorkspaceCanvas({
   function toggleFullscreen(tileId: string) {
     setFullscreenTileId((cur) => (cur === tileId ? null : tileId));
   }
+  // A tools-pane reveal (file/folder/commit link tap) must be visible: exit a tile fullscreen that
+  // covers it, unless the fullscreen tile IS that context's tools tile.
+  const revealSeq = useWorkspaceStore((s) => s.revealSeq);
+  const seenRevealSeqRef = useRef(revealSeq);
+  useEffect(() => {
+    if (seenRevealSeqRef.current === revealSeq) return;
+    seenRevealSeqRef.current = revealSeq;
+    if (!fullscreenTileId || !canvas) return;
+    const ctxId = useWorkspaceStore.getState().revealContextId;
+    // A reveal for a context this canvas does not show cannot be hidden by this canvas's fullscreen tile.
+    if (ctxId !== worktreeId && !canvas.tiles.some((t) => t.worktreeId === ctxId)) return;
+    const fs = canvas.tiles.find((t) => t.id === fullscreenTileId);
+    const isToolsTile = fs?.kind === "tools" && (fs.worktreeId ?? worktreeId) === ctxId;
+    if (!isToolsTile) setFullscreenTileId(null);
+  }, [revealSeq, fullscreenTileId, canvas, worktreeId]);
+  // A tapped session/worktree id whose tile is in THIS saved doc: exit a fullscreen that hides it, then (once the
+  // tile is laid out again) scroll it into view and flash it.
+  const pendingTileFocus = useWorkspaceStore((s) => s.pendingTileFocus);
+  const clearTileFocus = useWorkspaceStore((s) => s.clearTileFocus);
+  const [flashTileId, setFlashTileId] = useState<string | null>(null);
+  const [focusTile, setFocusTile] = useState<{ tileId: string; seq: number } | null>(null);
+  useEffect(() => {
+    if (!pendingTileFocus || !detachedWorkspaceId || pendingTileFocus.docId !== detachedWorkspaceId) return;
+    const { tileId, seq } = pendingTileFocus;
+    setFullscreenTileId((cur) => (cur && cur !== tileId ? null : cur));
+    setFocusTile({ tileId, seq });
+    clearTileFocus();
+  }, [pendingTileFocus, detachedWorkspaceId, clearTileFocus]);
+  useEffect(() => {
+    if (!focusTile) return;
+    tileRefs.current[focusTile.tileId]?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    setFlashTileId(focusTile.tileId);
+    const t = setTimeout(() => setFlashTileId(null), 1500);
+    return () => clearTimeout(t);
+  }, [focusTile]);
   // Escape backs out of fullscreen — standard convention, cheap to support.
   useEffect(() => {
     if (!fullscreenTileId) return;
@@ -1065,7 +1100,8 @@ export function WorkspaceCanvas({
         ref={(el) => {
           tileRefs.current[tile.id] = el;
         }}
-        className={`workspace-canvas__tile${
+        data-tile-id={tile.id}
+        className={`workspace-canvas__tile${flashTileId === tile.id ? " workspace-tile--flash" : ""}${
           draggingTileId === tile.id ? " workspace-canvas__tile--dragging" : ""
         }${statusClass ? ` workspace-canvas__tile--${statusClass}` : ""}${
           lifecycleClass && lifecycleClass !== statusClass ? ` workspace-canvas__tile--${lifecycleClass}` : ""

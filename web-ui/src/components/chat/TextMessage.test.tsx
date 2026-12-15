@@ -1,8 +1,9 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { render, fireEvent } from "@testing-library/react";
 import { TextMessage } from "./TextMessage";
 import { ThinkingBlock } from "./ThinkingBlock";
 import { FindMarksProvider } from "./find/FindMarksContext";
+import type { ApiInstance } from "@/api";
 
 /** 7B.10 — a sent user message carries the internal `{/name args}` encoding.
  *  It must never surface a brace, and the skill name must read differently
@@ -133,5 +134,33 @@ describe("TextMessage — find highlights", () => {
     const marks = container.querySelectorAll("mark.find-hit");
     expect(marks.length).toBe(1);
     expect(marks[0]?.textContent).toBe("hello");
+  });
+});
+describe("TextMessage — links (Phase 4)", () => {
+  it("4.T8 — assistant message containing src/a.ts (with api + worktreeId) renders an <a>; user bubble renders none; renders without Router", () => {
+    const mockApi = {
+      resolveLink: vi.fn(),
+    };
+    const { container: assistantContainer } = render(
+      <TextMessage
+        role="assistant"
+        text="Check src/a.ts for details"
+        api={mockApi as unknown as ApiInstance}
+        worktreeId="wt1"
+      />
+    );
+    const a = assistantContainer.querySelector("a");
+    expect(a).toBeTruthy();
+    expect(a?.textContent).toBe("src/a.ts");
+
+    const { container: userContainer } = render(
+      <TextMessage
+        role="user"
+        text="Check src/a.ts for details"
+        api={mockApi as unknown as ApiInstance}
+        worktreeId="wt1"
+      />
+    );
+    expect(userContainer.querySelector("a")).toBeNull();
   });
 });

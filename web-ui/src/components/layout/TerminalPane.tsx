@@ -17,10 +17,14 @@ import { attachMobileInputFix } from "@/lib/mobile-input-fix";
 import { createInputDebugger, isInputDebugEnabled, type InputDebugger } from "@/lib/input-debug";
 import { OfflineOverlay } from "./OfflineOverlay";
 import { SpawningPlaceholder } from "./SpawningPlaceholder";
-import { openExternal } from "@/lib/openExternal";
 import { TERM_BASE_PX, TERM_FONT_FAMILY, refreshWhenFontReady } from "./terminalFont";
 import { useThemeStore } from "@/hooks/useThemeStore";
 import { themeById, defaultThemeId } from "@/theme/registry";
+import { classifyLink } from "@/lib/links/classifyLink";
+import { dispatchLink } from "@/lib/links/linkHandlers";
+import type { LinkContext } from "@/lib/links/types";
+
+const NO_FILE_CTX: LinkContext = { api: null, contextId: null, scope: "worktree" };
 
 interface TerminalPaneProps {
   api: ApiInstance;
@@ -304,8 +308,8 @@ export function TerminalPane({ api, sessionId, session, channelToggle, focusOnMo
       term.unicode.activeVersion = "11";
     }
 
-    // Make http:// and https:// URLs clickable — opens in system browser (Tauri) or new tab (browser dev)
-    term.loadAddon(new WebLinksAddon((_, url) => openExternal(url)));
+    // Make URLs clickable — dispatched via linkHandlers (system browser in Tauri, new tab in browser)
+    term.loadAddon(new WebLinksAddon((ev, url) => dispatchLink(classifyLink(url), NO_FILE_CTX, ev)));
 
     term.open(host);
     // Geist Mono may not be decoded yet — re-measure after it loads (never

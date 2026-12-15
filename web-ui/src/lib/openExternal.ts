@@ -3,12 +3,11 @@
  * tab in a regular browser. Only http:, https: and mailto: URLs are opened;
  * anything else (javascript:, file:, data:, unparsable) is silently rejected.
  */
-type TauriInternals = {
-  invoke: (cmd: string, args: Record<string, unknown>) => Promise<unknown>;
-};
+import { openExternal as openExternalUnchecked } from "./links/openExternal";
 
 const ALLOWED_PROTOCOLS = new Set(["http:", "https:", "mailto:"]);
 
+/** Protocol-checked wrapper over the link layer's `openExternal` (single Tauri/browser open path). */
 export function openExternal(url: string): void {
   let protocol: string;
   try {
@@ -17,12 +16,5 @@ export function openExternal(url: string): void {
     return;
   }
   if (!ALLOWED_PROTOCOLS.has(protocol)) return;
-  const tauri = (window as unknown as { __TAURI_INTERNALS__?: TauriInternals }).__TAURI_INTERNALS__;
-  if (/^https?:/.test(url) && typeof tauri !== "undefined") {
-    tauri.invoke("plugin:shell|open", { path: url, openWith: null }).catch(() => {
-      window.open(url, "_blank", "noopener,noreferrer");
-    });
-  } else {
-    window.open(url, "_blank", "noopener,noreferrer");
-  }
+  openExternalUnchecked(url);
 }
