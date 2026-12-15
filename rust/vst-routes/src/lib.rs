@@ -26,6 +26,7 @@ pub mod open;
 pub mod ordered_lists;
 pub mod projects;
 pub mod reset_carry;
+pub mod resolve_link;
 pub mod review_http;
 pub mod search_util;
 pub mod session_tasks;

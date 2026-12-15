@@ -15,7 +15,7 @@ use crate::artifact_gate::confine_only;
 /// Largest in-root text file whose lines are counted.
 const LINE_COUNT_MAX_BYTES: u64 = 2 * 1024 * 1024;
 /// Leading bytes probed for a NUL before counting lines.
-const NUL_PROBE_BYTES: usize = 8 * 1024;
+pub(crate) const NUL_PROBE_BYTES: usize = 8 * 1024;
 
 /// Why a stat was refused. Maps to 404 (`NotFound`) or 403 (`Denied`).
 #[derive(Debug, PartialEq, Eq)]

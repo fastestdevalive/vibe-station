@@ -133,6 +133,8 @@ Base URL: `http://localhost:<port>` (default `7421`). v1 is **localhost-bound, n
 |---|---|---|---|---|
 | GET | `/projects` | — | `Project[]` | |
 | POST | `/projects` | `{ path, name?, prefix? }` | `Project` | **CLI-only.** Browser does not call this. |
+| POST | `/projects/:id/resolve-link` | `{ path, cwd? }` | `{status:"ok",rel,kind,size,binary} \| {status:"artifact",path,size} \| {status:"not_found"} \| {status:"outside"}` | 400 invalid path; 404 unknown id/root missing; used by clickable chat links. `artifact` = an absolute / `~/` path outside the root that is a live artifact row of this scope (`path` is canonical absolute); anything else outside stays `outside` |
+| POST | `/projects/:id/resolve-refs` | `{ shas: string[] }` (0..20, each `^[0-9a-f]{7,40}$`) | `{commits:{[sha]:fullSha},forge:{provider:"github"\|"gitlab",webUrl}\|null}` | 400 bad/too many shas; 404 unknown id; one `git cat-file --batch-check` for the shas plus one `git remote get-url` for the forge; `commits` has only shas that are commits (absent = not one); `forge` is the `origin` remote when GitHub/GitLab (`webUrl` is `https://`), else `null` (also for projects with no scm); no credentials, no forge API call |
 | DELETE | `/projects/:id` | — | `{ ok }` | Cascade: terminates all sessions, removes worktrees. |
 
 ### Worktrees
@@ -141,6 +143,8 @@ Base URL: `http://localhost:<port>` (default `7421`). v1 is **localhost-bound, n
 |---|---|---|---|---|
 | GET | `/worktrees` | `?project=<id>` | `Worktree[]` | |
 | POST | `/worktrees` | `{ projectId, modeId, branch, baseBranch?, prompt?, channel? }` | `Worktree` | **`branch` required** (validated git-safe; 409 if already exists; sidebar displays it as the worktree's label). `baseBranch` defaults to project default. **Always spawns the main session** atomically. `prompt?` is the user's task message delivered to the agent on first ready. `channel?: "tmux"\|"pty"\|"json"` selects the main agent's execution channel (`json` = agent chat). |
+| POST | `/worktrees/:id/resolve-link` | `{ path, cwd? }` | `{status:"ok",rel,kind,size,binary} \| {status:"artifact",path,size} \| {status:"not_found"} \| {status:"outside"}` | 400 invalid path; 404 unknown id/root missing; used by clickable chat links. `artifact` = an absolute / `~/` path outside the root that is a live artifact row of this scope (`path` is canonical absolute); anything else outside stays `outside` |
+| POST | `/worktrees/:id/resolve-refs` | `{ shas: string[] }` (0..20, each `^[0-9a-f]{7,40}$`) | `{commits:{[sha]:fullSha},forge:{provider:"github"\|"gitlab",webUrl}\|null}` | 400 bad/too many shas; 404 unknown id; one `git cat-file --batch-check` for the shas plus one `git remote get-url` for the forge; `commits` has only shas that are commits (absent = not one); `forge` is the `origin` remote when GitHub/GitLab (`webUrl` is `https://`), else `null` (also for projects with no scm); no credentials, no forge API call |
 | DELETE | `/worktrees/:id` | — | `{ ok }` | Cascade: terminates all sessions, removes the worktree dir. |
 | GET | `/worktrees/:id/tree` | `?path=` | `TreeEntry[]` | Lazy-loaded folder; respects `.gitignore`. |
 | GET | `/worktrees/:id/file-list` | — | `{ files: string[], truncated: boolean, source: "ripgrep" \| "node" }` | Flat file list for Quick Open / fuzzy search. Uses `rg --files` when available (respects nested `.gitignore`); falls back to a Node walker that reads only the root `.gitignore`. Caps at 100k entries; sets `truncated: true` on overflow. |

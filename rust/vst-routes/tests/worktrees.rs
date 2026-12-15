@@ -22,6 +22,7 @@ use std::sync::Arc;
 use tempfile::tempdir;
 use vst_agents::home::with_home;
 use vst_agents::json_agent_registry::JsonAgentRegistry;
+use vst_routes::resolve_link::{resolve_link_in_root, ResolveLinkError};
 use vst_routes::worktrees::{
     compute_etag, is_valid_commit_sha, parse_branch_name_status, parse_diff_hunk,
     parse_porcelain_z, resolve_inside_worktree, serialize_worktree, truncate_snippet, FileResponse,
@@ -31,8 +32,9 @@ use vst_store::StoreHandle;
 use vst_types::events::{Broadcaster, ServerEvent};
 use vst_types::rest::shared::Mode;
 use vst_types::rest::worktrees::{
-    CreateWorktreeBody, OpenFileBody, OpenFilesBody, PatchWorktreeToggleBody, PrLookupResult,
-    RenameWorktreeBody, ReorderWorktreeBody, SubmoduleBaseKind, WorktreeOrderBody,
+    CreateWorktreeBody, LinkKind, OpenFileBody, OpenFilesBody, PatchWorktreeToggleBody,
+    PrLookupResult, RenameWorktreeBody, ReorderWorktreeBody, ResolveLinkResult, SubmoduleBaseKind,
+    WorktreeOrderBody,
 };
 use vst_types::{
     Channel, CliId, LifecycleState, ProjectRecord, SessionLifecycle, SessionRecord, SessionType,
@@ -3330,4 +3332,186 @@ async fn base_default_compares_against_the_default_branch() {
         routes.commits(&wt.id, None, None, None).await.unwrap();
         routes.submodules(&wt.id, None).await.unwrap();
     }
+}
+
+/// `resolve-link` fixture: a canonical root holding `src/a.rs` (13 bytes),
+/// `a.md` and `docs/a.md`, plus a `home` beside it for `~/` expansion.
+struct LinkRoot {
+    _dir: tempfile::TempDir,
+    root: std::path::PathBuf,
+    home: std::path::PathBuf,
+}
+
+impl LinkRoot {
+    fn new() -> Self {
+        let dir = tempdir().unwrap();
+        // Canonical: on macOS /var -> /private/var.
+        let base = dir.path().canonicalize().unwrap();
+        let (root, home) = (base.join("root"), base.join("home"));
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(root.join("src/a.rs"), "fn main() {}\n").unwrap();
+        std::fs::write(root.join("a.md"), "root a").unwrap();
+        std::fs::write(root.join("docs/a.md"), "docs a").unwrap();
+        Self {
+            _dir: dir,
+            root,
+            home,
+        }
+    }
+
+    async fn try_link(
+        &self,
+        path: &str,
+        cwd: Option<&str>,
+    ) -> Result<ResolveLinkResult, ResolveLinkError> {
+        resolve_link_in_root(&self.root, path, cwd, &self.home).await
+    }
+
+    async fn link(&self, path: &str, cwd: Option<&str>) -> ResolveLinkResult {
+        self.try_link(path, cwd).await.unwrap()
+    }
+
+    /// The root-relative path of a `Found` answer.
+    async fn rel(&self, path: &str, cwd: Option<&str>) -> String {
+        match self.link(path, cwd).await {
+            ResolveLinkResult::Found { rel, .. } => rel,
+            other => panic!("{path}: expected Found, got {other:?}"),
+        }
+    }
+
+    fn abs(&self, rel: &str) -> String {
+        self.root.join(rel).to_string_lossy().into_owned()
+    }
+}
+
+#[tokio::test]
+async fn resolve_link_finds_files_and_dirs() {
+    let e = LinkRoot::new();
+    let a_rs = ResolveLinkResult::Found {
+        rel: "src/a.rs".into(),
+        kind: LinkKind::File,
+        size: 13,
+        binary: false,
+    };
+    // relative, `./`, and absolute inside the root
+    for path in ["src/a.rs", "./src/a.rs", e.abs("src/a.rs").as_str()] {
+        assert_eq!(e.link(path, None).await, a_rs, "{path}");
+    }
+    // a folder (trailing slash dropped)
+    assert!(matches!(
+        e.link("src/", None).await,
+        ResolveLinkResult::Found { rel, kind: LinkKind::Dir, .. } if rel == "src"
+    ));
+    // `~/` expands against the daemon home
+    let in_home = LinkRoot::new();
+    let wt = in_home.home.join("wt");
+    std::fs::create_dir_all(&wt).unwrap();
+    std::fs::write(wt.join("a.md"), "tilde content").unwrap();
+    let res = resolve_link_in_root(&wt, "~/wt/a.md", None, &in_home.home).await;
+    assert!(matches!(res, Ok(ResolveLinkResult::Found { rel, .. }) if rel == "a.md"));
+}
+
+#[tokio::test]
+async fn resolve_link_missing_is_not_found() {
+    let e = LinkRoot::new();
+    let missing = e.link("src/missing.rs", None).await;
+    assert_eq!(missing, ResolveLinkResult::NotFound);
+}
+
+#[tokio::test]
+async fn resolve_link_prefers_cwd_relative() {
+    let e = LinkRoot::new();
+    // cwd absolute, then root-relative
+    assert_eq!(e.rel("a.md", Some(&e.abs("docs"))).await, "docs/a.md");
+    assert_eq!(e.rel("a.md", Some("docs")).await, "docs/a.md");
+    // a cwd outside the root is ignored: the root fallback wins
+    assert_eq!(e.rel("a.md", Some("/tmp")).await, "a.md");
+}
+
+#[tokio::test]
+async fn resolve_link_binary_flag() {
+    let e = LinkRoot::new();
+    std::fs::write(e.root.join("bin.dat"), b"hello\0world").unwrap();
+    for (path, want) in [("bin.dat", true), ("a.md", false)] {
+        assert!(
+            matches!(e.link(path, None).await, ResolveLinkResult::Found { binary, .. } if binary == want),
+            "{path}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn resolve_link_traversal_is_outside() {
+    let e = LinkRoot::new();
+    let res = e.link("../../etc/passwd", None).await;
+    assert_eq!(res, ResolveLinkResult::Outside);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn resolve_link_symlink_escape_is_outside_and_inside_is_ok() {
+    let e = LinkRoot::new();
+    std::os::unix::fs::symlink("/etc", e.root.join("esc")).unwrap();
+    let escaped = e.link("esc/passwd", None).await;
+    assert_eq!(escaped, ResolveLinkResult::Outside);
+
+    // An in-root symlink keeps its own name as `rel`.
+    std::os::unix::fs::symlink(e.root.join("src/a.rs"), e.root.join("l")).unwrap();
+    assert!(matches!(
+        e.link("l", None).await,
+        ResolveLinkResult::Found { rel, kind: LinkKind::File, .. } if rel == "l"
+    ));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn resolve_link_fifo_is_not_found() {
+    let e = LinkRoot::new();
+    let status = Command::new("mkfifo")
+        .arg(e.root.join("pipe"))
+        .status()
+        .expect("mkfifo failed");
+    assert!(status.success());
+    let res = e.link("pipe", None).await;
+    assert_eq!(res, ResolveLinkResult::NotFound);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn resolve_link_canonical_root_prefix() {
+    // The root is reached through a symlink, but `path` and `cwd` arrive in
+    // canonical form: both must still be recognised as inside it.
+    let e = LinkRoot::new();
+    let link_root = e.home.join("link_root");
+    std::os::unix::fs::symlink(&e.root, &link_root).unwrap();
+    let res =
+        resolve_link_in_root(&link_root, &e.abs("src/a.rs"), Some(&e.abs("src")), &e.home).await;
+    assert!(matches!(res, Ok(ResolveLinkResult::Found { rel, .. }) if rel == "src/a.rs"));
+}
+
+#[tokio::test]
+async fn resolve_link_invalid() {
+    let e = LinkRoot::new();
+    let long = "a".repeat(5000);
+
+    // empty, NUL, over-length path
+    for bad in ["   ", "a\0b", long.as_str()] {
+        assert_eq!(
+            e.try_link(bad, None).await,
+            Err(ResolveLinkError::Invalid("invalid path".into()))
+        );
+    }
+    // cwd: NUL / over-length rejected like path
+    for bad_cwd in ["d\0x", long.as_str()] {
+        assert_eq!(
+            e.try_link("a.md", Some(bad_cwd)).await,
+            Err(ResolveLinkError::Invalid("invalid cwd".into()))
+        );
+    }
+    // root dir deleted
+    let gone = e.root.join("missing_root");
+    let res = resolve_link_in_root(&gone, "a.md", None, &e.home).await;
+    assert_eq!(res, Err(ResolveLinkError::RootMissing));
 }

@@ -107,8 +107,8 @@ use vst_types::rest::worktrees::{
     FileSearchResult, OpenFileBody, OpenFilesBody as WorktreeOpenFilesBody,
     OpenFilesResult as WorktreeOpenFilesResult, PatchWorktreeResult, PatchWorktreeToggleBody,
     PrLookupResult, RenameWorktreeBody, RenameWorktreeResult, ReorderWorktreeBody,
-    ReorderWorktreeResult, SearchResult, SubmodulesResult, WorktreeDoneResult, WorktreeOrderBody,
-    WorktreeOrderResult,
+    ReorderWorktreeResult, ResolveLinkBody, ResolveLinkResult, ResolveRefsBody, ResolveRefsResult,
+    SearchResult, SubmodulesResult, WorktreeDoneResult, WorktreeOrderBody, WorktreeOrderResult,
 };
 use vst_types::ws::{ClientMessage, WatchScope};
 use vst_ws::broadcaster::{close_auth_expired, spawn_event_fanout, WsHub};
@@ -575,7 +575,8 @@ pub fn build_state(opts: BuildServerOptions) -> AppState {
         opts.tmux.clone(),
         opts.port,
     )
-    .with_paths(opts.paths.clone());
+    .with_paths(opts.paths.clone())
+    .with_scm(scm.clone());
     let artifacts = vst_artifacts::ArtifactsHandle::new(
         opts.store.clone(),
         opts.broadcaster.clone(),
@@ -983,6 +984,14 @@ pub fn router_from_state(state: AppState) -> Router {
                 .post(handle_project_open_file_durable)
                 .delete(handle_project_close_file_durable),
         )
+        .route(
+            "/projects/:id/resolve-link",
+            post(handle_project_resolve_link),
+        )
+        .route(
+            "/projects/:id/resolve-refs",
+            post(handle_project_resolve_refs),
+        )
         // Worktrees
         .route(
             "/worktrees",
@@ -1026,6 +1035,14 @@ pub fn router_from_state(state: AppState) -> Router {
         .route("/worktrees/:id/pr", get(handle_worktree_pr))
         .route("/worktrees/:id/focus", post(handle_worktree_focus))
         .route("/worktrees/:id/open-file", post(handle_worktree_open_file))
+        .route(
+            "/worktrees/:id/resolve-link",
+            post(handle_worktree_resolve_link),
+        )
+        .route(
+            "/worktrees/:id/resolve-refs",
+            post(handle_worktree_resolve_refs),
+        )
         .route(
             "/worktrees/:id/pending-file-opens",
             get(handle_worktree_get_pending_file_opens)
@@ -2549,6 +2566,32 @@ async fn handle_project_open_file_durable(
         .map_err(project_err_to_response)
 }
 
+async fn handle_project_resolve_link(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    Json(body): Json<ResolveLinkBody>,
+) -> Result<Json<ResolveLinkResult>, (StatusCode, Json<serde_json::Value>)> {
+    state
+        .project_routes
+        .resolve_link(&id, body)
+        .await
+        .map(Json)
+        .map_err(project_err_to_response)
+}
+
+async fn handle_project_resolve_refs(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    Json(body): Json<ResolveRefsBody>,
+) -> Result<Json<ResolveRefsResult>, (StatusCode, Json<serde_json::Value>)> {
+    state
+        .project_routes
+        .resolve_refs(&id, body)
+        .await
+        .map(Json)
+        .map_err(project_err_to_response)
+}
+
 async fn handle_project_close_file_durable(
     State(state): State<AppState>,
     axum::extract::Path(id): axum::extract::Path<String>,
@@ -3071,6 +3114,32 @@ async fn handle_worktree_open_file(
         .open_file(&id, body)
         .await
         .map(|_| StatusCode::NO_CONTENT)
+        .map_err(worktree_err_to_response)
+}
+
+async fn handle_worktree_resolve_link(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    Json(body): Json<ResolveLinkBody>,
+) -> Result<Json<ResolveLinkResult>, (StatusCode, Json<serde_json::Value>)> {
+    state
+        .worktree_routes
+        .resolve_link(&id, body)
+        .await
+        .map(Json)
+        .map_err(worktree_err_to_response)
+}
+
+async fn handle_worktree_resolve_refs(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    Json(body): Json<ResolveRefsBody>,
+) -> Result<Json<ResolveRefsResult>, (StatusCode, Json<serde_json::Value>)> {
+    state
+        .worktree_routes
+        .resolve_refs(&id, body)
+        .await
+        .map(Json)
         .map_err(worktree_err_to_response)
 }
 

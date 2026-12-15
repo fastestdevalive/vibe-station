@@ -285,3 +285,144 @@ async fn worktree_order_status_codes() {
         StatusCode::NOT_FOUND
     );
 }
+
+/// A router over one project (`proj-1`) with one worktree (`wt-link`) whose
+/// directory exists and is empty. Keep the returned guards alive.
+async fn link_router() -> (
+    axum::Router,
+    tempfile::TempDir,
+    tempfile::TempDir,
+    vst_agents::home::HomeGuard,
+) {
+    let tmp = tempdir().unwrap();
+    let guard = with_home(tmp.path().to_path_buf());
+    let store = StoreHandle::open(tmp.path().join("test.db")).unwrap();
+    let project_dir = tempdir().unwrap();
+    let wt = vst_types::WorktreeRecord {
+        id: "wt-link".into(),
+        name: Some("test".into()),
+        name_source: None,
+        branch: "main".into(),
+        branch_is_placeholder: Some(false),
+        base_branch: "main".into(),
+        base_sha: "abc".into(),
+        created_at: "2026-01-01T00:00:00.000Z".into(),
+        pinned_at: None,
+        hidden_at: None,
+        sort_order: 1.0,
+        terminal_seq: Some(1),
+        agent_seq: Some(1),
+        lsp_enabled: None,
+        sessions: vec![],
+        open_files: vec![],
+    };
+    let proj = ProjectRecord {
+        id: "proj-1".into(),
+        absolute_path: project_dir.path().to_string_lossy().to_string(),
+        prefix: "vs".into(),
+        is_git: true,
+        default_branch: Some("main".into()),
+        created_at: "2026-01-01T00:00:00.000Z".into(),
+        hidden: None,
+        direct_sessions: vec![],
+        direct_session_seq: Some(1),
+        worktrees: vec![wt],
+        next_worktree_num: Some(1),
+        lsp_enabled: None,
+        open_files: vec![],
+    };
+    store.add_project(proj).await.unwrap();
+    let wt_path = Paths::with_home(tmp.path().to_path_buf()).worktree_path("proj-1", "wt-link");
+    tokio::fs::create_dir_all(&wt_path).await.unwrap();
+    let router = build_app(make_opts(tmp.path(), store));
+    (router, tmp, project_dir, guard)
+}
+
+/// POST `body` as JSON; returns the status, the content type and the body
+/// parsed as JSON (`Null` when it is not JSON, e.g. the SPA fallback).
+async fn post_json(
+    router: &axum::Router,
+    uri: &str,
+    body: serde_json::Value,
+) -> (StatusCode, Option<String>, serde_json::Value) {
+    let resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(uri)
+                .method("POST")
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = resp.status();
+    let content_type = resp
+        .headers()
+        .get("content-type")
+        .map(|v| v.to_str().unwrap().to_string());
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let json = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+    (status, content_type, json)
+}
+
+#[tokio::test]
+async fn test_worktree_resolve_link_http() {
+    let (router, _tmp, _project_dir, _guard) = link_router().await;
+    let link = "/api/worktrees/wt-link/resolve-link";
+    use serde_json::json;
+
+    // A missing file and an unregistered absolute path outside the root are
+    // 200 JSON answers (never the SPA HTML).
+    for (path, status) in [("nonexistent.rs", "not_found"), ("/etc/passwd", "outside")] {
+        let (code, content_type, body) = post_json(&router, link, json!({ "path": path })).await;
+        assert_eq!(code, StatusCode::OK, "{path}");
+        assert_eq!(content_type.as_deref(), Some("application/json"), "{path}");
+        assert_eq!(body, json!({ "status": status }), "{path}");
+    }
+
+    // Unknown worktree id -> 404; empty path -> 400.
+    let unknown = "/api/worktrees/unknown-wt/resolve-link";
+    let (code, _, _) = post_json(&router, unknown, json!({ "path": "test.rs" })).await;
+    assert_eq!(code, StatusCode::NOT_FOUND);
+    let (code, _, _) = post_json(&router, link, json!({ "path": "" })).await;
+    assert_eq!(code, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn test_resolve_refs_http() {
+    let (router, _tmp, _project_dir, _guard) = link_router().await;
+    use serde_json::json;
+
+    // Worktree and project routes return JSON (not SPA HTML); no git / no
+    // remote -> no commits, forge null.
+    for uri in [
+        "/api/worktrees/wt-link/resolve-refs",
+        "/api/projects/proj-1/resolve-refs",
+    ] {
+        let (code, content_type, body) =
+            post_json(&router, uri, json!({ "shas": ["deadbeef1"] })).await;
+        assert_eq!(code, StatusCode::OK, "{uri}");
+        assert_eq!(content_type.as_deref(), Some("application/json"), "{uri}");
+        assert_eq!(body, json!({ "commits": {}, "forge": null }), "{uri}");
+
+        // Bad sha and too many shas -> 400.
+        let (code, _, _) = post_json(&router, uri, json!({ "shas": ["abc;rm"] })).await;
+        assert_eq!(code, StatusCode::BAD_REQUEST, "{uri}");
+        let many = vec!["deadbeef"; 21];
+        let (code, _, _) = post_json(&router, uri, json!({ "shas": many })).await;
+        assert_eq!(code, StatusCode::BAD_REQUEST, "{uri}");
+    }
+
+    // Unknown ids -> 404.
+    for uri in [
+        "/api/worktrees/nope/resolve-refs",
+        "/api/projects/nope/resolve-refs",
+    ] {
+        let (code, _, _) = post_json(&router, uri, json!({ "shas": [] })).await;
+        assert_eq!(code, StatusCode::NOT_FOUND, "{uri}");
+    }
+}
