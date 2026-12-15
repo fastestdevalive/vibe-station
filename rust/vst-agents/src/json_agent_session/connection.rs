@@ -147,7 +147,11 @@ impl JsonAgentSession {
                 )
             };
             // ACP meta for the agent adapter (forward model & options without branching on CLI id).
-            let acp_meta = self.0.plugin.acp_meta(&active_model);
+            let acp_meta = self
+                .0
+                .plugin
+                .acp_session_meta(&active_model, &self.0.system_prompt_file)
+                .await;
             // Model-derived adapter env, from the same model as `_meta` so a
             // redone round never spawns with a stale one.
             let mut round_spec = spec_with_vst_env.clone();
@@ -208,15 +212,17 @@ impl JsonAgentSession {
                 alt_prior_session_id: alt_prior_id.as_deref(),
                 acp_meta,
                 model_option,
-                extra_options: self.0.plugin.acp_session_config_options(),
+                extra_options: self.0.plugin.acp_session_config_options(&active_model),
                 refusal_is_final: self.0.plugin.acp_model_refusal_is_final(),
                 on_first_retry: Some(&notify_retry),
             };
+            let backgrounded = self.0.plugin.acp_backgrounded_terminal();
             let est = establish_with_recovery(
                 || {
                     let spec = round_spec.clone();
                     async move {
                         let conn = AcpConnection::new(spec);
+                        conn.set_backgrounded_terminal_reader(backgrounded);
                         match conn.initialize().await {
                             Ok(init) => Ok((conn, init)),
                             Err(e) => {
@@ -294,6 +300,13 @@ impl JsonAgentSession {
                     "resumed with a fresh agent session — prior context may not be visible to the CLI",
                 );
             }
+            // The daemon env keeps the model out of the CLI's launch env: said
+            // in the chat too (the plugin's text names what is affected).
+            if !active_model.is_empty() {
+                if let Some(warning) = self.0.plugin.launch_env_warning() {
+                    self.emit_status(&warning);
+                }
+            }
 
             if let ModelState::Mismatch { actual } = &est.model {
                 // Final failure: proceed rather than error. Erroring would make
@@ -355,6 +368,13 @@ impl JsonAgentSession {
             // Same ordering rule for the vendor ext-notification sink (task signals).
             self.attach_ext_notification_sink(&conn);
             self.attach_fs_write_observer(&conn);
+
+            if let (Some(probe), Some(id)) =
+                (self.0.plugin.acp_context_probe(), conn.current_session_id())
+            {
+                conn.refresh_context(probe, &id).await;
+                self.emit_meta();
+            }
 
             return Ok(conn);
         }

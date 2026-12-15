@@ -7,7 +7,8 @@
 //! (`-L`) so they never touch a live user session.
 //!
 //! They pin the attach/detach semantics that the double-echo/ghost-stream bug
-//! class (AGENTS.md § Terminal + § WebSocket) depends on: attach emits `opened`
+//! class (docs/agent-guide/workspace-layout.md § Terminal +
+//! docs/agent-guide/terminal-runtime.md § WebSocket) depends on: attach emits `opened`
 //! + an initial redraw chunk, detach is idempotent and leaves the underlying
 //! session alive (re-attachable), and a stale attach cannot leave a second live
 //! client attached.

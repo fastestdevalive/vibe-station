@@ -1,0 +1,11 @@
+[
+  {
+    "iid": 7,
+    "title": "Add widget",
+    "state": "opened",
+    "draft": false,
+    "web_url": "https://gitlab.com/acme/repo/-/merge_requests/7",
+    "source_project_id": 1001,
+    "target_project_id": 1001
+  }
+]

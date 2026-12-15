@@ -4,7 +4,7 @@
 //! wrote, captured, capped, batched into `artifact:*` events and served only
 //! through the hardened reader.
 //!
-//! Dependency direction (AGENTS.md): this crate depends on `vst-types` and
+//! Dependency direction (docs/ARCHITECTURE.md): this crate depends on `vst-types` and
 //! `vst-store` only. Producers (`vst-agents`) see the `ArtifactSink` trait from
 //! `vst-types`; per-CLI parsing never enters here. `vst-routes`/`vst-lsp`
 //! depend on this crate for the read gate and the denylist, never the reverse.

@@ -3,7 +3,7 @@
 //!
 //! Scoped to the session's own `cwd` — the same filesystem reach the CLI
 //! already had when it read/wrote files directly, so this grants no new
-//! capability. Zero CLI-specific logic (AGENTS.md).
+//! capability. Zero CLI-specific logic (docs/PLUGINS.md).
 //!
 //! `resolve_scoped` is a courtesy check, not a security boundary: ACP's
 //! `fs/*` mirrors the CLI's own filesystem reach, not a sandbox. A path that

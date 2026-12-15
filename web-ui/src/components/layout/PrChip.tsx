@@ -1,6 +1,7 @@
 import type { KeyboardEvent, MouseEvent } from "react";
 import { GitMerge, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft } from "lucide-react";
 import type { PrStatus } from "@/api/types";
+import { forgeMeta } from "@/lib/forge";
 import { openExternal } from "@/lib/openExternal";
 import "./PrChip.css";
 
@@ -31,6 +32,7 @@ export function PrChip({ pr, className }: { pr: PrStatus | null | undefined; cla
   const state = pr.state as ChipState;
   const Icon = ICON[state];
   const url = pr.url;
+  const noun = forgeMeta(pr.provider).long;
 
   const open = (e: MouseEvent | KeyboardEvent) => {
     e.preventDefault();
@@ -43,8 +45,8 @@ export function PrChip({ pr, className }: { pr: PrStatus | null | undefined; cla
       role="link"
       tabIndex={0}
       className={`pr-chip pr-chip--${state}${className ? ` ${className}` : ""}`}
-      aria-label={`Open pull request #${pr.number} (${state})`}
-      title={`Open pull request #${pr.number} (${state})`}
+      aria-label={`Open ${noun} #${pr.number} (${state})`}
+      title={`Open ${noun} #${pr.number} (${state})`}
       onClick={open}
       onKeyDown={(e) => {
         if (e.key === "Enter" || e.key === " ") open(e);

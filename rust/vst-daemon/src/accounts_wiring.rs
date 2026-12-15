@@ -3,14 +3,14 @@
 //!
 //! Everything CLI-specific arrives as a closure over `resolve_plugin`; this
 //! file never names a harness (R2). The derivation task is a poller-shaped
-//! owner (AGENTS.md "Pollers"): an in-flight guard per `(cli, account)`, an
+//! owner (docs/ARCHITECTURE.md "Pollers"): an in-flight guard per `(cli, account)`, an
 //! identity run only on a limits-status CHANGE, last-known state kept on a
 //! transient failure, and a broadcast on real change only (the registry does
 //! that).
 //!
 //! Sign-out is decided ONLY by the plugin's identity command (Decision 12): a
 //! limits read is a trigger, never the verdict. A signed-out NON-System account
-//! releases its sessions' runtimes and writes no lifecycle (AGENTS.md "Status
+//! releases its sessions' runtimes and writes no lifecycle (docs/STATUS-INDICATORS.md "Status
 //! indicators": one lifecycle writer).
 
 use std::collections::{HashMap, HashSet};
@@ -288,7 +288,7 @@ pub async fn on_limits_updated(
     let now = vst_accounts::now_iso();
     for result in &limits.harnesses {
         // A transient probe failure keeps the last-known "limited" value
-        // (AGENTS.md "Pollers"), never clears it.
+        // (docs/ARCHITECTURE.md "Pollers"), never clears it.
         if matches!(
             result.status,
             LimitStatus::Error | LimitStatus::Unsupported | LimitStatus::NotInstalled

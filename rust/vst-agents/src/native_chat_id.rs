@@ -14,7 +14,7 @@
 //!   [`crate::claude_import::find_claude_conversation`]),
 //!   [`agy_conversation_presence`], [`cursor_chat_presence`].
 //!
-//! See `AGENTS.md` § Agent plugin "The two session identities (ACP)".
+//! See `docs/RICH-CHAT-ACP.md` § Two session identities.
 
 use std::future::Future;
 use std::io::ErrorKind;

@@ -5,7 +5,7 @@
 //! must still parse, and `None` must not appear on the wire at all.
 
 use serde_json::{json, Value};
-use vst_types::domain::{PrErrorKind, PrState, PrStatus};
+use vst_types::domain::{ForgeProvider, PrErrorKind, PrState, PrStatus};
 
 /// The canonical wire shape: `#[skip_serializing_none]` omits every `None`
 /// field, so a fresh open PR is exactly these five keys.
@@ -41,6 +41,22 @@ fn absent_stale_since_is_omitted_on_serialize() {
     assert!(out.get("staleSince").is_none());
     assert!(out.get("error").is_none());
     assert!(out.get("errorKind").is_none());
+}
+
+#[test]
+fn absent_provider_parses_as_none_and_is_omitted() {
+    let pr: PrStatus = serde_json::from_value(canonical_json()).unwrap();
+    assert!(pr.provider.is_none());
+    assert!(serde_json::to_value(&pr).unwrap().get("provider").is_none());
+}
+
+#[test]
+fn provider_round_trips_as_snake_case() {
+    let mut value = canonical_json();
+    value["provider"] = json!("gitlab");
+    let pr: PrStatus = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(pr.provider, Some(ForgeProvider::Gitlab));
+    assert_eq!(serde_json::to_value(&pr).unwrap(), value);
 }
 
 #[test]

@@ -398,7 +398,14 @@ async fn test_git_init_makes_project_usable_for_worktree_creation() {
     assert_eq!(res.default_branch.as_deref(), Some("main"));
 
     // Now a worktree CAN be created against the recovered project.
-    let mut wt_routes = WorktreeRoutes::new(store.clone(), broadcaster, json_registry, tmux, 4000);
+    let mut wt_routes = WorktreeRoutes::new(
+        store.clone(),
+        broadcaster,
+        json_registry,
+        tmux,
+        4000,
+        Arc::new(vst_scm::Multi::with_providers(Vec::new())),
+    );
     wt_routes.paths = Paths::with_home(dir.path().join(".vst-wt"));
 
     let created = wt_routes

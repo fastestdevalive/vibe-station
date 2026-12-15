@@ -1,6 +1,6 @@
 //! Wire shape of the daemon-computed diffstat types (`vst-diffstat`).
 //!
-//! Mirrored by `web-ui/src/api/types.ts` in the same phase (AGENTS.md: a
+//! Mirrored by `web-ui/src/api/types.ts` in the same phase (docs/ARCHITECTURE.md: a
 //! `vst-types` REST/WS change updates the web-ui mirror in the same commit).
 
 use serde_json::json;

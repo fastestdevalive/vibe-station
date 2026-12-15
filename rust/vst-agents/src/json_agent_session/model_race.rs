@@ -287,13 +287,6 @@ async fn establish_once<T: AcpTransport>(
         }
     };
 
-    for (config_id, value) in &p.extra_options {
-        if let Err(e) = conn.set_config_option(config_id, value).await {
-            tracing::warn!(%config_id, %value, error = %e,
-                "acp_session_config_options entry not applied (non-fatal)");
-        }
-    }
-
     let mut hopeless = false;
     let mut corrected_from = None;
     let model = match &p.model_option {
@@ -330,6 +323,16 @@ async fn establish_once<T: AcpTransport>(
             }
         }
     };
+
+    // After the model: an adapter may reset options (grok: reasoning effort)
+    // to the model's default when the model is set.
+    for (config_id, value) in &p.extra_options {
+        if let Err(e) = conn.set_config_option(config_id, value).await {
+            tracing::warn!(%config_id, %value, error = %e,
+                "acp_session_config_options entry not applied (non-fatal)");
+        }
+    }
+
     Ok(Attempt {
         session_id,
         resumed,
@@ -486,8 +489,8 @@ mod tests {
         async fn steer(&self, _: Vec<ContentBlock>) -> SteerOutcome {
             SteerOutcome::Unsupported
         }
-        async fn set_config_option(&self, _: &str, _: &str) -> Result<(), AcpTransportError> {
-            self.log.lock().unwrap().push("set".into());
+        async fn set_config_option(&self, id: &str, _: &str) -> Result<(), AcpTransportError> {
+            self.log.lock().unwrap().push(format!("set:{id}"));
             if self.set_ok {
                 Ok(())
             } else {
@@ -525,6 +528,7 @@ mod tests {
         models: Vec<&'static str>,
         refusal_is_final: bool,
         on_first_retry: Option<Box<RetryNotifier<'static>>>,
+        extra_options: Vec<(&'static str, &'static str)>,
     }
 
     impl Script {
@@ -546,6 +550,7 @@ mod tests {
                 models: vec![],
                 refusal_is_final: false,
                 on_first_retry: None,
+                extra_options: vec![],
             }
         }
     }
@@ -581,7 +586,11 @@ mod tests {
             alt_prior_session_id: sc.alt_prior,
             acp_meta: None,
             model_option: sc.model.map(|m| ("model".to_string(), m.to_string())),
-            extra_options: Vec::new(),
+            extra_options: sc
+                .extra_options
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
             refusal_is_final: sc.refusal_is_final,
             on_first_retry: sc
                 .on_first_retry
@@ -690,10 +699,18 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn extra_options_are_applied_after_the_model() {
+        let mut sc = Script::new(vec![Some("wrong")], true, Some("good"));
+        sc.extra_options = vec![("reasoning_effort", "low")];
+        let (_, log, _) = run_script(sc).await;
+        assert_eq!(log, ["new", "set:model", "set:reasoning_effort"]);
+    }
+
+    #[tokio::test]
     async fn plugin_without_a_model_option_is_untouched() {
         let (est, log, spawns) = run(vec![Some("anything")], false, None, 5).await;
         assert_eq!((spawns, est.model), (1, ModelState::Unchecked));
-        assert!(!log.contains(&"set".to_string()));
+        assert!(!log.contains(&"set:model".to_string()));
     }
 
     #[tokio::test]
@@ -706,7 +723,7 @@ mod tests {
     async fn empty_wanted_model_skips_comparison_and_recovery() {
         let (est, log, spawns) = run(vec![Some("anything")], false, Some(""), 5).await;
         assert_eq!((spawns, est.model), (1, ModelState::Unchecked));
-        assert!(!log.contains(&"set".to_string()));
+        assert!(!log.contains(&"set:model".to_string()));
     }
 
     #[tokio::test]
@@ -730,7 +747,7 @@ mod tests {
         assert_eq!((spawns, est.model.clone()), (1, ModelState::Confirmed));
         assert!(est.resumed);
         assert_eq!(est.session_id, "acp-old");
-        assert_eq!(*log, ["load", "set"]);
+        assert_eq!(*log, ["load", "set:model"]);
         assert_eq!(est.corrected_from.as_deref(), Some("stored-other"));
     }
 
@@ -766,7 +783,7 @@ mod tests {
         assert_eq!((spawns, est.model.clone()), (1, ModelState::Confirmed));
         assert!(est.resumed);
         assert_eq!(est.corrected_from.as_deref(), Some("claude-sonnet-4-6"));
-        assert_eq!(*log, ["load", "set"]);
+        assert_eq!(*log, ["load", "set:model"]);
     }
 
     #[tokio::test]

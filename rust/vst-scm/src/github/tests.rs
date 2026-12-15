@@ -1,32 +1,28 @@
 use super::*;
-use crate::github_auth::GithubAccount;
+use crate::remote::ScmRepo;
+use crate::test_support::mockito_guard;
+use crate::ForgeAccount;
 use serde_json::json;
-use std::collections::HashMap;
-use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
 
-fn write_script(dir: &Path, name: &str, body: &str) -> PathBuf {
-    let path = dir.join(name);
-    std::fs::write(&path, body).expect("write fake script");
-    let mut perms = std::fs::metadata(&path).expect("stat").permissions();
-    perms.set_mode(0o755);
-    std::fs::set_permissions(&path, perms).expect("chmod");
-    path
-}
-
-fn account(login: &str) -> GithubAccount {
-    GithubAccount {
+fn account(login: &str) -> ForgeAccount {
+    ForgeAccount {
         login: login.to_string(),
         token: Some(format!("token-{login}")),
     }
 }
 
-fn query(owner: &str, repo: &str, branch: &str) -> Query {
-    Query::new(owner, repo, branch)
+fn query(owner: &str, repo: &str, branch: &str) -> ScmQueryKey {
+    ScmQueryKey {
+        provider: ForgeProvider::Github,
+        host: "github.com".into(),
+        owner: owner.into(),
+        repo: repo.into(),
+        branch: branch.into(),
+    }
 }
 
-fn key(owner: &str, repo: &str, branch: &str) -> (String, String) {
-    query(owner, repo, branch).key()
+fn key(owner: &str, repo: &str, branch: &str) -> ScmQueryKey {
+    query(owner, repo, branch)
 }
 
 fn pr(number: i64) -> AccountMergedOutcome {
@@ -34,32 +30,13 @@ fn pr(number: i64) -> AccountMergedOutcome {
         number,
         url: format!("https://github.com/acme/repo/pull/{number}"),
         title: format!("PR {number}"),
-        state: "open".to_string(),
-        merged: false,
+        state: ForgePrState::Open,
         draft: false,
     })
 }
 
-fn per_account(
-    entries: Vec<((String, String), AccountMergedOutcome)>,
-) -> HashMap<(String, String), AccountMergedOutcome> {
+fn per_account(entries: Vec<(ScmQueryKey, AccountMergedOutcome)>) -> crate::outcome::Merged {
     entries.into_iter().collect()
-}
-
-/// mockito 0.31 serves ONE process-global mock registry, so tests that use
-/// it must not run concurrently. Hold this guard for the whole test and
-/// clear any mocks left behind by a previous (possibly panicking) test.
-///
-/// A tokio mutex is used because the guard is legitimately held across
-/// awaits (the request under test), which a `std` guard must not be.
-async fn mockito_guard() -> tokio::sync::MutexGuard<'static, ()> {
-    static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
-    let guard = LOCK
-        .get_or_init(|| tokio::sync::Mutex::new(()))
-        .lock()
-        .await;
-    mockito::reset();
-    guard
 }
 
 // ---- query construction -------------------------------------------------
@@ -95,10 +72,10 @@ fn build_chunk_uses_variables_and_survives_hostile_branches() {
 
 #[test]
 fn one_hundred_twenty_queries_chunk_into_three() {
-    let queries: Vec<Query> = (0..120)
+    let queries: Vec<ScmQueryKey> = (0..120)
         .map(|i| query("acme", "repo", &format!("branch-{i}")))
         .collect();
-    let chunks: Vec<&[Query]> = queries.chunks(MAX_ALIASES_PER_CHUNK).collect();
+    let chunks: Vec<&[ScmQueryKey]> = queries.chunks(MAX_ALIASES_PER_CHUNK).collect();
     assert_eq!(chunks.len(), 3);
     assert_eq!(
         chunks.iter().map(|chunk| chunk.len()).collect::<Vec<_>>(),
@@ -119,7 +96,7 @@ async fn one_request_per_chunk_of_fifty() {
         .create();
 
     let accounts = vec![account("acme")];
-    let queries: Vec<Query> = (0..120)
+    let queries: Vec<ScmQueryKey> = (0..120)
         .map(|i| query("acme", "repo", &format!("branch-{i}")))
         .collect();
 
@@ -563,10 +540,11 @@ fn not_visible_alone_is_never_no_pr() {
 // ---- remote classification (Decision 9) --------------------------------
 
 fn github(host: &str) -> RemoteClass {
-    RemoteClass::Github(GithubRemote {
+    RemoteClass::Known(ScmRepo {
+        provider: ForgeProvider::Github,
         host: host.to_string(),
         owner: "acme".to_string(),
-        repo: "repo".to_string(),
+        name: "repo".to_string(),
     })
 }
 
@@ -591,7 +569,8 @@ fn github_enterprise_host_is_unsupported() {
     assert_eq!(
         classify_remote_with_config("https://github.mycorp.com/acme/repo", None, ""),
         RemoteClass::Unsupported {
-            host: "github.mycorp.com".to_string()
+            host: "github.mycorp.com".to_string(),
+            reason: "github enterprise host".to_string(),
         }
     );
 }
@@ -601,7 +580,7 @@ fn ssh_alias_to_ssh_github_com_is_github() {
     let config = "Host work\n  HostName ssh.github.com\n";
     assert_eq!(
         classify_remote_with_config("git@work:acme/repo.git", Some(config), ""),
-        github("work")
+        github("github.com")
     );
 }
 
@@ -609,7 +588,7 @@ fn ssh_alias_to_ssh_github_com_is_github() {
 fn unresolved_github_dash_alias_is_github() {
     assert_eq!(
         classify_remote_with_config("git@github-work:acme/repo.git", None, ""),
-        github("github-work")
+        github("github.com")
     );
 }
 
@@ -617,67 +596,32 @@ fn unresolved_github_dash_alias_is_github() {
 fn unresolved_github_com_dash_alias_is_github() {
     assert_eq!(
         classify_remote_with_config("git@github.com-work:acme/repo.git", None, ""),
-        github("github.com-work")
+        github("github.com")
     );
 }
 
 #[test]
-fn ssh_alias_to_non_github_host_is_unsupported() {
+fn ssh_alias_to_non_github_host_is_unknown() {
     let config = "Host work\n  HostName git.mycorp.com\n";
     assert_eq!(
         classify_remote_with_config("git@work:acme/repo.git", Some(config), ""),
-        RemoteClass::Unsupported {
-            host: "work".to_string()
-        }
+        RemoteClass::Unknown
     );
 }
 
 #[test]
-fn non_github_remote_is_not_github() {
+fn non_github_remote_is_unknown() {
     assert_eq!(
         classify_remote_with_config("https://gitlab.com/acme/repo.git", None, ""),
-        RemoteClass::NotGithub
+        RemoteClass::Unknown
     );
     assert_eq!(
         classify_remote_with_config("git@myalias:acme/repo.git", None, ""),
-        RemoteClass::NotGithub
+        RemoteClass::Unknown
     );
     assert_eq!(
         classify_remote_with_config("not a remote url", None, ""),
-        RemoteClass::NotGithub
-    );
-}
-
-// ---- bounded remote exec ----------------------------------------------
-
-#[tokio::test]
-async fn get_remote_url_returns_stdout_on_success() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let git = write_script(
-        dir.path(),
-        "git",
-        "#!/bin/sh\necho git@github.com:acme/repo.git\n",
-    );
-    let url = get_remote_url_with(&git, dir.path(), Duration::from_secs(5))
-        .await
-        .expect("url");
-    assert_eq!(url, "git@github.com:acme/repo.git");
-}
-
-#[tokio::test]
-async fn get_remote_url_times_out_promptly() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let git = write_script(dir.path(), "git", "#!/bin/sh\nexec sleep 30\n");
-
-    let started = std::time::Instant::now();
-    let result = get_remote_url_with(&git, dir.path(), Duration::from_millis(100)).await;
-    assert!(
-        matches!(result, Err(GithubError::RemoteProbe(_))),
-        "expected a RemoteProbe timeout error, got {result:?}"
-    );
-    assert!(
-        started.elapsed() < Duration::from_secs(5),
-        "timeout must fire promptly"
+        RemoteClass::Unknown
     );
 }
 
@@ -765,4 +709,24 @@ async fn not_found_alias_does_not_affect_sibling_alias() {
         merged.get(&key("acme", "other", "main")),
         Some(AccountMergedOutcome::Pr(_) | AccountMergedOutcome::NoPr)
     ));
+}
+
+#[test]
+fn pr_node_state_mapping() {
+    use crate::outcome::ForgePrState;
+    for (state, merged, expected) in [
+        (Some("OPEN"), false, ForgePrState::Open),
+        (Some("CLOSED"), false, ForgePrState::Closed),
+        (Some("MERGED"), true, ForgePrState::Merged),
+        (Some("CLOSED"), true, ForgePrState::Merged),
+        (None, false, ForgePrState::Closed),
+    ] {
+        let mut node = json!({ "number": 1, "merged": merged, "isDraft": true });
+        if let Some(state) = state {
+            node["state"] = json!(state);
+        }
+        let data = parse_pr_node(&node);
+        assert_eq!(data.state, expected, "{state:?} merged={merged}");
+        assert!(data.draft);
+    }
 }

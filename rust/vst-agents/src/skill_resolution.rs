@@ -9,7 +9,7 @@
 //! This is the SINGLE source of truth for skill discovery — `GET /skills`
 //! (`vst-routes/src/skills.rs`) reads the same catalog rather than rescanning.
 //!
-//! NOT to be confused with the repo's own same-named things (see AGENTS.md,
+//! NOT to be confused with the repo's own same-named things (see docs/PLUGINS.md,
 //! "Three unrelated things named skill").
 
 use std::collections::HashMap;

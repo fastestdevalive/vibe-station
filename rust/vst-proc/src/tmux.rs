@@ -615,6 +615,30 @@ impl Tmux {
         Ok(())
     }
 
+    /// Show `message` on the status line of every client attached to the
+    /// session of `target`, until a key is pressed. Nothing is typed into the
+    /// pane. Best-effort: errors are ignored, and with no client attached there
+    /// is nowhere to show it.
+    pub fn display_message(&self, target: &str, message: &str) {
+        // Without `-c`, tmux picks its own "current" client, which may be
+        // attached to another session.
+        let Ok(clients) = self.run(&["list-clients", "-t", target, "-F", "#{client_name}"]) else {
+            return;
+        };
+        for client in clients.lines() {
+            let _ = self.run(&[
+                "display-message",
+                "-c",
+                client,
+                "-t",
+                target,
+                "-d",
+                "0",
+                message,
+            ]);
+        }
+    }
+
     /// Capture pane output from a tmux session.
     pub fn capture_pane(
         &self,
@@ -730,6 +754,13 @@ impl Tmux {
         ])
         .ok()
         .and_then(|out| parse_pane_flags(&out))
+    }
+
+    /// Get the stable pane target so deferred input cannot reach its replacement.
+    pub fn pane_id(&self, target: &str) -> Option<String> {
+        self.run(&["display-message", "-p", "-t", target, "#{pane_id}"])
+            .ok()
+            .filter(|id| id.starts_with('%'))
     }
 
     /// The visible screen of `target` exactly as tmux prints it (`capture-pane

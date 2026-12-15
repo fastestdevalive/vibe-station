@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Folder, GitBranch, Lock, Play } from "lucide-react";
-import { useNavigate } from "react-router-dom";
+import { ChevronDown, Folder, GitBranch, Lock, Play } from "lucide-react";
+import { useLocation, useNavigate } from "react-router-dom";
 import type { ApiInstance } from "@/api";
 import type { DraftAttachment } from "@/hooks/useAttachmentDrafts";
 import type { CreateWorktreeBody, DraftConfig, Mode, Project, Session, Settings, SupportedCli, Worktree } from "@/api/types";
@@ -27,7 +27,7 @@ import { AddAccountDialog } from "../accounts/AddAccountDialog";
 import { accountOf, draftAccountId, parentSessionFor } from "@/lib/accounts";
 import { NEW_DRAFT_KEY } from "@/components/background/backgroundStore";
 import { carryDraftWallpaper, seedFromDraftStart } from "@/components/background/draftSeed";
-import { isAbsoluteQuery, summarizeFields, type Mode_ } from "./draftComposerHelpers";
+import { DRAFT_FIELD_STYLE, DRAFT_SELECT_STYLE, errorMessage, isAbsoluteQuery, summarizeFields, takenProjectName, validateBranchName, validateProjectName, type Mode_ } from "./draftComposerHelpers";
 import { useShortPane } from "./useShortPane";
 import { useServerStore } from "@/hooks/useServerStore";
 import { useWorkspaceStore } from "@/hooks/useStore";
@@ -58,12 +58,6 @@ const startHintItems: HintItem[] = [
 /** Positional id for a staged (not-yet-uploaded) attachment chip. */
 function stagedId(i: number): string {
   return `staged-${i}`;
-}
-
-function errorMessage(err: unknown, fallback: string): string {
-  if (err instanceof ApiError) return err.message || fallback;
-  if (err instanceof Error) return err.message;
-  return String(err);
 }
 
 /** True when an `ApiError` carries the daemon's machine-readable `NOT_GIT` sentinel
@@ -176,6 +170,17 @@ function DraftComposerInner({
   onDiscard,
 }: DraftComposerInnerProps) {
   const navigate = useNavigate();
+  // Set by the sidebar's "New project" button: open on the project name field.
+  // Read once, then cleared: history keeps router state across a reload.
+  const location = useLocation();
+  const [startInCreate] = useState(
+    () => (location.state as { newProject?: boolean } | null)?.newProject === true,
+  );
+  useEffect(() => {
+    if (startInCreate) navigate(location, { replace: true, state: null });
+    // Once, for the navigation that opened this draft.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Entry point is fixed per route: from the persisted draftConfig for Tier 1,
   // or "global" for /draft/new (Tier 2).
@@ -237,6 +242,7 @@ function DraftComposerInner({
   const [newProjectName, setNewProjectName] = useState("");
   const [newProjectParentDir, setNewProjectParentDir] = useState("");
   const [newProjectAbsPath, setNewProjectAbsPath] = useState("");
+  const [createdProject, setCreatedProject] = useState<{ name: string; dir: string; project: Project } | null>(null);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
 
@@ -263,7 +269,7 @@ function DraftComposerInner({
   // ── Worktree-tab join header data (entryPoint "tab"). ─────────────────────
   // The "+" on a worktree's agent tabs creates a draft with the project and
   // worktree already fixed — show them as a read-only join header, not rows.
-  // Live status always resolves `sessionStates[id] ?? x.state` (AGENTS.md).
+  // Live status always resolves `sessionStates[id] ?? x.state` (docs/STATUS-INDICATORS.md).
   const tabWorktree = useServerStore((s) => s.worktrees.find((w) => w.id === session?.worktreeId) ?? null);
   const sessionStates = useWorkspaceStore((s) => s.sessionStates);
   const allSessions = useServerStore((s) => s.sessions);
@@ -551,10 +557,11 @@ function DraftComposerInner({
 
   // Autofocus the prompt editor once Lexical is ready.
   useEffect(() => {
-    if (editorReady) {
+    // Not in the new-project flow: there the project name field comes first.
+    if (editorReady && !startInCreate) {
       setTimeout(() => editorRef.current?.focus(), 0);
     }
-  }, [editorReady]);
+  }, [editorReady, startInCreate]);
 
   // ── Global entry: select an existing project → upgrade to Tier 1. ─────────
   async function handleSelectProject(p: Project) {
@@ -770,15 +777,19 @@ function DraftComposerInner({
         // submitCreate path — create a brand-new project by name.
         const name = opts.newProjectName.trim();
         if (!name) {
-          setError("Enter a project name.");
+          setError("Choose a project or enter a new project name.");
           return;
         }
-        const created = await api.createProject({
-          name,
-          ...(opts.parentDir.trim() ? { dir: opts.parentDir.trim() } : {}),
-        });
-        project = created.project;
-        warning = created.warning;
+        const dir = opts.parentDir.trim();
+        if (reusable) {
+          // A retry after the agent/worktree step failed: the project exists.
+          project = reusable;
+        } else {
+          const created = await api.createProject({ name, ...(dir ? { dir } : {}) });
+          project = created.project;
+          warning = created.warning;
+          setCreatedProject({ name, dir, project });
+        }
         createdProjectId = project.id;
       }
 
@@ -946,9 +957,35 @@ function DraftComposerInner({
     }
   }
 
+  // A new project needs a valid, unused name before anything can start. The one
+  // this form already created (a later step failed) is reused, not "taken".
+  const typedName = newProjectName.trim();
+  const reusable =
+    createdProject && createdProject.name === typedName && createdProject.dir === newProjectParentDir.trim()
+      ? createdProject.project
+      : null;
+  const nameTakenError =
+    comboMode === "create" ? takenProjectName(typedName, projects.filter((p) => p.id !== reusable?.id)) : null;
+  const newNameError = comboMode === "create" ? (validateProjectName(typedName) ?? nameTakenError) : null;
+  // Checked up front: a branch the daemon refuses would otherwise fail only
+  // after the project had already been created.
+  const branchError =
+    (comboMode === "create" || comboMode === "add-path") && useWorktree && worktreeChoice === "new"
+      ? validateBranchName(branch.trim(), baseBranch.trim() || (comboMode === "create" ? "main" : undefined))
+      : null;
+
+  // A banner from an earlier Start is stale once the branch fields change.
+  useEffect(() => {
+    setError(null);
+  }, [branch, baseBranch]);
+
   async function handleStart() {
     // A signed-out account blocks the draft until another one is picked.
     if (accountBlocked) return;
+    if (newNameError || branchError) {
+      setError(newNameError ?? branchError);
+      return;
+    }
     // Draft -> live motion (item 7): arm before anything can navigate; the first navigation plays it.
     armPromotion(isJson, rootRef.current, draftSessionId ?? null);
     // No draft save may race the start (see `startingRef`); the start request itself saves.
@@ -1165,6 +1202,9 @@ function DraftComposerInner({
                 )
               ) : (!isTier1 || !session?.projectId) ? (
                 <ProjectCombobox
+                  startInCreate={startInCreate}
+                  nameTakenError={nameTakenError}
+                  onSubmitName={() => editorRef.current?.focus()}
                   api={api}
                   projects={projects}
                   settings={settings}
@@ -1173,12 +1213,16 @@ function DraftComposerInner({
                     setNewProjectName(name);
                     setNewProjectParentDir(dir);
                     setComboMode("create");
+                    // A short pane would otherwise fold the rows away under the name field.
+                    setFieldsExpanded(true);
+                    setError(null);
                   }}
                   onAddPath={(path) => {
                     setNewProjectAbsPath(path);
                     setComboMode("add-path");
                   }}
                   onClear={() => {
+                    setError(null);
                     setSelectedProject(null);
                     setComboMode("search");
                     setNewProjectName("");
@@ -1304,55 +1348,65 @@ function DraftComposerInner({
 
               {entryPoint !== "tab" && useWorktree && showFieldRows && worktreeChoice === "existing" ? (
                 <DraftFieldRow label="Join">
-                  <Select
-                    aria-label="Worktree to join"
-                    value={existingWorktreeId}
-                    onChange={(e) => setExistingWorktreeId(e.target.value)}
-                    style={{ width: 260, maxWidth: "100%", height: 26, padding: "0 8px", fontSize: "var(--font-size-sm)" }}
-                  >
-                    {worktrees.map((w) => (
-                      <option key={w.id} value={w.id}>
-                        {w.branch}
-                      </option>
-                    ))}
-                  </Select>
+                  <span className="draft-select">
+                    <Select
+                      aria-label="Worktree to join"
+                      value={existingWorktreeId}
+                      onChange={(e) => setExistingWorktreeId(e.target.value)}
+                      style={DRAFT_SELECT_STYLE}
+                    >
+                      {worktrees.map((w) => (
+                        <option key={w.id} value={w.id}>
+                          {w.branch}
+                        </option>
+                      ))}
+                    </Select>
+                    <ChevronDown size={14} aria-hidden className="draft-select__chev" />
+                  </span>
                 </DraftFieldRow>
               ) : null}
 
               {/* Branch fields */}
               {showFieldRows && showWorktreeFields && worktreeChoice === "new" ? (
-                <DraftFieldRow label="Branch">
+                <DraftFieldRow
+                  label="Branch"
+                  message={branchError ? <div className="field-error" role="alert">{branchError}</div> : undefined}
+                >
                   <Input
                     aria-label="Branch"
+                    aria-invalid={branchError !== null || undefined}
                     placeholder="auto from your prompt (optional)"
                     value={branch}
                     onChange={(e) => setBranch(e.target.value)}
-                    style={{ width: 260, maxWidth: "100%", height: 26, padding: "0 8px", fontSize: "var(--font-size-sm)" }}
+                    style={DRAFT_FIELD_STYLE}
                   />
                 </DraftFieldRow>
               ) : null}
               {showFieldRows && showWorktreeFields && worktreeChoice === "new" ? (
                 <DraftFieldRow label="Base">
                   {branches.length > 0 ? (
-                    <Select
-                      aria-label="Base branch"
-                      value={baseBranch}
-                      onChange={(e) => setBaseBranch(e.target.value)}
-                      style={{ width: 260, maxWidth: "100%", height: 26, padding: "0 8px", fontSize: "var(--font-size-sm)" }}
-                    >
-                      {branches.map((b) => (
-                        <option key={b} value={b}>
-                          {b}
-                        </option>
-                      ))}
-                    </Select>
+                    <span className="draft-select">
+                      <Select
+                        aria-label="Base branch"
+                        value={baseBranch}
+                        onChange={(e) => setBaseBranch(e.target.value)}
+                        style={DRAFT_SELECT_STYLE}
+                      >
+                        {branches.map((b) => (
+                          <option key={b} value={b}>
+                            {b}
+                          </option>
+                        ))}
+                      </Select>
+                      <ChevronDown size={14} aria-hidden className="draft-select__chev" />
+                    </span>
                   ) : (
                     <Input
                       aria-label="Base branch"
                       placeholder="main"
                       value={baseBranch}
                       onChange={(e) => setBaseBranch(e.target.value)}
-                      style={{ width: 260, maxWidth: "100%", height: 26, padding: "0 8px", fontSize: "var(--font-size-sm)" }}
+                      style={DRAFT_FIELD_STYLE}
                     />
                   )}
                 </DraftFieldRow>
@@ -1441,7 +1495,7 @@ function DraftComposerInner({
                         type="button"
                         className="btn btn--primary chat-composer__send"
                         onClick={() => void handleStart()}
-                        disabled={submitting || (!prompt.trim() && !hasReview) || accountBlocked}
+                        disabled={submitting || (!prompt.trim() && !hasReview) || accountBlocked || newNameError !== null || branchError !== null}
                         aria-label="Start agent"
                       >
                         {/* 13px: the chat Send's icon size, so the button is the same size (M3). */}

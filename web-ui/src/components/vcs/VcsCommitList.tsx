@@ -1,7 +1,7 @@
 import { RefreshCw } from "lucide-react";
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { ApiInstance } from "@/api";
-import type { CommitLogEntry, FileScope, PrStatus } from "@/api/types";
+import type { CommitLogEntry, CompareBase, FileScope, PrStatus } from "@/api/types";
 import { RailHeader } from "@/components/layout/RailHeader";
 import { RailMenu, ViewOptionsMenu } from "@/components/layout/ViewOptionsMenu";
 import { relativeTime, splitOwnCommits } from "@/components/tools/VcsCommitRow";
@@ -78,18 +78,29 @@ export function VcsCommitRow({
   );
 }
 
+/** "Commit range": `since <base>`, `since <default>` (see `CompareBase`) or `all history`. */
+export type VcsRange = CompareBase | "all";
+
 export interface VcsCommitListProps {
   api: ApiInstance;
   /** Worktree id (or project id under project scope). */
   id: string;
   scope: FileScope;
+  /** The worktree's actual checked-out branch, forwarded to the PR slot. */
+  branch?: string;
   baseBranch?: string;
   prStatus?: PrStatus | null;
   /** Opens a commit (docks the sidebar). */
   onOpen: (sha: string) => void;
-  /** `since <base>` (true) or `all history` (false); project scope never filters. Owned by VcsPanel. */
-  sinceMain: boolean;
-  onSinceMainChange: (next: boolean) => void;
+  /** Project scope never filters. Owned by VcsPanel. */
+  range: VcsRange;
+  onRangeChange: (next: VcsRange) => void;
+  /** The list's compare base; kept while `range` is `"all"`. Owned by VcsPanel. */
+  compareBase?: CompareBase;
+  /** The name of the branch `compareBase` stands for (defaults to the base branch). Owned by VcsPanel. */
+  compareBranch?: string;
+  /** The default branch, when it is offered as a second range (null/absent otherwise). */
+  defaultBranch?: string | null;
   activeSha?: string | null;
   /** Sidebar level "list": no author, active row marked. */
   compact?: boolean;
@@ -111,11 +122,15 @@ export function VcsCommitList({
   api,
   id,
   scope,
+  branch,
   baseBranch,
   prStatus = null,
   onOpen,
-  sinceMain,
-  onSinceMainChange,
+  range,
+  onRangeChange,
+  compareBase = "base",
+  compareBranch,
+  defaultBranch = null,
   activeSha = null,
   compact = false,
   hostActive = true,
@@ -124,6 +139,7 @@ export function VcsCommitList({
 }: VcsCommitListProps) {
   const isProject = scope === "project";
   const base = baseBranch || "main";
+  const measuredFrom = compareBranch ?? base;
   const {
     commits,
     hasMore,
@@ -137,38 +153,50 @@ export function VcsCommitList({
     api,
     id,
     scope,
+    compareBase,
   });
   const refresh = () => {
     refreshCommits();
     onRefresh?.();
   };
-  const diffFromMainEff = !isProject && sinceMain;
+  const ownCommitsOnly = !isProject && range !== "all";
+  const selectedRange: VcsRange = ownCommitsOnly ? compareBase : "all";
+  const rangeOptions: Array<[VcsRange, string]> = [
+    ["base", `since ${base}`],
+    ...(defaultBranch ? [["default", `since ${defaultBranch}`] as [VcsRange, string]] : []),
+    ["all", "all history"],
+  ];
   const own = useMemo(() => splitOwnCommits(commits), [commits]);
-  const shown = diffFromMainEff ? own : commits;
+  const shown = ownCommitsOnly ? own : commits;
   // The first upstream row (`from <base>`) divides the list when the whole history is shown.
-  const dividerAt = !diffFromMainEff && own.length < commits.length ? own.length : -1;
+  const dividerAt = !ownCommitsOnly && own.length < commits.length ? own.length : -1;
   const reachedServerCap = !hasMore && commits.length >= VCS_SERVER_MAX_LIMIT;
 
   // Requirement 1f: "Show more" that adds no branch commits turns "since <base>" off, so the click is never a no-op.
   // The check is armed per click and read once the new page lands; a failed load disarms it.
   const armedOwnCount = useRef<number | null>(null);
+  // Another compare base is another list: nothing in it counts as "new" or as the result of a "Show more".
+  const seen = useRef<Set<string> | null>(null);
+  useEffect(() => {
+    armedOwnCount.current = null;
+    seen.current = null;
+  }, [compareBase]);
   useEffect(() => {
     if (armedOwnCount.current === null) return;
     const prev = armedOwnCount.current;
     armedOwnCount.current = null;
-    if (splitOwnCommits(commits).length === prev) onSinceMainChange(false);
+    if (splitOwnCommits(commits).length === prev) onRangeChange("all");
   }, [commits]);
   useEffect(() => {
     if (error) armedOwnCount.current = null;
   }, [error]);
   const onLoadMore = () => {
-    if (diffFromMainEff) armedOwnCount.current = own.length;
+    if (ownCommitsOnly) armedOwnCount.current = own.length;
     loadMore();
   };
 
   // Tint commits that appear after the first load (a new commit from an agent slides in with a brief tint).
   const [newShas, setNewShas] = useState<ReadonlySet<string>>(() => new Set());
-  const seen = useRef<Set<string> | null>(null);
   useEffect(() => {
     if (status !== "ready") return;
     const shas = commits.map((c) => c.sha);
@@ -201,25 +229,20 @@ export function VcsCommitList({
             <RailMenu
               label="Commit range"
               variant="text"
-              text={diffFromMainEff ? `since ${base}` : "all history"}
-              itemCount={2}
+              text={ownCommitsOnly ? `since ${measuredFrom}` : "all history"}
+              itemCount={rangeOptions.length}
             >
               {(close) => (
                 <>
-                  {(
-                    [
-                      [true, `since ${base}`],
-                      [false, "all history"],
-                    ] as const
-                  ).map(([value, label]) => (
+                  {rangeOptions.map(([value, label]) => (
                     <button
-                      key={String(value)}
+                      key={value}
                       type="button"
                       role="menuitemradio"
-                      aria-checked={diffFromMainEff === value}
+                      aria-checked={selectedRange === value}
                       className="rail-menu__item"
                       onClick={() => {
-                        onSinceMainChange(value);
+                        onRangeChange(value);
                         close(true);
                       }}
                     >
@@ -296,7 +319,7 @@ export function VcsCommitList({
           <Fragment key={c.sha}>
             {i === dividerAt ? (
               <li className="vcs-list__divider" role="presentation">
-                from {base}
+                from {measuredFrom}
               </li>
             ) : null}
             <VcsCommitRow
@@ -315,7 +338,7 @@ export function VcsCommitList({
   return (
     <div className="vcs-list-pane">
       {header}
-      <VcsPrSlot api={api} worktreeId={id} scope={scope} prStatus={prStatus} />
+      <VcsPrSlot api={api} worktreeId={id} branch={branch} scope={scope} prStatus={prStatus} />
       {status === "ready" && error ? (
         <div className="vcs-refresh-bar" role="status">
           <span>Couldn’t refresh. Showing the list from {ageText(staleAgeMs)} ago.</span>

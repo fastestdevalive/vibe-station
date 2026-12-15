@@ -15,6 +15,7 @@ import {
   normalizePath,
   matchesQuery,
   validateProjectName,
+  DRAFT_FIELD_STYLE,
   type Mode_,
   type ProjectRow,
 } from "./draftComposerHelpers";
@@ -27,6 +28,12 @@ interface ProjectComboboxProps {
   onNewName: (name: string, parentDir: string) => void;
   onAddPath: (path: string) => void;
   onClear?: () => void;
+  /** Open straight in the create-new form (the sidebar's "New project" button). */
+  startInCreate?: boolean;
+  /** Why the typed new-project name can't be used (beyond its format). */
+  nameTakenError?: string | null;
+  /** Enter in the name field. */
+  onSubmitName?: () => void;
 }
 
 export function ProjectCombobox({
@@ -37,15 +44,19 @@ export function ProjectCombobox({
   onNewName,
   onAddPath,
   onClear,
+  startInCreate = false,
+  nameTakenError = null,
+  onSubmitName,
 }: ProjectComboboxProps) {
   const { doc } = useEventTargets();
   const projectFieldId = useId();
   const projectListboxId = useId();
+  const nameFieldId = useId();
   const dirFieldId = useId();
   const dirListboxId = useId();
 
   // ── Project combobox state ──────────────────────────────────────────────
-  const [mode, setMode] = useState<Mode_>("search");
+  const [mode, setMode] = useState<Mode_>(startInCreate ? "create" : "search");
   const [query, setQuery] = useState("");
   const [selectedProject, setSelectedProject] = useState<Project | null>(null);
   const [popupOpen, setPopupOpen] = useState(false);
@@ -146,6 +157,14 @@ export function ProjectCombobox({
       if (checkGitDebounceRef.current) clearTimeout(checkGitDebounceRef.current);
     };
   }, []);
+
+  // The parent reads the name and parent folder at Start, and both stay
+  // editable in create mode, so report every change (not just the initial pick).
+  useEffect(() => {
+    if (mode === "create") onNewName(query.trim(), parentDir);
+    // `onNewName` is an inline callback; re-running on its identity is pointless.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode, query, parentDir]);
 
   // ── Project combobox rows ────────────────────────────────────────────────
   const trimmedQuery = query.trim();
@@ -308,7 +327,6 @@ export function ProjectCombobox({
     if (row.kind === "create") {
       setMode("create");
       setQuery(trimmedQuery);
-      onNewName(trimmedQuery, parentDir);
     } else if (row.kind === "add-path") {
       // Routed through adoptPath so the path decides the flow, not the row.
       adoptPath(trimmedQuery);
@@ -429,11 +447,11 @@ export function ProjectCombobox({
 
   // ── Derived preview / worktree copy ──────────────────────────────────────
   const dirDisplay = parentDir || defaultProjectsDir || "~/projects";
-  const willCreatePath = trimmedQuery ? `${dirDisplay}/${trimmedQuery}` : "";
+  const willCreatePath = `${dirDisplay}/${trimmedQuery || "<name>"}`;
 
   // Create-new gating: keep the rest of the form hidden until the typed project
   // name is valid (≥3 chars, no separators/traversal, not just spaces).
-  const createNameValid = validateProjectName(trimmedQuery) === null;
+  const nameError = validateProjectName(trimmedQuery) ?? nameTakenError;
 
   const activeDescendant = popupOpen && rows[activeIndex] ? `${projectListboxId}-${activeIndex}` : undefined;
   const dirActiveDescendant = dirPopupOpen && parentDirSuggs.suggestions[dirActiveIndex]
@@ -455,27 +473,27 @@ export function ProjectCombobox({
         return {
           subtitle: "Git repository detected (no commits yet)",
           hint:
-            "ⓘ Registers this directory as a project. It’s already a git repository with no commits " +
+            "Registers this directory as a project. It’s already a git repository with no commits " +
             "yet, so an initial commit of its current contents will be made.",
         };
       }
       return {
         subtitle: "Git repository detected",
-        hint: "ⓘ Registers this directory as a project (git repository detected).",
+        hint: "Registers this directory as a project (git repository detected).",
       };
     }
     if (isGitFolder === false) {
       return {
         subtitle: "Not yet a vibe-station project (will initialize git)",
         hint:
-          "ⓘ Registers this directory, runs git init, adds a .gitignore, and makes an initial " +
+          "Registers this directory, runs git init, adds a .gitignore, and makes an initial " +
           "commit of the directory's current contents.",
       };
     }
     // null — not yet checked, or the check failed. Generic fallback copy.
     return {
       subtitle: "not yet a vibe-station project",
-      hint: "ⓘ Registers this directory and sets up git (init + .gitignore) if not already present.",
+      hint: "Registers this directory and sets up git (init + .gitignore) if not already present.",
     };
   })();
 
@@ -705,6 +723,7 @@ export function ProjectCombobox({
         </DraftFieldRow>
       ) : mode === "add-path" ? (
         <DraftFieldRow
+          wideMessage
           label="Project"
           message={
             <>
@@ -734,10 +753,7 @@ export function ProjectCombobox({
         </DraftFieldRow>
       ) : mode === "create" ? (
         <>
-          <DraftFieldRow
-            label="Project"
-            message={!createNameValid ? <div className="field-error">{validateProjectName(trimmedQuery)}</div> : undefined}
-          >
+          <DraftFieldRow label="Project">
             <Plus size={14} aria-hidden />
             <span>New project</span>
             <button
@@ -753,17 +769,40 @@ export function ProjectCombobox({
               Change
             </button>
           </DraftFieldRow>
-          <DraftFieldRow label="Name">
-            <span className="draft-row__readonly">{trimmedQuery}</span>
+          <DraftFieldRow
+            label="Name"
+            message={
+              // No error before anything is typed; the "required" tag covers that.
+              trimmedQuery && nameError ? (
+                <div className="field-error" role="alert">{nameError}</div>
+              ) : undefined
+            }
+          >
+            <Input
+              id={nameFieldId}
+              type="text"
+              aria-label="Project name"
+              aria-invalid={trimmedQuery ? nameError !== null : undefined}
+              autoComplete="off"
+              spellCheck={false}
+              autoFocus
+              placeholder="my-project (required)"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
+                e.preventDefault();
+                onSubmitName?.();
+              }}
+              style={DRAFT_FIELD_STYLE}
+            />
           </DraftFieldRow>
-          {createNameValid ? (
-            <>
               <DraftFieldRow label="Parent folder">
-                <div className="draft-popover-anchor" style={{ width: "100%" }}>
+                <div className="draft-popover-anchor" style={{ width: DRAFT_FIELD_STYLE.width, maxWidth: "100%" }}>
                   <div className="combobox-wrapper" ref={dirWrapperRef} style={{ width: "100%" }}>
                     <span
                       className="path-ghost-field path-ghost-field--field"
-                      style={{ width: 260, maxWidth: "100%", flex: "none", "--path-ghost-left": "calc(var(--border-width) + 8px)" } as React.CSSProperties}
+                      style={{ width: "100%", "--path-ghost-left": "calc(var(--border-width) + 8px)" } as React.CSSProperties}
                     >
                       <Input
                         ref={dirGhost.inputRef}
@@ -787,7 +826,7 @@ export function ProjectCombobox({
                           dirGhost.onKeyDown(e);
                           if (!e.defaultPrevented) handleDirKeyDown(e);
                         }}
-                        style={{ width: "100%", height: "var(--path-ghost-h)", padding: "0 8px" }}
+                        style={{ ...DRAFT_FIELD_STYLE, width: "100%" }}
                       />
                       {dirGhost.ghost ? (
                         <PathGhost
@@ -828,12 +867,10 @@ export function ProjectCombobox({
                   </div>
                 </div>
               </DraftFieldRow>
-              <div className="draft-row__msg draft-row__note">
+              <div className="draft-row__msg draft-row__msg--wide draft-row__note">
                 Will create <code className="new-agent__will-create-path">{willCreatePath}</code>
                 <div>ⓘ Sets up git (init + .gitignore) if not already present.</div>
               </div>
-            </>
-          ) : null}
         </>
       ) : null}
 
@@ -845,7 +882,7 @@ export function ProjectCombobox({
         // otherwise drop into add-path with the git-aware hint.
         onSelect={(path) => adoptPath(path)}
         api={api}
-        initialPath={query || defaultProjectsDir || "/"}
+        initialPath={(isAbsoluteQuery(trimmedQuery) ? query : defaultProjectsDir) || "/"}
       />
     </>
   );

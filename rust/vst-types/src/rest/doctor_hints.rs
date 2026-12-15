@@ -45,7 +45,7 @@ const OPENCODE_WINDOWS: &str = "curl -fsSL https://opencode.ai/install | bash  (
 /// GitHub's official apt repo for `gh` (the distro package is often older than 2.40).
 const GH_LINUX_APT: &str = "sudo mkdir -p -m 755 /etc/apt/keyrings \\\n&& wget -qO- https://cli.github.com/packages/githubcli-archive-keyring.gpg \\\n | sudo tee /etc/apt/keyrings/githubcli-archive-keyring.gpg >/dev/null \\\n&& echo \"deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main\" \\\n | sudo tee /etc/apt/sources.list.d/github-cli.list >/dev/null \\\n&& sudo apt update && sudo apt install gh -y";
 
-const AGY_TEXT: &str = "Install the agy CLI itself — see AGENTS.md or docs/RICH-CHAT-ACP.md";
+const AGY_TEXT: &str = "Install the agy CLI itself — see docs/RICH-CHAT-ACP.md";
 
 static TMUX: HintSpec = HintSpec {
     why: "Required. Every agent runs inside a tmux session.",
@@ -101,7 +101,7 @@ static PLUGIN_OPENCODE: HintSpec = HintSpec {
     fallback_text: None,
 };
 static PLUGIN_AGY: HintSpec = HintSpec {
-    why: "Optional agent CLI. No public installer — see AGENTS.md or docs/RICH-CHAT-ACP.md.",
+    why: "Optional agent CLI. No public installer — see docs/RICH-CHAT-ACP.md.",
     commands: &[],
     docs_url: None,
     action: None,
@@ -110,6 +110,16 @@ static PLUGIN_AGY: HintSpec = HintSpec {
 static PLUGIN_CODEX: HintSpec = HintSpec {
     why: "Optional agent CLI. Needs Node 18+.",
     commands: &[(HintOs::Any, "npm install -g @openai/codex")],
+    docs_url: None,
+    action: None,
+    fallback_text: None,
+};
+static PLUGIN_GROK: HintSpec = HintSpec {
+    why: "Optional agent CLI for Grok Build agents.",
+    commands: &[
+        (HintOs::Any, "curl -fsSL https://x.ai/cli/install.sh | bash"),
+        (HintOs::Windows, "irm https://x.ai/cli/install.ps1 | iex"),
+    ],
     docs_url: None,
     action: None,
     fallback_text: None,
@@ -213,6 +223,29 @@ static GITHUB_AUTH: HintSpec = HintSpec {
     action: None,
     fallback_text: None,
 };
+static GITLAB_CLI: HintSpec = HintSpec {
+    why: "MR status on GitLab remotes uses glab when no token env is set.",
+    commands: &[(
+        HintOs::Any,
+        "# See https://gitlab.com/gitlab-org/cli#installation",
+    )],
+    docs_url: Some("https://gitlab.com/gitlab-org/cli"),
+    action: None,
+    fallback_text: Some("https://gitlab.com/gitlab-org/cli"),
+};
+static GITLAB_AUTH: HintSpec = HintSpec {
+    why: "Sign in so open merge requests can be read for GitLab worktrees.",
+    commands: &[
+        (HintOs::Any, "glab auth login"),
+        (
+            HintOs::Any,
+            "# or export GITLAB_TOKEN (optional VST_GITLAB_TOKEN overrides GITLAB_TOKEN)",
+        ),
+    ],
+    docs_url: None,
+    action: None,
+    fallback_text: None,
+};
 static ORPHAN_SESSIONS: HintSpec = HintSpec {
     why: "tmux sessions left behind by agents vibe-station no longer tracks.",
     commands: &[],
@@ -239,6 +272,7 @@ pub fn hint_spec(check_name: &str) -> Option<&'static HintSpec> {
         "plugin-opencode" => &PLUGIN_OPENCODE,
         "plugin-agy" => &PLUGIN_AGY,
         "plugin-codex" => &PLUGIN_CODEX,
+        "plugin-grok" => &PLUGIN_GROK,
         "claude-acp" => &CLAUDE_ACP,
         "codex-acp" => &CODEX_ACP,
         "plugin-pi" => &PLUGIN_PI,
@@ -248,6 +282,8 @@ pub fn hint_spec(check_name: &str) -> Option<&'static HintSpec> {
         "tailscale" => &TAILSCALE,
         "github-cli" => &GITHUB_CLI,
         "github-auth" => &GITHUB_AUTH,
+        "gitlab-cli" => &GITLAB_CLI,
+        "gitlab-auth" => &GITLAB_AUTH,
         "orphan-sessions" => &ORPHAN_SESSIONS,
         "orphan-worktrees" => &ORPHAN_WORKTREES,
         _ => return None,
@@ -385,6 +421,7 @@ mod tests {
         "plugin-opencode",
         "plugin-agy",
         "plugin-codex",
+        "plugin-grok",
         "claude-acp",
         "codex-acp",
         "plugin-pi",
@@ -394,6 +431,8 @@ mod tests {
         "tailscale",
         "github-cli",
         "github-auth",
+        "gitlab-cli",
+        "gitlab-auth",
         "orphan-sessions",
         "orphan-worktrees",
     ];
@@ -404,6 +443,18 @@ mod tests {
             let spec = hint_spec(name).unwrap_or_else(|| panic!("no spec for {name}"));
             assert!(!spec.why.is_empty(), "{name} has an empty why");
             assert!(hint_dto(name).is_some());
+        }
+    }
+
+    #[test]
+    fn every_forge_has_cli_and_auth_hints() {
+        for forge in crate::domain::ForgeProvider::ALL {
+            for suffix in ["cli", "auth"] {
+                let name = format!("{}-{suffix}", forge.as_str());
+                for os in ["linux", "macos", "windows"] {
+                    assert!(hint_for(&name, os).is_some(), "{name} on {os}");
+                }
+            }
         }
     }
 
@@ -422,6 +473,18 @@ mod tests {
             Some("bun install -g @oh-my-pi/pi-coding-agent")
         );
         assert!(hint_for("omp-bun", "linux").is_some_and(|c| c.contains("bun.sh/install")));
+    }
+
+    #[test]
+    fn grok_has_an_install_command_per_os() {
+        assert_eq!(
+            hint_for("plugin-grok", "macos"),
+            Some("curl -fsSL https://x.ai/cli/install.sh | bash")
+        );
+        assert_eq!(
+            hint_for("plugin-grok", "windows"),
+            Some("irm https://x.ai/cli/install.ps1 | iex")
+        );
     }
 
     #[test]
@@ -460,7 +523,7 @@ mod tests {
         assert_eq!(hint_for("github-auth", "linux"), Some("gh auth login"));
         assert_eq!(
             hint_for("plugin-agy", "linux"),
-            Some("Install the agy CLI itself — see AGENTS.md or docs/RICH-CHAT-ACP.md")
+            Some("Install the agy CLI itself — see docs/RICH-CHAT-ACP.md")
         );
     }
 

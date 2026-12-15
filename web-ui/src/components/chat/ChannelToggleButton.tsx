@@ -103,7 +103,7 @@ interface DirectionCopy {
 // UI label is "Rich Chat" (the "(json based)" qualifier appears once, in the
 // dialog explanation below) — the CODE/schema continues to use "json" as the
 // channel value/identifier throughout. This split is intentional; see
-// AGENTS.md "UI terminology — 'Rich Chat' vs the 'json' channel" before
+// docs/RICH-CHAT-ACP.md "UI terminology — 'Rich Chat' vs the 'json' channel" before
 // changing either side to match the other.
 const COPY: Record<ChannelToggleDirection, DirectionCopy> = {
   toTerminal: {

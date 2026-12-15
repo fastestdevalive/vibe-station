@@ -259,10 +259,12 @@ describe("chipView", () => {
 });
 
 describe("harnessLabel", () => {
-  it("maps claude/codex and capitalises others", () => {
+  it("uses each CLI's display name", () => {
     expect(harnessLabel("claude")).toBe("Claude");
     expect(harnessLabel("codex")).toBe("Codex");
-    expect(harnessLabel("opencode")).toBe("Opencode");
+    expect(harnessLabel("agy")).toBe("Antigravity");
+    expect(harnessLabel("opencode")).toBe("OpenCode");
+    expect(harnessLabel("grok")).toBe("Grok Build");
   });
 });
 
@@ -297,7 +299,7 @@ describe("ariaLabel", () => {
     const w = win({ harness: "agy", windowId: "gemini_5h", usedPct: 42, resetsAt: new Date(now + 130 * 60 * 1000).toISOString() });
     const v = chipView(w, now);
     const label = ariaLabel("agy", w, v, now);
-    expect(label).toContain("Agy");
+    expect(label).toContain("Antigravity");
     expect(label).toContain("Gemini · 5h limit");
     expect(label).not.toContain("gemini 5h limit");
   });
@@ -353,5 +355,12 @@ describe("rowTitle", () => {
   it("prefers a daemon label or a known agy label", () => {
     expect(rowTitle("claude", "seven_day:model:fable", "Fable", 10080)).toBe("Fable");
     expect(rowTitle("agy", "gemini_5h", null, 300)).toBe("Gemini · 5h");
+  });
+});
+
+describe("Grok limits", () => {
+  it("labels its separate windows", () => {
+    expect(windowLabel("grok", "plan", "Weekly plan")).toBe("Weekly plan");
+    expect(windowLabel("grok", "pay_as_you_go", "Pay as you go")).toBe("Pay as you go");
   });
 });

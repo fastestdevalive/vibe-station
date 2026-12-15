@@ -195,6 +195,8 @@ pub struct AppState {
     /// The PR-status poller (sole writer of `session.pr`). Built here so
     /// `run.rs` can start it off the state and the focus route can hint it.
     pub pr_poller: Arc<PrPollerHandle>,
+    /// The forge providers, shared by the poller, the `/pr` route and doctor.
+    pub scm: Arc<vst_scm::Multi>,
     /// The diffstat poller (cached worktree diffstats). Built here so `run.rs`
     /// can start it off the state and the focus route can hint it.
     pub diffstat_poller: Arc<DiffStatPollerHandle>,
@@ -290,6 +292,45 @@ impl WsSink for AxumWsSink {
     }
 }
 
+/// The label a parent sees for a child in its wake-up notice. Every worktree's
+/// main agent is called "Main", so one spawned with `vst worktree create` also
+/// carries its worktree's name.
+fn notice_name(
+    project: &vst_types::ProjectRecord,
+    session: &vst_types::SessionRecord,
+) -> Option<String> {
+    let worktree = project
+        .worktrees
+        .iter()
+        .find(|w| session.is_main && w.sessions.iter().any(|s| s.id == session.id));
+    Some(qualify_name(
+        session.name.clone()?,
+        worktree.and_then(|w| w.name.as_deref()),
+    ))
+}
+
+fn qualify_name(name: String, worktree_name: Option<&str>) -> String {
+    match worktree_name {
+        Some(wt) if wt != name => format!("{name} ({wt})"),
+        _ => name,
+    }
+}
+
+#[cfg(test)]
+mod notice_name_tests {
+    use super::qualify_name;
+
+    #[test]
+    fn main_agent_notice_names_its_worktree() {
+        assert_eq!(
+            qualify_name("Main".into(), Some("Draft tab polish")),
+            "Main (Draft tab polish)"
+        );
+        assert_eq!(qualify_name("slug".into(), Some("slug")), "slug");
+        assert_eq!(qualify_name("Review".into(), None), "Review");
+    }
+}
+
 struct ProductionNotifyDeps {
     store: StoreHandle,
     json_registry: Arc<JsonAgentRegistry<JsonAgentSession>>,
@@ -297,12 +338,13 @@ struct ProductionNotifyDeps {
 
 impl NotifyDeps for ProductionNotifyDeps {
     fn lookup(&self, id: &str) -> Option<SessionLookup> {
-        let (_project, session) = self.store.find_session_cached(id)?;
+        let (project, session) = self.store.find_session_cached(id)?;
+        let name = notice_name(&project, &session);
         Some(SessionLookup {
             id: session.id,
             channel: session.channel.unwrap_or(vst_types::Channel::Tmux),
             parent_session_id: session.parent_session_id,
-            name: session.name,
+            name,
             archived_at: session.archived_at,
             superseded_by: session.superseded_by,
             lifecycle_state: Some(session.lifecycle.state),
@@ -456,9 +498,11 @@ pub fn build_state(opts: BuildServerOptions) -> AppState {
     // `AppState` can reach the same handle `run.rs` starts. Hooks are bound
     // here like `limits.bind_client_counter` above — no new
     // `BuildServerOptions` field, so every test's struct literal stays valid.
+    let scm = Arc::new(vst_scm::Multi::from_env());
     let pr_poller = Arc::new(PrPollerHandle::new(
         opts.store.clone(),
         opts.broadcaster.clone(),
+        scm.clone(),
     ));
 
     // Draft-text owner: built here off the same store/broadcaster (no new
@@ -575,6 +619,7 @@ pub fn build_state(opts: BuildServerOptions) -> AppState {
         opts.json_registry.clone(),
         opts.tmux.clone(),
         opts.port,
+        scm.clone(),
     );
     let ds_for_routes = diffstat_poller.clone();
     let mut worktree_routes = worktree_routes
@@ -780,6 +825,7 @@ pub fn build_state(opts: BuildServerOptions) -> AppState {
         dashboard_layout,
         accounts: None,
         pr_poller,
+        scm: scm.clone(),
         diffstat_poller,
         focus_hints,
         health_routes,
@@ -1965,7 +2011,7 @@ async fn handle_socket(
                             // TS daemon (daemon/src/ws/server.ts) started its
                             // `socket.on("message", async ...)` handlers
                             // synchronously in arrival order, which is what lets
-                            // `WSConnection.withSessionLock` (AGENTS.md: "WebSocket
+                            // `WSConnection.withSessionLock` (docs/agent-guide/terminal-runtime.md: "WebSocket
                             // — serialize session:open / session:close") preserve
                             // FIFO ordering per (connection, sessionId). A
                             // session:close immediately followed by a session:open
@@ -2853,6 +2899,7 @@ async fn handle_worktree_get_file(
 #[derive(Deserialize)]
 struct GutterQuery {
     scope: Option<String>,
+    base: Option<String>,
 }
 
 async fn handle_worktree_gutter(
@@ -2862,7 +2909,7 @@ async fn handle_worktree_gutter(
 ) -> Result<Json<vst_types::rest::worktrees::GutterResult>, (StatusCode, Json<serde_json::Value>)> {
     state
         .worktree_routes
-        .gutter(&id, &file_path, q.scope.as_deref())
+        .gutter(&id, &file_path, q.scope.as_deref(), q.base.as_deref())
         .await
         .map(Json)
         .map_err(worktree_err_to_response)
@@ -2873,6 +2920,8 @@ struct DiffQuery {
     scope: Option<String>,
     sha: Option<String>,
     submodule: Option<String>,
+    /// `default` = compare against the default branch (worktree routes only).
+    base: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -2884,6 +2933,12 @@ struct DiffstatQuery {
 struct CommitsQuery {
     limit: Option<usize>,
     submodule: Option<String>,
+    base: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SubmodulesQuery {
+    base: Option<String>,
 }
 
 async fn handle_worktree_diff(
@@ -2899,6 +2954,7 @@ async fn handle_worktree_diff(
             q.scope.as_deref(),
             q.sha.as_deref(),
             q.submodule.as_deref(),
+            q.base.as_deref(),
         )
         .await
         .map_err(worktree_err_to_response)?;
@@ -2929,6 +2985,7 @@ async fn handle_worktree_changed_paths(
             q.scope.as_deref(),
             q.sha.as_deref(),
             q.submodule.as_deref(),
+            q.base.as_deref(),
         )
         .await
         .map(Json)
@@ -2955,7 +3012,7 @@ async fn handle_worktree_commits(
 ) -> Result<Json<CommitsResult>, (StatusCode, Json<serde_json::Value>)> {
     state
         .worktree_routes
-        .commits(&id, q.limit, q.submodule.as_deref())
+        .commits(&id, q.limit, q.submodule.as_deref(), q.base.as_deref())
         .await
         .map(Json)
         .map_err(worktree_err_to_response)
@@ -2964,10 +3021,11 @@ async fn handle_worktree_commits(
 async fn handle_worktree_submodules(
     State(state): State<AppState>,
     axum::extract::Path(id): axum::extract::Path<String>,
+    Query(q): Query<SubmodulesQuery>,
 ) -> Result<Json<SubmodulesResult>, (StatusCode, Json<serde_json::Value>)> {
     state
         .worktree_routes
-        .submodules(&id)
+        .submodules(&id, q.base.as_deref())
         .await
         .map(Json)
         .map_err(worktree_err_to_response)
@@ -4514,6 +4572,7 @@ async fn handle_cli_models(
         Some("codex") => vst_types::CliId::Codex,
         Some("pi") => vst_types::CliId::Pi,
         Some("omp") => vst_types::CliId::Omp,
+        Some("grok") => vst_types::CliId::Grok,
         _ => vst_types::CliId::Claude,
     };
     Ok(Json(state.mode_routes.resolve_cli_models(cli_id).await))
@@ -4633,7 +4692,7 @@ async fn handle_oobe_step2(State(state): State<AppState>) -> Json<ConfirmStep2Re
 }
 
 async fn handle_doctor(State(state): State<AppState>) -> Json<DoctorReport> {
-    Json(crate::doctor::build_report(&state.store, &state.tmux, &state.paths).await)
+    Json(crate::doctor::build_report(&state.store, &state.tmux, &state.paths, &state.scm).await)
 }
 
 /// Thin wrapper: all validation lives in `doctor::kill_orphan_session`.

@@ -1,7 +1,7 @@
 //! Pure `session/update` → [`NormalizedEvent`] mapping — ports
 //! `daemon/src/services/acp/normalize.ts`. No state, no I/O. Per-CLI quirks
 //! are handled by an optional [`AcpEnrichHook`] the plugin supplies, never by
-//! branching on `provider` in here (AGENTS.md § Agent plugin / Gotcha #2).
+//! branching on `provider` in here (docs/PLUGINS.md § Agent plugin / Gotcha #2).
 //!
 //! `AcpTransport` streams the raw ACP `SessionUpdate` (see
 //! `acp_transport.rs`'s doc comment on why that split exists); this module is

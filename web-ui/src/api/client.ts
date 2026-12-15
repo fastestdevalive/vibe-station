@@ -10,6 +10,7 @@ import type {
   CancelResetResult,
   CliId,
   CommitLogEntry,
+  CompareBase,
   CommitsResult,
   FileStat,
   AccountFolderBody,
@@ -1115,11 +1116,13 @@ export function createClientApi() {
       sha?: string,
       fileScope: FileScope = "worktree",
       submodule?: string,
+      compareBase?: CompareBase,
     ): Promise<string> {
       const path = filePath.replace(/^\/+/, "");
       const q = new URLSearchParams({ scope });
       if (scope === "commit" && sha) q.set("sha", sha);
       if (submodule) q.set("submodule", submodule);
+      if (scope === "branch" && compareBase === "default") q.set("base", "default");
       const url = `${fileBase(fileScope, worktreeId)}/diff/${path}?${q}`;
       return latestOnly(url, async () => {
         const res = await apiFetch(url);
@@ -1245,9 +1248,11 @@ export function createClientApi() {
       /** `"branch"` marks lines relative to the base-branch fork point (worktrees
        *  only); default `"local"` is relative to HEAD. */
       gutterScope: "local" | "branch" = "local",
+      compareBase?: CompareBase,
     ): Promise<GutterResult> {
       const encodedPath = path.split("/").map(encodeURIComponent).join("/");
-      const q = gutterScope === "branch" && scope === "worktree" ? "?scope=branch" : "";
+      const branchQuery = compareBase === "default" ? "?scope=branch&base=default" : "?scope=branch";
+      const q = gutterScope === "branch" && scope === "worktree" ? branchQuery : "";
       const url = `${fileBase(scope, worktreeId)}/gutter/${encodedPath}${q}`;
       // A caller-owned abort signal must not cancel a request other callers share.
       if (signal) return parseJson<GutterResult>(await apiFetch(url, { signal }));
@@ -1260,10 +1265,12 @@ export function createClientApi() {
       sha?: string,
       fileScope: FileScope = "worktree",
       submodule?: string,
+      compareBase?: CompareBase,
     ): Promise<ChangedPathEntry[]> {
       const q = new URLSearchParams({ scope });
       if (scope === "commit" && sha) q.set("sha", sha);
       if (submodule) q.set("submodule", submodule);
+      if (scope === "branch" && compareBase === "default") q.set("base", "default");
       const url = `${fileBase(fileScope, worktreeId)}/changed-paths?${q}`;
       return latestOnly(url, async () => parseJson<ChangedPathEntry[]>(await apiFetch(url)));
     },
@@ -1302,16 +1309,18 @@ export function createClientApi() {
       limit = 200,
       fileScope: FileScope = "worktree",
       submodule?: string,
+      compareBase?: CompareBase,
     ): Promise<CommitLogEntry[]> {
       const q = new URLSearchParams({ limit: String(limit) });
       if (submodule) q.set("submodule", submodule);
+      if (compareBase === "default") q.set("base", "default");
       const res = await apiFetch(`${fileBase(fileScope, worktreeId)}/commits?${q}`);
       const { commits } = await parseJson<CommitsResult>(res);
       return commits;
     },
 
-    /** Best-effort GitHub PR lookup for the worktree's branch; null if there
-     *  is none, the remote isn't GitHub, or the lookup couldn't be checked
+    /** Best-effort PR/MR lookup for the worktree's branch; null if there
+     *  is none, the remote isn't a supported forge, or the lookup couldn't be checked
      *  (transient failure, no credentials) — switches on `kind` rather than
      *  blindly casting the response, so a shape change here fails loudly
      *  instead of silently blanking the PR banner. */
@@ -1324,8 +1333,13 @@ export function createClientApi() {
 
     /** Top-level `.gitmodules` submodules for the worktree, for the VCS tool
      *  tab's "Submodules" section. */
-    async listSubmodules(worktreeId: string, fileScope: FileScope = "worktree"): Promise<SubmoduleInfo[]> {
-      const res = await apiFetch(`${fileBase(fileScope, worktreeId)}/submodules`);
+    async listSubmodules(
+      worktreeId: string,
+      fileScope: FileScope = "worktree",
+      compareBase?: CompareBase,
+    ): Promise<SubmoduleInfo[]> {
+      const q = compareBase === "default" ? "?base=default" : "";
+      const res = await apiFetch(`${fileBase(fileScope, worktreeId)}/submodules${q}`);
       const { submodules } = await parseJson<{ submodules: SubmoduleInfo[] }>(res);
       return submodules;
     },

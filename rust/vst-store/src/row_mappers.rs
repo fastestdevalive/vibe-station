@@ -4,8 +4,9 @@
 //! (`0`/`1`, never `true`/`false`).
 
 use vst_types::{
-    Channel, DraftConfig, LifecycleState, PrErrorKind, PrState, ProjectRecord, SessionLifecycle,
-    SessionNameSource, SessionRecord, SessionType, TranscriptKind, TranscriptRef, WorktreeRecord,
+    Channel, DraftConfig, ForgeProvider, LifecycleState, PrErrorKind, PrState, ProjectRecord,
+    SessionLifecycle, SessionNameSource, SessionRecord, SessionType, TranscriptKind, TranscriptRef,
+    WorktreeRecord,
 };
 
 /// Coerce an INTEGER "boolean" column value (`0`/`1`) to `bool`.
@@ -202,6 +203,8 @@ pub struct SessionRow {
     pub pr_error_kind: Option<String>,
     /// When the shown PR value went stale (ISO8601); NULL means fresh.
     pub pr_stale_since: Option<String>,
+    /// `github` / `gitlab`; NULL on rows written before the column existed.
+    pub pr_provider: Option<String>,
     /// The account the session runs under; NULL = the CLI's System login.
     pub account_id: Option<String>,
 }
@@ -226,6 +229,7 @@ pub fn row_to_session(row: &SessionRow) -> SessionRecord {
             error_kind: row.pr_error_kind.as_deref().and_then(parse_pr_error_kind),
             pr_branch: row.pr_branch.clone(),
             stale_since: row.pr_stale_since.clone(),
+            provider: row.pr_provider.as_deref().and_then(ForgeProvider::parse),
         })
     });
 
@@ -245,6 +249,7 @@ pub fn row_to_session(row: &SessionRow) -> SessionRecord {
         error_kind: None,
         pr_branch: None,
         stale_since: None,
+        provider: None,
     });
 
     SessionRecord {
@@ -366,6 +371,12 @@ pub fn session_to_row(
             .map(pr_error_kind_str)
             .map(str::to_string),
         pr_stale_since: session.pr.as_ref().and_then(|p| p.stale_since.clone()),
+        pr_provider: session
+            .pr
+            .as_ref()
+            .and_then(|p| p.provider)
+            .map(ForgeProvider::as_str)
+            .map(str::to_string),
         account_id: session.account_id.clone(),
     }
 }

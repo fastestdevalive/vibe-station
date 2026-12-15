@@ -1,9 +1,11 @@
 # Status indicators — the two-axis matrix
 
+[Agent / Coding Guidelines](../AGENTS.md)
+
 > **This file is the single source of truth for session status colour, glyph, and dashboard
 > bucketing.** Any change to `statusColor.ts`, `bucketForRollup`, `StatusDot`, the
 > `--status-*`/`--pr-*` tokens, or the `LifecycleState`/`PrStatus` unions **must** update the
-> matrix below in the same commit. See `AGENTS.md` § Status indicators.
+> matrix below in the same commit. See [Rule: a status change is a two-file change](#rule-a-status-change-is-a-two-file-change).
 
 Background/rationale: `.vibekit/reports/2026-08-16-pr-detection-broken-root-cause-and-fix.md` (decisions D5, D17–D21).
 
@@ -14,7 +16,9 @@ Background/rationale: `.vibekit/reports/2026-08-16-pr-detection-broken-root-caus
 | Axis | Field | Values | Written by |
 |------|-------|--------|-----------|
 | **Lifecycle** — is the agent busy? | `session.lifecycle.state` (`LifecycleState`) | `not_started, working, idle, waiting_for_human, done, exited, drafting` | tmux agents: `rust/vst-lifecycle/src/lifecycle.rs` poller, 1s. Rich Chat: `reconcile_lifecycle_locked` (`rust/vst-agents/src/json_agent_session/lifecycle.rs`). The stale sweeper (`rust/vst-daemon/src/stale/`) *requests* `idle(stale)` — it never writes (see § Stale demotion) |
-| **PR** — what happened to the branch? | `session.pr` (`PrStatus`) | `none, draft, open, merged, closed` | `rust/vst-lifecycle/src/pr_poller.rs`, 30s |
+| **PR** — what happened to the branch? | `session.pr` (`PrStatus`) | `none, draft, open, merged, closed` | `rust/vst-lifecycle/src/pr_poller.rs`, event-driven with a 45 s fallback |
+
+GitLab merge requests (open, draft, merged, and closed — the MR query has no state filter, like GitHub's) populate the same `session.pr` axis as GitHub pull requests, with the same colours and buckets (UI copy may say MR vs PR). A closed draft reads `closed`, not `draft`, on both forges. SSH aliases are resolved before forge classification. Self-managed GitLab hosts need an entry in `VST_GITLAB_ALLOWED_HOSTS` and a matching `host=token` entry in `VST_GITLAB_HOST_TOKENS` (both comma-separated). GitLab.com credentials from `VST_GITLAB_TOKEN`, `GITLAB_TOKEN`, or `glab` apply only to GitLab.com (`altssh.gitlab.com` counts as gitlab.com).
 
 - **Invariant:** each poller writes **only** its own field. Neither ever touches the other's.
   This is what removed the three-writer clobber race — do not reintroduce cross-writes.
@@ -220,23 +224,32 @@ covers every project's branches.
 
 | State | Wire (`session.pr`) | UI cue | Dashboard PR-error chip |
 |---|---|---|---|
-| PR found | `state: open`/`draft`/`merged`/`closed`, `number`, `url`, `prBranch`, no `staleSince` | PR banner / chip | — (not an error) |
+| PR found | `state: open`/`draft`/`merged`/`closed`, `number`, `url`, `prBranch`, `provider` (`github`/`gitlab`, absent on older rows), no `staleSince` | PR banner / chip | — (not an error) |
 | No PR on the branch | `state: none`, no `errorKind`, `prBranch` set | nothing | — |
 | **Stale** (transient failure, last value held) | previous `state`/`number`/`url` kept, `staleSince` set | VCS panel: "PR status may be stale — the last lookup failed" | **no** — informational |
 | **Unavailable** (no account can see the repo) | `state: none`, `errorKind: not_found` | VCS panel: "Repo not visible to configured accounts" | yes |
-| **Signed out** | `state: none`, `errorKind: no_credentials` | VCS panel: "No GitHub credentials — run gh auth login" | yes |
-| Token lacks `repo` scope | `state: none`, `errorKind: auth` | VCS panel: "GitHub token can't access this repo" | yes |
-| **Unsupported host** (GHE-like, permanent) | `state: none`, `errorKind: unsupported` | VCS panel: "Unsupported GitHub host — PR status unavailable" | **no** — permanent, never retried |
+| **Signed out** | `state: none`, `errorKind: no_credentials`, `provider` | VCS panel: "No GitHub credentials — run gh auth login" (GitLab: the `glab` equivalent) | yes — once per forge, naming it |
+| Token lacks `repo` scope (GitHub) | `state: none`, `errorKind: auth` | VCS panel: "GitHub token can't access this repo" | yes |
+| Token rejected or too narrow (GitLab) | `state: none`, `errorKind: auth` | VCS panel: "GitLab token was rejected or can't access this repo" | yes |
+| **Unsupported host** (GHE-like, permanent) | `state: none`, `errorKind: unsupported` | VCS panel: "Unsupported forge host — PR/MR status unavailable" | **no** — permanent, never retried |
 | Transient, no prior value | nothing written | nothing | — |
 
 - A transient failure (`gh` timeout, 5xx, network) **never** writes a failure state over a good
   value and never writes `no_credentials`; it only sets `staleSince`. `no_credentials` requires a
-  clean zero-login credential resolution or every account answering 401.
+  clean zero-login credential resolution or every account answering 401 — except GitLab: a 401
+  against a configured `VST_GITLAB_HOST_TOKENS` token (any host, gitlab.com included) surfaces
+  `errorKind: auth` ("GitLab token rejected or cannot access this repository") instead, and never
+  evicts the public account cache. A refused `GITLAB_TOKEN`/`VST_GITLAB_TOKEN` with no `glab`
+  sign-in is `auth` too. It stays rejected until a probe succeeds (a throttled or failing re-probe
+  does not clear it), and is re-probed at most every 10 minutes (running Doctor probes it at once).
 - `errorKind`/`staleSince` remain **informational**: dot colour and dashboard bucket are unchanged
   (the two-axis matrix above still applies). Only `auth`/`no_credentials`/`not_found` raise the
-  dashboard header chip — `unsupported` and `stale` deliberately do not.
-- `pr_status_equivalent` compares state/number/url/`errorKind`/`prBranch` and *whether* the value is
+  dashboard header chip — `unsupported` and `stale` deliberately do not. The chip counts worktrees
+  for `auth`/`not_found`; `no_credentials` is one item per forge ("sign in to GitLab"). When both
+  apply, the sign-in comes first and the count follows it ("…; check access for 2 worktrees").
+- `pr_status_equivalent` compares state/number/url/`errorKind`/`prBranch`/`provider` and *whether* the value is
   stale — never the free-text `error`, never `checkedAt` — so error-text churn cannot re-broadcast.
+  `provider` is informational: it names the forge and never changes dot colour or bucket.
 
 ## Tokens
 
@@ -425,3 +438,115 @@ Press **Ctrl+Shift+D** in the web UI for the dev state simulator
 stores directly, so no GitHub, no daemon writes, no restart. It sets `prBranch` to the session's
 real worktree branch automatically — otherwise the branch guard filters the PR out and nothing
 renders.
+
+---
+
+## Status indicators — `docs/STATUS-INDICATORS.md` is the source of truth, keep it in sync
+
+**Canonical matrix:** [The matrix](#the-matrix) — every
+lifecycle × PR combination, its dot colour, its glyph, and its dashboard bucket.
+
+### The invariant
+
+Session status is **two orthogonal axes**, never one enum:
+
+| Axis | Field | Written by, exclusively |
+|------|-------|------------------------|
+| Lifecycle (is the agent busy?) | `session.lifecycle.state` | `rust/vst-lifecycle/src/lifecycle.rs`, 1s poll (tmux agents), and `reconcile_lifecycle_locked` (Rich Chat) |
+| PR (what happened to the branch?) | `session.pr` | `rust/vst-lifecycle/src/pr_poller.rs`, event-driven with a 45 s fallback |
+
+Each poller writes **only** its own field. They previously shared one `LifecycleState` slot
+(`needs_review`) with three uncoordinated writers, which raced and silently destroyed the
+"PR created" signal — that is why the axes are split. Do not add a cross-write, and do not
+collapse them back into one enum.
+
+### Rule: a status change is a two-file change
+
+Touching **any** of these means updating `docs/STATUS-INDICATORS.md`'s matrix **in the same commit**:
+
+- `web-ui/src/lib/statusColor.ts` — `resolveStatusClass` / `worktreePrStatus`
+- `web-ui/src/lib/bucketForRollup.ts` — `bucketForRollup`
+- `web-ui/src/components/layout/StatusDot.tsx` — glyphs
+- `web-ui/src/styles/tokens.css` — `--status-*` / `--pr-*` tokens
+- `LifecycleState` (`rust/vst-types`) or `PrStatus` — adding/removing a value
+- `rust/vst-lifecycle/src/pr_poller.rs` — which PR states map to which `pr.state`
+
+A PR that changes behaviour without changing the matrix should be sent back.
+
+### What to watch for
+
+- **JSON (Rich Chat) lifecycle is derived** by `reconcile_lifecycle_locked` (`json_agent_session/lifecycle.rs`)
+  from drain · OOB window · `TaskRegistry::hold()`; the only writer is `write_lifecycle_locked`. Never add a
+  second prompt-less writer; feed a new input into reconcile instead.
+- **The stale sweeper only requests.** `rust/vst-daemon/src/stale/` finds agents `waiting_for_human` for >= 7 days;
+  each lifecycle owner writes `idle(stale)` by compare-and-set (see `docs/STATUS-INDICATORS.md` § Stale demotion).
+- **Colour and bucket deliberately disagree for `done`/`exited`** — the dot keeps the PR colour
+  (blue/green) so you can see the branch landed, but the card stays in **Finished**, because
+  `done` is an explicit manual user action. This is intentional; don't "fix" it into agreement.
+- **`idle` buckets to its own Idle column, not Finished** — an idle session is open work, not done.
+  Idle and `waiting_for_human` are separate dashboard columns (**Idle** vs **Needs you**), not one
+  mixed "Waiting" column — mixing them read as a bug (idle sat under "Waiting" with a neutral dot
+  and no red `!`). Both are shown by default; only Finished hides behind the toggle.
+- **The dashboard is per-session for LIFECYCLE, per-worktree for PR** (Phase 6, PR resolution
+  corrected by BLOCKING-2) — every non-archived agent session gets its own card, bucketed by its
+  own lifecycle status. The daemon (`pr_poller.rs`) writes `session.pr` **only** to a worktree's
+  `isMain` session — nothing else ever writes it — so PR colour/bucket is resolved once per
+  worktree (`worktreePrStatus()`, off the `isMain` session, branch-guarded) and the UI fans that
+  single value out to every non-archived agent session card of that worktree; the daemon never
+  writes `pr` to more than one session (that would reintroduce write amplification — one write, N
+  reads is the shape). The sidebar's worktree rows roll up per worktree via
+  `worktreeRolledUpStatus()`/`worktreePrStatus()` (unchanged). The canvas tile border and agent
+  pane border are per-session for lifecycle (each reads its own `session.state`) but per-worktree
+  for PR, same as the dashboard (via `worktreePrStatus()`, branch-guarded against the tile's/pane's
+  own worktree) — none of these surfaces ever read a sibling session's own `session.pr` directly.
+  See `docs/STATUS-INDICATORS.md` § Per-session vs per-worktree.
+- **`working` beats PR; PR beats `waiting_for_human`.** The second one is easy to get backwards:
+  an agent idles at its prompt right after opening a PR, so if red won you would almost never
+  see blue — which was the original bug's symptom all over again.
+- **Never render a PR colour without checking `pr.prBranch === worktree.branch`.** The PR is a
+  property of the branch, not the worktree; after a branch switch a stale PR must colour nothing.
+- **`draft` and `closed` are informational only** — they never drive colour or bucket.
+- **No bare hexes.** Status colours are per-theme tokens in `tokens.css`; a single hex fails
+  light-mode contrast. Non-colour cues (`spawning` dashed, `exited` dimmed) must survive recolours.
+- **Testing:** Ctrl+Shift+D opens the dev state simulator, which drives both axes with no daemon.
+  Prefer it over injecting SQLite rows — a container restart kills tmux, the lifecycle poller
+  then marks every session `exited`, and `exited` is terminal, so injected states never recover.
+
+### Terminal dock and reaping
+
+- **Exited plain terminals are deleted, agents are not.** `rust/vst-routes/src/terminal_reaper.rs` (started from
+  `run.rs`) deletes a `type == Terminal` session once it is `exited` (boot sweep + `SessionState` events) via the
+  normal `delete_session` path; exited *agents* stay resumable. The poller / `worktree_done` / `recover.rs` remain
+  the only writers of the state. An open terminal dock always has ≥1 terminal: `TabsStrip` (keyed off
+  `terminalDockVisible` — the dock's content stays mounted while hidden) creates one (`onlyIfNone`) when the dock is
+  open and empty, and CLOSES the dock when it empties while open — never re-create in place, or an
+  instantly-dying shell loops create → exit → reap → create. A hidden dock creates nothing.
+
+---
+
+## Session status in a pane — always `sessionStates[id] ?? session.state`, never `session.lifecycleState`
+
+**Files:** `web-ui/src/components/layout/TerminalPane.tsx` · `ChatPane.tsx` · `LeftSidebar.tsx` · `DashboardPanel.tsx` · `SubagentRow.tsx` · `TabsStrip.tsx` · `useServerSync.ts`
+
+### The invariant
+
+A session's lifecycle status is readable from **two** places on the client, and they are not interchangeable:
+
+- `useWorkspaceStore.sessionStates` holds the live value. `useServerSync.ts` updates it from `session:state`, `session:exited`, `session:resumed` and `session:error` with reason `gone`. A `gone` error during `not_started` or an error classified as transient leaves state alone. `syncSessionsFromApi` reseeds the map on reconnect.
+- The same live handlers patch `Session.state` through `useServerStore.applySessionUpdated`. The initial REST fetch supplies `Session.lifecycleState`, which stays frozen for the rest of the page session.
+
+Any pane/row that shows a status-dependent placeholder ("Starting…", a draft badge, a colored dot) must resolve state as **`sessionStates[id] ?? session.state`** — the live map first, the session record's `.state` as fallback for a session the map has no entry for yet (a session this client only just learned about). Never read `.lifecycleState` for anything live-updating; it is a one-shot initial value, not a status field.
+
+This was violated three separate times in the same feature (the instant-draft-agent flow), each with a different symptom, before all three were normalized to the rule above:
+
+1. `TerminalPane.tsx` read `sessionStates[id]` with **no fallback at all**. A freshly-promoted draft has no entry in that map yet, so `lifecycleState` was `undefined`, which made BOTH `mountTerminal` and `showSpawningOverlay` false — no xterm mounted, no "Starting…" either, just a silent empty box until a reload repopulated the map from REST.
+2. `ChatPane.tsx`'s spawning guard read `session.lifecycleState` — frozen forever at `"drafting"`/`undefined` for any session created this page-session, so the guard could never fire; a Rich Chat agent showed its empty "Start chatting" view for the entire spawn window.
+3. (Historical — fixed by deriving tabs from `useServerStore`.) `TabsStrip.tsx` kept its own REST-fetched `localSessions` copy (worktree-scoped tabs are NOT rendered off the global store) and its WS `session:updated` handler patched `name`/`channel`/`isMain`/etc but never `.state` — and there were no handlers at all for `session:state`/`session:exited`/`session:resumed`. A tab's "Draft" badge (`s.state === "drafting"`) stuck forever after Start, even though the session was long since running, until a hard refresh forced a fresh `listSessions()` fetch.
+
+In all three cases the left sidebar (`LeftSidebar.tsx`, `DashboardPanel.tsx`, `SubagentRow.tsx`) showed the correct status the whole time — it has always used the `sessionStates[id] ?? s.state` resolution — which is the fastest way to tell "is this a live-state-resolution bug" apart from "is the session actually stuck": if the sidebar shows it correctly and a specific pane/row doesn't, suspect this pattern first.
+
+### What to watch for
+
+- **New status-driven UI:** resolve state via `sessionStates[id] ?? session.state`, matching the sidebar. Do not introduce a fourth divergent resolution.
+- **A component with its OWN fetched copy of sessions** (avoid this; `TabsStrip.tsx` no longer has one) needs its OWN WS reconciliation for `.state`/`session:exited`/`session:resumed` — subscribing only to `session:updated` is not enough, since that event never carries `.state` at all (state changes have dedicated events).
+- **`.lifecycleState` is not a live field.** Grep for `.lifecycleState` before adding a new read of it — every existing one is either the same intentional one-shot idempotency use `AgentPaneSlot.tsx` documents at its `session.state` comment, or a bug waiting to be found.

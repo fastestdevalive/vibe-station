@@ -491,7 +491,7 @@ const TOOLS = [
   { name: "Grep" },
 ];
 const PRS = {
-  // main-session id -> PR (prBranch must equal the worktree's branch, see AGENTS.md "Status indicators")
+  // main-session id -> PR (prBranch must equal the worktree's branch, see docs/STATUS-INDICATORS.md)
   "napi-1-m": { state: "open", number: 142, branch: "feat/auth-middleware" },
   "atls-2-m": { state: "open", number: 57, branch: "refactor/component-library" },
   "frge-2-m": { state: "merged", number: 31, branch: "docs/api-reference" },

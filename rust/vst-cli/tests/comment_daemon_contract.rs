@@ -2,7 +2,7 @@
 //!
 //! The mock daemon mounts every route under `/api/...` (only `/health` stays at
 //! root), exactly like the real `.nest("/api", api)` -- an unprefixed mock route
-//! would pass while encoding the wrong convention (AGENTS.md "CLI").
+//! would pass while encoding the wrong convention (docs/API-CONTRACT.md "CLI").
 //!
 //! The CLI reads `VST_DAEMON_URL`/`VST_WORKTREE`/`VST_PROJECT`, which are
 //! process-global, so every test that sets them holds `ENV_LOCK`.

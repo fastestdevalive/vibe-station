@@ -1200,7 +1200,7 @@ export function createMockApi(seed: MockSeed = {}) {
       emit({ type: "session:updated", sessionId: id, name: s.name, channel: s.channel, draftConfig: cfg });
       // Mirror the daemon: a draft that already lives in a worktree (entryPoint
       // "tab" / existing worktree) returns its `worktreeId` so the caller lands
-      // on `/worktree/:id` (AGENTS.md "Draft promotion" invariant), and the
+      // on `/worktree/:id` (docs/API-CONTRACT.md "Draft promotion" invariant), and the
       // lifecycle leaves "drafting" via a `session:state` broadcast — without
       // it the store copy stays "drafting" and the composer re-renders.
       emit({ type: "session:state", sessionId: id, state: "not_started" });
@@ -2147,6 +2147,31 @@ export function createMockApi(seed: MockSeed = {}) {
               { os: "any", command: "bun install -g @oh-my-pi/pi-coding-agent" },
             ],
             docsUrl: "https://github.com/can1357/oh-my-pi",
+            action: null,
+          },
+        },
+        {
+          id: "grok",
+          defaultModel: "",
+          supportsJson: true,
+          supportsTerminalDelivery: false,
+          supportsTerminalComments: false,
+          importsNativeHistory: true,
+          supportsJsonToTerminalResume: true,
+          detected: false,
+          starterBundleNames: ["Grok Build"],
+          usingFallbackOnly: false,
+          defaultChannel: "json",
+          defaultChannelOverridden: false,
+          // Mirrors `plugin-grok` in rust/vst-types/src/rest/doctor_hints.rs.
+          installHint: {
+            title: null,
+            why: "Optional agent CLI for Grok Build agents.",
+            commands: [
+              { os: "any", command: "curl -fsSL https://x.ai/cli/install.sh | bash" },
+              { os: "windows", command: "irm https://x.ai/cli/install.ps1 | iex" },
+            ],
+            docsUrl: null,
             action: null,
           },
         },

@@ -64,7 +64,7 @@ export interface UseVisibleWorktreesArgs {
  * project is expanded.
  *
  * Worktrees/sessions come from `useServerStore` — the single source of server
- * truth (AGENTS.md) — so no caller keeps a second filtered copy.
+ * truth (docs/ARCHITECTURE.md) — so no caller keeps a second filtered copy.
  */
 export function useVisibleWorktrees({
   projects,

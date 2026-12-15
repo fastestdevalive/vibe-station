@@ -6,7 +6,7 @@
 //! --output-format json`), parse the `command.data.groups[].buckets[]` JSON,
 //! and never read the TSV `response` string (Decision 1).
 //!
-//! Boundaries (AGENTS.md § Vendors / System Boundaries): never reads tokens,
+//! Boundaries (docs/ARCHITECTURE.md § Data flow & contracts): never reads tokens,
 //! credential files or user config; never panics; bounded by [`PROBE_TIMEOUT`];
 //! every failure is folded into `LimitsResult.status`. The `/usage` JSON shape
 //! is vendor-unstable, so the parser is deliberately tolerant

@@ -1,9 +1,11 @@
 import { fireEvent, render, screen, waitFor, act } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { createMockApi } from "@/api/mock";
 import { FileTreeSidebar } from "./FileTreeSidebar";
 import { useWorkspaceStore } from "@/hooks/useStore";
+import { useServerStore } from "@/hooks/useServerStore";
+import type { Project, Worktree } from "@/api/types";
 import { makeComment } from "@/components/comments/testFixtures";
 import { useCommentStore } from "@/components/comments/useCommentStore";
 import { useDetailsStore } from "@/components/details/detailsStore";
@@ -220,7 +222,7 @@ describe("FileTreeSidebar", () => {
 
       await pickScope(user, "vs main");
       await waitFor(() => {
-        expect(spy).toHaveBeenCalledWith("wt-1", "branch", undefined, "worktree");
+        expect(spy).toHaveBeenCalledWith("wt-1", "branch", undefined, "worktree", undefined, "base");
       });
     });
 
@@ -245,6 +247,97 @@ describe("FileTreeSidebar", () => {
       await waitFor(() => expect(screen.getByRole("button", { name: "Changes view off" })).toBeInTheDocument());
       expect(useWorkspaceStore.getState().treeScopeByWorktree["wt-1"]).toBe("branch");
       expect(scopeTrigger()).toHaveTextContent("vs main");
+    });
+  });
+
+  describe("compare against the default branch", () => {
+    const stacked = (baseBranch: string) =>
+      useServerStore.setState({
+        projects: [{ id: "p", defaultBranch: "main" } as Project],
+        worktrees: [{ id: "wt-1", projectId: "p", baseBranch } as Worktree],
+        loaded: true,
+      });
+    const scopeTrigger = () => screen.getByRole("button", { name: "Compare against" });
+    const entries = () => screen.getAllByRole("menuitemradio").map((el) => el.textContent);
+    async function pick(user: ReturnType<typeof userEvent.setup>, name: string) {
+      await user.click(scopeTrigger());
+      await user.click(screen.getByRole("menuitemradio", { name }));
+    }
+
+    beforeEach(() => useWorkspaceStore.setState({ compareBaseByWorktree: {} }));
+    afterEach(() => useServerStore.setState({ projects: [], worktrees: [], loaded: false }));
+
+    it.each([
+      ["feature-a", ["vs HEAD", "vs feature-a", "vs main"]],
+      ["main", ["vs HEAD", "vs main"]],
+      ["origin/main", ["vs HEAD", "vs origin/main"]],
+    ])("base %s offers %j", async (baseBranch, expected) => {
+      stacked(baseBranch);
+      const user = userEvent.setup();
+      render(<FileTreeSidebar api={api} />);
+      await user.click(scopeTrigger());
+      expect(entries()).toEqual(expected);
+    });
+
+    it("'vs main' asks for the default base; switching back to the base branch does not", async () => {
+      stacked("feature-a");
+      const spy = vi.spyOn(api, "listChangedPaths");
+      const user = userEvent.setup();
+      render(<FileTreeSidebar api={api} />);
+      await screen.findByText("README.md");
+
+      await pick(user, "vs main");
+      await waitFor(() =>
+        expect(spy).toHaveBeenLastCalledWith("wt-1", "branch", undefined, "worktree", undefined, "default"),
+      );
+      expect(scopeTrigger()).toHaveTextContent("vs main");
+
+      await pick(user, "vs feature-a");
+      await waitFor(() =>
+        expect(spy).toHaveBeenLastCalledWith("wt-1", "branch", undefined, "worktree", undefined, "base"),
+      );
+      spy.mockRestore();
+    });
+
+    it("a persisted 'default' with no such option reads as the base branch", async () => {
+      stacked("main");
+      useWorkspaceStore.setState({
+        compareBaseByWorktree: { "wt-1": "default" },
+        treeScopeByWorktree: { "wt-1": "branch" },
+      });
+      const spy = vi.spyOn(api, "listChangedPaths");
+      spy.mockClear();
+      render(<FileTreeSidebar api={api} />);
+      await waitFor(() =>
+        expect(spy).toHaveBeenCalledWith("wt-1", "branch", undefined, "worktree", undefined, "base"),
+      );
+      spy.mockRestore();
+    });
+
+    it("a persisted 'default' is trusted until the server store loads: no 'base' request before or after", async () => {
+      useWorkspaceStore.setState({
+        compareBaseByWorktree: { "wt-1": "default" },
+        treeScopeByWorktree: { "wt-1": "branch" },
+      });
+      const spy = vi.spyOn(api, "listChangedPaths");
+      spy.mockClear();
+      const branchBases = () => (spy.mock.calls as unknown[][]).filter((c) => c[1] === "branch").map((c) => c[5]);
+      render(<FileTreeSidebar api={api} />);
+      await waitFor(() => expect(branchBases()[0]).toBe("default"));
+      // No worktree yet, so the label is the base entry's fallback name, not "vs HEAD".
+      expect(scopeTrigger()).toHaveTextContent("vs main");
+
+      act(() =>
+        useServerStore.getState().replaceAll({
+          projects: [{ id: "p", defaultBranch: "main" } as Project],
+          worktrees: [{ id: "wt-1", projectId: "p", baseBranch: "feature-a" } as Worktree],
+          sessions: [],
+        }),
+      );
+      await screen.findByText("README.md");
+      expect(scopeTrigger()).toHaveTextContent("vs main");
+      expect(branchBases()).not.toContain("base");
+      spy.mockRestore();
     });
   });
 

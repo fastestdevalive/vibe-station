@@ -3,7 +3,7 @@
 //! the plugins, not `vst-proc`).
 //!
 //! The trait is the single extension point for CLI-specific behaviour
-//! (`AGENTS.md` § Agent plugin): every behaviour that differs between
+//! (`docs/PLUGINS.md` § Agent plugin): every behaviour that differs between
 //! `claude`, `cursor`, `opencode` and `agy` is a method on this trait, never
 //! an `if/else` on a `CliId` in calling code (Gotcha #2). Calling code
 //! resolves the plugin once via [`crate::registry::resolve_plugin`] and then
@@ -23,7 +23,7 @@
 
 use std::collections::BTreeMap;
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
 
@@ -200,7 +200,7 @@ pub type OnPromptDispatched = Arc<dyn Fn() + Send + Sync>;
 
 /// The lazy create-or-return callback for this session's ONE persistent
 /// `AcpConnection`. The plugin builds the launch spec (argv/env — CLI-specific,
-/// AGENTS.md § Agent plugin) and an optional per-CLI `enrich` hook; the core
+/// docs/PLUGINS.md § Agent plugin) and an optional per-CLI `enrich` hook; the core
 /// (`JsonAgentSession`) owns caching, `initialize`, `session/new`-or-`load`,
 /// and disposal. Only present for plugins that call it.
 ///
@@ -256,11 +256,63 @@ pub fn prompt_verification_needle(session_id: &str) -> String {
 /// Implementations move owned data into their futures, so a `'static` bound is
 /// sound (no method returns a future borrowing `&self`).
 pub type AsyncResult<T> = Pin<Box<dyn Future<Output = T> + Send>>;
+
+/// A provider-reported context occupancy, independent of billed turn usage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ContextSnapshot {
+    pub used: i64,
+    pub capacity: i64,
+}
+
+/// Optional ACP request and pure parser for a provider's context occupancy.
+#[derive(Clone, Copy)]
+pub struct AcpContextProbe {
+    pub method: &'static str,
+    pub parse: fn(&serde_json::Value) -> Option<ContextSnapshot>,
+}
+
+/// A task the agent says it moved to the background, as its vendor
+/// notification names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BackgroundedTask<'a> {
+    /// The agent's task id: a `terminal/create` id when the agent uses one,
+    /// otherwise its own id (grok: the tool-call id).
+    pub task_id: &'a str,
+    /// The command the task runs, for when `task_id` names no terminal.
+    pub command: Option<&'a str>,
+    /// Its working directory, if the notification says.
+    pub cwd: Option<&'a str>,
+}
+
+/// How a CLI says which of its host terminals now run in the background
+/// (`AgentPlugin::acp_backgrounded_terminal`). Both functions are pure.
+#[derive(Clone, Copy)]
+pub struct AcpBackgroundedTerminal {
+    /// Reads one vendor ACP ext notification `(method, params)`.
+    pub read: for<'a> fn(&str, &'a serde_json::Value) -> Option<BackgroundedTask<'a>>,
+    /// Whether a `terminal/create` `(command, args)` ran exactly
+    /// [`BackgroundedTask::command`]. Used only when the task id names no
+    /// terminal; when it is not sure, it must say `false`.
+    pub ran: fn(&str, &[String], &str) -> bool,
+}
+
 /// The agent-plugin extension point (`AgentPlugin` in `spawn.ts`).
 ///
 /// Implementations are stateless singletons; `resolve_plugin` returns a fresh
 /// boxed instance per call, matching the TS `createXPlugin()` factories.
 pub trait AgentPlugin: Send + Sync {
+    fn acp_context_probe(&self) -> Option<AcpContextProbe> {
+        None
+    }
+    /// For a CLI that keeps a `terminal/wait_for_exit` pending on its
+    /// background commands: how it says which terminals those are, so Stop
+    /// (which kills the waited-on commands) spares them. A terminal is spared
+    /// when the task id names it, or else when it is the only live terminal
+    /// that `ran` the task's command; with none or several, nothing is spared
+    /// (a foreground command must not outlive Stop). Default: `None`.
+    fn acp_backgrounded_terminal(&self) -> Option<AcpBackgroundedTerminal> {
+        None
+    }
     fn name(&self) -> &str;
     /// Default model id for the UI when creating modes for this CLI.
     fn default_model(&self) -> &str;
@@ -281,6 +333,10 @@ pub trait AgentPlugin: Send + Sync {
     /// Extra env vars for the process.
     fn get_environment(&self, cfg: &LaunchConfig) -> BTreeMap<String, String>;
     fn get_ready_signal(&self) -> ReadySignal;
+    /// Optional readiness probe for sending the initial Terminal prompt.
+    fn terminal_launch_readiness(&self) -> Option<fn(&PaneSnapshot) -> TerminalReadiness> {
+        None
+    }
     fn compose_launch_prompt(&self, input: ComposePromptInput) -> ComposePromptResult;
 
     /// This CLI's hardwired base default execution channel, used when no
@@ -633,7 +689,7 @@ pub trait AgentPlugin: Send + Sync {
     /// backfilled into Rich Chat on a tty→json toggle (Decision 1).
     ///
     /// Default `None` ⇒ toggle reports `historyImported: false` and the UI warns.
-    /// Every harness SHOULD override once its store is readable (AGENTS.md:
+    /// Every harness SHOULD override once its store is readable (docs/PLUGINS.md:
     /// importing history is preferred). See `native_history_importer::NativeHistoryImporter`.
     fn native_history_importer(&self) -> Option<&'static dyn NativeHistoryImporter> {
         None
@@ -657,9 +713,19 @@ pub trait AgentPlugin: Send + Sync {
 
     /// Optional extension metadata payload passed in `session/new` and `session/load`.
     /// Enables plugins (e.g. Claude) to pass CLI-specific options (model, betas, etc.)
-    /// without calling code inspecting CLI IDs (AGENTS.md Plugin Invariant).
+    /// without calling code inspecting CLI IDs (docs/PLUGINS.md Plugin Invariant).
     fn acp_meta(&self, _model: &str) -> Option<serde_json::Value> {
         None
+    }
+
+    /// Session-scoped metadata for each establish round, including retries.
+    fn acp_session_meta(
+        &self,
+        model: &str,
+        _system_prompt_file: &Path,
+    ) -> AsyncResult<Option<serde_json::Value>> {
+        let meta = self.acp_meta(model);
+        Box::pin(async move { meta })
     }
 
     /// Turn one vendor ACP extension notification (any method other than
@@ -689,6 +755,20 @@ pub trait AgentPlugin: Send + Sync {
     /// model. Default: none.
     fn acp_model_env(&self, _model: &str) -> BTreeMap<String, String> {
         BTreeMap::new()
+    }
+
+    /// Why the daemon's own environment keeps the launch env from carrying a
+    /// session's model (and effort) to this CLI, or `None` when nothing stands
+    /// in the way. grok: `GROK_CONFIG_PATH` is set without a valid
+    /// `GROK_CONFIG`, so the model overlay is left out to keep the user's file
+    /// in force; Terminal sessions lose the model, Rich Chat still sets it
+    /// over ACP, and the text says both. Shown as a Rich Chat Status row when a
+    /// connection for a session with a model starts, and as a warning in
+    /// `/api/doctor` (Settings → Doctor), which covers Terminal; the CLI
+    /// `vst doctor` does not list it. Never edits the user's config. Default:
+    /// `None`.
+    fn launch_env_warning(&self) -> Option<String> {
+        None
     }
 
     /// `true` when `list_models()` is the live, authoritative model list (the
@@ -733,14 +813,15 @@ pub trait AgentPlugin: Send + Sync {
     }
 
     /// Extra `(config_id, value)` pairs applied via `session/set_config_option`
-    /// right after the ACP session is created/loaded, before any prompt. Best
+    /// after the ACP session is created/loaded and its model set, before any
+    /// prompt. `model` is the model the connection is set up for. Best
     /// effort: a failure is logged and ignored. Unlike
     /// `acp_initial_config_option` these are never compared or retried.
     ///
     /// For adapters whose default session mode is a sandboxed/approval-gated
     /// one and must be switched to match vst's unattended-agent model (e.g.
     /// codex-acp's `mode` = `agent-full-access`). Default: none.
-    fn acp_session_config_options(&self) -> Vec<(String, String)> {
+    fn acp_session_config_options(&self, _model: &str) -> Vec<(String, String)> {
         Vec::new()
     }
 

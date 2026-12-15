@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { api } from "@/api";
-import type { DiffScope, FileScope, Session, SessionState } from "@/api/types";
+import type { DiffScope, FileScope, Session, SessionState, CompareBase } from "@/api/types";
 import type { LspFailure } from "@/lib/lspApi";
 import { findLeafId, insertPane, removePane, type LayoutNode } from "@/lib/tiling";
 import { pickFirstDirectAgent, pickNextDirectAgent, pickWorktreeAgent, projectTabIds } from "@/lib/sessionVisibility";
@@ -351,6 +351,8 @@ export interface WorkspaceState {
    *  never flips the "Changes" flat-list / full-diff-preview mode on; that
    *  mode is controlled exclusively by the "Changes" toggle. */
   treeScopeByWorktree: Record<string, "local" | "branch">;
+  /** Which fork point the Files tool's `branch` views use (persisted). Read it through `useFilesCompareBase`. */
+  compareBaseByWorktree: Record<string, CompareBase>;
   /** Which left-pane mode the Files tool shows per worktree/direct-context:
    *  "tree" (default), "search", "references", "outline" or "artifacts". Keyed by the same resolved context id as
    *  `layoutKey` (activeWorktreeId ?? activeDirectContextId) — NOT a bare
@@ -505,6 +507,7 @@ export interface WorkspaceState {
   /** Session-only inline/side-by-side diff layout preference (Decision 1). */
   setDiffLayoutMode: (mode: "inline" | "side-by-side") => void;
   setTreeScopeForWorktree: (worktreeId: string, scope: "local" | "branch") => void;
+  setCompareBaseForWorktree: (worktreeId: string, compareBase: CompareBase) => void;
   /** Set the Files tool's left-pane mode for the given resolved context id. */
   setFilesLeftPaneMode: (worktreeId: string, mode: FilesLeftPaneMode) => void;
   /** Close the files left pane: hide the tree and leave references mode (see
@@ -907,6 +910,7 @@ const initial = {
   diffScopeByWorktree: {} as Record<string, DiffScope>,
   diffLayoutMode: "inline" as "inline" | "side-by-side",
   treeScopeByWorktree: {} as Record<string, "local" | "branch">,
+  compareBaseByWorktree: {} as Record<string, CompareBase>,
   filesLeftPaneMode: {} as Record<string, FilesLeftPaneMode>,
   filesLeftPaneWidthByWorktree: {} as Record<string, number>,
   filesLeftPaneHeightByWorktree: {} as Record<string, number>,
@@ -1755,6 +1759,10 @@ export const useWorkspaceStore = create<WorkspaceState>()(
           set((s) => ({
             treeScopeByWorktree: { ...s.treeScopeByWorktree, [worktreeId]: scope },
           })),
+        setCompareBaseForWorktree: (worktreeId, compareBase) =>
+          set((s) => ({
+            compareBaseByWorktree: { ...s.compareBaseByWorktree, [worktreeId]: compareBase },
+          })),
         closeFilesLeftPane: (worktreeId) =>
           set((s) => {
             const mode = s.filesLeftPaneMode[worktreeId] ?? "tree";
@@ -2531,6 +2539,7 @@ export const useWorkspaceStore = create<WorkspaceState>()(
         lastTerminalByWorktree: s.lastTerminalByWorktree,
         diffScopeByWorktree: s.diffScopeByWorktree,
         treeScopeByWorktree: s.treeScopeByWorktree,
+        compareBaseByWorktree: s.compareBaseByWorktree,
         filesLeftPaneMode: s.filesLeftPaneMode,
         filesLeftPaneWidthByWorktree: s.filesLeftPaneWidthByWorktree,
         filesLeftPaneHeightByWorktree: s.filesLeftPaneHeightByWorktree,

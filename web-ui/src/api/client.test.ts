@@ -1302,3 +1302,34 @@ describe("Accounts client methods (B1.T4)", () => {
     expect(isAccountError(new Error("label_taken"), "label_taken")).toBe(false);
   });
 });
+
+describe("compare base query", () => {
+  it("sends base=default only when asked, and only for branch views", async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => ({
+      ok: true,
+      status: 200,
+      text: async () => "",
+      json: async () => ({ commits: [], submodules: [], added: [], deleted: [], modified: [] }),
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+    const api = createClientApi();
+    const lastUrl = () => String(fetchMock.mock.lastCall?.[0]);
+    const calls: Array<(base?: "base" | "default") => Promise<unknown>> = [
+      (b) => api.getDiff("wt-1", "a.ts", "branch", undefined, "worktree", undefined, b),
+      (b) => api.listChangedPaths("wt-1", "branch", undefined, "worktree", undefined, b),
+      (b) => api.getGutter("wt-1", "a.ts", undefined, "worktree", "branch", b),
+      (b) => api.listCommits("wt-1", 50, "worktree", undefined, b),
+      (b) => api.listSubmodules("wt-1", "worktree", b),
+    ];
+    for (const call of calls) {
+      await call("default");
+      expect(lastUrl()).toContain("base=default");
+      await call("base");
+      expect(lastUrl()).not.toContain("base=");
+      await call();
+      expect(lastUrl()).not.toContain("base=");
+    }
+    await api.listChangedPaths("wt-1", "local", undefined, "worktree", undefined, "default");
+    expect(lastUrl()).not.toContain("base=");
+  });
+});

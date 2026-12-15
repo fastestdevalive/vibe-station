@@ -687,7 +687,7 @@ describe("Workspace project workspace (Phase 4)", () => {
     });
 
     // The shared `tools:<projectId>` pane and the terminal dock's TerminalPane
-    // must NOT have remounted across the switches (AGENTS.md invariant).
+    // must NOT have remounted across the switches (docs/agent-guide/workspace-layout.md invariant).
     expect(toolPanelMounts).toBe(0);
     expect(terminalPaneMounts[term.id] ?? 0).toBe(dockBaseline);
   });

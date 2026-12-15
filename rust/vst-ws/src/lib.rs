@@ -25,7 +25,7 @@
 //! ping frames, buffered-amount accounting) is plugged in via the [`WsSink`]
 //! trait and wired together in `vst-daemon`.
 //!
-//! ## Concurrency invariant (Gotcha #1 / AGENTS.md § WebSocket)
+//! ## Concurrency invariant (Gotcha #1 / docs/agent-guide/terminal-runtime.md § WebSocket)
 //!
 //! `session:open` and `session:close` for the same `(connection, sessionId)`
 //! MUST be serialized, via [`WsConnection::with_session_lock`] — a **per-key**

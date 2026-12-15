@@ -47,7 +47,7 @@ pub const DEFAULT_STUCK_TURN_IDLE_MS: u64 = 10 * 60 * 1000;
 pub const DEFAULT_STUCK_TURN_CANCEL_GRACE_MS: u64 = 45 * 1000;
 
 /// Per-plugin parameterization of the shared [`run_turn_acp`]. This is where
-/// every CLI-specific fact lives (AGENTS.md § Agent plugin), so the shared
+/// every CLI-specific fact lives (docs/PLUGINS.md § Agent plugin), so the shared
 /// function never inspects a CLI id.
 pub struct RunTurnAcpParams {
     /// The `provider` stamped on every normalized event this turn yields.
@@ -298,6 +298,7 @@ fn provider_name(p: NormalizedEventProvider) -> &'static str {
         NormalizedEventProvider::Codex => "codex",
         NormalizedEventProvider::Pi => "pi",
         NormalizedEventProvider::Omp => "omp",
+        NormalizedEventProvider::Grok => "grok",
     }
 }
 

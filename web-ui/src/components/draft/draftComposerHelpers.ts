@@ -1,5 +1,24 @@
 import type { Project } from "@/api/types";
-import { ApiError } from "@/api/errors";
+import { ApiError, parseErrorBody } from "@/api/errors";
+
+/**
+ * One box for every field in the draft's rows. Inline because `ui/Input` sets its
+ * own padding and width inline; font size and focus live in DraftComposer.css.
+ */
+export const DRAFT_FIELD_STYLE = {
+  width: "var(--draft-field-w)",
+  maxWidth: "100%",
+  height: "var(--h-md)",
+  padding: "0 var(--space-2)",
+} as const;
+
+/** A `ui/Select` in its `.draft-select` wrapper, which draws the chevron. */
+export const DRAFT_SELECT_STYLE = {
+  ...DRAFT_FIELD_STYLE,
+  width: "100%",
+  appearance: "none",
+  padding: "0 calc(var(--space-2) + 18px) 0 var(--space-2)",
+} as const;
 
 /** How the "Project" combobox has been resolved. */
 export type Mode_ = "search" | "create" | "add-path" | "existing";
@@ -73,6 +92,28 @@ export function validateProjectName(trimmed: string): string | null {
   return null;
 }
 
+/** Mirrors `vst-git`'s `slugify`, which derives a project's id from its name. */
+function projectSlug(name: string): string {
+  const slug = name
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9.]+/g, "-")
+    .replace(/^[-.]+|[-.]+$/g, "")
+    .slice(0, 64);
+  // The daemon's fallback for a name with no letters or digits.
+  return slug || "project";
+}
+
+/**
+ * The daemon keys a project by its slugified name, so a second project with the
+ * same name is refused at create time. Say so before Start instead.
+ */
+export function takenProjectName(trimmed: string, projects: Project[]): string | null {
+  const needle = projectSlug(trimmed);
+  const taken = projects.some((p) => p.id === needle || projectSlug(p.name) === needle);
+  return taken ? `A project named "${trimmed}" already exists.` : null;
+}
+
 /**
  * Mirrors daemon `branchValidator.ts` rules for fast inline feedback. When the
  * effective base branch is known (create → always "main"; existing → the
@@ -113,7 +154,11 @@ export function uniqueBranchName(base: string, existing: string[]): string {
 }
 
 export function errorMessage(err: unknown, fallback: string): string {
-  if (err instanceof ApiError) return err.message || fallback;
+  if (err instanceof ApiError) {
+    // The message may be the raw `{ "error": "…" }` body; show only its text.
+    const { message, fields } = parseErrorBody(err.message, fallback);
+    return typeof fields.error === "string" && typeof fields.message !== "string" ? fields.error : message;
+  }
   if (err instanceof Error) return err.message;
   return String(err);
 }

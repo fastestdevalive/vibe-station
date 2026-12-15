@@ -195,7 +195,9 @@ async fn t6_detach_removes_only_subscriber_pty_stays_alive() {
     handle.kill();
 }
 
-// --- Gotcha #6 regression scenarios (AGENTS.md § Terminal / § WebSocket) ---
+// --- Gotcha #6 regression scenarios ---
+// (docs/agent-guide/workspace-layout.md § Terminal,
+//  docs/agent-guide/terminal-runtime.md § WebSocket)
 
 #[tokio::test]
 async fn detach_then_reattach_does_not_leave_a_lingering_writer() {

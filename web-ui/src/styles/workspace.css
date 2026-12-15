@@ -3194,7 +3194,7 @@
    bottom (round-2 Bug 4): the bar is the one place LSP/branch status lives,
    so it must stay visible while the agent / terminal / tools pane is
    fullscreen. Only the bottom inset changes — the pane keeps its tree
-   position (never remount TerminalPane, see AGENTS.md). */
+   position (never remount TerminalPane, see docs/agent-guide/workspace-layout.md). */
 .pane-viewport-fullscreen {
   position: fixed;
   inset: 0 0 var(--global-status-bar-h, 24px) 0;

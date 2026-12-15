@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ApiInstance } from "@/api";
-import type { CommitLogEntry, FileScope } from "@/api/types";
+import type { CommitLogEntry, CompareBase, FileScope } from "@/api/types";
 
 /** Commits fetched and shown per page — an initial load, and each "Load more" click. */
 const PAGE_SIZE = 50;
@@ -42,6 +42,7 @@ export function useSubmoduleCommits(
   worktreeId: string,
   scope: FileScope = "worktree",
   uninitializedPaths: Set<string>,
+  compareBase: CompareBase = "base",
 ) {
   const [byPath, setByPath] = useState<Record<string, SubmoduleCommitState>>({});
   // Read the latest state from callbacks without re-creating them every render.
@@ -54,13 +55,13 @@ export function useSubmoduleCommits(
   const generation = useRef(0);
   useEffect(() => {
     generation.current += 1;
-  }, [api, worktreeId, scope]);
+  }, [api, worktreeId, scope, compareBase]);
 
   const loadFor = useCallback(
     (path: string, limit: number, mode: "initial" | "more") => {
       const gen = generation.current;
       return api
-        .listCommits(worktreeId, limit + 1, scope, path)
+        .listCommits(worktreeId, limit + 1, scope, path, compareBase)
         .then((list) => {
           if (gen !== generation.current) return;
           setByPath((prev) => ({
@@ -88,8 +89,24 @@ export function useSubmoduleCommits(
           }));
         });
     },
-    [api, worktreeId, scope],
+    [api, worktreeId, scope, compareBase],
   );
+
+  // A compare-base switch invalidates every fetched log: expanded rows refetch, collapsed ones are forgotten.
+  // A worktree/scope switch is left to `reset()`.
+  const seenContext = useRef({ worktreeId, scope, compareBase });
+  useEffect(() => {
+    const prev = seenContext.current;
+    seenContext.current = { worktreeId, scope, compareBase };
+    if (prev.worktreeId !== worktreeId || prev.scope !== scope || prev.compareBase === compareBase) return;
+    const open = Object.entries(byPathRef.current)
+      .filter(([, state]) => state.expanded)
+      .map(([path]) => path);
+    setByPath(
+      Object.fromEntries(open.map((path) => [path, { ...INITIAL_STATE, loading: !uninitializedPaths.has(path) }])),
+    );
+    for (const path of open) if (!uninitializedPaths.has(path)) void loadFor(path, PAGE_SIZE, "initial");
+  }, [worktreeId, scope, compareBase, loadFor, uninitializedPaths]);
 
   /** Expand/collapse a submodule row; the first expand lazily fetches its log. */
   const toggle = useCallback(

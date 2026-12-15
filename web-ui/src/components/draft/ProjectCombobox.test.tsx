@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { createMockApi, type MockApi } from "@/api/mock";
 import type { Project } from "@/api/types";
 import { ProjectCombobox } from "./ProjectCombobox";
-import { summarizeFields } from "./draftComposerHelpers";
+import { summarizeFields, takenProjectName } from "./draftComposerHelpers";
 
 function makeProject(over: Partial<Project>): Project {
   return {
@@ -133,7 +133,7 @@ describe("ProjectCombobox", () => {
     fireEvent.mouseDown(await screen.findByRole("option", { name: /Create new project "my-app"/ }));
 
     await waitFor(() => expect(onNewName).toHaveBeenCalledWith("my-app", ""));
-    expect(screen.getByText("my-app")).toBeTruthy();
+    expect((screen.getByRole("textbox", { name: "Project name" }) as HTMLInputElement).value).toBe("my-app");
     expect(screen.getByText("Parent folder")).toBeTruthy();
     const willCreate = screen.getByText(/Will create/);
     expect(willCreate).toBeTruthy();
@@ -144,6 +144,57 @@ describe("ProjectCombobox", () => {
     fireEvent.click(screen.getByRole("button", { name: "Change" }));
     await waitFor(() => expect(onClear).toHaveBeenCalledTimes(1));
     expect(screen.getByRole("button", { name: /Choose a project/ })).toBeTruthy();
+  });
+
+  it("2.T4b — picking create with nothing typed gives a name field, and name + parent folder edits reach the parent", () => {
+    renderCombo([]);
+
+    fireEvent.click(screen.getByRole("button", { name: /Choose a project/ }));
+    fireEvent.mouseDown(screen.getByRole("option", { name: /Create new project/ }));
+
+    const name = screen.getByRole("textbox", { name: "Project name" });
+    expect(document.activeElement).toBe(name);
+    expect(screen.queryByRole("alert")).toBeNull();
+    fireEvent.change(name, { target: { value: "ab" } });
+    expect(screen.getByRole("alert").textContent).toMatch(/at least 3/);
+    // Typing stays in create mode (it must not snap back to the search popup).
+    fireEvent.change(screen.getByRole("textbox", { name: "Project name" }), { target: { value: "abc" } });
+    expect(onNewName).toHaveBeenLastCalledWith("abc", "");
+
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "/srv/code" } });
+    expect(onNewName).toHaveBeenLastCalledWith("abc", "/srv/code");
+  });
+
+  it("2.T4d — Add existing folder after a typed name browses a real folder, not the name", () => {
+    const complete = vi.spyOn(api, "fsComplete");
+    renderCombo([]);
+    fireEvent.click(screen.getByRole("button", { name: /Choose a project/ }));
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "some-name" } });
+    fireEvent.click(screen.getByRole("button", { name: /Add existing folder/ }));
+    expect(complete).not.toHaveBeenCalledWith(expect.stringContaining("some-name"));
+  });
+
+  it("2.T4e — a name that slugifies to an existing project counts as taken", () => {
+    const projects = [makeProject({ id: "verify-r2", name: "verify-r2" })];
+    expect(takenProjectName("Verify R2", projects)).toMatch(/already exists/);
+    expect(takenProjectName("verify-r3", projects)).toBeNull();
+    expect(takenProjectName("___", [makeProject({ id: "project", name: "project" })])).toMatch(/already exists/);
+  });
+
+  it("2.T4c — startInCreate opens straight on the name field", () => {
+    render(
+      <ProjectCombobox
+        api={api as never}
+        projects={[]}
+        settings={null}
+        startInCreate
+        onSelectExisting={onSelectExisting}
+        onNewName={onNewName}
+        onAddPath={onAddPath}
+      />,
+    );
+    expect(screen.getByRole("textbox", { name: "Project name" })).toBeTruthy();
+    expect(onNewName).toHaveBeenCalledWith("", "");
   });
 
   it("2.T5 — keyboard: ArrowDown moves aria-activedescendant; Enter on an existing option calls onSelectExisting", async () => {

@@ -1,0 +1,31 @@
+{
+  "result": {
+    "context": {
+      "used": 1325,
+      "total": 256000,
+      "systemPromptTokens": 1335,
+      "toolDefinitionsCount": 26,
+      "toolDefinitionsTokens": 9404,
+      "compactionCount": 0,
+      "turnCount": 0,
+      "toolCallCount": 0,
+      "messageCount": 2,
+      "messageTokens": 4115,
+      "freeTokens": 254675,
+      "usagePct": 1,
+      "autoCompactThresholdPercent": 80,
+      "usageCategories": [
+        {
+          "label": "Skills",
+          "tokens": 3925,
+          "detail": "40 skills"
+        },
+        {
+          "label": "Workflows",
+          "tokens": 180,
+          "detail": "2 workflows"
+        }
+      ]
+    }
+  }
+}

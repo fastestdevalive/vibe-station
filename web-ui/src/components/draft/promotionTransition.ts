@@ -34,7 +34,7 @@ import { startCollapse, type Collapse } from "./promotionCollapse";
  *   counterpart shows or hides late (that bar only). The first message is not part of the transition: the session's
  *   send is armed, and `MessageList` rises the bubble in place like any own send (M4).
  *
- * Contract with "Draft promotion" (AGENTS.md): every store write and the first-turn send already happened before
+ * Contract with "Draft promotion" (docs/API-CONTRACT.md): every store write and the first-turn send already happened before
  * `navigate` is called; it runs exactly once and in the same order, inside the transition's update callback (which
  * the browser always invokes, even when it skips the animation). The one hold: if the start response beats phase 1,
  * the navigation waits until it has finished (at most its remaining time, `--vs-dur-collapse` from Start press,
@@ -71,7 +71,7 @@ function tick(): Promise<void> {
 }
 
 /**
- * Whether the session is still spawning, resolved like every pane (AGENTS.md: `sessionStates[id] ?? session.state`).
+ * Whether the session is still spawning, resolved like every pane (docs/STATUS-INDICATORS.md: `sessionStates[id] ?? session.state`).
  * The chat pane shows "Starting…" and no composer until it is not (ChatPane's spawning guard).
  */
 function spawning(sessionId: string): boolean {

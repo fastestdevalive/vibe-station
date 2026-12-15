@@ -185,6 +185,29 @@ describe("LimitsPopup", () => {
     expect(screen.getByText(/No plan limits \(signed out, API key or setup-token login\)/)).toBeInTheDocument();
   });
 
+  it("shows a windowless no_data message, falling back to 'No data yet'", () => {
+    renderPopup([result({ status: "no_data", message: "Run /usage inside grok", windows: [] })]);
+    expect(screen.getByText("Run /usage inside grok")).toBeInTheDocument();
+  });
+
+  it("shows a windowless signed_out result's own message, not the Settings hint", () => {
+    renderPopup([result({ status: "signed_out", message: "Not signed in to Grok (run `grok login`)", windows: [] })]);
+    expect(screen.getByText("Not signed in to Grok (run `grok login`)")).toBeInTheDocument();
+    expect(screen.queryByText(/Sign in from Settings/)).not.toBeInTheDocument();
+  });
+
+  it("says 'No data yet' for a windowless no_data result without a message", () => {
+    renderPopup([result({ status: "no_data", windows: [] })]);
+    expect(screen.getByText("No data yet")).toBeInTheDocument();
+  });
+
+  it("keeps internal no_data wording off placeholder-window rows", () => {
+    const window = win({ usedPct: null, status: "no_data" });
+    renderPopup([result({ status: "no_data", message: "internal wording", windows: [window] })]);
+    expect(screen.getByText(/No data yet/)).toBeInTheDocument();
+    expect(screen.queryByText(/internal wording/)).not.toBeInTheDocument();
+  });
+
   it("dims an errored window and shows its as-of time", () => {
     renderPopup([
       result({

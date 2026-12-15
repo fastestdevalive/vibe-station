@@ -3245,7 +3245,7 @@ impl SessionRoutes {
     /// session back up. Branches on restore-argv vs fresh-launch, self-heals a
     /// missing `agentChatId`, and deliberately resets the lifecycle axis to
     /// `working` (mirrors the two-axis lifecycle model — this is a documented
-    /// invariant, see AGENTS.md).
+    /// invariant, see docs/STATUS-INDICATORS.md).
     pub async fn resume_session(&self, id: &str) -> Result<Session, ResumeError> {
         let ctx = find_session_context(&self.store, id)
             .await
@@ -7116,12 +7116,37 @@ pub async fn spawn_session(opts: &SpawnSessionOpts<'_>) -> Result<Option<String>
             tokio::time::sleep(Duration::from_millis(d)).await;
         }
         if let Some(input) = &composed.post_launch_input {
-            stream.write(input);
-            if composed.post_launch_submit {
-                stream.write("\r");
+            let submit = composed.post_launch_submit;
+            if let Some(probe) = opts.plugin.terminal_launch_readiness() {
+                let input = input.clone();
+                let stream = stream.clone();
+                let session_id = opts.session.id.clone();
+                tokio::spawn(async move {
+                    let screen = || {
+                        if stream.is_exited() {
+                            return None;
+                        }
+                        Some(latest_screen_text(
+                            &stream.get_recent_output(LAUNCH_SCREEN_BYTES),
+                        ))
+                    };
+                    if wait_for_launch_prompt(probe, screen).await {
+                        stream.write(&input);
+                        if submit {
+                            stream.write("\r");
+                        }
+                    } else {
+                        tracing::warn!(%session_id, "initial task not delivered: agent not ready");
+                    }
+                });
+            } else {
+                stream.write(input);
+                if submit {
+                    stream.write("\r");
+                }
             }
         }
-        // MUST come after post_launch_input, not before: opencode (and
+        // MUST come after post_launch_input is written, not before: opencode (and
         // similarly-shaped CLIs) only creates a native session in response
         // to seeing an actual message — capturing before the initial prompt
         // is delivered means there is nothing to capture yet, and the poll
@@ -7137,6 +7162,12 @@ pub async fn spawn_session(opts: &SpawnSessionOpts<'_>) -> Result<Option<String>
         // is awaited inline by callers (e.g. `POST /sessions/:id/resume`),
         // so an unconditional attempt here would add up to 30s of latency
         // to every no-prompt spawn/resume.
+        //
+        // Exception: with `terminal_launch_readiness` (grok) the input is
+        // written later by the task spawned above, so this runs before
+        // delivery. Such a plugin must not need a capture after delivery:
+        // grok pre-assigns its id with `--session-id` and its restore checks
+        // grok's own store for it.
         if captured_chat_id.is_none() && composed.post_launch_input.is_some() {
             captured_chat_id = opts
                 .plugin
@@ -7193,31 +7224,46 @@ pub async fn spawn_session(opts: &SpawnSessionOpts<'_>) -> Result<Option<String>
         tokio::time::sleep(Duration::from_millis(d)).await;
     }
     if let Some(input) = &composed.post_launch_input {
-        if !opts.tmux.has_session(&opts.session.tmux_name)
-            || pane_is_dead(opts.tmux, &opts.session.tmux_name)
-        {
-            eprintln!(
-                "[spawn] Skipping post-launch prompt for {}: pane {} is gone",
-                opts.session.id, opts.session.tmux_name
-            );
-            return Ok(captured_chat_id);
-        }
-        let _ = opts.tmux.paste_buffer(
-            &vst_proc::tmux::exact_pane(&opts.session.tmux_name),
-            &format!("vst-prompt-{}", opts.session.id),
-            input.as_str(),
-        );
-        if composed.post_launch_submit {
-            let _ = opts.tmux.send_keys(
-                &vst_proc::tmux::exact_pane(&opts.session.tmux_name),
-                "",
-                true,
-            );
+        let target = vst_proc::tmux::exact_pane(&opts.session.tmux_name);
+        let buffer = format!("vst-prompt-{}", opts.session.id);
+        let submit = composed.post_launch_submit;
+        if let Some(probe) = opts.plugin.terminal_launch_readiness() {
+            if let Some(pane) = opts.tmux.pane_id(&target) {
+                let input = input.clone();
+                let tmux = opts.tmux.clone();
+                let session_id = opts.session.id.clone();
+                tokio::spawn(async move {
+                    let screen = || {
+                        if tmux.pane_flags(&pane)?.dead {
+                            return None;
+                        }
+                        tmux.capture_screen(&pane).ok()
+                    };
+                    if wait_for_launch_prompt(probe, screen).await {
+                        paste_launch_prompt(&tmux, &pane, &buffer, &input, submit);
+                    } else {
+                        tracing::warn!(%session_id, "initial task not delivered: agent not ready");
+                        tmux.display_message(&pane, UNDELIVERED_PROMPT_NOTICE);
+                    }
+                });
+            }
+        } else {
+            if !opts.tmux.has_session(&opts.session.tmux_name)
+                || pane_is_dead(opts.tmux, &opts.session.tmux_name)
+            {
+                eprintln!(
+                    "[spawn] Skipping post-launch prompt for {}: pane {} is gone",
+                    opts.session.id, opts.session.tmux_name
+                );
+                return Ok(captured_chat_id);
+            }
+            paste_launch_prompt(opts.tmux, &target, &buffer, input, submit);
         }
     }
     // MUST come after post_launch_input, not before, and only when a
     // message was actually delivered — see the matching comment in the
-    // direct (non-tmux) branch above for why.
+    // direct (non-tmux) branch above for why, and for the exception of a
+    // plugin whose input is delivered later (`terminal_launch_readiness`).
     if captured_chat_id.is_none() && composed.post_launch_input.is_some() {
         captured_chat_id = opts
             .plugin
@@ -7307,6 +7353,119 @@ async fn await_ready_tmux(
 /// as dead where the answer gates a kill.
 fn pane_is_dead(tmux: &Tmux, name: &str) -> bool {
     tmux.pane_exit_info(name).is_some_and(|i| i.dead)
+}
+
+fn paste_launch_prompt(tmux: &Tmux, target: &str, buffer: &str, input: &str, submit: bool) {
+    // The tmux error names the arguments only; the body went in on stdin.
+    if let Err(error) = tmux.paste_buffer(target, buffer, input) {
+        tracing::warn!(buffer, %error, "initial task not delivered: paste failed");
+    } else if submit {
+        let _ = tmux.send_keys(target, "", true);
+    }
+}
+
+/// How long the initial task waits for the agent's input box. Generous for a
+/// slow first start (update check, sign-in refresh, a large repo), but bounded
+/// so a launch that never shows its prompt does not hold the task forever. The
+/// wait starts over for as long as an approval dialog is on screen, because
+/// only the user can answer it.
+const LAUNCH_PROMPT_WAIT: Duration = Duration::from_secs(120);
+
+/// Pause between two readiness checks of the launching agent's screen: about
+/// three a second, so the task follows the input box closely, while each check
+/// (a tmux capture) stays cheap.
+const LAUNCH_PROMPT_POLL: Duration = Duration::from_millis(350);
+
+/// Pause between checks while an approval dialog is up. The wait has no end
+/// then, and each check spawns tmux, so a dialog nobody answers is polled
+/// slowly; an answer is still picked up within this long.
+const LAUNCH_PROMPT_APPROVAL_POLL: Duration = Duration::from_secs(2);
+
+/// Tail of a direct-PTY agent's output searched for its readiness markers:
+/// several screens' worth, so the latest full redraw (after the last clear) is
+/// in it.
+const LAUNCH_SCREEN_BYTES: usize = 8192;
+
+/// Text of the latest redraw in a direct-PTY agent's raw output: what follows
+/// the last full clear, with terminal escape codes removed. A readiness probe
+/// reads plain screen text (tmux gives it that), but raw PTY output styles
+/// words with escape codes, so a sentinel like `Shift+Tab:mode` drawn with a
+/// dimmed `:` would otherwise never match.
+fn latest_screen_text(output: &str) -> String {
+    strip_terminal_escapes(output.rsplit("\x1b[2J").next().unwrap_or(output))
+}
+
+/// Remove terminal escape sequences: CSI (`ESC [ … final`), OSC (`ESC ] …`
+/// ended by BEL or `ESC \`), DCS/SOS/PM/APC strings (ended by `ESC \`), and
+/// other two-byte `ESC x` codes. A sequence cut off at the end is dropped.
+fn strip_terminal_escapes(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\x1b' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            // CSI: parameter and intermediate bytes, then one final byte.
+            Some('[') => {
+                for c in chars.by_ref() {
+                    if ('\x40'..='\x7e').contains(&c) {
+                        break;
+                    }
+                }
+            }
+            // String sequences, ended by ST (`ESC \`); OSC may also end in BEL.
+            Some(kind @ (']' | 'P' | 'X' | '^' | '_')) => {
+                while let Some(c) = chars.next() {
+                    if kind == ']' && c == '\x07' {
+                        break;
+                    }
+                    if c == '\x1b' && chars.peek() == Some(&'\\') {
+                        chars.next();
+                        break;
+                    }
+                }
+            }
+            // Charset selection and the like carry one more byte.
+            Some('(' | ')' | '*' | '+' | '#' | '%') => {
+                chars.next();
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Status-line notice for a tmux session whose initial task was given up on.
+const UNDELIVERED_PROMPT_NOTICE: &str =
+    "vibe-station: the initial task was not delivered; paste it manually";
+
+/// Keep the pane available so the user can answer its trust dialog. Only
+/// deliver the initial task when the original pane explicitly becomes ready.
+/// `screen` returns `None` once the pane is gone, which ends the wait. The
+/// dialog is never answered here.
+async fn wait_for_launch_prompt(
+    probe: fn(&vst_types::PaneSnapshot) -> vst_types::TerminalReadiness,
+    mut screen: impl FnMut() -> Option<String>,
+) -> bool {
+    let mut deadline = tokio::time::Instant::now() + LAUNCH_PROMPT_WAIT;
+    while tokio::time::Instant::now() < deadline {
+        let Some(text) = screen() else { return false };
+        let pause = match probe(&vst_types::PaneSnapshot {
+            text,
+            ..Default::default()
+        }) {
+            vst_types::TerminalReadiness::Ready => return true,
+            vst_types::TerminalReadiness::AwaitingApproval => {
+                deadline = tokio::time::Instant::now() + LAUNCH_PROMPT_WAIT;
+                LAUNCH_PROMPT_APPROVAL_POLL
+            }
+            _ => LAUNCH_PROMPT_POLL,
+        };
+        tokio::time::sleep(pause).await;
+    }
+    false
 }
 
 /// Direct-PTY twin of [`await_ready_tmux`]: same wait, same grace, same
@@ -7513,6 +7672,7 @@ fn provider_to_cli(p: NormalizedEventProvider) -> CliId {
         NormalizedEventProvider::Codex => CliId::Codex,
         NormalizedEventProvider::Pi => CliId::Pi,
         NormalizedEventProvider::Omp => CliId::Omp,
+        NormalizedEventProvider::Grok => CliId::Grok,
     }
 }
 
@@ -8150,7 +8310,7 @@ fn cleanup_direct_session_data_dir(project_id: &str, session_id: &str) {
 
 /// Serialize a `WorktreeRecord` to the REST wire shape as a JSON map (for the
 /// `worktree:created` broadcast). `mainSessionId` is computed from the
-/// worktree's (already-persisted) sessions — see AGENTS.md's draft-promotion
+/// worktree's (already-persisted) sessions — see docs/API-CONTRACT.md's draft-promotion
 /// note: never serialize the pre-mutation `sessions: []` object.
 fn serialize_worktree_json(
     project_id: &str,
@@ -8621,6 +8781,78 @@ mod schedule_fire_at_tests {
         // Textually "…T09:00:00+05:30" > NOW, but it is 03:30Z — in the past relative to 05:00Z.
         assert!(
             normalize_future_fire_at("2026-10-07T09:00:00+05:30", "2026-10-07T05:00:00Z").is_err()
+        );
+    }
+}
+
+#[cfg(test)]
+mod launch_prompt_wait_tests {
+    use super::{wait_for_launch_prompt, Duration};
+    use vst_types::{PaneSnapshot, TerminalReadiness};
+
+    fn probe(pane: &PaneSnapshot) -> TerminalReadiness {
+        match pane.text.as_str() {
+            "trust" => TerminalReadiness::AwaitingApproval,
+            "ready" => TerminalReadiness::Ready,
+            _ => TerminalReadiness::Unknown,
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_approval_dialog_holds_the_task_past_the_deadline() {
+        let start = tokio::time::Instant::now();
+        let screen = || {
+            let answered = start.elapsed() >= Duration::from_secs(300);
+            Some(if answered { "ready" } else { "trust" }.to_string())
+        };
+        assert!(wait_for_launch_prompt(probe, screen).await);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unrecognised_screen_is_given_up_on() {
+        let start = tokio::time::Instant::now();
+        assert!(!wait_for_launch_prompt(probe, || Some("loading".to_string())).await);
+        assert!(start.elapsed() >= Duration::from_secs(120));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_dead_pane_ends_the_wait_at_once() {
+        let start = tokio::time::Instant::now();
+        assert!(!wait_for_launch_prompt(probe, || None).await);
+        assert_eq!(start.elapsed(), Duration::ZERO);
+    }
+}
+
+#[cfg(test)]
+mod latest_screen_text_tests {
+    use super::latest_screen_text;
+    use vst_types::{PaneSnapshot, TerminalReadiness};
+
+    fn pane(text: String) -> PaneSnapshot {
+        PaneSnapshot {
+            text,
+            cursor_x: 0,
+            cursor_y: 0,
+        }
+    }
+
+    #[test]
+    fn styled_output_reads_as_plain_text_after_the_last_clear() {
+        let raw = "old \x1b[1mscreen\x1b[0m\x1b[2J\x1b[H\x1b]0;grok\x07\x1b(B\
+                   \x1b[38;2;120;120;120mShift+Tab\x1b[2m:\x1b[0mmode \x1bPq#0\x1b\\ok\x1b[";
+        assert_eq!(latest_screen_text(raw), "Shift+Tab:mode ok");
+    }
+
+    #[test]
+    fn grok_reads_ready_only_once_escapes_are_removed() {
+        let probe = vst_agents::registry::resolve_plugin(vst_types::CliId::Grok)
+            .terminal_launch_readiness()
+            .expect("grok has a readiness probe");
+        let raw = "\x1b[2J\x1b[H> \x1b[7m \x1b[0m\r\n\x1b[2mShift+Tab\x1b[22m:\x1b[2mmode\x1b[0m";
+        assert_eq!(probe(&pane(raw.to_owned())), TerminalReadiness::Unknown);
+        assert_eq!(
+            probe(&pane(latest_screen_text(raw))),
+            TerminalReadiness::Ready
         );
     }
 }

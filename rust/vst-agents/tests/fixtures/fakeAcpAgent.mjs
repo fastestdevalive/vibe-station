@@ -41,6 +41,21 @@
 //     forever; never answers the prompt (even after session/cancel).
 //   FAKE_ACP_MODE=silent_no_tool — no updates, never answers the prompt.
 //   CANCEL_OUT_FILE (any mode) — append a line per received session/cancel.
+//   FAKE_ACP_MODE=wait_then_kill — session/prompt starts a never-exiting host
+//     terminal, sends `terminal/wait_for_exit` and then, with the wait still
+//     pending, `terminal/kill`. Resolves end_turn once both are answered.
+//   FAKE_ACP_MODE=cancel_awaited_terminal — session/prompt starts a background
+//     and a foreground host terminal in grok 1.0.112's order: a
+//     `terminal/wait_for_exit` on BOTH, then `_x.ai/task_backgrounded` naming
+//     the background one and its completed tool_call_update. Appends "waiting"
+//     to TERM_OUT_FILE. session/cancel sends no terminal/kill. When the
+//     foreground wait answers, it appends `waited <exit code>`, and 500ms later
+//     `background <running|exited>` (exited if its wait answered or
+//     terminal/output says so) and ends the turn `cancelled`.
+//     FAKE_BG_FORM=timeout sends the notification in grok's timeout form
+//     instead: the background terminal runs `/bin/bash -lc 'sleep 300'`, and
+//     `task_id` is a tool-call id with `command`/`cwd` naming it.
+//     FAKE_BG_FORM=timeout_same also runs the foreground as that same command.
 //   FAKE_ACP_MODE=steering_supported — initialize includes _meta.steering.supported=true;
 //     session/prompt behaves like normal mode.
 //   FAKE_ACP_MODE=steering_method_not_found — _session/steering returns a
@@ -50,6 +65,11 @@
 //     META_OUT_FILE, as `{ hasMeta, meta }`. The file is ALWAYS written (with
 //     hasMeta:false when `_meta` was omitted) so tests can assert absence
 //     positively rather than relying on a missing file.
+//   META_LOG_FILE (any mode) — append one JSON line per session/new and
+//     session/load, `{ method, meta }`, so a test sees every round, not just
+//     the last.
+//   SESSION_NEW_DELAY_MS (any mode) — answer session/new only after this many
+//     ms (its _meta is recorded on arrival), to hold setup open.
 //   ENV_ECHO_VAR + ENV_OUT_FILE (any mode) — on every session/new and
 //     session/load, write `{ value }` (the spawn-time value of the env var
 //     named by ENV_ECHO_VAR, or null) to ENV_OUT_FILE.
@@ -108,7 +128,7 @@
 //     response and, when FAKE_FS_WRITE_TOOLCALL=1, ALSO reports the same path as a
 //     completed kind=edit tool call, then end_turn.
 import { createInterface } from "node:readline";
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 
 const mode = process.env.FAKE_ACP_MODE ?? "normal";
 
@@ -147,7 +167,10 @@ function write(obj) {
 
 // echo_meta mode: record the `_meta` of a session/new|load request exactly as
 // it arrived, so a test can assert both its contents and its absence.
-function recordMeta(params) {
+function recordMeta(params, method) {
+  if (process.env.META_LOG_FILE) {
+    appendFileSync(process.env.META_LOG_FILE, JSON.stringify({ method, meta: params?._meta ?? null }) + "\n");
+  }
   // Any mode: record the value of env var ENV_ECHO_VAR this process was
   // spawned with, so a test can assert on the adapter's launch env.
   if (process.env.ENV_ECHO_VAR && process.env.ENV_OUT_FILE) {
@@ -162,6 +185,7 @@ function recordMeta(params) {
 // used by permission_request mode to observe what the daemon auto-selected.
 const pendingClientRequests = new Map();
 
+let contextProbeCount = 0;
 rl.on("line", (line) => {
   let msg;
   try {
@@ -180,6 +204,29 @@ rl.on("line", (line) => {
     }
     return;
   }
+  if (msg.method === "_x.ai/session/info") {
+    if (process.env.CONTEXT_OUT_FILE && (mode === "grok_context_timeout" || mode === "grok_context_missing")) appendFileSync(process.env.CONTEXT_OUT_FILE, "probe\n");
+    if (mode === "grok_context_timeout") return;
+    if (mode === "grok_context_missing") {
+      write({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "Method not found" } });
+      return;
+    }
+    const count = contextProbeCount++;
+    const used = mode === "grok_context_zero" && count > 0 ? 0 : (count === 0 ? 123 : 456);
+    if (process.env.CONTEXT_OUT_FILE) appendFileSync(process.env.CONTEXT_OUT_FILE, `probe:${used}/256000\n`);
+    if (mode === "grok_context_delayed" && count > 0) {
+      const timer = setInterval(() => {
+        if (existsSync(process.env.CONTEXT_RELEASE_FILE)) {
+          clearInterval(timer);
+          write({ jsonrpc: "2.0", id: msg.id, result: { result: { context: { used, total: 256000 } } } });
+        }
+      }, 10);
+      setTimeout(() => clearInterval(timer), 5000);
+      return;
+    }
+    write({ jsonrpc: "2.0", id: msg.id, result: { result: { context: { used, total: 256000 } } } });
+    return;
+  }
   if (msg.method === "initialize") {
     // Record exactly what the daemon sent, unconditionally, so a test can
     // assert on the REAL do_initialize() call site's wire shape rather than
@@ -195,15 +242,21 @@ rl.on("line", (line) => {
     return;
   }
   if (msg.method === "session/new") {
-    recordMeta(msg.params);
-    write({ jsonrpc: "2.0", id: msg.id, result: { sessionId, configOptions: modelConfigOptions() } });
+    recordMeta(msg.params, "session/new");
+    const answer = () => write({ jsonrpc: "2.0", id: msg.id, result: { sessionId, configOptions: modelConfigOptions() } });
+    const delay = Number(process.env.SESSION_NEW_DELAY_MS ?? 0);
+    if (delay > 0) setTimeout(answer, delay);
+    else answer();
     return;
   }
   if (msg.method === "session/load") {
+    if (mode === "grok_context_resume" && process.env.CONTEXT_OUT_FILE) {
+      appendFileSync(process.env.CONTEXT_OUT_FILE, "load\n");
+    }
     if (msg.params.sessionId === "fail-me") {
       write({ jsonrpc: "2.0", id: msg.id, error: { code: -1, message: "no such session" } });
     } else {
-      recordMeta(msg.params);
+      recordMeta(msg.params, "session/load");
       // replay_on_load: replay the history as notifications BEFORE answering
       // the load request — the sink is attached only after load returns.
       if (mode === "replay_on_load") {
@@ -231,6 +284,7 @@ rl.on("line", (line) => {
     return;
   }
   if (msg.method === "session/prompt") {
+    if (mode.startsWith("grok_context") && process.env.CONTEXT_OUT_FILE) appendFileSync(process.env.CONTEXT_OUT_FILE, "prompt\n");
     const sid = msg.params.sessionId;
     if (mode === "one_prompt_strict") {
       if (promptActive) {
@@ -298,6 +352,83 @@ rl.on("line", (line) => {
           write({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "cancelled" } });
         }
       }, 20);
+      return;
+    }
+    if (mode === "cancel_awaited_terminal") {
+      const send = (method, params, onResponse) => {
+        const id = nextClientReqId++;
+        pendingClientRequests.set(id, onResponse);
+        write({ jsonrpc: "2.0", id, method, params: { sessionId: sid, ...params } });
+      };
+      const note = (line) => appendFileSync(process.env.TERM_OUT_FILE, line + "\n");
+      const forever = { command: process.execPath, args: ["-e", "setInterval(() => {}, 1000)"] };
+      const form = process.env.FAKE_BG_FORM ?? "requested";
+      const timedOut = form.startsWith("timeout");
+      // grok's own form for a shell command: one quoted word, no args.
+      const sleeper = { command: "/bin/bash -lc 'sleep 300'", cwd: process.cwd() };
+      const backgroundLaunch = timedOut ? sleeper : forever;
+      const foregroundLaunch = form === "timeout_same" ? sleeper : forever;
+      send("terminal/create", backgroundLaunch, (bg) => {
+        const background = { terminalId: bg.result.terminalId };
+        send("terminal/create", foregroundLaunch, (fg) => {
+          let backgroundExited = false;
+          send("terminal/wait_for_exit", { terminalId: fg.result.terminalId }, (waited) => {
+            note(`waited ${waited.result?.exitCode ?? waited.result?.signal ?? "error"}`);
+            // Long enough for a killed background child to be reaped.
+            setTimeout(() => {
+              send("terminal/output", background, (out) => {
+                const exited = backgroundExited || out.result?.exitStatus;
+                note(`background ${exited ? "exited" : "running"}`);
+                write({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "cancelled" } });
+              });
+            }, 500);
+          });
+          send("terminal/wait_for_exit", background, () => { backgroundExited = true; });
+          write({
+            jsonrpc: "2.0",
+            method: "_x.ai/task_backgrounded",
+            params: {
+              sessionId: sid,
+              update: timedOut
+                ? { sessionUpdate: "task_backgrounded", tool_call_id: "call-bg", task_id: "call-bg", command: "sleep 300", cwd: process.cwd(), background_reason: "timeout" }
+                : { sessionUpdate: "task_backgrounded", task_id: background.terminalId, background_reason: "requested" },
+            },
+          });
+          write({
+            jsonrpc: "2.0",
+            method: "session/update",
+            params: {
+              sessionId: sid,
+              update: {
+                sessionUpdate: "tool_call_update",
+                toolCallId: "call-bg",
+                status: "completed",
+                rawOutput: { type: "BackgroundTaskStarted", task_id: background.terminalId },
+              },
+            },
+          });
+          // Answered in order, so the daemon has read all of the above.
+          send("terminal/output", background, () => note("waiting"));
+        });
+      });
+      return;
+    }
+    if (mode === "wait_then_kill") {
+      const send = (method, params, onResponse) => {
+        const id = nextClientReqId++;
+        pendingClientRequests.set(id, onResponse);
+        write({ jsonrpc: "2.0", id, method, params: { sessionId: sid, ...params } });
+      };
+      const command = { command: process.execPath, args: ["-e", "setInterval(() => {}, 1000)"] };
+      send("terminal/create", command, (created) => {
+        const terminal = { terminalId: created.result.terminalId };
+        let killed = false;
+        send("terminal/wait_for_exit", terminal, (waited) => {
+          const stopReason = killed && !waited.error ? "end_turn" : "refusal";
+          write({ jsonrpc: "2.0", id: msg.id, result: { stopReason } });
+        });
+        send("terminal/kill", terminal, () => { killed = true; });
+      });
       return;
     }
     if (mode === "artifact_writes") {
@@ -519,6 +650,11 @@ rl.on("line", (line) => {
     });
     setTimeout(() => {
       const stopReason = mode === "refusal" ? "refusal" : "end_turn";
+      if (mode.startsWith("grok_context")) {
+        if (process.env.CONTEXT_OUT_FILE) appendFileSync(process.env.CONTEXT_OUT_FILE, "result\n");
+        write({ jsonrpc: "2.0", id: msg.id, result: { stopReason } });
+        return;
+      }
       write({
         jsonrpc: "2.0",
         id: msg.id,

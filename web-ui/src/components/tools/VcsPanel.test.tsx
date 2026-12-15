@@ -1,14 +1,15 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, it, expect, vi } from "vitest";
+import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import type { ApiInstance } from "@/api";
 import { createMockApi } from "@/api/mock";
 import { VcsPanel, prStatusMessage } from "./VcsPanel";
 import { useWorkspaceStore } from "@/hooks/useStore";
+import { useServerStore } from "@/hooks/useServerStore";
 import { resetVcsCache } from "@/components/vcs/vcsCacheStore";
 import { resetVcsRevalidation } from "@/components/vcs/useVcsCommits";
 import { copyText } from "@/lib/copyText";
-import type { CommitLogEntry, PrErrorKind, PrInfo, PrStatus, SubmoduleInfo } from "@/api/types";
+import type { CommitLogEntry, PrErrorKind, PrInfo, Project, PrStatus, SubmoduleInfo, Worktree } from "@/api/types";
 
 vi.mock("@/lib/copyText", () => ({ copyText: vi.fn(async () => true) }));
 
@@ -65,51 +66,11 @@ function prStatusFixture(overrides: Partial<PrStatus> = {}): PrStatus {
 describe("prStatusMessage", () => {
   it("renders a distinct row per PR poll state", () => {
     const cases: Array<[PrErrorKind | undefined, string]> = [
-      ["no_credentials", "No GitHub credentials — run gh auth login"],
-      ["auth", "GitHub token can't access this repo"],
+      ["no_credentials", "No forge credentials — run gh auth login or glab auth login"],
+      ["auth", "Forge token can't access this repo"],
       ["not_found", "Repo not visible to configured accounts"],
       ["transient", "PR lookup failed, retrying…"],
-      ["unsupported", "Unsupported GitHub host — PR status unavailable"],
-    ];
-    for (const [kind, text] of cases) {
-      expect(prStatusMessage(prStatusFixture({ errorKind: kind }))?.text).toBe(text);
-    }
-  });
-
-  it("has no row for a healthy status", () => {
-    expect(prStatusMessage(prStatusFixture())).toBeNull();
-    expect(prStatusMessage(null)).toBeNull();
-  });
-
-  it("flags a held last-known value as stale, with the last check in the tooltip", () => {
-    const message = prStatusMessage(
-      prStatusFixture({
-        state: "open",
-        number: 7,
-        url: "https://github.com/acme/repo/pull/7",
-        staleSince: "2026-01-02T00:00:00.000Z",
-      }),
-    );
-    expect(message?.text).toContain("stale");
-    expect(message?.title).toContain("2026-01-01T00:00:00.000Z");
-  });
-
-  it("shows the stale marker even when a failure kind is also held", () => {
-    const message = prStatusMessage(
-      prStatusFixture({ errorKind: "not_found", staleSince: "2026-01-02T00:00:00.000Z" }),
-    );
-    expect(message?.text).toContain("stale");
-  });
-});
-
-describe("prStatusMessage", () => {
-  it("renders a distinct row per PR poll state", () => {
-    const cases: Array<[PrErrorKind | undefined, string]> = [
-      ["no_credentials", "No GitHub credentials — run gh auth login"],
-      ["auth", "GitHub token can't access this repo"],
-      ["not_found", "Repo not visible to configured accounts"],
-      ["transient", "PR lookup failed, retrying…"],
-      ["unsupported", "Unsupported GitHub host — PR status unavailable"],
+      ["unsupported", "Unsupported forge host — PR/MR status unavailable"],
     ];
     for (const [kind, text] of cases) {
       expect(prStatusMessage(prStatusFixture({ errorKind: kind }))?.text).toBe(text);
@@ -207,7 +168,7 @@ describe("VcsPanel — commit list in the dock (nothing open)", () => {
     await waitFor(() => expect(rows()).toHaveLength(50));
     fireEvent.click(screen.getByRole("button", { name: "Load 50 more" }));
     await waitFor(() => expect(rows()).toHaveLength(100));
-    expect(listCommits).toHaveBeenLastCalledWith("wt-1", 101, "worktree", undefined);
+    expect(listCommits).toHaveBeenLastCalledWith("wt-1", 101, "worktree", undefined, "base");
   });
 
   it("Requirement 4 — a failed Load more keeps the rows on screen and shows the refresh bar with Retry, not a full-pane error", async () => {
@@ -265,7 +226,7 @@ describe("VcsPanel — commit list in the dock (nothing open)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Load 50 more" }));
     await waitFor(() => expect(rows()).toHaveLength(100));
     rerender(<VcsPanel api={api} worktreeId="wt-2" baseBranch="main" />);
-    await waitFor(() => expect(listCommits).toHaveBeenLastCalledWith("wt-2", 51, "worktree", undefined));
+    await waitFor(() => expect(listCommits).toHaveBeenLastCalledWith("wt-2", 51, "worktree", undefined, "base"));
     await waitFor(() => expect(rows()).toHaveLength(50));
   });
 
@@ -368,7 +329,7 @@ describe("VcsPanel — commit list in the dock (nothing open)", () => {
     const { api, listCommits, getPr } = apiFor({ "proj-1": makeCommits(4, { isOnBranch: (i) => i < 1 }) });
     render(<VcsPanel api={api} worktreeId="proj-1" scope="project" />);
     await waitFor(() => expect(rows()).toHaveLength(4));
-    expect(listCommits).toHaveBeenCalledWith("proj-1", 51, "project", undefined);
+    expect(listCommits).toHaveBeenCalledWith("proj-1", 51, "project", undefined, "base");
     expect(screen.queryByRole("button", { name: "Commit range" })).toBeNull();
     expect(getPr).not.toHaveBeenCalled();
   });
@@ -879,5 +840,115 @@ describe("VcsPanel — sidebar levels (stage)", () => {
     await user.click(screen.getByTitle("commit #1"));
     await waitFor(() => expect(stage().dataset.level).toBe("commit"));
     expect(stage()).toBe(before);
+  });
+});
+
+describe("VcsPanel — commit range against the default branch", () => {
+  const stacked = (baseBranch: string) =>
+    useServerStore.setState({
+      projects: [{ id: "p", defaultBranch: "main" } as Project],
+      worktrees: [{ id: "wt-1", projectId: "p", baseBranch } as Worktree],
+    });
+  const trigger = () => screen.getByRole("button", { name: "Commit range" });
+  const entries = () => screen.getAllByRole("menuitemradio").map((el) => el.textContent);
+
+  afterEach(() => useServerStore.setState({ projects: [], worktrees: [] }));
+
+  it("offers no default entry when the base branch is the default", async () => {
+    stacked("main");
+    const { api } = apiFor({ "wt-1": makeCommits(2) });
+    const user = userEvent.setup();
+    render(<VcsPanel api={api} worktreeId="wt-1" baseBranch="main" />);
+    await waitFor(() => expect(rows()).toHaveLength(2));
+    await user.click(trigger());
+    expect(entries()).toEqual(["since main", "all history"]);
+  });
+
+  it("'since main' sends the default base for commits and submodules; switching back does not", async () => {
+    stacked("feature-a");
+    const { api, listCommits, listSubmodules } = apiFor({ "wt-1": makeCommits(2) });
+    const user = userEvent.setup();
+    render(<VcsPanel api={api} worktreeId="wt-1" baseBranch="feature-a" />);
+    await waitFor(() => expect(rows()).toHaveLength(2));
+    await user.click(trigger());
+    expect(entries()).toEqual(["since feature-a", "since main", "all history"]);
+
+    await user.click(screen.getByRole("menuitemradio", { name: "since main" }));
+    await waitFor(() =>
+      expect(listCommits).toHaveBeenLastCalledWith("wt-1", 51, "worktree", undefined, "default"),
+    );
+    expect(listSubmodules).toHaveBeenLastCalledWith("wt-1", "worktree", "default");
+    expect(trigger()).toHaveTextContent("since main");
+
+    await user.click(trigger());
+    await user.click(screen.getByRole("menuitemradio", { name: "since feature-a" }));
+    await waitFor(() =>
+      expect(listCommits).toHaveBeenLastCalledWith("wt-1", 51, "worktree", undefined, "base"),
+    );
+    expect(listSubmodules).toHaveBeenLastCalledWith("wt-1", "worktree", "base");
+  });
+
+  /** `feature-a` stacked on main, with 60 commits of which the first 50 are the branch's own. */
+  async function renderStacked() {
+    stacked("feature-a");
+    const spies = apiFor({ "wt-1": makeCommits(60, { isOnBranch: (i) => i < 50 }) });
+    const user = userEvent.setup();
+    render(<VcsPanel api={spies.api} worktreeId="wt-1" baseBranch="feature-a" />);
+    await waitFor(() => expect(rows()).toHaveLength(50));
+    const pick = async (name: string) => {
+      await user.click(trigger());
+      await user.click(screen.getByRole("menuitemradio", { name }));
+    };
+    return { ...spies, pick };
+  }
+  const divider = () => document.querySelector(".vcs-list__divider");
+
+  it("'all history' after 'since main' keeps the default compare base", async () => {
+    const { listCommits, listSubmodules, pick } = await renderStacked();
+    await pick("since main");
+    await waitFor(() => expect(listSubmodules).toHaveBeenLastCalledWith("wt-1", "worktree", "default"));
+    await waitFor(() => expect(rows()).toHaveLength(50));
+    listCommits.mockClear();
+    listSubmodules.mockClear();
+
+    await pick("all history");
+    fireEvent.click(screen.getByRole("button", { name: "Load 50 more" }));
+    await waitFor(() => expect(rows()).toHaveLength(60));
+    expect(divider()).toHaveTextContent("from main");
+    expect((listCommits.mock.calls as unknown[][]).every((c) => c[4] === "default")).toBe(true);
+    expect((listSubmodules.mock.calls as unknown[][]).every((c) => c[2] === "default")).toBe(true);
+  });
+
+  it("'Load 50 more' under 'since main' that switches to 'all history' shows the loaded page", async () => {
+    const { listCommits, pick } = await renderStacked();
+    await pick("since main");
+    await waitFor(() => expect(listCommits).toHaveBeenLastCalledWith("wt-1", 51, "worktree", undefined, "default"));
+    await waitFor(() => expect(rows()).toHaveLength(50));
+    listCommits.mockClear();
+
+    fireEvent.click(screen.getByRole("button", { name: "Load 50 more" }));
+    await waitFor(() => expect(trigger()).toHaveTextContent("all history"));
+    expect(rows()).toHaveLength(60);
+    expect(divider()).toHaveTextContent("from main");
+    expect((listCommits.mock.calls as unknown[][]).every((c) => c[4] === "default")).toBe(true);
+  });
+
+  it("'all history' after 'since <base>' carries no compare base", async () => {
+    const { listCommits, listSubmodules, pick } = await renderStacked();
+    await pick("since main");
+    await waitFor(() => expect(listSubmodules).toHaveBeenLastCalledWith("wt-1", "worktree", "default"));
+    await pick("since feature-a");
+    await waitFor(() => expect(listSubmodules).toHaveBeenLastCalledWith("wt-1", "worktree", "base"));
+    await waitFor(() => expect(rows()).toHaveLength(50));
+    listCommits.mockClear();
+    listSubmodules.mockClear();
+
+    await pick("all history");
+    fireEvent.click(screen.getByRole("button", { name: "Load 50 more" }));
+    await waitFor(() => expect(rows()).toHaveLength(60));
+    expect(divider()).toHaveTextContent("from feature-a");
+    expect(listCommits).toHaveBeenCalled();
+    expect((listCommits.mock.calls as unknown[][]).every((c) => c[4] === "base")).toBe(true);
+    expect((listSubmodules.mock.calls as unknown[][]).every((c) => c[2] === "base")).toBe(true);
   });
 });

@@ -1,0 +1,15 @@
+# Workspace state and reconnect
+
+Evidence revision: `P` = vibe-station@`9082bd73e0f1e648a5e7607ac9877a0e7458e023`.
+
+[vibe-station system map](../system-map.md)
+
+## Server session state → workspace surfaces
+
+- **Reconnect** — `ws:open` → REST session snapshot → `syncSessionsFromApi` and live event patches. Resolve pane state with `sessionStates[id] ?? session.state`. A stale `lifecycleState` can leave a newly started pane behind the sidebar. [P/synchronization hook](../../../web-ui/src/hooks/useServerSync.ts) · [Live pane state](../../STATUS-INDICATORS.md#session-status-in-a-pane--always-sessionstatesid--sessionstate-never-sessionlifecyclestate)
+- **Dashboard status** — Lifecycle is per session. PR state comes from the worktree's main session and drives a PR indicator only if `pr.prBranch === worktree.branch`. [P/PR poller](../../../rust/vst-lifecycle/src/pr_poller.rs) · [Status indicators — the two-axis matrix](../../STATUS-INDICATORS.md)
+
+## Shared document writes → other clients
+
+- **Composer drafts** — `PUT /api/draft-texts/:scope` + `clientId` → the same or incremented `revision` → `DraftTextChanged` only on a real change. Apply the writer's PUT acknowledgement. Ignore its WebSocket echo and revisions already seen. Empty tombstones keep their revisions. [P/draft owner](../../../rust/vst-daemon/src/draft_text/mod.rs) · [P/client reconciliation](../../../web-ui/src/components/draftsync/reconcile.ts)
+- **Dashboard layout** — `PUT /api/dashboard-layout` → locked read-merge-prune of `shared_prefs/dashboardLayout` → `DashboardLayoutChanged`. Deletion prunes stale expanded-worktree IDs and broadcasts `clientId: null` only when that set changes. [P/layout owner](../../../rust/vst-daemon/src/dashboard_layout/mod.rs) · [Dashboard layout pref](../workspace-layout.md#dashboard-layout-pref)

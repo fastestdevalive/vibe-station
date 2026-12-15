@@ -218,7 +218,7 @@ export function TerminalPane({ api, sessionId, session, channelToggle, focusOnMo
   // Read through a ref inside the mount effect: making it a dependency would
   // tear down and rebuild the whole xterm instance the moment a session is
   // marked done — exactly the remount churn the stable-tree-position rule
-  // (web-ui AGENTS.md §7-41) exists to avoid.
+  // (docs/agent-guide/workspace-layout.md § Terminal) exists to avoid.
   const paneReleasedRef = useRef(paneReleased);
   paneReleasedRef.current = paneReleased;
 
@@ -309,7 +309,7 @@ export function TerminalPane({ api, sessionId, session, channelToggle, focusOnMo
 
     term.open(host);
     // Geist Mono may not be decoded yet — re-measure after it loads (never
-    // awaited before open(): mount timing matters, see AGENTS.md Terminal).
+    // awaited before open(): mount timing matters, see docs/agent-guide/workspace-layout.md Terminal).
     refreshWhenFontReady(term, () => fitRef.current?.fit(), () => !mounted);
 
     // Both the app theme itself and the "Theme agent terminals" setting can
@@ -535,7 +535,7 @@ export function TerminalPane({ api, sessionId, session, channelToggle, focusOnMo
           if (term.rows > 0) {
             if (wasAtBottom) term.scrollToBottom();
             // Force a full row redraw after any resize to clear stale canvas
-            // pixels from the previous size (see Bug #2 comment in AGENTS.md).
+            // pixels from the previous size.
             term.refresh(0, term.rows - 1);
           }
         } catch {

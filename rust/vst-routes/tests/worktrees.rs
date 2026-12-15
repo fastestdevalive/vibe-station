@@ -45,7 +45,14 @@ fn test_env() -> (tempfile::TempDir, StoreHandle, WorktreeRoutes) {
     let broadcaster = Broadcaster::new(16);
     let json_registry = Arc::new(JsonAgentRegistry::new());
     let tmux = vst_proc::test_support::isolated_tmux();
-    let routes = WorktreeRoutes::new(store.clone(), broadcaster, json_registry, tmux, 4000);
+    let routes = WorktreeRoutes::new(
+        store.clone(),
+        broadcaster,
+        json_registry,
+        tmux,
+        4000,
+        Arc::new(vst_scm::Multi::with_providers(Vec::new())),
+    );
     (dir, store, routes)
 }
 
@@ -886,7 +893,14 @@ async fn test_worktree_patch_lsp_enabled() {
     let mut rx = broadcaster.subscribe();
     let json_registry = Arc::new(JsonAgentRegistry::new());
     let tmux = vst_proc::test_support::isolated_tmux();
-    let routes = WorktreeRoutes::new(store.clone(), broadcaster, json_registry, tmux, 4000);
+    let routes = WorktreeRoutes::new(
+        store.clone(),
+        broadcaster,
+        json_registry,
+        tmux,
+        4000,
+        Arc::new(vst_scm::Multi::with_providers(Vec::new())),
+    );
 
     let wt_dir = tempdir().unwrap();
     let project = make_sample_project("proj-1", "wt-1", wt_dir.path());
@@ -1107,7 +1121,7 @@ async fn test_git_surface_routes_on_real_repo() {
 
     // 1. changed_paths (local scope)
     let paths = routes
-        .changed_paths(&wt.id, Some("local"), None, None)
+        .changed_paths(&wt.id, Some("local"), None, None, None)
         .await
         .unwrap();
     assert!(!paths.is_empty());
@@ -1115,7 +1129,7 @@ async fn test_git_surface_routes_on_real_repo() {
 
     // 2. diff (local scope)
     let diff_res = routes
-        .diff(&wt.id, "newfile.txt", Some("local"), None, None)
+        .diff(&wt.id, "newfile.txt", Some("local"), None, None, None)
         .await
         .unwrap();
     assert!(!diff_res.etag.is_empty());
@@ -1125,17 +1139,17 @@ async fn test_git_surface_routes_on_real_repo() {
     assert!(stat.insertions >= 0);
 
     // 4. commits
-    let commits = routes.commits(&wt.id, Some(50), None).await.unwrap();
+    let commits = routes.commits(&wt.id, Some(50), None, None).await.unwrap();
     assert!(!commits.commits.is_empty());
     assert_eq!(commits.commits[0].subject, "Initial commit");
 
     // 5. submodules (empty repo has none)
-    let subs = routes.submodules(&wt.id).await.unwrap();
+    let subs = routes.submodules(&wt.id, None).await.unwrap();
     assert!(subs.submodules.is_empty());
 
-    // 6. pr (no remote, should cleanly return NotGithub)
+    // 6. pr (no remote, should cleanly return UnsupportedRemote)
     let pr_res = routes.pr(&wt.id).await.unwrap();
-    assert_eq!(pr_res, PrLookupResult::NotGithub);
+    assert_eq!(pr_res, PrLookupResult::UnsupportedRemote);
 }
 
 #[tokio::test]
@@ -1190,7 +1204,7 @@ async fn diff_refuses_traversal_and_hides_root() {
 
     for bad in ["../README.md", "/etc/passwd"] {
         let err = routes
-            .diff(&wt.id, bad, Some("local"), None, None)
+            .diff(&wt.id, bad, Some("local"), None, None, None)
             .await
             .expect_err("traversal must be refused");
         assert!(
@@ -1371,7 +1385,7 @@ async fn test_submodule_commit_scope_routes_and_validation() {
 
     // 1. commits(submodule) — submodule log with pin-based is_on_branch.
     let commits = routes
-        .commits(&wt.id, Some(50), Some("vendor/widget"))
+        .commits(&wt.id, Some(50), Some("vendor/widget"), None)
         .await
         .unwrap();
     assert_eq!(commits.commits.len(), 2);
@@ -1384,7 +1398,7 @@ async fn test_submodule_commit_scope_routes_and_validation() {
 
     // 1b. Regression: the MAIN repo's own commit list must keep its base
     // filter — the branch's "bump sub" commit is on-branch, base history is not.
-    let main_commits = routes.commits(&wt.id, Some(50), None).await.unwrap();
+    let main_commits = routes.commits(&wt.id, Some(50), None, None).await.unwrap();
     assert!(main_commits.commits.len() >= 2);
     assert_eq!(main_commits.commits[0].subject, "bump sub");
     assert!(main_commits.commits[0].is_on_branch);
@@ -1397,7 +1411,7 @@ async fn test_submodule_commit_scope_routes_and_validation() {
 
     // 1c. submodules(): the checkout (c2) is one commit past the base's pin
     // (c1), and the branch recorded that pointer.
-    let subs = routes.submodules(&wt.id).await.unwrap().submodules;
+    let subs = routes.submodules(&wt.id, None).await.unwrap().submodules;
     assert_eq!(subs.len(), 1);
     let sub = &subs[0];
     let base = sub.base.as_ref().expect("range vs the worktree base");
@@ -1410,7 +1424,13 @@ async fn test_submodule_commit_scope_routes_and_validation() {
 
     // 2. changed_paths commit scope runs inside the submodule.
     let c2_paths = routes
-        .changed_paths(&wt.id, Some("commit"), Some(&c2), Some("vendor/widget"))
+        .changed_paths(
+            &wt.id,
+            Some("commit"),
+            Some(&c2),
+            Some("vendor/widget"),
+            None,
+        )
         .await
         .unwrap();
     assert!(
@@ -1426,6 +1446,7 @@ async fn test_submodule_commit_scope_routes_and_validation() {
             Some("commit"),
             Some(&c2),
             Some("vendor/widget"),
+            None,
         )
         .await
         .unwrap();
@@ -1433,24 +1454,31 @@ async fn test_submodule_commit_scope_routes_and_validation() {
 
     // 4. Unknown submodule -> 422.
     let err = routes
-        .commits(&wt.id, Some(50), Some("vendor/other"))
+        .commits(&wt.id, Some(50), Some("vendor/other"), None)
         .await
         .unwrap_err();
     assert!(matches!(err, WorktreeRouteError::Unprocessable(_)));
     // 5. `..` traversal -> 422.
     let err = routes
-        .commits(&wt.id, Some(50), Some("vendor/../widget"))
+        .commits(&wt.id, Some(50), Some("vendor/../widget"), None)
         .await
         .unwrap_err();
     assert!(matches!(err, WorktreeRouteError::Unprocessable(_)));
     // 6. local scope + submodule -> 422.
     let err = routes
-        .changed_paths(&wt.id, Some("local"), None, Some("vendor/widget"))
+        .changed_paths(&wt.id, Some("local"), None, Some("vendor/widget"), None)
         .await
         .unwrap_err();
     assert!(matches!(err, WorktreeRouteError::Unprocessable(_)));
     let err = routes
-        .diff(&wt.id, "c2.txt", Some("local"), None, Some("vendor/widget"))
+        .diff(
+            &wt.id,
+            "c2.txt",
+            Some("local"),
+            None,
+            Some("vendor/widget"),
+            None,
+        )
         .await
         .unwrap_err();
     assert!(matches!(err, WorktreeRouteError::Unprocessable(_)));
@@ -1540,14 +1568,14 @@ async fn test_submodule_base_pin_missing_is_reported() {
     run(&wt_path, &["merge", "-q", "main"]);
 
     let commits = routes
-        .commits(&wt.id, Some(50), Some("vendor/widget"))
+        .commits(&wt.id, Some(50), Some("vendor/widget"), None)
         .await
         .unwrap();
     assert!(commits.base_pin_missing);
     assert!(!commits.commits.is_empty(), "the full log is still served");
     assert!(commits.commits.iter().all(|c| c.is_on_branch));
 
-    let subs = routes.submodules(&wt.id).await.unwrap().submodules;
+    let subs = routes.submodules(&wt.id, None).await.unwrap().submodules;
     let base = subs[0].base.as_ref().expect("a missing base is a state");
     assert_eq!(base.kind, SubmoduleBaseKind::Missing);
     assert_eq!(base.pin.as_deref(), Some(bogus));
@@ -1605,7 +1633,7 @@ async fn test_uninitialized_submodule_commits_422() {
     // route must 422 with "Submodule not initialized" and never fall through to
     // the main repo's history.
     let err = routes
-        .commits(&wt.id, Some(50), Some("vendor/widget"))
+        .commits(&wt.id, Some(50), Some("vendor/widget"), None)
         .await
         .unwrap_err();
     assert!(
@@ -2035,7 +2063,7 @@ async fn test_gutter_untracked_files() {
         .unwrap();
 
     let result = routes
-        .gutter("wt-1", "untracked.txt", None)
+        .gutter("wt-1", "untracked.txt", None, None)
         .await
         .expect("gutter should succeed for untracked UTF-8 file");
 
@@ -2055,7 +2083,7 @@ async fn test_gutter_untracked_files() {
         .unwrap();
 
     let result = routes
-        .gutter("wt-1", "binary.bin", None)
+        .gutter("wt-1", "binary.bin", None, None)
         .await
         .expect("gutter should succeed for untracked binary file");
 
@@ -2091,7 +2119,7 @@ async fn test_gutter_untracked_empty_file() {
         .unwrap();
 
     let result = routes
-        .gutter("wt-1", "empty.txt", None)
+        .gutter("wt-1", "empty.txt", None, None)
         .await
         .expect("gutter should succeed for empty file");
 
@@ -2156,7 +2184,7 @@ async fn test_gutter_tracked_file_modifications() {
         .unwrap();
 
     let result = routes
-        .gutter("wt-1", "tracked.txt", None)
+        .gutter("wt-1", "tracked.txt", None, None)
         .await
         .expect("gutter should succeed for modified tracked file");
 
@@ -2201,11 +2229,11 @@ async fn test_gutter_branch_scope_uses_base_fork_point() {
     run(&["add", "feat.txt"]);
     run(&["commit", "-m", "add feat.txt"]);
 
-    let local = routes.gutter("wt-1", "feat.txt", None).await.unwrap();
+    let local = routes.gutter("wt-1", "feat.txt", None, None).await.unwrap();
     assert!(local.added.is_empty(), "committed file is clean vs HEAD");
 
     let branch = routes
-        .gutter("wt-1", "feat.txt", Some("branch"))
+        .gutter("wt-1", "feat.txt", Some("branch"), None)
         .await
         .unwrap();
     assert_eq!(
@@ -2252,7 +2280,7 @@ async fn test_gutter_binary_tracked_file() {
     tokio::fs::write(&bin_path, modified_binary).await.unwrap();
 
     let result = routes
-        .gutter("wt-1", "binary.bin", None)
+        .gutter("wt-1", "binary.bin", None, None)
         .await
         .expect("gutter should succeed for binary file");
 
@@ -2300,7 +2328,7 @@ async fn test_gutter_clean_file_and_traversal() {
 
     // File is now clean (no uncommitted changes)
     let result = routes
-        .gutter("wt-1", "clean.txt", None)
+        .gutter("wt-1", "clean.txt", None, None)
         .await
         .expect("gutter should succeed for clean file");
 
@@ -2312,7 +2340,7 @@ async fn test_gutter_clean_file_and_traversal() {
 
     // Test path traversal attempt — should return 404
     let err = routes
-        .gutter("wt-1", "../../etc/passwd", None)
+        .gutter("wt-1", "../../etc/passwd", None, None)
         .await
         .expect_err("path traversal should fail");
 
@@ -2868,7 +2896,7 @@ async fn commits_request_never_fetches_origin() {
         .await
         .unwrap();
 
-    let commits = routes.commits(&wt.id, Some(50), None).await.unwrap();
+    let commits = routes.commits(&wt.id, Some(50), None, None).await.unwrap();
     assert!(!commits.commits.is_empty());
 
     let after = git_out(&clone_path, &["rev-parse", "refs/remotes/origin/main"]);
@@ -2893,6 +2921,7 @@ fn env_with_events() -> (
         Arc::new(JsonAgentRegistry::new()),
         vst_proc::test_support::isolated_tmux(),
         4000,
+        Arc::new(vst_scm::Multi::with_providers(Vec::new())),
     );
     (dir, store, routes, rx)
 }
@@ -3143,5 +3172,162 @@ async fn test_worktree_pin_includes_hidden_pins() {
             vec!["wt-n", "wt-v", "wt-h"],
             "hidden_project={hidden_project}"
         );
+    }
+}
+
+/// `base=default` compares a worktree stacked on a feature branch
+/// (`main` -> `feature-a` -> worktree) against the default branch.
+#[tokio::test]
+async fn base_default_compares_against_the_default_branch() {
+    let temp_home = tempdir().unwrap();
+    let _guard = with_home(temp_home.path().to_path_buf());
+    setup_temp_mode(temp_home.path(), "test-mode", CliId::Claude);
+
+    let (_dir, store, mut routes) = test_env();
+    let repo = tempdir().unwrap();
+    init_git_repo(repo.path());
+    let run = |dir: &Path, args: &[&str]| {
+        let status = Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .status()
+            .expect("git command failed");
+        assert!(status.success(), "git command {args:?} failed");
+    };
+    let commit = |dir: &Path, file: &str| {
+        std::fs::write(dir.join(file), "a\nb\n").unwrap();
+        run(dir, &["add", file]);
+        run(dir, &["commit", "-m", file]);
+    };
+    run(repo.path(), &["checkout", "-b", "feature-a"]);
+    commit(repo.path(), "feature.txt");
+    run(repo.path(), &["checkout", "main"]);
+
+    let vst_data_dir = tempdir().unwrap();
+    routes.paths = vst_git::paths::Paths::with_home(vst_data_dir.path().to_path_buf());
+    let mut proj = real_git_project(repo.path());
+    proj.id = "proj-stacked".into();
+    store.add_project(proj).await.unwrap();
+
+    let wt = routes
+        .create_worktree(CreateWorktreeBody {
+            project_id: "proj-stacked".into(),
+            mode_id: "test-mode".into(),
+            branch: Some("feat/stacked".into()),
+            base_branch: Some("feature-a".into()),
+            prompt: None,
+            use_tmux: None,
+            channel: Some(Channel::Json),
+            name: None,
+            source_agent_id: None,
+            skip_auto_turn: Some(true),
+            account_id: None,
+        })
+        .await
+        .unwrap();
+    let wt_path = routes.paths.worktree_path("proj-stacked", &wt.id);
+    commit(&wt_path, "own.txt");
+
+    let on_branch = |result: vst_types::rest::worktrees::CommitsResult| -> Vec<String> {
+        result
+            .commits
+            .into_iter()
+            .filter(|c| c.is_on_branch)
+            .map(|c| c.subject)
+            .collect()
+    };
+    let plain = routes.commits(&wt.id, Some(50), None, None).await.unwrap();
+    assert_eq!(on_branch(plain), vec!["own.txt"]);
+    let against_main = routes
+        .commits(&wt.id, Some(50), None, Some("default"))
+        .await
+        .unwrap();
+    assert_eq!(on_branch(against_main), vec!["own.txt", "feature.txt"]);
+
+    let changed = |base: Option<&'static str>| {
+        let routes = routes.clone();
+        let id = wt.id.clone();
+        async move {
+            let mut paths: Vec<String> = routes
+                .changed_paths(&id, Some("branch"), None, None, base)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|c| c.path)
+                .collect();
+            paths.sort();
+            paths
+        }
+    };
+    assert_eq!(changed(None).await, vec!["own.txt"]);
+    assert_eq!(
+        changed(Some("default")).await,
+        vec!["feature.txt", "own.txt"]
+    );
+
+    let diff = routes
+        .diff(
+            &wt.id,
+            "feature.txt",
+            Some("branch"),
+            None,
+            None,
+            Some("default"),
+        )
+        .await
+        .unwrap();
+    assert!(diff.content.contains("+a"));
+    let gutter = routes
+        .gutter(&wt.id, "feature.txt", Some("branch"), Some("default"))
+        .await
+        .unwrap();
+    assert_eq!(gutter.added, vec![1, 2]);
+    routes.submodules(&wt.id, Some("default")).await.unwrap();
+
+    // Unsupported values are refused; without `scope=branch` `base` is ignored.
+    let bad = routes.commits(&wt.id, None, None, Some("nope")).await;
+    assert!(
+        matches!(bad, Err(WorktreeRouteError::Validation(_))),
+        "{bad:?}"
+    );
+    routes
+        .changed_paths(&wt.id, Some("local"), None, None, Some("nope"))
+        .await
+        .unwrap();
+
+    // No default branch, or one that resolves to nothing: 422 on every
+    // explicit request, unchanged behaviour without the param.
+    for default in [None, Some("does-not-exist".to_string())] {
+        store
+            .mutate_project("proj-stacked", move |p| {
+                p.default_branch = default;
+                Ok(p.clone())
+            })
+            .await
+            .unwrap();
+        let unresolved = |e: WorktreeRouteError| {
+            matches!(e, WorktreeRouteError::Unprocessable(m)
+                if m == "Could not resolve default branch fork point")
+        };
+        assert!(unresolved(
+            routes
+                .commits(&wt.id, None, None, Some("default"))
+                .await
+                .unwrap_err()
+        ));
+        assert!(unresolved(
+            routes
+                .submodules(&wt.id, Some("default"))
+                .await
+                .unwrap_err()
+        ));
+        assert!(unresolved(
+            routes
+                .changed_paths(&wt.id, Some("branch"), None, None, Some("default"))
+                .await
+                .unwrap_err()
+        ));
+        routes.commits(&wt.id, None, None, None).await.unwrap();
+        routes.submodules(&wt.id, None).await.unwrap();
     }
 }
