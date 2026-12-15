@@ -435,6 +435,74 @@ pub struct OpenFilesBody {
     pub all: bool,
 }
 
+/// `POST /worktrees/:id/resolve-link` and `POST /projects/:id/resolve-link` request body.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolveLinkBody {
+    pub path: String,
+    #[serde(default)]
+    pub cwd: Option<String>,
+}
+
+/// Target kind for a resolved link.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LinkKind {
+    File,
+    Dir,
+}
+
+/// `POST /worktrees/:id/resolve-link` and `POST /projects/:id/resolve-link` response —
+/// a discriminated union on `status`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "status")]
+pub enum ResolveLinkResult {
+    #[serde(rename = "ok", rename_all = "camelCase")]
+    Found {
+        rel: String,
+        kind: LinkKind,
+        size: u64,
+        binary: bool,
+    },
+    /// Outside the root but a live artifact of the chat's scope: `path` is the
+    /// canonical absolute path (the tab key for the existing artifact reader).
+    #[serde(rename = "artifact")]
+    Artifact { path: String, size: u64 },
+    #[serde(rename = "not_found")]
+    NotFound,
+    #[serde(rename = "outside")]
+    Outside,
+}
+
+/// `POST /worktrees/:id/resolve-refs` and `POST /projects/:id/resolve-refs`
+/// request body: candidate commit shas (0..=20, each `^[0-9a-f]{7,40}$`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolveRefsBody {
+    #[serde(default)]
+    pub shas: Vec<String>,
+}
+
+/// The repo's known forge, for building issue/PR page links.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForgeRef {
+    pub provider: crate::domain::ForgeProvider,
+    /// `https://host/owner/name`, always https, never carries credentials.
+    pub web_url: String,
+}
+
+/// `resolve-refs` response: confirmed commits (input sha -> full sha; absent
+/// = not a commit here) and the repo's forge when it has a known remote.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolveRefsResult {
+    #[serde(default)]
+    pub commits: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub forge: Option<ForgeRef>,
+}
+
 /// `GET /worktrees/:id/pending-file-opens` response.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -2869,3 +2869,18 @@ export interface WorktreeSelfNameResult {
   /** Present iff `applied === false`. */
   reason?: "already_named" | "user_named" | "not_main";
 }
+
+/** `POST /worktrees|projects/:id/resolve-refs` response (mirrors `vst-types` `ResolveRefsResult`). */
+export interface ResolveRefsResult {
+  /** Input sha -> full 40-char sha, for the shas that are commits in this repo (absent = not a commit). */
+  commits: Record<string, string>;
+  /** The repo's forge when `origin` is a known GitHub/GitLab remote; `webUrl` is always `https://…`. */
+  forge: { provider: ForgeProvider; webUrl: string } | null;
+}
+
+export type ResolveLinkResult =
+  | { status: "ok"; rel: string; kind: "file" | "dir"; size: number; binary: boolean }
+  /** Outside the root but a live artifact of the chat's scope; `path` is the canonical absolute path (the tab key). */
+  | { status: "artifact"; path: string; size: number }
+  | { status: "not_found" }
+  | { status: "outside" };

@@ -707,3 +707,91 @@ fn absent_client_message_id_is_omitted_not_null() {
     let wire = serde_json::to_value(&meta).unwrap();
     assert!(wire["queuedTurns"][1].get("clientMessageId").is_none());
 }
+
+#[test]
+fn resolve_link_result_wire_shapes() {
+    use vst_types::rest::worktrees::{LinkKind, ResolveLinkBody, ResolveLinkResult};
+
+    let found = ResolveLinkResult::Found {
+        rel: "a".into(),
+        kind: LinkKind::File,
+        size: 1,
+        binary: false,
+    };
+    let found_json = serde_json::to_value(&found).unwrap();
+    assert_eq!(
+        found_json,
+        serde_json::json!({
+            "status": "ok",
+            "rel": "a",
+            "kind": "file",
+            "size": 1,
+            "binary": false
+        })
+    );
+
+    let artifact = ResolveLinkResult::Artifact {
+        path: "/tmp/report.md".into(),
+        size: 7,
+    };
+    assert_eq!(
+        serde_json::to_value(&artifact).unwrap(),
+        serde_json::json!({ "status": "artifact", "path": "/tmp/report.md", "size": 7 })
+    );
+    let back: ResolveLinkResult = serde_json::from_value(
+        serde_json::json!({ "status": "artifact", "path": "/tmp/report.md", "size": 7 }),
+    )
+    .unwrap();
+    assert_eq!(back, artifact);
+
+    let not_found = ResolveLinkResult::NotFound;
+    assert_eq!(
+        serde_json::to_value(&not_found).unwrap(),
+        serde_json::json!({ "status": "not_found" })
+    );
+
+    let outside = ResolveLinkResult::Outside;
+    assert_eq!(
+        serde_json::to_value(&outside).unwrap(),
+        serde_json::json!({ "status": "outside" })
+    );
+
+    // ResolveLinkBody deserialises without cwd
+    let body_json = serde_json::json!({ "path": "src/lib.rs" });
+    let body: ResolveLinkBody = serde_json::from_value(body_json).unwrap();
+    assert_eq!(body.path, "src/lib.rs");
+    assert_eq!(body.cwd, None);
+}
+
+#[test]
+fn resolve_refs_wire_shapes() {
+    use vst_types::rest::worktrees::{ForgeRef, ResolveRefsBody, ResolveRefsResult};
+    use vst_types::ForgeProvider;
+
+    let body: ResolveRefsBody = serde_json::from_value(serde_json::json!({})).unwrap();
+    assert!(body.shas.is_empty());
+    let body: ResolveRefsBody =
+        serde_json::from_value(serde_json::json!({ "shas": ["abc1234"] })).unwrap();
+    assert_eq!(body.shas, vec!["abc1234".to_string()]);
+
+    let mut res = ResolveRefsResult::default();
+    res.commits.insert("abc1234".into(), "a".repeat(40));
+    res.forge = Some(ForgeRef {
+        provider: ForgeProvider::Github,
+        web_url: "https://github.com/acme/demo".into(),
+    });
+    let json = serde_json::to_value(&res).unwrap();
+    assert_eq!(
+        json,
+        serde_json::json!({
+            "commits": { "abc1234": "a".repeat(40) },
+            "forge": { "provider": "github", "webUrl": "https://github.com/acme/demo" }
+        })
+    );
+    let back: ResolveRefsResult = serde_json::from_value(json).unwrap();
+    assert_eq!(back, res);
+    assert_eq!(
+        serde_json::to_value(ResolveRefsResult::default()).unwrap(),
+        serde_json::json!({ "commits": {}, "forge": null })
+    );
+}

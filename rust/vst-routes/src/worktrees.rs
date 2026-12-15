@@ -76,7 +76,8 @@ use vst_types::rest::worktrees::{
     DiskDevice, DiskUsage, FileListResult, FileSearchResult, FileStat, GutterResult, OpenFileBody,
     OpenFilesBody, OpenFilesResult, PatchWorktreeResult, PatchWorktreeToggleBody, PendingFileOpens,
     PrErrorReason, PrInfo, PrInfoState, PrLookupResult, RenameWorktreeBody, RenameWorktreeResult,
-    ReorderWorktreeBody, ReorderWorktreeResult, SearchResult, SubmoduleBase, SubmoduleBaseKind,
+    ReorderWorktreeBody, ReorderWorktreeResult, ResolveLinkBody, ResolveLinkResult,
+    ResolveRefsBody, ResolveRefsResult, SearchResult, SubmoduleBase, SubmoduleBaseKind,
     SubmoduleInfo, SubmoduleStatus, SubmodulesResult, WorktreeDoneResult, WorktreeOrderBody,
     WorktreeOrderResult, WorktreeUsage,
 };
@@ -95,6 +96,7 @@ use crate::modes::{
     find_mode, json_unsupported_cli, mode_not_found_message, resolve_effective_default_channel,
     resolve_mode,
 };
+use crate::resolve_link::{compose_refs, ResolveLinkError};
 use crate::sessions::{serialize_session, spawn_session, SpawnSessionOpts};
 use crate::settings::load_default_channel_overrides;
 
@@ -2444,6 +2446,50 @@ impl WorktreeRoutes {
         });
 
         Ok(())
+    }
+
+    // --- 19b. POST /worktrees/:id/resolve-link ---
+    pub async fn resolve_link(
+        &self,
+        wt_id: &str,
+        body: ResolveLinkBody,
+    ) -> Result<ResolveLinkResult, WorktreeRouteError> {
+        let project = self.find_project_for_worktree(wt_id).await?;
+        let root = self.paths.worktree_path(&project.id, wt_id);
+        let home = vst_agents::home::home_dir();
+        crate::artifact_gate::resolve_link_gated(
+            self.artifacts.as_ref(),
+            &ScopeKey::worktree(wt_id),
+            &root,
+            &body.path,
+            body.cwd.as_deref(),
+            &home,
+        )
+        .await
+        .map_err(|e| match e {
+            ResolveLinkError::Invalid(msg) => WorktreeRouteError::Validation(msg),
+            ResolveLinkError::RootMissing => {
+                WorktreeRouteError::NotFound(format!("Worktree '{wt_id}' root not found"))
+            }
+        })
+    }
+
+    // --- POST /worktrees/:id/resolve-refs ---
+    pub async fn resolve_refs(
+        &self,
+        wt_id: &str,
+        body: ResolveRefsBody,
+    ) -> Result<ResolveRefsResult, WorktreeRouteError> {
+        let project = self.find_project_for_worktree(wt_id).await?;
+        let root = self.paths.worktree_path(&project.id, wt_id);
+        compose_refs(
+            Some(&self.scm),
+            &root,
+            Path::new(&project.absolute_path),
+            &body,
+        )
+        .await
+        .map_err(|e| WorktreeRouteError::Validation(e.to_string()))
     }
 
     // --- 20. GET /worktrees/:id/pending-file-opens ---

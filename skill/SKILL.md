@@ -257,6 +257,23 @@ vst file open proj-3 /home/user/project/src/main.ts
 
 If the user's browser is already connected, the file tab opens immediately via a WebSocket event. If they connect later, the file is queued and opens automatically when they navigate to this worktree.
 
+### Clickable links in chat
+
+`vst file open` force-opens a tab now; links open on click. `vst open <path>` registers/opens a PROJECT, not a file.
+
+- Paths are worktree-relative (or absolute inside the worktree); the user can click them in chat.
+- Preferred: inline code `path/to/file.md` or `path/to/file.md:42` (line jump); bare `path/to/file.md` also works.
+- Paths with spaces/parentheses: `[label](<docs/My Plan.md>)` or `[label](vst://open?path=docs%2FMy%20Plan.md&line=42)`.
+- Clickable paths must NOT be inside fenced code blocks.
+- Line ranges: `path/to/file.md:10-20` (also `src/a.md#L10-L20`; the `#L` form needs a `/` in the path) scrolls to line 10 and highlights 10-20.
+- Folders: inline code with a trailing slash, `src/lib/` (or `docs/`), reveals the folder in the file tree.
+- A file outside the worktree opens only if registered: run `vst artifact add <absolute-path>` FIRST, then write that absolute path.
+- Other agents/worktrees: write their id (`vs-12-a-0123abcd`, `vs-12`) and it becomes a link once it exists; names and branches do not link.
+- Commits: write the short sha (`abc1234`) as plain text; it links only if it is a real commit in this repo.
+- Forge issues/PRs: write `PR #123` or `fixes #123` as plain text, not in backticks; it links to the forge page when the repo has a GitHub/GitLab remote. A lone `#7` does not link, it needs `PR`/`issue`/`fixes` before it.
+- Web links: full `https://` URLs; dev servers: `http://localhost:PORT`.
+- To force-open a file without a click: `vst file open "$VST_WORKTREE" <path>` (`vst open` opens a PROJECT, not a file).
+
 ---
 
 ## 11. Read session output

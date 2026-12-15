@@ -39,7 +39,7 @@ use vst_types::rest::projects::{
     CreateNewProjectBody, CreateProjectBody, OpenFilesBody, PatchProjectBody, StartAgent,
 };
 use vst_types::rest::shared::Mode;
-use vst_types::rest::worktrees::CreateWorktreeBody;
+use vst_types::rest::worktrees::{CreateWorktreeBody, ResolveLinkBody, ResolveLinkResult};
 use vst_types::{Channel, CliId, ProjectRecord};
 
 fn test_env() -> (tempfile::TempDir, StoreHandle, Broadcaster, ProjectRoutes) {
@@ -2098,4 +2098,48 @@ async fn test_project_open_files_shared_body_rules() {
         routes.list_open_files("of-proj2").await.unwrap().paths,
         vec!["a"]
     );
+}
+
+#[tokio::test]
+async fn test_project_resolve_link() {
+    let (_dir, store, _bc, routes) = test_env();
+    let proj_dir = tempdir().unwrap();
+    let root = proj_dir.path();
+    tokio::fs::create_dir_all(root.join("src")).await.unwrap();
+    tokio::fs::write(root.join("src/lib.rs"), "pub fn ok() {}\n")
+        .await
+        .unwrap();
+
+    let project = ProjectRecord {
+        id: "proj-res".into(),
+        prefix: "PR".into(),
+        absolute_path: root.to_string_lossy().into_owned(),
+        is_git: false,
+        default_branch: Some("main".into()),
+        created_at: "2026-01-01T00:00:00.000Z".into(),
+        hidden: None,
+        direct_sessions: vec![],
+        direct_session_seq: Some(1),
+        worktrees: vec![],
+        next_worktree_num: Some(1),
+        lsp_enabled: None,
+        open_files: vec![],
+    };
+    store.add_project(project).await.unwrap();
+
+    let link = |path: &str| {
+        let body = ResolveLinkBody {
+            path: path.into(),
+            cwd: None,
+        };
+        routes.resolve_link("proj-res", body)
+    };
+    assert!(matches!(
+        link("src/lib.rs").await,
+        Ok(ResolveLinkResult::Found { rel, .. }) if rel == "src/lib.rs"
+    ));
+    let outside = link("../../etc/passwd").await.unwrap();
+    assert_eq!(outside, ResolveLinkResult::Outside);
+    let missing = link("nonexistent.rs").await.unwrap();
+    assert_eq!(missing, ResolveLinkResult::NotFound);
 }
