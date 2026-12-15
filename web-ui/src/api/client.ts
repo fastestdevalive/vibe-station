@@ -56,6 +56,8 @@ import type {
   ValidateAccountPathResponse,
   ResetBody,
   ResetResult,
+  ResolveLinkResult,
+  ResolveRefsResult,
   SendChatResponse,
   SearchResult,
   Session,
@@ -1186,6 +1188,34 @@ export function createClientApi() {
         body: JSON.stringify(replaces ? { path, replaces } : { path }),
       });
       return parseJson<{ paths: string[] }>(res);
+    },
+
+    /** Resolve a link path inside a worktree or project root. */
+    async resolveLink(
+      id: string,
+      body: { path: string; cwd?: string },
+      scope: FileScope = "worktree"
+    ): Promise<ResolveLinkResult> {
+      const res = await apiFetch(`${fileBase(scope, id)}/resolve-link`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      return parseJson<ResolveLinkResult>(res);
+    },
+
+    /** Which candidate shas are commits here (<= 20, `^[0-9a-f]{7,40}$`), plus the repo's forge. */
+    async resolveRefs(
+      id: string,
+      body: { shas: string[] },
+      scope: FileScope = "worktree"
+    ): Promise<ResolveRefsResult> {
+      const res = await apiFetch(`${fileBase(scope, id)}/resolve-refs`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      return parseJson<ResolveRefsResult>(res);
     },
 
     /** Remove a path from the durable open-file set; returns the full updated list. */

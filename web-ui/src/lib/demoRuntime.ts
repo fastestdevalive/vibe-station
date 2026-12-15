@@ -3,6 +3,7 @@
  * REAL app several times in one page (m1, m2, m3 in turn); every singleton the app keeps at module level
  * must therefore be returned to its freshly-imported state before the next mount.
  */
+import { resetRefStore, useRefStore } from "./links/refStore";
 import { useSwitchNotices } from "@/components/accounts/useAccountSwitch";
 import { useArtifactsStore } from "@/components/artifacts/artifactsStore";
 import { useDetailsStore } from "@/components/details/detailsStore";
@@ -57,10 +58,12 @@ export const APP_STORES = [
   useSwitchNotices,
   useScopePickerStore,
   useDashboardLayoutStore,
+  useRefStore,
 ] as const;
 
 /** Return every module-level singleton to its freshly-imported state (persisted stores re-read the storage). */
 export function resetAppSingletons(): void {
+  resetRefStore();
   resetMarkdownStyle();
   resetTheme();
   resetModes();

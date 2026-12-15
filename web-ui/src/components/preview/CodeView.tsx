@@ -155,6 +155,11 @@ interface CodeViewProps {
   gutterMarks?: Map<number, ReadonlySet<GutterMarkKind>>;
   /** 1-based line number to highlight (search jump-to-line / peek target). */
   highlightLine?: number | null;
+  /** Inclusive end of a line range starting at `highlightLine`; those rows get a persistent tint. */
+  highlightEndLine?: number | null;
+  /** Transient jump-flash range (1-based, inclusive) passed to `CodeLine` as `flash`. */
+  flashLine?: number | null;
+  flashEndLine?: number | null;
   /** Matched substring within `highlightLine` to additionally mark, if found. */
   highlightMatchText?: string | null;
   /** 0-based UTF-16 column range on `highlightLine` to mark — wins over
@@ -174,9 +179,11 @@ interface CodeViewProps {
    *  files window their rows against it. Resolved in a layout effect as
    *  `scrollElRef?.current ?? containerRef.current?.parentElement`. */
   scrollElRef?: RefObject<HTMLElement | null>;
+  /** Jump token (e.g. `effectiveLineKey`) so repeat jumps to the same line re-trigger reveal. */
+  revealToken?: string | null;
   /** Called once `highlightLine`'s row is in the DOM and scrolled to (virtual
    *  mode) — lets the owner re-run its highlight effect against a mounted row. */
-  onRevealReady?: () => void;
+  onRevealReady?: (token: string) => void;
 }
 
 /**
@@ -245,6 +252,9 @@ export const CodeView = forwardRef<CodeViewHandle, CodeViewProps>(function CodeV
     noGutter,
     gutterMarks,
     highlightLine,
+    highlightEndLine,
+    flashLine,
+    flashEndLine,
     highlightMatchText,
     highlightColumn,
     highlightEndColumn,
@@ -255,6 +265,7 @@ export const CodeView = forwardRef<CodeViewHandle, CodeViewProps>(function CodeV
     etag,
     retryDelayMs,
     scrollElRef,
+    revealToken,
     onRevealReady,
   }: CodeViewProps,
   ref,
@@ -273,6 +284,8 @@ export const CodeView = forwardRef<CodeViewHandle, CodeViewProps>(function CodeV
   const shikiLang = language ? pickShikiLang(filePath, language) : "plaintext";
 
   const lines = useMemo(() => code.split("\n"), [code]);
+  const isInRange = (n: number) =>
+    highlightLine != null && highlightEndLine != null && n > highlightLine && n <= highlightEndLine;
   const targetSpanFor = (lineText: string) =>
     targetMatchSpan(lineText, highlightColumn, highlightEndColumn, highlightMatchText);
   const gutterWidth = String(lines.length).length;
@@ -299,13 +312,12 @@ export const CodeView = forwardRef<CodeViewHandle, CodeViewProps>(function CodeV
   // Review comments (null outside a comment surface and for chat code blocks): gutter `+`, pins, marks, rows.
   const comments = useCodeComments(filePath, !noGutter);
 
-  const { virtualizer, scrollMargin, sizerRef, measureRef } = useCodeVirtualizer({
+  const { virtualizer, scrollMargin, sizerRef, measureRef, cancelAnchor } = useCodeVirtualizer({
     lines,
     scrollEl: scroller,
     enabled: virtualized,
     highlightLine: highlightLine ?? null,
     pinnedLines: comments?.pinnedLines,
-    tabSize: 4,
   });
 
   // Chunked highlight for virtualized files (Decision 12); whole-document
@@ -348,7 +360,7 @@ export const CodeView = forwardRef<CodeViewHandle, CodeViewProps>(function CodeV
   // range (the `rangeExtractor` in useCodeVirtualizer unions it in), scroll it
   // to center and signal the owner, which then applies the highlight class and
   // persists the scroll position. Fires once per `highlightLine`.
-  const revealedLineRef = useRef<number | null>(null);
+  const revealedKeyRef = useRef<string | null>(null);
   const revealedPathRef = useRef(filePath);
   useLayoutEffect(() => {
     if (!virtualized) return;
@@ -357,23 +369,26 @@ export const CodeView = forwardRef<CodeViewHandle, CodeViewProps>(function CodeV
     // so re-firing would yank the user back to the target on every save.
     if (revealedPathRef.current !== filePath) {
       revealedPathRef.current = filePath;
-      revealedLineRef.current = null;
+      revealedKeyRef.current = null;
     }
     // Clearing the target (or switching files) re-arms the reveal so a repeat
     // jump to the same line isn't silently dropped.
     if (highlightLine == null) {
-      revealedLineRef.current = null;
+      revealedKeyRef.current = null;
       return;
     }
+    if (!scroller || scroller.clientHeight <= 0) return;
+    const key = revealToken ?? String(highlightLine);
     const target = highlightLine - 1;
     const inRange = virtualizer.getVirtualItems().some((v) => v.index === target);
-    if (inRange && revealedLineRef.current !== highlightLine) {
-      revealedLineRef.current = highlightLine;
+    if (inRange && revealedKeyRef.current !== key) {
+      revealedKeyRef.current = key;
+      cancelAnchor();
       virtualizer.scrollToIndex(target, { align: "center" });
-      onRevealReady?.();
+      onRevealReady?.(key);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [virtualized, highlightLine, virtualizer.getVirtualItems()]);
+  }, [virtualized, highlightLine, revealToken, scroller?.clientHeight, virtualizer.getVirtualItems()]);
 
   // Select-all in virtual mode (Risk 3): native Ctrl+A only sees mounted rows.
   // Intercept it, select the full `<pre>` contents, and make `onCopy` emit the
@@ -429,15 +444,13 @@ export const CodeView = forwardRef<CodeViewHandle, CodeViewProps>(function CodeV
       isVirtualized: () => virtualized,
       getFirstVisibleLine: () => {
         if (!virtualized || !scroller) return null;
-        // getVirtualItems() includes overscan rows; pick the first row that
-        // actually ends below the scroll offset.
-        const top = scroller.scrollTop;
-        const first = virtualizer.getVirtualItems().find((it) => it.end > top);
+        const first = virtualizer.getVirtualItemForOffset(scroller.scrollTop);
         if (!first) return null;
-        return { lineIndex: first.index, offsetInRow: top - first.start };
+        return { lineIndex: first.index, offsetInRow: scroller.scrollTop - first.start };
       },
       scrollToLine: (lineIndex: number, offsetInRow = 0) => {
         if (!virtualized || !scroller) return;
+        cancelAnchor();
         const apply = () => {
           const [off] = virtualizer.getOffsetForIndex(lineIndex, "start") ?? [scroller.scrollTop];
           scroller.scrollTop = off + offsetInRow;
@@ -454,7 +467,7 @@ export const CodeView = forwardRef<CodeViewHandle, CodeViewProps>(function CodeV
         );
       },
     }),
-    [virtualized, virtualizer, scroller],
+    [virtualized, virtualizer, scroller, cancelAnchor],
   );
 
   // LSP interactive state
@@ -1473,6 +1486,8 @@ export const CodeView = forwardRef<CodeViewHandle, CodeViewProps>(function CodeV
               const lineNum = v.index + 1;
               const gutterMark = !noGutter ? gutterMarks?.get(lineNum) : undefined;
               const isTarget = highlightLine === lineNum;
+              const inRange = isInRange(lineNum);
+              const flash = flashLine != null && lineNum >= flashLine && lineNum <= (flashEndLine ?? flashLine);
               const span = isTarget ? targetSpanFor(lines[v.index] ?? "") : null;
               return (
                 <div
@@ -1488,6 +1503,8 @@ export const CodeView = forwardRef<CodeViewHandle, CodeViewProps>(function CodeV
                     html={chunkedLines[v.index]}
                     gutterMark={gutterMark}
                     isTarget={isTarget}
+                    inRange={inRange}
+                    flash={flash}
                     markStart={span?.start}
                     markEnd={span?.end}
                     noGutter={noGutter}
@@ -1504,6 +1521,8 @@ export const CodeView = forwardRef<CodeViewHandle, CodeViewProps>(function CodeV
             const lineNum = i + 1;
             const gutterMark = !noGutter ? gutterMarks?.get(lineNum) : undefined;
             const isTarget = highlightLine === lineNum;
+            const inRange = isInRange(lineNum);
+            const flash = flashLine != null && lineNum >= flashLine && lineNum <= (flashEndLine ?? flashLine);
             const span = isTarget ? targetSpanFor(line) : null;
             return (
               <Fragment key={i}>
@@ -1513,6 +1532,8 @@ export const CodeView = forwardRef<CodeViewHandle, CodeViewProps>(function CodeV
                   html={highlightedLines?.[i]}
                   gutterMark={gutterMark}
                   isTarget={isTarget}
+                  inRange={inRange}
+                  flash={flash}
                   markStart={span?.start}
                   markEnd={span?.end}
                   noGutter={noGutter}

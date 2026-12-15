@@ -89,6 +89,8 @@ export const StreamingMarkdown = memo(function StreamingMarkdown({
   findKeyPrefix,
   streaming = false,
   fresh = null,
+  sessionId,
+  cwd,
 }: {
   source: string;
   /** Soft fade (M11): the just-revealed steps of `source` (`useStreamRevealFresh`); null when nothing animates. */
@@ -109,6 +111,9 @@ export const StreamingMarkdown = memo(function StreamingMarkdown({
   /** Find-mark key prefix: the row's `MessageNav` anchor (`a:` / `th:`), so the
    *  ordinal walk resolves marks inside that anchor only. */
   findKeyPrefix?: string;
+  /** Context for resolving file links in the text. */
+  sessionId?: string;
+  cwd?: string;
 }) {
   const { theme } = useTheme();
   const findMarks = useFindMarks();
@@ -145,6 +150,8 @@ export const StreamingMarkdown = memo(function StreamingMarkdown({
       api={api}
       worktreeId={worktreeId}
       scope={scope}
+      sessionId={sessionId}
+      cwd={cwd}
       {...(chatImages ? { renderImage } : {})}
       find={findMarks && findMarks.terms.length > 0 ? { terms: findMarks.terms, keyPrefix: `${findKeyPrefix ?? rowKey ?? "a"}/${key}` } : undefined}
     />

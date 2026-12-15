@@ -2,7 +2,7 @@ import { useCallback, useContext } from "react";
 import { UNSAFE_NavigationContext } from "react-router-dom";
 import type { Session } from "@/api/types";
 import { useWorkspaceStore } from "@/hooks/useStore";
-import { openSubagentSession } from "./SubagentRow";
+import { openSubagentSession } from "@/lib/openSession";
 
 /**
  * The tap handler for subagent / parent chips and rows: same-worktree agents switch in place,

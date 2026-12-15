@@ -60,6 +60,8 @@ export type LineTarget = {
   matchText: string | null;
   column?: number | null;
   endColumn?: number | null;
+  /** Inclusive end of a line range (`path:10-20`); `line` is the start. */
+  endLine?: number;
   seq?: number;
 };
 
@@ -464,9 +466,15 @@ export interface WorkspaceState {
   setActiveTerminalSession: (sessionId: string) => void;
   setActiveFile: (path: string | null, opts?: { skipHistory?: boolean }) => void;
   /** Open path in a new tab, or switch to it if already open (Ctrl+P / agent intent). Updates lastFileByWorktree. */
-  openFileTabNew: (worktreeId: string, path: string) => void;
+  openFileTabNew: (worktreeId: string, path: string, opts?: { scope?: FileScope; activate?: boolean }) => void;
   /** Open path in a new tab and set the pending line/match-text target to scroll to + highlight (search/navigation intent). */
-  setActiveFilePathAtLine: (worktreeId: string, path: string, line: number, matchText?: string) => void;
+  setActiveFilePathAtLine: (
+    worktreeId: string,
+    path: string,
+    line: number,
+    matchText?: string,
+    opts?: { scope?: FileScope; activate?: boolean; endLine?: number }
+  ) => void;
   /** Clear the pending line-jump target (e.g. a fresh unrelated navigation should drop a stale highlight). */
   clearPendingLineTarget: () => void;
   /** Set the live peek preview (search-result arrow focus, not committed). */
@@ -525,6 +533,26 @@ export interface WorkspaceState {
    *  fileTreeVisible=true, filesLeftPaneMode="references", and sets pendingReferencesQuery.
    *  Respects workspace canvas layout mode. */
   revealReferences: (layoutKey: string, query: PendingReferencesQuery) => void;
+  /** Make a context's tools pane visible on `tab` (panel flags, canvas tools tile,
+   *  fullscreen clear, phone sidebar closed). Keyed by the LINK's context, never
+   *  the active one. Bumps `revealSeq` so `WorkspaceCanvas` exits a covering tile fullscreen. */
+  revealToolsPane: (contextId: string, tab: ToolTab) => void;
+  /** Bumped by `revealToolsPane`; not persisted. */
+  revealSeq: number;
+  /** Context of the latest `revealToolsPane` (for the canvas fullscreen exit). */
+  revealContextId: string | null;
+  /** Folder reveal request for a context's file tree (link taps); consumed by `FileTreeSidebar`. Not persisted. */
+  pendingTreeReveal: { contextId: string; path: string; seq: number } | null;
+  /** Ask a context's tree to expand and highlight `path` (root-relative; "" = just show the tree). Switches the
+   *  context's files rail to the tree and its diff scope to "none" (the Changes list has no folders).
+   *  `visible: false` records the request without flipping the global `fileTreeVisible`. */
+  requestTreeReveal: (contextId: string, path: string, opts?: { visible?: boolean }) => void;
+  clearTreeReveal: () => void;
+  /** Saved-workspace tile focus request (a tapped session/worktree id whose tile is in the doc); consumed by
+   *  that doc's `WorkspaceCanvas`, which scrolls the tile into view and flashes it. Not persisted. */
+  pendingTileFocus: { docId: string; tileId: string; seq: number } | null;
+  requestTileFocus: (docId: string, tileId: string) => void;
+  clearTileFocus: () => void;
   /** Bump `searchFocusSeq` for one context id, to request that context's search query input be focused. */
   requestSearchFocus: (contextId: string) => void;
   /** Switch a context's files rail to Search and run a text search for `text`. */
@@ -929,6 +957,10 @@ const initial = {
   showAgentStatusBorders: false,
   themeAgentTerminals: true,
   mobileSidebarOpen: false,
+  revealSeq: 0,
+  revealContextId: null as string | null,
+  pendingTreeReveal: null as { contextId: string; path: string; seq: number } | null,
+  pendingTileFocus: null as { docId: string; tileId: string; seq: number } | null,
   sessionAttachState: {} as Record<string, "pending" | "attached">,
   workspacePaneFullscreen: null as WorkspacePaneFullscreen | null,
   layoutTransitionHint: null as LayoutTransitionHint | null,
@@ -963,6 +995,18 @@ function enqueueDurable(key: string, fn: () => Promise<unknown>): void {
   void tail.then(() => {
     if (durableChains.get(key) === tail) durableChains.delete(key);
   });
+}
+
+/**
+ * `activate:false` open: keep the file as a tab (and as the context's remembered file) without touching the
+ * visible slot, history or any line jump. `nextTabs` is given only when the tab is new.
+ */
+function recordTabWithoutActivating(s: WorkspaceState, worktreeId: string, path: string, idx: number, nextTabs?: string[]): Partial<WorkspaceState> {
+  return {
+    ...(nextTabs ? { openFileTabsByWorktree: { ...s.openFileTabsByWorktree, [worktreeId]: nextTabs } } : {}),
+    activeFileTabIdxByWorktree: { ...s.activeFileTabIdxByWorktree, [worktreeId]: idx },
+    lastFileByWorktree: { ...s.lastFileByWorktree, [worktreeId]: path },
+  };
 }
 
 export const useWorkspaceStore = create<WorkspaceState>()(
@@ -1045,6 +1089,40 @@ export const useWorkspaceStore = create<WorkspaceState>()(
             [key]: { ...cur, ...patch },
           },
         };
+      }
+
+      /**
+       * Shared reveal core for `revealReferences` / `revealToolsPane`: panel flags
+       * for `key`'s own layout, a guarded canvas tools tile, pane fullscreen
+       * cleared unless it is already the tools pane, phone sidebar closed.
+       * `hint` mirrors the original condition (split mode, pane was hidden).
+       */
+      function revealToolsPatch(
+        s: WorkspaceState,
+        key: string | null,
+        tab: ToolTab,
+      ): { patch: Partial<WorkspaceState>; hint: boolean } {
+        const cur = key
+          ? (s.layoutByWorktree[key] ?? DEFAULT_WORKTREE_LAYOUT)
+          : DEFAULT_WORKTREE_LAYOUT;
+        const nextLayout: WorktreeLayout = { ...cur, toolPanelVisible: true, toolPanelTab: tab };
+        if (cur.layoutMode === "workspace" && cur.scratchCanvas) {
+          const hasTile = cur.scratchCanvas.tiles.some(
+            (t) => t.kind === "tools" && (t.worktreeId ?? key) === key,
+          );
+          if (!hasTile && key) {
+            nextLayout.scratchCanvas = insertTileIntoCanvas(cur.scratchCanvas, "tools", undefined, key, key);
+          }
+        }
+        const patch: Partial<WorkspaceState> = {
+          layoutByWorktree: key ? { ...s.layoutByWorktree, [key]: nextLayout } : s.layoutByWorktree,
+          // A fullscreen tools pane already shows it; any other fullscreen covers it.
+          workspacePaneFullscreen: s.workspacePaneFullscreen === "tools" ? "tools" : null,
+          mobileSidebarOpen: false,
+          revealSeq: s.revealSeq + 1,
+          revealContextId: key,
+        };
+        return { patch, hint: cur.layoutMode !== "workspace" && !cur.toolPanelVisible };
       }
 
       return {
@@ -1392,14 +1470,16 @@ export const useWorkspaceStore = create<WorkspaceState>()(
             };
           });
         },
-        openFileTabNew: (worktreeId, path) => {
+        openFileTabNew: (worktreeId, path, opts) => {
+          const activate = opts?.activate ?? true;
           const scope: FileScope =
-            useWorkspaceStore.getState().activeWorktreeId === worktreeId ? "worktree" : "project";
+            opts?.scope ?? (useWorkspaceStore.getState().activeWorktreeId === worktreeId ? "worktree" : "project");
           set((s) => {
-            const history = worktreeId ? recordHistoryEntry(s, worktreeId) : {};
             const tabs = s.openFileTabsByWorktree[worktreeId] ?? [];
             const existingIdx = tabs.indexOf(path);
             if (existingIdx >= 0) {
+              if (!activate) return recordTabWithoutActivating(s, worktreeId, path, existingIdx);
+              const history = worktreeId ? recordHistoryEntry(s, worktreeId) : {};
               return {
                 ...history,
                 activeFilePath: path,
@@ -1411,6 +1491,8 @@ export const useWorkspaceStore = create<WorkspaceState>()(
             }
             const nextTabs = [...tabs, path];
             const nextIdx = nextTabs.length - 1;
+            if (!activate) return recordTabWithoutActivating(s, worktreeId, path, nextIdx, nextTabs);
+            const history = worktreeId ? recordHistoryEntry(s, worktreeId) : {};
             return {
               ...history,
               activeFilePath: path,
@@ -1425,15 +1507,25 @@ export const useWorkspaceStore = create<WorkspaceState>()(
           // openFiles column so `vst files ls` reflects what the UI shows.
           enqueueDurable(worktreeId, () => api.openFileDurable(worktreeId, path, scope));
         },
-        setActiveFilePathAtLine: (worktreeId, path, line, matchText) => {
+        setActiveFilePathAtLine: (worktreeId, path, line, matchText, opts) => {
+          const activate = opts?.activate ?? true;
           const scope: FileScope =
-            useWorkspaceStore.getState().activeWorktreeId === worktreeId ? "worktree" : "project";
+            opts?.scope ?? (useWorkspaceStore.getState().activeWorktreeId === worktreeId ? "worktree" : "project");
           set((s) => {
-            const history = worktreeId ? recordHistoryEntry(s, worktreeId) : {};
             const tabs = s.openFileTabsByWorktree[worktreeId] ?? [];
             const existingIdx = tabs.indexOf(path);
-            const target: LineTarget = { worktreeId, path, line, matchText: matchText ?? null, seq: nextJumpSeq() };
+            const endLine = opts?.endLine != null && opts.endLine > line ? opts.endLine : undefined;
+            const target: LineTarget = {
+              worktreeId,
+              path,
+              line,
+              matchText: matchText ?? null,
+              ...(endLine != null ? { endLine } : {}),
+              seq: nextJumpSeq(),
+            };
             if (existingIdx >= 0) {
+              if (!activate) return recordTabWithoutActivating(s, worktreeId, path, existingIdx);
+              const history = worktreeId ? recordHistoryEntry(s, worktreeId) : {};
               return {
                 ...history,
                 activeFilePath: path,
@@ -1448,6 +1540,8 @@ export const useWorkspaceStore = create<WorkspaceState>()(
             enqueueDurable(worktreeId, () => api.openFileDurable(worktreeId, path, scope));
             const nextTabs = [...tabs, path];
             const nextIdx = nextTabs.length - 1;
+            if (!activate) return recordTabWithoutActivating(s, worktreeId, path, nextIdx, nextTabs);
+            const history = worktreeId ? recordHistoryEntry(s, worktreeId) : {};
             return {
               ...history,
               activeFilePath: path,
@@ -1796,59 +1890,36 @@ export const useWorkspaceStore = create<WorkspaceState>()(
         revealReferences: (layoutKey, query) =>
           set((s) => {
             const key = layoutKey || s.activeWorktreeId || s.activeDirectContextId;
-            const cur = key
-              ? (s.layoutByWorktree[key] ?? DEFAULT_WORKTREE_LAYOUT)
-              : DEFAULT_WORKTREE_LAYOUT;
-
-            const nextLayout: WorktreeLayout = {
-              ...cur,
-              toolPanelVisible: true,
-              toolPanelTab: "files",
-            };
-
-            if (cur.layoutMode === "workspace" && cur.scratchCanvas) {
-              const hasTile = cur.scratchCanvas.tiles.some(
-                (t) => t.kind === "tools" && (t.worktreeId ?? key) === key,
-              );
-              if (!hasTile && key) {
-                nextLayout.scratchCanvas = insertTileIntoCanvas(
-                  cur.scratchCanvas,
-                  "tools",
-                  undefined,
-                  key,
-                  key,
-                );
-              }
-            }
-
-            const nextLayoutMap = key
-              ? { ...s.layoutByWorktree, [key]: nextLayout }
-              : s.layoutByWorktree;
-
+            const base = revealToolsPatch(s, key, "files");
             const nextFilesMode = key
               ? { ...s.filesLeftPaneMode, [key]: "references" as FilesLeftPaneMode }
               : s.filesLeftPaneMode;
-
+            // Reveal without flipping the persisted `fileTreeVisible`
+            // preference: ToolPanel shows the files left pane for
+            // references mode even when the file tree is hidden.
             const basePatch: Partial<WorkspaceState> = {
-              layoutByWorktree: nextLayoutMap,
-              // Reveal without flipping the persisted `fileTreeVisible`
-              // preference: ToolPanel shows the files left pane for
-              // references mode even when the file tree is hidden.
+              ...base.patch,
               filesLeftPaneMode: nextFilesMode,
               pendingReferencesQuery: query,
-              // The reveal is only useful if the tools pane is actually on
-              // screen — drop any pane fullscreen (terminal / agent) that
-              // would cover the references panel. A fullscreen tools pane
-              // already shows it (cmd+click comes from inside it), so keep it.
-              workspacePaneFullscreen:
-                s.workspacePaneFullscreen === "tools" ? "tools" : null,
             };
-
-            if (cur.layoutMode !== "workspace" && !cur.toolPanelVisible) {
-              return withTransitionHint("split", basePatch);
-            }
-            return basePatch;
+            return base.hint ? withTransitionHint("split", basePatch) : basePatch;
           }),
+        revealToolsPane: (contextId, tab) =>
+          set((s) => {
+            const { patch, hint } = revealToolsPatch(s, contextId, tab);
+            return hint ? withTransitionHint("split", patch) : patch;
+          }),
+        requestTreeReveal: (contextId, path, opts) =>
+          set((s) => ({
+            ...(opts?.visible !== false && !s.fileTreeVisible ? withTransitionHint("files", { fileTreeVisible: true }) : {}),
+            filesLeftPaneMode: { ...s.filesLeftPaneMode, [contextId]: "tree" as FilesLeftPaneMode },
+            diffScopeByWorktree: { ...s.diffScopeByWorktree, [contextId]: "none" as DiffScope },
+            pendingTreeReveal: { contextId, path, seq: (s.pendingTreeReveal?.seq ?? 0) + 1 },
+          })),
+        clearTreeReveal: () => set({ pendingTreeReveal: null }),
+        requestTileFocus: (docId, tileId) =>
+          set((s) => ({ pendingTileFocus: { docId, tileId, seq: (s.pendingTileFocus?.seq ?? 0) + 1 } })),
+        clearTileFocus: () => set({ pendingTileFocus: null }),
         requestSearchFocus: (contextId) =>
           set((s) => ({
             searchFocusSeq: { ...s.searchFocusSeq, [contextId]: (s.searchFocusSeq[contextId] ?? 0) + 1 },

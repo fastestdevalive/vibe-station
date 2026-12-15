@@ -10,6 +10,8 @@ import { ToolRunSummary } from "./ToolRunSummary";
 import { ErrorCard } from "./ErrorCard";
 import { WorkingDots } from "./WorkingDots";
 import { RowUiStateProvider, createRowUiStore } from "./rowUiState";
+import { LinkContextProvider } from "@/components/links/LinkContextReact";
+import type { LinkContext } from "@/lib/links/types";
 import { blocksToPlaceholder, isTaskName, type ToolCallEntry } from "./toolFormat";
 import { SessionBreakCard } from "./SessionBreakCard";
 import { fromWire } from "@/lib/mentions";
@@ -1876,7 +1878,7 @@ export function MessageList({
       }
       case "assistant":
         // M11: the live tail of an active turn reveals its text at a steady pace (useStreamReveal).
-        return <TextMessage role="assistant" text={item.text} ts={item.ts} api={api} worktreeId={worktreeId} scope={scope} rowKey={itemKey(item)} findKeyPrefix={itemAnchorKey(item)} live={!!turnActive && i === items.length - 1} />;
+        return <TextMessage role="assistant" text={item.text} ts={item.ts} api={api} worktreeId={worktreeId} scope={scope} rowKey={itemKey(item)} findKeyPrefix={itemAnchorKey(item)} live={!!turnActive && i === items.length - 1} sessionId={sessionId} cwd={cwd} />;
       case "thinking":
         // The null-render gate for unclosed/empty thinking groups is folded
         // into the `items` memo (2.2b), so any thinking item that reaches here
@@ -1893,6 +1895,8 @@ export function MessageList({
             api={api}
             worktreeId={worktreeId}
             scope={scope}
+            sessionId={sessionId}
+            cwd={cwd}
           />
         );
       case "toolRun":
@@ -1943,7 +1947,14 @@ export function MessageList({
     }
   };
 
+  // Link context for tool rows and command output (null context id / api = plain text).
+  const linkCtx = useMemo<LinkContext>(
+    () => ({ api: api ?? null, contextId: worktreeId ?? null, scope: scope ?? "worktree", ...(sessionId ? { sessionId } : {}), ...(cwd ? { cwd } : {}) }),
+    [api, worktreeId, scope, sessionId, cwd],
+  );
+
   return (
+    <LinkContextProvider value={linkCtx}>
     <RowUiStateProvider store={rowUiStore}>
     <div
       ref={listRef}
@@ -2074,5 +2085,6 @@ export function MessageList({
       {outline}
     </div>
     </RowUiStateProvider>
+    </LinkContextProvider>
   );
 }

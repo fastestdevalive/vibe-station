@@ -1024,6 +1024,104 @@ describe("useWorkspaceStore - revealReferences", () => {
   });
 });
 
+describe("useWorkspaceStore - revealToolsPane", () => {
+  const OTHER = "w-other";
+  beforeEach(() => {
+    localStorage.clear();
+    useWorkspaceStore.persist.clearStorage?.();
+    useWorkspaceStore.setState({
+      activeWorktreeId: W1,
+      activeDirectContextId: null,
+      layoutByWorktree: {
+        [W1]: { ...DEFAULT_WORKTREE_LAYOUT, toolPanelVisible: false, toolPanelTab: "vcs" },
+      },
+      workspacePaneFullscreen: null,
+      mobileSidebarOpen: false,
+      layoutTransitionHint: null,
+      revealSeq: 0,
+    });
+  });
+
+  it("sets visible + tab for a NON-active key, bumps revealSeq, closes the phone sidebar", () => {
+    useWorkspaceStore.setState({ mobileSidebarOpen: true });
+    useWorkspaceStore.getState().revealToolsPane(OTHER, "files");
+    const s = useWorkspaceStore.getState();
+    expect(s.layoutByWorktree[OTHER]?.toolPanelVisible).toBe(true);
+    expect(s.layoutByWorktree[OTHER]?.toolPanelTab).toBe("files");
+    // the active context's own layout is untouched
+    expect(s.layoutByWorktree[W1]?.toolPanelVisible).toBe(false);
+    expect(s.mobileSidebarOpen).toBe(false);
+    expect(s.revealSeq).toBe(1);
+    expect(s.revealContextId).toBe(OTHER);
+  });
+
+  it("clears agent/terminal fullscreen, keeps tools fullscreen", () => {
+    for (const fs of ["agent", "terminal"] as const) {
+      useWorkspaceStore.setState({ workspacePaneFullscreen: fs });
+      useWorkspaceStore.getState().revealToolsPane(W1, "files");
+      expect(useWorkspaceStore.getState().workspacePaneFullscreen).toBeNull();
+    }
+    useWorkspaceStore.setState({ workspacePaneFullscreen: "tools" });
+    useWorkspaceStore.getState().revealToolsPane(W1, "files");
+    expect(useWorkspaceStore.getState().workspacePaneFullscreen).toBe("tools");
+  });
+
+  it("canvas mode: exactly one tools tile after two calls; scratchCanvas null inserts nothing", () => {
+    useWorkspaceStore.setState({
+      layoutByWorktree: {
+        [W1]: {
+          ...DEFAULT_WORKTREE_LAYOUT,
+          layoutMode: "workspace",
+          scratchCanvas: { mode: "free", tiles: [], tree: null, freeRects: {} },
+        },
+        [OTHER]: { ...DEFAULT_WORKTREE_LAYOUT, layoutMode: "workspace", scratchCanvas: null },
+      },
+    });
+    useWorkspaceStore.getState().revealToolsPane(W1, "files");
+    useWorkspaceStore.getState().revealToolsPane(W1, "vcs");
+    const tiles = useWorkspaceStore.getState().layoutByWorktree[W1]!.scratchCanvas!.tiles;
+    expect(tiles.filter((t) => t.kind === "tools")).toHaveLength(1);
+    expect(useWorkspaceStore.getState().layoutByWorktree[W1]!.toolPanelTab).toBe("vcs");
+
+    expect(() => useWorkspaceStore.getState().revealToolsPane(OTHER, "files")).not.toThrow();
+    const o = useWorkspaceStore.getState().layoutByWorktree[OTHER]!;
+    expect(o.scratchCanvas).toBeNull();
+    expect(o.toolPanelVisible).toBe(true);
+  });
+
+  it("transition hint 'split' only when not in workspace mode AND the pane was hidden", () => {
+    useWorkspaceStore.getState().revealToolsPane(W1, "files");
+    expect(useWorkspaceStore.getState().layoutTransitionHint).toBe("split");
+
+    // already open (split mode) -> no hint
+    useWorkspaceStore.setState({ layoutTransitionHint: null });
+    useWorkspaceStore.getState().revealToolsPane(W1, "vcs");
+    expect(useWorkspaceStore.getState().layoutTransitionHint).toBeNull();
+
+    // canvas mode, pane hidden -> no hint
+    useWorkspaceStore.setState({
+      layoutByWorktree: {
+        [W1]: {
+          ...DEFAULT_WORKTREE_LAYOUT,
+          layoutMode: "workspace",
+          toolPanelVisible: false,
+          scratchCanvas: { mode: "free", tiles: [], tree: null, freeRects: {} },
+        },
+      },
+    });
+    useWorkspaceStore.getState().revealToolsPane(W1, "files");
+    expect(useWorkspaceStore.getState().layoutTransitionHint).toBeNull();
+  });
+
+  it("setActiveFilePathAtLine keeps endLine only when greater than the start", () => {
+    const st = useWorkspaceStore.getState();
+    st.setActiveFilePathAtLine(W1, "a.rs", 10, undefined, { scope: "worktree", endLine: 20 });
+    expect(useWorkspaceStore.getState().pendingLineTarget?.endLine).toBe(20);
+    st.setActiveFilePathAtLine(W1, "a.rs", 10, undefined, { scope: "worktree", endLine: 5 });
+    expect(useWorkspaceStore.getState().pendingLineTarget?.endLine).toBeUndefined();
+  });
+});
+
 // --- syncSessionsFromApi opt-in prune mode (reconnect-stale-state Phase 1) ---
 describe("useWorkspaceStore - syncSessionsFromApi prune mode", () => {
   const mkSess = (id: string, state: Session["state"]): Session => ({
@@ -1777,5 +1875,40 @@ describe("useWorkspaceStore - durable open-file sync (review Fix C)", () => {
     openSpy.mockClear();
     useWorkspaceStore.getState().pushJump({ worktreeId: W1, path: "/j.ts", line: 9, matchText: null, source: "definition" });
     expect(openSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe("useWorkspaceStore - openFileTabNew opts (clickable links)", () => {
+  describe("Phase 3: openFileTabNew / setActiveFilePathAtLine opts", () => {
+    it("3.T1 — openFileTabNew(wt, p) without opts still infers scope and sets activeFilePath", () => {
+      useWorkspaceStore.setState({ activeWorktreeId: W1 });
+      useWorkspaceStore.getState().openFileTabNew(W1, "src/main.rs");
+      const state = useWorkspaceStore.getState();
+      expect(state.activeFilePath).toBe("src/main.rs");
+      expect(state.openFileTabsByWorktree[W1]).toContain("src/main.rs");
+    });
+
+    it("3.T1 — openFileTabNew(wt, p, {activate:false}) leaves activeFilePath/pendingLineTarget untouched but appends to openFileTabsByWorktree[wt]", () => {
+      useWorkspaceStore.setState({
+        activeWorktreeId: W1,
+        activeFilePath: "src/main.rs",
+        pendingLineTarget: null,
+      });
+      useWorkspaceStore.getState().openFileTabNew(W2, "src/other.rs", { activate: false });
+      const state = useWorkspaceStore.getState();
+      expect(state.activeFilePath).toBe("src/main.rs");
+      expect(state.pendingLineTarget).toBeNull();
+      expect(state.openFileTabsByWorktree[W2]).toEqual(["src/other.rs"]);
+      expect(state.activeFileTabIdxByWorktree[W2]).toBe(0);
+      expect(state.lastFileByWorktree[W2]).toBe("src/other.rs");
+    });
+
+    it("3.T1 — explicit {scope:'worktree'} on a non-active worktree calls openFileDurable(wt, p, 'worktree')", () => {
+      useWorkspaceStore.setState({ activeWorktreeId: W1 });
+      const spy = vi.spyOn(api, "openFileDurable").mockResolvedValue({ paths: ["src/lib.rs"] });
+      useWorkspaceStore.getState().openFileTabNew(W2, "src/lib.rs", { scope: "worktree", activate: false });
+      expect(spy).toHaveBeenCalledWith(W2, "src/lib.rs", "worktree");
+      spy.mockRestore();
+    });
   });
 });

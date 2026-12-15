@@ -1070,6 +1070,47 @@
   font-size: inherit;
   text-align: left;
 }
+/* Header (the fold toggle) plus an optional sibling "Open file" button: a link cannot nest in a button. */
+.chat-tool-entry__header-row {
+  display: flex;
+  align-items: center;
+}
+.chat-tool-entry__header-row .chat-tool-entry__header {
+  flex: 1;
+  min-width: 0;
+  width: auto;
+}
+.chat-tool-entry__open-file {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  background: none;
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: var(--fg-secondary);
+  cursor: pointer;
+}
+.chat-tool-entry__open-file:hover {
+  color: var(--fg-primary);
+}
+.chat-tool-entry__open-file:focus-visible {
+  outline: 2px solid var(--fg-secondary);
+  outline-offset: 0;
+}
+@media (pointer: coarse), (max-width: 640px) {
+  .chat-tool-entry__open-file {
+    width: 40px;
+    height: 40px;
+  }
+  .chat-tool-entry__open-file svg {
+    width: 18px;
+    height: 18px;
+  }
+}
 .chat-tool-entry--error .chat-tool-entry__header {
   color: var(--destructive-soft);
 }

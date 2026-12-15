@@ -53,6 +53,16 @@ vi.mock("@xterm/addon-fit", () => ({
   },
 }));
 
+let lastWebLinksHandler: ((event: MouseEvent, uri: string) => void) | null = null;
+
+vi.mock("@xterm/addon-web-links", () => ({
+  WebLinksAddon: class {
+    constructor(handler: (event: MouseEvent, uri: string) => void) {
+      lastWebLinksHandler = handler;
+    }
+  },
+}));
+
 describe("TerminalPane", () => {
   const api = createMockApi();
 
@@ -618,4 +628,31 @@ describe("TerminalPane", () => {
     });
     expect(screen.queryByTestId("offline-overlay")).toBeNull();
   });
+
+  it("5.T3 — clicking a detected URL dispatches via dispatchLink", async () => {
+    const linkHandlers = await import("@/lib/links/linkHandlers");
+    const dispatchSpy = vi.spyOn(linkHandlers, "dispatchLink");
+    const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
+
+    render(
+      <TerminalPane
+        api={api}
+        sessionId="sess-main"
+        session={sessionRecord("working")}
+      />
+    );
+
+    expect(lastWebLinksHandler).not.toBeNull();
+    const fakeEv = new MouseEvent("click");
+    lastWebLinksHandler!(fakeEv, "https://example.com/test");
+
+    expect(dispatchSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "external", url: "https://example.com/test" }),
+      expect.objectContaining({ api: null, contextId: null }),
+      fakeEv
+    );
+    dispatchSpy.mockRestore();
+    openSpy.mockRestore();
+  });
 });
+

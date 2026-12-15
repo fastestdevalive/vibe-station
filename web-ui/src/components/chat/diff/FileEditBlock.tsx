@@ -3,8 +3,12 @@ import { AlertTriangle, ChevronDown, ExternalLink, FileText } from "lucide-react
 import { countLines } from "@/preview/diffFromTexts";
 import { ScrollRegion } from "../ScrollRegion";
 import { DiffView } from "@/components/preview/DiffView";
+import { api } from "@/api";
 import { useWorkspaceStore } from "@/hooks/useStore";
-import type { ToolDiff } from "@/api/types";
+import { dispatchLink } from "@/lib/links/linkHandlers";
+import { useLinkContext } from "@/components/links/LinkContextReact";
+import type { LinkContext } from "@/lib/links/types";
+import type { FileScope, ToolDiff } from "@/api/types";
 import { useRowOpen } from "../rowUiState";
 import { FindText } from "../find/FindText";
 import { useFindMarks } from "../find/FindMarksContext";
@@ -62,7 +66,9 @@ export function FileEditBlock({ tool, diffs, index = 0, cwd, defaultOpen = true,
   // The tools pane's context key: the worktree, or for a direct agent its project (`activeDirectContextId`) —
   // the same `activeWorktreeId ?? activeDirectContextId` key `useLayout` uses, so Open file works in both.
   const activeContext = useWorkspaceStore((s) => s.activeWorktreeId ?? s.activeDirectContextId);
-  const wt = worktreeId ?? activeContext;
+  const activeIsWorktree = useWorkspaceStore((s) => s.activeWorktreeId != null);
+  const chatLinkCtx = useLinkContext();
+  const wt = worktreeId ?? chatLinkCtx?.contextId ?? activeContext;
   const findMarks = useFindMarks();
   const findInAll = findMarks?.scope === "all";
   const omitted = rel.find((d) => omittedDiffBytes(d) !== null);
@@ -118,7 +124,22 @@ export function FileEditBlock({ tool, diffs, index = 0, cwd, defaultOpen = true,
 
   const classes = ["file-edit", `file-edit--${c.kind}`, open ? "file-edit--open" : "", long ? "file-edit--long" : ""].filter(Boolean).join(" ");
   const name = findInAll ? <FindText text={c.name} keyPrefix={`t:${tool.id}/path`} /> : c.name;
-  const canOpenFile = !!wt && !!fullPath && c.kind !== "delete";
+  // The tool's RAW path: the daemon resolves it against the session cwd (a relativized path would be
+  // wrong when the cwd is a subfolder of the root).
+  const rawPath = diffs[0]?.path ?? tool.locations?.[0]?.path ?? "";
+  const canOpenFile = !!wt && !!rawPath && c.kind !== "delete";
+  const openFile = () => {
+    if (!wt) return;
+    const scope: FileScope = worktreeId ? "worktree" : (chatLinkCtx?.scope ?? (activeIsWorktree ? "worktree" : "project"));
+    const ctx: LinkContext = {
+      api: chatLinkCtx?.api ?? api,
+      contextId: wt,
+      scope,
+      ...(chatLinkCtx?.sessionId ? { sessionId: chatLinkCtx.sessionId } : {}),
+      ...(cwd ? { cwd } : {}),
+    };
+    dispatchLink({ kind: "file", path: rawPath, line: firstChanged }, ctx);
+  };
   const hasCounts = c.added !== undefined || c.removed !== undefined;
   return (
     <div className={classes} data-find-anchor={`t:${tool.id}`}>
@@ -159,9 +180,9 @@ export function FileEditBlock({ tool, diffs, index = 0, cwd, defaultOpen = true,
           <button
             type="button"
             className="file-edit__open-file"
-            aria-label={`Open file ${fullPath}`}
+            aria-label={`Open file ${fullPath || rawPath}`}
             title="Open file"
-            onClick={() => useWorkspaceStore.getState().setActiveFilePathAtLine(wt, fullPath, firstChanged)}
+            onClick={openFile}
           >
             <ExternalLink size={14} aria-hidden />
           </button>

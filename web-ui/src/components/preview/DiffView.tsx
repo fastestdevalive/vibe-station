@@ -57,6 +57,9 @@ interface DiffViewProps {
    *  hunk containing it if currently collapsed, then calls `onRevealReady`
    *  once that expansion has committed (see CUJ 1, plan-review addition). */
   revealLine?: number;
+  /** Inclusive end of a line range starting at `revealLine`: rendered rows whose new-side
+   *  line is in `(revealLine, highlightEndLine]` get `diff-line--range` (no hunk expansion). */
+  highlightEndLine?: number;
   onRevealReady?: () => void;
   /** Render at most this many diff rows (across all hunks); the caller owns the
    *  "Show N more lines" affordance. Omitted = no limit. */
@@ -113,10 +116,15 @@ export function DiffView({
   scope,
   interactive = false,
   revealLine,
+  highlightEndLine,
   onRevealReady,
   maxRows,
   showHunkHeaders = true,
 }: DiffViewProps) {
+  const inRange = (n: number | null | undefined): string =>
+    revealLine != null && highlightEndLine != null && n != null && n > revealLine && n <= highlightEndLine
+      ? " diff-line--range"
+      : "";
   // `themeId` (the full 14-way value from the shared store) resolves to the
   // theme's Shiki id via the registry so syntax highlighting follows the theme.
   const { theme, themeId } = useTheme();
@@ -439,7 +447,7 @@ export function DiffView({
               return (
                 <div
                   key={`${gap.id}-${k}`}
-                  className="diff-line diff-line--context"
+                  className={`diff-line diff-line--context${inRange(newLine)}`}
                   data-line={newLine}
                 >
                   <span className="diff-gutter">{oldLine}</span>
@@ -566,7 +574,7 @@ export function DiffView({
                       return (
                         <Fragment key={key}>
                           <PinRow
-                            className={`diff-line diff-line--${line.type}${covers?.length || inline?.length ? " diff-line--commented" : ""}`}
+                            className={`diff-line diff-line--${line.type}${inRange(line.newLineNumber)}${covers?.length || inline?.length ? " diff-line--commented" : ""}`}
                             data-line={line.newLineNumber ?? undefined}
                             data-old-line={line.oldLineNumber ?? undefined}
                             data-diff-row={lineRowIndex.get(line)}
