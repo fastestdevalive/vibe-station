@@ -1157,13 +1157,13 @@
   top: 0;
   bottom: 0;
   left: -2px;
-  width: calc(2px + var(--space-2) - 2px + 14px + var(--space-2));
+  width: calc(2px + var(--space-2) - 2px + 18px + var(--space-2));
   pointer-events: auto;
   z-index: 2;
 }
 
 .left-sidebar:not(.left-sidebar--collapsed) .tree-row--project:not(.draft-row) .wt-row__stretch-link {
-  left: calc(var(--space-2) - 2px + 14px + var(--space-2));
+  left: calc(var(--space-2) - 2px + 18px + var(--space-2));
 }
 
 .tree-row--project .tree-row__project-expand:focus-visible {
@@ -1248,6 +1248,42 @@
   width: 28px;
   height: 1px;
   flex-shrink: 0;
+}
+
+/* The project's tile: the folder glyph (open / closed = the disclosure state) in a small square. */
+.left-sidebar:not(.left-sidebar--collapsed) .tree-row--project .tree-row__project-tile {
+  box-sizing: border-box;
+  width: 18px;
+  height: 18px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-default);
+}
+
+.tree-row__project-tile > svg {
+  width: 12px;
+  height: 12px;
+}
+
+/* Worktree glyph on a row's title line: it reads as part of its name, so 2px to it. */
+.row-wt-icon {
+  flex-shrink: 0;
+  color: var(--fg-muted);
+}
+
+/* `.wt-row__expand` gap is --space-1 (4px). */
+.row-wt-icon--tree {
+  margin-right: -2px;
+}
+
+/* `.pinned-row__line` gap is 6px. */
+.row-wt-icon--pinned {
+  margin-right: -4px;
+}
+
+/* Reserve the "..." hover slot when there is no timestamp so the trigger never overlaps the label or initials. */
+.wt-row__trail:has(> .wt-menu-trigger):not(:has(.wt-row__time)) {
+  min-width: var(--row-action-w);
 }
 
 /* Same width as `.tree-row__chevron` — status glyph aligns under project disclosure icon */
@@ -1518,10 +1554,9 @@
  * ───────────────────────────────────────────────────────────────────────── */
 
 .direct-sessions-group {
-  /* Rail aligns directly below the number in the direct agents header. */
-  border-left: 1px dotted color-mix(in srgb, var(--fg-muted) 65%, transparent);
-  margin-left: 31px;
-  padding-left: var(--space-2);
+  /* Direct agents sit at the same level as the project's worktrees; the guide
+     line is only for agents inside a worktree. */
+  margin-left: 22px;
 }
 
 .tree-row--direct-session {
@@ -1559,7 +1594,8 @@
   font-weight: var(--font-weight-light);
 }
 
-.tree-row--direct-session[data-active="true"] .direct-session__label {
+:is(.tree-row--direct-session, .tree-row--worktree-session)[data-active="true"] .direct-session__label,
+.pinned-row[data-active="true"] .pinned-row__primary {
   font-weight: var(--font-weight-normal);
 }
 
@@ -1610,9 +1646,15 @@
 }
 
 .worktree-sessions-group {
-  border-left: 1px dotted color-mix(in srgb, var(--fg-muted) 65%, transparent);
-  margin-left: 47px;
+  /* Thin guide line under the worktree row's status dot. */
+  border-left: 1px solid var(--border-strong);
+  margin-left: 35px;
   padding-left: var(--space-2);
+}
+
+.worktree-sessions-group > .tree-row--worktree-session {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
 }
 
 .tree-row--worktree-session {
@@ -1736,6 +1778,14 @@
   text-transform: lowercase;
 }
 
+.pinned-row > .direct-session__badge {
+  flex-shrink: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* Collapsed rail: no room for the rail/badge chrome — mirror the collapsed
  * worktree treatment (centered abbreviation, no indent). */
 .left-sidebar--collapsed .direct-sessions-group {
@@ -1801,28 +1851,16 @@
  * like they do below. align-items flips from `center` to `flex-start` because
  * the row is two lines tall. */
 .pinned-row {
-  align-items: flex-start;
+  /* Two lines: status, [icon + name / project], then the right-hand cluster,
+     all centred across both lines. */
+  align-items: center;
+  gap: var(--space-2);
   /* `.tree-row.tree-row--worktree { margin-left: 22px }` indents worktrees
      under their project disclosure — pinned rows are top-level so reset it. */
   margin-left: 0;
   min-height: auto;
   padding-top: var(--space-1);
   padding-bottom: var(--space-1);
-}
-
-.pinned-row__leading {
-  /* Nudge the dot down a hair so it aligns with the branch line, not the
-     vertical middle of the two-line block. */
-  padding-top: 5px;
-  align-self: flex-start;
-}
-
-/* Leading glyph: the worktree icon (`WorktreeIcon`, the mobile app's dashboard glyph) or the agent glyph for a
- * direct session, in the muted tone; the status dot follows the name on the first line (as on the dashboard
- * worktree cards), so the row reads icon · name · status / project. */
-.pinned-row__icon {
-  color: var(--fg-muted);
-  padding-top: 2px;
 }
 
 .pinned-row__line {
@@ -1832,8 +1870,8 @@
   min-width: 0;
 }
 
-.pinned-row__line > .status-dot {
-  flex-shrink: 0;
+.pinned-row .wt-row__diffstat {
+  padding-right: 0;
 }
 
 .pinned-row__text {
@@ -1845,7 +1883,13 @@
   line-height: 1.2;
 }
 
+.pinned-row.tree-row--direct-session .pinned-row__text {
+  min-width: 48px;
+}
+
 .pinned-row__primary {
+  flex: 1;
+  min-width: 0;
   /* Inherits font-size: var(--fs-body) from `.tree-row.tree-row--worktree`
      — same as every other worktree branch label in the sidebar. */
   font-weight: var(--font-weight-light);
@@ -1867,12 +1911,8 @@
 }
 
 .pinned-row__trail {
-  /* Override the base `.wt-row__trail { height: 24px }` because two-line rows
-     are taller; keep flex-shrink: 0 (inherited) so the id chip / ⋯ button
-     always hug the right edge. */
-  height: auto;
-  align-self: flex-start;
-  padding-top: 4px;
+  /* At least the "..." button's height; the time and the button share this slot. */
+  align-self: center;
 }
 
 /* Previously overrode `.wt-menu-trigger`'s inherited `top:50%; translateY(-50%)`
@@ -1894,7 +1934,7 @@
 .left-sidebar .tree-row.pinned-row {
   margin-left: 0;
   min-height: auto;
-  align-items: flex-start;
+  align-items: center;
 }
 
 /* Touch devices have no `:hover`, so the opacity-only reveal above never
@@ -6270,100 +6310,11 @@ textarea.input {
 .dashboard-card-list {
   display: flex;
   flex-direction: column;
-  gap: var(--space-1);
+  gap: var(--space-2);
 }
 
 .dashboard-card-shell {
   position: relative;
-}
-
-.dashboard-card {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  padding: var(--space-2) var(--space-3);
-  background: var(--bg-card);
-  border: var(--border-width) solid var(--border-default);
-  border-radius: var(--radius-md);
-  text-align: left;
-  cursor: default;
-}
-
-.dashboard-card--project {
-  cursor: pointer;
-  transition: background var(--transition-fast), border-color var(--transition-fast);
-}
-
-.dashboard-card--project:hover {
-  background: var(--bg-hover);
-  border-color: var(--border-strong);
-}
-
-a.dashboard-card,
-button.dashboard-card {
-  text-decoration: none;
-  color: inherit;
-  font-family: inherit;
-  font-size: inherit;
-  width: 100%;
-}
-
-.dashboard-card__dot {
-  font-size: var(--font-size-xs);
-  flex-shrink: 0;
-  width: 14px;
-  text-align: center;
-}
-
-.dashboard-card__primary {
-  font-size: var(--fs-body);
-  color: var(--fg-primary);
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.dashboard-card__secondary {
-  font-size: var(--font-size-xs);
-  color: var(--fg-muted);
-  flex-shrink: 0;
-}
-
-/* Mode icon in a session card. The name/branch row is baseline-aligned, which
-   would hang the icon off the text baseline (looks too high), so it centres
-   itself on the row instead. Its box is collapsed to one text line so the
-   taller terminal frame doesn't make terminal-agent cards taller than the rest;
-   the icon overflows that box symmetrically and stays fully visible. */
-.dashboard-card__icon {
-  display: inline-flex;
-  align-items: center;
-  align-self: center;
-  flex-shrink: 0;
-  line-height: 0;
-  height: 1em;
-}
-
-.dashboard-card__branch {
-  flex: 1 1 0%;
-  min-width: 0;
-  font-size: var(--font-size-xs);
-  color: var(--fg-muted);
-  opacity: 0.72;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.dashboard-card__dot--status {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.dashboard-card__dot--status .status-dot {
-  font-size: var(--font-size-xs);
 }
 
 .dashboard-kanban {
@@ -6462,11 +6413,6 @@ button.dashboard-card {
   gap: 8px;
   flex: 1;
   min-height: 140px;
-}
-
-.dashboard-kanban .dashboard-card {
-  min-width: 0;
-  word-break: break-word;
 }
 
 .dashboard-kanban__more-btn,
@@ -6684,7 +6630,6 @@ button.dashboard-card {
   min-width: 0;
 }
 
-.project-home__toggle-row > .dash-grouping,
 .project-home__toggle-row > .icon-btn,
 .project-home__toggle-row > .dash-collapse-btns,
 .project-home__toggle-row > .dash-collapse-btn {
@@ -10242,4 +10187,38 @@ body[data-tauri-os="macos"] .sidebar-header {
   max-height: var(--dock-limit, 240px);
   overflow-y: auto;
   overscroll-behavior: contain;
+}
+
+/* Keep the pinned row's initials above the full-row link so their tooltip works. */
+.pinned-row > .account-chip {
+  position: relative;
+  z-index: 1;
+}
+
+/* List-row sizes from the UI spec. Desktop only: the phone drawer keeps its own sizes. */
+@media (hover: hover) and (pointer: fine) {
+  .left-sidebar:not(.left-sidebar--collapsed) :is(.pinned-row__primary, .direct-session__label),
+  .left-sidebar:not(.left-sidebar--collapsed) .tree-row:has(.row-wt-icon--tree) .wt-row__label {
+    font-size: var(--fs-ui);
+  }
+  .left-sidebar:not(.left-sidebar--collapsed) .tree-row--project:has(.tree-row__project-tile) .tree-row__label {
+    font-size: var(--fs-ui);
+    font-weight: var(--font-weight-normal);
+  }
+  .left-sidebar:not(.left-sidebar--collapsed) .pinned-row__subhead {
+    font-size: 11px;
+  }
+  .left-sidebar:not(.left-sidebar--collapsed)
+    :is(.tree-row--direct-session, .tree-row--worktree-session):not(.pinned-row)
+    .direct-session__mode-icon {
+    margin-right: var(--space-1);
+  }
+  .left-sidebar:not(.left-sidebar--collapsed) .wt-row__diffstat {
+    font-size: 10.5px;
+  }
+  :is(.left-sidebar:not(.left-sidebar--collapsed), .wcard__row) .account-chip--mark .account-chip__mark {
+    width: 14px;
+    height: 14px;
+    font-size: 8px;
+  }
 }

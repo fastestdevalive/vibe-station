@@ -463,13 +463,6 @@
   color: var(--fg-muted);
 }
 
-/* The session account mark (AccountChip variant "mark") sits inline after a
- * name; in the pinned (two-line) rows it joins the project line. */
-.pinned-row__subhead .account-chip {
-  margin-left: var(--space-1);
-  vertical-align: middle;
-}
-
 /* ── Banner (above the composer / under the tabs strip) ───────────────────── */
 
 .account-banner {

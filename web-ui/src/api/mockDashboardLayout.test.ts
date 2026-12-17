@@ -8,7 +8,8 @@ describe("mockDashboardLayout", () => {
 
     expect(await mock.getDashboardLayout()).toEqual({
       expandedWorktrees: [],
-      directAgentsOpen: true,
+      hiddenDirectAgentProjects: [],
+      hideDirectAgentsOnHome: false,
       revision: 0,
       updatedAt: null,
       clientId: null,
@@ -24,11 +25,21 @@ describe("mockDashboardLayout", () => {
     expect(d1b.revision).toBe(1);
     expect(emit).toHaveBeenCalledTimes(1);
 
-    const d2 = await mock.putDashboardLayout({ collapseWorktrees: ["wt-1"], directAgentsOpen: false }, "c2");
+    const d2 = await mock.putDashboardLayout({ collapseWorktrees: ["wt-1"], hideDirectAgentProjects: ["p-1"] }, "c2");
     expect(d2.expandedWorktrees).toEqual(["wt-2"]);
-    expect(d2.directAgentsOpen).toBe(false);
+    expect(d2.hiddenDirectAgentProjects).toEqual(["p-1"]);
     expect(d2.revision).toBe(2);
     expect(emit).toHaveBeenCalledTimes(2);
+
+    // Home's flag is its own field: setting it leaves the project list alone.
+    const d3 = await mock.putDashboardLayout({ hideDirectAgentsOnHome: true }, "c1");
+    expect(d3.hideDirectAgentsOnHome).toBe(true);
+    expect(d3.hiddenDirectAgentProjects).toEqual(["p-1"]);
+    expect(d3.revision).toBe(3);
+    expect(emit).toHaveBeenLastCalledWith(expect.objectContaining({ hideDirectAgentsOnHome: true }));
+    const d3b = await mock.putDashboardLayout({ hideDirectAgentsOnHome: true }, "c2");
+    expect(d3b.revision).toBe(3);
+    expect(emit).toHaveBeenCalledTimes(3);
   });
 
   it("unsupported_returns_null", async () => {

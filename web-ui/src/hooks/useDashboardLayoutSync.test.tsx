@@ -9,10 +9,11 @@ import { useDashboardLayoutSync } from "./useDashboardLayoutSync";
 
 type Api = ReturnType<typeof createMockApi>;
 
-function layoutDoc(expandedWorktrees: string[], directAgentsOpen: boolean, revision: number): DashboardLayoutDoc {
+function layoutDoc(expandedWorktrees: string[], hiddenDirectAgentProjects: string[], revision: number): DashboardLayoutDoc {
   return {
     expandedWorktrees,
-    directAgentsOpen,
+    hiddenDirectAgentProjects,
+    hideDirectAgentsOnHome: false,
     revision,
     updatedAt: "2026-01-01T00:00:00.000Z",
     clientId: "other",
@@ -67,7 +68,7 @@ describe("useDashboardLayoutSync", () => {
     const api = createMockApi();
     capture(api);
     const getSpy = vi.spyOn(api, "getDashboardLayout");
-    getSpy.mockResolvedValueOnce(layoutDoc(["wt-1"], true, 1));
+    getSpy.mockResolvedValueOnce(layoutDoc(["wt-1"], [], 1));
 
     const { result } = renderHook(() => {
       useDashboardLayoutSync(api);
@@ -86,11 +87,10 @@ describe("useDashboardLayoutSync", () => {
     expect(result.current.status).toBe("ready");
     expect(result.current.isExpanded("wt-1")).toBe(true);
 
-    d2.resolve(layoutDoc(["wt-2"], false, 2));
+    d2.resolve(layoutDoc(["wt-2"], [], 2));
     await flush();
     expect(result.current.isExpanded("wt-1")).toBe(false);
     expect(result.current.isExpanded("wt-2")).toBe(true);
-    expect(result.current.directAgentsOpen).toBe(false);
   });
 
   it("unsupported_daemon_sets_unsupported_status", async () => {
@@ -107,7 +107,7 @@ describe("useDashboardLayoutSync", () => {
 
   it("put_failure_rolls_back_and_sets_lastError", async () => {
     const api = createMockApi();
-    vi.spyOn(api, "getDashboardLayout").mockResolvedValue(layoutDoc(["wt-1"], true, 1));
+    vi.spyOn(api, "getDashboardLayout").mockResolvedValue(layoutDoc(["wt-1"], [], 1));
     const put = deferred<DashboardLayoutDoc>();
     vi.spyOn(api, "putDashboardLayout").mockReturnValue(put.promise);
 
@@ -134,7 +134,7 @@ describe("useDashboardLayoutSync", () => {
   it("buffers_events_during_in_flight_put_and_applies_newer_only", async () => {
     const api = createMockApi();
     capture(api);
-    vi.spyOn(api, "getDashboardLayout").mockResolvedValue(layoutDoc([], true, 1));
+    vi.spyOn(api, "getDashboardLayout").mockResolvedValue(layoutDoc([], [], 1));
     const put = deferred<DashboardLayoutDoc>();
     vi.spyOn(api, "putDashboardLayout").mockReturnValue(put.promise);
 
@@ -150,7 +150,8 @@ describe("useDashboardLayoutSync", () => {
       emit(api, "dashboard-layout:changed", {
         type: "dashboard-layout:changed",
         expandedWorktrees: ["wt-stale"],
-        directAgentsOpen: false,
+        hiddenDirectAgentProjects: [],
+        hideDirectAgentsOnHome: false,
         revision: 2,
         updatedAt: "2026-01-01T00:00:00.000Z",
         clientId: "other",
@@ -160,7 +161,8 @@ describe("useDashboardLayoutSync", () => {
       emit(api, "dashboard-layout:changed", {
         type: "dashboard-layout:changed",
         expandedWorktrees: ["wt-1", "wt-newer"],
-        directAgentsOpen: false,
+        hiddenDirectAgentProjects: [],
+        hideDirectAgentsOnHome: false,
         revision: 4,
         updatedAt: "2026-01-01T00:00:01.000Z",
         clientId: "other",
@@ -168,19 +170,18 @@ describe("useDashboardLayoutSync", () => {
     );
 
     await act(async () => {
-      put.resolve(layoutDoc(["wt-1"], true, 3));
+      put.resolve(layoutDoc(["wt-1"], [], 3));
       await Promise.resolve();
     });
     await flush();
 
     expect(result.current.isExpanded("wt-stale")).toBe(false);
     expect(result.current.isExpanded("wt-newer")).toBe(true);
-    expect(result.current.directAgentsOpen).toBe(false);
   });
 
   it("offline_disables_controls_and_queues_nothing", async () => {
     const api = createMockApi();
-    vi.spyOn(api, "getDashboardLayout").mockResolvedValue(layoutDoc([], true, 1));
+    vi.spyOn(api, "getDashboardLayout").mockResolvedValue(layoutDoc([], [], 1));
     const putSpy = vi.spyOn(api, "putDashboardLayout");
 
     const { result } = renderHook(() => {
@@ -194,7 +195,6 @@ describe("useDashboardLayoutSync", () => {
     expect(result.current.disabled).toBe(true);
 
     act(() => result.current.toggleWorktree("wt-1"));
-    act(() => result.current.setDirectAgentsOpen(false));
     expect(putSpy).not.toHaveBeenCalled();
   });
 });

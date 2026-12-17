@@ -13,16 +13,6 @@ function block(css: string, header: string): string {
 }
 
 describe("dashboard CSS contracts", () => {
-  it("Direct agents grid: 1 column class, and the phone rule outranks the cols2 rule", () => {
-    expect(worktreeCardCss).toContain(".dsec--cols1 .dsec__grid");
-    expect(worktreeCardCss).toContain(".dsec .dsec__grid");
-    expect(worktreeCardCss.indexOf(".dsec .dsec__grid")).toBeGreaterThan(
-      worktreeCardCss.indexOf(".dsec--cols2 .dsec__grid"),
-    );
-    const coarse = worktreeCardCss.slice(worktreeCardCss.indexOf("@media (pointer: coarse), (max-width: 640px)"));
-    expect(coarse.slice(0, coarse.indexOf("\n}\n"))).not.toContain(".dsec__grid");
-  });
-
   it("Collapse buttons never shrink and are 44px on a coarse pointer", () => {
     expect(block(dashboardCss, ".dash-collapse-btn {")).toContain("flex: none");
     const coarse = dashboardCss.slice(dashboardCss.indexOf("@media (pointer: coarse)"));
@@ -39,23 +29,12 @@ describe("dashboard CSS contracts", () => {
     expect(workspaceCss.slice(m, m + 120)).toContain("flex-wrap: wrap");
   });
 
-  it("Direct agents header: container query hides caption + sep on narrow sections; needs-you never shrinks", () => {
-    expect(block(worktreeCardCss, ".dsec {")).toContain("container: dsec / inline-size");
-    const at = worktreeCardCss.indexOf("@container dsec (max-width: 400px)");
-    expect(at).toBeGreaterThanOrEqual(0);
-    const body = worktreeCardCss.slice(at, worktreeCardCss.indexOf("\n}\n", at));
-    expect(body).toContain(".dsec__cap");
-    expect(body).toContain(".dsec__sep");
-    expect(body).toContain("display: none");
-    expect(block(worktreeCardCss, ".dsec__needs {")).toContain("flex: none");
-  });
-
   it("Very narrow worktree cards wrap the head so the chevron is never clipped", () => {
     expect(block(worktreeCardCss, ".wcard {")).toContain("container: wcard / inline-size");
     const at = worktreeCardCss.indexOf("@container wcard (max-width: 180px)");
     expect(at).toBeGreaterThanOrEqual(0);
     const body = worktreeCardCss.slice(at, worktreeCardCss.indexOf("\n}\n", at));
-    expect(body).toContain(".wcard:not(.wcard--project)");
+    expect(body).toContain(".wcard .wcard__l1");
     expect(body).toContain("flex-wrap: wrap");
     expect(block(body, ".wcard__title {")).toContain("flex: 1 1 100%");
     expect(block(body, ".wcard__icon {")).toContain("display: none");

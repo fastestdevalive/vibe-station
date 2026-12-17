@@ -45,41 +45,39 @@ describe("AccountBadge", () => {
     expect(screen.getByRole("img", { name: "Account: Work" })).toBeInTheDocument();
   });
 
-  it("shows the System login's name for a session with no account id", () => {
-    render(<AccountBadge session={{ modeId: "claude-mode", accountId: null }} />);
-    expect(screen.getByRole("img", { name: "Account: System login" })).toBeInTheDocument();
-  });
-
-  describe("hideDefault", () => {
-    it("hides the mark for the CLI's default account (System, explicit or implicit)", () => {
-      const { container, rerender } = render(<AccountBadge hideDefault session={{ modeId: "claude-mode", accountId: null }} />);
-      expect(container.firstChild).toBeNull();
-      rerender(<AccountBadge hideDefault session={{ modeId: "claude-mode", accountId: "system" }} />);
-      expect(container.firstChild).toBeNull();
+  describe("system login", () => {
+    it("draws nothing for the System login, explicit or implicit", () => {
+      const { container, rerender } = render(<AccountBadge session={{ modeId: "claude-mode", accountId: null }} />);
+      expect(container).toBeEmptyDOMElement();
+      rerender(<AccountBadge session={{ modeId: "claude-mode", accountId: "system" }} />);
+      expect(container).toBeEmptyDOMElement();
     });
 
-    it("shows a non-default account while System is the default", () => {
-      render(<AccountBadge hideDefault session={{ modeId: "claude-mode", accountId: WORK.id }} />);
-      expect(screen.getByRole("img", { name: "Account: Work" })).toBeInTheDocument();
-    });
-
-    it("hides a non-System account when it is the default, and shows System then", () => {
+    it("marks a non-System account even when it is the CLI's default", () => {
       useServerStore.setState({ accounts: [{ ...SYSTEM, isDefault: false }, { ...WORK, isDefault: true }], accountsLoaded: true });
-      const { container, rerender } = render(<AccountBadge hideDefault session={{ modeId: "claude-mode", accountId: WORK.id }} />);
-      expect(container.firstChild).toBeNull();
-      rerender(<AccountBadge hideDefault session={{ modeId: "claude-mode", accountId: null }} />);
-      expect(screen.getByRole("img", { name: "Account: System login" })).toBeInTheDocument();
+      render(<AccountBadge session={{ modeId: "claude-mode", accountId: WORK.id }} />);
+      expect(screen.getByRole("img")).toHaveAccessibleName(new RegExp(WORK.displayName));
     });
 
-    it("still marks a default account that needs attention", () => {
-      useServerStore.setState({ accounts: [{ ...SYSTEM, auth: "signed_out" }, WORK], accountsLoaded: true });
-      render(<AccountBadge hideDefault session={{ modeId: "claude-mode", accountId: null }} />);
-      expect(screen.getByRole("img", { name: /Account: System login/ })).toBeInTheDocument();
+    it("draws nothing for a healthy System when another account is the default", () => {
+      useServerStore.setState({ accounts: [{ ...SYSTEM, isDefault: false }, { ...WORK, isDefault: true }], accountsLoaded: true });
+      const { container } = render(<AccountBadge session={{ modeId: "claude-mode", accountId: "system" }} />);
+      expect(container).toBeEmptyDOMElement();
     });
 
-    it("still marks a removed account", () => {
-      render(<AccountBadge hideDefault session={{ modeId: "claude-mode", accountId: "acc_gone" }} />);
-      expect(screen.getByRole("img", { name: "Account: Account removed" })).toBeInTheDocument();
+    it("draws nothing for System when its login is merely unverified", () => {
+      useServerStore.setState({ accounts: [{ ...SYSTEM, auth: "unknown" }, WORK], accountsLoaded: true });
+      const { container } = render(<AccountBadge session={{ modeId: "claude-mode", accountId: null }} />);
+      expect(container).toBeEmptyDOMElement();
+    });
+
+    it.each([
+      ["signed out", { auth: "signed_out" as const }],
+      ["limited", { limited: { until: null } as unknown as AccountSummary["limited"] }],
+    ])("marks System when it needs attention: %s", (_, over) => {
+      useServerStore.setState({ accounts: [{ ...SYSTEM, ...over }, WORK], accountsLoaded: true });
+      render(<AccountBadge session={{ modeId: "claude-mode", accountId: null }} />);
+      expect(screen.getByRole("img")).toHaveAccessibleName(/System login/);
     });
   });
 

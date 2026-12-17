@@ -95,7 +95,6 @@ import { createTranscriptOutlineClient } from "./transcriptOutlineClient";
 import { randomId } from "@/lib/uuid";
 import { createCommentsClient, parseReviewJson } from "./commentsClient";
 import { createDraftTextClient } from "./draftTextClient";
-import { createDashboardGroupingClient } from "./dashboardGroupingClient";
 import { createDashboardLayoutClient } from "./dashboardLayoutClient";
 
 export function baseUrl() {
@@ -599,7 +598,6 @@ export function createClientApi() {
     ...createCommentsClient({ baseUrl, apiFetch }),
     ...createTranscriptOutlineClient({ baseUrl, apiFetch }),
     ...createDraftTextClient({ baseUrl, apiFetch }),
-    ...createDashboardGroupingClient({ baseUrl, apiFetch }),
     ...createDashboardLayoutClient({ baseUrl, apiFetch }),
 
     async health(): Promise<HealthResponse> {

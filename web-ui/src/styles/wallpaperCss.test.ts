@@ -7,10 +7,8 @@ const worktreeCardCss = readFileSync(resolve(__dirname, "../components/dashboard
 const dashboardCss = readFileSync(resolve(__dirname, "../components/dashboard/dashboard.css"), "utf8");
 
 describe("Phase 5 CSS contracts", () => {
-  it("wallpaper.css defines .wcard, .wcard--project, .dsec, and loose-text rules with tokens only", () => {
+  it("wallpaper.css defines .wcard and loose-text rules with tokens only", () => {
     expect(wallpaperCss).toContain(':root[data-wallpaper="on"] .wcard');
-    expect(wallpaperCss).toContain(':root[data-wallpaper="on"] .wcard--project .wcard__head');
-    expect(wallpaperCss).toContain(':root[data-wallpaper="on"] .dsec');
     expect(wallpaperCss).toContain("-webkit-backdrop-filter: blur(var(--wp-blur-chrome))");
     expect(wallpaperCss).toContain("var(--wp-card-alpha)");
     expect(wallpaperCss).toContain("var(--wp-text-halo)");
@@ -25,7 +23,6 @@ describe("Phase 5 CSS contracts", () => {
   });
 
   it("worktreeCard.css and dashboard.css use tokens only (no bare hex literals)", () => {
-    expect(worktreeCardCss).toContain(".wcard__pr");
     expect(worktreeCardCss).toContain("flex: none");
     expect(worktreeCardCss).not.toMatch(/#[0-9a-fA-F]{3,6}/);
     expect(dashboardCss).not.toMatch(/#[0-9a-fA-F]{3,6}/);

@@ -71,8 +71,52 @@ const titles = (root: HTMLElement) =>
 describe("WorktreeDashboardBody", () => {
   beforeEach(() => {
     resetDashboardLayoutStore();
+    seedDashboardLayoutStore({ hasDoc: true, layoutStatus: "ready" });
     useServerStore.setState({ projects: [], worktrees: [], sessions: [], loaded: false });
     useWorkspaceStore.setState({ sessionStates: {} });
+  });
+
+  it("holds back direct-agent cards until the layout doc says whether the filter is unchecked", () => {
+    resetDashboardLayoutStore();
+    seed([sess("a", { state: "idle" }), sess("d", { worktreeId: null, state: "idle", name: "Helper" })]);
+    const { container } = renderBody();
+    expect(titles(container)).toEqual(["feat/a"]);
+    expect(screen.queryByText("Helper")).toBeNull();
+    act(() => seedDashboardLayoutStore({ hasDoc: true, layoutStatus: "ready" }));
+    expect(screen.getByText("Helper")).toBeInTheDocument();
+  });
+
+  it("does not blame the filter for an empty list while the layout is loading", () => {
+    resetDashboardLayoutStore();
+    seed([sess("d", { worktreeId: null, state: "idle", name: "Helper" })], []);
+    renderBody();
+    expect(screen.queryByText(/hidden by the filter/)).toBeNull();
+  });
+
+  it("shows direct-agent cards when the daemon has no layout pref at all", () => {
+    seedDashboardLayoutStore({ hasDoc: false, layoutStatus: "unsupported" });
+    seed([sess("d", { worktreeId: null, state: "idle", name: "Helper" })]);
+    renderBody();
+    expect(screen.getByText("Helper")).toBeInTheDocument();
+  });
+
+  it.each(["list", "kanban"] as const)("%s: caps a group at 10 cards, newest first, until 'more' is clicked", async (view) => {
+    seed(
+      Array.from({ length: 12 }, (_, i) =>
+        sess(`d${i}`, {
+          worktreeId: null,
+          state: "idle",
+          name: `Agent ${i}`,
+          lastActivityAt: `2026-01-01T${String(i).padStart(2, "0")}:00:00Z`,
+        }),
+      ),
+      [],
+    );
+    const { container } = renderBody({ view });
+    const names = () => Array.from(container.querySelectorAll(".acard__name")).map((n) => n.textContent);
+    expect(names()).toEqual(Array.from({ length: 10 }, (_, i) => `Agent ${11 - i}`));
+    await userEvent.click(screen.getByRole("button", { name: /more/i }));
+    expect(names()).toHaveLength(12);
   });
 
   it("list: one card per worktree under its bucket section; finished hidden until asked", () => {
@@ -84,7 +128,8 @@ describe("WorktreeDashboardBody", () => {
     const { container, rerender } = renderBody();
     const working = container.querySelector("section.dashboard-section")!;
     expect(within(working as HTMLElement).getByText("working")).toBeInTheDocument();
-    expect(titles(container)).toEqual(["feat/a", "Proj"]);
+    expect(titles(container)).toEqual(["feat/a"]);
+    expect(screen.getByRole("link", { name: "Helper" })).toHaveAttribute("href", "/project/p1/d");
     expect(screen.queryByText("finished")).toBeNull();
     expect(screen.getByText("idle")).toBeInTheDocument();
 
@@ -105,7 +150,7 @@ describe("WorktreeDashboardBody", () => {
     expect(screen.getByText("Nothing waiting on you")).toBeInTheDocument();
     expect(screen.getByText("No open or merged PRs")).toBeInTheDocument();
     const counts = Array.from(container.querySelectorAll(".dashboard-kanban__col-count")).map((c) => c.textContent);
-    expect(counts).toEqual(["1", "0", "0", "0", "0"]);
+    expect(counts).toEqual(["0", "1", "0", "0", "0"]);
   });
 
   it("phones always get the list layout", () => {
@@ -140,7 +185,54 @@ describe("WorktreeDashboardBody", () => {
     expect(screen.queryByText(/elsewhere/)).toBeNull();
   });
 
-  it("hidden projects' cards are excluded; the projects section is DashboardPanel's, not the body's", () => {
+  it("mixes direct agents and worktrees in one section, newest first, and groups needs-you first", () => {
+    seed([
+      sess("a", { worktreeId: "wt1", state: "idle", lastActivityAt: "2026-01-01T01:00:00Z" }),
+      sess("d", { worktreeId: null, state: "idle", name: "Helper", lastActivityAt: "2026-01-01T05:00:00Z" }),
+      sess("b", { worktreeId: "wt2", state: "idle", lastActivityAt: "2026-01-01T09:00:00Z" }),
+      sess("w", { worktreeId: null, state: "working", name: "Builder" }),
+      sess("n", { worktreeId: null, state: "waiting_for_human", name: "Asker" }),
+    ]);
+    const { container } = renderBody();
+    const sections = Array.from(container.querySelectorAll("section.dashboard-section"));
+    expect(sections.map((s) => s.querySelector(".dashboard-section__label")?.textContent)).toEqual(["needs you", "working", "idle"]);
+    expect(Array.from(sections[2]!.querySelectorAll(".wcard__title, .acard__name")).map((a) => a.textContent)).toEqual(["feat/b", "Helper", "feat/a"]);
+    expect(container.querySelector(".wcard--project")).toBeNull();
+  });
+
+  it("showDirectAgents=false hides every direct agent, never a worktree", () => {
+    seed([sess("a", { state: "idle" }), sess("d", { worktreeId: null, state: "idle", name: "Helper" })]);
+    const shown = renderBody();
+    expect(screen.getByText("Helper")).toBeInTheDocument();
+    shown.unmount();
+    const { container } = renderBody({ showDirectAgents: false });
+    expect(titles(container)).toEqual(["feat/a"]);
+    expect(screen.queryByText("Helper")).toBeNull();
+  });
+
+  it("says the filter hid the direct agents when that left the list empty", () => {
+    seed([sess("d", { worktreeId: null, state: "idle", name: "Helper" })], []);
+    renderBody({ showDirectAgents: false });
+    expect(screen.getByText("No worktree agents. Direct agents are hidden by the filter.")).toBeInTheDocument();
+  });
+
+  it("a direct-agent card names its project on Home and not on the project dashboard", () => {
+    seed([sess("d", { worktreeId: null, state: "idle", name: "Helper" })]);
+    const home = renderBody();
+    expect(home.container.querySelector(".acard--direct .acard__project")?.textContent).toBe("Proj");
+    home.unmount();
+    const dash = renderBody({ showProject: false });
+    expect(dash.container.querySelector(".acard--direct .acard__path")).toBeNull();
+  });
+
+  it("opens a direct agent's own session", async () => {
+    seed([sess("d", { worktreeId: null, state: "idle", name: "Helper" })]);
+    renderBody();
+    await userEvent.click(screen.getByRole("link", { name: "Helper" }));
+    expect(useWorkspaceStore.getState().activeSessionId).toBe("d");
+  });
+
+  it("hidden projects' cards are excluded", () => {
     useServerStore.setState({
       projects: [project(), project({ id: "p2", name: "Secret", hidden: true })],
       worktrees: [wt("wt1", "feat/a")],
@@ -148,7 +240,6 @@ describe("WorktreeDashboardBody", () => {
       loaded: true,
     });
     const { container } = renderBody();
-    expect(screen.queryByText("projects")).toBeNull();
     expect(screen.queryByText("Secret")).toBeNull();
     expect(titles(container)).toEqual(["feat/a"]);
   });
@@ -204,16 +295,25 @@ describe("WorktreeDashboardBody", () => {
     expect(useWorkspaceStore.getState().activeWorktreeId).toBe("wt1");
   });
 
+  it("shows no empty state while direct-only cards wait for the layout to load", () => {
+    seed([sess("d", { worktreeId: null, state: "idle" })]);
+    resetDashboardLayoutStore();
+    const { container } = renderBody();
+    expect(container.querySelector(".acard--direct")).toBeNull();
+    expect(container.querySelector(".dashboard-empty")).toBeNull();
+  });
+
   it("collapses cards with chevrons hidden while loading, expands on ready, and shows all expanded when unsupported", () => {
     seed([
       sess("a", { worktreeId: "wt1", state: "working" }),
       sess("d", { worktreeId: null, state: "idle" }),
     ]);
-    // Loading (hasDoc: false) => worktree collapsed, chevron hidden, project card open.
+    // Loading (hasDoc: false) => worktree collapsed, chevron hidden; direct cards held back.
+    resetDashboardLayoutStore();
     const { container, rerender } = renderBody();
     expect(container.querySelectorAll(".wcard--collapsed")).toHaveLength(1);
-    expect(container.querySelectorAll(".wcard__chev")).toHaveLength(0);
-    expect(container.querySelectorAll(".wcard--project button.wcard__row")).toHaveLength(1);
+    expect(container.querySelectorAll("button.wcard__chev")).toHaveLength(0);
+    expect(container.querySelectorAll(".acard--direct")).toHaveLength(0);
 
     // Ready with wt1 expanded => rows shown and chevron visible.
     seedDashboardLayoutStore({ hasDoc: true, layoutStatus: "ready", expandedWorktrees: ["wt1"] });
@@ -223,7 +323,9 @@ describe("WorktreeDashboardBody", () => {
       </MemoryRouter>,
     );
     expect(container.querySelectorAll(".wcard--collapsed")).toHaveLength(0);
-    expect(container.querySelectorAll(".wcard__chev")).toHaveLength(1);
+    expect(container.querySelectorAll("button.wcard__chev")).toHaveLength(1);
+    expect(container.querySelectorAll(".acard--direct")).toHaveLength(1);
+    expect(container.querySelector(".acard--direct [aria-expanded]")).toBeNull();
 
     // Unsupported => expanded, no chevrons.
     resetDashboardLayoutStore();
@@ -234,7 +336,7 @@ describe("WorktreeDashboardBody", () => {
       </MemoryRouter>,
     );
     expect(container.querySelectorAll(".wcard--collapsed")).toHaveLength(0);
-    expect(container.querySelectorAll(".wcard__chev")).toHaveLength(0);
+    expect(container.querySelectorAll("button.wcard__chev")).toHaveLength(0);
   });
 
   it("a doc that becomes unsupported after loading expands cards, drops chevrons and Collapse all", () => {

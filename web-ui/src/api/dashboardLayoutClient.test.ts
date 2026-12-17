@@ -5,7 +5,7 @@ import { createDashboardLayoutClient } from "./dashboardLayoutClient";
 const JSON_HEADERS = { "Content-Type": "application/json" };
 const DOC = {
   expandedWorktrees: ["wt-1"],
-  directAgentsOpen: false,
+  hiddenDirectAgentProjects: [],
   revision: 2,
   updatedAt: "2026-01-01T00:00:00.000Z",
   clientId: "c1",

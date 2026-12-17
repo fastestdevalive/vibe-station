@@ -8,14 +8,11 @@ import { useWorkspaceStore } from "@/hooks/useStore";
 import { useServerStore } from "@/hooks/useServerStore";
 import { worktreePrStatus } from "@/lib/statusColor";
 import { prErrorChipLabel } from "./prErrorChip";
-import { useDashboardGrouping } from "@/hooks/useDashboardGrouping";
-import { DashboardGroupingToggle } from "@/components/dashboard/DashboardGroupingToggle";
-import { DashboardSkeleton } from "@/components/dashboard/DashboardSkeleton";
+import { DashboardFilterMenu } from "@/components/dashboard/DashboardFilterMenu";
 import { WorktreeDashboardBody } from "@/components/dashboard/WorktreeDashboardBody";
-import { AgentsDashboardBody } from "@/components/dashboard/AgentsDashboardBody";
 import { CollapseAllButtons } from "@/components/dashboard/CollapseAllButtons";
 import { useDashboardViewState } from "@/components/dashboard/useDashboardViewState";
-import { DashboardProjectsSection } from "@/components/dashboard/DashboardProjectsSection";
+import { useDashboardLayout } from "@/hooks/useDashboardLayout";
 import { DashboardPrefsToast } from "@/components/dashboard/DashboardPrefsToast";
 import { buildWorktreeCards } from "@/lib/worktreeCards";
 
@@ -29,7 +26,6 @@ interface DashboardPanelProps {
 
 export function DashboardPanel({ api, projectFilter }: DashboardPanelProps) {
   const navigate = useNavigate();
-  const dashboardGrouping = useDashboardGrouping();
 
   // ── Header indicators ───────────────────────────────────────────────────────
   const [tunnelEnabled, setTunnelEnabled] = useState(false);
@@ -59,6 +55,10 @@ export function DashboardPanel({ api, projectFilter }: DashboardPanelProps) {
   const isMobile = useIsMobile();
 
   const { dashboardView, setDashboardView, showFinished, setShowFinished } = useDashboardViewState();
+  // Home's own "Show direct agents" filter (`hideDirectAgentsOnHome`, daemon-stored): one flag for
+  // the whole list. It never reads or writes any project dashboard's filter.
+  const layout = useDashboardLayout();
+  const showDirectAgents = !layout.hideDirectOnHome;
 
   const sessionIdKey = useMemo(
     () => sessions.map((s) => s.id).sort().join(","),
@@ -85,15 +85,12 @@ export function DashboardPanel({ api, projectFilter }: DashboardPanelProps) {
         sessions,
         sessionStates,
         projectFilter,
-        includeProjectCards: false,
+        includeDirectAgents: false,
       })
         .map((c) => c.worktree?.id)
         .filter((id): id is string => Boolean(id)),
     [projects, worktrees, sessions, sessionStates, projectFilter],
   );
-
-  const worktreesView =
-    dashboardGrouping.grouping === "worktrees" && dashboardGrouping.status === "ready";
 
   const toggleViewLabel =
     dashboardView === "list" ? "Switch to kanban layout" : "Switch to list layout";
@@ -105,6 +102,14 @@ export function DashboardPanel({ api, projectFilter }: DashboardPanelProps) {
       >
         <div className="dashboard-header">
           <div className="dashboard-header__wordmark">vibe-station</div>
+          {layout.status !== "unsupported" ? (
+            <DashboardFilterMenu
+              showDirectAgents={showDirectAgents}
+              onShowDirectAgentsChange={layout.setShowDirectAgentsOnHome}
+              disabled={layout.disabled}
+              disabledTitle={layout.offline ? "Offline" : undefined}
+            />
+          ) : null}
           {prErrorLabel ? (
             <button
               type="button"
@@ -126,15 +131,6 @@ export function DashboardPanel({ api, projectFilter }: DashboardPanelProps) {
             · {tunnelEnabled ? "◎ tunnel on" : "○ tunnel off"}
           </span>
           <div className="dashboard-header__actions">
-            {dashboardGrouping.status !== "unsupported" ? (
-              <DashboardGroupingToggle
-                variant="home"
-                value={dashboardGrouping.grouping}
-                onChange={dashboardGrouping.setGrouping}
-                disabled={dashboardGrouping.disabled || dashboardGrouping.status === "loading"}
-                disabledTitle={dashboardGrouping.offline ? "Offline" : undefined}
-              />
-            ) : null}
             <label className="dashboard-header__show-finished">
               <input
                 type="checkbox"
@@ -154,33 +150,20 @@ export function DashboardPanel({ api, projectFilter }: DashboardPanelProps) {
                 {dashboardView === "list" ? <Columns3 size={18} /> : <LayoutList size={18} />}
               </button>
             ) : null}
-            {worktreesView ? <CollapseAllButtons scopeIds={scopeIds} flip={isMobile} /> : null}
+            <CollapseAllButtons scopeIds={scopeIds} flip={isMobile} />
           </div>
         </div>
 
         <DashboardPrefsToast />
 
-        {dashboardGrouping.status === "loading" ? (
-          <DashboardSkeleton view={dashboardView} showFinished={showFinished} isMobile={isMobile} />
-        ) : worktreesView ? (
-          <WorktreeDashboardBody
-            api={api}
-            projectFilter={projectFilter}
-            view={dashboardView}
-            showFinished={showFinished}
-            isMobile={isMobile}
-          />
-        ) : (
-          <AgentsDashboardBody
-            api={api}
-            projectFilter={projectFilter}
-            view={dashboardView}
-            showFinished={showFinished}
-          />
-        )}
-
-        {/* Projects — below whichever body (hidden projects excluded). */}
-        <DashboardProjectsSection projectFilter={projectFilter} />
+        <WorktreeDashboardBody
+          api={api}
+          projectFilter={projectFilter}
+          view={dashboardView}
+          showFinished={showFinished}
+          showDirectAgents={showDirectAgents}
+          isMobile={isMobile}
+        />
       </div>
     </div>
   );
