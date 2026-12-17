@@ -155,7 +155,8 @@ async fn get_default_doc() {
         doc,
         json!({
             "expandedWorktrees": [],
-            "directAgentsOpen": true,
+            "hiddenDirectAgentProjects": [],
+            "hideDirectAgentsOnHome": false,
             "revision": 0,
             "updatedAt": null,
             "clientId": null
@@ -174,7 +175,7 @@ async fn expand_then_get_and_collapse() {
         .await;
     assert_eq!(st, StatusCode::OK, "{doc}");
     assert_eq!(doc["expandedWorktrees"], json!(["wt-1", "wt-2"]));
-    assert_eq!(doc["directAgentsOpen"], true);
+    assert_eq!(doc["hiddenDirectAgentProjects"], json!([]));
     assert_eq!(doc["revision"], 1);
     assert_eq!(doc["clientId"], "c1");
     assert!(doc["updatedAt"].as_str().unwrap().ends_with('Z'));
@@ -183,13 +184,13 @@ async fn expand_then_get_and_collapse() {
     match rx.try_recv().expect("one event on real change") {
         ServerEvent::DashboardLayoutChanged {
             expanded_worktrees,
-            direct_agents_open,
+            hidden_direct_agent_projects,
             revision,
             client_id,
             ..
         } => {
             assert_eq!(expanded_worktrees, vec!["wt-1", "wt-2"]);
-            assert!(direct_agents_open);
+            assert!(hidden_direct_agent_projects.is_empty());
             assert_eq!(revision, 1);
             assert_eq!(client_id.as_deref(), Some("c1"));
         }
@@ -241,19 +242,201 @@ async fn unknown_id_ignored_and_noop_silent() {
 }
 
 #[tokio::test]
-async fn two_clients_patches_commute_and_direct_agents_open() {
+async fn two_clients_patches_commute_across_both_fields() {
     let h = H::new().await;
     h.seed_worktrees("p1", &["wt-a", "wt-b"]).await;
 
     h.put(json!({ "clientId": "c1", "expandWorktrees": ["wt-a"] }))
         .await;
     let (st, doc) = h
-        .put(json!({ "clientId": "c2", "expandWorktrees": ["wt-b"], "directAgentsOpen": false }))
+        .put(json!({ "clientId": "c2", "expandWorktrees": ["wt-b"], "hideDirectAgentProjects": ["p1"] }))
         .await;
     assert_eq!(st, StatusCode::OK, "{doc}");
     assert_eq!(doc["expandedWorktrees"], json!(["wt-a", "wt-b"]));
-    assert_eq!(doc["directAgentsOpen"], false);
+    assert_eq!(doc["hiddenDirectAgentProjects"], json!(["p1"]));
     assert_eq!(doc["revision"], 2);
+}
+
+#[tokio::test]
+async fn hide_and_show_direct_agents_per_project() {
+    let h = H::new().await;
+    h.seed_worktrees("p1", &["wt-1"]).await;
+    h.seed_worktrees("p2", &["wt-2"]).await;
+
+    let (st, doc) = h
+        .put(json!({ "clientId": "c1", "hideDirectAgentProjects": ["p2", "p1", "p-missing"] }))
+        .await;
+    assert_eq!(st, StatusCode::OK, "{doc}");
+    assert_eq!(doc["hiddenDirectAgentProjects"], json!(["p1", "p2"]));
+    assert_eq!(h.get().await.1, doc);
+
+    let (st, doc) = h
+        .put(json!({ "clientId": "c2", "showDirectAgentProjects": ["p1"] }))
+        .await;
+    assert_eq!(st, StatusCode::OK, "{doc}");
+    assert_eq!(doc["hiddenDirectAgentProjects"], json!(["p2"]));
+    assert_eq!(doc["revision"], 2);
+
+    let (st, body) = h
+        .put(json!({
+            "clientId": "c1",
+            "hideDirectAgentProjects": ["p1"],
+            "showDirectAgentProjects": ["p1"]
+        }))
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["code"], "conflicting_ids");
+}
+
+#[tokio::test]
+async fn home_direct_agents_flag_is_independent_of_project_filters() {
+    let h = H::new().await;
+    h.seed_worktrees("p1", &["wt-1"]).await;
+    h.seed_worktrees("p2", &["wt-2"]).await;
+    let mut rx = h.broadcaster.subscribe();
+
+    // Home off: the per-project list is untouched.
+    let (st, doc) = h
+        .put(json!({ "clientId": "c1", "hideDirectAgentsOnHome": true }))
+        .await;
+    assert_eq!(st, StatusCode::OK, "{doc}");
+    assert_eq!(doc["hideDirectAgentsOnHome"], true);
+    assert_eq!(doc["hiddenDirectAgentProjects"], json!([]));
+    assert_eq!(doc["revision"], 1);
+    assert_eq!(h.get().await.1, doc);
+    match rx.try_recv().expect("event on real change") {
+        ServerEvent::DashboardLayoutChanged {
+            hide_direct_agents_on_home,
+            hidden_direct_agent_projects,
+            ..
+        } => {
+            assert!(hide_direct_agents_on_home);
+            assert!(hidden_direct_agent_projects.is_empty());
+        }
+        other => panic!("unexpected event: {other:?}"),
+    }
+
+    // Project p1 off: Home's flag is kept, p2 stays shown.
+    let (st, doc) = h
+        .put(json!({ "clientId": "c2", "hideDirectAgentProjects": ["p1"] }))
+        .await;
+    assert_eq!(st, StatusCode::OK, "{doc}");
+    assert_eq!(doc["hideDirectAgentsOnHome"], true);
+    assert_eq!(doc["hiddenDirectAgentProjects"], json!(["p1"]));
+
+    // Home back on: p1 stays hidden on its dashboard.
+    let (st, doc) = h
+        .put(json!({ "clientId": "c1", "hideDirectAgentsOnHome": false }))
+        .await;
+    assert_eq!(st, StatusCode::OK, "{doc}");
+    assert_eq!(doc["hideDirectAgentsOnHome"], false);
+    assert_eq!(doc["hiddenDirectAgentProjects"], json!(["p1"]));
+    assert_eq!(doc["revision"], 3);
+
+    // Repeating the same value is a no-op: same revision, no event.
+    while rx.try_recv().is_ok() {}
+    let (_, doc) = h
+        .put(json!({ "clientId": "c3", "hideDirectAgentsOnHome": false }))
+        .await;
+    assert_eq!(doc["revision"], 3);
+    assert!(rx.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn home_flag_alone_on_an_absent_row_false_is_a_noop() {
+    let h = H::new().await;
+    let (st, doc) = h
+        .put(json!({ "clientId": "c1", "hideDirectAgentsOnHome": false }))
+        .await;
+    assert_eq!(st, StatusCode::OK, "{doc}");
+    assert_eq!(doc["revision"], 0);
+}
+
+#[tokio::test]
+async fn older_stored_row_without_home_flag_still_loads() {
+    let h = H::new().await;
+    h.seed_worktrees("p1", &["wt-1"]).await;
+    h.store
+        .put_shared_pref(
+            "dashboardLayout",
+            r#"{"expandedWorktrees":["wt-1"],"hiddenDirectAgentProjects":["p1"]}"#,
+            "old",
+            "2026-01-01T00:00:00.000Z",
+        )
+        .await
+        .unwrap();
+    let (st, doc) = h.get().await;
+    assert_eq!(st, StatusCode::OK, "{doc}");
+    assert_eq!(doc["expandedWorktrees"], json!(["wt-1"]));
+    assert_eq!(doc["hiddenDirectAgentProjects"], json!(["p1"]));
+    assert_eq!(doc["hideDirectAgentsOnHome"], false);
+
+    // A later patch keeps the old fields and adds the flag.
+    let (st, doc) = h
+        .put(json!({ "clientId": "c1", "hideDirectAgentsOnHome": true }))
+        .await;
+    assert_eq!(st, StatusCode::OK, "{doc}");
+    assert_eq!(doc["expandedWorktrees"], json!(["wt-1"]));
+    assert_eq!(doc["hiddenDirectAgentProjects"], json!(["p1"]));
+    assert_eq!(doc["hideDirectAgentsOnHome"], true);
+}
+
+#[tokio::test]
+async fn gc_prune_keeps_home_flag() {
+    let h = H::new().await;
+    h.seed_worktrees("p1", &["wt-1"]).await;
+    h.put(json!({
+        "clientId": "c1",
+        "hideDirectAgentProjects": ["p1"],
+        "hideDirectAgentsOnHome": true
+    }))
+    .await;
+
+    let sub = h.state.dashboard_layout.spawn_prune_subscriber();
+    tokio::task::yield_now().await;
+    h.store.delete_project("p1").await.unwrap();
+    h.broadcaster.send(ServerEvent::ProjectDeleted {
+        project_id: "p1".into(),
+    });
+
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        let doc = h.get().await.1;
+        if doc["hiddenDirectAgentProjects"] == json!([]) {
+            assert_eq!(doc["hideDirectAgentsOnHome"], true);
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "not pruned: {doc}");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    sub.abort();
+}
+
+#[tokio::test]
+async fn gc_subscriber_removes_deleted_project() {
+    let h = H::new().await;
+    h.seed_worktrees("p1", &["wt-1"]).await;
+    h.put(json!({ "clientId": "c1", "hideDirectAgentProjects": ["p1"] }))
+        .await;
+
+    let sub = h.state.dashboard_layout.spawn_prune_subscriber();
+    tokio::task::yield_now().await;
+    h.store.delete_project("p1").await.unwrap();
+    h.broadcaster.send(ServerEvent::ProjectDeleted {
+        project_id: "p1".into(),
+    });
+
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        let doc = h.get().await.1;
+        if doc["hiddenDirectAgentProjects"] == json!([]) {
+            assert_eq!(doc["clientId"], Value::Null);
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "not pruned: {doc}");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    sub.abort();
 }
 
 #[tokio::test]
@@ -276,7 +459,7 @@ async fn coded_400_errors() {
 
     for cid in ["".to_string(), "c".repeat(65)] {
         let (st, body) = h
-            .put(json!({ "clientId": cid, "directAgentsOpen": false }))
+            .put(json!({ "clientId": cid, "hideDirectAgentProjects": ["p1"] }))
             .await;
         assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
         assert_eq!(body["code"], "bad_client_id");
@@ -339,7 +522,7 @@ async fn gc_subscriber_removes_deleted_worktree_with_null_client_id() {
     h.put(json!({ "clientId": "c1", "expandWorktrees": ["wt-x", "wt-y"] }))
         .await;
 
-    let sub = h.state.dashboard_layout.spawn_worktree_deleted_subscriber();
+    let sub = h.state.dashboard_layout.spawn_prune_subscriber();
     tokio::task::yield_now().await;
 
     let mut rx = h.broadcaster.subscribe();

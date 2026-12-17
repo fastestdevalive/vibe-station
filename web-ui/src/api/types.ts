@@ -814,7 +814,11 @@ export type DashboardGroupingErrorCode = "bad_grouping" | "bad_client_id";
 /** Dashboard layout, server-owned (mirror of `vst-types/src/dashboard_layout.rs`). */
 export interface DashboardLayoutDoc {
   expandedWorktrees: string[];
-  directAgentsOpen: boolean;
+  /** Projects whose project-dashboard "Show direct agents" filter is unchecked (never affects Home). */
+  hiddenDirectAgentProjects: string[];
+  /** Home's "Show direct agents" filter is unchecked: one flag for the whole Home list (never
+   *  affects a project dashboard). Absent from an older daemon; read it as `false` (checked). */
+  hideDirectAgentsOnHome: boolean;
   revision: number;
   updatedAt: string | null;
   clientId: string | null;
@@ -825,7 +829,9 @@ export interface PutDashboardLayoutBody {
   clientId: string;
   expandWorktrees?: string[];
   collapseWorktrees?: string[];
-  directAgentsOpen?: boolean;
+  hideDirectAgentProjects?: string[];
+  showDirectAgentProjects?: string[];
+  hideDirectAgentsOnHome?: boolean;
 }
 
 /** Codes a failed `PUT /dashboard-layout` returns. */
@@ -1753,7 +1759,8 @@ export type WSEvent =
        *  Sent only on a real change; keep the highest `revision`, ignore your own `clientId`. */
       type: "dashboard-layout:changed";
       expandedWorktrees: string[];
-      directAgentsOpen: boolean;
+      hiddenDirectAgentProjects: string[];
+      hideDirectAgentsOnHome: boolean;
       revision: number;
       updatedAt: string;
       clientId: string | null;

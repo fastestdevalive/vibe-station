@@ -264,7 +264,8 @@ pub enum ServerEvent {
     #[serde(rename = "dashboard-layout:changed", rename_all = "camelCase")]
     DashboardLayoutChanged {
         expanded_worktrees: Vec<String>,
-        direct_agents_open: bool,
+        hidden_direct_agent_projects: Vec<String>,
+        hide_direct_agents_on_home: bool,
         revision: u64,
         updated_at: String,
         client_id: Option<String>,
