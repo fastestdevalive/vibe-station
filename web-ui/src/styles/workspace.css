@@ -1157,13 +1157,13 @@
   top: 0;
   bottom: 0;
   left: -2px;
-  width: calc(2px + var(--space-2) - 2px + 18px + var(--space-2));
+  width: calc(2px + var(--space-2) - 2px + 14px + var(--space-2));
   pointer-events: auto;
   z-index: 2;
 }
 
 .left-sidebar:not(.left-sidebar--collapsed) .tree-row--project:not(.draft-row) .wt-row__stretch-link {
-  left: calc(var(--space-2) - 2px + 18px + var(--space-2));
+  left: calc(var(--space-2) - 2px + 14px + var(--space-2));
 }
 
 .tree-row--project .tree-row__project-expand:focus-visible {
@@ -1248,21 +1248,6 @@
   width: 28px;
   height: 1px;
   flex-shrink: 0;
-}
-
-/* The project's tile: the folder glyph (open / closed = the disclosure state) in a small square. */
-.left-sidebar:not(.left-sidebar--collapsed) .tree-row--project .tree-row__project-tile {
-  box-sizing: border-box;
-  width: 18px;
-  height: 18px;
-  border-radius: var(--radius-sm);
-  background: var(--bg-secondary);
-  border: 1px solid var(--border-default);
-}
-
-.tree-row__project-tile > svg {
-  width: 12px;
-  height: 12px;
 }
 
 /* Worktree glyph on a row's title line: it reads as part of its name, so 2px to it. */
@@ -10201,7 +10186,7 @@ body[data-tauri-os="macos"] .sidebar-header {
   .left-sidebar:not(.left-sidebar--collapsed) .tree-row:has(.row-wt-icon--tree) .wt-row__label {
     font-size: var(--fs-ui);
   }
-  .left-sidebar:not(.left-sidebar--collapsed) .tree-row--project:has(.tree-row__project-tile) .tree-row__label {
+  .left-sidebar:not(.left-sidebar--collapsed) .tree-row--project:not(.draft-row) .tree-row__label {
     font-size: var(--fs-ui);
     font-weight: var(--font-weight-normal);
   }

@@ -2324,7 +2324,7 @@ export function LeftSidebar({
                     toggleProj(p.id);
                   }}
                 >
-                  <span className="tree-row__chevron tree-row__project-chevron tree-row__project-tile" aria-hidden>
+                  <span className="tree-row__chevron tree-row__project-chevron" aria-hidden>
                     {openProj.has(p.id) ? <FolderOpen size={14} /> : <Folder size={14} />}
                   </span>
                 </button>
