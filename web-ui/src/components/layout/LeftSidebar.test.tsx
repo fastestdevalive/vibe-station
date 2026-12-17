@@ -480,7 +480,7 @@ describe("LeftSidebar", () => {
           </Harness>
         </MemoryRouter>,
       );
-      await userEvent.click(await screen.findByRole("button", { name: /Expand direct agents/i }));
+      await screen.findByRole("button", { name: /Collapse direct agents/i });
       const link = await screen.findByRole("link", { name: /Open direct session direct-agent-1/i });
       const row = link.closest(".tree-row--direct-session") as HTMLElement;
       act(() => {
@@ -1158,7 +1158,7 @@ describe("LeftSidebar", () => {
       });
       const user = userEvent.setup();
       renderSidebar(localApi);
-      await user.click(await screen.findByRole("button", { name: /Expand direct agents/i }));
+      await screen.findByRole("button", { name: /Collapse direct agents/i });
       const directLabels = () =>
         screen
           .getAllByRole("link", { name: /^Open direct session / })
@@ -2090,7 +2090,7 @@ describe("LeftSidebar", () => {
       emitDirect("proj-a-d1", "agent", "direct 1");
       emitDirect("proj-a-d2", "terminal", "Terminal 1");
 
-      await user.click(await screen.findByRole("button", { name: /Expand direct agents/i }));
+      await screen.findByRole("button", { name: /Collapse direct agents/i });
 
       // The agent row shows up...
       await screen.findByRole("link", { name: /Open direct session direct 1/i });
@@ -2134,7 +2134,7 @@ describe("LeftSidebar", () => {
         },
       });
 
-      await user.click(await screen.findByRole("button", { name: /Expand direct agents/i }));
+      await screen.findByRole("button", { name: /Collapse direct agents/i });
 
       const link = await screen.findByRole("link", { name: /Open direct session old direct/i });
       const row = link.closest(".tree-row")! as HTMLElement;
@@ -2187,7 +2187,7 @@ describe("LeftSidebar", () => {
           },
         });
 
-        await user.click(await screen.findByRole("button", { name: /Expand direct agents/i }));
+        await screen.findByRole("button", { name: /Collapse direct agents/i });
         const trigger = await screen.findByRole("button", { name: /Session actions for sole direct agent/i });
         await user.click(trigger);
         await user.click(await screen.findByRole("menuitem", { name: /^Terminate$/i }));
@@ -2360,7 +2360,7 @@ describe("LeftSidebar", () => {
       await screen.findByText("Proj A");
       emitDirectAgent(localApi, "proj-a-rename", "direct rename");
 
-      await user.click(await screen.findByRole("button", { name: /Expand direct agents/i }));
+      await screen.findByRole("button", { name: /Collapse direct agents/i });
       const link = await screen.findByRole("link", { name: /Open direct session direct rename/i });
       const row = link.closest(".tree-row")! as HTMLElement;
       fireEvent.doubleClick(row);
@@ -2528,7 +2528,7 @@ describe("LeftSidebar", () => {
 
       await screen.findByText("Proj A");
       emitDirectAgent(localApi, "proj-a-menu-check", "menu check session");
-      await user.click(await screen.findByRole("button", { name: /Expand direct agents/i }));
+      await screen.findByRole("button", { name: /Collapse direct agents/i });
       const sessRow = (
         await screen.findByRole("link", { name: /Open direct session menu check session/i })
       ).closest(".tree-row")!;
@@ -2604,7 +2604,7 @@ describe("LeftSidebar", () => {
         name: /Open pinned direct session pin mirror session/i,
       });
       const pinnedRow = pinnedLink.closest(".tree-row")! as HTMLElement;
-      await user.click(await screen.findByRole("button", { name: /Expand direct agents/i }));
+      await screen.findByRole("button", { name: /Collapse direct agents/i });
       const treeLink = screen.getByRole("link", { name: /^Open direct session pin mirror session$/i });
       const treeRow = treeLink.closest(".tree-row")! as HTMLElement;
 
@@ -2694,7 +2694,7 @@ describe("LeftSidebar", () => {
       fireEvent.keyDown(screen.getByLabelText("Rename"), { key: "Escape" });
 
       // Tree direct-session row
-      await user.click(await screen.findByRole("button", { name: /Expand direct agents/i }));
+      await screen.findByRole("button", { name: /Collapse direct agents/i });
       const treeSessLink = screen.getByRole("link", { name: /^Open direct session class check session$/i });
       const treeSessRow = treeSessLink.closest(".tree-row")! as HTMLElement;
       fireEvent.doubleClick(treeSessRow);
@@ -2917,7 +2917,7 @@ describe("LeftSidebar - global Workspaces section", () => {
       await screen.findByText("Proj A");
       emitDirectSession(localApi, "proj-a-d1", "direct agent one");
 
-      await user.click(await screen.findByRole("button", { name: /Expand direct agents/i }));
+      await screen.findByRole("button", { name: /Collapse direct agents/i });
       const link = await screen.findByRole("link", { name: /Open direct session direct agent one/i });
       expect(link).toHaveAttribute("href", "/project/proj-a/proj-a-d1");
       await user.click(link);
@@ -3167,7 +3167,7 @@ describe("LeftSidebar - global Workspaces section", () => {
   });
 
   describe("Chevron tapping and collapsible direct/worktree agents (Requirements 1, 2, 3)", () => {
-    it("Requirement 1 — direct agents has dropdown chevron, is collapsed by default, and expands on tap", async () => {
+    it("Requirement 1 — direct agents has dropdown chevron, is open by default, and collapses on tap", async () => {
       const user = userEvent.setup();
       const localApi = createMockApi();
       render(
@@ -3224,15 +3224,10 @@ describe("LeftSidebar - global Workspaces section", () => {
       });
 
       // 1. Shows "2 direct agents" row with chevron
-      const directHeader = await screen.findByRole("button", { name: /Expand direct agents/i });
+      const directHeader = await screen.findByRole("button", { name: /Collapse direct agents/i });
       expect(directHeader).toHaveTextContent("2 direct agents");
 
-      // By default it should be collapsed (child sessions not rendered)
-      expect(screen.queryByRole("link", { name: /Open direct session Agent One/i })).toBeNull();
-      expect(screen.queryByRole("link", { name: /Open direct session Agent Two/i })).toBeNull();
-
-      // 2. Tapping on that row should expand it
-      await user.click(directHeader);
+      // 2. Open by default: the sessions are rendered without a tap
       const agentOneLink = await screen.findByRole("link", { name: /Open direct session Agent One/i });
       expect(agentOneLink).toBeInTheDocument();
       expect(screen.getByRole("link", { name: /Open direct session Agent Two/i })).toBeInTheDocument();
@@ -3243,6 +3238,8 @@ describe("LeftSidebar - global Workspaces section", () => {
       const collapseTrigger = screen.getByRole("button", { name: /Collapse direct agents/i });
       await user.click(collapseTrigger);
       expect(screen.queryByRole("link", { name: /Open direct session Agent One/i })).toBeNull();
+      await user.click(screen.getByRole("button", { name: /Expand direct agents/i }));
+      expect(screen.getByRole("link", { name: /Open direct session Agent One/i })).toBeInTheDocument();
     });
 
     it("Requirement 2 — agents in worktree only expand when selected worktree is tapped again", async () => {
@@ -3633,7 +3630,7 @@ describe("LeftSidebar - global Workspaces section", () => {
       );
 
       await screen.findByText("Proj A");
-      await user.click(await screen.findByRole("button", { name: /Expand direct agents/i }));
+      await screen.findByRole("button", { name: /Collapse direct agents/i });
 
       expect(await screen.findByRole("link", { name: /^Open direct session done-direct$/i })).toBeInTheDocument();
       expect(screen.queryByRole("link", { name: /^Open direct session superseded-direct$/i })).toBeNull();
@@ -3751,7 +3748,7 @@ describe("LeftSidebar - global Workspaces section", () => {
       expect(wtAgentLink).toBeInTheDocument();
 
       // Direct agent with dangling supersededBy still renders (with archived badge)
-      await user.click(await screen.findByRole("button", { name: /Expand direct agents/i }));
+      await screen.findByRole("button", { name: /Collapse direct agents/i });
       const directAgentLink = await screen.findByRole("link", { name: /^Open direct session orphan-direct-agent$/i });
       expect(directAgentLink).toBeInTheDocument();
       const directRow = directAgentLink.closest(".tree-row")!;
@@ -4089,7 +4086,7 @@ describe("LeftSidebar session account badge", () => {
     expect(firstSessionRow()!.querySelector(".account-chip")!.getAttribute("aria-label")).toBe("Account: Account removed");
   });
 
-  it("a pinned direct-agent row shows the account on its project line", async () => {
+  it("a pinned direct-agent row shows the direct tag then the account on the right, not in the subtitle", async () => {
     const sess = await api.createDirectSession({
       target: "direct",
       projectId: "proj-a",
@@ -4102,24 +4099,28 @@ describe("LeftSidebar session account badge", () => {
     await waitFor(() => expect(useServerStore.getState().sessions.some((x) => x.id === sess.id)).toBe(true));
     act(() => useServerStore.getState().applySessionUpdated(sess.id, { accountId: "acc_1a2b3c4d" }));
     const region = await screen.findByRole("region", { name: /^pinned$/i });
-    await waitFor(() =>
-      expect(region.querySelector(".pinned-row__subhead .account-chip")).not.toBeNull(),
-    );
-    expect(region.querySelector(".pinned-row__trail .account-chip")).toBeNull();
+    await waitFor(() => expect(region.querySelector(".pinned-row > .account-chip")).not.toBeNull());
+    const chip = region.querySelector(".pinned-row > .account-chip")!;
+    expect(chip.previousElementSibling?.textContent).toBe("direct");
+    expect(region.querySelector(".pinned-row__subhead .account-chip")).toBeNull();
   });
 
-  it("a worktree row shows the mark of its main session's account", async () => {
-    renderSidebar();
-    const wtMarks = () =>
-      Array.from(
-        document.querySelectorAll(
-          ".tree-row--worktree:not(.tree-row--worktree-session):not(.draft-row):not(.pinned-row) .wt-row__expand .account-chip",
-        ),
-      ).map((el) => el.getAttribute("aria-label") ?? "");
-    await waitFor(() => expect(firstSessionRow() && useServerStore.getState().accountsLoaded).toBeTruthy());
-    expect(wtMarks()).toEqual([]);
-    act(() => useServerStore.getState().applySessionUpdated("sess-main", { accountId: "acc_1a2b3c4d" }));
-    expect(wtMarks().some((label) => label.startsWith("Account: Work"))).toBe(true);
+  it("a worktree row never shows account initials, in the tree or in Pinned", async () => {
+    await api.pinWorktree("wt-1");
+    try {
+      renderSidebar();
+      await waitFor(() => expect(useServerStore.getState().accountsLoaded).toBe(true));
+      const region = await screen.findByRole("region", { name: /^pinned$/i });
+      act(() => useServerStore.getState().applySessionUpdated("sess-main", { accountId: "acc_1a2b3c4d" }));
+      expect(region.querySelector(".row-wt-icon--pinned")).not.toBeNull();
+      const wtRows = Array.from(
+        document.querySelectorAll(".row-wt-icon--pinned, .row-wt-icon--tree"),
+      ).map((icon) => icon.closest(".wt-row__expand, .pinned-row")!);
+      expect(wtRows.length).toBeGreaterThan(0);
+      for (const row of wtRows) expect(row.querySelector(".account-chip")).toBeNull();
+    } finally {
+      await api.unpinWorktree("wt-1");
+    }
   });
 
   it("leaves the status dot class unchanged when the badge appears", async () => {

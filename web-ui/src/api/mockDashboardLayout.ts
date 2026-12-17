@@ -10,7 +10,8 @@ export function createMockDashboardLayout(
   const supported = opts?.supported ?? true;
   let row: DashboardLayoutDoc = {
     expandedWorktrees: [],
-    directAgentsOpen: true,
+    hiddenDirectAgentProjects: [],
+    hideDirectAgentsOnHome: false,
     revision: 0,
     updatedAt: null,
     clientId: null,
@@ -35,18 +36,26 @@ export function createMockDashboardLayout(
         }
       }
       const nextExpanded = Array.from(set).sort();
-      const nextDirect = patch.directAgentsOpen ?? row.directAgentsOpen;
+      const hiddenSet = new Set(row.hiddenDirectAgentProjects);
+      for (const id of patch.showDirectAgentProjects ?? []) hiddenSet.delete(id);
+      for (const id of patch.hideDirectAgentProjects ?? []) hiddenSet.add(id);
+      const nextHidden = Array.from(hiddenSet).sort();
+      const nextHome = patch.hideDirectAgentsOnHome ?? row.hideDirectAgentsOnHome;
 
       const sameExpanded =
         nextExpanded.length === row.expandedWorktrees.length &&
         nextExpanded.every((id, i) => id === row.expandedWorktrees[i]);
-      if (sameExpanded && nextDirect === row.directAgentsOpen) {
+      const sameHidden =
+        nextHidden.length === row.hiddenDirectAgentProjects.length &&
+        nextHidden.every((id, i) => id === row.hiddenDirectAgentProjects[i]);
+      if (sameExpanded && sameHidden && nextHome === row.hideDirectAgentsOnHome) {
         return { ...row, expandedWorktrees: [...row.expandedWorktrees] };
       }
 
       row = {
         expandedWorktrees: nextExpanded,
-        directAgentsOpen: nextDirect,
+        hiddenDirectAgentProjects: nextHidden,
+        hideDirectAgentsOnHome: nextHome,
         revision: row.revision + 1,
         updatedAt: new Date().toISOString(),
         clientId,
@@ -54,7 +63,8 @@ export function createMockDashboardLayout(
       emit({
         type: "dashboard-layout:changed",
         expandedWorktrees: [...row.expandedWorktrees],
-        directAgentsOpen: row.directAgentsOpen,
+        hiddenDirectAgentProjects: [...row.hiddenDirectAgentProjects],
+        hideDirectAgentsOnHome: row.hideDirectAgentsOnHome,
         revision: row.revision,
         updatedAt: row.updatedAt as string,
         clientId,

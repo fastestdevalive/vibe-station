@@ -14,7 +14,7 @@ import {
   type CardBucket,
   type WorktreeCardModel,
 } from "@/lib/worktreeCards";
-import { ProjectCard } from "./ProjectCard";
+import { DirectAgentCard } from "./DirectAgentCard";
 import { WorktreeCard } from "./WorktreeCard";
 import { BUCKETS, BUCKET_BY_KEY } from "./buckets";
 import "./worktreeCard.css";
@@ -25,13 +25,12 @@ export interface WorktreeDashboardBodyProps {
   view: "list" | "kanban";
   showFinished: boolean;
   isMobile: boolean;
-  /** Include project cards for direct agents (default true; Overview passes false). */
-  includeProjectCards?: boolean;
-  /** Show "project / branch" (true, Home) or only "branch" (false, Overview). */
+  /** The screen's "Show direct agents" filter: false leaves out every direct-agent card. Direct
+   *  cards are also held back until the shared layout (which stores the filter) has loaded. */
+  showDirectAgents?: boolean;
+  /** Show the project on line two (true, Home) or no subtitle (false, Overview). */
   showProject?: boolean;
-  /** Extra elsewhere waiting count + jump target (Overview Direct agents section). */
-  extraElsewhere?: { count: number; onJump: () => void };
-  /** Empty-state copy (Overview passes its own when it already lists direct agents). */
+  /** Empty-state copy (replaced by a "hidden by the filter" line when that is the reason). */
   emptyText?: string;
 }
 
@@ -41,11 +40,12 @@ const TOUCH_FREEZE_MS = 2000;
 const cardId = (c: WorktreeCardModel) => c.key;
 
 const DEFAULT_EMPTY_TEXT = "No agent sessions yet. Add a project with the CLI.";
+/** Empty-state copy when the "Show direct agents" filter is what left the list empty. */
+const DIRECT_HIDDEN_TEXT = "No worktree agents. Direct agents are hidden by the filter.";
 
 /**
- * Worktrees-grouping dashboard body: one card per worktree (and, on Home,
- * one project card per project with >=1 live direct agent), bucketed by the
- * rolled-up status.
+ * Home and project dashboard body: worktree cards and direct-agent cards in one
+ * list, bucketed by the rolled-up status.
  */
 export function WorktreeDashboardBody({
   api,
@@ -53,9 +53,8 @@ export function WorktreeDashboardBody({
   view,
   showFinished,
   isMobile,
-  includeProjectCards = true,
+  showDirectAgents = true,
   showProject = true,
-  extraElsewhere,
   emptyText = DEFAULT_EMPTY_TEXT,
 }: WorktreeDashboardBodyProps) {
   const navigate = useNavigate();
@@ -74,21 +73,26 @@ export function WorktreeDashboardBody({
     toggleWorktree,
   } = useDashboardLayout();
 
+  const allCards = useMemo(
+    () => buildWorktreeCards({ projects, worktrees, sessions, sessionStates, projectFilter }),
+    [projects, worktrees, sessions, sessionStates, projectFilter],
+  );
+  // Until the layout doc lands we don't know whether the filter is unchecked: no flash.
+  const filterKnown = hasDoc || layoutStatus !== "loading";
   const cards = useMemo(
     () =>
-      buildWorktreeCards({
-        projects,
-        worktrees,
-        sessions,
-        sessionStates,
-        projectFilter,
-        includeProjectCards,
-      }),
-    [projects, worktrees, sessions, sessionStates, projectFilter, includeProjectCards],
+      filterKnown && showDirectAgents ? allCards : allCards.filter((c) => c.kind !== "direct"),
+    [allCards, showDirectAgents, filterKnown],
   );
+  // The filter, not an empty project, is what hides these: say so in the empty state.
+  const hasVisibleDirect = allCards.some(
+    (c) => c.kind === "direct" && (showFinished || c.bucket !== "finished"),
+  );
+  const directHidden = filterKnown && !showDirectAgents && hasVisibleDirect;
+  // Direct cards are held back until the filter is known: no empty state in the meantime.
+  const waitingForDirect = !filterKnown && hasVisibleDirect;
   const byBucket = useMemo(() => bucketCards(cards), [cards]);
   const elsewhere = useMemo(() => needsYouElsewhere(cards), [cards]);
-  const totalElsewhere = elsewhere + (extraElsewhere?.count ?? 0);
 
   // ── Focus-within / touch freeze ─────────────────────────────────────────
   const [frozen, setFrozen] = useState(false);
@@ -125,16 +129,13 @@ export function WorktreeDashboardBody({
   const openWorktree = useCallback(
     (card: WorktreeCardModel) => {
       const wt = card.worktree;
-      if (wt) {
-        setActiveWorktree(
-          wt.projectId,
-          wt.id,
-          sessions.filter((s) => s.worktreeId === wt.id),
-        );
-        navigate(`/worktree/${wt.id}`);
-        return;
-      }
-      navigate(`/project/${card.project.id}`);
+      if (!wt) return;
+      setActiveWorktree(
+        wt.projectId,
+        wt.id,
+        sessions.filter((s) => s.worktreeId === wt.id),
+      );
+      navigate(`/worktree/${wt.id}`);
     },
     [navigate, sessions, setActiveWorktree],
   );
@@ -160,27 +161,20 @@ export function WorktreeDashboardBody({
 
   const bodyRef = useRef<HTMLDivElement>(null);
   const scrollToElsewhere = () => {
-    if (elsewhere > 0) {
-      const el = bodyRef.current?.querySelector<HTMLElement>('[data-needs-you-elsewhere="true"]');
-      el?.scrollIntoView?.({ block: "center", behavior: "smooth" });
-      el?.querySelector<HTMLElement>("a, button")?.focus({ preventScroll: true });
-      return;
-    }
-    extraElsewhere?.onJump();
+    const el = bodyRef.current?.querySelector<HTMLElement>('[data-needs-you-elsewhere="true"]');
+    el?.scrollIntoView?.({ block: "center", behavior: "smooth" });
+    el?.querySelector<HTMLElement>("a, button")?.focus({ preventScroll: true });
   };
 
   const renderCard = (c: WorktreeCardModel) => {
-    if (c.kind === "project") {
+    if (c.kind === "direct") {
       return (
-        <div
-          className="dashboard-card-shell"
-          data-needs-you-elsewhere={isNeedsYouElsewhere(c) ? "true" : undefined}
-        >
-          <ProjectCard
+        <div className="dashboard-card-shell">
+          <DirectAgentCard
             card={c}
             api={api}
-            onOpenProject={openWorktree}
-            onOpenAgent={openAgent}
+            showProject={showProject}
+            onOpen={() => openAgent(c, c.agents[0]!)}
           />
         </div>
       );
@@ -219,9 +213,9 @@ export function WorktreeDashboardBody({
     k === "needs-you" ? (
       <>
         <span>{label}</span>
-        {totalElsewhere > 0 ? (
+        {elsewhere > 0 ? (
           <button type="button" className="wbody__elsewhere" onClick={scrollToElsewhere}>
-            {countOf(k)}, and {totalElsewhere} elsewhere
+            {countOf(k)}, and {elsewhere} elsewhere
           </button>
         ) : null}
       </>
@@ -271,7 +265,7 @@ export function WorktreeDashboardBody({
   const listKeys = BUCKETS.filter(
     (b) =>
       (b.key !== "finished" || showFinished) &&
-      (countOf(b.key) > 0 || (b.key === "needs-you" && totalElsewhere > 0)),
+      (countOf(b.key) > 0 || (b.key === "needs-you" && elsewhere > 0)),
   );
   const kanbanBuckets = BUCKETS.filter((b) => b.key !== "finished" || showFinished);
 
@@ -301,8 +295,8 @@ export function WorktreeDashboardBody({
       {isMobile || view === "list" ? (
         <>
           {listKeys.map((b) => group(b.key, b.label, "list"))}
-          {listKeys.length === 0 ? (
-            <p className="dashboard-empty">{emptyText}</p>
+          {listKeys.length === 0 && !waitingForDirect ? (
+            <p className="dashboard-empty">{directHidden ? DIRECT_HIDDEN_TEXT : emptyText}</p>
           ) : null}
         </>
       ) : (

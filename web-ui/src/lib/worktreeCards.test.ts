@@ -5,7 +5,6 @@ import {
   buildWorktreeCards,
   directAgentsOf,
   needsYouElsewhere,
-  needsYouElsewhereAgents,
 } from "./worktreeCards";
 
 const project = (o: Partial<Project> = {}): Project => ({
@@ -99,7 +98,7 @@ describe("buildWorktreeCards", () => {
     expect(cards).toEqual([]);
   });
 
-  it("groups all live direct agents of a project into ONE project card with no PR", () => {
+  it("gives every live direct agent its own card, with no PR", () => {
     const cards = build(
       [
         session("d1", { worktreeId: null, state: "waiting_for_human", name: "Helper" }),
@@ -109,30 +108,39 @@ describe("buildWorktreeCards", () => {
       ],
       { worktrees: [] },
     );
-    expect(cards).toHaveLength(1);
-    const c = cards[0]!;
-    expect(c.key).toBe("proj:p1");
-    expect(c.kind).toBe("project");
-    expect(c.pr).toBeNull();
-    expect(c.worktree).toBeUndefined();
-    expect(c.subtitle).toBe("Proj");
-    expect(c.agents.map((a) => a.id)).toEqual(["d1", "d2"]);
-    expect(c.bucket).toBe("working");
+    expect(cards.map((c) => c.key)).toEqual(["agent:d1", "agent:d2"]);
+    const [c] = cards;
+    expect(c!.kind).toBe("direct");
+    expect(c!.title).toBe("Helper");
+    expect(c!.pr).toBeNull();
+    expect(c!.worktree).toBeUndefined();
+    expect(c!.subtitle).toBe("Proj");
+    expect(c!.agents.map((a) => a.id)).toEqual(["d1"]);
+    expect(cards.map((x) => x.bucket)).toEqual(["needs-you", "working"]);
   });
 
-  it("project card roll-up table matches worktreeRolledUpStatus without PR", () => {
-    const cases: Array<[SessionState[], string]> = [
-      [["working", "waiting_for_human"], "working"],
-      [["waiting_for_human", "idle"], "needs-you"],
-      [["idle"], "idle"],
-      [["not_started", "idle"], "working"],
-      [["done", "exited"], "finished"],
+  it("leaves direct agents out when includeDirectAgents is false", () => {
+    const cards = buildWorktreeCards({
+      projects: [project()],
+      worktrees: [worktree()],
+      sessions: [session("a"), session("d", { worktreeId: null })],
+      sessionStates: {},
+      includeDirectAgents: false,
+    });
+    expect(cards.map((c) => c.key)).toEqual(["wt:wt1"]);
+  });
+
+  it("a direct agent is bucketed by its own state, never into PR", () => {
+    const cases: Array<[SessionState, string]> = [
+      ["working", "working"],
+      ["waiting_for_human", "needs-you"],
+      ["idle", "idle"],
+      ["not_started", "working"],
+      ["done", "finished"],
+      ["exited", "finished"],
     ];
-    for (const [states, expected] of cases) {
-      const sessions = states.map((st, idx) =>
-        session(`s${idx}`, { worktreeId: null, state: st, isMain: idx === 0, pr: openPr("main") }),
-      );
-      const [c] = build(sessions, { worktrees: [] });
+    for (const [state, expected] of cases) {
+      const [c] = build([session("s", { worktreeId: null, state, isMain: true, pr: openPr("main") })], { worktrees: [] });
       expect(c!.bucket).toBe(expected);
       expect(c!.pr).toBeNull();
     }
@@ -204,10 +212,10 @@ describe("buildWorktreeCards", () => {
     ).toEqual(["wt:wt3"]);
   });
 
-  it("labels worktree cards by name or branch and 'project / branch'", () => {
+  it("labels worktree cards by name or branch, with the project (no branch) as subtitle", () => {
     const [named] = build([session("a")], { worktrees: [worktree({ name: "Login work" })] });
     expect(named!.title).toBe("Login work");
-    expect(named!.subtitle).toBe("Proj / feat/a");
+    expect(named!.subtitle).toBe("Proj");
     const [plain] = build([session("a")]);
     expect(plain!.title).toBe("feat/a");
   });
@@ -229,7 +237,7 @@ describe("bucketCards / needsYouElsewhere", () => {
     });
     const by = bucketCards(cards);
     expect(by.idle.map((c) => c.key)).toEqual(["wt:wt2", "wt:wt1"]);
-    expect(by.finished.map((c) => c.key)).toEqual(["proj:p1"]);
+    expect(by.finished.map((c) => c.key)).toEqual(["agent:c"]);
     expect(by.working).toEqual([]);
   });
 
@@ -252,7 +260,7 @@ describe("bucketCards / needsYouElsewhere", () => {
     expect(bucketCards(cards)["needs-you"].map((c) => c.key)).toEqual(["wt:wt2"]);
   });
 
-  it("directAgentsOf filters and orders direct agents; needsYouElsewhereAgents counts non-needsYou waiters", () => {
+  it("directAgentsOf filters and orders direct agents", () => {
     const ss = [
       session("i", { worktreeId: null, state: "idle", lastActivityAt: "2026-01-01T02:00:00Z" }),
       session("w", { worktreeId: null, state: "working", lastActivityAt: "2026-01-01T01:00:00Z" }),
@@ -261,12 +269,5 @@ describe("bucketCards / needsYouElsewhere", () => {
       session("term", { worktreeId: null, type: "terminal", state: "waiting_for_human" }),
     ];
     expect(directAgentsOf(ss, {}, "p1").map((s) => s.id)).toEqual(["n", "w", "i"]);
-    expect(
-      needsYouElsewhereAgents(
-        { working: [ss[2]!], needsYou: [], idle: [], pr: [], finished: [ss[4]!] },
-        {},
-        false,
-      ),
-    ).toBe(1);
   });
 });

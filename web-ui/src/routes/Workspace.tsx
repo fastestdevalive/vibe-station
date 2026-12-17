@@ -861,7 +861,6 @@ export function Workspace() {
               project={project}
               sessions={sessions}
               worktrees={worktrees.filter((w) => w.projectId === projectId)}
-              onOpenAgent={handleAgentCreated}
             />
           );
         })()

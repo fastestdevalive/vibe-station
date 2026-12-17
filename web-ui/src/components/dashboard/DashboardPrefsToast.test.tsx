@@ -20,9 +20,9 @@ beforeEach(() => {
 });
 
 describe("DashboardPrefsToast", () => {
-  it("shows a toast when a grouping PUT fails in DashboardPanel and clears on dismiss", async () => {
+  it("shows a toast when a layout PUT fails in DashboardPanel and clears on dismiss", async () => {
     const api = createMockApi();
-    api.putDashboardGrouping = vi.fn().mockRejectedValue(new Error("save failed"));
+    api.putDashboardLayout = vi.fn().mockRejectedValue(new Error("save failed"));
     render(
       <MemoryRouter>
         <Harness api={api}>
@@ -30,9 +30,8 @@ describe("DashboardPrefsToast", () => {
         </Harness>
       </MemoryRouter>,
     );
-    await waitFor(() => expect(screen.getByRole("radio", { name: "Agents" })).toBeInTheDocument());
-    await userEvent.click(screen.getByRole("radio", { name: "Agents" }));
-    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Could not save the dashboard grouping"));
+    await userEvent.click(await screen.findByRole("button", { name: "Expand all worktrees" }));
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Could not save the dashboard layout"));
     await act(async () => {
       await userEvent.click(screen.getByRole("button", { name: /dismiss/i }));
     });

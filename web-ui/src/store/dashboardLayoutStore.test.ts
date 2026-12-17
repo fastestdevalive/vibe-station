@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createMockApi } from "@/api/mock";
-import type { DashboardGroupingDoc, DashboardLayoutDoc } from "@/api/types";
+import type { DashboardLayoutDoc } from "@/api/types";
 import { getClientId } from "@/components/draftsync/clientId";
 import {
   _bindDashboardLayoutApi,
@@ -21,7 +21,8 @@ describe("dashboardLayoutStore", () => {
     _bindDashboardLayoutApi(api);
     useDashboardLayoutStore.getState().adoptLayoutDoc({
       expandedWorktrees: ["w1"],
-      directAgentsOpen: false,
+      hiddenDirectAgentProjects: [],
+      hideDirectAgentsOnHome: false,
       revision: 3,
       updatedAt: "2026-01-01T00:00:00.000Z",
       clientId: "other",
@@ -31,7 +32,6 @@ describe("dashboardLayoutStore", () => {
     expect(st.layoutStatus).toBe("unsupported");
     expect(st.layout.hasDoc).toBe(false);
     expect(st.layout.expanded.size).toBe(0);
-    expect(st.layout.directAgentsOpen).toBe(true);
     st.putLayout({ expandWorktrees: ["w2"] });
     expect(putSpy).not.toHaveBeenCalled();
   });
@@ -40,7 +40,8 @@ describe("dashboardLayoutStore", () => {
     const s = useDashboardLayoutStore.getState();
     s.adoptLayoutDoc({
       expandedWorktrees: ["wt-1"],
-      directAgentsOpen: true,
+      hiddenDirectAgentProjects: [],
+      hideDirectAgentsOnHome: false,
       revision: 5,
       updatedAt: "2026-01-01T00:00:00.000Z",
       clientId: "other",
@@ -50,7 +51,8 @@ describe("dashboardLayoutStore", () => {
     useDashboardLayoutStore.getState().applyLayoutEvent({
       type: "dashboard-layout:changed",
       expandedWorktrees: ["wt-2"],
-      directAgentsOpen: false,
+      hiddenDirectAgentProjects: [],
+      hideDirectAgentsOnHome: false,
       revision: 9,
       updatedAt: "2026-01-01T00:00:01.000Z",
       clientId: getClientId(),
@@ -62,7 +64,8 @@ describe("dashboardLayoutStore", () => {
     useDashboardLayoutStore.getState().applyLayoutEvent({
       type: "dashboard-layout:changed",
       expandedWorktrees: ["wt-2"],
-      directAgentsOpen: false,
+      hiddenDirectAgentProjects: [],
+      hideDirectAgentsOnHome: false,
       revision: 5,
       updatedAt: "2026-01-01T00:00:01.000Z",
       clientId: "other",
@@ -73,36 +76,67 @@ describe("dashboardLayoutStore", () => {
     useDashboardLayoutStore.getState().applyLayoutEvent({
       type: "dashboard-layout:changed",
       expandedWorktrees: ["wt-2"],
-      directAgentsOpen: false,
+      hiddenDirectAgentProjects: [],
+      hideDirectAgentsOnHome: false,
       revision: 6,
       updatedAt: "2026-01-01T00:00:02.000Z",
       clientId: "other",
     });
     expect(useDashboardLayoutStore.getState().layout.expanded.has("wt-2")).toBe(true);
-    expect(useDashboardLayoutStore.getState().layout.directAgentsOpen).toBe(false);
     expect(useDashboardLayoutStore.getState().layout.revision).toBe(6);
+  });
+
+  it("adopts another client's Show direct agents changes, Home and per project independently", () => {
+    const doc = { expandedWorktrees: [], revision: 1, updatedAt: "2026-01-01T00:00:00.000Z", clientId: "other" };
+    useDashboardLayoutStore
+      .getState()
+      .adoptLayoutDoc({ ...doc, hiddenDirectAgentProjects: ["p1"], hideDirectAgentsOnHome: false });
+    expect([...useDashboardLayoutStore.getState().layout.hiddenDirectProjects]).toEqual(["p1"]);
+    expect(useDashboardLayoutStore.getState().layout.hideDirectOnHome).toBe(false);
+    useDashboardLayoutStore.getState().applyLayoutEvent({
+      ...doc,
+      type: "dashboard-layout:changed",
+      hiddenDirectAgentProjects: ["p1"],
+      hideDirectAgentsOnHome: true,
+      revision: 2,
+    });
+    expect([...useDashboardLayoutStore.getState().layout.hiddenDirectProjects]).toEqual(["p1"]);
+    expect(useDashboardLayoutStore.getState().layout.hideDirectOnHome).toBe(true);
+    useDashboardLayoutStore.getState().applyLayoutEvent({
+      ...doc,
+      type: "dashboard-layout:changed",
+      hiddenDirectAgentProjects: ["p2"],
+      hideDirectAgentsOnHome: true,
+      revision: 3,
+    });
+    expect([...useDashboardLayoutStore.getState().layout.hiddenDirectProjects]).toEqual(["p2"]);
+    expect(useDashboardLayoutStore.getState().layout.hideDirectOnHome).toBe(true);
+  });
+
+  it("reads a doc from an older daemon without hideDirectAgentsOnHome as Home checked", () => {
+    useDashboardLayoutStore.getState().adoptLayoutDoc({
+      expandedWorktrees: [],
+      hiddenDirectAgentProjects: [],
+      revision: 1,
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      clientId: "other",
+    } as unknown as DashboardLayoutDoc);
+    expect(useDashboardLayoutStore.getState().layout.hideDirectOnHome).toBe(false);
   });
 
   it("seed_and_reset_helpers", () => {
     seedDashboardLayoutStore({
       expandedWorktrees: ["wt-a", "wt-b"],
-      directAgentsOpen: false,
       hasDoc: true,
       layoutStatus: "ready",
-      grouping: "agents",
-      groupingStatus: "ready",
     });
     const st = useDashboardLayoutStore.getState();
     expect([...st.layout.expanded].sort()).toEqual(["wt-a", "wt-b"]);
-    expect(st.layout.directAgentsOpen).toBe(false);
-    expect(st.grouping.value).toBe("agents");
 
     resetDashboardLayoutStore();
     const after = useDashboardLayoutStore.getState();
     expect(after.layout.hasDoc).toBe(false);
     expect(after.layout.expanded.size).toBe(0);
-    expect(after.layout.directAgentsOpen).toBe(true);
-    expect(after.grouping.value).toBe("worktrees");
   });
 
   it("out-of-order layout PUT replies never roll the view back", async () => {
@@ -115,7 +149,8 @@ describe("dashboardLayoutStore", () => {
     seedDashboardLayoutStore({ hasDoc: true, layoutStatus: "ready", expandedWorktrees: [], layoutRevision: 1 });
     const doc = (expanded: string[], revision: number): DashboardLayoutDoc => ({
       expandedWorktrees: expanded,
-      directAgentsOpen: true,
+      hiddenDirectAgentProjects: [],
+      hideDirectAgentsOnHome: false,
       revision,
       updatedAt: "2026-01-01T00:00:00.000Z",
       clientId: getClientId(),
@@ -156,49 +191,12 @@ describe("dashboardLayoutStore", () => {
     expect(st.layout.revision).toBe(5);
   });
 
-  it("out-of-order grouping PUT replies never roll the view back", async () => {
-    const api = createMockApi();
-    const resolvers: Array<(doc: DashboardGroupingDoc) => void> = [];
-    vi.spyOn(api, "putDashboardGrouping").mockImplementation(
-      () => new Promise<DashboardGroupingDoc>((resolve) => resolvers.push(resolve)),
-    );
-    _bindDashboardLayoutApi(api);
-    seedDashboardLayoutStore({ grouping: "worktrees", groupingRevision: 1, groupingStatus: "ready" });
-    const doc = (grouping: "agents" | "worktrees", revision: number): DashboardGroupingDoc => ({
-      grouping,
-      revision,
-      updatedAt: "2026-01-01T00:00:00.000Z",
-      clientId: getClientId(),
-    });
-
-    useDashboardLayoutStore.getState().putGrouping("agents");
-    useDashboardLayoutStore.getState().putGrouping("worktrees");
-    expect(useDashboardLayoutStore.getState().grouping.value).toBe("worktrees");
-
-    // Newer reply first, then the stale one: the view stays on the newer value.
-    resolvers[1]!(doc("worktrees", 3));
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(useDashboardLayoutStore.getState().grouping.value).toBe("worktrees");
-    resolvers[0]!(doc("agents", 2));
-    await Promise.resolve();
-    await Promise.resolve();
-    const st = useDashboardLayoutStore.getState();
-    expect(st.grouping.value).toBe("worktrees");
-    expect(st.grouping.revision).toBe(3);
-  });
-
-  it("a refetch older than a confirmed PUT reply is ignored (layout and grouping)", async () => {
+  it("a refetch older than a confirmed PUT reply is ignored", async () => {
     const api = createMockApi();
     vi.spyOn(api, "putDashboardLayout").mockResolvedValue({
       expandedWorktrees: ["wt-1"],
-      directAgentsOpen: true,
-      revision: 4,
-      updatedAt: "2026-01-01T00:00:00.000Z",
-      clientId: getClientId(),
-    });
-    vi.spyOn(api, "putDashboardGrouping").mockResolvedValue({
-      grouping: "agents",
+      hiddenDirectAgentProjects: [],
+      hideDirectAgentsOnHome: false,
       revision: 4,
       updatedAt: "2026-01-01T00:00:00.000Z",
       clientId: getClientId(),
@@ -209,25 +207,16 @@ describe("dashboardLayoutStore", () => {
       layoutStatus: "ready",
       expandedWorktrees: [],
       layoutRevision: 3,
-      grouping: "worktrees",
-      groupingRevision: 3,
-      groupingStatus: "ready",
     });
     useDashboardLayoutStore.getState().putLayout({ expandWorktrees: ["wt-1"] });
-    useDashboardLayoutStore.getState().putGrouping("agents");
     await Promise.resolve();
     await Promise.resolve();
 
     // A ws:open refetch issued before the PUTs resolves after them with rev 3.
     useDashboardLayoutStore.getState().adoptLayoutDoc({
       expandedWorktrees: [],
-      directAgentsOpen: true,
-      revision: 3,
-      updatedAt: "2026-01-01T00:00:00.000Z",
-      clientId: "other",
-    });
-    useDashboardLayoutStore.getState().adoptGroupingDoc({
-      grouping: "worktrees",
+      hiddenDirectAgentProjects: [],
+      hideDirectAgentsOnHome: false,
       revision: 3,
       updatedAt: "2026-01-01T00:00:00.000Z",
       clientId: "other",
@@ -236,20 +225,13 @@ describe("dashboardLayoutStore", () => {
     expect([...st.layout.expanded]).toEqual(["wt-1"]);
     expect(st.layout.revision).toBe(4);
     expect(st._confirmedLayout.revision).toBe(4);
-    expect(st.grouping.value).toBe("agents");
-    expect(st.grouping.revision).toBe(4);
-    expect(st._confirmedGrouping.value).toBe("agents");
   });
 
-  it("a refetch landing mid-PUT does not flip the optimistic toggle (layout and grouping)", async () => {
+  it("a refetch landing mid-PUT does not flip the optimistic toggle", async () => {
     const api = createMockApi();
     const layoutResolvers: Array<(doc: DashboardLayoutDoc) => void> = [];
-    const groupingResolvers: Array<(doc: DashboardGroupingDoc) => void> = [];
     vi.spyOn(api, "putDashboardLayout").mockImplementation(
       () => new Promise<DashboardLayoutDoc>((resolve) => layoutResolvers.push(resolve)),
-    );
-    vi.spyOn(api, "putDashboardGrouping").mockImplementation(
-      () => new Promise<DashboardGroupingDoc>((resolve) => groupingResolvers.push(resolve)),
     );
     _bindDashboardLayoutApi(api);
     seedDashboardLayoutStore({
@@ -257,23 +239,14 @@ describe("dashboardLayoutStore", () => {
       layoutStatus: "ready",
       expandedWorktrees: [],
       layoutRevision: 1,
-      grouping: "worktrees",
-      groupingRevision: 1,
-      groupingStatus: "ready",
     });
     useDashboardLayoutStore.getState().putLayout({ expandWorktrees: ["wt-1"] });
-    useDashboardLayoutStore.getState().putGrouping("agents");
 
     // Refetch resolves with a newer server doc that predates our PUTs.
     useDashboardLayoutStore.getState().adoptLayoutDoc({
       expandedWorktrees: ["wt-9"],
-      directAgentsOpen: true,
-      revision: 2,
-      updatedAt: "2026-01-01T00:00:00.000Z",
-      clientId: "other",
-    });
-    useDashboardLayoutStore.getState().adoptGroupingDoc({
-      grouping: "worktrees",
+      hiddenDirectAgentProjects: [],
+      hideDirectAgentsOnHome: false,
       revision: 2,
       updatedAt: "2026-01-01T00:00:00.000Z",
       clientId: "other",
@@ -281,19 +254,12 @@ describe("dashboardLayoutStore", () => {
     let st = useDashboardLayoutStore.getState();
     expect([...st.layout.expanded]).toEqual(["wt-1"]);
     expect(st._confirmedLayout.revision).toBe(2);
-    expect(st.grouping.value).toBe("agents");
-    expect(st._confirmedGrouping.revision).toBe(2);
 
     // The PUT replies then snap the view to the server's merged doc.
     layoutResolvers[0]!({
       expandedWorktrees: ["wt-1", "wt-9"],
-      directAgentsOpen: true,
-      revision: 3,
-      updatedAt: "2026-01-01T00:00:00.000Z",
-      clientId: getClientId(),
-    });
-    groupingResolvers[0]!({
-      grouping: "agents",
+      hiddenDirectAgentProjects: [],
+      hideDirectAgentsOnHome: false,
       revision: 3,
       updatedAt: "2026-01-01T00:00:00.000Z",
       clientId: getClientId(),
@@ -303,20 +269,6 @@ describe("dashboardLayoutStore", () => {
     st = useDashboardLayoutStore.getState();
     expect([...st.layout.expanded].sort()).toEqual(["wt-1", "wt-9"]);
     expect(st.layout.revision).toBe(3);
-    expect(st.grouping.value).toBe("agents");
-    expect(st.grouping.revision).toBe(3);
   });
 
-  it("a failed grouping PUT shows the fixed message, not the raw error", async () => {
-    const api = createMockApi();
-    vi.spyOn(api, "putDashboardGrouping").mockRejectedValue(new Error("raw server text"));
-    _bindDashboardLayoutApi(api);
-    seedDashboardLayoutStore({ grouping: "worktrees", groupingRevision: 1, groupingStatus: "ready" });
-    useDashboardLayoutStore.getState().putGrouping("agents");
-    await Promise.resolve();
-    await Promise.resolve();
-    const st = useDashboardLayoutStore.getState();
-    expect(st.lastError).toBe("Could not save the dashboard grouping");
-    expect(st.grouping.value).toBe("worktrees");
-  });
 });

@@ -88,7 +88,6 @@ import { ApiError, ReviewApiError } from "./errors";
 import { createMockArtifacts } from "./mockArtifacts";
 import { createMockComments } from "./mockComments";
 import { createMockDraftText } from "./mockDraftText";
-import { createMockDashboardGrouping } from "./mockDashboardGrouping";
 import { createMockDashboardLayout } from "./mockDashboardLayout";
 import {
   accountCapabilitiesFor,
@@ -676,7 +675,6 @@ export function createMockApi(seed: MockSeed = {}) {
     ...mockComments,
     ...createMockAccounts(emit),
     ...createMockDraftText(emit),
-    ...createMockDashboardGrouping(emit),
     ...createMockDashboardLayout(emit, { knownWorktreeIds: () => new Set(worktrees.map((w) => w.id)) }),
 
     __test: {

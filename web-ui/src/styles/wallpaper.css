@@ -157,12 +157,6 @@
 :root[data-wallpaper="on"] .acard:hover {
   background: color-mix(in srgb, var(--bg-elevated) var(--wp-card-alpha), transparent);
 }
-:root[data-wallpaper="on"] .dashboard-card {
-  background: color-mix(in srgb, var(--bg-card) var(--wp-card-alpha), transparent);
-}
-:root[data-wallpaper="on"] .dashboard-card--project:hover {
-  background: color-mix(in srgb, var(--bg-hover) var(--wp-card-alpha), transparent);
-}
 :root[data-wallpaper="on"] .wcard {
   background: color-mix(in srgb, var(--bg-card) var(--wp-card-alpha), transparent);
   text-shadow: none;
@@ -170,23 +164,13 @@
 :root[data-wallpaper="on"] .wcard:hover {
   background: color-mix(in srgb, var(--bg-elevated) var(--wp-card-alpha), transparent);
 }
-:root[data-wallpaper="on"] .wcard--project .wcard__head {
-  background: color-mix(in srgb, var(--fg-primary) 6%, transparent);
-}
 :root[data-wallpaper="on"] .wcard__time,
 :root[data-wallpaper="on"] .wcard__path,
-:root[data-wallpaper="on"] .wcard__word,
 :root[data-wallpaper="on"] .wcard__more {
   color: var(--fg-secondary);
 }
-:root[data-wallpaper="on"] .wcard__chev:hover:not(:disabled) {
+:root[data-wallpaper="on"] button.wcard__chev:hover:not(:disabled) {
   background: color-mix(in srgb, var(--fg-primary) 10%, transparent);
-}
-:root[data-wallpaper="on"] .dsec {
-  background: color-mix(in srgb, var(--bg-primary) var(--wp-card-alpha), transparent);
-  backdrop-filter: blur(var(--wp-blur-chrome));
-  -webkit-backdrop-filter: blur(var(--wp-blur-chrome));
-  text-shadow: none;
 }
 :root[data-wallpaper="on"] .dashboard-panel,
 :root[data-wallpaper="on"] .project-home-scroll {

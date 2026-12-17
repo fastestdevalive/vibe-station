@@ -206,11 +206,11 @@ describe("wallpaper surfaces", () => {
   });
 
   it("dashboard cards are card-alpha, hover stays visible", () => {
-    for (const sel of [".acard", ".dashboard-card"]) {
+    for (const sel of [".acard", ".wcard"]) {
       expect(on(sel).background, sel).toContain("--wp-card-alpha");
     }
     expect(on(".acard:hover").background).toContain("--wp-card-alpha");
-    expect(on(".dashboard-card--project:hover").background).toContain("--wp-card-alpha");
+    expect(on(".wcard:hover").background).toContain("--wp-card-alpha");
   });
 
   it("sidebar takes the chrome blur", () => {

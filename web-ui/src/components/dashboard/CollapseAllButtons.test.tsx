@@ -27,7 +27,8 @@ describe("CollapseAllButtons", () => {
     const api = createMockApi();
     const putSpy = vi.spyOn(api, "putDashboardLayout").mockResolvedValue({
       expandedWorktrees: ["wt-1", "wt-2"],
-      directAgentsOpen: true,
+      hiddenDirectAgentProjects: [],
+      hideDirectAgentsOnHome: false,
       revision: 2,
       updatedAt: "2026-01-01T00:00:00.000Z",
       clientId: "c1",
@@ -76,7 +77,8 @@ describe("CollapseAllButtons", () => {
     const api = createMockApi();
     vi.spyOn(api, "putDashboardLayout").mockResolvedValue({
       expandedWorktrees: [],
-      directAgentsOpen: true,
+      hiddenDirectAgentProjects: [],
+      hideDirectAgentsOnHome: false,
       revision: 2,
       updatedAt: "2026-01-01T00:00:00.000Z",
       clientId: "c1",

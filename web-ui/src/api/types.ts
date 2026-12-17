@@ -800,17 +800,6 @@ export interface SessionPlan {
   turnsSincePlan?: number;
 }
 
-/** Dashboard grouping, server-owned (mirror of `vst-types/src/dashboard_grouping.rs`). */
-export type DashboardGrouping = "agents" | "worktrees";
-export interface DashboardGroupingDoc {
-  grouping: DashboardGrouping;
-  revision: number;
-  updatedAt: string | null;
-  clientId: string | null;
-}
-/** Codes a failed `PUT /dashboard-grouping` returns. */
-export type DashboardGroupingErrorCode = "bad_grouping" | "bad_client_id";
-
 /** Dashboard layout, server-owned (mirror of `vst-types/src/dashboard_layout.rs`). */
 export interface DashboardLayoutDoc {
   expandedWorktrees: string[];
@@ -1741,15 +1730,6 @@ export type WSEvent =
       type: "draft-text:changed";
       scope: string;
       text: string;
-      revision: number;
-      updatedAt: string;
-      clientId: string | null;
-    }
-  | {
-      /** The server-owned dashboard grouping changed (`PUT /api/dashboard-grouping`).
-       *  Sent only on a real change; keep the highest `revision`, ignore your own `clientId`. */
-      type: "dashboard-grouping:changed";
-      grouping: DashboardGrouping;
       revision: number;
       updatedAt: string;
       clientId: string | null;

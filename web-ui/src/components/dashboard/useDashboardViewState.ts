@@ -38,5 +38,10 @@ export function useDashboardViewState() {
     }
   }, [showFinished]);
 
-  return { dashboardView, setDashboardView, showFinished, setShowFinished };
+  return {
+    dashboardView,
+    setDashboardView,
+    showFinished,
+    setShowFinished,
+  };
 }
