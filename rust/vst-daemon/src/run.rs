@@ -602,7 +602,7 @@ pub async fn run_daemon(_opts: DaemonOptions) -> Result<()> {
     // Draft text follows session deletion (no FK): subscribe before any session
     // can be deleted. `Lagged` is fine — the next boot's gated sweep catches it.
     let draft_text_subscriber = state.draft_text.spawn_session_deleted_subscriber();
-    let dashboard_layout_subscriber = state.dashboard_layout.spawn_worktree_deleted_subscriber();
+    let dashboard_layout_subscriber = state.dashboard_layout.spawn_prune_subscriber();
     // Drop half-made sign-ins a crash left behind (Risk 14), then start the
     // identity/derivation task (Decision 12) before serving.
     match accounts.sweep_pending_on_boot() {
