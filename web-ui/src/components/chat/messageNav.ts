@@ -12,6 +12,26 @@ const NAV_VERIFY_FRAMES = 2;
 /** Times a target knocked out of view (a re-measure, a remount) is placed again before the jump reports a miss. */
 const NAV_REPLACE_ATTEMPTS = 3;
 
+/**
+ * `target.scrollIntoView({ block: "start" })` scrolls EVERY scrollable ancestor, including `overflow: hidden` boxes
+ * (still programmatically scrollable). The workspace pane shells are such boxes: aligning the target to their top edge
+ * (above the tab strip) shifted the whole pane, composer included, up by the strip's height — and nothing scrolls it
+ * back. Scroll as usual, then put every ancestor ABOVE the chat scroller back where it was.
+ */
+export function scrollIntoViewWithinScroller(target: HTMLElement, scroller: HTMLElement | null): void {
+  const saved: Array<[HTMLElement, number, number]> = [];
+  for (let el = scroller?.parentElement ?? null; el; el = el.parentElement) {
+    if (el.scrollTop !== 0 || el.scrollLeft !== 0 || el.scrollHeight > el.clientHeight || el.scrollWidth > el.clientWidth) {
+      saved.push([el, el.scrollTop, el.scrollLeft]);
+    }
+  }
+  target.scrollIntoView({ block: "start" });
+  for (const [el, top, left] of saved) {
+    if (el.scrollTop !== top) el.scrollTop = top;
+    if (el.scrollLeft !== left) el.scrollLeft = left;
+  }
+}
+
 export interface MessageNav {
   seqAnchor(seq: number): string | undefined;
   /** Whether a row for `anchor` is in the loaded window. */
@@ -228,7 +248,7 @@ export function useMessageNav({
           const targetKey = countsAgree ? distinctKeys[opts.ordinal ?? 0] : undefined;
           const mark = targetKey ? keyFirstMark.get(targetKey) : undefined;
           const target = mark ?? el;
-          target.scrollIntoView({ block: "start" });
+          scrollIntoViewWithinScroller(target, scroller());
           if (virtualized) {
             // Hand the scroll over from `scrollToIndex`: TanStack keeps re-aiming at the ROW's start each frame until its
             // offset settles, so a re-measure in a growth frame would scroll a long reply back to its top and lose the

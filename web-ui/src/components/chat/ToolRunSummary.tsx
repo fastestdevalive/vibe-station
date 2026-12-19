@@ -1,8 +1,7 @@
-import { Fragment, memo, useMemo, type ComponentPropsWithoutRef } from "react";
+import { Fragment, memo, useMemo, type ComponentPropsWithoutRef, type MouseEvent } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { DiffView } from "@/components/preview/DiffView";
-import { ExternalLink } from "lucide-react";
 import { MarkdownLink } from "@/components/links/MarkdownLink";
 import { fileTargetHref, linkUrlTransform } from "@/lib/links/classifyLink";
 import { dispatchLink } from "@/lib/links/linkHandlers";
@@ -15,6 +14,7 @@ import type { ToolDiff } from "@/api/types";
 import { ScrollRegion } from "./ScrollRegion";
 import { useRowOpen } from "./rowUiState";
 import { FileEditTool } from "./diff/FileEditTool";
+import { ToolEntryHeaderRow } from "./ToolEntryHeaderRow";
 import { hiddenLinesBetween, isFileEditTool } from "./diff/editBlockModel";
 import { useCompactToolBlocks } from "@/hooks/useCompactToolBlocks";
 import { mutationEntryDefaultOpen } from "./toolEntryDefaults";
@@ -287,78 +287,34 @@ function ToolRunEntryRow({ tool, running, cwd }: { tool: ToolCallEntry; running:
   );
   // The raw path (the daemon resolves it against the cwd) + start line, only for read/edit/write rows.
   const fileTarget = linkable && isPathInline ? toolFileTarget(tool) : null;
-  const openFile = () => {
+  const openFile = (ev: MouseEvent<HTMLAnchorElement>) => {
+    ev.preventDefault();
     if (!fileTarget || !linkCtx) return;
-    dispatchLink({ kind: "file", ...fileTarget }, { ...linkCtx, ...(cwd ? { cwd } : {}) });
+    dispatchLink({ kind: "file", ...fileTarget }, { ...linkCtx, ...(cwd ? { cwd } : {}) }, ev.nativeEvent);
   };
+  // Code font is for real commands and search patterns only; every other inline label is chat text.
+  const inlineIsCode = isBash || tool.toolKind === "search" || name === "grep" || name === "glob";
+  const verb = isBash ? "Ran" : tool.toolName;
 
   return (
     <div className={`chat-tool-entry${isError ? " chat-tool-entry--error" : ""}`}>
-      <div className="chat-tool-entry__header-row">
-      <button
-        type="button"
-        className="chat-tool-entry__header"
-        aria-expanded={hasBody ? open : undefined}
-        disabled={!hasBody}
-        onClick={() => hasBody && setOpen((v) => !v)}
-      >
-        {hasBody ? (
-          <span className="chat-tool-entry__caret" aria-hidden>
-            {open ? "▾" : "▸"}
-          </span>
-        ) : (
-          <span className="chat-tool-entry__caret chat-tool-entry__caret--spacer" aria-hidden />
-        )}
-        <span className="chat-tool-entry__icon" aria-hidden>
-          {isError ? "⚠" : "🔧"}
-        </span>
-        <span className="chat-tool-entry__name">
-          {isBash ? (
-            "Ran"
-          ) : findInAll ? (
-            <FindText text={tool.toolName} keyPrefix={`t:${tool.id}/name`} />
-          ) : (
-            tool.toolName
-          )}
-        </span>
-        {pathParts ? (
-          <code className="chat-tool-entry__inline chat-tool-entry__inline--path">
-            {findInAll ? (
-              <FindText text={pathParts.name} keyPrefix={`t:${tool.id}/path`} />
-            ) : (
-              pathParts.name
-            )}
-          </code>
-        ) : inline ? (
-          <code className="chat-tool-entry__inline">{inline}</code>
-        ) : null}
-        {hasChildren ? (
-          <span className="chat-tool-entry__child-count">
-            {tool.children!.length} tool{tool.children!.length === 1 ? "" : "s"}
-          </span>
-        ) : null}
-        <span className="chat-tool-entry__status">
-          {running ? (
-            <span className="chat-spinner" aria-label="running" />
-          ) : done ? (
-            <span className="chat-tool-entry__done" aria-hidden>
-              ✓
-            </span>
-          ) : null}
-        </span>
-      </button>
-      {fileTarget ? (
-        <button
-          type="button"
-          className="chat-tool-entry__open-file"
-          aria-label={`Open file ${fileTarget.path}`}
-          title="Open file"
-          onClick={openFile}
-        >
-          <ExternalLink size={14} aria-hidden />
-        </button>
-      ) : null}
-      </div>
+      <ToolEntryHeaderRow
+        tool={tool}
+        isBash={isBash}
+        hasBody={hasBody}
+        open={open}
+        onToggle={() => setOpen((v) => !v)}
+        pathParts={pathParts}
+        fileTarget={fileTarget}
+        inline={inline}
+        inlineIsCode={inlineIsCode}
+        findInAll={findInAll}
+        verb={verb}
+        running={running}
+        isError={isError}
+        done={done}
+        onOpenFile={openFile}
+      />
       {open && hasBody ? (
         <div className="chat-tool-entry__body">
           {pathParts && pathParts.dir ? (
@@ -498,9 +454,12 @@ export const ToolRunSummary = memo(
             while the run is COLLAPSED, so carry it as a glyph instead — the
             information survives without the alarm. */}
         {hasError ? (
-          <span className="chat-tool-run__warn" aria-hidden>
-            ⚠
-          </span>
+          <>
+            <span className="chat-tool-run__warn" aria-hidden>
+              ⚠
+            </span>
+            <span className="chat-tool-entry__sr">failed</span>
+          </>
         ) : null}
         <span className={`chat-tool-run__text${hasError ? " chat-tool-run__text--error" : ""}`}>
           {summarizeGroup(tools)}

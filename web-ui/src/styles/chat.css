@@ -503,7 +503,9 @@
 .chat-message-list {
   display: flex;
   flex-direction: column;
-  gap: var(--space-3);
+  /* No flex gap: every row (flow or virtual) owns its spacing as `padding-bottom`, so block-to-block
+     tightening (`.chat-vrow--block-gap`) works identically in both modes. */
+  gap: 0;
   padding-block: var(--space-4);
   /* Centred reading column. The side padding is the larger of the
      fixed gutter and half of what the column leaves free, so the left edge never
@@ -515,13 +517,6 @@
   min-width: 0;
   font-size: var(--font-size-base);
   line-height: 1.57;
-}
-
-/* Virtualized chat (≥ VIRTUALIZE_MIN_ITEMS): rows are absolutely positioned
-   inside the sizer, so the flex `gap` is irrelevant — drop it so it never
-   double-spaces alongside each `.chat-vrow`'s own `padding-bottom`. */
-.chat-message-list--virtual {
-  gap: 0;
 }
 
 /* A single rendered row. Virtualized rows are `position: absolute` inside the
@@ -541,7 +536,24 @@
 }
 .chat-message-list > .chat-vrow--flow {
   position: static;
-  padding-bottom: 0;
+}
+/* Two adjacent blocks (tool run / thinking) sit closer than prose: 6px web, 8px phone. Prose on either
+   side, the last row, and an end-of-turn actions row keep the 12px default. */
+.chat-vrow.chat-vrow--block-gap {
+  padding-bottom: 6px;
+}
+@media (pointer: coarse), (max-width: 640px) {
+  .chat-vrow.chat-vrow--block-gap {
+    padding-bottom: 8px;
+  }
+}
+/* Footer/header siblings used to rely on the list's flex gap. */
+.chat-message-list > .chat-load-earlier,
+.chat-message-list > .chat-pending {
+  margin-bottom: var(--space-3);
+}
+.chat-message-list:not(.chat-message-list--virtual) > .chat-send-tail {
+  margin-top: var(--space-3);
 }
 /* Never put `position`, `transform` or `contain` on `.chat-message-list`
    itself — the jump button uses `.chat-pane__viewport` as its containing block. */
@@ -678,37 +690,82 @@
   font-size: var(--font-size-xs);
   color: var(--fg-muted);
 }
-.chat-bubble--clickable {
-  cursor: default;
-}
-/* Tap-to-show send time: an overlay anchored to the message's bottom edge, out
-   of flow (no reflow while selecting) and click-through (never steals a
-   selection drag). */
-.chat-bubble__time {
-  position: absolute;
-  top: 100%;
-  right: 0;
-  z-index: 2;
-  margin-top: -2px;
-  padding: 0 var(--space-2);
-  border-radius: var(--radius-sm);
-  background: var(--bg-elevated);
-  border: var(--border-width) solid var(--border-default);
-  font-size: var(--font-size-xs);
-  line-height: var(--line-height-normal);
-  color: var(--fg-muted);
+/* Action rows: user (under the bubble, right) and end-of-turn agent (left). */
+.chat-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: calc(1.15em + 10px);
+  /* The row keeps the chat base size (font choice + Aa zoom) as its em; the text is 0.86x of it, the copy icon 1.15em. */
+  font-family: inherit;
+  font-size: inherit;
+  line-height: 1.5;
+  color: color-mix(in srgb, var(--fg-muted) 85%, transparent);
   white-space: nowrap;
-  pointer-events: none;
+  /* Chrome, not content: a drag-selection across messages must not copy the time / "Worked for" / "Copied". */
+  user-select: none;
+  -webkit-user-select: none;
 }
-.chat-msg--assistant .chat-bubble__time {
-  right: auto;
-  left: 0;
+.chat-actions__meta {
+  display: inline-flex;
+  align-items: center;
+  font-size: 0.86em;
+  font-variant-numeric: tabular-nums;
+  color: inherit;
 }
-/* Virtualized rows are transformed (each its own stacking context), so the
-   overlay's z-index only wins inside its row — lift the row that shows one
-   above the following rows, which would otherwise paint over its bottom. */
-.chat-vrow:has(.chat-bubble__time) {
-  z-index: 1;
+.chat-actions--agent {
+  margin-top: var(--space-1);
+}
+.chat-actions--user {
+  justify-content: flex-end;
+}
+.chat-actions__copy {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  /* Icon is 1.15em of the chat base (was 1.3em, read as too big next to the 0.86x text); the hit area is the icon plus padding, never below 24px. */
+  width: max(24px, calc(1.15em + 8px));
+  height: max(24px, calc(1.15em + 8px));
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: inherit;
+  cursor: pointer;
+}
+.chat-actions__copy:hover,
+.chat-actions__copy:focus-visible {
+  background: var(--bg-hover);
+  color: var(--fg-primary);
+}
+/* Web: the user row fades in on hover/focus; the agent row is always visible. */
+@media (hover: hover) and (min-width: 641px) {
+  .chat-actions--user {
+    opacity: 0;
+    transition: opacity 120ms ease;
+  }
+  .chat-msg:hover .chat-actions--user,
+  .chat-msg:focus-within .chat-actions--user,
+  .chat-user-turn:hover .chat-actions--user {
+    opacity: 1;
+  }
+}
+/* Touch / narrow: always visible, copy target >= 36px. */
+@media (pointer: coarse), (max-width: 640px) {
+  .chat-actions {
+    min-height: 36px;
+  }
+  .chat-actions__copy {
+    width: max(36px, calc(1.15em + 14px));
+    height: max(36px, calc(1.15em + 14px));
+  }
+}
+.chat-msg--user {
+  flex-direction: column;
+  align-items: flex-end;
+}
+.chat-msg--user > .chat-bubble {
+  min-width: 0;
 }
 .chat-msg--forking {
   width: 100%;
@@ -935,9 +992,14 @@
   border: none;
   color: var(--fg-muted);
   cursor: pointer;
-  padding: var(--space-1) 0;
+  /* Row min-height 24px web / 32px phone; the em padding lets it grow with Aa, never clip. */
+  min-height: 24px;
+  padding: 0.12em 0;
   font-family: inherit;
   font-size: inherit;
+}
+@media (pointer: coarse), (max-width: 640px) {
+  .chat-thinking__toggle { min-height: 32px; }
 }
 .chat-thinking__toggle--static {
   cursor: default;
@@ -1015,7 +1077,8 @@
   align-items: center;
   gap: var(--space-2);
   width: 100%;
-  padding: var(--space-1) 0;
+  min-height: 24px;
+  padding: 0.12em 0;
   background: none;
   border: none;
   color: var(--fg-muted);
@@ -1023,6 +1086,9 @@
   font-family: inherit;
   font-size: var(--font-size-base);
   text-align: left;
+}
+@media (pointer: coarse), (max-width: 640px) {
+  .chat-tool-run__summary { min-height: 32px; }
 }
 .chat-tool-run__summary:hover {
   color: var(--fg-secondary);
@@ -1044,9 +1110,25 @@
 .chat-tool-run__body {
   display: flex;
   flex-direction: column;
-  gap: var(--space-1);
+  /* Plain rows 2px apart (0 on phone); the first row's padding-top equals that gap. Edit/creation
+     cards keep 6px (8px phone) from every neighbour: the margin tops the row gap up. */
+  gap: 2px;
   margin-left: var(--space-1);
-  padding-top: var(--space-1);
+  padding-top: 2px;
+}
+.chat-tool-run__body > * + .file-edit,
+.chat-tool-run__body > .file-edit + .chat-tool-entry {
+  margin-top: var(--space-1);
+}
+@media (pointer: coarse), (max-width: 640px) {
+  .chat-tool-run__body {
+    gap: 0;
+    padding-top: 0;
+  }
+  .chat-tool-run__body > * + .file-edit,
+  .chat-tool-run__body > .file-edit + .chat-tool-entry {
+    margin-top: var(--space-2);
+  }
 }
 
 /* A single tool call inside an expanded run: borderless, integrated row —
@@ -1061,7 +1143,8 @@
   align-items: center;
   gap: var(--space-2);
   width: 100%;
-  padding: var(--space-1) 0;
+  min-height: 24px;
+  padding: 0.12em 0;
   background: none;
   border: none;
   color: var(--fg-secondary);
@@ -1070,45 +1153,52 @@
   font-size: inherit;
   text-align: left;
 }
-/* Header (the fold toggle) plus an optional sibling "Open file" button: a link cannot nest in a button. */
+.chat-tool-entry__header:disabled {
+  cursor: default;
+}
+/* Fold toggle + (read rows) a sibling file chip + a trailing count/status. A link cannot nest in a
+   button, so the toggle's ::after is the full-row hit area and the chip floats above it (z-index 1). */
 .chat-tool-entry__header-row {
+  position: relative;
   display: flex;
   align-items: center;
+  gap: var(--space-2);
+  min-height: 24px;
 }
 .chat-tool-entry__header-row .chat-tool-entry__header {
-  flex: 1;
+  flex: 0 1 auto;
   min-width: 0;
   width: auto;
 }
-.chat-tool-entry__open-file {
-  flex-shrink: 0;
+.chat-tool-entry__header-row .chat-tool-entry__header:has(.chat-tool-entry__inline) {
+  flex: 1 1 auto;
+}
+.chat-tool-entry__header-row .chat-tool-entry__header::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+.chat-tool-entry__header-row .chat-tool-entry__header:focus-visible {
+  outline: 2px solid var(--fg-secondary);
+  outline-offset: -2px;
+}
+.chat-tool-entry__header-row .chat-tool-entry__file {
+  position: relative;
+  z-index: 1;
+}
+.chat-tool-entry__trail {
+  margin-left: auto;
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  background: none;
-  border: 0;
-  border-radius: var(--radius-sm);
+  gap: var(--space-2);
+  flex-shrink: 0;
+  font-size: inherit;
   color: var(--fg-secondary);
-  cursor: pointer;
-}
-.chat-tool-entry__open-file:hover {
-  color: var(--fg-primary);
-}
-.chat-tool-entry__open-file:focus-visible {
-  outline: 2px solid var(--fg-secondary);
-  outline-offset: 0;
 }
 @media (pointer: coarse), (max-width: 640px) {
-  .chat-tool-entry__open-file {
-    width: 40px;
-    height: 40px;
-  }
-  .chat-tool-entry__open-file svg {
-    width: 18px;
-    height: 18px;
+  .chat-tool-entry__header,
+  .chat-tool-entry__header-row {
+    min-height: 32px;
   }
 }
 .chat-tool-entry--error .chat-tool-entry__header {
@@ -1127,14 +1217,18 @@
   flex-shrink: 0;
 }
 .chat-tool-entry__inline {
-  font-family: var(--font-mono);
-  font-size: var(--font-size-code);
+  /* Chat font and size (follows Aa): fetch URLs, think text and Task prompts are prose, not code. */
   color: var(--fg-muted);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   flex: 1;
   min-width: 0;
+}
+.chat-tool-entry__inline--code {
+  /* Only real commands and search patterns are code. */
+  font-family: var(--font-mono);
+  font-size: var(--font-size-code);
 }
 /* A file-path inline shows only the bright basename, left-aligned (consistent
    for root-level and nested files alike); the directory moves into the body as
@@ -1144,8 +1238,6 @@
   color: var(--fg-primary);
 }
 .chat-tool-entry__dir {
-  font-family: var(--font-mono);
-  font-size: var(--font-size-code);
   color: var(--fg-muted);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1153,7 +1245,6 @@
   padding: var(--space-1) var(--space-3);
 }
 .chat-tool-entry__status {
-  margin-left: auto;
   display: inline-flex;
   align-items: center;
   flex-shrink: 0;
@@ -1167,12 +1258,16 @@
   color: var(--fg-muted);
 }
 .chat-tool-entry__children {
-  margin-left: var(--space-4);
-  padding-left: var(--space-2);
-  border-left: var(--border-width) solid var(--border-subtle);
+  /* Thread line under the parent caret. */
+  margin-left: 6px;
+  padding-left: 15px;
+  border-left: var(--border-width) solid var(--border-strong);
   display: flex;
   flex-direction: column;
-  gap: var(--space-1);
+  gap: 2px;
+}
+@media (pointer: coarse), (max-width: 640px) {
+  .chat-tool-entry__children { gap: 0; }
 }
 .chat-tool-entry__body {
   margin-left: var(--space-1);
@@ -1568,6 +1663,11 @@
 .chat-queued-tray__action:disabled {
   opacity: 0.4;
   cursor: default;
+}
+.chat-queued-tray__label {
+  flex-shrink: 0;
+  font-size: var(--font-size-xs);
+  color: var(--fg-muted);
 }
 .chat-queued-tray__badge {
   flex-shrink: 0;
@@ -2762,7 +2862,7 @@
 
 /* Markdown code in chat: 13px mono like the tool cards (inline code was 0.9em
    of the 14px prose; blocks inherited 14px). */
-.chat-pane .workspace-markdown-preview :not(pre) > code,
+.chat-pane .workspace-markdown-preview :not(pre, :where(.link-chip__label)) > code,
 .chat-pane .workspace-md-code-block > pre,
 .chat-pane .workspace-markdown-preview pre:not(.workspace-md-code-block > pre) {
   font-size: var(--font-size-code);
@@ -2848,4 +2948,28 @@
 .chat-tool-entry__body .chat-tool-entry__pre,
 .chat-tool-entry__body .preview-diff-root {
   overflow-x: auto;
+}
+
+/* Copy confirmation: monochrome check that draws in; no colour, no text (screen readers get the aria-live status). */
+.chat-actions__check {
+  color: var(--fg-primary);
+  stroke-dasharray: 24;
+  stroke-dashoffset: 0;
+  animation: chat-actions-check-draw 280ms ease-out;
+}
+@keyframes chat-actions-check-draw {
+  from { stroke-dashoffset: 24; }
+  to { stroke-dashoffset: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-actions__check { animation: none; }
+}
+.chat-actions__sr,
+.chat-tool-entry__sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }

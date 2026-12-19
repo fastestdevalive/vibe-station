@@ -1,5 +1,10 @@
 import { useEffect, type MouseEvent, type ReactNode } from "react";
+import { StatusDot } from "@/components/layout/StatusDot";
 import { useServerStore } from "@/hooks/useServerStore";
+import { useWorkspaceStore } from "@/hooks/useStore";
+import { sessionStatus } from "@/lib/worktreeStatus";
+import { LinkChip } from "./LinkChip";
+import type { ChipKind } from "@/lib/links/chipKind";
 import { dispatchLink } from "@/lib/links/linkHandlers";
 import { isTauri } from "@/lib/links/openExternal";
 import { requestRefs, useConfirmedCommit, useForge } from "@/lib/links/refStore";
@@ -14,15 +19,15 @@ interface Props {
   children: ReactNode;
 }
 
-function AppAnchor({ target, href, title, ctx, children }: Props & { target: LinkTarget; href: string; title: string }) {
+function AppAnchor({ target, kind, leading, href, title, ctx, children }: Props & { target: LinkTarget; kind: ChipKind; leading?: ReactNode; href: string; title: string }) {
   const onClick = (ev: MouseEvent<HTMLAnchorElement>) => {
     ev.preventDefault();
     dispatchLink(target, ctx, ev.nativeEvent);
   };
   return (
-    <a href={href} className="md-path-link md-entity-link" title={title} onClick={onClick}>
+    <LinkChip kind={kind} leading={leading} href={href} className="md-path-link md-entity-link" title={title} onClick={onClick}>
       {children}
-    </a>
+    </LinkChip>
   );
 }
 
@@ -43,12 +48,21 @@ function idSetOf(list: ReadonlyArray<{ id: string }>): Set<string> {
 /** A session / worktree id: a link once the id is known to the server store. Needs no `ctx.api`. */
 export function EntityLink({ kind, id, ctx, children }: Props & { kind: "session" | "worktree"; id: string }) {
   const known = useServerStore((s) => idSetOf(kind === "session" ? s.sessions : s.worktrees).has(id));
+  const session = useServerStore((s) => (kind === "session" && known ? s.sessions.find((x) => x.id === id) : undefined));
+  const worktree = useServerStore((s) => (kind === "worktree" && known ? s.worktrees.find((x) => x.id === id) : undefined));
+  // Pane status rule: the live map first, the server snapshot second (never `lifecycleState`).
+  const liveState = useWorkspaceStore((s) => (kind === "session" ? s.sessionStates[id] : undefined));
   if (!known) return <>{children}</>;
+  const state = liveState ?? session?.state;
+  const descriptive = kind === "session" ? (session?.name ?? "") : (worktree?.name ?? worktree?.branch ?? "");
+  const noun = kind === "session" ? "Session" : "Worktree";
   return (
     <AppAnchor
       target={{ kind, id }}
+      kind={kind}
+      leading={kind === "session" && state ? <StatusDot status={sessionStatus(state)} pr={null} /> : undefined}
       href={`vst://${kind}?id=${encodeURIComponent(id)}`}
-      title={`${kind === "session" ? "Session" : "Worktree"} ${id}`}
+      title={descriptive ? `${noun} ${descriptive} (${id})` : `${noun} ${id}`}
       ctx={ctx}
     >
       {children}
@@ -68,7 +82,7 @@ export function CommitLink({ sha, ctx, children }: Props & { sha: string }) {
   }, [api, contextId, scope, sha]);
   if (!full) return <>{children}</>;
   return (
-    <AppAnchor target={{ kind: "commit", sha: full }} href={`vst://commit?sha=${full}`} title={`Commit ${full.slice(0, 12)}`} ctx={ctx}>
+    <AppAnchor target={{ kind: "commit", sha: full }} kind="commit" href={`vst://commit?sha=${full}`} title={`Commit ${full.slice(0, 12)}`} ctx={ctx}>
       {children}
     </AppAnchor>
   );
@@ -106,7 +120,8 @@ export function ForgeRefLink({ number, ctx, children }: Props & { number: number
     dispatchLink({ kind: "external", url }, ctx, ev.nativeEvent);
   };
   return (
-    <a
+    <LinkChip
+      kind="pr"
       href={url}
       className="md-entity-link"
       title={url}
@@ -115,6 +130,6 @@ export function ForgeRefLink({ number, ctx, children }: Props & { number: number
       onClick={onClick}
     >
       {children}
-    </a>
+    </LinkChip>
   );
 }

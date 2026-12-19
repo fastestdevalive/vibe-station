@@ -159,11 +159,11 @@ describe("FileEditBlock", () => {
     expect(document.querySelector(".file-edit__gap")).toBeNull();
   });
 
-  it("title bar: row chevron, icon, verb, name, then counts at the right", () => {
+  it("title bar: row chevron, verb, icon, name, then counts at the right", () => {
     render(<FileEditBlock tool={tool({ toolName: "Write" })} diffs={[diff({ oldText: undefined, newText: "x\n" })]} />);
     const header = document.querySelector(".file-edit__header")!;
     const kids = Array.from(header.children).map((e) => e.className.split(" ")[0]);
-    expect(kids.slice(0, 4)).toEqual(["chat-tool-entry__caret", "file-edit__icon", "file-edit__verb", "file-edit__name"]);
+    expect(kids.slice(0, 4)).toEqual(["chat-tool-entry__caret", "file-edit__verb", "file-edit__icon", "file-edit__name"]);
     expect(kids[kids.length - 1]).toBe("file-edit__counts");
     expect(header.querySelector(".file-edit__verb")?.textContent).toBe("Created");
     expect(header.children[0]?.textContent).toBe("▾");
@@ -198,8 +198,8 @@ describe("FileEditBlock", () => {
     expect(screen.getByText("Deleted")).toBeTruthy();
   });
 
-  it("failed shows plain 'Edit failed'", () => {
+  it("failed shows plain 'Failed'", () => {
     render(<FileEditBlock tool={tool({ status: "failed" })} diffs={[diff()]} />);
-    expect(screen.getByText("Edit failed")).toBeTruthy();
+    expect(screen.getByText("Failed")).toBeTruthy();
   });
 });

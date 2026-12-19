@@ -38,7 +38,7 @@ const VERB: Record<string, string> = {
   new: "Created",
   delete: "Deleted",
   rename: "Renamed",
-  failed: "Edit failed",
+  failed: "Failed",
 };
 
 /**
@@ -156,11 +156,11 @@ export function FileEditBlock({ tool, diffs, index = 0, cwd, defaultOpen = true,
           <span className={`chat-tool-entry__caret file-edit__caret${hasBody ? "" : " chat-tool-entry__caret--spacer"}`} aria-hidden>
             {hasBody ? (open ? "▾" : "▸") : null}
           </span>
+          <span className={`file-edit__verb file-edit__verb--${c.kind}`}>{VERB[c.kind] ?? "Edited"}</span>
           <span className="file-edit__icon" aria-hidden>
             {c.kind === "failed" ? <AlertTriangle size={14} /> : <FileText size={14} />}
           </span>
-          <span className={`file-edit__verb file-edit__verb--${c.kind}`}>{VERB[c.kind] ?? "Edited"}</span>
-          <span className={`file-edit__name${c.kind === "delete" ? " file-edit__name--struck" : ""}`}>
+          <span className={`file-edit__name${c.kind === "delete" ? " file-edit__name--struck" : ""}`} title={fullPath}>
             {c.kind === "rename" && c.oldName ? <span className="file-edit__old-name">{`${c.oldName} → `}</span> : null}
             <span className="file-edit__new-name">{name}</span>
           </span>

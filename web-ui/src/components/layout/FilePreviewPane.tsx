@@ -34,6 +34,8 @@ import { HtmlView, isOverHtmlCap, isOverHtmlCapBytes } from "@/components/previe
 import { HtmlModeToggle, useHtmlPreviewMode } from "@/components/preview/HtmlModeToggle";
 import { isHtmlPath } from "@/components/preview/htmlDocument";
 import { isImagePath } from "@/lib/imageFile";
+import { isVideoPath } from "@/lib/videoFile";
+import { VideoPlayer } from "@/components/media/VideoPlayer";
 import { attachPinchZoom } from "@/lib/pinchZoom";
 import { languageForFilePath } from "@/components/preview/codeHighlight";
 import { previewDiffHunks, summarizeDiffLines } from "@/preview/diffParser";
@@ -252,7 +254,7 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
   useEffect(() => {
     // An artifact path whose row is not (yet) known fetches nothing: `loading` waits for the list, `evicted`
     // renders its panel. Images are fetched by the blob effect below.
-    if (!bodyKey || !worktreeId || !path || isImagePath(path) || artifactSource.kind === "loading" || artifactSource.kind === "evicted" || artifactSource.kind === "error") {
+    if (!bodyKey || !worktreeId || !path || isImagePath(path) || isVideoPath(path) || artifactSource.kind === "loading" || artifactSource.kind === "evicted" || artifactSource.kind === "error") {
       setLoaded(null);
       setError(null);
       setTooLargeKey(null);
@@ -870,6 +872,8 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
       ? "Comments aren’t available on commits"
       : isImagePath(path)
         ? "Comments aren’t available on images"
+        : isVideoPath(path)
+          ? "Comments aren’t available on videos"
         : isExternalPeek
           ? "Comments aren’t available on this file"
           : null;
@@ -1023,8 +1027,22 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
 
   const isMd = path.endsWith(".md");
   const isImage = isImagePath(path);
+  const isVideo = isVideoPath(path);
 
   const body = (() => {
+    if (isVideo) {
+      // Video streams from the byte-range file route (never text, never an iframe); no diff scope applies.
+      return (
+        <div className="preview-video">
+          <VideoPlayer
+            api={api}
+            scopeId={worktreeId}
+            scope={fileScope}
+            path={submodule ? `${submodule}/${path}` : path}
+          />
+        </div>
+      );
+    }
     if (isImage) {
       // Binary image — render the actual image (zoomable), not raw text.
       // Images bypass the diff scope entirely: getDiff returns 422 for binary
@@ -1108,7 +1126,7 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
     );
   })();
 
-  const useCodeChrome = viewScope === "local" || viewScope === "branch" || viewScope === "commit" || (!isMd && !isImage && viewScope === "none");
+  const useCodeChrome = viewScope === "local" || viewScope === "branch" || viewScope === "commit" || (!isMd && !isImage && !isVideo && viewScope === "none");
 
 
   return (

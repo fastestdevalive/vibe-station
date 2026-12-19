@@ -1,6 +1,10 @@
 /* Edit blocks. Wide-block geometry (column width) lives in chat.css.
-   Type follows the rest of Rich Chat: sans text at --font-size-base (as the run
-   rows), mono text (file name, folder, counts, diff) at --font-size-code. */
+   Type follows the rest of Rich Chat: every label (verb, file name, folder,
+   counts, tags) uses the chat's own font and size (--font-size-base, follows Aa);
+   only diff lines are code (--font-size-code, line-height 20px).
+   Bar height: min-height 24px web / 32px phone (pointer: coarse or <= 640px),
+   growing with Aa. The card sets NO overflow so the header stays sticky in long
+   diffs; the diff body has the bottom radius and scrolls sideways itself. */
 .file-edit {
   background: var(--bg-card);
   border: var(--border-width) solid var(--border-default);
@@ -32,18 +36,19 @@
 .file-edit__header {
   flex: 1;
   min-width: 0;
-  height: 26px;
+  min-height: 24px;
   display: flex;
   align-items: center;
   gap: var(--space-2);
   /* 3px + the 1px border puts the chevron in the run rows' chevron column
      (the block itself starts 4px left of it, see .chat-tool-run__body > .file-edit). */
-  padding: 0 6px 0 3px;
+  padding: 2px 6px 2px 3px;
   background: none;
   border: 0;
   border-radius: var(--radius-md);
   color: var(--fg-primary);
   font-family: inherit;
+  font-size: var(--font-size-base);
   text-align: left;
   cursor: pointer;
 }
@@ -66,7 +71,7 @@
   font-size: var(--font-size-base);
   font-weight: var(--font-weight-medium);
   line-height: 1.3;
-  color: var(--fg-primary);
+  color: var(--fg-secondary);
 }
 .file-edit__verb--new {
   color: var(--fg-success);
@@ -98,9 +103,9 @@
   flex: 0 1 auto;
   min-width: 0;
   max-width: 60%;
-  font-family: var(--font-mono);
-  font-size: var(--font-size-code);
-  font-weight: 500;
+  font-size: var(--font-size-base);
+  font-weight: var(--font-weight-normal);
+  color: var(--fg-primary);
   line-height: 1.45;
   white-space: nowrap;
 }
@@ -130,8 +135,7 @@
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
-  font-family: var(--font-mono);
-  font-size: var(--font-size-code);
+  font-size: var(--font-size-base);
   line-height: 1.45;
   color: var(--fg-muted);
   text-align: left;
@@ -140,8 +144,7 @@
   display: inline-flex;
   gap: var(--space-2);
   flex-shrink: 0;
-  font-family: var(--font-mono);
-  font-size: var(--font-size-code);
+  font-size: var(--font-size-base);
   line-height: 1;
 }
 .file-edit__added {
@@ -168,36 +171,39 @@
   width: 14px;
   height: 14px;
 }
+/* Reserves the Open button's width at the end of the bar. */
 .file-edit__open-slot {
   flex-shrink: 0;
-  width: 22px;
+  width: 28px;
 }
-/* Sits over the open slot, the bar's last item: right edge = the bar's 6px padding. */
+/* Sits over the open slot, the bar's last item, at the FULL bar height (its own target). */
 .file-edit__open-file {
   position: absolute;
-  top: 50%;
-  right: 6px;
-  translate: 0 -50%;
+  top: 0;
+  right: 0;
+  bottom: 0;
   z-index: 1;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 22px;
-  height: 22px;
+  width: 28px;
   padding: 0;
   background: none;
   border: 0;
-  border-radius: var(--radius-sm);
+  border-radius: 0 var(--radius-md) var(--radius-md) 0;
   color: var(--fg-secondary);
   cursor: pointer;
 }
-/* Hover: same row fill, only the icon changes. No second box. */
+/* Hover: the bar's own fill (bg-hover) shows through; only the icon brightens. No second box. */
 .file-edit__open-file:hover {
   color: var(--fg-primary);
 }
+.file-edit__open-file:active {
+  background: var(--bg-active);
+}
 .file-edit__open-file:focus-visible {
   outline: 2px solid var(--fg-secondary);
-  outline-offset: 0;
+  outline-offset: -2px;
 }
 /* Muted "N unchanged lines" row between two places of one file. */
 .file-edit__gap {
@@ -233,6 +239,8 @@
     calc(var(--file-edit-digits, 3) * 1ch + 8px)
     12px 1fr;
   padding: 0 8px 0 6px;
+  /* Diff lines are 20px at the 13px code size (grows with Aa). */
+  line-height: max(20px, 1.54em);
 }
 /* The second number column sticks right after the first while a line scrolls sideways. */
 .file-edit__body .scroll-region--diff .diff-line > .diff-gutter:nth-child(2) {
@@ -240,6 +248,7 @@
 }
 .file-edit__body {
   border-top: var(--border-width) solid var(--border-subtle);
+  border-radius: 0 0 var(--radius-md) var(--radius-md);
   overflow-x: auto;
   animation: file-edit-unfold 120ms ease-out;
 }
@@ -300,12 +309,15 @@
 @media (prefers-reduced-motion: reduce) {
   .file-edit__body { animation: none; }
 }
-@media (max-width: 640px) {
-  .file-edit__header { height: 36px; }
-  .file-edit__dir { display: none; }
-  .file-edit__name { max-width: none; }
+/* Spacing between edit cards and their neighbours inside a run lives in chat.css (`.chat-tool-run__body > * + .file-edit`). */
+@media (pointer: coarse), (max-width: 640px) {
+  .file-edit__header { min-height: 32px; }
   .file-edit__open-slot { width: 44px; }
-  .file-edit__open-file { width: 44px; height: 36px; }
+  .file-edit__open-file { width: 44px; }
   .file-edit__open-file svg { width: 18px; height: 18px; }
   .file-edit__show-more { min-height: 36px; padding: 0 12px; }
+}
+@media (max-width: 640px) {
+  .file-edit__dir { display: none; }
+  .file-edit__name { max-width: none; }
 }

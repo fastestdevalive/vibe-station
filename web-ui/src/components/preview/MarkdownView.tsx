@@ -23,6 +23,8 @@ import { rehypeFindMarks } from "@/lib/rehypeFindMarks";
 import { rehypeFreshWords, syncFreshAnimations, type FreshRange } from "@/lib/rehypeFreshWords";
 import { clipFresh, freshKey, parseFreshKey } from "@/components/chat/motion/streamReveal";
 import { motionTokens } from "@/components/chat/motion/motionTokens";
+import { LinkChip } from "@/components/links/LinkChip";
+import { fileChipKind } from "@/lib/links/chipKind";
 import { MarkdownLink } from "@/components/links/MarkdownLink";
 import { linkUrlTransform } from "@/lib/links/classifyLink";
 import { REMARK_PLUGINS_LINKIFY } from "@/lib/links/remarkLinkifyPaths";
@@ -117,9 +119,15 @@ function ExternalLink({ href, children, worktreeId, fileDir, rowsByPath, ctx }: 
   }
   if (row) {
     return (
-      <a href={href} onClick={open} title={row.displayPath}>
+      <LinkChip
+        kind={fileChipKind(row.displayPath, { inRepo: row.inRepo })}
+        fileName={row.displayPath}
+        href={href}
+        onClick={open}
+        title={row.displayPath}
+      >
         {children}
-      </a>
+      </LinkChip>
     );
   }
   return (

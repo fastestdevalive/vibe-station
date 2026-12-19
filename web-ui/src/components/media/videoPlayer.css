@@ -1,0 +1,205 @@
+/* Chat updates spec: one bordered card — poster, control row, caption row. Monochrome, tokens only. */
+.video-player {
+  position: relative;
+  display: block;
+  width: 420px;
+  max-width: 100%;
+  margin: var(--space-2) 0;
+  border: var(--border-width) solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--bg-card);
+  overflow: hidden;
+}
+.video-player:focus-visible {
+  outline: var(--border-width-2) solid var(--accent);
+  outline-offset: 1px;
+}
+.video-player__screen {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  aspect-ratio: 16 / 9;
+  background: linear-gradient(135deg, var(--bg-tertiary), var(--bg-secondary));
+  color: var(--fg-primary);
+  cursor: pointer;
+}
+.video-player__video {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: var(--bg-primary);
+  object-fit: contain;
+  -webkit-touch-callout: none;
+}
+.video-player__big {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 52px;
+  height: 52px;
+  border: var(--border-width) solid var(--border-strong);
+  border-radius: var(--radius-full);
+  background: color-mix(in srgb, var(--bg-primary) 82%, transparent);
+  color: var(--fg-primary);
+  pointer-events: none;
+  transition: opacity 0.12s;
+}
+.video-player--playing .video-player__big { opacity: 0; }
+.video-player__dur {
+  position: absolute;
+  z-index: 1;
+  right: var(--space-2);
+  bottom: var(--space-2);
+  padding: 1px 6px;
+  border-radius: var(--radius-xs);
+  background: color-mix(in srgb, var(--bg-primary) 82%, transparent);
+  color: var(--fg-primary);
+  font: 500 var(--font-size-xs)/16px var(--font-mono);
+  pointer-events: none;
+}
+.video-player:fullscreen { display: flex; flex-direction: column; max-width: none; border: 0; border-radius: 0; }
+.video-player:fullscreen .video-player__screen { flex: 1; aspect-ratio: auto; }
+
+.video-player__controls {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: 36px;
+  padding: 0 var(--space-2);
+  border-top: var(--border-width) solid var(--border-subtle);
+  color: var(--fg-secondary);
+  font-size: var(--font-size-xs);
+  font-variant-numeric: tabular-nums;
+}
+.video-player__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  min-width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--fg-secondary);
+  cursor: pointer;
+}
+.video-player__btn:first-child { color: var(--fg-primary); }
+.video-player__btn:hover { background: var(--bg-hover); color: var(--fg-primary); }
+.video-player__time { flex: none; white-space: nowrap; color: var(--fg-secondary); font-variant-numeric: tabular-nums; }
+
+/* Thin 4px track, no thumb; the native range sits on top, invisible, as a taller scrub hit area. */
+.video-player__track {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  height: 4px;
+  border-radius: var(--radius-full);
+  background: var(--bg-hover);
+}
+.video-player__track:focus-within { outline: var(--border-width-2) solid var(--accent); outline-offset: 2px; }
+.video-player__fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  border-radius: inherit;
+  background: var(--fg-primary);
+  pointer-events: none;
+}
+.video-player__scrub {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -10px;
+  width: 100%;
+  height: 24px;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.video-player__speed {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  height: 20px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: var(--bg-secondary);
+  color: var(--fg-secondary);
+  font: 600 var(--font-size-xs)/1 var(--font-ui);
+  appearance: none;
+  -webkit-appearance: none;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+.video-player__speed:hover { background: var(--bg-hover); color: var(--fg-primary); }
+
+.video-player__caption {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-top: var(--border-width) solid var(--border-subtle);
+  color: var(--fg-muted);
+  font-size: var(--font-size-sm);
+}
+.video-player__caption > svg { flex: none; }
+.video-player__name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-xs);
+}
+.video-player__size { flex: none; color: var(--fg-muted); }
+.video-player__ghost {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  min-width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--fg-muted);
+  font: inherit;
+  text-decoration: none;
+  cursor: pointer;
+}
+.video-player__ghost--text { padding: 0 var(--space-2); font-size: var(--font-size-sm); color: var(--fg-secondary); }
+.video-player__ghost:hover { background: var(--bg-hover); color: var(--fg-primary); }
+
+/* Unplayable / not-an-artifact: the same card, the screen carries the message. */
+.video-player--failed .video-player__screen { cursor: default; font-size: var(--font-size-sm); color: var(--fg-muted); text-align: center; padding: 0 var(--space-3); }
+.video-player--failed .video-player__screen--msg { display: flex; }
+
+/* Phone: the speed picker is the native select sheet; controls get touch-size targets. */
+@media (pointer: coarse) {
+  .video-player__controls { height: 44px; }
+  .video-player__btn { min-width: 32px; height: 32px; }
+  .video-player__speed { height: 28px; }
+  .video-player__ghost { min-width: 32px; height: 32px; }
+}
+
+/* File preview tab: the player centred in the pane. */
+.preview-video {
+  display: flex;
+  justify-content: center;
+  padding: var(--space-4);
+}
+.preview-video .video-player { width: min(100%, 960px); }
