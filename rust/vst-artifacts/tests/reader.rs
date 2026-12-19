@@ -333,3 +333,55 @@ fn a_parent_directory_swapped_for_a_symlink_after_the_check_is_refused() {
         Err(ReadError::Denied)
     ));
 }
+
+#[tokio::test]
+async fn registered_video_opens_as_a_descriptor_and_serves_slices() {
+    use std::os::unix::fs::FileExt;
+    let env = Env::new().await;
+    let body: Vec<u8> = (0..=255u8).cycle().take(5000).collect();
+    let f = env.out("clip.MP4");
+    std::fs::write(&f, &body).unwrap();
+    env.write_now("sess-a", &f).await;
+    let id = id_of(&env, &f).await;
+    let v = env.handle.open_video(&id).await.expect("registered video");
+    assert_eq!((v.mime, v.len), ("video/mp4", 5000));
+    assert!(!v.etag.is_empty());
+    let mut buf = [0u8; 16];
+    v.file.read_exact_at(&mut buf, 4000).unwrap();
+    assert_eq!(&buf[..], &body[4000..4016]);
+    // Far beyond the text cap, yet no whole-file read: only the slice.
+    assert!(matches!(
+        env.handle.read_content(&id).await,
+        ReadOutcome::Binary { .. }
+    ));
+}
+
+#[tokio::test]
+async fn video_gate_is_not_relaxed() {
+    let env = Env::new().await;
+    // Unknown id: refused like any unregistered path.
+    assert!(matches!(
+        env.handle.open_video("no-such-id").await,
+        Err(ReadOutcome::NotFound)
+    ));
+    // Over the 50 MiB cap: TooLarge, nothing opened.
+    let big = env.out("huge.webm");
+    std::fs::File::create(&big)
+        .unwrap()
+        .set_len(vst_artifacts::reader::VIDEO_CAP_BYTES + 1)
+        .unwrap();
+    env.write_now("sess-a", &big).await;
+    let id = id_of(&env, &big).await;
+    assert!(matches!(
+        env.handle.open_video(&id).await,
+        Err(ReadOutcome::TooLarge { .. })
+    ));
+    // A non-video row falls back to the ordinary read outcome.
+    let txt = env.file(&env.out("n.txt"), "hello");
+    env.write_now("sess-a", &txt).await;
+    let id = id_of(&env, &txt).await;
+    assert!(matches!(
+        env.handle.open_video(&id).await,
+        Err(ReadOutcome::Text { .. })
+    ));
+}

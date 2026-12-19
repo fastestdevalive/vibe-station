@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { render, fireEvent } from "@testing-library/react";
+import { render, fireEvent, waitFor } from "@testing-library/react";
 import { TextMessage } from "./TextMessage";
 import { ThinkingBlock } from "./ThinkingBlock";
 import { FindMarksProvider } from "./find/FindMarksContext";
@@ -82,28 +82,34 @@ describe("TextMessage — HTML rendering (4.T3)", () => {
   });
 });
 
-describe("TextMessage sent time", () => {
-  it("toggles the sent time when the bubble is clicked", () => {
+describe("TextMessage action row", () => {
+  it("shows copy + time under a user bubble, with no tap-time overlay", () => {
     const { container } = render(<TextMessage role="user" text="hi" ts="2026-10-22T14:32:00Z" />);
+    expect(container.querySelector(".chat-actions--user .chat-actions__copy")).not.toBeNull();
+    expect(container.querySelector(".chat-actions__meta")).not.toBeNull();
     expect(container.querySelector(".chat-bubble__time")).toBeNull();
-    fireEvent.click(container.querySelector(".chat-bubble")!);
-    expect(container.querySelector(".chat-bubble__time")).not.toBeNull();
-    fireEvent.click(container.querySelector(".chat-bubble")!);
-    expect(container.querySelector(".chat-bubble__time")).toBeNull();
+    expect(container.querySelector(".chat-bubble--clickable")).toBeNull();
   });
 
-  it("renders the time as an overlay sibling of the bubble, not inside it (no reflow)", () => {
-    const { container } = render(<TextMessage role="user" text="hi" ts="2026-10-22T14:32:00Z" />);
-    fireEvent.click(container.querySelector(".chat-bubble")!);
-    const time = container.querySelector(".chat-bubble__time")!;
-    expect(time.parentElement).toBe(container.querySelector(".chat-msg"));
-    expect(container.querySelector(".chat-bubble")!.contains(time)).toBe(false);
+  it("copies the sent text plus attachment names", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.assign(navigator, { clipboard: { writeText } });
+    const att = [{ id: "1", name: "a.png", path: "/a", size: 1, mime: "image/png" }, { id: "2", name: "b.txt", path: "/b", size: 1, mime: "text/plain" }];
+    const { container } = render(<TextMessage role="user" text="see {/x}" attachments={att} ts="2026-10-22T14:32:00Z" />);
+    fireEvent.click(container.querySelector(".chat-actions__copy")!);
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("see {/x}\n\nAttachments: a.png, b.txt"));
+    await waitFor(() => expect(container.querySelector(".chat-actions__sr")!.textContent).toBe("Copied"));
   });
 
-  it("shows nothing without a timestamp", () => {
-    const { container } = render(<TextMessage role="user" text="hi" />);
-    fireEvent.click(container.querySelector(".chat-bubble")!);
-    expect(container.querySelector(".chat-bubble__time")).toBeNull();
+  it("pending bubbles show no time; queued shows Queued; cancelled has no row; assistant has none", () => {
+    const pending = render(<TextMessage role="user" text="hi" ts="2026-10-22T14:32:00Z" pending />).container;
+    expect(pending.querySelector(".chat-actions__meta")).toBeNull();
+    const queued = render(<TextMessage role="user" text="hi" queued />).container;
+    expect(queued.querySelector(".chat-actions__meta")?.textContent).toBe("Queued");
+    const cancelled = render(<TextMessage role="user" text="hi" ts="2026-10-22T14:32:00Z" noActions />).container;
+    expect(cancelled.querySelector(".chat-actions")).toBeNull();
+    const agent = render(<TextMessage role="assistant" text="yo" ts="2026-10-22T14:32:00Z" />).container;
+    expect(agent.querySelector(".chat-actions")).toBeNull();
   });
 });
 

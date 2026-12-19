@@ -1862,11 +1862,10 @@ impl ProjectRoutes {
             Gated::InRoot(canonical) => canonical,
             Gated::Artifact(id) => {
                 // The ONLY outside-root bytes: the hardened artifact reader.
-                let outcome = match &self.artifacts {
-                    Some(a) => a.read_content(&id).await,
-                    None => vst_artifacts::ReadOutcome::NotFound,
-                };
-                return Ok(FileResponse::Artifact(outcome));
+                return Ok(match &self.artifacts {
+                    Some(a) => crate::file_serving::read_gated_artifact(a, &id, file_path).await,
+                    None => FileResponse::Artifact(vst_artifacts::ReadOutcome::NotFound),
+                });
             }
         };
 

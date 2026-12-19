@@ -205,6 +205,51 @@ pub fn image_mime(path: &Path) -> Option<&'static str> {
     })
 }
 
+/// Largest video served (matches the in-root `HARD_LIMIT`).
+pub const VIDEO_CAP_BYTES: u64 = 50 * 1024 * 1024;
+
+/// MIME for the video extension of `path` (compared case-insensitively).
+pub fn video_mime(path: &Path) -> Option<&'static str> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    Some(match ext.as_str() {
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        "mov" => "video/quicktime",
+        _ => return None,
+    })
+}
+
+/// A video opened through the hardened gate. Bytes are NOT read: the caller
+/// serves byte ranges from `file` (positional reads), so the validated
+/// descriptor is the only way in (no re-open by path).
+#[derive(Clone, Debug)]
+pub struct ArtifactVideo {
+    pub file: std::sync::Arc<File>,
+    pub mime: &'static str,
+    pub len: u64,
+    pub etag: String,
+}
+
+/// Turn an opened artifact into a video, or the refusal outcome (`TooLarge`
+/// over [`VIDEO_CAP_BYTES`]). `None`: the stored path is not a video.
+pub fn video_from_opened(
+    file: File,
+    meta: &Metadata,
+    path: &Path,
+) -> Option<Result<ArtifactVideo, ReadOutcome>> {
+    let mime = video_mime(path)?;
+    let size = meta.len();
+    if size > VIDEO_CAP_BYTES {
+        return Some(Err(ReadOutcome::TooLarge { size }));
+    }
+    Some(Ok(ArtifactVideo {
+        file: std::sync::Arc::new(file),
+        mime,
+        len: size,
+        etag: etag_of(meta),
+    }))
+}
+
 fn etag_of(meta: &Metadata) -> String {
     etag_from(meta.ino(), meta.len(), meta.mtime(), meta.mtime_nsec())
 }

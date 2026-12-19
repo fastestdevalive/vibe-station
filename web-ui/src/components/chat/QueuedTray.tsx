@@ -240,6 +240,7 @@ export function QueuedTray({
                   {displayText ? displayText : row.review ? null : "(attachments only)"}
                   {row.review ? <QueuedReviewLine summary={row.review} queued={!editing} /> : null}
                 </div>
+                {!editing ? <span className="chat-queued-tray__label">Queued</span> : null}
                 {editing ? (
                   <div className="chat-queued-tray__badge">editing…</div>
                 ) : (

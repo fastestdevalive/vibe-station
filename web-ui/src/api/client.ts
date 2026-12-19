@@ -109,7 +109,7 @@ export function baseUrl() {
   return "/api";
 }
 
-function tauriToken(): string {
+export function tauriToken(): string {
   const t = (window as unknown as Record<string, unknown>).__VST_TOKEN__;
   return typeof t === "string" ? t : "";
 }

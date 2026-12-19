@@ -4988,31 +4988,17 @@
   color: var(--fg-primary);
 }
 
-.workspace-markdown-preview a {
+/* `:where(:not(.link-chip))` keeps the specificity and keeps link chips (own look: linkChip.css) out of these rules. */
+.workspace-markdown-preview a:where(:not(.link-chip)) {
   color: var(--md-link-color);
   text-decoration: none;
 }
 
-.workspace-markdown-preview a:hover {
+.workspace-markdown-preview a:where(:not(.link-chip)):hover {
   text-decoration: underline;
 }
 
-/* File / entity links in rendered markdown and tool rows: dotted until hovered, never a "visited" colour. */
-:is(.workspace-markdown-preview, .chat-tool-entry__dir, .chat-tool-entry__pre) a:is(.md-path-link, .md-entity-link),
-:is(.workspace-markdown-preview, .chat-tool-entry__dir, .chat-tool-entry__pre) a:is(.md-path-link, .md-entity-link):visited {
-  color: var(--md-link-color);
-  text-decoration: underline dotted;
-  text-underline-offset: 2px;
-  cursor: pointer;
-}
-
-:is(.workspace-markdown-preview, .chat-tool-entry__dir, .chat-tool-entry__pre) a:is(.md-path-link, .md-entity-link):hover {
-  text-decoration-style: solid;
-}
-
-.md-path-link code {
-  color: inherit;
-}
+/* File / entity links render as link chips: components/links/linkChip.css. `.md-path-link` / `.md-entity-link` stay as test + selector hooks. */
 
 .md-link-disabled {
   color: inherit;
@@ -5174,7 +5160,7 @@
   font-style: var(--md-italic-style);
 }
 
-.workspace-markdown-preview :not(pre) > code {
+.workspace-markdown-preview :not(pre, :where(.link-chip__label)) > code {
   background: var(--md-inline-code-bg);
   padding: 2px 6px;
   border-radius: 4px;

@@ -10,6 +10,7 @@ import { useWorkspaceStore } from "@/hooks/useStore";
 import { useTreeWatch } from "@/hooks/useSubscription";
 import { useRovingListNav, type RovingRow } from "@/hooks/useRovingListNav";
 import { ChangedFileList } from "@/components/layout/ChangedFileList";
+import { isTextLikeFile } from "@/lib/fileKind";
 import { isArtifactTabPath } from "@/lib/artifactTabPath";
 import { FileTreeHeader } from "@/components/layout/FileTreeHeader";
 
@@ -59,11 +60,6 @@ function rowGitModifier(path: string, isDir: boolean, m: Map<string, GitStatusCh
   if (!st) return "";
   const token = st === "?" ? "U" : st;
   return ` tree-row--git-${token}`;
-}
-
-function isTextLikeFile(name: string): boolean {
-  const ext = name.split(".").pop()?.toLowerCase() ?? "";
-  return ["md", "txt", "json", "yaml", "yml", "ts", "tsx", "js", "jsx", "css", "html", "py", "go", "rs", "java", "kt", "swift", "rb", "sh", "toml", "xml"].includes(ext);
 }
 
 /** A flattened, renderable row derived from `root` + `expanded` + `childrenByPath`

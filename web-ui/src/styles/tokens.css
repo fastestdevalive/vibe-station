@@ -252,6 +252,14 @@
   --window-light-close: #ff5f57;
   --window-light-minimize: #febc2e;
   --window-light-zoom: #28c840;
+
+  /* Agent link chip hues (components/links/linkChip.css): the icon takes the hue, fill/border mix it over the surface. */
+  --link-file: oklch(0.76 0.07 250);
+  --link-folder: oklch(0.78 0.07 85);
+  --link-media: oklch(0.76 0.07 330);
+  --link-artifact: oklch(0.76 0.07 190);
+  --link-git: oklch(0.76 0.07 155);
+  --link-ext: oklch(0.72 0.03 250);
 }
 /* Ink for text on solid --success/--warning fills (update chip). Dark ink passes
    4.5:1 on every theme's fills except the one dark-green/brown set overridden below;
@@ -286,6 +294,12 @@
   --fg-primary-strong: color-mix(in srgb, var(--fg-primary) 50%, black);
   --fg-secondary-strong: color-mix(in srgb, var(--fg-secondary) 70%, black);
   --fg-muted-strong: color-mix(in srgb, var(--fg-muted) 70%, black);
+  --link-file: oklch(0.5 0.1 250);
+  --link-folder: oklch(0.52 0.09 75);
+  --link-media: oklch(0.5 0.1 330);
+  --link-artifact: oklch(0.5 0.09 190);
+  --link-git: oklch(0.48 0.09 155);
+  --link-ext: oklch(0.5 0.03 250);
 }
 
 [data-theme="vibestation-dark"] {

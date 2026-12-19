@@ -640,24 +640,47 @@ describe("ToolRunSummary links", () => {
     const file = screen.getByText("link to file");
     expect(file.tagName).toBe("SPAN");
     expect(file.className).toContain("md-link-disabled");
-    const external = screen.getByText("external");
+    const external = screen.getByText("external").closest("a")!;
     expect(external.tagName).toBe("A");
     expect(external.getAttribute("target")).toBe("_blank");
   });
 
-  it("Read row: the open button resolves the RAW path with the cwd; it sits outside the header, which only folds", async () => {
-    renderRow(readTool({ locations: [{ path: "/work/repo/src/a.rs", line: 40 }] }));
-    expect(resolveLink).not.toHaveBeenCalled(); // the header click (expand) is not an open
-    const open = screen.getByLabelText("Open file /work/repo/src/a.rs");
-    expect(open.closest(".chat-tool-entry__header")).toBeNull();
-    fireEvent.click(open);
+  it("Read row: the file name is a chip beside the fold toggle (never inside it); clicking it opens the RAW path with the cwd", async () => {
+    renderRow(readTool({ locations: [{ path: "/work/repo/src/a.rs", line: 40 }] }), { expand: false });
+    const chip = document.querySelector(".chat-tool-entry__header-row a.link-chip") as HTMLElement;
+    expect(chip.textContent).toBe("a.rs");
+    // No link nested in the button; the toggle keeps the file name in its accessible name.
+    expect(document.querySelector("button a")).toBeNull();
+    expect(chip.closest("button")).toBeNull();
+    expect(screen.getByRole("button", { name: "Read a.rs" })).toBeTruthy();
+    expect(screen.queryByLabelText(/Open file/)).toBeNull();
+    fireEvent.click(document.querySelector(".chat-tool-entry__header") as HTMLElement); // fold toggle: not an open
+    expect(resolveLink).not.toHaveBeenCalled();
+    fireEvent.click(chip);
     await vi.waitFor(() => expect(resolveLink).toHaveBeenCalledTimes(1));
     expect(resolveLink).toHaveBeenCalledWith("wt1", { path: "/work/repo/src/a.rs", cwd: "/work/repo" }, "worktree");
   });
 
-  it("no link context -> no open button", () => {
-    renderRow(readTool(), { ctx: false, expand: false });
-    expect(screen.queryByLabelText(/Open file/)).toBeNull();
+  it("only real commands use the code font; a fetch URL is chat text", () => {
+    render(
+      <ToolRunSummary
+        tools={[
+          tool({ toolName: "Bash", toolKind: "execute", toolInput: { command: "ls -la" } }),
+          tool({ toolName: "WebFetch", toolKind: "fetch", toolInput: { description: "fetch example page" } }),
+        ]}
+      />,
+    );
+    expect(screen.getByText("ls -la").className).toContain("chat-tool-entry__inline--code");
+    expect(screen.getByText("fetch example page").className).not.toContain("--code");
+  });
+
+  it("subagent children: the count is in the right-hand trail", () => {
+    render(
+      <ToolRunSummary
+        tools={[tool({ toolName: "Task", toolInput: { prompt: "go" }, children: [tool({ id: "c1", toolName: "Read", toolKind: "read", toolInput: { file_path: "/a/b.ts" } })] })]}
+      />,
+    );
+    expect(document.querySelector(".chat-tool-entry__trail .chat-tool-entry__child-count")?.textContent).toBe("1 step");
   });
 
   it("Read row: the expanded folder line is a path link", () => {

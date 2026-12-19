@@ -1627,6 +1627,8 @@ export function createMockApi(seed: MockSeed = {}) {
     },
 
     async getFileBlob(_worktreeId: string, _filePath: string, _scope: FileScope = "worktree", _opts?: { absolute?: boolean }): Promise<Blob> {
+      // A video path gets a (tiny, undecodable) video blob so the player renders its fallback card in mock mode.
+      if (/\.(mp4|webm|mov)$/i.test(_filePath)) return new Blob([], { type: "video/mp4" });
       return new Blob([], { type: "image/png" });
     },
 
