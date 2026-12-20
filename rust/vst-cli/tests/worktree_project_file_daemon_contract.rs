@@ -830,6 +830,7 @@ async fn test_mock_worktree_create_channel_body_omitted_vs_explicit() {
         channel: None,
         parent: None,
         no_parent: true,
+        permissions: None,
     })
     .await;
     assert!(r.is_ok());
@@ -852,6 +853,7 @@ async fn test_mock_worktree_create_channel_body_omitted_vs_explicit() {
         channel: Some("tmux".to_string()),
         parent: None,
         no_parent: true,
+        permissions: None,
     })
     .await;
     assert!(r.is_ok());

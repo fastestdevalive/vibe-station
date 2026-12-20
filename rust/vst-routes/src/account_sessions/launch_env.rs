@@ -344,6 +344,7 @@ mod tests {
             daemon_port: 7000,
             model: None,
             account_dir: None,
+            permission: vst_types::PermissionLevel::AutoApprove,
         }
     }
 

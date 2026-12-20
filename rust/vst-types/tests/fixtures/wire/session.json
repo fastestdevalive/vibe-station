@@ -32,5 +32,6 @@
   "draftConfig": null,
   "lastActivityAt": "2026-09-14T00:05:00.000Z",
   "lastLine": "Done editing auth.ts",
-  "lastTool": { "name": "Edit", "detail": "auth.ts" }
+  "lastTool": { "name": "Edit", "detail": "auth.ts" },
+  "pendingApprovals": 0
 }

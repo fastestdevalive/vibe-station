@@ -1055,6 +1055,7 @@ mod tests {
             plan_entries: None,
             review: None,
             client_message_id: None,
+            permission: None,
         }
     }
 

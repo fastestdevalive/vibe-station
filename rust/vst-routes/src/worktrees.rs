@@ -119,7 +119,9 @@ pub fn is_valid_commit_sha(s: &str) -> bool {
     (7..=40).contains(&len) && s.chars().all(|c| c.is_ascii_hexdigit())
 }
 
-/// Serialize a `WorktreeRecord` to the REST `Worktree` shape.
+/// Serialize a `WorktreeRecord` to the REST `Worktree` shape (pure/sync;
+/// `permission_choice` defaults to `Inherit` — use `serialize_worktree_with_store`
+/// wherever a `StoreHandle` is available).
 pub fn serialize_worktree(project_id: &str, w: &WorktreeRecord) -> Worktree {
     let main_session_id = w.sessions.iter().find(|s| s.is_main).map(|s| s.id.clone());
     Worktree {
@@ -136,7 +138,24 @@ pub fn serialize_worktree(project_id: &str, w: &WorktreeRecord) -> Worktree {
         sort_order: w.sort_order,
         main_session_id,
         lsp_enabled: w.lsp_enabled.unwrap_or(false),
+        permission_choice: vst_types::PermissionChoice::Inherit,
+        permission_clamped: None,
     }
+}
+
+/// Shared worktree serializer that populates `permission_choice` from `store`
+/// so every `GET` and `worktree:updated` emitter preserves it.
+pub async fn serialize_worktree_with_store(
+    store: &StoreHandle,
+    project_id: &str,
+    w: &WorktreeRecord,
+) -> Worktree {
+    let mut wt = serialize_worktree(project_id, w);
+    wt.permission_choice = store
+        .get_worktree_permission_choice(&w.id)
+        .await
+        .unwrap_or(vst_types::PermissionChoice::Inherit);
+    wt
 }
 
 /// Replace host checkout paths in an error message with `<worktree>` so route
@@ -499,6 +518,8 @@ pub enum WorktreeRouteError {
     WorktreeNotDone { sessions: Vec<String> },
     #[error("Project is not a git repository")]
     NotGit,
+    #[error("{0}")]
+    AskUnsupported(String),
     #[error("Service unavailable: {0}")]
     ServiceUnavailable(String),
     #[error("Internal server error: {0}")]
@@ -695,23 +716,20 @@ impl WorktreeRoutes {
             let project = self.store.get_project(pid).await.ok_or_else(|| {
                 WorktreeRouteError::NotFound(format!("Project '{pid}' not found"))
             })?;
-            return Ok(project
-                .worktrees
-                .iter()
-                .map(|w| serialize_worktree(&project.id, w))
-                .collect());
+            let mut out = Vec::with_capacity(project.worktrees.len());
+            for w in &project.worktrees {
+                out.push(serialize_worktree_with_store(&self.store, &project.id, w).await);
+            }
+            return Ok(out);
         }
 
         let all = self.store.get_all_projects().await;
-        let worktrees = all
-            .into_iter()
-            .flat_map(|p| {
-                let pid = p.id.clone();
-                p.worktrees
-                    .into_iter()
-                    .map(move |w| serialize_worktree(&pid, &w))
-            })
-            .collect();
+        let mut worktrees = Vec::new();
+        for p in all {
+            for w in &p.worktrees {
+                worktrees.push(serialize_worktree_with_store(&self.store, &p.id, w).await);
+            }
+        }
         Ok(worktrees)
     }
 
@@ -719,6 +737,14 @@ impl WorktreeRoutes {
     pub async fn create_worktree(
         &self,
         body: CreateWorktreeBody,
+    ) -> Result<Worktree, WorktreeRouteError> {
+        self.create_worktree_with_caller(body, None).await
+    }
+
+    pub async fn create_worktree_with_caller(
+        &self,
+        body: CreateWorktreeBody,
+        caller_session_id: Option<&str>,
     ) -> Result<Worktree, WorktreeRouteError> {
         let project_id = body.project_id.trim();
         if project_id.is_empty() {
@@ -778,6 +804,23 @@ impl WorktreeRoutes {
                 )));
             }
         }
+
+        let (stored_permission_choice, permission_clamped) =
+            crate::permission_routes::validate_new_launch_permissions(
+                &self.store,
+                caller_session_id,
+                body.permission_choice.unwrap_or_default(),
+                None,
+                resolve_plugin(mode.cli).as_ref(),
+                channel,
+            )
+            .await
+            .map_err(|e| match e {
+                crate::permission_routes::PermissionRouteError::AskUnsupported(m) => {
+                    WorktreeRouteError::AskUnsupported(m)
+                }
+                other => WorktreeRouteError::Internal(format!("{other:?}")),
+            })?;
 
         let mut project = self.store.get_project(project_id).await.ok_or_else(|| {
             WorktreeRouteError::NotFound(format!("Project '{project_id}' not found"))
@@ -958,7 +1001,15 @@ impl WorktreeRoutes {
         let wt_id = created_worktree.id.clone();
         let main_session = created_worktree.sessions[0].clone();
 
-        let api_worktree_early = serialize_worktree(&project.id, &created_worktree);
+        if stored_permission_choice != vst_types::PermissionChoice::Inherit {
+            self.store
+                .set_session_permission_choice(&main_session.id, stored_permission_choice)
+                .await
+                .map_err(|e| WorktreeRouteError::Internal(e.to_string()))?;
+        }
+
+        let api_worktree_early =
+            serialize_worktree_with_store(&self.store, &project.id, &created_worktree).await;
         if let Ok(val) = serde_json::to_value(&api_worktree_early) {
             if let Some(map) = val.as_object() {
                 self.broadcaster.send(ServerEvent::WorktreeCreated {
@@ -1013,7 +1064,10 @@ impl WorktreeRoutes {
             });
         }
 
-        Ok(serialize_worktree(&project_id, &created_worktree))
+        let mut out =
+            serialize_worktree_with_store(&self.store, &project_id, &created_worktree).await;
+        out.permission_clamped = permission_clamped.then_some(true);
+        Ok(out)
     }
 
     async fn run_main_spawn_job(
@@ -1037,26 +1091,51 @@ impl WorktreeRoutes {
             self_name: resolve_self_name(&main_session, Some(&worktree_record)),
         });
 
+        let channel = main_session.channel.unwrap_or(if main_session.use_tmux {
+            vst_types::Channel::Tmux
+        } else {
+            vst_types::Channel::Pty
+        });
+        let permission = vst_agents::permissions::resolve_launch_level(
+            &self.store,
+            &main_session.id,
+            Some(&worktree_record.id),
+            plugin.ask_support(channel),
+            vst_agents::permissions::LaunchKind::New,
+        )
+        .await;
+
         let direct_ptys_map = std::sync::RwLock::new(HashMap::new());
-        let spawn_opts = SpawnSessionOpts {
-            project: &fresh_project,
-            worktree: Some(&worktree_record),
-            session: &main_session,
-            plugin: plugin.as_ref(),
-            daemon_port: self.daemon_port,
-            system_prompt: built_prompt.system_prompt,
-            task_prompt: built_prompt.task_prompt,
-            model: mode.model,
-            tmux: &self.tmux,
-            direct_ptys: &direct_ptys_map,
-            accounts: self
-                .accounts
-                .as_ref()
-                .map(|a| a as &dyn vst_types::AccountPort),
+        let spawn_result = match permission {
+            Ok(permission) => {
+                let spawn_opts = SpawnSessionOpts {
+                    project: &fresh_project,
+                    worktree: Some(&worktree_record),
+                    session: &main_session,
+                    plugin: plugin.as_ref(),
+                    daemon_port: self.daemon_port,
+                    system_prompt: built_prompt.system_prompt,
+                    task_prompt: built_prompt.task_prompt,
+                    model: mode.model,
+                    tmux: &self.tmux,
+                    direct_ptys: &direct_ptys_map,
+                    accounts: self
+                        .accounts
+                        .as_ref()
+                        .map(|a| a as &dyn vst_types::AccountPort),
+                    permission,
+                };
+                spawn_session(&spawn_opts).await.map(|c| (c, permission))
+            }
+            Err(e) => Err(e),
         };
 
-        match spawn_session(&spawn_opts).await {
-            Ok(captured_chat_id) => {
+        match spawn_result {
+            Ok((captured_chat_id, launched_perm)) => {
+                let _ = self
+                    .store
+                    .set_launched_permission_level(&main_session.id, launched_perm)
+                    .await;
                 if main_session.agent_chat_id.is_none() {
                     main_session.agent_chat_id = captured_chat_id;
                 }
@@ -1163,7 +1242,7 @@ impl WorktreeRoutes {
             .iter()
             .find(|w| w.id == wt_id)
             .ok_or_else(|| WorktreeRouteError::NotFound(format!("Worktree '{wt_id}' not found")))?;
-        let serialized = serialize_worktree(&project.id, wt);
+        let serialized = serialize_worktree_with_store(&self.store, &project.id, wt).await;
 
         // `pinned-all` first (matches the reset swap), then the entity event.
         if changed.load(Ordering::Relaxed) {
@@ -1175,7 +1254,7 @@ impl WorktreeRoutes {
         }
 
         self.broadcaster.send(ServerEvent::WorktreeUpdated {
-            worktree: serialize_worktree_json(&project.id, wt),
+            worktree: serialize_worktree_json_with_store(&self.store, &project.id, wt).await,
         });
 
         Ok(PatchWorktreeResult {
@@ -1234,14 +1313,14 @@ impl WorktreeRoutes {
             .iter()
             .find(|w| w.id == wt_id)
             .ok_or_else(|| WorktreeRouteError::NotFound(format!("Worktree '{wt_id}' not found")))?;
-        let serialized = serialize_worktree(&project.id, wt);
+        let serialized = serialize_worktree_with_store(&self.store, &project.id, wt).await;
 
         if unpinned.load(Ordering::Relaxed) {
             crate::ordered_lists::unpin_remove(&self.store, &self.broadcaster, wt_id).await;
         }
 
         self.broadcaster.send(ServerEvent::WorktreeUpdated {
-            worktree: serialize_worktree_json(&project.id, wt),
+            worktree: serialize_worktree_json_with_store(&self.store, &project.id, wt).await,
         });
 
         Ok(PatchWorktreeResult {
@@ -1266,7 +1345,7 @@ impl WorktreeRoutes {
         if current_wt.lsp_enabled.unwrap_or(false) == body.enabled {
             return Ok(PatchWorktreeResult {
                 ok: true,
-                worktree: serialize_worktree(&project.id, current_wt),
+                worktree: serialize_worktree_with_store(&self.store, &project.id, current_wt).await,
             });
         }
 
@@ -1291,10 +1370,10 @@ impl WorktreeRoutes {
             .iter()
             .find(|w| w.id == wt_id)
             .ok_or_else(|| WorktreeRouteError::NotFound(format!("Worktree '{wt_id}' not found")))?;
-        let serialized = serialize_worktree(&project.id, wt);
+        let serialized = serialize_worktree_with_store(&self.store, &project.id, wt).await;
 
         self.broadcaster.send(ServerEvent::WorktreeUpdated {
-            worktree: serialize_worktree_json(&project.id, wt),
+            worktree: serialize_worktree_json_with_store(&self.store, &project.id, wt).await,
         });
 
         Ok(PatchWorktreeResult {
@@ -1343,7 +1422,7 @@ impl WorktreeRoutes {
 
         if let Some(wt) = updated_project.worktrees.iter().find(|w| w.id == wt_id) {
             self.broadcaster.send(ServerEvent::WorktreeUpdated {
-                worktree: serialize_worktree_json(&project.id, wt),
+                worktree: serialize_worktree_json_with_store(&self.store, &project.id, wt).await,
             });
         }
 
@@ -1378,7 +1457,7 @@ impl WorktreeRoutes {
 
         if let Some(wt) = updated_project.worktrees.iter().find(|w| w.id == wt_id) {
             self.broadcaster.send(ServerEvent::WorktreeUpdated {
-                worktree: serialize_worktree_json(&project.id, wt),
+                worktree: serialize_worktree_json_with_store(&self.store, &project.id, wt).await,
             });
         }
 
@@ -1472,7 +1551,7 @@ impl WorktreeRoutes {
         for id in wt_ids {
             if let Some(wt) = updated.worktrees.iter().find(|w| w.id == id) {
                 self.broadcaster.send(ServerEvent::WorktreeUpdated {
-                    worktree: serialize_worktree_json(project_id, wt),
+                    worktree: serialize_worktree_json_with_store(&self.store, project_id, wt).await,
                 });
             }
         }
@@ -1620,6 +1699,7 @@ impl WorktreeRoutes {
         let wt_path = self.paths.worktree_path(&project.id, wt_id);
         let _ = worktree_remove(&project.absolute_path, &wt_path.to_string_lossy()).await;
 
+        let session_ids: Vec<String> = worktree.sessions.iter().map(|s| s.id.clone()).collect();
         // Remove from manifest
         let wt_id_owned = wt_id.to_string();
         let _ = self
@@ -1628,6 +1708,10 @@ impl WorktreeRoutes {
                 p.worktrees.retain(|w| w.id != wt_id_owned);
                 Ok(p.clone())
             })
+            .await;
+        let _ = self
+            .store
+            .clear_worktree_permissions(wt_id, &session_ids)
             .await;
 
         // No FK to cascade: drop the scheduled messages of the sessions just removed.
@@ -3121,26 +3205,12 @@ pub struct DiffResponse {
 
 pub use crate::search_util::truncate_snippet;
 
-fn serialize_worktree_json(
+pub async fn serialize_worktree_json_with_store(
+    store: &StoreHandle,
     project_id: &str,
     w: &WorktreeRecord,
 ) -> serde_json::Map<String, serde_json::Value> {
-    let main_session_id = w.sessions.iter().find(|s| s.is_main).map(|s| s.id.clone());
-    let worktree = vst_types::rest::shared::Worktree {
-        id: w.id.clone(),
-        project_id: project_id.to_string(),
-        name: w.name.clone(),
-        branch: w.branch.clone(),
-        branch_is_placeholder: w.branch_is_placeholder.unwrap_or(false),
-        base_branch: w.base_branch.clone(),
-        base_sha: w.base_sha.clone(),
-        created_at: w.created_at.clone(),
-        pinned_at: w.pinned_at.clone(),
-        hidden_at: w.hidden_at.clone(),
-        sort_order: w.sort_order,
-        main_session_id,
-        lsp_enabled: w.lsp_enabled.unwrap_or(false),
-    };
+    let worktree = serialize_worktree_with_store(store, project_id, w).await;
     serde_json::to_value(worktree)
         .ok()
         .and_then(|v| v.as_object().cloned())

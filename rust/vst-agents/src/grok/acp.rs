@@ -6,18 +6,31 @@ use agent_client_protocol::schema::v1::{ContentBlock, TextContent};
 use serde_json::Value;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
-use vst_types::{NormalizedEvent, NormalizedEventKind, NormalizedEventProvider};
+use vst_types::{NormalizedEvent, NormalizedEventKind, NormalizedEventProvider, PermissionLevel};
 
 use crate::acp_connection::AcpLaunchSpec;
 use crate::acp_run_turn::{run_turn_acp, RunTurnAcpParams};
 use crate::plugin::{base_event, BackgroundedTask, TurnContext, TurnInput};
 
-fn launch_spec(cwd: std::path::PathBuf) -> AcpLaunchSpec {
+fn launch_spec(cwd: std::path::PathBuf, permission: PermissionLevel) -> AcpLaunchSpec {
+    let args = match permission {
+        PermissionLevel::AutoApprove => vec![
+            "agent".to_string(),
+            "--always-approve".to_string(),
+            "--no-leader".to_string(),
+            "stdio".to_string(),
+        ],
+        PermissionLevel::Ask => vec![
+            "--permission-mode".to_string(),
+            "default".to_string(),
+            "agent".to_string(),
+            "--no-leader".to_string(),
+            "stdio".to_string(),
+        ],
+    };
     AcpLaunchSpec {
         command: "grok".into(),
-        args: ["agent", "--always-approve", "--no-leader", "stdio"]
-            .map(String::from)
-            .into(),
+        args,
         cwd,
         env: Default::default(),
         initialize_timeout_ms: None,
@@ -138,7 +151,7 @@ pub fn run_turn(
     let (tx, rx) = mpsc::unbounded_channel();
     let params = RunTurnAcpParams {
         provider: NormalizedEventProvider::Grok,
-        build_spec: Box::new(|ctx| launch_spec(ctx.cwd.clone())),
+        build_spec: Box::new(|ctx| launch_spec(ctx.cwd.clone(), ctx.permission)),
         enrich: None,
         first_turn_session_init: Some(Arc::new(|ctx, acp_id| {
             let mut ev = base_event(
@@ -176,8 +189,18 @@ mod tests {
     #[test]
     fn build_spec_args_are_agent_stdio() {
         assert_eq!(
-            launch_spec("/workspace".into()).args,
+            launch_spec("/workspace".into(), PermissionLevel::AutoApprove).args,
             ["agent", "--always-approve", "--no-leader", "stdio"]
+        );
+        assert_eq!(
+            launch_spec("/workspace".into(), PermissionLevel::Ask).args,
+            [
+                "--permission-mode",
+                "default",
+                "agent",
+                "--no-leader",
+                "stdio"
+            ]
         );
     }
 

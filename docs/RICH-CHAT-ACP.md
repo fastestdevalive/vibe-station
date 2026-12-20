@@ -275,7 +275,7 @@ each plugin declares it only by which optional methods it implements:
 |---|---|---|---|---|---|
 | claude | `identical` | Yes | not implemented | `true` (default) | Resumes correctly |
 | opencode | `identical` | Yes | not implemented | `true` (default) | Resumes correctly |
-| agy | `identical` | Yes — the ACP `sessionId` is agy's `init.conversation_id` (the `vst agy-stream-acp` agent reports it verbatim; `session/load` of an id agy does not own fails instead of forking) | not implemented | `true` (default) | Resumes correctly (`agy --conversation <id> --log-file <p>`) |
+| agy | `identical` | Yes — the ACP `sessionId` is agy's conversation id (native `agy acp` reports it verbatim; `session/load` of an id agy does not own fails with `-32002`, and the daemon falls back to a fresh session with a visible notice). Conversations created by the retired headless adapter are hidden from `agy acp` (`session/list` omits them and `session/load` says not found), so a pre-migration Rich Chat session resumes as a fresh agent session once | not implemented | `true` (default) | Resumes correctly (`agy --conversation <id> --log-file <p>`) |
 | cursor | `unavailable` | No, and no bridge exists (`cursor-agent acp` stores sessions in `~/.cursor/acp-sessions/<id>/store.db`, separate from what `--resume` reads) | returns an already-stored id only (never a cwd-keyed "newest chat" guess) | **`false`** (`cursor.rs`) | Starts a **fresh** terminal conversation (no crash, no bogus `--resume`); UI warns beforehand via `GET /supported-clis`. Rich Chat transcript is unaffected (lives in SQLite) |
 | codex | `bridged` | No — but `codex-acp`'s `session/new` sets `sessionId` directly to codex's native `thread_id`, so the native id is trivially recoverable with no separate lookup | `capture_native_chat_id` (trivial: adopts ACP session id verbatim) | `true` (default) | Resumes correctly via `codex resume <id>` |
 | pi | no ACP / no json channel | N/A — no ACP layer exists for pi | not implemented | `true` (default, but meaningless — json channel is never offered for pi) | N/A — terminal only |
@@ -367,7 +367,7 @@ extension); otherwise the message is queued (cancel-and-resend is the ceiling).
 |---|---|---|
 | claude | **Supported, verified end-to-end** | `claude-agent-acp` ≥ 0.70.0 (the Rust port `claude-acp` mirrors 0.94.0); reports `_meta.steering.supported: true` in `initialize`. One of three plugins implementing `supports_mid_turn_steering()` (claude, codex, omp) |
 | opencode | **Disabled deliberately** | Advertises steering and replies `injected`, but the text never reaches the model (silently swallowed). Re-enable only after a fixed version is verified |
-| agy | Not supported | `agy` stream-json stdin accepts only `user` events (anything else is ignored) and `initialize` does not advertise steering; the daemon queues. No competitor steers agy mid-turn |
+| agy | Not supported | `agy acp` accepts a second `session/prompt` as steering per its changelog, but the plugin does not opt in (unverified in the daemon); the daemon queues |
 | cursor | Not supported | Closed binary, no steering surface; cancelling starts a fresh conversation |
 | codex | **Supported** | The `codex-acp` adapter (npm 2.2.2 and the Rust port alike) answers `_session/steering` with `injected` on a running turn and reports `_meta.steering.supported`; the plugin opts in via `supports_mid_turn_steering()` |
 | omp | **Supported, verified omp 18.12.6 (injected + promptRequired)** | Model re-streams the answer so text can appear duplicated |
@@ -391,32 +391,35 @@ flowchart TD
 send button's `aria-label` reads "Interrupts and steers the running turn" when
 `meta.canSteer` is true.
 
-## 7b. agy stream-json agent
+## 7b. agy native `agy acp`
 
-agy Rich Chat is the `vst-agy-stream-acp` crate, run as the hidden subcommand
-`<current_exe> agy-stream-acp [--model <m>]` of `vst` / `vst-daemon`.
+agy Rich Chat spawns the user's own `agy acp` (stdio; `AGY_BIN` overrides the
+binary; agy ≥ 1.6.1, the plugin's `version_floor`). There is no adapter.
 
-- Invocation: one long-lived `agy --input-format stream-json --output-format
-  stream-json --print= --dangerously-skip-permissions [--conversation <id>]
-  [--model <m>]` per ACP session, run in the cwd of `session/new|load`.
-- Id rule: ACP `sessionId` == `init.conversation_id` == `agentChatId` == stored
-  `acpSessionId`. Reconnect prefers `agentChatId`; both ids are rewritten after
-  any load fallback.
-- Usage is the sum of per-step `agent_response` usage (`result.usage` is
-  conversation-cumulative and is not used).
-- Cancel = SIGINT -> `result{ERROR,"interrupted"}` -> `stopReason cancelled`;
-  the next prompt lazily respawns `--conversation <id>`.
-- Silence of up to ~10 s before the first delta is normal.
-- Tools are auto-approved (same as the terminal launch) and `ask_question` is
-  unsupported; `denied_actions` are surfaced as a trailing note.
-- File-edit diffs: agy's stream events for `write_file`/`edit_file` carry only
-  `Path`, so the agent reads the arguments from agy's own
-  `~/.gemini/antigravity-cli/brain/<conversation_id>/.system_generated/logs/transcript_full.jsonl`
-  (read-only, `src/transcript.rs`). A `write_file` that overwrites an existing
-  file shows as all additions because the stream gives no pre-image; any lookup
-  miss just shows the tool without a diff.
-  An `edit_file` diff covers only the replaced snippet (Target to Replacement) but is numbered with the real file lines: agy's transcript result row (`Made N replacement(s) in <path> starting at line L`) gives the first replacement's line, and since agy replaces ALL occurrences of Target, N>1 yields one diff per located occurrence (only the first when they cannot be located exactly). Without a result row a line is used only when Replacement occurs exactly once in the file, otherwise the card carries no diff. Later-call guard: the file is read only when no other non-read tool call follows that edit in the transcript (and the transcript did not grow during the read); with parallel or later tool calls the file may already hold their changes, so the card shows the first replacement only (its reported line is exact) or, with no result row, no diff. Numbers are therefore never guessed. A `_meta` is honoured only when BOTH `oldStart` and `newStart` are valid. Generic convention for any ACP agent: set `_meta: {"oldStart": n, "newStart": n}` (1-based, both required) on a `Diff`; the daemon (`normalize.rs`) maps it to `ToolDiff.oldStart/newStart` and passes the diff through untrimmed. Agents that send no `_meta` are unaffected.
-- Whether `--model` changes the model in stream-json mode is unverified.
+- Launch: `agy acp --dangerously-skip-permissions` in Auto-approve; Ask is
+  `agy --settings '{"agentMode":"","toolPermission":"strict"}' acp` (the flag
+  precedes the subcommand). Ask is `Supported` with a caveat (see
+  `docs/AGENT-PERMISSIONS.md`): only shell commands ask, file writes and edits
+  do not, and saved allow rules still apply. Switching Ask/Auto respawns.
+- Id rule: ACP `sessionId` == agy conversation id == `agentChatId` == stored
+  `acpSessionId`. `session/load` restores history (replayed as chunks) and keeps
+  context; it needs the same cwd the conversation was created in.
+- System prompt: the vst L1 prompt rides `session/new`/`session/load`
+  `_meta.antigravity.systemPrompt.append` and is stored with the conversation,
+  so a resumed session keeps the prompt it was created with.
+- Model: the saved agy display name (`Gemini Helium (Medium)`) or id goes through
+  `session/set_config_option` `model`, which also sets `thought_level`. An unknown
+  name is refused (`-32602`) and the session stays on agy's default model, with
+  the usual "requested model unavailable" status. The default model is empty
+  (agy's own default).
+- Cancel = `session/cancel` -> `stopReason: cancelled`. One `agy acp` process
+  serves the session's turns; images, audio and PDFs are accepted in prompts.
+- File-edit diffs and tool kinds/titles/locations/rawInput/rawOutput are native
+  (`content: [{type: "diff"}]`); there is no transcript scraping.
+- Usage: `usage_update` plus per-turn `usage`.
+- Generic diff-numbering convention (any ACP agent): `_meta: {"oldStart": n, "newStart": n}` (1-based, both required) on a `Diff`; the daemon (`normalize.rs`) maps it to `ToolDiff.oldStart/newStart` and passes the diff through untrimmed. Agents that send no `_meta` are unaffected.
+- Not carried over from the retired adapter: the `plan` updates synthesized from
+  `update_steps` (no plan tray for agy).
 
 ### Turn timeouts
 
@@ -471,7 +474,7 @@ Every harness's todo list becomes ONE persisted row kind, `plan` (`NormalizedEve
 | claude | The adapter's ACP `plan` update. `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` is set in `acp_meta` `options.env` (`claude.rs`) so SDK sessions get the todo tools (deferred: the model must `ToolSearch` first). `claude_enrich_hook` stamps `parent_tool_use_id` from `Plan.meta` (`claudeCode.parentToolUseId`). Claude re-sends identical snapshots, hence the dedupe below. |
 | codex, omp | The ACP `plan` update, unchanged (omp's empty plan = clear). |
 | opencode | `experimental.todo = true` in `render_config` (`opencode_config.rs`) enables `todowrite`; `AgentPlugin::plan_from_tool(&MergedToolCall)` (default `None`; `opencode_plan.rs`) reads a FINISHED `todowrite` call's `input.todos` (`cancelled` kept). `plan.rs` feeds its own `ToolCallTracker` and ingests the synthesised plan like an ACP one. |
-| agy | The `vst agy-stream-acp` bridge (`vst-agy-stream-acp/src/map.rs`) pushes a standard ACP `plan` for each finished `update_steps` step (`done` -> `completed`, `title` -> `content`, otherwise `pending`/`in_progress`); the `update_steps` tool card stays. |
+| agy | Native `agy acp` sends no ACP `plan` updates: `update_steps` appears only as a tool card (`status` in_progress/done in `args.steps`), so the plan tray stays empty for agy. (The retired adapter synthesized `plan` from `update_steps`.) |
 | cursor | **KNOWN GAP** — no capture, no plan (no `cursor/update_todos` guessing). |
 
 **Persistence.** A plan row is persisted only when its entries (content, status, priority) differ from the last persisted plan of the same scope: top level, or one subagent (`parent_tool_use_id`, deduped per parent, bounded memo). Compare + persist + set run under one `PlanCapture` gate. Entries are capped at 200 (text 2,000 chars). An empty list is a clear and is persisted only while a plan is set.

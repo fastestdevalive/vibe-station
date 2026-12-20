@@ -23,6 +23,7 @@ pub mod lifecycle;
 pub mod meta;
 pub mod model_race;
 pub mod out_of_band;
+pub mod permissions;
 pub mod pids;
 mod plan;
 pub mod queue;
@@ -361,6 +362,7 @@ pub(super) struct Inner {
     pub(super) store_handle: StoreHandle,
     pub(super) broadcaster: Broadcaster,
     pub(super) plugin: Arc<dyn AgentPlugin>,
+    pub(super) permissions: permissions::SessionPermissions,
     /// Immutable configuration
     pub(super) cli: NormalizedEventProvider,
     pub(super) cwd: PathBuf,
@@ -554,6 +556,13 @@ impl JsonAgentSession {
             opts.broadcaster.clone(),
             session_id.clone(),
         );
+        let permissions = permissions::SessionPermissions::new(
+            opts.store_handle.clone(),
+            session_id.clone(),
+            state.worktree.as_ref().map(|w| w.id.clone()),
+            opts.plugin.clone(),
+            opts.broadcaster.clone(),
+        );
         let inner = Inner {
             activity: std::sync::OnceLock::new(),
             account_port: std::sync::OnceLock::new(),
@@ -572,6 +581,7 @@ impl JsonAgentSession {
             store_handle: opts.store_handle,
             broadcaster: opts.broadcaster,
             plugin: opts.plugin,
+            permissions,
             cli: opts.cli,
             cwd,
             data_dir,

@@ -98,6 +98,7 @@ pub async fn run_project_create(opts: ProjectCreateOptions) -> Result<(), (Strin
             prompt: opts.prompt.as_deref().map(to_wire_text),
             use_worktree: if opts.worktree { Some(true) } else { None },
             branch: None,
+            permission_choice: None,
         })
     } else {
         None

@@ -301,6 +301,10 @@ export interface Worktree {
   /** True when LSP features (code navigation, outline) are enabled for this worktree.
    *  Always emitted by the daemon (defaults to false). */
   lspEnabled: boolean;
+  /** Worktree permission choice (defaults to "inherit"). */
+  permissionChoice?: PermissionChoice;
+  /** Set to true in POST /worktrees when clamped by the calling agent. */
+  permissionClamped?: boolean;
 }
 
 /**
@@ -412,6 +416,10 @@ export interface Session {
    *  one). Absent for terminal agents. `name` is a canonical (Claude) tool
    *  name; `detail` is a basename / first command word / MCP server. */
   lastTool?: ToolActivity | null;
+  /** Number of pending approval requests for this session. */
+  pendingApprovals?: number;
+  /** Set to true in POST /sessions when clamped by the calling agent. */
+  permissionClamped?: boolean;
 }
 
 export interface ToolActivity {
@@ -444,6 +452,8 @@ export interface DraftConfig {
    *  absent = the CLI's default/System login. Stamped onto the session at
    *  promotion. */
   accountId?: string;
+  /** Permission choice captured on the draft. */
+  permissionChoice?: PermissionChoice;
 }
 
 /** `POST /sessions/:id/start` success (mirror of `StartDraftResult`). */
@@ -742,6 +752,8 @@ export interface NormalizedEvent {
   taskSignal?: Record<string, unknown>;
   /** `plan` only — the full entry list (empty = cleared). Never rendered; the latest top-level one is `SessionMeta.plan`. */
   planEntries?: PlanEntry[];
+  /** `status` only — permission card answer outcome. */
+  permission?: PermissionOutcomeLine;
 }
 
 /** Background task kinds (mirror of `TaskKind`). `monitor` is reserved. */
@@ -1141,6 +1153,14 @@ export interface SupportedCli {
   accountLink?: AccountLink | null;
   /** Install guidance from the daemon's hint table; present only when `detected` is false. */
   installHint?: DoctorHintDto | null;
+  /** Reason Ask is unsupported on Rich Chat (`json`), or null/absent when supported. */
+  askUnsupportedJson?: string | null;
+  /** Reason Ask is unsupported on Terminal (`tmux`), or null/absent when supported. */
+  askUnsupportedTmux?: string | null;
+  /** What Ask does not cover on Rich Chat when it is supported but partial; absent when complete. */
+  askCaveatJson?: string | null;
+  /** Same for Terminal. */
+  askCaveatTmux?: string | null;
 }
 
 /** Response from GET /api/oobe/state. */
@@ -1806,6 +1826,9 @@ export type WSEvent =
       type: "worktree:updated";
       worktree: Worktree;
     }
+  | ({
+      type: "session:permissions";
+    } & SessionPermissions)
   | {
       type: "worktree:diffstat";
       worktreeId: string;
@@ -2667,6 +2690,8 @@ export interface Settings {
   fileScrollMap?: FileScrollMap;
   /** When true, file/code-change Rich Chat tool entry rows default collapsed. */
   compactToolBlocks?: boolean;
+  /** Global default permission settings. */
+  permissions?: SettingsPermissions;
 }
 
 /** A directory-scanned skill catalog entry from GET /skills (Settings panel only). */
@@ -2871,3 +2896,73 @@ export type ResolveLinkResult =
   | { status: "artifact"; path: string; size: number }
   | { status: "not_found" }
   | { status: "outside" };
+
+// Mirrors rust/vst-types/src/permissions.rs — keep in sync
+export type ToolKind = AcpToolKind;
+
+export type PermissionLevel = "ask" | "auto_approve";
+
+export type PermissionChoice = PermissionLevel | "inherit";
+
+export type PermissionSource = "agent" | "worktree" | "global";
+
+export interface EffectivePermission {
+  level: PermissionLevel;
+  source: PermissionSource;
+}
+
+export type PermissionAnswerChoice = "allow_once" | "allow_kind" | "deny";
+
+export type PermissionPreview =
+  | { type: "command"; command: string }
+  | { type: "diff"; path: string; diff?: string }
+  | { type: "url"; url: string }
+  | { type: "path"; path: string };
+
+export interface PendingPermission {
+  id: string;
+  toolCallId: string;
+  kind: ToolKind | null;
+  title: string;
+  preview: PermissionPreview | null;
+  note: string | null;
+  choices: PermissionAnswerChoice[];
+  createdAt: string;
+}
+
+export interface SessionPermissions {
+  sessionId: string;
+  rev: number;
+  permissionChoice: PermissionChoice;
+  effective: EffectivePermission;
+  cannotAskReason: string | null;
+  /** What Ask does not cover for this agent's harness/channel (Ask supported but partial). */
+  askCaveat?: string | null;
+  allowedKinds: ToolKind[];
+  pending: PendingPermission[];
+  needsRestart?: boolean;
+}
+
+export interface PermissionChangeResult {
+  permissionChoice: PermissionChoice;
+  cannotAsk: number;
+  waiting: number;
+}
+
+export interface PermissionOutcomeLine {
+  choice: PermissionAnswerChoice;
+  kind?: ToolKind;
+  title: string;
+}
+
+export interface SettingsPermissions {
+  default: PermissionLevel;
+}
+
+export interface PatchPermissionBody {
+  permissionChoice: PermissionChoice;
+}
+
+export interface AnswerPermissionBody {
+  choice: PermissionAnswerChoice;
+}

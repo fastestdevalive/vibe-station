@@ -995,6 +995,7 @@ async fn worktree_main_session_uses_cli_default() {
             source_agent_id: None,
             skip_auto_turn: Some(true),
             account_id: None,
+            permission_choice: None,
         })
         .await
         .expect("worktree created");
@@ -1039,6 +1040,7 @@ async fn worktree_create_with_account_sets_main_session_account() {
             source_agent_id: None,
             skip_auto_turn: Some(true),
             account_id: Some(picked.clone()),
+            permission_choice: None,
         })
         .await
         .expect("worktree created");
@@ -1086,6 +1088,7 @@ async fn worktree_create_with_signed_out_default_409() {
             source_agent_id: None,
             skip_auto_turn: Some(true),
             account_id: None,
+            permission_choice: None,
         })
         .await
         .unwrap_err();
@@ -1126,6 +1129,7 @@ async fn new_project_main_session_uses_cli_default() {
                 prompt: Some("hello".into()),
                 use_worktree: Some(false),
                 branch: None,
+                permission_choice: None,
             }),
         })
         .await
@@ -1157,6 +1161,7 @@ async fn new_project_with_signed_out_default_409() {
                 prompt: Some("hello".into()),
                 use_worktree: Some(false),
                 branch: None,
+                permission_choice: None,
             }),
         })
         .await
@@ -1346,6 +1351,7 @@ async fn start_draft_returns_resolved_account() {
             base_branch: None,
             use_tmux: None,
             use_worktree: None,
+            permission_choice: None,
         },
         skip_auto_turn: Some(true),
         review_comment_ids: None,

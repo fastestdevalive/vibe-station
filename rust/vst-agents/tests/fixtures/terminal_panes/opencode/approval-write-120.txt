@@ -1,0 +1,45 @@
+ ! New session                   +
+
+  ┃
+  ┃  RUN_WRITE ASKED_WRITE.txt
+  ┃
+
+     ← Write ASKED_WRITE.txt
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  ┃
+  ┃  △ Permission required
+  ┃    → Edit ASKED_WRITE.txt
+  ┃
+  ┃  1 + hello
+  ┃
+  ┃
+  ┃
+  ┃
+  ┃
+  ┃
+  ┃
+  ┃
+  ┃   Allow once   Always allow   Reject                                 ctrl+f fullscreen  ⇆ select  enter confirm
+  ┃
+

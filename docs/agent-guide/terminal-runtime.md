@@ -48,6 +48,7 @@ The lock is scoped to one `WSConnection`. Two browser tabs legitimately hold two
 - **Stdin buffer only.** Text reaches tmux through a named buffer fed on stdin (`paste_buffer`/`paste_buffer_with`); never write a `/tmp` buffer file.
 - **Exact targets.** Address tmux as `=name:`; a bare `-t name` prefix-matches another session.
 - **Never answer approvals.** `AwaitingApproval`/`Unknown` keep waiting (then fail `timed_out`); the job never sends keys to dismiss a dialog.
+- **Agent `/send` guard.** When an agent caller (`X-Vst-Session`) runs `POST /sessions/:id/send` targeting a Terminal agent on Ask (launched in Ask or resolving to Ask) whose pane currently shows `AwaitingApproval` (via `capture_screen` + `pane_cursor` + `plugin.terminal_readiness()`), the daemon refuses with 409 `AWAITING_APPROVAL` and performs no paste and no Enter. Human sends and Auto-approve targets are unchanged.
 - **The probe lives in the plugin.** `terminal_readiness(pane)` and `terminal_delivery()` are `AgentPlugin` methods (default `Unknown`/`None`); `vst-review` is CLI-agnostic and gets them by injected closure.
 - **Sanitize every body.** `sanitize_paste_text` strips C0/C1/bidi/zero-width, and normalises CR. Delivery rejects sanitized bodies over 32 KiB. Multiline requires `caps.multiline_ok`.
 - **One in flight per session.** Per-session FIFO; the 10-minute timeout starts when a job heads its queue.

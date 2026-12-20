@@ -193,8 +193,7 @@ to refactor it in an unrelated PR.
   `vst-review`; `vst-diffstat` (deps: `vst-git`, `vst-store`, `vst-types` only) sits beside
   `vst-lifecycle`/`vst-ws` and is depended on only by `vst-daemon`;
   `vst-scm` (deps: `vst-types` only) is used by `vst-lifecycle`, `vst-routes`, and `vst-daemon`;
-  `vst-agy-stream-acp` is a leaf crate with no `vst-*` deps, depended on only by
-  `vst-daemon` (hidden `agy-stream-acp` subcommand); `vst-accounts` (deps: `vst-types` only) sits beside
+  `vst-accounts` (deps: `vst-types` only) sits beside
   `vst-store` and is depended on by `vst-routes`/`vst-daemon` — `vst-agents` reaches it ONLY through the
   `AccountPort` trait from `vst-types`; no library crate depends on `vst-routes`/`vst-daemon`. `vst-wallpapers`
   (deps: `vst-types` only) owns the bundled wallpaper catalog, its bounded fetcher and image cache, and is

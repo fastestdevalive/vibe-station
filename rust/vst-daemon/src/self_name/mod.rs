@@ -181,10 +181,14 @@ impl SelfNameHandle {
         match resolve(result, &outcome)? {
             Resolved::Applied(name, updated) => {
                 if let Some(wt) = updated.worktrees.iter().find(|w| w.id == worktree_id) {
-                    let map = serde_json::to_value(vst_routes::worktrees::serialize_worktree(
-                        &updated.id,
-                        wt,
-                    ))
+                    let map = serde_json::to_value(
+                        vst_routes::worktrees::serialize_worktree_with_store(
+                            &self.store,
+                            &updated.id,
+                            wt,
+                        )
+                        .await,
+                    )
                     .ok()
                     .and_then(|v| v.as_object().cloned())
                     .unwrap_or_default();

@@ -302,6 +302,7 @@ async fn test_settings_get_patch_and_validation() {
             default_channel_by_cli: None,
             file_scroll_map: None,
             compact_tool_blocks: None,
+            permissions: None,
         })
         .await
         .unwrap_err();
@@ -326,6 +327,7 @@ async fn test_settings_get_patch_and_validation() {
             default_channel_by_cli: None,
             file_scroll_map: None,
             compact_tool_blocks: None,
+            permissions: None,
         })
         .await
         .unwrap_err();
@@ -370,6 +372,7 @@ async fn test_settings_get_patch_and_validation() {
             default_channel_by_cli: None,
             file_scroll_map: None,
             compact_tool_blocks: None,
+            permissions: None,
         })
         .await
         .unwrap();
@@ -448,6 +451,7 @@ async fn test_settings_theme_markdown_validation_and_broadcast() {
             default_channel_by_cli: None,
             file_scroll_map: None,
             compact_tool_blocks: None,
+            permissions: None,
         })
         .await
         .unwrap_err();
@@ -506,6 +510,7 @@ async fn test_settings_theme_markdown_validation_and_broadcast() {
             default_channel_by_cli: None,
             file_scroll_map: None,
             compact_tool_blocks: None,
+            permissions: None,
         })
         .await
         .unwrap();
@@ -545,6 +550,7 @@ async fn test_settings_theme_markdown_validation_and_broadcast() {
             default_channel_by_cli: None,
             file_scroll_map: None,
             compact_tool_blocks: None,
+            permissions: None,
         })
         .await
         .unwrap();
@@ -588,6 +594,7 @@ async fn test_settings_theme_markdown_validation_and_broadcast() {
             default_channel_by_cli: None,
             file_scroll_map: None,
             compact_tool_blocks: None,
+            permissions: None,
         })
         .await
         .unwrap();
@@ -612,6 +619,7 @@ fn baseline_patch() -> PatchSettingsBody {
         default_channel_by_cli: None,
         file_scroll_map: None,
         compact_tool_blocks: None,
+        permissions: None,
     }
 }
 

@@ -135,6 +135,9 @@ pub enum ServerEvent {
     WorktreeUpdated {
         worktree: serde_json::Map<String, serde_json::Value>,
     },
+    /// A session's permission snapshot changed (`session:permissions`).
+    #[serde(rename = "session:permissions")]
+    SessionPermissions(crate::SessionPermissions),
     /// One worktree's cached diffstat changed (`vst-diffstat`). Broadcast only
     /// on a real change; `rev` is monotonic per worktree.
     #[serde(rename = "worktree:diffstat", rename_all = "camelCase")]

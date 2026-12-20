@@ -3158,19 +3158,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "vst-agy-stream-acp"
-version = "0.0.14-beta"
-dependencies = [
- "agent-client-protocol",
- "anyhow",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "tracing",
-]
-
-[[package]]
 name = "vst-artifacts"
 version = "0.0.14-beta"
 dependencies = [
@@ -3243,7 +3230,6 @@ dependencies = [
  "vst-accounts",
  "vst-activity",
  "vst-agents",
- "vst-agy-stream-acp",
  "vst-artifacts",
  "vst-daemon",
  "vst-diffstat",

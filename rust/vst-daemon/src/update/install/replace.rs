@@ -18,8 +18,8 @@ use super::install_err;
 ///
 /// Today's tarball is `vst` + `claude-acp` + `codex-acp`
 /// (`scripts/package-cli-tarball.sh`). Legacy: `agy-acp` shipped in older releases
-/// (agy Rich Chat is now the `vst agy-stream-acp` subcommand) and `vst-agy` was an
-/// older adapter name.
+/// (agy Rich Chat now speaks the user's own `agy acp`, so no adapter ships) and
+/// `vst-agy` was an older adapter name.
 pub(crate) const KNOWN_NAMES: [&str; 5] = ["agy-acp", "claude-acp", "codex-acp", "vst", "vst-agy"];
 const SMOKE_TIMEOUT: Duration = Duration::from_secs(10);
 

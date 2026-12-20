@@ -68,6 +68,7 @@ pub fn is_stale_needs_you(
 ) -> bool {
     if session.r#type != SessionType::Agent
         || session.lifecycle.state != LifecycleState::WaitingForHuman
+        || session.lifecycle.reason.as_deref() == Some(vst_agents::json_agent_chat::APPROVAL_REASON)
         || session.archived_at.is_some()
     {
         return false;
@@ -285,6 +286,17 @@ mod tests {
     fn archived_is_never_stale() {
         let mut s = session(LifecycleState::WaitingForHuman, "2026-01-01T00:00:00.000Z");
         s.archived_at = Some("2026-01-02T00:00:00.000Z".into());
+        assert!(!is_stale_needs_you(
+            &s,
+            at("2026-01-08T00:00:00Z"),
+            threshold()
+        ));
+    }
+
+    #[test]
+    fn approval_is_never_stale() {
+        let mut s = session(LifecycleState::WaitingForHuman, "2026-01-01T00:00:00.000Z");
+        s.lifecycle.reason = Some(vst_agents::json_agent_chat::APPROVAL_REASON.into());
         assert!(!is_stale_needs_you(
             &s,
             at("2026-01-08T00:00:00Z"),

@@ -1,0 +1,45 @@
+`agent` runs the Grok CLI; `cursor-agent update --channel cursor` switches back
+
+
+  Cursor Agent
+  v2026.12.15-99da7c2
+  Tip: Cursor CLI is now Grok Build! Run `cursor-agent update` to switch.
+
+
+
+
+  → hello wor
+
+
+  Auto
+  /private/tmp/cprobe1 · main
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

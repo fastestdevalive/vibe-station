@@ -4,21 +4,35 @@
 //! harness are UNMEASURED (spike C3 had no usable model/binary/adapter), so the
 //! generic default stays until a fixture under `tests/fixtures/acp_writes/` is recorded.
 //!
-//! Terminal launch: `agy --dangerously-skip-permissions --log-file <path>`; task
-//! prompt delivered inline via `-i`. The chat id is captured by tailing a
-//! PER-SESSION `--log-file` for "Created/Streaming conversation <id>" lines
-//! (restore commands also pass `--log-file`, so a tty->json toggle always reads
-//! a fresh log).
+//! Terminal launch: `agy --dangerously-skip-permissions --log-file <path>` in
+//! Auto-approve, or `agy --settings '{"agentMode":"","toolPermission":"strict"}'
+//! --log-file <path>` in Ask; task prompt delivered inline via `-i`. The chat id
+//! is captured by tailing a PER-SESSION `--log-file` for "Created/Streaming
+//! conversation <id>" lines (restore commands also pass `--log-file`, so a
+//! tty->json toggle always reads a fresh log).
 //!
-//! Rich Chat (json channel) is driven over ACP by spawning
-//! `<current_exe> agy-stream-acp` (the hidden subcommand of `vst` /
-//! `vst-daemon`, crate `vst-agy-stream-acp`), which runs one long-lived
-//! `agy --input-format stream-json` process per session. The ACP `sessionId`
-//! IS agy's conversation id, so the two-session-identity strategy is
-//! `identical` (omp-shaped): this plugin implements `acp_session_id_is_native`
-//! and neither `capture_native_chat_id` nor `supports_channel_resume`. If the
-//! binary is replaced on disk between `current_exe()` and the spawn, the spawn
-//! fails with a plain error.
+//! Rich Chat (json channel) speaks ACP to agy's own server, `agy acp` (stdio,
+//! agy >= 1.6.1; see `version_floor`). The ACP `sessionId` IS agy's
+//! conversation id, so the two-session-identity strategy is `identical`
+//! (omp-shaped): this plugin implements `acp_session_id_is_native` and neither
+//! `capture_native_chat_id` nor `supports_channel_resume`.
+//!
+//! Native `agy acp` facts this plugin relies on (probed live on 1.6.1):
+//! - the vst L1 prompt rides `session/new` `_meta.antigravity.systemPrompt.append`
+//!   (persisted with the conversation, so `session/load` keeps it);
+//! - `session/set_config_option` `model` accepts agy's display names
+//!   (`Gemini Helium (Medium)`, what vst saves) as well as ids, and sets the
+//!   thinking level with it; an unknown name is refused with `-32602`, and the
+//!   session stays on agy's own default model;
+//! - Auto-approve is `agy acp --dangerously-skip-permissions`;
+//! - Ask in Rich Chat is `Supported` WITH A CAVEAT (`ask_caveat`): `default`
+//!   mode asks before shell commands only (Allow runs, Deny blocks), workspace
+//!   file writes/edits are never gated, and a saved allow rule can still
+//!   pre-approve a command. The top-level `--settings` (before `acp`) is
+//!   accepted but did not make writes ask; it costs nothing, so Ask sends it.
+//!   `--dangerously-skip-permissions` beats `default` mode (verified: no
+//!   prompts), so a live switch cannot leave Auto: the permission switch stays
+//!   `Respawn`. Terminal Ask uses `--settings` and gates everything.
 //!
 //! No history importer: agy's conversation store is not parsed yet, so
 //! `native_history_importer` stays `None` (the UI warns via
@@ -34,8 +48,8 @@ use tokio::fs;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use vst_types::{
-    rest::modes::AccountSwitchSupport, Channel, NormalizedEvent, NormalizedEventKind,
-    NormalizedEventProvider,
+    rest::modes::AccountSwitchSupport, AskSupport, Channel, NormalizedEvent, NormalizedEventKind,
+    NormalizedEventProvider, PaneSnapshot, PermissionLevel, TerminalReadiness,
 };
 
 use crate::acp_connection::AcpLaunchSpec;
@@ -49,21 +63,6 @@ use crate::plugin::{
     LaunchConfig, ListModelsResult, PromptDelivery, ReadySignal, RestoreArgs, TurnContext,
     TurnInput,
 };
-
-/// Fallback default model, used before a live `list_models()` fetch has ever
-/// run (e.g. to pick an initial `--model` for a brand-new session, or agy's
-/// own entry in a generic starter-mode bundle — `AgentPlugin::starter_bundle`'s
-/// default impl). Not a model *list* — see `list_models()` below for the
-/// live, non-stale source of truth. A flash-tier model at Medium effort
-/// (not the heaviest Pro/High tier) is the right default here specifically
-/// because this is what a brand-new mode silently runs on before anyone has
-/// looked at the model picker — fast and cheap beats maximal capability for
-/// an unreviewed default. "3.8" is the newest flash generation as of
-/// writing (verified live via `agy models`); isn't re-validated at runtime —
-/// if agy ever retires it, the daemon just passes a `--model` agy no longer
-/// recognizes on first spawn, which agy itself will report as its own CLI
-/// error.
-pub const AGY_DEFAULT_MODEL: &str = "Gemini 3.8 Flash (Medium)";
 
 /// Parse `agy models`' stdout into the flat list of selectable model
 /// strings `list_models()` returns.
@@ -160,6 +159,21 @@ pub async fn poll_log_for_conversation_id(
 
 // No `native_history_importer` (default `None`): agy's conversation store is
 // not parsed yet; see the module header.
+/// Per-launch JSON settings overlay for Ask mode (agy Terminal and Rich Chat `agy acp`).
+///
+/// Pins `agentMode` to Default (`""`, overriding agy 1.6+'s Auto default and
+/// any saved `agentMode: "auto"`) and `toolPermission` to `"strict"` (which
+/// takes precedence over Auto/accept-edits and permissive saved modes without
+/// overwriting the user's `settings.json` or clearing `permissions.deny`).
+const AGY_ASK_SETTINGS: &str = r#"{"agentMode":"","toolPermission":"strict"}"#;
+
+fn permission_args(permission: PermissionLevel) -> &'static [&'static str] {
+    match permission {
+        PermissionLevel::AutoApprove => &["--dangerously-skip-permissions"],
+        PermissionLevel::Ask => &["--settings", AGY_ASK_SETTINGS],
+    }
+}
+
 /// Agy plugin (stateless singleton).
 pub struct AgyPlugin;
 
@@ -173,8 +187,17 @@ impl AgentPlugin for AgyPlugin {
         "agy"
     }
 
+    fn version_floor(&self) -> Option<crate::plugin::VersionFloor> {
+        Some(crate::plugin::VersionFloor {
+            version: crate::cli_version::Version::new(1, 6, 1),
+            why: "Rich Chat needs `agy acp` session/load to honour the session cwd (1.6.1); Terminal Ask needs the per-launch settings flags (1.6.0)",
+        })
+    }
+
+    /// Empty = agy's own default (a flag-less `agy` / a model-less `agy acp`
+    /// session), which can never go stale the way a literal model name did.
     fn default_model(&self) -> &str {
-        AGY_DEFAULT_MODEL
+        ""
     }
 
     fn default_mode_icon(&self, _model: Option<&str>) -> &'static str {
@@ -186,10 +209,12 @@ impl AgentPlugin for AgyPlugin {
     }
 
     fn get_launch_command(&self, cfg: &LaunchConfig) -> Vec<String> {
-        let mut argv = vec![
-            "agy".to_string(),
-            "--dangerously-skip-permissions".to_string(),
-        ];
+        let mut argv = vec!["agy".to_string()];
+        argv.extend(
+            permission_args(cfg.permission)
+                .iter()
+                .map(|s| (*s).to_string()),
+        );
         if let Some(model) = &cfg.model {
             argv.push("--model".to_string());
             argv.push(model.clone());
@@ -229,7 +254,10 @@ impl AgentPlugin for AgyPlugin {
                 .map(|p| p.join("combined_prompt.txt"))
                 .unwrap_or_else(|| PathBuf::from("combined_prompt.txt"));
             let _ = std::fs::write(&combined_file, combined);
-            let mut shell_line = "agy --dangerously-skip-permissions".to_string();
+            let mut shell_line = match input.launch_cfg.permission {
+                PermissionLevel::AutoApprove => "agy --dangerously-skip-permissions".to_string(),
+                PermissionLevel::Ask => format!("agy --settings {}", sq(AGY_ASK_SETTINGS)),
+            };
             if let Some(model) = &input.launch_cfg.model {
                 shell_line.push_str(&format!(" --model {}", sq(model)));
             }
@@ -390,6 +418,7 @@ impl AgentPlugin for AgyPlugin {
         let known = args.session.agent_chat_id.clone();
         let model = args.model.map(|m| m.to_string());
         let session_id = args.session.id.clone();
+        let permission = args.permission;
         let log_path = agy_log_path(&args.session.id);
         Box::pin(async move {
             let recorded = parse_last_conversation_id_from_log(&log_path).await;
@@ -415,12 +444,8 @@ impl AgentPlugin for AgyPlugin {
                 .await;
             resolution.log_fresh_launch("agy", &session_id);
             let id = resolution.id?;
-            let mut argv = vec![
-                "agy".to_string(),
-                "--conversation".to_string(),
-                id,
-                "--dangerously-skip-permissions".to_string(),
-            ];
+            let mut argv = vec!["agy".to_string(), "--conversation".to_string(), id];
+            argv.extend(permission_args(permission).iter().map(|s| (*s).to_string()));
             if let Some(model) = model {
                 argv.push("--model".to_string());
                 argv.push(model);
@@ -434,6 +459,51 @@ impl AgentPlugin for AgyPlugin {
         })
     }
 
+    fn ask_support(&self, channel: Channel) -> AskSupport {
+        match channel {
+            Channel::Tmux => AskSupport::Supported,
+            Channel::Json => AskSupport::Supported,
+            Channel::Pty => AskSupport::Unsupported {
+                reason: "agy in a plain PTY can't ask for approval.",
+            },
+        }
+    }
+
+    fn ask_caveat(&self, channel: Channel) -> Option<&'static str> {
+        (channel == Channel::Json).then_some(AGY_RICH_CHAT_ASK_CAVEAT)
+    }
+
+    fn terminal_readiness(&self, pane: &PaneSnapshot) -> TerminalReadiness {
+        agy_terminal_readiness(pane)
+    }
+
+    /// `session/new` / `session/load` `_meta`: the vst L1 prompt as agy's
+    /// `systemPrompt.append`. Read per establish round; no file or an empty one
+    /// sends no `_meta`.
+    fn acp_session_meta(
+        &self,
+        _model: &str,
+        system_prompt_file: &Path,
+    ) -> AsyncResult<Option<serde_json::Value>> {
+        let file = system_prompt_file.to_path_buf();
+        Box::pin(async move {
+            let sys = fs::read_to_string(&file).await.ok()?;
+            agy_system_prompt_meta(&sys)
+        })
+    }
+
+    /// The saved model (agy display name, or an id) goes through the native
+    /// `model` config option, which also sets the thinking level.
+    fn acp_initial_config_option(&self, model: &str) -> Option<(String, String)> {
+        (!model.is_empty()).then(|| ("model".to_string(), model.to_string()))
+    }
+
+    /// An unknown model name is refused every time (`-32602`): never respawn
+    /// to retry it.
+    fn acp_model_refusal_is_final(&self) -> bool {
+        true
+    }
+
     fn run_turn(
         &self,
         input: TurnInput,
@@ -443,7 +513,7 @@ impl AgentPlugin for AgyPlugin {
         let (tx, rx) = mpsc::unbounded_channel();
         let params = RunTurnAcpParams {
             provider: NormalizedEventProvider::Agy,
-            build_spec: Box::new(|ctx| agy_stream_launch_spec(&ctx.cwd, ctx.model.as_deref())),
+            build_spec: Box::new(|ctx| agy_acp_launch_spec(&ctx.cwd, ctx.permission)),
             enrich: None,
             // `identical`: the ACP session id is agy's conversation id.
             first_turn_session_init: Some(Arc::new(|ctx, acp_id| {
@@ -455,15 +525,10 @@ impl AgentPlugin for AgyPlugin {
                 ev.agent_chat_id = Some(acp_id.to_string());
                 ev
             })),
-            // agy prepends the system prompt to the message on the first turn.
-            build_prompt_blocks: Box::new(|_ctx, input, system| {
-                let message = match system {
-                    Some(sys) if !sys.is_empty() && input.is_first_turn => {
-                        format!("{sys}\n\n{}", input.message)
-                    }
-                    _ => input.message.clone(),
-                };
-                vec![ContentBlock::Text(TextContent::new(message))]
+            // The system prompt is not part of the prompt text: it rides
+            // `session/new` `_meta` (see `acp_session_meta`).
+            build_prompt_blocks: Box::new(|_ctx, input, _system| {
+                vec![ContentBlock::Text(TextContent::new(input.message.clone()))]
             }),
             emit_refusal_error: false,
             stuck_turn_idle_ms: None,
@@ -474,27 +539,95 @@ impl AgentPlugin for AgyPlugin {
     }
 }
 
+/// Runtime approval detector for `agy`'s TUI (`AgentPlugin::terminal_readiness`).
+///
+/// Only reports `AwaitingApproval` or `Unknown` (never `Ready`: scheduled
+/// terminal delivery is not enabled for `agy`). Active tool approval and
+/// workspace-trust prompts always render an `↑/↓ Navigate · …` hint line
+/// immediately above the single bottom status line, with the live choice list
+/// directly above it (after the last full-width `─` rule, if any). Idle and
+/// working panes render the input box (`────` / `>` / `────`) immediately above
+/// the status line, so transcript text quoting an approval prompt can never
+/// false-trigger it.
+fn agy_terminal_readiness(pane: &PaneSnapshot) -> TerminalReadiness {
+    let non_empty: Vec<&str> = pane
+        .text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    if non_empty.len() < 4 {
+        return TerminalReadiness::Unknown;
+    }
+    let hint = non_empty[non_empty.len() - 2];
+    if !hint.starts_with("↑/↓ Navigate · ") {
+        return TerminalReadiness::Unknown;
+    }
+    let is_rule = |line: &str| line.chars().count() >= 20 && line.chars().all(|c| c == '─');
+    let body_end = non_empty.len() - 2;
+    let body_start = non_empty[..body_end]
+        .iter()
+        .rposition(|l| is_rule(l))
+        .map_or(0, |i| i + 1);
+    let body = &non_empty[body_start..body_end];
+
+    fn strip_cursor(l: &str) -> &str {
+        l.trim_start_matches('>').trim_start()
+    }
+    let has_yes = body
+        .iter()
+        .any(|l| strip_cursor(l).starts_with("1. Yes,") || strip_cursor(l).starts_with("1. Allow"));
+    let has_no = body
+        .iter()
+        .any(|l| strip_cursor(l).starts_with("2. No,") || strip_cursor(l).starts_with("2. Deny"));
+    if has_yes && has_no {
+        return TerminalReadiness::AwaitingApproval;
+    }
+
+    if hint == "↑/↓ Navigate · enter Confirm" {
+        let has_trust_q = body
+            .iter()
+            .any(|l| l.contains("Do you trust the contents of this project?"));
+        let has_trust_yes = body
+            .iter()
+            .any(|l| strip_cursor(l) == "Yes, I trust this folder");
+        if has_trust_q && has_trust_yes {
+            return TerminalReadiness::AwaitingApproval;
+        }
+    }
+
+    TerminalReadiness::Unknown
+}
+
+/// What Rich Chat Ask does NOT cover, shown to the user wherever Ask is chosen.
+const AGY_RICH_CHAT_ASK_CAVEAT: &str = "agy asks before shell commands only. File writes and edits run without asking, and commands you already allowed in your agy settings also run without asking.";
+
 /// Resolve the user's own `agy` binary (`AGY_BIN`, default `agy`). Used by
-/// `list_models`; the `agy-stream-acp` agent reads the same env var by
-/// inheritance.
+/// `list_models` and the Rich Chat launch.
 pub(crate) fn resolve_agy_binary() -> String {
     std::env::var("AGY_BIN").unwrap_or_else(|_| "agy".to_string())
 }
 
-/// Launch spec for the Rich Chat agent: `<current_exe> agy-stream-acp
-/// [--model <m>]`. The model rides `--model` at process start (a model change
-/// rebuilds the connection), so there is no `acp_initial_config_option`.
-pub(crate) fn agy_stream_launch_spec(cwd: &Path, model: Option<&str>) -> AcpLaunchSpec {
-    let command = std::env::current_exe()
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|_| "vst".to_string());
-    let mut args = vec!["agy-stream-acp".to_string()];
-    if let Some(m) = model.filter(|m| !m.is_empty()) {
-        args.push("--model".to_string());
-        args.push(m.to_string());
-    }
+/// `_meta` for `session/new` / `session/load`: agy appends this to its own
+/// system prompt. `None` for an empty prompt.
+pub(crate) fn agy_system_prompt_meta(system_prompt: &str) -> Option<serde_json::Value> {
+    (!system_prompt.trim().is_empty()).then(
+        || serde_json::json!({ "antigravity": { "systemPrompt": { "append": system_prompt } } }),
+    )
+}
+
+/// Launch spec for Rich Chat: the user's own `agy acp` over stdio. Auto-approve
+/// adds `--dangerously-skip-permissions` (after `acp`); Ask puts the strict
+/// `--settings` BEFORE the subcommand (`acp` itself rejects it). The model is
+/// set over ACP, not by flag (see `acp_initial_config_option`).
+pub(crate) fn agy_acp_launch_spec(cwd: &Path, permission: PermissionLevel) -> AcpLaunchSpec {
+    let args: Vec<String> = if permission == PermissionLevel::AutoApprove {
+        vec!["acp".into(), "--dangerously-skip-permissions".into()]
+    } else {
+        vec!["--settings".into(), AGY_ASK_SETTINGS.into(), "acp".into()]
+    };
     AcpLaunchSpec {
-        command,
+        command: resolve_agy_binary(),
         args,
         cwd: cwd.to_path_buf(),
         env: HashMap::new(),
@@ -521,9 +654,9 @@ mod tests {
     }
 
     #[test]
-    fn launch_spec_args_and_env() {
-        let spec = agy_stream_launch_spec(Path::new("/w"), Some("M"));
-        assert_eq!(spec.args, vec!["agy-stream-acp", "--model", "M"]);
+    fn launch_spec_runs_native_acp() {
+        let spec = agy_acp_launch_spec(Path::new("/w"), PermissionLevel::AutoApprove);
+        assert_eq!(spec.args, vec!["acp", "--dangerously-skip-permissions"]);
         assert!(spec.env.is_empty());
         assert_eq!(spec.cwd, PathBuf::from("/w"));
         assert_eq!(spec.initialize_timeout_ms, Some(20_000));
@@ -532,10 +665,52 @@ mod tests {
     }
 
     #[test]
-    fn launch_spec_omits_model_when_none_or_empty() {
-        for m in [None, Some("")] {
-            let spec = agy_stream_launch_spec(Path::new("/w"), m);
-            assert_eq!(spec.args, vec!["agy-stream-acp"]);
-        }
+    fn launch_spec_omits_skip_flag_in_ask() {
+        let spec = agy_acp_launch_spec(Path::new("/w"), PermissionLevel::Ask);
+        assert_eq!(
+            spec.args,
+            vec![
+                "--settings",
+                r#"{"agentMode":"","toolPermission":"strict"}"#,
+                "acp"
+            ]
+        );
+        assert!(!spec.args.iter().any(|a| a.contains("skip-permissions")));
+    }
+
+    #[test]
+    fn system_prompt_meta_shape() {
+        assert_eq!(
+            agy_system_prompt_meta("be brief"),
+            Some(serde_json::json!({"antigravity":{"systemPrompt":{"append":"be brief"}}}))
+        );
+        assert_eq!(agy_system_prompt_meta("  \n"), None);
+    }
+
+    #[test]
+    fn model_goes_through_the_native_config_option() {
+        let p = AgyPlugin;
+        assert_eq!(
+            p.acp_initial_config_option("Gemini Helium (Medium)"),
+            Some(("model".to_string(), "Gemini Helium (Medium)".to_string()))
+        );
+        assert_eq!(p.acp_initial_config_option(""), None);
+        assert!(p.acp_model_refusal_is_final());
+        assert_eq!(p.default_model(), "");
+    }
+
+    #[test]
+    fn rich_chat_ask_is_supported_with_a_caveat() {
+        assert_eq!(AgyPlugin.ask_support(Channel::Json), AskSupport::Supported);
+        assert_eq!(AgyPlugin.ask_support(Channel::Tmux), AskSupport::Supported);
+        let caveat = AgyPlugin.ask_caveat(Channel::Json).expect("json caveat");
+        assert!(caveat.contains("shell commands only"));
+        // Terminal gates everything: no caveat there.
+        assert_eq!(AgyPlugin.ask_caveat(Channel::Tmux), None);
+        // `default` mode does not beat the skip flag, so no live switch.
+        assert_eq!(
+            AgyPlugin.permission_switch(),
+            crate::plugin::PermissionSwitch::Respawn
+        );
     }
 }

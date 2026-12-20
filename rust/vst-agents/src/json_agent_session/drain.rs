@@ -353,6 +353,21 @@ impl JsonAgentSession {
             }))
         };
 
+        let worktree_id = worktree.as_ref().map(|w| w.id.clone());
+        // Fail closed: if the level can't be resolved or can't be honoured, build
+        // Ask flags. `get_or_create_connection` re-resolves and refuses to
+        // spawn in that case, so this value never reaches a running agent as
+        // Auto by accident.
+        let permission = crate::permissions::resolve_launch_level(
+            &self.0.store_handle,
+            &self.0.session_id,
+            worktree_id.as_deref(),
+            self.0.plugin.ask_support(vst_types::Channel::Json),
+            crate::permissions::LaunchKind::Relaunch,
+        )
+        .await
+        .unwrap_or(vst_types::PermissionLevel::Ask);
+
         let ctx = TurnContext {
             cwd: self.0.cwd.clone(),
             project,
@@ -370,6 +385,7 @@ impl JsonAgentSession {
             on_spawn,
             on_prompt_dispatched,
             get_acp_connection,
+            permission,
         };
 
         // Drive the turn.

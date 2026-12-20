@@ -422,7 +422,9 @@ fn spawn_subagent_notify_listener(
                         .as_deref()
                         .is_some_and(vst_agents::json_agent_chat::is_silent_state_reason)
                     {
-                        last_states.insert(session_id, state);
+                        if reason.as_deref() != Some(vst_agents::json_agent_chat::APPROVAL_REASON) {
+                            last_states.insert(session_id, state);
+                        }
                         continue;
                     }
                     let prev = last_states
@@ -699,7 +701,11 @@ pub fn build_state(opts: BuildServerOptions) -> AppState {
     let mode_routes = ModeRoutes::new(opts.store.clone(), opts.broadcaster.clone())
         .with_model_catalog(model_catalog)
         .with_paths(opts.paths.clone());
-    let settings_routes = SettingsRoutes::new(opts.paths.clone(), opts.broadcaster.clone());
+    let settings_routes = SettingsRoutes::with_store(
+        opts.paths.clone(),
+        opts.broadcaster.clone(),
+        opts.store.clone(),
+    );
     let oobe_routes = OobeRoutes::new(
         mode_routes.clone(),
         settings_routes.clone(),
@@ -1006,6 +1012,10 @@ pub fn router_from_state(state: AppState) -> Router {
             patch(handle_patch_worktree_lsp_enabled),
         )
         .route("/worktrees/:id/rename", patch(handle_worktree_rename))
+        .route(
+            "/worktrees/:id/permissions",
+            patch(handle_patch_worktree_permissions),
+        )
         .route("/worktrees/:id/reorder", patch(handle_worktree_reorder))
         .route("/projects/:id/worktree-order", put(handle_worktree_order))
         .route("/worktrees/:id/done", post(handle_worktree_done))
@@ -1151,6 +1161,22 @@ pub fn router_from_state(state: AppState) -> Router {
             get(transcript_search_route::handle_search_session_transcript),
         )
         .route("/sessions/:id/meta", get(handle_get_session_meta))
+        .route(
+            "/sessions/:id/permissions",
+            get(handle_get_session_permissions).patch(handle_patch_session_permissions),
+        )
+        .route(
+            "/sessions/:id/permissions/requests/:requestId/answer",
+            post(handle_answer_session_permission),
+        )
+        .route(
+            "/sessions/:id/permissions/allowed/:kind",
+            delete(handle_delete_session_allowed_kind),
+        )
+        .route(
+            "/sessions/:id/permissions/restart",
+            post(handle_restart_session_permissions),
+        )
         .route(
             "/sessions/:id/tasks/:taskId/output",
             get(tasks_route::handle_get_task_output),
@@ -2245,11 +2271,12 @@ async fn handle_create_project(
 
 async fn handle_create_new_project(
     State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
     Json(body): Json<CreateNewProjectBody>,
 ) -> Result<Json<CreateNewProjectResult>, (StatusCode, Json<serde_json::Value>)> {
     state
         .project_routes
-        .create_new_project(body)
+        .create_new_project_with_caller(body, caller_session_id(&headers))
         .await
         .map(Json)
         .map_err(project_err_to_response)
@@ -2631,6 +2658,10 @@ fn project_err_to_response(err: ProjectRouteError) -> (StatusCode, Json<serde_js
             Json(serde_json::json!({ "error": "GIT_INIT_FAILED", "message": m })),
         ),
         ProjectRouteError::Account(problem) => account_problem_response(&problem),
+        ProjectRouteError::AskUnsupported(m) => (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({ "error": m, "code": "PERMISSION_ASK_UNSUPPORTED" })),
+        ),
     }
 }
 
@@ -2655,11 +2686,12 @@ async fn handle_list_worktrees(
 
 async fn handle_create_worktree(
     State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
     Json(body): Json<CreateWorktreeBody>,
 ) -> Result<Json<Worktree>, (StatusCode, Json<serde_json::Value>)> {
     state
         .worktree_routes
-        .create_worktree(body)
+        .create_worktree_with_caller(body, caller_session_id(&headers))
         .await
         .map(Json)
         .map_err(worktree_err_to_response)
@@ -3539,6 +3571,10 @@ fn worktree_err_to_response(err: WorktreeRouteError) -> (StatusCode, Json<serde_
             Json(serde_json::json!({ "error": m })),
         ),
         WorktreeRouteError::Account(problem) => account_problem_response(&problem),
+        WorktreeRouteError::AskUnsupported(m) => (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({ "error": m, "code": "PERMISSION_ASK_UNSUPPORTED" })),
+        ),
         WorktreeRouteError::Internal(m) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": m })),
@@ -3613,11 +3649,12 @@ async fn handle_session_output(
 
 async fn handle_create_session(
     State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
     Json(body): Json<serde_json::Value>,
 ) -> Result<Json<SessionOrDraft>, (StatusCode, Json<serde_json::Value>)> {
     state
         .session_routes
-        .create_session(&body)
+        .create_session_with_caller(&body, caller_session_id(&headers))
         .await
         .map(Json)
         .map_err(|e| match e {
@@ -3630,6 +3667,10 @@ async fn handle_create_session(
                 Json(serde_json::json!({ "error": m })),
             ),
             CreateError::Account(problem) => account_problem_response(&problem),
+            CreateError::AskUnsupported(m) => (
+                StatusCode::CONFLICT,
+                Json(serde_json::json!({ "error": m, "code": "PERMISSION_ASK_UNSUPPORTED" })),
+            ),
             CreateError::Internal(m) => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(serde_json::json!({ "error": m })),
@@ -3700,12 +3741,13 @@ async fn handle_patch_session_draft(
 
 async fn handle_start_session(
     State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
     axum::extract::Path(id): axum::extract::Path<String>,
     Json(body): Json<StartDraftBody>,
 ) -> Result<Json<StartDraftResult>, (StatusCode, Json<serde_json::Value>)> {
     state
         .session_routes
-        .start_session(&id, &body)
+        .start_session_with_caller(&id, &body, caller_session_id(&headers))
         .await
         .map(Json)
         .map_err(|e| match e {
@@ -3733,6 +3775,10 @@ async fn handle_start_session(
                 )
             }
             StartError::Account(problem) => account_problem_response(&problem),
+            StartError::AskUnsupported(m) => (
+                StatusCode::CONFLICT,
+                Json(serde_json::json!({ "error": m, "code": "PERMISSION_ASK_UNSUPPORTED" })),
+            ),
             StartError::Internal(m) => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(serde_json::json!({ "error": m })),
@@ -3856,6 +3902,10 @@ async fn handle_resume_session(
                 Json(serde_json::json!({ "error": m })),
             ),
             ResumeError::Account(problem) => account_problem_response(&problem),
+            ResumeError::AskUnsupported(m) => (
+                StatusCode::CONFLICT,
+                Json(serde_json::json!({ "error": m, "code": "PERMISSION_ASK_UNSUPPORTED" })),
+            ),
             ResumeError::Internal(m) => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(serde_json::json!({ "error": m })),
@@ -3865,6 +3915,7 @@ async fn handle_resume_session(
 
 async fn handle_reset_session(
     State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
     axum::extract::Path(id): axum::extract::Path<String>,
     Json(raw): Json<serde_json::Value>,
 ) -> Result<Json<vst_types::rest::sessions::ResetResult>, (StatusCode, Json<serde_json::Value>)> {
@@ -3876,16 +3927,30 @@ async fn handle_reset_session(
             Json(serde_json::json!({ "error": format!("Validation error: {e}") })),
         )
     })?;
+    state
+        .session_routes
+        .guard_agent_caller(caller_session_id(&headers), &id)
+        .await
+        .map_err(chat_err_to_response)?;
     // Run the body in its own task and await the JoinHandle (plan Decision 7):
     // stop-first can kill the caller's own `vst` CLI (self-restart), and a
     // dropped HTTP connection must not abort a reset mid-way.
     let routes = state.session_routes.clone();
-    let join = tokio::spawn(async move { routes.reset_session(&id, &body).await });
+    let caller = caller_session_id(&headers).map(str::to_string);
+    let join = tokio::spawn(async move {
+        routes
+            .reset_session_with_caller(&id, &body, caller.as_deref())
+            .await
+    });
     let result = match join.await {
         Ok(result) => result,
         Err(e) => Err(ResetError::Internal(format!("reset task failed: {e}"))),
     };
     result.map(Json).map_err(|e| match e {
+        ResetError::PermissionAgentCaller(m) => (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": m, "code": "PERMISSION_AGENT_CALLER" })),
+        ),
         ResetError::NotFound(m) => (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({ "error": m })),
@@ -3944,6 +4009,18 @@ async fn handle_reset_session(
             StatusCode::CONFLICT,
             Json(serde_json::json!({ "error": m, "code": "handover_failed" })),
         ),
+        ResetError::AskUnsupported(m) => (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({ "error": m, "code": "PERMISSION_ASK_UNSUPPORTED" })),
+        ),
+        ResetError::SessionBusy(m) => (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({ "error": m, "code": "SESSION_BUSY" })),
+        ),
+        ResetError::AwaitingApproval(m) => (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({ "error": m, "code": "AWAITING_APPROVAL" })),
+        ),
         ResetError::Internal(m) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": m })),
@@ -3976,8 +4053,14 @@ async fn handle_cancel_reset(
 
 async fn handle_handoff_session(
     State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Result<Json<HandoffResult>, (StatusCode, Json<serde_json::Value>)> {
+    state
+        .session_routes
+        .guard_agent_caller(caller_session_id(&headers), &id)
+        .await
+        .map_err(chat_err_to_response)?;
     state
         .session_routes
         .handoff_session(&id)
@@ -4001,12 +4084,13 @@ async fn handle_handoff_session(
 
 async fn handle_send_session(
     State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
     axum::extract::Path(id): axum::extract::Path<String>,
     Json(body): Json<InputBody>,
 ) -> Result<Json<OkResult>, (StatusCode, Json<serde_json::Value>)> {
     state
         .session_routes
-        .send_session(&id, body)
+        .send_session_with_caller(&id, body, caller_session_id(&headers))
         .await
         .map(|res| Json(OkResult { ok: res.ok }))
         .map_err(chat_err_to_response)
@@ -4014,12 +4098,13 @@ async fn handle_send_session(
 
 async fn handle_chat_session(
     State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
     axum::extract::Path(id): axum::extract::Path<String>,
     Json(body): Json<ChatBody>,
 ) -> Result<(StatusCode, Json<EnqueueChatResult>), (StatusCode, Json<serde_json::Value>)> {
     state
         .session_routes
-        .chat_session_outcome(&id, body)
+        .chat_session_outcome_with_caller(&id, body, caller_session_id(&headers))
         .await
         .map(|o| {
             // A duplicate `clientMessageId` is not a new acceptance: 200.
@@ -4047,8 +4132,14 @@ async fn handle_dismiss_notice(
 
 async fn handle_promote_notice(
     State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Result<StatusCode, (StatusCode, Json<serde_json::Value>)> {
+    state
+        .session_routes
+        .guard_agent_caller(caller_session_id(&headers), &id)
+        .await
+        .map_err(chat_err_to_response)?;
     state
         .session_routes
         .promote_notice(&id)
@@ -4095,8 +4186,14 @@ async fn handle_cancel_queued_turn(
 
 async fn handle_edit_queued_turn(
     State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
     axum::extract::Path((id, turn_id)): axum::extract::Path<(String, String)>,
 ) -> Result<Json<EditQueuedResult>, (StatusCode, Json<serde_json::Value>)> {
+    state
+        .session_routes
+        .guard_agent_caller(caller_session_id(&headers), &id)
+        .await
+        .map_err(chat_err_to_response)?;
     state
         .session_routes
         .edit_queued_turn(&id, &turn_id)
@@ -4107,9 +4204,15 @@ async fn handle_edit_queued_turn(
 
 async fn handle_resubmit_queued_turn(
     State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
     axum::extract::Path((id, turn_id)): axum::extract::Path<(String, String)>,
     Json(body): Json<ResubmitBody>,
 ) -> Result<Json<TurnActionResult>, (StatusCode, Json<serde_json::Value>)> {
+    state
+        .session_routes
+        .guard_agent_caller(caller_session_id(&headers), &id)
+        .await
+        .map_err(chat_err_to_response)?;
     state
         .session_routes
         .resubmit_queued_turn(&id, &turn_id, body)
@@ -4120,8 +4223,14 @@ async fn handle_resubmit_queued_turn(
 
 async fn handle_promote_queued_turn(
     State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
     axum::extract::Path((id, turn_id)): axum::extract::Path<(String, String)>,
 ) -> Result<Json<TurnActionResult>, (StatusCode, Json<serde_json::Value>)> {
+    state
+        .session_routes
+        .guard_agent_caller(caller_session_id(&headers), &id)
+        .await
+        .map_err(chat_err_to_response)?;
     state
         .session_routes
         .promote_queued_turn(&id, &turn_id)
@@ -4183,6 +4292,18 @@ async fn handle_patch_session_channel(
                 Json(serde_json::json!({ "error": "NOT_IDLE" })),
             ),
             ChannelError::Account(problem) => account_problem_response(&problem),
+            ChannelError::AskUnsupported(m) => (
+                StatusCode::CONFLICT,
+                Json(serde_json::json!({ "error": m, "code": "PERMISSION_ASK_UNSUPPORTED" })),
+            ),
+            ChannelError::SessionBusy(m) => (
+                StatusCode::CONFLICT,
+                Json(serde_json::json!({ "error": m, "code": "SESSION_BUSY" })),
+            ),
+            ChannelError::AwaitingApproval(m) => (
+                StatusCode::CONFLICT,
+                Json(serde_json::json!({ "error": m, "code": "AWAITING_APPROVAL" })),
+            ),
             ChannelError::Internal(m) => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(serde_json::json!({ "error": m })),
@@ -4249,6 +4370,137 @@ async fn handle_get_session_transcript(
         })
 }
 
+pub(crate) fn caller_session_id(headers: &axum::http::HeaderMap) -> Option<&str> {
+    headers
+        .get("x-vst-session")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn permission_err_to_response(
+    err: vst_routes::permission_routes::PermissionRouteError,
+) -> (StatusCode, Json<serde_json::Value>) {
+    use vst_routes::permission_routes::PermissionRouteError;
+    match err {
+        PermissionRouteError::NotFound(m) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": m })),
+        ),
+        PermissionRouteError::AskUnsupported(m) => (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({ "error": m, "code": "PERMISSION_ASK_UNSUPPORTED" })),
+        ),
+        PermissionRouteError::AlreadyAnswered(m) => (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({ "error": m, "code": "PERMISSION_ALREADY_ANSWERED" })),
+        ),
+        PermissionRouteError::ChoiceNotOffered(m) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(serde_json::json!({ "error": m, "code": "PERMISSION_CHOICE_NOT_OFFERED" })),
+        ),
+        PermissionRouteError::AgentCaller(m) => (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": m, "code": "PERMISSION_AGENT_CALLER" })),
+        ),
+        PermissionRouteError::SessionBusy(m) => (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({ "error": m, "code": "SESSION_BUSY" })),
+        ),
+        PermissionRouteError::AwaitingApproval(m) => (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({ "error": m, "code": "AWAITING_APPROVAL" })),
+        ),
+        PermissionRouteError::Validation(m) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(serde_json::json!({ "error": m })),
+        ),
+        PermissionRouteError::Internal(m) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": m })),
+        ),
+    }
+}
+
+async fn handle_restart_session_permissions(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Result<Json<vst_types::SessionPermissions>, (StatusCode, Json<serde_json::Value>)> {
+    state
+        .session_routes
+        .restart_terminal_permissions(&id, caller_session_id(&headers))
+        .await
+        .map(Json)
+        .map_err(permission_err_to_response)
+}
+
+async fn handle_get_session_permissions(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Result<Json<vst_types::SessionPermissions>, (StatusCode, Json<serde_json::Value>)> {
+    state
+        .session_routes
+        .get_session_permissions(&id)
+        .await
+        .map(Json)
+        .map_err(permission_err_to_response)
+}
+
+async fn handle_patch_session_permissions(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    Json(body): Json<vst_types::PatchPermissionBody>,
+) -> Result<Json<vst_types::SessionPermissions>, (StatusCode, Json<serde_json::Value>)> {
+    state
+        .session_routes
+        .patch_session_permissions(&id, body.permission_choice, caller_session_id(&headers))
+        .await
+        .map(Json)
+        .map_err(permission_err_to_response)
+}
+
+async fn handle_answer_session_permission(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    axum::extract::Path((id, request_id)): axum::extract::Path<(String, String)>,
+    Json(body): Json<vst_types::AnswerPermissionBody>,
+) -> Result<Json<vst_types::SessionPermissions>, (StatusCode, Json<serde_json::Value>)> {
+    state
+        .session_routes
+        .answer_session_permission(&id, &request_id, body.choice, caller_session_id(&headers))
+        .await
+        .map(Json)
+        .map_err(permission_err_to_response)
+}
+
+async fn handle_delete_session_allowed_kind(
+    State(state): State<AppState>,
+    axum::extract::Path((id, kind)): axum::extract::Path<(String, String)>,
+) -> Result<Json<vst_types::SessionPermissions>, (StatusCode, Json<serde_json::Value>)> {
+    state
+        .session_routes
+        .delete_session_allowed_kind(&id, &kind)
+        .await
+        .map(Json)
+        .map_err(permission_err_to_response)
+}
+
+async fn handle_patch_worktree_permissions(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    Json(body): Json<vst_types::PatchPermissionBody>,
+) -> Result<Json<vst_types::PermissionChangeResult>, (StatusCode, Json<serde_json::Value>)> {
+    state
+        .session_routes
+        .patch_worktree_permissions(&id, body.permission_choice, caller_session_id(&headers))
+        .await
+        .map(Json)
+        .map_err(permission_err_to_response)
+}
+
 async fn handle_get_session_meta(
     State(state): State<AppState>,
     axum::extract::Path(id): axum::extract::Path<String>,
@@ -4278,6 +4530,7 @@ async fn handle_get_session_meta(
 
 async fn handle_schedule_create(
     State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
     axum::extract::Path(id): axum::extract::Path<String>,
     Json(body): Json<CreateScheduledMessageBody>,
 ) -> Result<
@@ -4287,6 +4540,11 @@ async fn handle_schedule_create(
     ),
     (StatusCode, Json<serde_json::Value>),
 > {
+    state
+        .session_routes
+        .guard_agent_caller(caller_session_id(&headers), &id)
+        .await
+        .map_err(chat_err_to_response)?;
     state
         .session_routes
         .schedule_create(&id, body)
@@ -4324,9 +4582,15 @@ async fn handle_schedule_cancel(
 
 async fn handle_schedule_edit(
     State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
     axum::extract::Path((id, msg_id)): axum::extract::Path<(String, String)>,
     Json(body): Json<EditScheduledMessageBody>,
 ) -> Result<Json<OkResult>, (StatusCode, Json<serde_json::Value>)> {
+    state
+        .session_routes
+        .guard_agent_caller(caller_session_id(&headers), &id)
+        .await
+        .map_err(chat_err_to_response)?;
     state
         .session_routes
         .schedule_edit(&id, &msg_id, body)
@@ -4337,8 +4601,14 @@ async fn handle_schedule_edit(
 
 async fn handle_schedule_retry(
     State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
     axum::extract::Path((id, msg_id)): axum::extract::Path<(String, String)>,
 ) -> Result<Json<OkResult>, (StatusCode, Json<serde_json::Value>)> {
+    state
+        .session_routes
+        .guard_agent_caller(caller_session_id(&headers), &id)
+        .await
+        .map_err(chat_err_to_response)?;
     state
         .session_routes
         .schedule_retry(&id, &msg_id)
@@ -4361,8 +4631,14 @@ async fn handle_schedule_dismiss(
 
 async fn handle_schedule_send_now(
     State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
     axum::extract::Path((id, msg_id)): axum::extract::Path<(String, String)>,
 ) -> Result<Json<OkResult>, (StatusCode, Json<serde_json::Value>)> {
+    state
+        .session_routes
+        .guard_agent_caller(caller_session_id(&headers), &id)
+        .await
+        .map_err(chat_err_to_response)?;
     state
         .session_routes
         .schedule_send_now(&id, &msg_id)
@@ -4373,7 +4649,7 @@ async fn handle_schedule_send_now(
 
 /// Every chat/schedule error ships as `{ error, code }` (`code` is the stable
 /// SCREAMING_SNAKE name of the variant) so the UI never string-matches.
-fn chat_err_to_response(err: ChatRouteError) -> (StatusCode, Json<serde_json::Value>) {
+pub(crate) fn chat_err_to_response(err: ChatRouteError) -> (StatusCode, Json<serde_json::Value>) {
     let code = err.code();
     // Review refusals share the comments routes' mapping and body shape.
     if let ChatRouteError::Review(e) = &err {
@@ -4397,7 +4673,10 @@ fn chat_err_to_response(err: ChatRouteError) -> (StatusCode, Json<serde_json::Va
         ChatRouteError::NotRunning(m)
         | ChatRouteError::NoActiveTurn(m)
         | ChatRouteError::Done(m)
-        | ChatRouteError::AlreadyDelivering(m) => (StatusCode::CONFLICT, m),
+        | ChatRouteError::AlreadyDelivering(m)
+        | ChatRouteError::SessionBusy(m)
+        | ChatRouteError::AwaitingApproval(m) => (StatusCode::CONFLICT, m),
+        ChatRouteError::PermissionAgentCaller(m) => (StatusCode::FORBIDDEN, m),
         ChatRouteError::TurnNotFound(m)
         | ChatRouteError::NotEditing(m)
         | ChatRouteError::TurnNotQueued(m) => (StatusCode::NOT_FOUND, m),
@@ -4768,13 +5047,14 @@ async fn handle_get_settings(State(state): State<AppState>) -> Json<Settings> {
 
 async fn handle_patch_settings(
     State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
     Json(body): Json<PatchSettingsBody>,
 ) -> Result<Json<PatchSettingsResult>, (StatusCode, Json<serde_json::Value>)> {
-    state
+    let perms_req = body.permissions;
+    let mut res = state
         .settings_routes
-        .patch_settings(body)
+        .patch_settings_with_caller(body, caller_session_id(&headers))
         .await
-        .map(Json)
         .map_err(|e| match e {
             SettingsRouteError::DefaultProjectsDirNotAbsolute
             | SettingsRouteError::SkillPathsNotAbsolute
@@ -4783,11 +5063,34 @@ async fn handle_patch_settings(
                 StatusCode::BAD_REQUEST,
                 Json(serde_json::json!({ "error": e.to_string() })),
             ),
+            SettingsRouteError::AgentCaller => (
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({
+                    "error": e.to_string(),
+                    "code": e.error_code()
+                })),
+            ),
             SettingsRouteError::Internal(m) => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(serde_json::json!({ "error": m })),
             ),
-        })
+        })?;
+    if let Some(perms) = perms_req {
+        let (cannot_ask, waiting) = state
+            .session_routes
+            .broadcast_permission_impact(None)
+            .await
+            .map_err(permission_err_to_response)?;
+        res.permissions = Some(vst_types::PermissionChangeResult {
+            permission_choice: match perms.default {
+                vst_types::PermissionLevel::Ask => vst_types::PermissionChoice::Ask,
+                vst_types::PermissionLevel::AutoApprove => vst_types::PermissionChoice::AutoApprove,
+            },
+            cannot_ask,
+            waiting,
+        });
+    }
+    Ok(Json(res))
 }
 
 // ── Skills ────────────────────────────────────────────────────────────────

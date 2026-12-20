@@ -29,7 +29,6 @@ vst-ws = { workspace = true }
 vst-routes = { workspace = true }
 vst-diffstat = { workspace = true }
 vst-lsp = { workspace = true }
-vst-agy-stream-acp = { workspace = true }
 vst-artifacts = { workspace = true }
 vst-fswatch = { workspace = true }
 vst-wallpapers = { workspace = true }

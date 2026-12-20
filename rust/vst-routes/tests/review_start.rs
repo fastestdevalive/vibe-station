@@ -333,6 +333,7 @@ fn config(channel: Channel, mode: &str, entry: DraftEntryPoint) -> DraftConfig {
         base_branch: None,
         use_tmux: None,
         use_worktree: Some(false),
+        permission_choice: None,
     }
 }
 

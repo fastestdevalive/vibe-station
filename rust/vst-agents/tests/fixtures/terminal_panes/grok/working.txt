@@ -1,0 +1,40 @@
+
+  /p/v/f/7/3/T/probe-grok-tui2-q6ououu7                                                      1.3k / 256k │ [Dashboard]
+
+
+     ❯ Run the shell command: echo tui_denied > tui_denied.txt                                               6:32 AM
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+   ⠸ Waiting for response… 1.6s                                                                     1.6s ⇣1.32k [stop]
+
+  Help improve Grok                                                                                 [Opt out] [Opt in]
+  Off by default. Opt-in to allow SpaceXSI to retain coding data, e.g., prompts, traces, & metrics,
+  for training and debugging purposes. Change anytime via settings.
+  Read Terms and Privacy Policy.
+
+  ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+  │ ❯                                                                                                                │
+  ╰───────────────────────────────────────────────────────────────────────────────────────────────── Grok 4.6 (low) ─╯
+
+  Shift+Tab:mode  │  Ctrl+c:cancel  │  Ctrl+x:shortcuts
+

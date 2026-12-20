@@ -340,9 +340,12 @@ pub fn serialize_session(
         use_tmux: s.use_tmux,
         channel: session_channel(s.channel, Some(s.use_tmux)),
         state: s.lifecycle.state,
-        state_reason: (s.lifecycle.state == LifecycleState::Exited)
-            .then(|| s.lifecycle.reason.clone())
-            .flatten(),
+        state_reason: matches!(
+            s.lifecycle.state,
+            LifecycleState::Exited | LifecycleState::WaitingForHuman
+        )
+        .then(|| s.lifecycle.reason.clone())
+        .flatten(),
         lifecycle_state: s.lifecycle.state,
         created_at: s.lifecycle.last_transition_at.clone(),
         pinned_at: s.pinned_at.clone(),
@@ -359,6 +362,8 @@ pub fn serialize_session(
         last_line: None, // reserved: legacy stored lines are never served
         last_tool: s.last_tool.clone(),
         account_id: s.account_id.clone(),
+        pending_approvals: 0,
+        permission_clamped: None,
     }
 }
 
@@ -718,6 +723,21 @@ impl SessionRoutes {
             .map_err(|e| account_sessions::stored_account_problem(e, account_id))
     }
 
+    fn serialize_session_live(
+        &self,
+        worktree_id: Option<&str>,
+        project_id: &str,
+        s: &SessionRecord,
+    ) -> Session {
+        let mut out = serialize_session(worktree_id, project_id, s);
+        out.pending_approvals = self
+            .json_registry
+            .get(&s.id)
+            .map(|js| js.pending_permissions_count())
+            .unwrap_or(0);
+        out
+    }
+
     /// `GET /sessions` — filter by worktree, project, or all (worktree +
     /// direct + global drafts).
     pub async fn list_sessions(
@@ -733,7 +753,11 @@ impl SessionRoutes {
                 .sessions
                 .iter()
                 .map(|s| {
-                    SessionOrDraft::Session(serialize_session(Some(&worktree.id), &project.id, s))
+                    SessionOrDraft::Session(self.serialize_session_live(
+                        Some(&worktree.id),
+                        &project.id,
+                        s,
+                    ))
                 })
                 .collect());
         }
@@ -747,7 +771,7 @@ impl SessionRoutes {
             let mut items: Vec<SessionOrDraft> = Vec::new();
             for w in &project.worktrees {
                 for s in &w.sessions {
-                    items.push(SessionOrDraft::Session(serialize_session(
+                    items.push(SessionOrDraft::Session(self.serialize_session_live(
                         Some(&w.id),
                         &project.id,
                         s,
@@ -755,7 +779,7 @@ impl SessionRoutes {
                 }
             }
             for s in &project.direct_sessions {
-                items.push(SessionOrDraft::Session(serialize_session(
+                items.push(SessionOrDraft::Session(self.serialize_session_live(
                     None,
                     &project.id,
                     s,
@@ -768,7 +792,7 @@ impl SessionRoutes {
         for project in self.store.get_all_projects().await {
             for w in &project.worktrees {
                 for s in &w.sessions {
-                    items.push(SessionOrDraft::Session(serialize_session(
+                    items.push(SessionOrDraft::Session(self.serialize_session_live(
                         Some(&w.id),
                         &project.id,
                         s,
@@ -776,7 +800,7 @@ impl SessionRoutes {
                 }
             }
             for s in &project.direct_sessions {
-                items.push(SessionOrDraft::Session(serialize_session(
+                items.push(SessionOrDraft::Session(self.serialize_session_live(
                     None,
                     &project.id,
                     s,
@@ -799,13 +823,13 @@ impl SessionRoutes {
                 project,
                 worktree,
                 session,
-            } => Ok(SessionOrDraft::Session(serialize_session(
+            } => Ok(SessionOrDraft::Session(self.serialize_session_live(
                 Some(&worktree.id),
                 &project.id,
                 &session,
             ))),
             SessionContext::Direct { project, session } => Ok(SessionOrDraft::Session(
-                serialize_session(None, &project.id, &session),
+                self.serialize_session_live(None, &project.id, &session),
             )),
             SessionContext::Global { row } => {
                 Ok(SessionOrDraft::GlobalDraft(serialize_global_draft(&row)))
@@ -892,12 +916,20 @@ impl SessionRoutes {
         &self,
         body: &serde_json::Value,
     ) -> Result<SessionOrDraft, CreateError> {
+        self.create_session_with_caller(body, None).await
+    }
+
+    pub async fn create_session_with_caller(
+        &self,
+        body: &serde_json::Value,
+        caller_session_id: Option<&str>,
+    ) -> Result<SessionOrDraft, CreateError> {
         if body.get("state").and_then(|v| v.as_str()) == Some("drafting") {
             return self.create_draft_session(body).await;
         }
         let parsed: CreateSessionBody = serde_json::from_value(body.clone())
             .map_err(|e| CreateError::Validation(format!("Validation error: {e}")))?;
-        self.create_normal_session(parsed).await
+        self.create_normal_session(parsed, caller_session_id).await
     }
 
     async fn create_draft_session(
@@ -1022,6 +1054,7 @@ impl SessionRoutes {
     async fn create_normal_session(
         &self,
         data: CreateSessionBody,
+        caller_session_id: Option<&str>,
     ) -> Result<SessionOrDraft, CreateError> {
         let r#type = data.r#type;
         let prompt = data.prompt.clone();
@@ -1145,13 +1178,67 @@ impl SessionRoutes {
         }
 
         let is_direct = data.target == Some(CreateTarget::Direct) || data.worktree_id.is_none();
-        if is_direct {
-            self.create_direct_session(&data, r#type, mode_id, prompt, use_tmux, channel, is_json)
+
+        let (stored_permission_choice, permission_clamped) = if r#type == SessionType::Agent {
+            if let Some(mode) = mode_id.as_deref().and_then(resolve_mode) {
+                let wt_for_perm = if is_direct {
+                    None
+                } else {
+                    data.worktree_id.as_deref()
+                };
+                crate::permission_routes::validate_new_launch_permissions(
+                    &self.store,
+                    caller_session_id,
+                    data.permission_choice.unwrap_or_default(),
+                    wt_for_perm,
+                    resolve_plugin(mode.cli).as_ref(),
+                    channel,
+                )
                 .await
+                .map_err(|e| match e {
+                    crate::permission_routes::PermissionRouteError::AskUnsupported(m) => {
+                        CreateError::AskUnsupported(m)
+                    }
+                    other => CreateError::Internal(format!("{other:?}")),
+                })?
+            } else {
+                (vst_types::PermissionChoice::Inherit, false)
+            }
         } else {
-            self.create_worktree_session(&data, r#type, mode_id, prompt, use_tmux, channel, is_json)
-                .await
+            (vst_types::PermissionChoice::Inherit, false)
+        };
+
+        let mut res = if is_direct {
+            self.create_direct_session(
+                &data,
+                r#type,
+                mode_id,
+                prompt,
+                use_tmux,
+                channel,
+                is_json,
+                stored_permission_choice,
+            )
+            .await
+        } else {
+            self.create_worktree_session(
+                &data,
+                r#type,
+                mode_id,
+                prompt,
+                use_tmux,
+                channel,
+                is_json,
+                stored_permission_choice,
+            )
+            .await
+        }?;
+        if permission_clamped {
+            if let SessionOrDraft::Session(ref mut s) = res {
+                s.permission_clamped = Some(true);
+            }
         }
+        Ok(res)
     }
 
     /// Resolve + validate the account a session being created runs under
@@ -1191,6 +1278,7 @@ impl SessionRoutes {
         use_tmux: bool,
         channel: Channel,
         is_json: bool,
+        stored_permission_choice: vst_types::PermissionChoice,
     ) -> Result<SessionOrDraft, CreateError> {
         // `onlyIfNone` (terminals only): hold the lock across check → spawn →
         // persist, then hand back the live terminal if one already exists.
@@ -1310,6 +1398,13 @@ impl SessionRoutes {
             .await
             .map_err(create_err)?;
 
+        if stored_permission_choice != vst_types::PermissionChoice::Inherit {
+            self.store
+                .set_session_permission_choice(&session_id, stored_permission_choice)
+                .await
+                .map_err(create_err)?;
+        }
+
         let serialized = serialize_session(None, &project.id, &record);
         self.broadcaster.send(ServerEvent::SessionCreated {
             session_id: session_id.clone(),
@@ -1330,6 +1425,7 @@ impl SessionRoutes {
                 prompt: prompt.clone(),
                 daemon_port: self.daemon_port,
                 skip_auto_turn: data.skip_auto_turn.unwrap_or(false),
+                launch_kind: vst_agents::permissions::LaunchKind::New,
             };
             let routes = self.clone();
             tokio::spawn(async move {
@@ -1351,6 +1447,7 @@ impl SessionRoutes {
         use_tmux: bool,
         channel: Channel,
         is_json: bool,
+        stored_permission_choice: vst_types::PermissionChoice,
     ) -> Result<SessionOrDraft, CreateError> {
         let worktree_id = data.worktree_id.clone().ok_or_else(|| {
             CreateError::Validation("worktreeId is required for worktree sessions".to_string())
@@ -1526,6 +1623,13 @@ impl SessionRoutes {
             .await
             .map_err(create_err)?;
 
+        if stored_permission_choice != vst_types::PermissionChoice::Inherit {
+            self.store
+                .set_session_permission_choice(&session_id, stored_permission_choice)
+                .await
+                .map_err(create_err)?;
+        }
+
         // This is the "new agent tab inside an already-open worktree" path —
         // a live TabsStrip is almost certainly already mounted and listening
         // for this exact broadcast (bug #3: previously silently dropped
@@ -1552,6 +1656,7 @@ impl SessionRoutes {
                 prompt: prompt.clone(),
                 daemon_port: self.daemon_port,
                 skip_auto_turn: data.skip_auto_turn.unwrap_or(false),
+                launch_kind: vst_agents::permissions::LaunchKind::New,
             };
             let routes = self.clone();
             tokio::spawn(async move {
@@ -1716,6 +1821,15 @@ impl SessionRoutes {
             rich_chat: false,
             self_name: resolve_self_name(&opts.session, Some(&worktree)),
         });
+        let channel = session_channel(opts.session.channel, Some(opts.session.use_tmux));
+        let permission = vst_agents::permissions::resolve_launch_level(
+            &self.store,
+            &opts.session.id,
+            Some(&worktree.id),
+            plugin.ask_support(channel),
+            opts.launch_kind,
+        )
+        .await?;
         let captured_chat_id = spawn_session(&SpawnSessionOpts {
             project: &opts.project,
             worktree: Some(&worktree),
@@ -1728,8 +1842,13 @@ impl SessionRoutes {
             tmux: &self.tmux,
             direct_ptys: &self.direct_ptys,
             accounts: self.accounts_port(),
+            permission,
         })
         .await?;
+        let _ = self
+            .store
+            .set_launched_permission_level(&opts.session.id, permission)
+            .await;
         if let Some(id) = captured_chat_id {
             self.persist_agent_chat_id(&opts.session.id, id).await;
         }
@@ -1746,6 +1865,15 @@ impl SessionRoutes {
             rich_chat: false,
             self_name: resolve_self_name(&opts.session, None),
         });
+        let channel = session_channel(opts.session.channel, Some(opts.session.use_tmux));
+        let permission = vst_agents::permissions::resolve_launch_level(
+            &self.store,
+            &opts.session.id,
+            None,
+            plugin.ask_support(channel),
+            opts.launch_kind,
+        )
+        .await?;
         let captured_chat_id = spawn_session(&SpawnSessionOpts {
             project: &opts.project,
             worktree: None,
@@ -1758,8 +1886,13 @@ impl SessionRoutes {
             tmux: &self.tmux,
             direct_ptys: &self.direct_ptys,
             accounts: self.accounts_port(),
+            permission,
         })
         .await?;
+        let _ = self
+            .store
+            .set_launched_permission_level(&opts.session.id, permission)
+            .await;
         if let Some(id) = captured_chat_id {
             self.persist_agent_chat_id(&opts.session.id, id).await;
         }
@@ -1941,6 +2074,7 @@ impl SessionRoutes {
                 if restored {
                     let _ = self.store.delete_scheduled_messages_for_session(id).await;
                 }
+                let _ = self.store.clear_session_permissions(id).await;
                 self.broadcaster.send(ServerEvent::SessionDeleted {
                     session_id: id.to_string(),
                 });
@@ -2090,6 +2224,7 @@ impl SessionRoutes {
                 if restored {
                     let _ = self.store.delete_scheduled_messages_for_session(&id).await;
                 }
+                let _ = self.store.clear_session_permissions(&id).await;
                 self.broadcaster.send(ServerEvent::SessionDeleted {
                     session_id: id.clone(),
                 });
@@ -2303,6 +2438,17 @@ impl SessionRoutes {
         id: &str,
         body: &StartDraftBody,
     ) -> Result<StartDraftResult, StartError> {
+        self.start_session_with_caller(id, body, None).await
+    }
+
+    /// `start_session` with the calling agent's session id (the
+    /// `x-vst-session` header), so the draft's launch is clamped to it.
+    pub async fn start_session_with_caller(
+        &self,
+        id: &str,
+        body: &StartDraftBody,
+        caller_session_id: Option<&str>,
+    ) -> Result<StartDraftResult, StartError> {
         let ctx = find_session_context(&self.store, id)
             .await
             .ok_or_else(|| StartError::NotFound(format!("Session '{id}' not found")))?;
@@ -2417,6 +2563,7 @@ impl SessionRoutes {
                     &mode_id,
                     skip_auto_turn,
                     daemon_port,
+                    caller_session_id,
                 )
                 .await;
         }
@@ -2432,6 +2579,7 @@ impl SessionRoutes {
                     skip_auto_turn,
                     daemon_port,
                     &review_ids,
+                    caller_session_id,
                 )
                 .await;
         }
@@ -2454,6 +2602,7 @@ impl SessionRoutes {
         mode_id: &str,
         skip_auto_turn: bool,
         daemon_port: u16,
+        caller_session_id: Option<&str>,
     ) -> Result<StartDraftResult, StartError> {
         // R11: same git gate as WorktreeRoutes::create_worktree — a non-git
         // project must not reach raw git commands here (which would 500), and a
@@ -2464,6 +2613,39 @@ impl SessionRoutes {
                 GitGateError::NotGit => StartError::NotGit,
                 GitGateError::Internal(m) => StartError::Internal(m),
             })?;
+
+        let channel = draft_config.channel.unwrap_or_else(|| {
+            // Draft-start (Requirement 3 / M3 fix): resolve the effective
+            // default off the already-resolved `mode_id` PARAMETER (not
+            // `draft_config.mode_id`, which is the pre-resolution Option).
+            resolve_mode(mode_id)
+                .map(|m| {
+                    let overrides = load_default_channel_overrides();
+                    resolve_effective_default_channel(&overrides, m.cli, &*resolve_plugin(m.cli))
+                })
+                .unwrap_or(Channel::Json)
+        });
+
+        let stored_permission_choice = if let Some(mode) = resolve_mode(mode_id) {
+            let (stored, _) = crate::permission_routes::validate_new_launch_permissions(
+                &self.store,
+                caller_session_id,
+                draft_config.permission_choice.unwrap_or_default(),
+                None,
+                resolve_plugin(mode.cli).as_ref(),
+                channel,
+            )
+            .await
+            .map_err(|e| match e {
+                crate::permission_routes::PermissionRouteError::AskUnsupported(m) => {
+                    StartError::AskUnsupported(m)
+                }
+                other => StartError::Internal(format!("{other:?}")),
+            })?;
+            stored
+        } else {
+            vst_types::PermissionChoice::Inherit
+        };
 
         let base_branch = draft_config
             .base_branch
@@ -2488,17 +2670,12 @@ impl SessionRoutes {
         .map_err(|e| StartError::Internal(format!("Failed to create worktree: {e}")))?;
 
         let wt_id = new_worktree.id.clone();
-        let channel = draft_config.channel.unwrap_or_else(|| {
-            // Draft-start (Requirement 3 / M3 fix): resolve the effective
-            // default off the already-resolved `mode_id` PARAMETER (not
-            // `draft_config.mode_id`, which is the pre-resolution Option).
-            resolve_mode(mode_id)
-                .map(|m| {
-                    let overrides = load_default_channel_overrides();
-                    resolve_effective_default_channel(&overrides, m.cli, &*resolve_plugin(m.cli))
-                })
-                .unwrap_or(Channel::Json)
-        });
+        if stored_permission_choice != vst_types::PermissionChoice::Inherit {
+            self.store
+                .set_session_permission_choice(&session.id, stored_permission_choice)
+                .await
+                .map_err(|e| StartError::Internal(e.to_string()))?;
+        }
         let use_tmux = channel == Channel::Tmux;
         let is_json = channel == Channel::Json;
         let new_tmux_name = if use_tmux {
@@ -2548,7 +2725,12 @@ impl SessionRoutes {
         // pre-mutation `sessions: []` object.
         let mut wt_with_session = new_worktree.clone();
         wt_with_session.sessions = vec![updated_session.clone()];
-        let serialized_wt = serialize_worktree_json(&project.id, &wt_with_session);
+        let serialized_wt = crate::worktrees::serialize_worktree_json_with_store(
+            &self.store,
+            &project.id,
+            &wt_with_session,
+        )
+        .await;
 
         self.broadcaster.send(ServerEvent::WorktreeCreated {
             worktree: serialized_wt.clone(),
@@ -2584,6 +2766,7 @@ impl SessionRoutes {
             prompt: Some(trimmed_prompt.to_string()),
             daemon_port,
             skip_auto_turn,
+            launch_kind: vst_agents::permissions::LaunchKind::New,
         };
         let routes = self.clone();
         tokio::spawn(async move {
@@ -2619,6 +2802,7 @@ impl SessionRoutes {
         skip_auto_turn: bool,
         daemon_port: u16,
         review_ids: &[String],
+        caller_session_id: Option<&str>,
     ) -> Result<StartDraftResult, StartError> {
         let mut existing_worktree: Option<WorktreeRecord> = None;
         // Determine worktree if the user picked "Existing worktree" — for
@@ -2670,6 +2854,28 @@ impl SessionRoutes {
 
         let target_wt_id = existing_worktree.as_ref().map(|w| w.id.clone());
         let worktree_id = target_wt_id.clone().or_else(|| session.worktree_id.clone());
+
+        let stored_permission_choice = if let Some(mode) = resolve_mode(mode_id) {
+            let (stored, _) = crate::permission_routes::validate_new_launch_permissions(
+                &self.store,
+                caller_session_id,
+                draft_config.permission_choice.unwrap_or_default(),
+                worktree_id.as_deref(),
+                resolve_plugin(mode.cli).as_ref(),
+                channel,
+            )
+            .await
+            .map_err(|e| match e {
+                crate::permission_routes::PermissionRouteError::AskUnsupported(m) => {
+                    StartError::AskUnsupported(m)
+                }
+                other => StartError::Internal(format!("{other:?}")),
+            })?;
+            stored
+        } else {
+            vst_types::PermissionChoice::Inherit
+        };
+
         // Review comments leave the panel only once every check that can refuse
         // the promotion has passed; a failure below restores them.
         let review = self
@@ -2687,6 +2893,12 @@ impl SessionRoutes {
             .and_then(|w| w.sessions.iter().find(|s| s.is_main).cloned());
         let account_id =
             self.promoted_account(mode_id, draft_config.account_id.as_deref(), parent.as_ref())?;
+        if stored_permission_choice != vst_types::PermissionChoice::Inherit {
+            self.store
+                .set_session_permission_choice(&session.id, stored_permission_choice)
+                .await
+                .map_err(|e| StartError::Internal(e.to_string()))?;
+        }
         let updated_session = self.build_promoted_session(
             session,
             worktree_id.as_deref(),
@@ -2799,6 +3011,7 @@ impl SessionRoutes {
             prompt: Some(trimmed_prompt.to_string()),
             daemon_port,
             skip_auto_turn,
+            launch_kind: vst_agents::permissions::LaunchKind::New,
         };
         let routes = self.clone();
         tokio::spawn(async move {
@@ -3387,8 +3600,39 @@ impl SessionRoutes {
         cwd: &str,
     ) -> Result<(bool, Option<String>), ResumeError> {
         if session.r#type == SessionType::Agent && session.mode_id.is_some() {
-            let mode = self.resolve_resume_mode(session);
+            let (mode, harness_known) = self.resolve_resume_mode_with_known(session);
             let plugin = resolve_plugin(mode.cli);
+            let channel = session_channel(session.channel, Some(session.use_tmux));
+            let ask_support = if harness_known {
+                plugin.ask_support(channel)
+            } else {
+                vst_types::AskSupport::Unsupported {
+                    reason: "This agent's mode was deleted.",
+                }
+            };
+            let effective = vst_agents::permissions::resolve_for_session(
+                &self.store,
+                &session.id,
+                worktree.as_ref().map(|w| w.id.as_str()),
+            )
+            .await
+            .map_err(|e| ResumeError::Internal(format!("Failed to resolve permissions: {e}")))?;
+            let permission =
+                vst_agents::permissions::decision_level(vst_agents::permissions::launch_decision(
+                    effective,
+                    ask_support,
+                    vst_agents::permissions::LaunchKind::Relaunch,
+                ))
+                .ok_or_else(|| {
+                    ResumeError::AskUnsupported(if harness_known {
+                        crate::permission_routes::format_ask_unsupported_message(
+                            plugin.as_ref(),
+                            channel,
+                        )
+                    } else {
+                        crate::permission_routes::DELETED_MODE_ASK_MESSAGE.to_string()
+                    })
+                })?;
             let model = resume_model(session, &mode);
             let model = model.as_deref();
             let mut launch_cfg = LaunchConfig {
@@ -3402,6 +3646,7 @@ impl SessionRoutes {
                 daemon_port: self.daemon_port,
                 model: model.map(str::to_string),
                 account_dir: None,
+                permission,
             };
             // The account is applied BEFORE the restore command is built: the
             // CLI-store readers need the account folder, and a broken account
@@ -3427,6 +3672,7 @@ impl SessionRoutes {
                     cwd,
                     model,
                     account_dir: account_dir.clone(),
+                    permission,
                 })
                 .await;
 
@@ -3460,6 +3706,10 @@ impl SessionRoutes {
                 )
                 .await
                 .map_err(ResumeError::Internal)?;
+                let _ = self
+                    .store
+                    .set_launched_permission_level(&session.id, permission)
+                    .await;
 
                 // Self-heal a missing chat id (fills a GAP — never overwrites).
                 let mut captured = None;
@@ -3492,6 +3742,7 @@ impl SessionRoutes {
                         cwd,
                         model,
                         account_dir: account_dir.clone(),
+                        permission,
                     })
                     .await;
             }
@@ -3525,6 +3776,7 @@ impl SessionRoutes {
                         tmux: &self.tmux,
                         direct_ptys: &self.direct_ptys,
                         accounts: self.accounts_port(),
+                        permission,
                     })
                     .await
                     .map_err(ResumeError::Internal)?
@@ -3549,11 +3801,16 @@ impl SessionRoutes {
                         tmux: &self.tmux,
                         direct_ptys: &self.direct_ptys,
                         accounts: self.accounts_port(),
+                        permission,
                     })
                     .await
                     .map_err(ResumeError::Internal)?
                 }
             };
+            let _ = self
+                .store
+                .set_launched_permission_level(&session.id, permission)
+                .await;
             return Ok((false, captured));
         }
 
@@ -3568,10 +3825,14 @@ impl SessionRoutes {
     /// Resolve the mode for a resume, falling back to the live JSON agent's
     /// frozen cli/name (or claude defaults) when the mode was deleted. A
     /// deleted in-use mode must not hard-fail the resume.
-    fn resolve_resume_mode(&self, session: &SessionRecord) -> Mode {
+    ///
+    /// Also reports whether the real harness is known (`true`) vs the dummy
+    /// `CliId::Claude` fallback (`false`); `ask_support` must never be read
+    /// from the dummy fallback.
+    pub(crate) fn resolve_resume_mode_with_known(&self, session: &SessionRecord) -> (Mode, bool) {
         let mode_id = session.mode_id.clone().unwrap_or_default();
         if let Some(m) = find_mode(&mode_id) {
-            return m;
+            return (m, true);
         }
         let mut mode = Mode {
             id: mode_id,
@@ -3582,13 +3843,19 @@ impl SessionRoutes {
             model: None,
             icon: None,
         };
+        let mut harness_known = false;
         if let Some(live) = self.json_registry.get(&session.id) {
             if let Some(n) = live.get_mode_name() {
                 mode.name = n;
             }
             mode.cli = provider_to_cli(live.get_cli());
+            harness_known = true;
         }
-        mode
+        (mode, harness_known)
+    }
+
+    fn resolve_resume_mode(&self, session: &SessionRecord) -> Mode {
+        self.resolve_resume_mode_with_known(session).0
     }
 
     /// `spawnSessionFromArgv` orchestration (services/spawn.ts) — spawn a
@@ -3677,6 +3944,15 @@ impl SessionRoutes {
         id: &str,
         body: &ResetBody,
     ) -> Result<ResetResult, ResetError> {
+        self.reset_session_with_caller(id, body, None).await
+    }
+
+    pub async fn reset_session_with_caller(
+        &self,
+        id: &str,
+        body: &ResetBody,
+        caller_session_id: Option<&str>,
+    ) -> Result<ResetResult, ResetError> {
         let ctx = find_session_context(&self.store, id)
             .await
             .ok_or_else(|| ResetError::NotFound(format!("Session '{id}' not found")))?;
@@ -3702,6 +3978,24 @@ impl SessionRoutes {
         }
 
         // --- Step 1: validate everything before any teardown -----------------
+        if self
+            .json_registry
+            .get(id)
+            .is_some_and(|a| a.has_pending_permissions())
+        {
+            return Err(ResetError::SessionBusy(
+                "Answer or stop the approval first.".to_string(),
+            ));
+        }
+        if session.use_tmux
+            && self
+                .is_terminal_awaiting_approval(&session, worktree.as_ref().map(|w| w.id.as_str()))
+                .await
+        {
+            return Err(ResetError::AwaitingApproval(
+                "Waiting for approval in the terminal.".to_string(),
+            ));
+        }
         // The account planner runs first: it decides the replacement's account,
         // the hand-over, and (for an explicit switch) the carry + break kind
         // (Decision 7). Everything else stays this function's existing logic.
@@ -3788,6 +4082,56 @@ impl SessionRoutes {
             session.use_tmux
         };
         let old_channel = session_channel(session.channel, Some(session.use_tmux));
+        if let Some(target_mode) = find_mode(&effective_mode_id) {
+            crate::permission_routes::validate_relaunch_permissions(
+                &self.store,
+                id,
+                worktree.as_ref().map(|w| w.id.as_str()),
+                resolve_plugin(target_mode.cli).as_ref(),
+                new_channel,
+                self.current_ask_support(&session),
+            )
+            .await
+            .map_err(|e| match e {
+                crate::permission_routes::PermissionRouteError::AskUnsupported(m) => {
+                    ResetError::AskUnsupported(m)
+                }
+                other => ResetError::Internal(format!("{other:?}")),
+            })?;
+            // The replacement launches on the target's STORED choice, which can
+            // differ from what the target runs now (Terminal: flip pending a
+            // restart). An Ask agent may not cause either to be Auto-approve.
+            if let Some(caller) = caller_session_id.filter(|c| *c != id) {
+                let resolved = vst_agents::permissions::resolve_for_session(
+                    &self.store,
+                    id,
+                    worktree.as_ref().map(|w| w.id.as_str()),
+                )
+                .await
+                .map_err(|e| ResetError::Internal(e.to_string()))?;
+                let replacement_level = vst_agents::permissions::decision_level(
+                    vst_agents::permissions::launch_decision(
+                        resolved,
+                        resolve_plugin(target_mode.cli).ask_support(new_channel),
+                        vst_agents::permissions::LaunchKind::Relaunch,
+                    ),
+                )
+                .unwrap_or(vst_types::PermissionLevel::AutoApprove);
+                if replacement_level == vst_types::PermissionLevel::AutoApprove {
+                    self.check_agent_caller_may_target(
+                        Some(caller),
+                        vst_types::PermissionLevel::AutoApprove,
+                    )
+                    .await
+                    .map_err(|e| match e {
+                        ChatRouteError::PermissionAgentCaller(m) => {
+                            ResetError::PermissionAgentCaller(m)
+                        }
+                        other => ResetError::Internal(format!("{other:?}")),
+                    })?;
+                }
+            }
+        }
         // A plain (non-tmux) terminal has no scrollback to capture.
         if carry_over == CarryOver::Transcript && old_channel == Channel::Pty {
             return Err(ResetError::BadRequest(
@@ -4161,6 +4505,26 @@ impl SessionRoutes {
         };
         let archived_at = now_iso();
         let old_id = session.id.clone();
+        // Copy the old session's permission choice (or its absence) to the
+        // new id before the swap. Allowed kinds are not copied.
+        if let Err(e) = self
+            .store
+            .copy_session_permission_choice(&old_id, &new_id)
+            .await
+        {
+            let _ = tokio::fs::remove_dir_all(&new_dir).await;
+            self.terminal_delivery
+                .rearm_after_failed_reset(&session.id)
+                .await;
+            for review in withdrawn.iter().filter_map(|t| t.review.as_ref()) {
+                self.restore_hold(
+                    &review.hold_id,
+                    vst_types::review::RestoreReason::SendFailed,
+                )
+                .await;
+            }
+            return Err(ResetError::Internal(e.to_string()));
+        }
         let old_id_c = old_id.clone();
         let wt_id_opt = worktree.as_ref().map(|w| w.id.clone());
         let project_id = project.id.clone();
@@ -4239,6 +4603,7 @@ impl SessionRoutes {
                 // (the same AgentPaths the carry used) to avoid leaking an orphaned
                 // store (plan 2.5).
                 let _ = tokio::fs::remove_dir_all(&new_dir).await;
+                let _ = self.store.clear_session_permissions(&new_id).await;
                 // The old session stays: its stopped terminal rows go back to the
                 // poller, and the holds of carried (withdrawn) turns - kept for the
                 // replacement that will never exist - return to the panel. A
@@ -4269,6 +4634,8 @@ impl SessionRoutes {
             .find(|s| s.id == new_id)
             .and_then(|s| s.pinned_at.clone());
         new_session.pinned_at = carried.clone();
+
+        let _ = self.store.clear_allowed_kinds(&old_id).await;
 
         self.subagent_notify.forget_subagent_notify(&old_id);
 
@@ -4353,6 +4720,7 @@ impl SessionRoutes {
             },
             daemon_port: self.daemon_port,
             skip_auto_turn: false,
+            launch_kind: vst_agents::permissions::LaunchKind::Relaunch,
         };
         let routes = self.clone();
         let json_target = is_json_channel;
@@ -4441,6 +4809,7 @@ impl SessionRoutes {
                             ResumeError::NotFound(m)
                             | ResumeError::NotRunning(m)
                             | ResumeError::Archived(m)
+                            | ResumeError::AskUnsupported(m)
                             | ResumeError::Internal(m) => m,
                         })
                 } else {
@@ -4954,12 +5323,200 @@ impl SessionRoutes {
     // Group C — send / chat / queue (lines 2226-2606)
     // -----------------------------------------------------------------------
 
+    pub(crate) async fn is_terminal_awaiting_approval(
+        &self,
+        session: &SessionRecord,
+        worktree_id: Option<&str>,
+    ) -> bool {
+        if session.r#type != SessionType::Agent
+            || !session.use_tmux
+            || matches!(
+                session.lifecycle.state,
+                LifecycleState::Done
+                    | LifecycleState::Exited
+                    | LifecycleState::NotStarted
+                    | LifecycleState::Drafting
+            )
+        {
+            return false;
+        }
+        let resolved =
+            vst_agents::permissions::resolve_for_session(&self.store, &session.id, worktree_id)
+                .await
+                .ok();
+        let launched = self
+            .store
+            .get_launched_permission_level(&session.id)
+            .await
+            .ok()
+            .flatten();
+        let on_ask = resolved.is_some_and(|r| r.level == vst_types::PermissionLevel::Ask)
+            || launched == Some(vst_types::PermissionLevel::Ask);
+        if !on_ask {
+            return false;
+        }
+        let (mode, harness_known) = self.resolve_resume_mode_with_known(session);
+        if !harness_known {
+            return false;
+        }
+        let plugin = resolve_plugin(mode.cli);
+        let tmux = self.tmux.clone();
+        let target_pane = vst_proc::tmux::exact_pane(&session.tmux_name);
+        let pane = tokio::task::spawn_blocking(move || {
+            let text = tmux.capture_screen(&target_pane).ok()?;
+            let (cursor_x, cursor_y) = tmux.pane_cursor(&target_pane).unwrap_or((0, 0));
+            Some(vst_types::PaneSnapshot {
+                text,
+                cursor_x,
+                cursor_y,
+            })
+        })
+        .await
+        .ok()
+        .flatten();
+        let Some(pane) = pane else {
+            return false;
+        };
+        plugin.terminal_readiness(&pane) == vst_types::TerminalReadiness::AwaitingApproval
+    }
+
+    /// The level the target is ACTUALLY running at, not the stored setting.
+    /// A Terminal agent runs at the level it was launched with (a pending
+    /// Ask/Auto flip applies only after a restart); a Rich Chat agent runs at
+    /// the resolved level unless its harness cannot ask (inherited Ask then
+    /// runs Auto). Anything unknown fails closed to Auto-approve.
+    async fn target_running_level(
+        &self,
+        target_session_id: &str,
+        target_worktree_id: Option<&str>,
+    ) -> Result<vst_types::PermissionLevel, ChatRouteError> {
+        use vst_types::PermissionLevel::AutoApprove;
+        let Some(ctx) = find_session_context(&self.store, target_session_id).await else {
+            return Ok(AutoApprove);
+        };
+        let (SessionContext::Worktree { session, .. } | SessionContext::Direct { session, .. }) =
+            &ctx
+        else {
+            return Ok(AutoApprove);
+        };
+        if session.r#type != SessionType::Agent {
+            // A plain terminal is an arbitrary shell: pasted input runs with no
+            // approval, so as a send target it is Auto-approve whatever is stored.
+            return Ok(AutoApprove);
+        }
+        let resolved = vst_agents::permissions::resolve_for_session(
+            &self.store,
+            target_session_id,
+            target_worktree_id,
+        )
+        .await
+        .map_err(|e| ChatRouteError::Internal(e.to_string()))?;
+        if session_channel(session.channel, Some(session.use_tmux)) != Channel::Json {
+            return Ok(self
+                .store
+                .get_launched_permission_level(target_session_id)
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or(AutoApprove));
+        }
+        Ok(self
+            .current_ask_support(session)
+            .and_then(|support| {
+                vst_agents::permissions::decision_level(vst_agents::permissions::launch_decision(
+                    resolved,
+                    support,
+                    vst_agents::permissions::LaunchKind::Relaunch,
+                ))
+            })
+            .unwrap_or(AutoApprove))
+    }
+
+    async fn check_agent_send_permission(
+        &self,
+        caller_session_id: Option<&str>,
+        target_session_id: &str,
+        target_worktree_id: Option<&str>,
+    ) -> Result<(), ChatRouteError> {
+        if caller_session_id.is_none() {
+            return Ok(());
+        }
+        let target_level = self
+            .target_running_level(target_session_id, target_worktree_id)
+            .await?;
+        self.check_agent_caller_may_target(caller_session_id, target_level)
+            .await
+    }
+
+    /// An agent on Ask may not send work to (or launch) anything running
+    /// Auto-approve. No caller (a human) always passes.
+    async fn check_agent_caller_may_target(
+        &self,
+        caller_session_id: Option<&str>,
+        target_level: vst_types::PermissionLevel,
+    ) -> Result<(), ChatRouteError> {
+        let Some(caller_id) = caller_session_id else {
+            return Ok(());
+        };
+        let caller_wt_id = match find_session_context(&self.store, caller_id).await {
+            Some(SessionContext::Worktree { worktree, .. }) => Some(worktree.id),
+            _ => None,
+        };
+        let caller_eff = vst_agents::permissions::resolve_for_session(
+            &self.store,
+            caller_id,
+            caller_wt_id.as_deref(),
+        )
+        .await
+        .map_err(|e| ChatRouteError::Internal(e.to_string()))?;
+        if caller_eff.level == vst_types::PermissionLevel::Ask
+            && target_level == vst_types::PermissionLevel::AutoApprove
+        {
+            return Err(ChatRouteError::PermissionAgentCaller(
+                "An agent on Ask cannot send work to an agent on Auto-approve.".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// The send check for every route that delivers or rewrites input for the
+    /// target session (chat, schedule, queue edits, reset). No caller header (a
+    /// human) passes; a session acting on itself passes; an unknown target is
+    /// left to the route's own 404.
+    pub async fn guard_agent_caller(
+        &self,
+        caller_session_id: Option<&str>,
+        target_session_id: &str,
+    ) -> Result<(), ChatRouteError> {
+        if caller_session_id.map_or(true, |c| c == target_session_id) {
+            return Ok(());
+        }
+        let Some(ctx) = find_session_context(&self.store, target_session_id).await else {
+            return Ok(());
+        };
+        let target_wt_id = match &ctx {
+            SessionContext::Worktree { worktree, .. } => Some(worktree.id.as_str()),
+            _ => None,
+        };
+        self.check_agent_send_permission(caller_session_id, target_session_id, target_wt_id)
+            .await
+    }
+
     /// `POST /sessions/:id/send` — the one way to deliver a message to a
     /// session: raw bytes to a pane for tmux/pty, a chat turn for Rich Chat.
     pub async fn send_session(
         &self,
         id: &str,
         body: InputBody,
+    ) -> Result<ChatActionResult, ChatRouteError> {
+        self.send_session_with_caller(id, body, None).await
+    }
+
+    pub async fn send_session_with_caller(
+        &self,
+        id: &str,
+        body: InputBody,
+        caller_session_id: Option<&str>,
     ) -> Result<ChatActionResult, ChatRouteError> {
         let ctx = find_session_context(&self.store, id)
             .await
@@ -4969,12 +5526,16 @@ impl SessionRoutes {
                 "Session '{id}' not found"
             )));
         }
-        let session = match &ctx {
-            SessionContext::Worktree { session, .. } | SessionContext::Direct { session, .. } => {
-                session
-            }
+        let (session, target_wt_id) = match &ctx {
+            SessionContext::Worktree {
+                worktree, session, ..
+            } => (session, Some(worktree.id.as_str())),
+            SessionContext::Direct { session, .. } => (session, None),
             SessionContext::Global { .. } => unreachable!(),
         };
+
+        self.check_agent_send_permission(caller_session_id, id, target_wt_id)
+            .await?;
 
         // Rich Chat (json) — "input" means a chat turn, not PTY bytes.
         if session_channel(session.channel, Some(session.use_tmux)) == Channel::Json {
@@ -5033,6 +5594,17 @@ impl SessionRoutes {
             ));
         }
 
+        if caller_session_id.is_some()
+            && session.use_tmux
+            && self
+                .is_terminal_awaiting_approval(session, target_wt_id)
+                .await
+        {
+            return Err(ChatRouteError::AwaitingApproval(
+                "Waiting for approval in the terminal.".to_string(),
+            ));
+        }
+
         if !session.use_tmux {
             let stream = self.direct_ptys.read().unwrap().get(id).cloned();
             let Some(stream) = stream else {
@@ -5088,6 +5660,16 @@ impl SessionRoutes {
         id: &str,
         body: ChatBody,
     ) -> Result<ChatOutcome, ChatRouteError> {
+        self.chat_session_outcome_with_caller(id, body, None).await
+    }
+
+    pub async fn chat_session_outcome_with_caller(
+        &self,
+        id: &str,
+        body: ChatBody,
+        caller_session_id: Option<&str>,
+    ) -> Result<ChatOutcome, ChatRouteError> {
+        self.guard_agent_caller(caller_session_id, id).await?;
         if let Some(ref m) = body.mentions {
             vst_agents::mention_context::validate_mentions(m)
                 .map_err(ChatRouteError::BadRequest)?;
@@ -5477,6 +6059,15 @@ impl SessionRoutes {
         id: &str,
         body: PatchModelBody,
     ) -> Result<PatchModelResult, ChatRouteError> {
+        if self
+            .json_registry
+            .get(id)
+            .is_some_and(|a| a.has_pending_permissions())
+        {
+            return Err(ChatRouteError::SessionBusy(
+                "Answer or stop the approval first.".to_string(),
+            ));
+        }
         let model = body.model;
         // `resolve_json_agent` lazily re-creates a released JsonAgentSession.
         // For a session the user marked `done`, refuse instead — sending a
@@ -5570,6 +6161,16 @@ impl SessionRoutes {
             None => project.absolute_path.clone(),
         };
 
+        let channel = session_channel(session.channel, Some(session.use_tmux));
+        let permission = vst_agents::permissions::resolve_launch_level(
+            &self.store,
+            &session.id,
+            worktree.map(|w| w.id.as_str()),
+            plugin.ask_support(channel),
+            vst_agents::permissions::LaunchKind::Relaunch,
+        )
+        .await?;
+
         let mut launch_cfg = LaunchConfig {
             project: project.clone(),
             ctx: PluginContext {
@@ -5581,6 +6182,7 @@ impl SessionRoutes {
             daemon_port: self.daemon_port,
             model: model.map(str::to_string),
             account_dir: None,
+            permission,
         };
         // Account first (Decision 3/6): the restore command and the chat-id
         // capture both read the CLI's own store under the account folder.
@@ -5603,6 +6205,7 @@ impl SessionRoutes {
                 cwd: &cwd,
                 model,
                 account_dir: account_dir.clone(),
+                permission,
             })
             .await;
 
@@ -5625,6 +6228,10 @@ impl SessionRoutes {
                 &ready,
             )
             .await?;
+            let _ = self
+                .store
+                .set_launched_permission_level(&session.id, permission)
+                .await;
 
             // Self-heal only — never overwrite an already-known id.
             if session.agent_chat_id.is_none() {
@@ -5673,8 +6280,13 @@ impl SessionRoutes {
                 tmux: &self.tmux,
                 direct_ptys: &self.direct_ptys,
                 accounts: self.accounts_port(),
+                permission,
             })
             .await?;
+            let _ = self
+                .store
+                .set_launched_permission_level(&session.id, permission)
+                .await;
             if session.agent_chat_id.is_none() {
                 session.agent_chat_id = captured_chat_id;
             }
@@ -5800,6 +6412,43 @@ impl SessionRoutes {
             )));
         }
 
+        if self
+            .json_registry
+            .get(id)
+            .is_some_and(|a| a.has_pending_permissions())
+        {
+            return Err(ChannelError::SessionBusy(
+                "Answer or stop the approval first.".to_string(),
+            ));
+        }
+
+        if !from_json
+            && to_json
+            && self
+                .is_terminal_awaiting_approval(&session, worktree.as_ref().map(|w| w.id.as_str()))
+                .await
+        {
+            return Err(ChannelError::AwaitingApproval(
+                "Waiting for approval in the terminal.".to_string(),
+            ));
+        }
+
+        crate::permission_routes::validate_relaunch_permissions(
+            &self.store,
+            id,
+            worktree.as_ref().map(|w| w.id.as_str()),
+            plugin.as_ref(),
+            target,
+            self.current_ask_support(&session),
+        )
+        .await
+        .map_err(|e| match e {
+            crate::permission_routes::PermissionRouteError::AskUnsupported(m) => {
+                ChannelError::AskUnsupported(m)
+            }
+            other => ChannelError::Internal(format!("{other:?}")),
+        })?;
+
         // R1.1 idle gate — only a live JSON session has a turn queue/holds to protect.
         if from_json {
             if let Some(agent) = self.json_registry.get(id) {
@@ -5879,6 +6528,7 @@ impl SessionRoutes {
                     }
                     self.direct_streams.lock().unwrap().remove(id);
                 }
+                let _ = self.store.clear_launched_permission_level(id).await;
 
                 // Self-heal agentChatId against CLI's own live state. Overwrites even an already-set id.
                 // Skipped when a replacement `modeId` made the old CLI unknown —
@@ -6947,6 +7597,7 @@ pub struct SpawnChannelOpts {
     pub prompt: Option<String>,
     pub daemon_port: u16,
     pub skip_auto_turn: bool,
+    pub launch_kind: vst_agents::permissions::LaunchKind,
 }
 
 /// Options for the low-level `spawn_session` orchestration.
@@ -6964,6 +7615,8 @@ pub struct SpawnSessionOpts<'a> {
     /// The accounts registry (`None` = the System login, e.g. in tests). The
     /// only place a fresh spawn applies the session's account (Decision 3).
     pub accounts: Option<&'a dyn vst_types::AccountPort>,
+    /// Resolved permission level for this spawn (Ask vs AutoApprove).
+    pub permission: vst_types::PermissionLevel,
 }
 
 /// Build the argv for shell-launched plugins: `sh -c "exec <line>"`.
@@ -7010,6 +7663,7 @@ pub async fn spawn_session(opts: &SpawnSessionOpts<'_>) -> Result<Option<String>
         daemon_port: opts.daemon_port,
         model: opts.model.clone(),
         account_dir: None,
+        permission: opts.permission,
     };
 
     // Apply the session's account BEFORE anything the CLI's own store readers
@@ -7856,6 +8510,8 @@ pub enum CreateError {
     /// `account_signed_out` / `account_pending` / `account_removed` / 400
     /// `account_cli_mismatch`) — never a silent fallback to another account.
     Account(crate::account_sessions::AccountProblem),
+    /// 409 `PERMISSION_ASK_UNSUPPORTED` — target harness/channel cannot ask.
+    AskUnsupported(String),
 }
 
 fn create_err(e: vst_store::StoreError) -> CreateError {
@@ -7911,6 +8567,8 @@ pub enum StartError {
     Review(vst_types::review::ReviewError),
     /// A typed account refusal (see `AccountProblem`).
     Account(crate::account_sessions::AccountProblem),
+    /// 409 `PERMISSION_ASK_UNSUPPORTED`.
+    AskUnsupported(String),
     Internal(String),
 }
 
@@ -7959,6 +8617,9 @@ pub enum ResumeError {
     NotRunning(String),
     Archived(String),
     Internal(String),
+    /// 409 `PERMISSION_ASK_UNSUPPORTED` — the stored level is Ask and this
+    /// harness cannot ask (or its version check is still running).
+    AskUnsupported(String),
     /// The session's STORED account no longer exists / is signed out / pending
     /// (409 `account_removed` / `account_signed_out` / `account_pending`).
     Account(crate::account_sessions::AccountProblem),
@@ -8005,6 +8666,8 @@ impl HandoffFailure {
 /// Error for `POST /sessions/:id/reset`.
 #[derive(Debug)]
 pub enum ResetError {
+    /// 403 — an Ask agent tried to relaunch a target into Auto-approve.
+    PermissionAgentCaller(String),
     NotFound(String),
     NotAgent(String),
     Archived(String),
@@ -8032,6 +8695,12 @@ pub enum ResetError {
     AgentBusy(String),
     /// 409 — the native hand-over failed; the old session is intact.
     HandoverFailed(String),
+    /// 409 `PERMISSION_ASK_UNSUPPORTED`.
+    AskUnsupported(String),
+    /// 409 `SESSION_BUSY` — pending approval request.
+    SessionBusy(String),
+    /// 409 `AWAITING_APPROVAL` — Terminal Ask agent showing an approval prompt.
+    AwaitingApproval(String),
     Internal(String),
 }
 
@@ -8166,6 +8835,12 @@ pub enum ChatRouteError {
     /// Review-comments refusal: 409 `comments_changed {remaining}`, 413
     /// `review_too_large {limit, unit}`, 403 `not_attached`, 404 `not_found`.
     Review(vst_types::review::ReviewError),
+    /// 409 `SESSION_BUSY` — pending approval request.
+    SessionBusy(String),
+    /// 409 `AWAITING_APPROVAL` — Terminal Ask agent showing an approval prompt.
+    AwaitingApproval(String),
+    /// 403 `PERMISSION_AGENT_CALLER` — an Ask agent sending to an Auto-approve agent.
+    PermissionAgentCaller(String),
     /// 500 — internal failure.
     Internal(String),
 }
@@ -8190,6 +8865,12 @@ pub enum ChannelError {
     /// 409/404/400 — a typed account refusal on the tty spawn (see
     /// `AccountProblem`).
     Account(crate::account_sessions::AccountProblem),
+    /// 409 `PERMISSION_ASK_UNSUPPORTED`.
+    AskUnsupported(String),
+    /// 409 `SESSION_BUSY` — pending approval request.
+    SessionBusy(String),
+    /// 409 `AWAITING_APPROVAL` — Terminal Ask agent showing an approval prompt.
+    AwaitingApproval(String),
     /// 500 — internal failure.
     Internal(String),
 }
@@ -8248,6 +8929,9 @@ impl ChatRouteError {
             ChatRouteError::TerminalDeliveryUnsupported(_) => "TERMINAL_DELIVERY_UNSUPPORTED",
             ChatRouteError::AlreadyDelivering(_) => "ALREADY_DELIVERING",
             ChatRouteError::Review(e) => crate::review_http::review_error_parts(e).code,
+            ChatRouteError::SessionBusy(_) => "SESSION_BUSY",
+            ChatRouteError::AwaitingApproval(_) => "AWAITING_APPROVAL",
+            ChatRouteError::PermissionAgentCaller(_) => "PERMISSION_AGENT_CALLER",
             ChatRouteError::Internal(_) => "INTERNAL",
         }
     }
@@ -8306,36 +8990,6 @@ fn cleanup_session_data_dir(project_id: &str, worktree_id: &str, session_id: &st
 fn cleanup_direct_session_data_dir(project_id: &str, session_id: &str) {
     let dir = Paths::default().direct_session_data_dir(project_id, session_id);
     let _ = std::fs::remove_dir_all(dir);
-}
-
-/// Serialize a `WorktreeRecord` to the REST wire shape as a JSON map (for the
-/// `worktree:created` broadcast). `mainSessionId` is computed from the
-/// worktree's (already-persisted) sessions — see docs/API-CONTRACT.md's draft-promotion
-/// note: never serialize the pre-mutation `sessions: []` object.
-fn serialize_worktree_json(
-    project_id: &str,
-    w: &WorktreeRecord,
-) -> serde_json::Map<String, serde_json::Value> {
-    let main_session_id = w.sessions.iter().find(|s| s.is_main).map(|s| s.id.clone());
-    let worktree = vst_types::rest::shared::Worktree {
-        id: w.id.clone(),
-        project_id: project_id.to_string(),
-        name: w.name.clone(),
-        branch: w.branch.clone(),
-        branch_is_placeholder: w.branch_is_placeholder.unwrap_or(false),
-        base_branch: w.base_branch.clone(),
-        base_sha: w.base_sha.clone(),
-        created_at: w.created_at.clone(),
-        pinned_at: w.pinned_at.clone(),
-        hidden_at: w.hidden_at.clone(),
-        sort_order: w.sort_order,
-        main_session_id,
-        lsp_enabled: w.lsp_enabled.unwrap_or(false),
-    };
-    serde_json::to_value(worktree)
-        .ok()
-        .and_then(|v| v.as_object().cloned())
-        .unwrap_or_default()
 }
 
 /// String form of a `DraftEntryPoint` for error messages.

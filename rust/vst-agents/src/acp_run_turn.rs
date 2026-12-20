@@ -181,18 +181,32 @@ pub async fn run_turn_acp(
     );
 
     let mut updates = turn.updates;
+    let mut perm_activity_rx = conn.permission_activity_rx();
     // Open tool calls are tracked by the connection (`has_open_tools`), the
     // single source of truth shared with `do_send_prompt`'s open-tool limit.
     let mut deadline = tokio::time::Instant::now() + stuck_turn_idle;
     let mut watchdog_fired = false;
     loop {
+        let perm_changed = async {
+            match perm_activity_rx.as_mut() {
+                Some(rx) => rx.changed().await.is_ok(),
+                None => std::future::pending::<bool>().await,
+            }
+        };
         tokio::select! {
             _ = cancel.cancelled() => return,
+            changed = perm_changed => {
+                if changed {
+                    deadline = tokio::time::Instant::now() + stuck_turn_idle;
+                } else {
+                    perm_activity_rx = None;
+                }
+            }
             _ = tokio::time::sleep_until(deadline) => {
                 // Always armed (no `if` guard): the open-tool set can be
                 // cleared without waking this loop, which would leave a
                 // guarded branch disabled forever. Re-check on expiry.
-                if conn.has_open_tools() {
+                if conn.has_open_tools() || conn.has_pending_permission() {
                     deadline = tokio::time::Instant::now() + stuck_turn_idle;
                     continue;
                 }

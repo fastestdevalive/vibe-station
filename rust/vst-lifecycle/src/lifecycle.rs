@@ -154,7 +154,7 @@ async fn set_lifecycle_state(
     store: &StoreHandle,
     broadcaster: &Broadcaster,
 ) {
-    if session.lifecycle.state == new_state {
+    if session.lifecycle.state == new_state && session.lifecycle.reason == reason {
         return;
     }
     let lifecycle = SessionLifecycle {
@@ -401,14 +401,14 @@ impl LifecyclePollerHandle {
         let now = now_ms();
 
         for project in &projects {
-            let all_sessions: Vec<_> = project
+            let all_sessions: Vec<(Option<&str>, &SessionRecord)> = project
                 .worktrees
                 .iter()
-                .flat_map(|wt| wt.sessions.iter())
-                .chain(project.direct_sessions.iter())
+                .flat_map(|wt| wt.sessions.iter().map(move |s| (Some(wt.id.as_str()), s)))
+                .chain(project.direct_sessions.iter().map(|s| (None, s)))
                 .collect();
 
-            for session in all_sessions {
+            for (worktree_id, session) in all_sessions {
                 if polls_tmux_pane(session)
                     && panes.get(&session.tmux_name).is_some_and(|i| i.dead)
                     && self.handle_dead_pane(&project.id, session).await
@@ -457,10 +457,40 @@ impl LifecyclePollerHandle {
                     continue;
                 }
 
-                let captured = {
+                let is_ask = if session.r#type == SessionType::Agent {
+                    let resolved = vst_agents::permissions::resolve_for_session(
+                        &self.store,
+                        &session.id,
+                        worktree_id,
+                    )
+                    .await
+                    .ok();
+                    let launched = self
+                        .store
+                        .get_launched_permission_level(&session.id)
+                        .await
+                        .ok()
+                        .flatten();
+                    resolved.is_some_and(|r| r.level == vst_types::PermissionLevel::Ask)
+                        || launched == Some(vst_types::PermissionLevel::Ask)
+                } else {
+                    false
+                };
+
+                let (captured, cursor_pos) = if is_ask {
                     let tmux2 = tmux.clone();
                     let name = vst_proc::tmux::exact_pane(&session.tmux_name);
                     tokio::task::spawn_blocking(move || {
+                        let text = tmux2.capture_screen(&name).unwrap_or_default();
+                        let cursor = tmux2.pane_cursor(&name).unwrap_or((0, 0));
+                        (text, Some(cursor))
+                    })
+                    .await
+                    .unwrap_or_default()
+                } else {
+                    let tmux2 = tmux.clone();
+                    let name = vst_proc::tmux::exact_pane(&session.tmux_name);
+                    let text = tokio::task::spawn_blocking(move || {
                         tmux2
                             .capture_pane(
                                 &name,
@@ -472,12 +502,13 @@ impl LifecyclePollerHandle {
                             .unwrap_or_default()
                     })
                     .await
-                    .unwrap_or_default()
+                    .unwrap_or_default();
+                    (text, None)
                 };
 
                 let new_hash = sha1_of(&captured);
 
-                let (new_state, hash_changed) = {
+                let (mut new_state, hash_changed) = {
                     let mut map = self.tracks.lock().expect("poisoned");
                     let track =
                         map.0
@@ -503,6 +534,37 @@ impl LifecyclePollerHandle {
                     )
                 };
 
+                let mut reason: Option<String> = None;
+                if is_ask {
+                    let readiness = if let (Some(mode_id), Some((cursor_x, cursor_y))) =
+                        (session.mode_id.as_deref(), cursor_pos)
+                    {
+                        if let Some(plugin) =
+                            vst_agents::permissions::resolve_plugin_for_mode_id(mode_id).await
+                        {
+                            Some(plugin.terminal_readiness(&vst_types::PaneSnapshot {
+                                text: captured,
+                                cursor_x,
+                                cursor_y,
+                            }))
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    if readiness == Some(vst_types::TerminalReadiness::AwaitingApproval) {
+                        new_state = Some(LifecycleState::WaitingForHuman);
+                        reason = Some(vst_agents::json_agent_chat::APPROVAL_REASON.to_string());
+                    } else if session.lifecycle.state == LifecycleState::WaitingForHuman
+                        && session.lifecycle.reason.as_deref()
+                            == Some(vst_agents::json_agent_chat::APPROVAL_REASON)
+                        && new_state.is_none()
+                    {
+                        new_state = Some(LifecycleState::WaitingForHuman);
+                    }
+                }
+
                 if let Some(sink) = &self.activity {
                     // Only real output change or a transition INTO Working counts
                     // as activity; e.g. a post-restart working->idle must not
@@ -517,7 +579,7 @@ impl LifecyclePollerHandle {
                         &project.id,
                         session,
                         state,
-                        None,
+                        reason,
                         &self.store,
                         &self.broadcaster,
                     )

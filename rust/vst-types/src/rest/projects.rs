@@ -36,6 +36,8 @@ pub struct StartAgent {
     pub prompt: Option<String>,
     pub use_worktree: Option<bool>,
     pub branch: Option<String>,
+    #[serde(default)]
+    pub permission_choice: Option<crate::PermissionChoice>,
 }
 
 /// `POST /projects/create` success.

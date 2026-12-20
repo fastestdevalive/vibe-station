@@ -238,6 +238,8 @@ fn sample_worktree(id: &str, project: &str, branch: &str) -> Worktree {
         sort_order: 1.0,
         main_session_id: None,
         lsp_enabled: false,
+        permission_choice: vst_types::PermissionChoice::Inherit,
+        permission_clamped: None,
     }
 }
 
@@ -273,6 +275,8 @@ fn session(id: &str, worktree: &str, is_main: bool, state: LifecycleState) -> Se
         last_activity_at: None,
         last_line: None,
         last_tool: None,
+        pending_approvals: 0,
+        permission_clamped: None,
     })
 }
 

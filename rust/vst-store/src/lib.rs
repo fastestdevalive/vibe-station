@@ -29,6 +29,7 @@ pub mod artifacts;
 pub mod comment_consumers;
 pub mod comments;
 pub mod ordered_lists;
+pub mod permissions;
 pub mod tunnel;
 
 pub mod global_drafts;
@@ -82,6 +83,8 @@ struct Inner {
     load_lock: tokio::sync::Mutex<()>,
     /// Per-project keyed async locks (mirrors `withProjectLock`).
     project_locks: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Monotonic per-session `session:permissions` revision counter.
+    permission_revs: std::sync::Mutex<HashMap<String, u64>>,
 }
 
 /// The store handle. Clone is cheap; all DB work is off the tokio worker.
@@ -108,6 +111,7 @@ impl StoreHandle {
             loaded: AtomicBool::new(false),
             load_lock: tokio::sync::Mutex::new(()),
             project_locks: std::sync::Mutex::new(HashMap::new()),
+            permission_revs: std::sync::Mutex::new(HashMap::new()),
         })))
     }
 
@@ -361,8 +365,11 @@ impl StoreHandle {
         let inner = self.0.clone();
         let id_owned = id.to_string();
         tokio::task::spawn_blocking(move || -> StoreResult<()> {
-            let conn = inner.conn.lock().unwrap();
-            conn.execute("DELETE FROM projects WHERE id = ?1", [&id_owned])?;
+            let mut conn = inner.conn.lock().unwrap();
+            let tx = conn.transaction()?;
+            permissions::clear_project_permission_rows(&tx, &id_owned)?;
+            tx.execute("DELETE FROM projects WHERE id = ?1", [&id_owned])?;
+            tx.commit()?;
             inner.cache.write().unwrap().remove(&id_owned);
             Ok(())
         })

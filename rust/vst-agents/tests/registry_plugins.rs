@@ -62,10 +62,8 @@ mod resolution {
             resolve_plugin(CliId::Opencode).default_model(),
             "opencode/big-pickle"
         );
-        assert_eq!(
-            resolve_plugin(CliId::Agy).default_model(),
-            "Gemini 3.8 Flash (Medium)"
-        );
+        // Empty = agy's own default, never a stale literal.
+        assert_eq!(resolve_plugin(CliId::Agy).default_model(), "");
     }
 
     #[test]
@@ -329,6 +327,7 @@ mod claude_plugin {
                 cwd: "/tmp/vst-test-cwd",
                 model: None,
                 account_dir: None,
+                permission: vst_types::PermissionLevel::AutoApprove,
             })
             .await;
         assert_eq!(result, None);
@@ -364,6 +363,7 @@ mod claude_plugin {
                 cwd: "/tmp/vst-test-cwd",
                 model: None,
                 account_dir: None,
+                permission: vst_types::PermissionLevel::AutoApprove,
             })
             .await;
         assert_eq!(
@@ -406,6 +406,7 @@ mod claude_plugin {
                         cwd,
                         model: None,
                         account_dir: None,
+                        permission: vst_types::PermissionLevel::AutoApprove,
                     })
                     .await
             }
@@ -449,6 +450,7 @@ mod claude_plugin {
                         cwd,
                         model: None,
                         account_dir: None,
+                        permission: vst_types::PermissionLevel::AutoApprove,
                     })
                     .await
             }
@@ -478,6 +480,7 @@ mod claude_plugin {
                 cwd: "/tmp/my_project wt",
                 model: None,
                 account_dir: None,
+                permission: vst_types::PermissionLevel::AutoApprove,
             })
             .await;
         assert_eq!(claude_restore_id(result).as_deref(), Some("known-uuid"));
@@ -507,6 +510,7 @@ mod claude_plugin {
                         cwd,
                         model: None,
                         account_dir: None,
+                        permission: vst_types::PermissionLevel::AutoApprove,
                     })
                     .await,
             )
@@ -748,6 +752,7 @@ mod cursor_plugin {
                 cwd: "/repos/p1",
                 model: None,
                 account_dir: None,
+                permission: vst_types::PermissionLevel::AutoApprove,
             })
             .await;
         let argv = result.expect("some argv");
@@ -770,6 +775,7 @@ mod cursor_plugin {
                 cwd: "/tmp/vst-test-cwd-no-chats",
                 model: None,
                 account_dir: None,
+                permission: vst_types::PermissionLevel::AutoApprove,
             })
             .await;
         assert_eq!(result, None);
@@ -804,6 +810,7 @@ mod cursor_plugin {
                 cwd,
                 model: None,
                 account_dir: None,
+                permission: vst_types::PermissionLevel::AutoApprove,
             })
             .await?;
         let i = argv.iter().position(|a| a == "--resume")?;
@@ -975,6 +982,7 @@ mod opencode_plugin {
                 cwd: "/repos/p1",
                 model: None,
                 account_dir: None,
+                permission: vst_types::PermissionLevel::AutoApprove,
             })
             .await
             .expect("restore argv");
@@ -1019,6 +1027,7 @@ mod opencode_plugin {
                 cwd: "/repos/p1",
                 model: Some(model),
                 account_dir: None,
+                permission: vst_types::PermissionLevel::AutoApprove,
             })
             .await
             .expect("restore argv");
@@ -1050,6 +1059,7 @@ mod opencode_plugin {
                 cwd: "/repos/p1",
                 model: None,
                 account_dir: None,
+                permission: vst_types::PermissionLevel::AutoApprove,
             })
             .await;
         assert_eq!(result, None);
@@ -1073,6 +1083,26 @@ mod opencode_plugin {
         );
         assert!(!expected.contains("p1-direct"));
         assert!(!expected.contains("worktrees"));
+    }
+}
+
+mod opencode_ask_env {
+    use super::*;
+
+    #[test]
+    fn terminal_env_forces_ask_inline_only_for_ask() {
+        let home = tempfile::tempdir().unwrap();
+        let _guard = with_home(home.path().to_path_buf());
+        let plugin = create_opencode_plugin();
+        let mut cfg = proj_launch("p1", make_session("s1"), "/repos/p1");
+        assert!(!plugin
+            .get_environment(&cfg)
+            .contains_key("OPENCODE_CONFIG_CONTENT"));
+        cfg.permission = vst_types::PermissionLevel::Ask;
+        let env = plugin.get_environment(&cfg);
+        let inline: serde_json::Value =
+            serde_json::from_str(&env["OPENCODE_CONFIG_CONTENT"]).unwrap();
+        assert_eq!(inline["permission"]["*"]["*"], "ask");
     }
 }
 
@@ -1303,6 +1333,7 @@ mod codex_plugin {
                 cwd: "/tmp/vst-test-cwd",
                 model: None,
                 account_dir: None,
+                permission: vst_types::PermissionLevel::AutoApprove,
             })
             .await;
         let argv = result.expect("restore command must be Some");
@@ -1342,6 +1373,7 @@ mod codex_plugin {
                 cwd: "/tmp/vst-test-cwd",
                 model: None,
                 account_dir: None,
+                permission: vst_types::PermissionLevel::AutoApprove,
             })
             .await;
         assert_eq!(result, None);
@@ -1417,6 +1449,7 @@ mod codex_plugin {
                 cwd: dir.path().to_str().unwrap(),
                 model: None,
                 account_dir: None,
+                permission: vst_types::PermissionLevel::AutoApprove,
             })
             .await
             .expect("resumes the recorded conversation");
@@ -1469,6 +1502,7 @@ mod codex_plugin {
                 cwd: "/tmp/vst-test-cwd",
                 model: None,
                 account_dir: None,
+                permission: vst_types::PermissionLevel::AutoApprove,
             })
             .await;
         assert_eq!(result, None);
@@ -1498,6 +1532,7 @@ mod codex_plugin {
                         cwd,
                         model: None,
                         account_dir: None,
+                        permission: vst_types::PermissionLevel::AutoApprove,
                     })
                     .await
                     .map(|argv| argv[argv.iter().position(|a| a == "resume").unwrap() + 1].clone())
@@ -1851,6 +1886,7 @@ mod pi_plugin {
                     cwd,
                     model: None,
                     account_dir: None,
+                    permission: vst_types::PermissionLevel::AutoApprove,
                 })
                 .await
                 .unwrap()
@@ -1946,6 +1982,7 @@ mod pi_plugin {
                         cwd: "/tmp/vst-test-cwd",
                         model,
                         account_dir: None,
+                        permission: vst_types::PermissionLevel::AutoApprove,
                     })
                     .await
                     .expect("restore command must be Some")
@@ -2093,6 +2130,7 @@ mod omp_plugin {
                 cwd: cwd.to_str().unwrap(),
                 model: None,
                 account_dir: None,
+                permission: vst_types::PermissionLevel::AutoApprove,
             })
             .await;
         assert_eq!(result, None);
@@ -2113,6 +2151,7 @@ mod omp_plugin {
                 cwd: cwd.to_str().unwrap(),
                 model: Some("anthropic/claude"),
                 account_dir: None,
+                permission: vst_types::PermissionLevel::AutoApprove,
             })
             .await
             .expect("a user turn must yield a resume command");
@@ -2149,6 +2188,7 @@ mod omp_plugin {
                 cwd: cwd.to_str().unwrap(),
                 model: None,
                 account_dir: None,
+                permission: vst_types::PermissionLevel::AutoApprove,
             })
             .await
             .unwrap();

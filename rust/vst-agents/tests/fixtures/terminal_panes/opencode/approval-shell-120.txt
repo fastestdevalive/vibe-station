@@ -1,0 +1,45 @@
+ ! New session                   +
+
+  ┃
+  ┃  RUN_BASH touch ASKED_SHELL.txt
+  ┃
+
+  ┃
+  ┃  ⠧ touch ASKED_SHELL.txt
+  ┃
+
+     Press ctrl+b to move running work to the background
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  ┃
+  ┃  △ Permission required
+  ┃
+  ┃  $ touch ASKED_SHELL.txt
+  ┃
+  ┃
+  ┃   Allow once   Always allow   Reject                                 ctrl+f fullscreen  ⇆ select  enter confirm
+  ┃
+

@@ -276,6 +276,7 @@ async fn create_login_session(
         skip_auto_turn: None,
         only_if_none: None,
         account_id: None,
+        permission_choice: None,
     };
     let value = serde_json::to_value(body)
         .map_err(|e| SignInStartError::Failed(format!("Could not build the login session: {e}")))?;

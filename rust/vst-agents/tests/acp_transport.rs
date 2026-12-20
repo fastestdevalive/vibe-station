@@ -9,12 +9,9 @@
 //! path over real NDJSON JSON-RPC via the `agent-client-protocol` crate's
 //! `connect_with` machinery.
 //!
-//! NOT ported here (why, in the report): the permission-echo tests — the crate
-//! deserializes `PromptResponse.stop_reason` strictly, so the fake agent's
-//! "selected:allow_always"/"cancelled" echo doesn't fit the frozen trait's
-//! `StopReason` surface. The steering tests (5.T1 / 5.T2) ARE ported — they were
-//! skipped in 04b because `supportsSteering`/`steer` were not yet part of the
-//! frozen trait; 04c added them, so the tests now land here.
+//! All trait-mappable tests from `daemon/src/__tests__/acpTransport.test.ts`
+//! are ported here, including steering (5.T1 / 5.T2) and permission auto-answer
+//! tests (fake agent reports its outcome in an `agent_message_chunk`).
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -35,16 +32,19 @@ fn fake_agent() -> String {
 fn make_connection(mode: &str) -> AcpConnection {
     let mut env = HashMap::new();
     env.insert("FAKE_ACP_MODE".to_string(), mode.to_string());
-    AcpConnection::new(AcpLaunchSpec {
-        command: "node".to_string(),
-        args: vec![fake_agent()],
-        cwd: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
-        env,
-        initialize_timeout_ms: None,
-        prompt_timeout_ms: None,
-        reap_detached_descendants: false,
-        open_tool_idle_timeout_ms: None,
-    })
+    AcpConnection::new(
+        AcpLaunchSpec {
+            command: "node".to_string(),
+            args: vec![fake_agent()],
+            cwd: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
+            env,
+            initialize_timeout_ms: None,
+            prompt_timeout_ms: None,
+            reap_detached_descendants: false,
+            open_tool_idle_timeout_ms: None,
+        },
+        None,
+    )
 }
 
 async fn drain_updates(rx: &mut UnboundedReceiver<SessionUpdate>) -> Vec<SessionUpdate> {
@@ -72,16 +72,19 @@ async fn initialize_rejects_typed_failure_when_process_exits_before_ready() {
 async fn initialize_times_out_with_initialize_failed_not_indefinitely() {
     let mut env = HashMap::new();
     env.insert("FAKE_ACP_MODE".to_string(), "hang".to_string());
-    let conn = AcpConnection::new(AcpLaunchSpec {
-        command: "node".to_string(),
-        args: vec![fake_agent()],
-        cwd: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
-        env,
-        initialize_timeout_ms: Some(300),
-        prompt_timeout_ms: None,
-        reap_detached_descendants: false,
-        open_tool_idle_timeout_ms: None,
-    });
+    let conn = AcpConnection::new(
+        AcpLaunchSpec {
+            command: "node".to_string(),
+            args: vec![fake_agent()],
+            cwd: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
+            env,
+            initialize_timeout_ms: Some(300),
+            prompt_timeout_ms: None,
+            reap_detached_descendants: false,
+            open_tool_idle_timeout_ms: None,
+        },
+        None,
+    );
     let start = std::time::Instant::now();
     let err = conn.initialize().await.expect_err("should time out");
     assert!(matches!(err, AcpTransportError::InitializeFailed(_)));
@@ -271,16 +274,19 @@ async fn prompt_against_disposed_connection_rejects_immediately() {
 async fn prompt_times_out_with_clear_error_instead_of_hanging() {
     let mut env = HashMap::new();
     env.insert("FAKE_ACP_MODE".to_string(), "prompt_hang".to_string());
-    let conn = AcpConnection::new(AcpLaunchSpec {
-        command: "node".to_string(),
-        args: vec![fake_agent()],
-        cwd: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
-        env,
-        initialize_timeout_ms: None,
-        prompt_timeout_ms: Some(200),
-        reap_detached_descendants: false,
-        open_tool_idle_timeout_ms: None,
-    });
+    let conn = AcpConnection::new(
+        AcpLaunchSpec {
+            command: "node".to_string(),
+            args: vec![fake_agent()],
+            cwd: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
+            env,
+            initialize_timeout_ms: None,
+            prompt_timeout_ms: Some(200),
+            reap_detached_descendants: false,
+            open_tool_idle_timeout_ms: None,
+        },
+        None,
+    );
     conn.initialize().await.expect("initialize");
     let session_id = conn
         .new_session(&PathBuf::from("/tmp"), None)
@@ -319,18 +325,21 @@ async fn prompt_idle_timeout_resets_on_streamed_updates_then_fires_once_silent()
     );
     env.insert("PROMPT_STREAM_INTERVAL_MS".to_string(), "30".to_string());
     env.insert("PROMPT_STREAM_COUNT".to_string(), "5".to_string());
-    let conn = AcpConnection::new(AcpLaunchSpec {
-        command: "node".to_string(),
-        args: vec![fake_agent()],
-        cwd: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
-        env,
-        initialize_timeout_ms: None,
-        // Shorter than the ~150ms it takes to stream all 5 updates: a flat
-        // (non-idle) timeout would fire well before streaming finishes.
-        prompt_timeout_ms: Some(100),
-        reap_detached_descendants: false,
-        open_tool_idle_timeout_ms: None,
-    });
+    let conn = AcpConnection::new(
+        AcpLaunchSpec {
+            command: "node".to_string(),
+            args: vec![fake_agent()],
+            cwd: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
+            env,
+            initialize_timeout_ms: None,
+            // Shorter than the ~150ms it takes to stream all 5 updates: a flat
+            // (non-idle) timeout would fire well before streaming finishes.
+            prompt_timeout_ms: Some(100),
+            reap_detached_descendants: false,
+            open_tool_idle_timeout_ms: None,
+        },
+        None,
+    );
     conn.initialize().await.expect("initialize");
     let session_id = conn
         .new_session(&PathBuf::from("/tmp"), None)
@@ -393,16 +402,19 @@ async fn initialize_sends_fs_and_terminal_client_capabilities_on_the_wire() {
         "CLIENT_CAPS_OUT_FILE".to_string(),
         out_file.to_string_lossy().into_owned(),
     );
-    let conn = AcpConnection::new(AcpLaunchSpec {
-        command: "node".to_string(),
-        args: vec![fake_agent()],
-        cwd: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
-        env,
-        initialize_timeout_ms: None,
-        prompt_timeout_ms: None,
-        reap_detached_descendants: false,
-        open_tool_idle_timeout_ms: None,
-    });
+    let conn = AcpConnection::new(
+        AcpLaunchSpec {
+            command: "node".to_string(),
+            args: vec![fake_agent()],
+            cwd: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
+            env,
+            initialize_timeout_ms: None,
+            prompt_timeout_ms: None,
+            reap_detached_descendants: false,
+            open_tool_idle_timeout_ms: None,
+        },
+        None,
+    );
     conn.initialize().await.expect("initialize");
     conn.dispose().await;
 
@@ -672,16 +684,19 @@ async fn dispose_spares_deliberately_detached_processes() {
         "(setsid sh -c 'echo $$ > {}; exec sleep 300' &) ; sleep 300",
         pid_file.display()
     );
-    let conn = AcpConnection::new(AcpLaunchSpec {
-        command: "sh".to_string(),
-        args: vec!["-c".to_string(), script],
-        cwd: dir.path().to_path_buf(),
-        env: HashMap::new(),
-        initialize_timeout_ms: None,
-        prompt_timeout_ms: None,
-        reap_detached_descendants: false,
-        open_tool_idle_timeout_ms: None,
-    });
+    let conn = AcpConnection::new(
+        AcpLaunchSpec {
+            command: "sh".to_string(),
+            args: vec!["-c".to_string(), script],
+            cwd: dir.path().to_path_buf(),
+            env: HashMap::new(),
+            initialize_timeout_ms: None,
+            prompt_timeout_ms: None,
+            reap_detached_descendants: false,
+            open_tool_idle_timeout_ms: None,
+        },
+        None,
+    );
     let pid = read_pid(&pid_file).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(proc_running(pid));
@@ -708,16 +723,19 @@ async fn dispose_kills_descendants_that_escaped_the_process_group() {
         "setsid sh -c 'echo $$ > {}; exec sleep 300' & wait",
         pid_file.display()
     );
-    let conn = AcpConnection::new(AcpLaunchSpec {
-        command: "sh".to_string(),
-        args: vec!["-c".to_string(), script],
-        cwd: dir.path().to_path_buf(),
-        env: HashMap::new(),
-        initialize_timeout_ms: None,
-        prompt_timeout_ms: None,
-        reap_detached_descendants: true,
-        open_tool_idle_timeout_ms: None,
-    });
+    let conn = AcpConnection::new(
+        AcpLaunchSpec {
+            command: "sh".to_string(),
+            args: vec!["-c".to_string(), script],
+            cwd: dir.path().to_path_buf(),
+            env: HashMap::new(),
+            initialize_timeout_ms: None,
+            prompt_timeout_ms: None,
+            reap_detached_descendants: true,
+            open_tool_idle_timeout_ms: None,
+        },
+        None,
+    );
     let pid = loop {
         if let Some(p) = std::fs::read_to_string(&pid_file)
             .ok()
@@ -770,16 +788,19 @@ async fn dispose_spares_setsid_child_when_reaping_not_opted_in() {
         "setsid sh -c 'echo $$ > {}; exec sleep 300' & wait",
         pid_file.display()
     );
-    let conn = AcpConnection::new(AcpLaunchSpec {
-        command: "sh".to_string(),
-        args: vec!["-c".to_string(), script],
-        cwd: dir.path().to_path_buf(),
-        env: HashMap::new(),
-        initialize_timeout_ms: None,
-        prompt_timeout_ms: None,
-        reap_detached_descendants: false,
-        open_tool_idle_timeout_ms: None,
-    });
+    let conn = AcpConnection::new(
+        AcpLaunchSpec {
+            command: "sh".to_string(),
+            args: vec!["-c".to_string(), script],
+            cwd: dir.path().to_path_buf(),
+            env: HashMap::new(),
+            initialize_timeout_ms: None,
+            prompt_timeout_ms: None,
+            reap_detached_descendants: false,
+            open_tool_idle_timeout_ms: None,
+        },
+        None,
+    );
     let pid = read_pid(&pid_file).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(proc_running(pid));
@@ -841,16 +862,19 @@ fn raw_sdk_connection() -> AcpConnection {
             .to_string_lossy()
             .into_owned(),
     );
-    AcpConnection::new(AcpLaunchSpec {
-        command: "node".to_string(),
-        args: vec![fake_agent()],
-        cwd: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
-        env,
-        initialize_timeout_ms: None,
-        prompt_timeout_ms: None,
-        reap_detached_descendants: false,
-        open_tool_idle_timeout_ms: None,
-    })
+    AcpConnection::new(
+        AcpLaunchSpec {
+            command: "node".to_string(),
+            args: vec![fake_agent()],
+            cwd: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
+            env,
+            initialize_timeout_ms: None,
+            prompt_timeout_ms: None,
+            reap_detached_descendants: false,
+            open_tool_idle_timeout_ms: None,
+        },
+        None,
+    )
 }
 
 /// Phase 7.T1: the ext sink receives exactly the current-session notifications,
@@ -969,16 +993,19 @@ async fn run_open_tool_turn(
     for (k, v) in extra_env {
         env.insert((*k).to_string(), (*v).to_string());
     }
-    let conn = AcpConnection::new(AcpLaunchSpec {
-        command: "node".to_string(),
-        args: vec![fake_agent()],
-        cwd: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
-        env,
-        initialize_timeout_ms: None,
-        prompt_timeout_ms: Some(prompt_timeout_ms),
-        reap_detached_descendants: false,
-        open_tool_idle_timeout_ms,
-    });
+    let conn = AcpConnection::new(
+        AcpLaunchSpec {
+            command: "node".to_string(),
+            args: vec![fake_agent()],
+            cwd: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
+            env,
+            initialize_timeout_ms: None,
+            prompt_timeout_ms: Some(prompt_timeout_ms),
+            reap_detached_descendants: false,
+            open_tool_idle_timeout_ms,
+        },
+        None,
+    );
     conn.initialize().await.expect("initialize");
     let session_id = conn
         .new_session(&PathBuf::from("/tmp"), None)
@@ -1106,16 +1133,19 @@ async fn cancel_stops_awaited_host_commands_and_spares_backgrounded_ones() {
         );
         env.insert("TERM_OUT_FILE".to_string(), log.display().to_string());
         env.insert("FAKE_BG_FORM".to_string(), form.to_string());
-        let conn = AcpConnection::new(AcpLaunchSpec {
-            command: "node".to_string(),
-            args: vec![fake_agent()],
-            cwd: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
-            env,
-            initialize_timeout_ms: None,
-            prompt_timeout_ms: idle_timeout_ms,
-            reap_detached_descendants: false,
-            open_tool_idle_timeout_ms: None,
-        });
+        let conn = AcpConnection::new(
+            AcpLaunchSpec {
+                command: "node".to_string(),
+                args: vec![fake_agent()],
+                cwd: PathBuf::from(env!("CARGO_MANIFEST_DIR")),
+                env,
+                initialize_timeout_ms: None,
+                prompt_timeout_ms: idle_timeout_ms,
+                reap_detached_descendants: false,
+                open_tool_idle_timeout_ms: None,
+            },
+            None,
+        );
         conn.set_backgrounded_terminal_reader(
             vst_agents::registry::resolve_plugin(vst_types::CliId::Grok)
                 .acp_backgrounded_terminal(),
@@ -1171,4 +1201,61 @@ async fn cancel_stops_awaited_host_commands_and_spares_backgrounded_ones() {
         );
         conn.dispose().await;
     }
+}
+
+async fn run_permission_mode(mode: &str) -> String {
+    let conn = make_connection(mode);
+    conn.initialize().await.expect("initialize");
+    let session_id = conn
+        .new_session(&PathBuf::from("/tmp"), None)
+        .await
+        .expect("new_session")
+        .session_id;
+    let turn = conn.send_prompt(
+        &session_id,
+        vec![ContentBlock::Text(TextContent::new("hi"))],
+    );
+    let mut updates = turn.updates;
+    let seen = drain_updates(&mut updates).await;
+    let stop = turn
+        .result
+        .await
+        .expect("result resolves")
+        .expect("prompt succeeds");
+    assert_eq!(stop.stop_reason, StopReason::EndTurn);
+    conn.dispose().await;
+
+    seen.into_iter()
+        .find_map(|u| match u {
+            SessionUpdate::AgentMessageChunk(chunk) => match chunk.content {
+                ContentBlock::Text(t) => Some(t.text),
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("expected an agent_message_chunk reporting the permission outcome")
+}
+
+#[tokio::test]
+async fn permission_auto_answer_prefers_allow_once_and_preserves_fallbacks() {
+    assert_eq!(
+        run_permission_mode("permission_request").await,
+        "selected:allow_once",
+        "both offered should pick allow_once"
+    );
+    assert_eq!(
+        run_permission_mode("permission_request_allow_always_only").await,
+        "selected:allow_always",
+        "only allow_always offered should fall back to allow_always"
+    );
+    assert_eq!(
+        run_permission_mode("permission_request_switch_mode").await,
+        "selected:allow_always",
+        "switch_mode should keep preferring allow_always"
+    );
+    assert_eq!(
+        run_permission_mode("permission_request_reject_only").await,
+        "cancelled",
+        "reject-only options should cancel"
+    );
 }

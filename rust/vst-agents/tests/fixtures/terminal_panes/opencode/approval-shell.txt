@@ -1,0 +1,40 @@
+ ! New session                   +
+
+     mock reply to: hi
+
+     Build · Mock 1 · 451ms · 11.5 tok/s
+
+  ┃
+  ┃  RUN_BASH touch ASKED_SHELL.txt
+  ┃
+
+  ┃
+  ┃  $ touch ASKED_SHELL.txt
+  ┃
+  ┃  No tool named "bash" is currently available. Please use a tool from the available tool list.
+  ┃
+
+     TOOL_RESULT_SEEN {"error":{"type":"tool.execution","message":"No tool named \"bash\" is currently available.
+     Please use a tool from the available tool list."},"content":[]}
+
+     Build · Mock 1 · 889ms · 11.8 tok/s
+
+  ┃
+  ┃  RUN_BASH touch ASKED_SHELL.txt
+  ┃
+
+  ┃
+  ┃  ⠧ touch ASKED_SHELL.txt
+  ┃
+
+     Press ctrl+b to move running work to the background
+
+  ┃
+  ┃  △ Permission required
+  ┃
+  ┃  $ touch ASKED_SHELL.txt
+  ┃
+  ┃
+  ┃   Allow once   Always allow   Reject                                 ctrl+f fullscreen  ⇆ select  enter confirm
+  ┃
+

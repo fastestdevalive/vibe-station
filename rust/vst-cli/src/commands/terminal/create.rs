@@ -76,6 +76,7 @@ pub async fn run_terminal_create(opts: TerminalCreateOptions) -> Result<(), (Str
         source_agent_id,
         skip_auto_turn: None,
         only_if_none: None,
+        permission_choice: None,
     };
 
     let result = daemon_post::<SessionOrDraft, _>("/sessions", Some(&body))

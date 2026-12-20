@@ -282,6 +282,7 @@ pub fn server_event_to_message(e: ServerEvent) -> ServerMessage {
             ServerMessage::WorktreeDeleted { worktree_id }
         }
         ServerEvent::WorktreeUpdated { worktree } => ServerMessage::WorktreeUpdated { worktree },
+        ServerEvent::SessionPermissions(p) => ServerMessage::SessionPermissions(p),
         ServerEvent::WorktreeDiffStat {
             worktree_id,
             insertions,

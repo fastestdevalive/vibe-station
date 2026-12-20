@@ -16,6 +16,7 @@ pub enum DaemonResult<T> {
     Err {
         status: u16,
         error: String,
+        code: Option<String>,
         /// The daemon's human `message`, when it sent one.
         message: Option<String>,
         conflict_with: Option<Value>,
@@ -81,6 +82,15 @@ pub async fn daemon_request_with_base<T: DeserializeOwned, B: Serialize>(
         }
     }
 
+    if let Some(sid) = crate::env::get_vst_session() {
+        let trimmed = sid.trim();
+        if !trimmed.is_empty() {
+            if let Ok(val) = HeaderValue::from_str(trimmed) {
+                headers.insert("x-vst-session", val);
+            }
+        }
+    }
+
     let full_url = format!("{base_url}{}", api_path(path));
     let mut req = client.request(method, &full_url).headers(headers);
 
@@ -137,6 +147,7 @@ pub async fn daemon_request_with_base<T: DeserializeOwned, B: Serialize>(
             .unwrap_or("Unknown error")
             .to_string();
 
+        let code = val.get("code").and_then(|v| v.as_str()).map(str::to_string);
         let message = val
             .get("message")
             .and_then(|v| v.as_str())
@@ -146,6 +157,7 @@ pub async fn daemon_request_with_base<T: DeserializeOwned, B: Serialize>(
         Ok(DaemonResult::Err {
             status,
             error,
+            code,
             message,
             conflict_with,
         })

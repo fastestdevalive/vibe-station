@@ -66,6 +66,7 @@ pub mod claude_import;
 pub mod claude_limits;
 pub mod claude_tasks;
 pub mod claude_terminal;
+pub mod cli_version;
 pub mod codex;
 pub mod codex_accounts;
 pub mod codex_import;
@@ -93,6 +94,7 @@ pub mod opencode_config;
 pub mod opencode_import;
 pub mod opencode_plan;
 pub mod paths;
+pub mod permissions;
 pub mod pi;
 pub mod pi_accounts;
 pub mod plugin;
@@ -106,6 +108,7 @@ pub mod tool_activity;
 pub mod tool_call_tracker;
 pub mod transcript_export;
 pub mod util;
+mod vst_files;
 
 pub use agy::create_agy_plugin;
 pub use claude::{create_claude_plugin, format_skill_directive};
@@ -116,8 +119,8 @@ pub use omp::create_omp_plugin;
 pub use opencode::{create_opencode_plugin, parse_opencode_stream_line};
 pub use pi::create_pi_plugin;
 pub use plugin::{
-    prompt_verification_needle, AgentPlugin, LaunchConfig, PluginContext, PromptDelivery,
-    ReadySignal,
+    prompt_verification_needle, AgentPlugin, LaunchConfig, PermissionSwitch, PluginContext,
+    PromptDelivery, ReadySignal, VersionFloor,
 };
 pub use registry::{resolve_plugin, SUPPORTED_CLIS};
 pub use vst_types::CliId;

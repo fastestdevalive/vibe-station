@@ -37,6 +37,8 @@ When planning or implementing, read the relevant indexed references for each mat
 | Harness integrations | [Agent plugins](docs/PLUGINS.md) | plugin methods, harness onboarding, history import, user skills, L1 prompt | harness, accounts |
 | Agent accounts | [Multi-account — the mental map](docs/MULTI-ACCOUNT.md) | spawn env, sign-in, limits, keys, switching | accounts, session-start |
 | Channel and ACP | [Rich Chat over ACP](docs/RICH-CHAT-ACP.md) | channel naming, ACP transport, resume IDs | harness, composer, chat-navigation |
+| Agent permissions | [Agent permissions](docs/AGENT-PERMISSIONS.md) | ask vs auto-approve, per-harness support, ACP permission requests, inheritance, carry-over | harness, session-start |
+| Agent trust and caller identity | [Security](docs/SECURITY.md) | what Ask does not protect, caller identification, caller-from-process TODO | api, harness |
 | Terminal runtime | [Terminal streaming and delivery](docs/agent-guide/terminal-runtime.md) | socket locks, PTY streams, tmux delivery | terminal, review-delivery |
 | Content previews | [File previews and content boundaries](docs/agent-guide/content-preview.md) | HTML sandbox, artifact reads, LSP peeks | content-access, preview |
 | Workspace state | [Workspace state and reconnect](docs/agent-guide/views/workspace-state.md) | session snapshots, shared drafts, dashboard persistence | workspace |

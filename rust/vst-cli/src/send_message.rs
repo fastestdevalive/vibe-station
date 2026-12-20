@@ -183,7 +183,20 @@ pub async fn run_send(
 
     match send_result {
         DaemonResult::Ok { .. } => {}
-        DaemonResult::Err { status, error, .. } => {
+        DaemonResult::Err {
+            status,
+            error,
+            code,
+            ..
+        } => {
+            if status == 409 && code.as_deref() == Some("AWAITING_APPROVAL") {
+                die(
+                    &format!(
+                        "{session_id} is waiting for approval in the terminal. A person must answer it."
+                    ),
+                    Some(1),
+                );
+            }
             die(&error, Some(if status == 404 { 2 } else { 1 }));
         }
     }
@@ -198,11 +211,12 @@ pub async fn run_send(
 
         sleep(poll_interval).await;
         let start_time = std::time::Instant::now();
+        let mut noted_approval = false;
 
         while start_time.elapsed().as_millis() < timeout_ms as u128 {
             let status_result =
                 daemon_get::<SessionOrDraft>(&format!("/sessions/{encoded_id}")).await?;
-            let state = match status_result {
+            let (state, state_reason, pending_approvals) = match status_result {
                 DaemonResult::Ok { data, .. } => match data {
                     // A plain terminal has no idle/waiting state (the lifecycle
                     // poller does no idle detection on it) and no reply to
@@ -211,13 +225,25 @@ pub async fn run_send(
                     SessionOrDraft::Session(s) if s.r#type == SessionType::Terminal => {
                         return Ok(());
                     }
-                    SessionOrDraft::Session(s) => s.state,
-                    SessionOrDraft::GlobalDraft(g) => g.state,
+                    SessionOrDraft::Session(s) => (s.state, s.state_reason, s.pending_approvals),
+                    SessionOrDraft::GlobalDraft(g) => (g.state, None, 0),
                 },
                 DaemonResult::Err { status, error, .. } => {
                     die(&error, Some(if status == 404 { 2 } else { 1 }));
                 }
             };
+
+            let awaiting_approval = pending_approvals > 0
+                || (state == LifecycleState::WaitingForHuman
+                    && state_reason.as_deref() == Some("approval"));
+            if awaiting_approval {
+                if !noted_approval {
+                    warn("Waiting for human approval...");
+                    noted_approval = true;
+                }
+                sleep(poll_interval).await;
+                continue;
+            }
 
             if state == LifecycleState::Idle || state == LifecycleState::WaitingForHuman {
                 if !opts.queue {

@@ -421,6 +421,7 @@ async fn test_git_init_makes_project_usable_for_worktree_creation() {
             source_agent_id: None,
             skip_auto_turn: Some(true),
             account_id: None,
+            permission_choice: None,
         })
         .await
         .expect("worktree creation should succeed against a git-init-recovered project");
@@ -601,6 +602,7 @@ async fn test_create_new_project_validation() {
                 prompt: Some("do work".into()),
                 use_worktree: Some(true),
                 branch: Some("main".into()),
+                permission_choice: None,
             }),
         })
         .await
@@ -685,6 +687,7 @@ async fn test_create_new_project_with_start_agent_worktree() {
                 prompt: Some("build feature".into()),
                 use_worktree: Some(true),
                 branch: Some("feat-1".into()),
+                permission_choice: None,
             }),
         })
         .await
@@ -755,6 +758,7 @@ async fn test_create_new_project_with_start_agent_direct() {
                 prompt: Some("direct fix".into()),
                 use_worktree: Some(false),
                 branch: None,
+                permission_choice: None,
             }),
         })
         .await
@@ -817,6 +821,7 @@ async fn create_new_project_start_agent_claude_defaults_to_json() {
                 prompt: Some("direct fix".into()),
                 use_worktree: Some(false),
                 branch: None,
+                permission_choice: None,
             }),
         })
         .await

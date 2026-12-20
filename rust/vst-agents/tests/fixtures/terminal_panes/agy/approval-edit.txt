@@ -1,0 +1,45 @@
+   ▄▀▀    ▀▀▄     /tmp/vst-probe-agy-term-EquLGZ
+  ▄▀▀      ▀▀▄
+
+────────────────────────────────────────────────────────────
+> Use run_command to execute: echo agy-shell-ok > shell_out.txt
+
+● Ran (echo agy-shell-ok > shell_out.txt) failed (ctrl+o to expand)
+
+Command
+  ⎿  User declined the tool call
+
+────────────────────────────────────────────────────────────
+> Please run that command now: echo agy-shell-ok > shell_out.txt
+
+● Ran (echo agy-shell-ok > shell_out.txt) (ctrl+o to expand)
+
+  Executed echo agy-shell-ok > shell_out.txt (exit code 0), writing to shell_out.txt.
+
+────────────────────────────────────────────────────────────
+> Use write_file to create new_file.txt with contents: hello world
+
+● Edited 1 file (new_file.txt) (ctrl+o to expand)
+
+Create file
+  ⎿  User declined the tool call
+
+────────────────────────────────────────────────────────────
+> Use edit_file to replace hello with goodbye in existing.txt
+
+● Edited 1 file (existing.txt) (ctrl+o to expand)
+
+Pending edit
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/private/tmp/vst-probe-agy-term-EquLGZ/existing.txt  +1 -1
+  1  -  hello
+  1  +  goodbye
+
+  shift+tab to auto-approve file edits
+Accept this file edit?
+> 1. Yes, accept this change
+  2. No, reject this change
+
+  ↑/↓ Navigate · f full diff
+esc to cancel                                                                         Gemini 4 Hydrogen · low · ⚑ 1 needs you · alt+[ agents

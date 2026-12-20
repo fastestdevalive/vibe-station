@@ -66,6 +66,13 @@ impl AgentPlugin for GrokPlugin {
         "grok"
     }
 
+    fn version_floor(&self) -> Option<crate::plugin::VersionFloor> {
+        Some(crate::plugin::VersionFloor {
+            version: crate::cli_version::Version::new(1, 0, 112),
+            why: "Ask needs --permission-mode default",
+        })
+    }
+
     fn default_model(&self) -> &str {
         ""
     }
@@ -117,6 +124,10 @@ impl AgentPlugin for GrokPlugin {
         Some(terminal::launch_readiness)
     }
 
+    fn terminal_readiness(&self, pane: &PaneSnapshot) -> vst_types::TerminalReadiness {
+        terminal::terminal_readiness(pane)
+    }
+
     fn compose_launch_prompt(&self, input: ComposePromptInput) -> ComposePromptResult {
         terminal::compose_launch_prompt(input)
     }
@@ -129,6 +140,7 @@ impl AgentPlugin for GrokPlugin {
             None => paths.direct_system_prompt_path(&args.project.id, &args.session.id),
         };
         let initial_id = terminal::initial_chat_id(&args.session.id);
+        let permission = args.permission;
         Box::pin(async move {
             let probe_id = initial_id.clone();
             let session_exists =
@@ -136,7 +148,7 @@ impl AgentPlugin for GrokPlugin {
                     .await
                     .unwrap_or(false);
             let id = resume_id(agent_chat_id.as_deref(), &initial_id, session_exists)?;
-            Some(terminal::restore_argv(&id, &prompt_path))
+            Some(terminal::restore_argv(&id, &prompt_path, permission))
         })
     }
 
@@ -257,6 +269,15 @@ impl AgentPlugin for GrokPlugin {
             model_name: None,
             context: "You are a helpful coding assistant.".to_string(),
         }]
+    }
+
+    fn ask_support(&self, channel: Channel) -> vst_types::AskSupport {
+        match channel {
+            Channel::Json | Channel::Tmux => vst_types::AskSupport::Supported,
+            Channel::Pty => vst_types::AskSupport::Unsupported {
+                reason: "Grok in a plain PTY can't ask for approval.",
+            },
+        }
     }
 
     fn run_turn(

@@ -36,7 +36,7 @@ trap 'kill "$DAEMON_PID" 2>/dev/null; rm -rf "$T"' EXIT   # exactly this PID, no
 
 ### Tests that start a real binary — Docker/CI only, always behind the guard
 
-**Files:** `rust/vst-testkit/src/proc_guard.rs` · `rust/vst-daemon/tests/{async_startup,agy_stream_acp_cmd}.rs` ·
+**Files:** `rust/vst-testkit/src/proc_guard.rs` · `rust/vst-daemon/tests/async_startup.rs` ·
 `rust/vst-cli/tests/self_heal.rs` · `scripts/ci-steps.sh` · `scripts/check-native-daemon-tests.sh`
 
 A test that spawned the daemon as a plain `std::process::Child` orphaned it whenever an assert failed first.

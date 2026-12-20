@@ -390,6 +390,10 @@ pub async fn run_daemon(_opts: DaemonOptions) -> Result<()> {
     // `restart` also carries the handoff (auth, port) when this boot is a restart.
     let (restart, lock_file) = restart::take_boot_restart(&vst_home).await?;
 
+    // Start plugins' version probes now (non-blocking) so the first `ask_support`
+    // never waits on one.
+    vst_agents::registry::warm_up_plugins();
+
     // ── Best-effort environment setup ─────────────────────────────────────────
     // Write ~/.vibe-station/bin/vst shim, SKILL.md, shell configs.
     // Non-fatal: failures are logged, never abort startup.

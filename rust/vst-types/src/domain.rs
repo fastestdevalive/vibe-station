@@ -52,6 +52,19 @@ pub enum CliId {
 }
 
 impl CliId {
+    /// Every CLI, in registry order. Keep in step with the enum: adding a
+    /// variant makes `as_str` fail to compile; add it here too.
+    pub const ALL: [CliId; 8] = [
+        CliId::Claude,
+        CliId::Cursor,
+        CliId::Opencode,
+        CliId::Agy,
+        CliId::Codex,
+        CliId::Pi,
+        CliId::Omp,
+        CliId::Grok,
+    ];
+
     pub const fn as_str(self) -> &'static str {
         match self {
             CliId::Claude => "claude",
@@ -637,6 +650,9 @@ pub struct NormalizedEvent {
     /// when the sender supplied none).
     #[serde(default)]
     pub client_message_id: Option<String>,
+    /// Permission card answer outcome (`Status` kind only).
+    #[serde(default)]
+    pub permission: Option<crate::PermissionOutcomeLine>,
 }
 
 impl Default for NormalizedEvent {
@@ -690,6 +706,7 @@ impl Default for NormalizedEvent {
             plan_entries: None,
             review: None,
             client_message_id: None,
+            permission: None,
         }
     }
 }
@@ -950,6 +967,8 @@ pub struct DraftConfig {
     pub account_id: Option<String>,
     // global entry point
     pub use_worktree: Option<bool>,
+    #[serde(default)]
+    pub permission_choice: Option<crate::PermissionChoice>,
 }
 
 /// `DraftConfig.entryPoint`.

@@ -268,6 +268,7 @@ async fn test_create_worktree_validation_and_errors() {
             source_agent_id: None,
             skip_auto_turn: None,
             account_id: None,
+            permission_choice: None,
         })
         .await
         .unwrap_err();
@@ -287,6 +288,7 @@ async fn test_create_worktree_validation_and_errors() {
             source_agent_id: None,
             skip_auto_turn: None,
             account_id: None,
+            permission_choice: None,
         })
         .await
         .unwrap_err();
@@ -306,6 +308,7 @@ async fn test_create_worktree_validation_and_errors() {
             source_agent_id: None,
             skip_auto_turn: None,
             account_id: None,
+            permission_choice: None,
         })
         .await
         .unwrap_err();
@@ -329,6 +332,7 @@ async fn test_create_worktree_validation_and_errors() {
             source_agent_id: None,
             skip_auto_turn: None,
             account_id: None,
+            permission_choice: None,
         })
         .await
         .unwrap_err();
@@ -365,6 +369,7 @@ async fn test_create_worktree_validation_and_errors() {
             source_agent_id: None,
             skip_auto_turn: None,
             account_id: None,
+            permission_choice: None,
         })
         .await
         .unwrap_err();
@@ -419,6 +424,7 @@ async fn test_create_worktree_success_and_events() {
             source_agent_id: None,
             skip_auto_turn: Some(true),
             account_id: None,
+            permission_choice: None,
         })
         .await
         .unwrap();
@@ -478,6 +484,7 @@ async fn test_create_worktree_success_and_events() {
             source_agent_id: None,
             skip_auto_turn: Some(true),
             account_id: None,
+            permission_choice: None,
         })
         .await
         .unwrap();
@@ -545,6 +552,7 @@ async fn create_worktree_agy_mode_defaults_main_channel_to_tmux() {
             source_agent_id: None,
             skip_auto_turn: Some(true),
             account_id: None,
+            permission_choice: None,
         })
         .await
         .unwrap();
@@ -586,6 +594,7 @@ async fn create_worktree_cursor_mode_defaults_main_channel_to_json() {
             source_agent_id: None,
             skip_auto_turn: Some(true),
             account_id: None,
+            permission_choice: None,
         })
         .await
         .unwrap();
@@ -619,6 +628,7 @@ async fn create_worktree_invalid_mode_still_returns_validation() {
             source_agent_id: None,
             skip_auto_turn: None,
             account_id: None,
+            permission_choice: None,
         })
         .await
         .unwrap_err();
@@ -661,6 +671,7 @@ async fn create_worktree_use_tmux_false_without_channel_yields_pty() {
             source_agent_id: None,
             skip_auto_turn: Some(true),
             account_id: None,
+            permission_choice: None,
         })
         .await
         .unwrap();
@@ -718,6 +729,7 @@ async fn test_create_worktree_self_heals_is_git() {
             source_agent_id: None,
             skip_auto_turn: Some(true),
             account_id: None,
+            permission_choice: None,
         })
         .await
         .unwrap();
@@ -793,6 +805,7 @@ async fn test_create_worktree_self_heal_refreshes_default_branch() {
             source_agent_id: None,
             skip_auto_turn: Some(true),
             account_id: None,
+            permission_choice: None,
         })
         .await
         .unwrap();
@@ -1110,6 +1123,7 @@ async fn test_git_surface_routes_on_real_repo() {
             source_agent_id: None,
             skip_auto_turn: Some(true),
             account_id: None,
+            permission_choice: None,
         })
         .await
         .unwrap();
@@ -1197,6 +1211,7 @@ async fn diff_refuses_traversal_and_hides_root() {
             source_agent_id: None,
             skip_auto_turn: Some(true),
             account_id: None,
+            permission_choice: None,
         })
         .await
         .unwrap();
@@ -1300,6 +1315,7 @@ async fn test_submodule_commit_scope_routes_and_validation() {
             source_agent_id: None,
             skip_auto_turn: Some(true),
             account_id: None,
+            permission_choice: None,
         })
         .await
         .unwrap();
@@ -1531,6 +1547,7 @@ async fn test_submodule_base_pin_missing_is_reported() {
             source_agent_id: None,
             skip_auto_turn: Some(true),
             account_id: None,
+            permission_choice: None,
         })
         .await
         .unwrap();
@@ -1627,6 +1644,7 @@ async fn test_uninitialized_submodule_commits_422() {
             source_agent_id: None,
             skip_auto_turn: Some(true),
             account_id: None,
+            permission_choice: None,
         })
         .await
         .unwrap();
@@ -2494,6 +2512,7 @@ fn order_draft(
         worktree_choice: None,
         existing_worktree_id: None,
         use_worktree: None,
+        permission_choice: None,
     });
     s
 }
@@ -2658,6 +2677,7 @@ async fn create_worktree_lands_on_top_of_the_list() {
             source_agent_id: None,
             skip_auto_turn: Some(true),
             account_id: None,
+            permission_choice: None,
         })
         .await
         .unwrap();
@@ -2894,6 +2914,7 @@ async fn commits_request_never_fetches_origin() {
             source_agent_id: None,
             skip_auto_turn: Some(true),
             account_id: None,
+            permission_choice: None,
         })
         .await
         .unwrap();
@@ -3224,6 +3245,7 @@ async fn base_default_compares_against_the_default_branch() {
             source_agent_id: None,
             skip_auto_turn: Some(true),
             account_id: None,
+            permission_choice: None,
         })
         .await
         .unwrap();

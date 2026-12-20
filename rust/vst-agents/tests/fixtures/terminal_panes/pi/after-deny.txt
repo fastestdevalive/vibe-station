@@ -1,0 +1,40 @@
+ Press ctrl+o to show full startup help and loaded resources.
+
+ Pi can explain its own features and look up its docs. Ask it how to use or extend Pi.
+
+[Extensions]
+  vst-ask.ts
+
+
+ Warning: tmux extended-keys is off. Modified Enter keys may not work. Add `set -g extended-keys on` to ~/.tmux.conf
+ and restart tmux.
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ Update Available
+ New version 1.10.0 is available. Run pi update
+ Changelog: https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/CHANGELOG.md
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+
+ TEST_BASH_DENY
+
+
+
+ $ echo pi_denied > pi_denied.txt
+
+ Denied by user
+
+ Took 0.8s
+
+
+ DONE: Denied by user
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+/tmp/probe-pi-tui-jijimjz1
+0.0%/128k (auto)                                                                                              mock-model
+
+
+
+

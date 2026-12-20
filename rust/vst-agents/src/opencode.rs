@@ -20,7 +20,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, Once, OnceLock};
 use std::time::Duration;
 
 use agent_client_protocol::schema::v1::{ContentBlock, TextContent};
@@ -29,9 +29,10 @@ use tokio::fs;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use vst_types::{
-    rest::modes::AccountSwitchSupport, AccountHandover, AccountIdentity, AccountLinkMeta, Channel,
-    HandoverArgs, NormalizedEvent, NormalizedEventKind, NormalizedEventProvider, ResolvedAccount,
-    Role, SharedEntries, ToolResult,
+    rest::modes::AccountSwitchSupport, AccountHandover, AccountIdentity, AccountLinkMeta,
+    AskSupport, Channel, HandoverArgs, NormalizedEvent, NormalizedEventKind,
+    NormalizedEventProvider, PaneSnapshot, PermissionLevel, ResolvedAccount, Role, SharedEntries,
+    TerminalReadiness, ToolResult,
 };
 
 use crate::acp_connection::AcpLaunchSpec;
@@ -330,6 +331,17 @@ impl AgentPlugin for OpencodePlugin {
         "opencode"
     }
 
+    fn version_floor(&self) -> Option<crate::plugin::VersionFloor> {
+        Some(crate::plugin::VersionFloor {
+            version: crate::cli_version::Version::new(2, 1, 2),
+            why: "Ask needs ACP permission forwarding",
+        })
+    }
+
+    fn warm_up(&self) {
+        start_ask_shape_probe();
+    }
+
     fn default_model(&self) -> &str {
         "opencode/big-pickle"
     }
@@ -371,15 +383,28 @@ impl AgentPlugin for OpencodePlugin {
             &config_path,
             &[prompt_file.to_string_lossy().into_owned()],
             cfg.model.as_deref(),
+            cfg.permission,
         );
-        BTreeMap::from([
+        let mut env = BTreeMap::from([
             (
                 "OPENCODE_CONFIG".to_string(),
                 config_path.to_string_lossy().into_owned(),
             ),
             // See OPENCODE_DISABLE_FILEWATCHER note in `build_spec` below.
             ("OPENCODE_DISABLE_FILEWATCHER".to_string(), "1".to_string()),
-        ])
+        ]);
+        if cfg.permission == PermissionLevel::Ask {
+            // The `permission` key in the `OPENCODE_CONFIG` file is NOT enough:
+            // a permissive project `opencode.json` outranks it and the TUI then
+            // runs shell/write/edit with no prompt (measured on v2.1.2). The inline
+            // override has the highest precedence. Every launch, restore and
+            // compose path builds its env here (`account_launch_env`).
+            env.insert(
+                "OPENCODE_CONFIG_CONTENT".to_string(),
+                ASK_CONFIG_CONTENT.to_string(),
+            );
+        }
+        env
     }
 
     /// Ready sentinel — a string the **drawn TUI** contains, not the binary's
@@ -690,6 +715,26 @@ impl AgentPlugin for OpencodePlugin {
         format_skill_directive(message, skill_invocations)
     }
 
+    fn ask_support(&self, channel: Channel) -> AskSupport {
+        match channel {
+            Channel::Json => AskSupport::Supported,
+            // The TUI only honours the per-process config (which carries the
+            // permission policy) together with `--standalone`. Anything but a
+            // probed `Standalone` build (v1, or a failed probe) fails closed.
+            Channel::Tmux => {
+                start_ask_shape_probe();
+                tmux_ask_support_probed(ASK_SHAPE.get().copied())
+            }
+            Channel::Pty => AskSupport::Unsupported {
+                reason: "OpenCode in a plain PTY can't ask for approval.",
+            },
+        }
+    }
+
+    fn terminal_readiness(&self, pane: &PaneSnapshot) -> TerminalReadiness {
+        opencode_terminal_readiness(pane)
+    }
+
     fn run_turn(
         &self,
         input: TurnInput,
@@ -702,25 +747,32 @@ impl AgentPlugin for OpencodePlugin {
             build_spec: Box::new(|ctx| {
                 let resolved = resolved_context_of(ctx.project.clone(), ctx.worktree.clone());
                 let config_path = ctx_opencode_config_path_for(&resolved, &ctx.session.id);
+                let mut env = BTreeMap::from([
+                    ("OPENCODE_CONFIG".to_string(), config_path),
+                    // Every opencode instance opens its own inotify
+                    // instance for its file watcher. The kernel caps these
+                    // per-USER (fs.inotify.max_user_instances, default
+                    // 128), not per-process, so with several agent
+                    // sessions plus browsers/editors the cap is exhausted
+                    // and opencode fails with EMFILE ("too many open
+                    // files") even though `ulimit -n` is huge. Agent
+                    // sessions don't need live file-change events.
+                    ("OPENCODE_DISABLE_FILEWATCHER".to_string(), "1".to_string()),
+                    ("VST_SPAWN_TOKEN".to_string(), ctx.session.id.clone()),
+                ]);
+                if ctx.permission == PermissionLevel::Ask {
+                    // Highest-precedence inline override so a project-level
+                    // `opencode.json` cannot weaken Ask back to allow.
+                    env.insert(
+                        "OPENCODE_CONFIG_CONTENT".to_string(),
+                        ASK_CONFIG_CONTENT.to_string(),
+                    );
+                }
                 AcpLaunchSpec {
                     command: "opencode".to_string(),
                     args: vec!["acp".to_string()],
                     cwd: ctx.cwd.clone(),
-                    env: BTreeMap::from([
-                        ("OPENCODE_CONFIG".to_string(), config_path),
-                        // Every opencode instance opens its own inotify
-                        // instance for its file watcher. The kernel caps these
-                        // per-USER (fs.inotify.max_user_instances, default
-                        // 128), not per-process, so with several agent
-                        // sessions plus browsers/editors the cap is exhausted
-                        // and opencode fails with EMFILE ("too many open
-                        // files") even though `ulimit -n` is huge. Agent
-                        // sessions don't need live file-change events.
-                        ("OPENCODE_DISABLE_FILEWATCHER".to_string(), "1".to_string()),
-                        ("VST_SPAWN_TOKEN".to_string(), ctx.session.id.clone()),
-                    ])
-                    .into_iter()
-                    .collect(),
+                    env: env.into_iter().collect(),
                     initialize_timeout_ms: None,
                     prompt_timeout_ms: None,
                     reap_detached_descendants: OpencodePlugin.reap_detached_descendants(),
@@ -758,16 +810,92 @@ impl AgentPlugin for OpencodePlugin {
             if let Some(parent) = std::path::Path::new(&config_path).parent() {
                 let _ = fs::create_dir_all(parent).await;
             }
-            write_opencode_config(
+            let write_res = write_opencode_config(
                 std::path::Path::new(&config_path),
                 std::slice::from_ref(&prompt_file),
                 ctx.model.as_deref(),
+                ctx.permission,
             )
             .await;
+            if ctx.permission == PermissionLevel::Ask {
+                if let Err(err) = write_res {
+                    let mut ev = base_event(
+                        &ctx.session.id,
+                        NormalizedEventProvider::Opencode,
+                        NormalizedEventKind::Error,
+                    );
+                    ev.text = Some(format!(
+                        "Failed to write OpenCode Ask permission config: {err}"
+                    ));
+                    let _ = tx.send(ev);
+                    return;
+                }
+            }
             run_turn_acp(tx, input, ctx, cancel, params).await;
         });
         rx
     }
+}
+
+/// Inline config that forces every permission to `ask`: the highest-precedence
+/// source, so a user or project `opencode.json` cannot weaken it.
+const ASK_CONFIG_CONTENT: &str = r#"{"permission":{"*":{"*":"ask"}}}"#;
+
+/// Runtime approval detector for OpenCode's TUI (`AgentPlugin::terminal_readiness`).
+///
+/// Only reports `AwaitingApproval` or `Unknown` (never `Ready`: scheduled
+/// terminal delivery is not enabled for OpenCode). The permission dialog
+/// replaces the composer and ends the screen with a `△ Permission required`
+/// block followed by a button row (`Allow once  Always allow  Reject …`).
+///
+/// Pane width changes everything after the three button labels: at 80 columns
+/// the hint is cut off (`… enter con`), at 160 a right sidebar draws text on the
+/// rows around and below the buttons. So the match keys only on the title and the
+/// three labels, and reads each row's left column (`left_column`) so sidebar text
+/// is ignored. Nothing but empty rows may follow the button row, and the title
+/// must sit above it, so transcript text quoting either phrase while idle
+/// (composer below it) cannot match.
+fn opencode_terminal_readiness(pane: &PaneSnapshot) -> TerminalReadiness {
+    let lines: Vec<&str> = pane.text.lines().collect();
+    let Some(buttons) = lines.iter().rposition(|l| {
+        l.contains("Allow once") && l.contains("Always allow") && l.contains("Reject")
+    }) else {
+        return TerminalReadiness::Unknown;
+    };
+    if lines[buttons + 1..]
+        .iter()
+        .any(|l| !left_column(l).is_empty())
+    {
+        return TerminalReadiness::Unknown;
+    }
+    // The title is the first row of the block, a bounded distance above.
+    let from = buttons.saturating_sub(60);
+    if lines[from..buttons]
+        .iter()
+        .any(|l| left_column(l).starts_with("\u{25b3} Permission required"))
+    {
+        TerminalReadiness::AwaitingApproval
+    } else {
+        TerminalReadiness::Unknown
+    }
+}
+
+/// The main-column text of an OpenCode row: after the `┃` gutter and its two
+/// spaces of padding, up to the first wide gap. Anything past a gap of six or
+/// more spaces (or a row that starts with one) is the right sidebar, not the
+/// transcript or dialog.
+fn left_column(line: &str) -> &str {
+    const GAP: &str = "      ";
+    let text = line.trim_start_matches(' ');
+    if line.len() - text.len() >= GAP.len() {
+        return "";
+    }
+    let text = text.strip_prefix('\u{2503}').unwrap_or(text);
+    if text.starts_with(GAP) {
+        return "";
+    }
+    let text = text.trim_start();
+    text.split(GAP).next().unwrap_or("").trim_end()
 }
 
 /// Budget for the `opencode models` probe (see `list_models`).
@@ -888,6 +1016,58 @@ impl OpencodeHelp {
     }
 }
 
+/// Terminal Ask for an opencode of probed shape `cli`. Fails closed.
+fn tmux_ask_support(cli: OpencodeCli) -> AskSupport {
+    match cli {
+        OpencodeCli::Standalone => AskSupport::Supported,
+        OpencodeCli::Legacy | OpencodeCli::Unknown => AskSupport::Unsupported {
+            reason: "Terminal Ask needs OpenCode v2 (the `--standalone` flag), or the OpenCode version couldn't be read. Update OpenCode, or use Rich Chat.",
+        },
+    }
+}
+
+/// Terminal Ask for an opencode whose probe answered `probed` (`None` = the
+/// probe has not finished yet). A pending probe is `Pending`, never a
+/// launchable "can't ask": launches that must Ask are refused until it ends.
+fn tmux_ask_support_probed(probed: Option<OpencodeCli>) -> AskSupport {
+    match probed {
+        Some(cli) => tmux_ask_support(cli),
+        None => AskSupport::Pending {
+            reason:
+                "Still checking the OpenCode version. Try again in a few seconds, or use Rich Chat.",
+        },
+    }
+}
+
+/// The shape Terminal Ask was decided on, probed once per process: the answer
+/// stays fixed for the process's lifetime (live sessions read it through the
+/// same plugin), and installing
+/// or updating OpenCode takes effect on the next start (the argv builders keep
+/// their own identity-keyed [`opencode_cli`] cache).
+static ASK_SHAPE: OnceLock<OpencodeCli> = OnceLock::new();
+
+/// Start the shape probe on its own thread (once) and return immediately.
+/// [`opencode_cli`] runs `opencode --help` (bounded to [`PROBE_TIMEOUT`]), so
+/// nothing on an async worker may wait for it: `ask_support` only reads
+/// [`ASK_SHAPE`] and `warm_up` starts the probe at daemon boot.
+fn start_ask_shape_probe() {
+    static STARTED: Once = Once::new();
+    STARTED.call_once(|| {
+        let spawned = std::thread::Builder::new()
+            .name("opencode-shape-probe".into())
+            .spawn(|| {
+                ASK_SHAPE.get_or_init(|| {
+                    crate::cli_version::probe_or(opencode_cli, OpencodeCli::Unknown)
+                });
+            });
+        if spawned.is_err() {
+            // No thread: record "unknown" (fails closed) rather than leaving
+            // `ask_support` answering "still checking" forever.
+            let _ = ASK_SHAPE.set(OpencodeCli::Unknown);
+        }
+    });
+}
+
 /// How long a failed probe (`Unknown`) is remembered before it is retried.
 ///
 /// Unlike a successful probe — which is valid for as long as the binary's
@@ -995,74 +1175,23 @@ fn binary_identity() -> Option<(PathBuf, BinaryIdentity)> {
     Some((path, identity))
 }
 
-/// Read a child pipe to EOF on its own thread (so a full pipe can never
-/// deadlock the wait, and a timeout can still fire).
-fn drain_pipe<R: std::io::Read + Send + 'static>(
-    mut reader: R,
-) -> std::sync::mpsc::Receiver<String> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let mut buf = String::new();
-        let _ = reader.read_to_string(&mut buf);
-        let _ = tx.send(buf);
-    });
-    rx
-}
-
 /// Run `<program> --help` and return its combined stdout+stderr, or `None` if it
-/// couldn't be spawned or didn't finish within `timeout` (killed on timeout).
+/// couldn't be spawned, printed nothing, or didn't finish within `timeout` (the
+/// process group is killed on timeout; see `cli_version::run_bounded`).
 ///
-/// One deadline covers the whole probe — spawn, both pipes, exit — rather than
-/// `timeout` per pipe. The exit status is ignored on purpose: v2's help path
-/// exits 0, but an unknown flag exits 1 *with* the help text, and the flag list
-/// is what we need either way.
+/// The exit status is ignored on purpose: v2's help path exits 0, but an unknown
+/// flag exits 1 *with* the help text, and the flag list is what we need either
+/// way. The probe runs under the same PATH the child will be spawned with
+/// (`effective_path()`), not the daemon's inherited PATH: an npm/nvm install
+/// resolves `opencode` through a shim that may behave differently.
 fn run_opencode_help(program: &std::path::Path, timeout: Duration) -> Option<String> {
-    use std::process::{Command, Stdio};
-
-    let mut child = Command::new(program)
-        .arg("--help")
-        // Run the probe under the same PATH the child will be spawned with
-        // (`effective_path()`), not the daemon's inherited PATH: an npm/nvm
-        // install resolves `opencode` through a shim that may behave
-        // differently, and a deliberate launcher path must be kept stable
-        // across the probe and the spawn it feeds.
-        .env("PATH", crate::context::effective_path())
-        .stdin(Stdio::null())
-        .stderr(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .ok()?;
-
-    let out = drain_pipe(child.stdout.take()?);
-    let err = child.stderr.take().map(drain_pipe);
-
-    let deadline = std::time::Instant::now() + timeout;
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if std::time::Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            // Either the deadline passed or the wait itself failed: kill and
-            // report "couldn't probe" rather than hang on a binary that closed
-            // its pipes without exiting.
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
-        }
-    }
-
-    // The child has exited, so both pipes are normally at EOF and these return
-    // immediately. The short timeouts only matter if a grandchild inherited the
-    // pipes and is still holding them open.
-    let mut text = out.recv_timeout(Duration::from_secs(1)).unwrap_or_default();
-    if let Some(err) = err {
-        if let Ok(stderr) = err.recv_timeout(Duration::from_millis(200)) {
-            text.push_str(&stderr);
-        }
-    }
+    let (mut text, stderr) = crate::cli_version::run_bounded(
+        std::process::Command::new(program)
+            .arg("--help")
+            .env("PATH", crate::context::effective_path()),
+        timeout,
+    )?;
+    text.push_str(&stderr);
     (!text.is_empty()).then_some(text)
 }
 
@@ -1203,6 +1332,30 @@ mod tests {
             }
         );
         assert_eq!(OpencodeHelp::parse(v2).shape(), OpencodeCli::Standalone);
+        assert_eq!(
+            tmux_ask_support(OpencodeCli::Standalone),
+            AskSupport::Supported
+        );
+        for cli in [OpencodeCli::Legacy, OpencodeCli::Unknown] {
+            assert!(matches!(
+                tmux_ask_support(cli),
+                AskSupport::Unsupported { .. }
+            ));
+        }
+        // The cached reader: a finished probe maps as above; one still running
+        // is Pending (never a launchable can't-ask, and never a wait).
+        assert_eq!(
+            tmux_ask_support_probed(Some(OpencodeCli::Standalone)),
+            AskSupport::Supported
+        );
+        assert!(matches!(
+            tmux_ask_support_probed(Some(OpencodeCli::Unknown)),
+            AskSupport::Unsupported { .. }
+        ));
+        assert!(matches!(
+            tmux_ask_support_probed(None),
+            AskSupport::Pending { .. }
+        ));
 
         // Verbatim v1.19.4 `opencode --help` fragments (captured from
         // `opencode-ai@1.19.4` in the dev sandbox): top-level `-m, --model`,
@@ -1314,6 +1467,7 @@ mod tests {
             &config_path,
             &[prompt_path.to_string_lossy().into_owned()],
             Some("opencode/deepseek-v4.1-flash-free"),
+            PermissionLevel::AutoApprove,
         );
         let raw = std::fs::read_to_string(&config_path).unwrap();
         let parsed: Value = serde_json::from_str(&raw).unwrap();
@@ -1325,7 +1479,12 @@ mod tests {
 
         // No model configured -> no `model` key at all (never an empty string,
         // which opencode would reject).
-        crate::opencode_config::write_opencode_config_blocking(&config_path, &[], Some(""));
+        crate::opencode_config::write_opencode_config_blocking(
+            &config_path,
+            &[],
+            Some(""),
+            PermissionLevel::AutoApprove,
+        );
         let raw = std::fs::read_to_string(&config_path).unwrap();
         let parsed: Value = serde_json::from_str(&raw).unwrap();
         assert!(parsed.get("model").is_none());

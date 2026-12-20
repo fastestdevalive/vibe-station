@@ -77,8 +77,7 @@ use crate::sessions::{serialize_session, spawn_session, SpawnSessionOpts};
 use crate::settings::load_default_channel_overrides;
 use crate::worktrees::{
     compute_etag, is_valid_commit_sha, merge_numstat, parse_branch_name_status, parse_porcelain_z,
-    run_numstat_cmd, serialize_worktree, untracked_numstat_cmd, DiffResponse, FileResponse,
-    MAX_DIFF_BYTES,
+    run_numstat_cmd, untracked_numstat_cmd, DiffResponse, FileResponse, MAX_DIFF_BYTES,
 };
 
 /// Errors surfaced by project route handlers.
@@ -100,6 +99,8 @@ pub enum ProjectRouteError {
         message: String,
         reason: Option<String>,
     },
+    #[error("{0}")]
+    AskUnsupported(String),
     #[error("Internal server error: {0}")]
     Internal(String),
     #[error("Service unavailable: {0}")]
@@ -760,6 +761,16 @@ impl ProjectRoutes {
         &self,
         body: CreateNewProjectBody,
     ) -> Result<CreateNewProjectResult, ProjectRouteError> {
+        self.create_new_project_with_caller(body, None).await
+    }
+
+    /// `create_new_project` with the calling agent's session id (the
+    /// `x-vst-session` header), so the started agent is clamped to it.
+    pub async fn create_new_project_with_caller(
+        &self,
+        body: CreateNewProjectBody,
+        caller_session_id: Option<&str>,
+    ) -> Result<CreateNewProjectResult, ProjectRouteError> {
         let name = body.name.trim().to_string();
 
         if name.is_empty() {
@@ -829,6 +840,36 @@ impl ProjectRoutes {
             ),
             // Unknown mode: the route warns and starts no agent.
             None => None,
+        };
+
+        let start_permission_choice = if let Some(ref start_agent) = body.start_agent {
+            if let Some(mode) =
+                resolve_mode_id(&start_agent.mode_id).and_then(|id| resolve_mode(&id))
+            {
+                let overrides = load_default_channel_overrides();
+                let plugin = resolve_plugin(mode.cli);
+                let channel = resolve_effective_default_channel(&overrides, mode.cli, &*plugin);
+                let (stored_choice, _) = crate::permission_routes::validate_new_launch_permissions(
+                    &self.store,
+                    caller_session_id,
+                    start_agent.permission_choice.unwrap_or_default(),
+                    None,
+                    plugin.as_ref(),
+                    channel,
+                )
+                .await
+                .map_err(|e| match e {
+                    crate::permission_routes::PermissionRouteError::AskUnsupported(m) => {
+                        ProjectRouteError::AskUnsupported(m)
+                    }
+                    other => ProjectRouteError::Internal(format!("{other:?}")),
+                })?;
+                stored_choice
+            } else {
+                vst_types::PermissionChoice::Inherit
+            }
+        } else {
+            vst_types::PermissionChoice::Inherit
         };
 
         if !is_git_available().await {
@@ -1125,7 +1166,24 @@ impl ProjectRoutes {
                             }
                         }
 
-                        let api_wt = serialize_worktree(&id, &worktree_record);
+                        if start_permission_choice != vst_types::PermissionChoice::Inherit {
+                            // Fail closed: never spawn under `Inherit` when the
+                            // clamped choice could not be stored.
+                            self.store
+                                .set_session_permission_choice(
+                                    &main_session.id,
+                                    start_permission_choice,
+                                )
+                                .await
+                                .map_err(|e| ProjectRouteError::Internal(e.to_string()))?;
+                        }
+
+                        let api_wt = crate::worktrees::serialize_worktree_with_store(
+                            &self.store,
+                            &id,
+                            &worktree_record,
+                        )
+                        .await;
                         if let Ok(val) = serde_json::to_value(&api_wt) {
                             if let Some(map) = val.as_object() {
                                 self.broadcaster.send(ServerEvent::WorktreeCreated {
@@ -1259,6 +1317,13 @@ impl ProjectRoutes {
                     })
                     .await;
 
+                if start_permission_choice != vst_types::PermissionChoice::Inherit {
+                    self.store
+                        .set_session_permission_choice(&session_id, start_permission_choice)
+                        .await
+                        .map_err(|e| ProjectRouteError::Internal(e.to_string()))?;
+                }
+
                 let session_record_serialized = serialize_session(None, &id, &session_record);
                 self.broadcaster.send(ServerEvent::SessionCreated {
                     session_id: session_id.clone(),
@@ -1320,26 +1385,51 @@ impl ProjectRoutes {
             self_name: resolve_self_name(&main_session, Some(&worktree_record)),
         });
 
+        let channel = main_session.channel.unwrap_or(if main_session.use_tmux {
+            vst_types::Channel::Tmux
+        } else {
+            vst_types::Channel::Pty
+        });
+        let permission = vst_agents::permissions::resolve_launch_level(
+            &self.store,
+            &main_session.id,
+            Some(&worktree_record.id),
+            plugin.ask_support(channel),
+            vst_agents::permissions::LaunchKind::New,
+        )
+        .await;
+
         let direct_ptys_map = std::sync::RwLock::new(HashMap::new());
-        let spawn_opts = SpawnSessionOpts {
-            project: &fresh_project,
-            worktree: Some(&worktree_record),
-            session: &main_session,
-            plugin: plugin.as_ref(),
-            daemon_port: self.daemon_port,
-            system_prompt: built_prompt.system_prompt,
-            task_prompt: built_prompt.task_prompt,
-            model: mode.model,
-            tmux: &self.tmux,
-            direct_ptys: &direct_ptys_map,
-            accounts: self
-                .accounts
-                .as_ref()
-                .map(|a| a as &dyn vst_types::AccountPort),
+        let spawn_result = match permission {
+            Ok(permission) => {
+                let spawn_opts = SpawnSessionOpts {
+                    project: &fresh_project,
+                    worktree: Some(&worktree_record),
+                    session: &main_session,
+                    plugin: plugin.as_ref(),
+                    daemon_port: self.daemon_port,
+                    system_prompt: built_prompt.system_prompt,
+                    task_prompt: built_prompt.task_prompt,
+                    model: mode.model,
+                    tmux: &self.tmux,
+                    direct_ptys: &direct_ptys_map,
+                    accounts: self
+                        .accounts
+                        .as_ref()
+                        .map(|a| a as &dyn vst_types::AccountPort),
+                    permission,
+                };
+                spawn_session(&spawn_opts).await.map(|c| (c, permission))
+            }
+            Err(e) => Err(e),
         };
 
-        match spawn_session(&spawn_opts).await {
-            Ok(captured_chat_id) => {
+        match spawn_result {
+            Ok((captured_chat_id, launched_perm)) => {
+                let _ = self
+                    .store
+                    .set_launched_permission_level(&main_session.id, launched_perm)
+                    .await;
                 if main_session.agent_chat_id.is_none() {
                     main_session.agent_chat_id = captured_chat_id;
                 }
@@ -1422,26 +1512,53 @@ impl ProjectRoutes {
             self_name: resolve_self_name(&session_record, None),
         });
 
+        let channel = session_record
+            .channel
+            .unwrap_or(if session_record.use_tmux {
+                vst_types::Channel::Tmux
+            } else {
+                vst_types::Channel::Pty
+            });
+        let permission = vst_agents::permissions::resolve_launch_level(
+            &self.store,
+            &session_record.id,
+            None,
+            plugin.ask_support(channel),
+            vst_agents::permissions::LaunchKind::New,
+        )
+        .await;
+
         let direct_ptys_map = std::sync::RwLock::new(HashMap::new());
-        let spawn_opts = SpawnSessionOpts {
-            project: &fresh_project,
-            worktree: None,
-            session: &session_record,
-            plugin: plugin.as_ref(),
-            daemon_port: self.daemon_port,
-            system_prompt: built_prompt.system_prompt,
-            task_prompt: built_prompt.task_prompt,
-            model: mode.model,
-            tmux: &self.tmux,
-            direct_ptys: &direct_ptys_map,
-            accounts: self
-                .accounts
-                .as_ref()
-                .map(|a| a as &dyn vst_types::AccountPort),
+        let spawn_result = match permission {
+            Ok(permission) => {
+                let spawn_opts = SpawnSessionOpts {
+                    project: &fresh_project,
+                    worktree: None,
+                    session: &session_record,
+                    plugin: plugin.as_ref(),
+                    daemon_port: self.daemon_port,
+                    system_prompt: built_prompt.system_prompt,
+                    task_prompt: built_prompt.task_prompt,
+                    model: mode.model,
+                    tmux: &self.tmux,
+                    direct_ptys: &direct_ptys_map,
+                    accounts: self
+                        .accounts
+                        .as_ref()
+                        .map(|a| a as &dyn vst_types::AccountPort),
+                    permission,
+                };
+                spawn_session(&spawn_opts).await.map(|c| (c, permission))
+            }
+            Err(e) => Err(e),
         };
 
-        match spawn_session(&spawn_opts).await {
-            Ok(captured_chat_id) => {
+        match spawn_result {
+            Ok((captured_chat_id, launched_perm)) => {
+                let _ = self
+                    .store
+                    .set_launched_permission_level(&session_record.id, launched_perm)
+                    .await;
                 if session_record.agent_chat_id.is_none() {
                     session_record.agent_chat_id = captured_chat_id;
                 }

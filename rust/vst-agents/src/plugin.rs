@@ -30,10 +30,10 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use vst_types::{
-    rest::modes::AccountSwitchSupport, AccountHandover, AccountIdentity, AccountLinkMeta, Channel,
-    HandoverArgs, LimitSignal, LimitsResult, NormalizedEvent, PaneSnapshot, ProjectRecord,
-    ResolvedAccount, SessionRecord, SharedEntries, TerminalDeliveryCaps, TerminalReadiness,
-    WorktreeRecord,
+    rest::modes::AccountSwitchSupport, AccountHandover, AccountIdentity, AccountLinkMeta,
+    AskSupport, Channel, HandoverArgs, LimitSignal, LimitsResult, NormalizedEvent, PaneSnapshot,
+    PermissionLevel, ProjectRecord, ResolvedAccount, SessionRecord, SharedEntries,
+    TerminalDeliveryCaps, TerminalReadiness, ToolKind, WorktreeRecord,
 };
 
 use crate::acp_connection::{AcpConnection, AcpLaunchSpec};
@@ -59,6 +59,16 @@ pub enum PromptDelivery {
 pub struct ReadySignal {
     pub sentinel: Option<&'static str>,
     pub fallback_ms: u64,
+}
+
+/// Oldest CLI version vibe-station is verified against for a harness.
+///
+/// Doctor emits a `Warn` row when the installed binary is older than
+/// `version`; nothing is blocked or withheld.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VersionFloor {
+    pub version: crate::cli_version::Version,
+    pub why: &'static str,
 }
 
 /// The context an agent session runs in — ports the slice of `ResolvedContext`
@@ -87,6 +97,8 @@ pub struct LaunchConfig {
     /// The session's account folder, set by the spawn site after the account
     /// resolves; `None` = System login.
     pub account_dir: Option<PathBuf>,
+    /// Resolved permission level for this launch (Ask vs AutoApprove).
+    pub permission: PermissionLevel,
 }
 
 /// An already-resolved skill invocation (skill-invocation-in-chat) — a plugin
@@ -172,6 +184,8 @@ pub struct RestoreArgs<'a> {
     pub model: Option<&'a str>,
     /// The session's account folder, or `None` for the System login (Decision 6).
     pub account_dir: Option<PathBuf>,
+    /// Resolved permission level for this restore (Ask vs AutoApprove).
+    pub permission: PermissionLevel,
 }
 
 /// The user's message + attachments for one turn — ports `TurnInput` from
@@ -244,6 +258,19 @@ pub struct TurnContext {
     pub on_prompt_dispatched: Option<OnPromptDispatched>,
     /// Lazy create-or-return this session's persistent ACP connection.
     pub get_acp_connection: GetAcpConnection,
+    /// Resolved permission level for this turn (Ask vs AutoApprove).
+    pub permission: PermissionLevel,
+}
+
+/// How a running Rich Chat agent is moved between permission levels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PermissionSwitch {
+    ConfigOption {
+        id: &'static str,
+        ask_values: &'static [&'static str],
+        auto_value: Option<&'static str>,
+    },
+    Respawn,
 }
 
 /// The `VSTPRMT:<sessionId>` verification needle (`promptVerificationNeedle`).
@@ -605,6 +632,31 @@ pub trait AgentPlugin: Send + Sync {
         false
     }
 
+    /// Whether this harness can prompt the human for approval on `channel`.
+    /// Default `Unsupported` until verified live against the real CLI.
+    fn ask_support(&self, _channel: Channel) -> AskSupport {
+        AskSupport::Unsupported {
+            reason: "This harness can't ask for approval yet.",
+        }
+    }
+
+    /// What Ask does NOT cover on `channel` (e.g. only shell commands ask),
+    /// for harnesses whose Ask is `Supported` but partial. Shown to the user
+    /// wherever they pick Ask; never blocks. Default `None` (Ask is complete).
+    fn ask_caveat(&self, _channel: Channel) -> Option<&'static str> {
+        None
+    }
+
+    /// How a running Rich Chat agent is switched between permission levels.
+    fn permission_switch(&self) -> PermissionSwitch {
+        PermissionSwitch::Respawn
+    }
+
+    /// Optional extra wording shown on the approval card for `kind`.
+    fn permission_card_note(&self, _kind: Option<ToolKind>) -> Option<&'static str> {
+        None
+    }
+
     /// Path-bearing file effects of a FINISHED (completed or failed) tool call,
     /// for artifact capture. A failed call yields effects only if it is a shell
     /// call (see `file_effects::ignores_failed`, applied by the session too).
@@ -818,9 +870,9 @@ pub trait AgentPlugin: Send + Sync {
     /// effort: a failure is logged and ignored. Unlike
     /// `acp_initial_config_option` these are never compared or retried.
     ///
-    /// For adapters whose default session mode is a sandboxed/approval-gated
-    /// one and must be switched to match vst's unattended-agent model (e.g.
-    /// codex-acp's `mode` = `agent-full-access`). Default: none.
+    /// For adapter settings that a model change resets and must be re-applied
+    /// (e.g. grok's `reasoning_effort`). The Ask/Auto-approve level is not set
+    /// here: it goes through the plugin's permission-mode config. Default: none.
     fn acp_session_config_options(&self, _model: &str) -> Vec<(String, String)> {
         Vec::new()
     }
@@ -869,6 +921,19 @@ pub trait AgentPlugin: Send + Sync {
     fn interrupt_keys(&self) -> Vec<&'static str> {
         vec!["Escape"]
     }
+
+    /// Oldest CLI version vibe-station is verified against, or `None` if no
+    /// floor is declared. Below-floor installs produce a doctor `Warn` only;
+    /// nothing is blocked or withheld.
+    fn version_floor(&self) -> Option<VersionFloor> {
+        None
+    }
+
+    /// Start any slow, one-time probe this plugin's `ask_support` reads, off the
+    /// caller's thread, and return immediately. The daemon calls it for every
+    /// plugin at boot so the first `ask_support` already has its answer.
+    /// Default: nothing to warm.
+    fn warm_up(&self) {}
 }
 
 /// Build a [`vst_types::NormalizedEvent`] with the shared stamping fields set,
@@ -941,6 +1006,35 @@ mod tests {
                 vec!["Escape"],
                 "no per-CLI overrides ship yet (OQ7): {cli:?}"
             );
+        }
+    }
+
+    #[test]
+    fn version_floor_matches_expected_harnesses() {
+        use crate::cli_version::Version;
+        use vst_types::CliId;
+
+        let expected = [
+            (CliId::Agy, Some(Version::new(1, 6, 1))),
+            (CliId::Grok, Some(Version::new(1, 0, 112))),
+            (CliId::Pi, Some(Version::new(0, 73, 1))),
+            (CliId::Omp, Some(Version::new(19, 7, 0))),
+            (CliId::Codex, Some(Version::new(0, 178, 0))),
+            (CliId::Opencode, Some(Version::new(2, 1, 2))),
+            (CliId::Claude, None),
+            (CliId::Cursor, None),
+        ];
+
+        for (cli, want) in expected {
+            let plugin = crate::resolve_plugin(cli);
+            let got = plugin.version_floor().map(|f| f.version);
+            assert_eq!(got, want, "unexpected version_floor for {cli:?}");
+            if let Some(floor) = plugin.version_floor() {
+                assert!(
+                    !floor.why.is_empty(),
+                    "version_floor.why must be non-empty for {cli:?}"
+                );
+            }
         }
     }
 }

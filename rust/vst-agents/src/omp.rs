@@ -20,21 +20,23 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Once, OnceLock};
 
 use agent_client_protocol::schema::v1::{ContentBlock, TextContent};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use vst_proc::sq;
 use vst_types::{
-    rest::modes::AccountSwitchSupport, AccountHandover, AccountIdentity, AccountLinkMeta, Channel,
-    HandoverArgs, NormalizedEvent, NormalizedEventKind, NormalizedEventProvider, ResolvedAccount,
-    SharedEntries,
+    rest::modes::AccountSwitchSupport, AccountHandover, AccountIdentity, AccountLinkMeta,
+    AskSupport, Channel, HandoverArgs, NormalizedEvent, NormalizedEventKind,
+    NormalizedEventProvider, PaneSnapshot, PermissionLevel, ResolvedAccount, SharedEntries,
+    TerminalReadiness,
 };
 
 use crate::acp_connection::AcpLaunchSpec;
 use crate::acp_run_turn::{run_turn_acp, RunTurnAcpParams};
 use crate::claude::format_skill_directive;
+use crate::cli_version::Version;
 use crate::plugin::{
     base_event, AgentPlugin, AsyncResult, CaptureArgs, ComposePromptInput, ComposePromptResult,
     LaunchConfig, ListModelsResult, PromptDelivery, ReadySignal, RestoreArgs, SkillInvocation,
@@ -47,6 +49,82 @@ pub struct OmpPlugin;
 /// Create a fresh `omp` plugin instance.
 pub fn create_omp_plugin() -> OmpPlugin {
     OmpPlugin
+}
+
+/// First omp whose ACP server routes `write` and in-place `edit` (not just
+/// `bash`) through `session/request_permission`. Verified live: 18.20.0 and
+/// 19.6.1 auto-deny them with no request; 19.7.0, 19.7.1, 19.8.0 and 19.8.2
+/// ask. Terminal Ask has no such floor (the TUI gates every tool).
+const JSON_ASK_MIN: Version = Version::new(19, 7, 0);
+
+/// Rich Chat Ask for an omp whose probe answered `probed` (`None` = the probe
+/// has not finished yet; `Some(None)` = it ran but found no usable version).
+/// Fails closed: a false "Ask" is worse than "not supported". "Not finished" is
+/// `Pending`, not "can't ask": launches that must Ask are refused until it ends.
+fn json_ask_support(probed: Option<Option<Version>>) -> AskSupport {
+    match probed {
+        Some(Some(v)) if v >= JSON_ASK_MIN => AskSupport::Supported,
+        Some(Some(_)) => AskSupport::Unsupported {
+            reason: "Rich Chat Ask needs omp 19.7.0 or newer; older versions deny file edits without asking. Update omp and restart vibe-station, or use Terminal.",
+        },
+        Some(None) => AskSupport::Unsupported {
+            reason: "Couldn't read the omp version, so Rich Chat Ask is off. Check that omp is on PATH, then restart vibe-station, or use Terminal.",
+        },
+        None => AskSupport::Pending {
+            reason: "Still checking the omp version. Try again in a few seconds, or use Terminal.",
+        },
+    }
+}
+
+/// The installed omp's version, probed at most once per process: the answer
+/// stays fixed for the process's lifetime (live sessions read it through the
+/// same plugin), and installing or updating omp takes effect on the next start. Looks for `omp` on the same
+/// PATH launches use, not the daemon's raw one.
+static VERSION: OnceLock<Option<Version>> = OnceLock::new();
+
+fn probe_version() -> Option<Version> {
+    let bin = crate::registry::resolve_binary("omp", &crate::context::effective_path())?;
+    crate::cli_version::detect_blocking(&bin)
+}
+
+/// Start the version probe on its own thread (once) and return immediately.
+/// `omp --version` is bounded to 3 s but is still a subprocess, so nothing on
+/// an async worker may wait for it: [`OmpPlugin::ask_support`] only reads
+/// [`VERSION`] and treats "not finished" as a retry-able
+/// [`AskSupport::Pending`], which is never stored anywhere. Only the probe's final answer is kept.
+fn start_version_probe() {
+    static STARTED: Once = Once::new();
+    STARTED.call_once(|| {
+        let spawned = std::thread::Builder::new()
+            .name("omp-version-probe".into())
+            .spawn(|| {
+                VERSION.get_or_init(|| crate::cli_version::probe_or(probe_version, None));
+            });
+        if spawned.is_err() {
+            // No thread: record "unknown" (fails closed) rather than leaving
+            // `ask_support` answering "still checking" forever.
+            let _ = VERSION.set(None);
+        }
+    });
+}
+
+/// Per-launch policy overlay for Ask (`--config`). omp honours a per-tool
+/// `tools.approval: {<tool>: allow}` from the user's config OR the repo's
+/// `.omp/config.yml` in EVERY approval mode, which silently turns Ask off. The
+/// overlay (our own file, never the user's config) sets the built-in shell and
+/// file tools back to `prompt`. MCP and custom tools have no wildcard key and
+/// keep whatever policy the user gave them.
+const ASK_POLICY_OVERLAY: &str = "tools:\n  approval:\n    bash: prompt\n    write: prompt\n    edit: prompt\n    eval: prompt\n    ast_edit: prompt\n    task: prompt\n    browser: prompt\n    computer: prompt\n";
+
+/// Where [`ASK_POLICY_OVERLAY`] lives, relative to the vst home (outside any
+/// repo, so a checkout can't swap it for a symlink).
+const ASK_POLICY_REL: &str = "omp/ask-policy.yml";
+
+/// Materialize [`ASK_POLICY_OVERLAY`] (atomically, see
+/// `vst_files::write_atomic_under_vst_home`). Not cached: the write is a no-op
+/// when the file is current, and a failure must be retried, not remembered.
+fn ask_policy_overlay() -> std::io::Result<PathBuf> {
+    crate::vst_files::write_atomic_under_vst_home(ASK_POLICY_REL, ASK_POLICY_OVERLAY)
 }
 
 /// Per-session omp session store, `<cwd>/.vibe-station/omp-sessions/<sessionId>`
@@ -257,14 +335,35 @@ fn file_has_user_turn(path: &Path) -> bool {
 /// `--yolo`, which is only a docs alias) auto-approves so vst agents run
 /// unattended; `--allow-home` lets omp run when `cwd` is `$HOME` (omp refuses
 /// to operate on the home directory otherwise).
-fn common_args(cwd: &Path, session_id: &str, model: Option<&str>) -> Vec<String> {
+fn common_args(
+    cwd: &Path,
+    session_id: &str,
+    model: Option<&str>,
+    permission: PermissionLevel,
+) -> Vec<String> {
+    let approval_mode = match permission {
+        PermissionLevel::AutoApprove => "yolo",
+        PermissionLevel::Ask => "always-ask",
+    };
     let mut args = vec![
         "--approval-mode".to_string(),
-        "yolo".to_string(),
+        approval_mode.to_string(),
         "--allow-home".to_string(),
         "--session-dir".to_string(),
         session_dir(cwd, session_id).to_string_lossy().into_owned(),
     ];
+    if permission == PermissionLevel::Ask {
+        // Ask never launches without the overlay: `ask_support` is false when
+        // it can't be written, so reaching here with a failed write is a race;
+        // still pass the intended path rather than dropping `--config`.
+        let overlay = ask_policy_overlay().unwrap_or_else(|_| {
+            crate::paths::Paths::default()
+                .vst_home()
+                .join(ASK_POLICY_REL)
+        });
+        args.push("--config".to_string());
+        args.push(overlay.to_string_lossy().into_owned());
+    }
     if let Some(model) = model.filter(|m| !m.is_empty()) {
         args.push("--model".to_string());
         args.push(model.to_string());
@@ -275,6 +374,13 @@ fn common_args(cwd: &Path, session_id: &str, model: Option<&str>) -> Vec<String>
 impl AgentPlugin for OmpPlugin {
     fn name(&self) -> &str {
         "omp"
+    }
+
+    fn version_floor(&self) -> Option<crate::plugin::VersionFloor> {
+        Some(crate::plugin::VersionFloor {
+            version: JSON_ASK_MIN,
+            why: "Rich Chat Ask needs omp to forward write and edit approvals over ACP",
+        })
     }
 
     fn default_channel(&self) -> Channel {
@@ -321,6 +427,7 @@ impl AgentPlugin for OmpPlugin {
             &cfg.ctx.cwd,
             &cfg.session.id,
             cfg.model.as_deref(),
+            cfg.permission,
         ));
         // Re-launch of a session that already has a conversation continues it.
         if let Some(id) = started_conversation(&session_dir(&cfg.ctx.cwd, &cfg.session.id)) {
@@ -351,7 +458,12 @@ impl AgentPlugin for OmpPlugin {
             .map(PathBuf::from)
             .unwrap_or_default();
         let mut shell_line = "omp".to_string();
-        for arg in common_args(&cfg.ctx.cwd, &cfg.session.id, cfg.model.as_deref()) {
+        for arg in common_args(
+            &cfg.ctx.cwd,
+            &cfg.session.id,
+            cfg.model.as_deref(),
+            cfg.permission,
+        ) {
             shell_line.push(' ');
             shell_line.push_str(&sq(&arg));
         }
@@ -456,6 +568,7 @@ impl AgentPlugin for OmpPlugin {
         let cwd = PathBuf::from(args.cwd);
         let session_id = args.session.id.clone();
         let model = args.model.map(str::to_string);
+        let permission = args.permission;
         let shared_prompt = shared_system_prompt_path(
             &args.session.project_id,
             args.session.worktree_id.as_deref(),
@@ -470,7 +583,7 @@ impl AgentPlugin for OmpPlugin {
                 .ok()
                 .flatten()?;
             let mut argv = vec!["omp".to_string()];
-            argv.extend(common_args(&cwd, &session_id, model.as_deref()));
+            argv.extend(common_args(&cwd, &session_id, model.as_deref(), permission));
             argv.push("--resume".to_string());
             argv.push(id);
             // omp rebuilds its system prompt on every run, so the resume must pass it
@@ -577,6 +690,34 @@ impl AgentPlugin for OmpPlugin {
         format_skill_directive(message, skill_invocations)
     }
 
+    fn ask_support(&self, channel: Channel) -> AskSupport {
+        // Both Ask forms depend on the policy overlay; without it a user
+        // `tools.approval: allow` would silently turn Ask off.
+        if channel != Channel::Pty && ask_policy_overlay().is_err() {
+            return AskSupport::Unsupported {
+                reason: "Couldn't write omp's Ask policy file under the vibe-station home folder, so Ask is off. Check that folder is writable.",
+            };
+        }
+        match channel {
+            Channel::Tmux => AskSupport::Supported,
+            Channel::Json => {
+                start_version_probe();
+                json_ask_support(VERSION.get().copied())
+            }
+            Channel::Pty => AskSupport::Unsupported {
+                reason: "omp in a plain PTY can't ask for approval.",
+            },
+        }
+    }
+
+    fn warm_up(&self) {
+        start_version_probe();
+    }
+
+    fn terminal_readiness(&self, pane: &PaneSnapshot) -> TerminalReadiness {
+        omp_terminal_readiness(pane)
+    }
+
     fn run_turn(
         &self,
         input: TurnInput,
@@ -587,11 +728,16 @@ impl AgentPlugin for OmpPlugin {
         let params = RunTurnAcpParams {
             provider: NormalizedEventProvider::Omp,
             build_spec: Box::new(|ctx| {
-                // Launch flags are forwarded to `omp acp`. `--yolo` matters here:
-                // vst agents run unattended, so no ACP permission card could be
-                // answered. The model rides `--model` (read at process start).
+                // Launch flags are forwarded to `omp acp`. `--approval-mode`
+                // selects `yolo` (AutoApprove) or `always-ask` (Ask). The model
+                // rides `--model` (read at process start).
                 let mut args = vec!["acp".to_string()];
-                args.extend(common_args(&ctx.cwd, &ctx.session.id, ctx.model.as_deref()));
+                args.extend(common_args(
+                    &ctx.cwd,
+                    &ctx.session.id,
+                    ctx.model.as_deref(),
+                    ctx.permission,
+                ));
                 if ctx.system_prompt_file.is_file() {
                     args.push("--append-system-prompt".to_string());
                     args.push(ctx.system_prompt_file.to_string_lossy().into_owned());
@@ -645,6 +791,52 @@ impl AgentPlugin for OmpPlugin {
             run_turn_acp(tx, input, ctx, cancel, params).await;
         });
         rx
+    }
+}
+
+/// Runtime approval detector for `omp`'s TUI (`AgentPlugin::terminal_readiness`).
+///
+/// Only reports `AwaitingApproval` or `Unknown` (never `Ready`: scheduled
+/// terminal delivery is not enabled for `omp`). An active approval prompt is a
+/// rounded box (`╭─ Allow tool: <name> …╮` … `╰…╯`) sitting directly above
+/// omp's 2-line bottom status bar, with a `│`-bordered key-hint row mentioning
+/// both `⏎ select` and `⎋ deny`. Searching only the box immediately above the
+/// status bar keeps transcript text above from false-triggering. The right
+/// corners (`╮`/`╯`) are not required: a pane cut narrower than the box loses them.
+fn omp_terminal_readiness(pane: &PaneSnapshot) -> TerminalReadiness {
+    let non_empty: Vec<&str> = pane
+        .text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    if non_empty.len() < 4 {
+        return TerminalReadiness::Unknown;
+    }
+    let tail_start = non_empty.len().saturating_sub(4);
+    let Some(rel_close) = non_empty[tail_start..]
+        .iter()
+        .rposition(|l| l.starts_with("╰─"))
+    else {
+        return TerminalReadiness::Unknown;
+    };
+    let close_idx = tail_start + rel_close;
+    let Some(open_idx) = non_empty[..close_idx]
+        .iter()
+        .rposition(|l| l.starts_with("╭─"))
+    else {
+        return TerminalReadiness::Unknown;
+    };
+    if !non_empty[open_idx].starts_with("╭─ Allow tool: ") {
+        return TerminalReadiness::Unknown;
+    }
+    let has_footer = non_empty[open_idx + 1..close_idx]
+        .iter()
+        .any(|l| l.starts_with('│') && l.contains("⏎ select") && l.contains("⎋ deny"));
+    if has_footer {
+        TerminalReadiness::AwaitingApproval
+    } else {
+        TerminalReadiness::Unknown
     }
 }
 
@@ -733,6 +925,60 @@ mod tests {
         ));
         fs::create_dir_all(&p).unwrap();
         p
+    }
+
+    #[test]
+    fn rich_chat_ask_needs_omp_19_7_0() {
+        let unsupported = |v| matches!(json_ask_support(v), AskSupport::Unsupported { .. });
+        assert!(unsupported(Some(Some(Version::new(18, 20, 0)))));
+        assert!(unsupported(Some(Some(Version::new(19, 6, 1)))));
+        assert!(unsupported(Some(None)), "unknown version must fail closed");
+        assert!(
+            matches!(json_ask_support(None), AskSupport::Pending { .. }),
+            "a probe still running is Pending, never a launchable can't-ask"
+        );
+        for v in [(19, 7, 0), (19, 7, 1), (19, 8, 2), (20, 0, 0)] {
+            assert_eq!(
+                json_ask_support(Some(Some(Version::new(v.0, v.1, v.2)))),
+                AskSupport::Supported,
+                "{v:?}"
+            );
+        }
+        // The two reasons name the fix so the UI can show them verbatim.
+        let AskSupport::Unsupported { reason } =
+            json_ask_support(Some(Some(Version::new(18, 20, 0))))
+        else {
+            panic!("expected Unsupported");
+        };
+        assert!(reason.contains("19.7.0") && reason.contains("Update omp"));
+    }
+
+    #[test]
+    fn ask_launch_carries_the_policy_overlay_and_auto_does_not() {
+        let dir = tmp();
+        let ask = common_args(&dir, "s1", None, PermissionLevel::Ask);
+        let at = ask.iter().position(|a| a == "--config").expect("--config");
+        let overlay = PathBuf::from(&ask[at + 1]);
+        // The home may be overridden by a concurrent test, so check the shape only.
+        assert!(overlay.ends_with("omp/ask-policy.yml"));
+        assert!(
+            !overlay.starts_with(&dir),
+            "overlay must live outside the repo"
+        );
+        let body = fs::read_to_string(&overlay).unwrap();
+        for tool in ["bash", "write", "edit"] {
+            assert!(body.contains(&format!("{tool}: prompt")), "{tool}");
+        }
+        assert!(!body.contains("allow"));
+        // Idempotent: a second launch reuses the same file.
+        assert_eq!(
+            common_args(&dir, "s2", None, PermissionLevel::Ask)[at + 1],
+            ask[at + 1]
+        );
+        let auto = common_args(&dir, "s1", None, PermissionLevel::AutoApprove);
+        assert!(!auto.iter().any(|a| a == "--config"));
+        assert_eq!(auto[1], "yolo");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -900,14 +1146,30 @@ mod tests {
 
     #[test]
     fn common_args_pin_store_and_model() {
-        let args = common_args(Path::new("/w"), "s1", Some("anthropic/claude"));
+        let args = common_args(
+            Path::new("/w"),
+            "s1",
+            Some("anthropic/claude"),
+            PermissionLevel::AutoApprove,
+        );
         assert_eq!(
             &args[0..4],
             ["--approval-mode", "yolo", "--allow-home", "--session-dir"]
         );
         assert_eq!(args[4], "/w/.vibe-station/omp-sessions/s1");
         assert_eq!(&args[5..], ["--model", "anthropic/claude"]);
-        assert_eq!(common_args(Path::new("/w"), "s1", Some("")).len(), 5);
+        assert_eq!(
+            common_args(
+                Path::new("/w"),
+                "s1",
+                Some(""),
+                PermissionLevel::AutoApprove
+            )
+            .len(),
+            5
+        );
+        let ask_args = common_args(Path::new("/w"), "s1", None, PermissionLevel::Ask);
+        assert_eq!(&ask_args[0..2], ["--approval-mode", "always-ask"]);
     }
 
     #[test]

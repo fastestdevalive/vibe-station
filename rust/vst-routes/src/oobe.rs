@@ -201,6 +201,7 @@ impl OobeRoutes {
                 default_channel_by_cli: None,
                 file_scroll_map: None,
                 compact_tool_blocks: None,
+                permissions: None,
             })
             .await
             .map_err(|_| OobeRouteError::ValidationError("path is not writable".into()))?;

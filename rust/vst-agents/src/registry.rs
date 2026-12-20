@@ -63,16 +63,7 @@ pub fn ensure_binary_on_path(
 }
 
 /// All supported CLI ids, in registry order. Mirrors `SUPPORTED_CLIS`.
-pub const SUPPORTED_CLIS: [CliId; 8] = [
-    CliId::Claude,
-    CliId::Cursor,
-    CliId::Opencode,
-    CliId::Agy,
-    CliId::Codex,
-    CliId::Pi,
-    CliId::Omp,
-    CliId::Grok,
-];
+pub const SUPPORTED_CLIS: [CliId; 8] = CliId::ALL;
 
 /// Resolve a concrete [`AgentPlugin`] for the given CLI identifier.
 ///
@@ -88,6 +79,14 @@ pub fn resolve_plugin(cli: CliId) -> Box<dyn AgentPlugin> {
         CliId::Pi => Box::new(create_pi_plugin()),
         CliId::Omp => Box::new(create_omp_plugin()),
         CliId::Grok => Box::new(create_grok_plugin()),
+    }
+}
+
+/// Let every plugin start its background probes (see [`AgentPlugin::warm_up`]).
+/// Non-blocking; call once at daemon boot.
+pub fn warm_up_plugins() {
+    for cli in SUPPORTED_CLIS {
+        resolve_plugin(cli).warm_up();
     }
 }
 
