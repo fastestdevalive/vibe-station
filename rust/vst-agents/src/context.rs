@@ -5,8 +5,7 @@
 //! fabricated worktree, no null to misread.
 
 use std::collections::HashMap;
-use std::os::unix::process::CommandExt;
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -184,40 +183,9 @@ fn run_interactive_shell(script: &str, timeout: Duration) -> Option<String> {
     }
     let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty())?;
 
-    let mut child = Command::new(&shell)
-        .args(["-ilc", script])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .stdout(Stdio::piped())
-        .process_group(0)
-        .spawn()
-        .ok()?;
-
-    let stdout = child.stdout.take()?;
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        use std::io::Read;
-        let mut buf = String::new();
-        let mut reader = std::io::BufReader::new(stdout);
-        let _ = reader.read_to_string(&mut buf);
-        let _ = tx.send(buf);
-    });
-
-    match rx.recv_timeout(timeout) {
-        Ok(out) => {
-            let _ = child.wait();
-            Some(out)
-        }
-        Err(_) => {
-            // `kill -- -<pgid>` through Command, not libc (crate forbids unsafe).
-            let _ = Command::new("kill")
-                .args(["--", &format!("-{}", child.id())])
-                .output();
-            let _ = child.kill();
-            let _ = child.wait();
-            None
-        }
-    }
+    let (out, _) =
+        crate::cli_version::run_bounded(Command::new(&shell).args(["-ilc", script]), timeout)?;
+    Some(out)
 }
 
 /// Capture the user's interactive-shell PATH once. On any failure falls back to

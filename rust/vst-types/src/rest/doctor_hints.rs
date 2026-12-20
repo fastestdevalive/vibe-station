@@ -260,6 +260,21 @@ static ORPHAN_WORKTREES: HintSpec = HintSpec {
     action: Some(DoctorAction::Forget),
     fallback_text: None,
 };
+static CLI_VERSION: HintSpec = HintSpec {
+    why: "Installed CLI is older than the version vibe-station is verified against.",
+    commands: &[],
+    docs_url: None,
+    action: None,
+    fallback_text: Some("Update this CLI with its package manager or installer."),
+};
+
+/// Whether `check_name` is a `<cli>-version` doctor check for a supported CLI
+/// (exact names, so an unrelated check ending in `-version` gets no hint).
+fn is_cli_version_check(check_name: &str) -> bool {
+    crate::domain::CliId::ALL
+        .iter()
+        .any(|cli| check_name.strip_suffix("-version") == Some(cli.as_str()))
+}
 
 /// The hint spec for a doctor check name, if it has one.
 pub fn hint_spec(check_name: &str) -> Option<&'static HintSpec> {
@@ -286,6 +301,7 @@ pub fn hint_spec(check_name: &str) -> Option<&'static HintSpec> {
         "gitlab-auth" => &GITLAB_AUTH,
         "orphan-sessions" => &ORPHAN_SESSIONS,
         "orphan-worktrees" => &ORPHAN_WORKTREES,
+        _ if is_cli_version_check(check_name) => &CLI_VERSION,
         _ => return None,
     })
 }
@@ -411,6 +427,14 @@ pub fn enoexec_hint(program: &str, resolved_path: Option<&str>) -> DoctorHintDto
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cli_version_hint_matches_exact_cli_names_only() {
+        assert!(hint_spec("omp-version").is_some());
+        assert!(hint_spec("claude-version").is_some());
+        assert!(hint_spec("tmux-version").is_none());
+        assert!(hint_spec("-version").is_none());
+    }
 
     const ALL: &[&str] = &[
         "tmux",
@@ -632,5 +656,15 @@ mod tests {
             .commands
             .iter()
             .any(|c| c.command.contains("<path>")));
+    }
+
+    #[test]
+    fn cli_version_checks_get_generic_update_hint() {
+        assert_eq!(
+            hint_for("omp-version", "macos"),
+            Some("Update this CLI with its package manager or installer.")
+        );
+        let dto = hint_dto("omp-version").unwrap();
+        assert!(!dto.why.is_empty());
     }
 }

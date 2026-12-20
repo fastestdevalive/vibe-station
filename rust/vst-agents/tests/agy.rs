@@ -48,6 +48,7 @@ async fn get_launch_command_wires_per_session_log_file_and_creates_dir() {
         daemon_port: 7421,
         model: None,
         account_dir: None,
+        permission: vst_types::PermissionLevel::AutoApprove,
     };
     let argv = plugin.get_launch_command(&cfg);
     let idx = argv
@@ -351,6 +352,7 @@ async fn compose_launch_prompt_writes_combined_prompt_file() {
         daemon_port: 1234,
         model: Some("Gemini 3.5 Flash (Medium)".to_string()),
         account_dir: None,
+        permission: vst_types::PermissionLevel::AutoApprove,
     };
     let result = plugin.compose_launch_prompt(ComposePromptInput {
         system_prompt: "System Rules".into(),
@@ -366,6 +368,35 @@ async fn compose_launch_prompt_writes_combined_prompt_file() {
     assert!(shell_line.contains("-i \"$(cat '"));
     let written = std::fs::read_to_string(home.path().join("combined_prompt.txt")).unwrap();
     assert_eq!(written, "System Rules\n\nDo the task");
+
+    let mut ask_cfg = vst_agents::LaunchConfig {
+        project: make_project("p1"),
+        ctx: common::proj_ctx("p1", "/tmp"),
+        session: s.clone(),
+        daemon_port: 1234,
+        model: Some("Gemini 3.5 Flash (Medium)".to_string()),
+        account_dir: None,
+        permission: vst_types::PermissionLevel::Ask,
+    };
+    let ask_argv = plugin.get_launch_command(&ask_cfg);
+    assert!(!ask_argv.contains(&"--dangerously-skip-permissions".to_string()));
+    assert!(ask_argv.windows(2).any(|w| {
+        w[0] == "--settings" && w[1] == r#"{"agentMode":"","toolPermission":"strict"}"#
+    }));
+    let ask_res = plugin.compose_launch_prompt(ComposePromptInput {
+        system_prompt: "System Rules".into(),
+        task_prompt: Some("Do the task".into()),
+        session_id: s.id.clone(),
+        system_prompt_file,
+        launch_cfg: ask_cfg.clone(),
+    });
+    let ask_line = ask_res.shell_line.unwrap();
+    assert!(!ask_line.contains("--dangerously-skip-permissions"));
+    assert!(ask_line.contains(r#"agy --settings '{"agentMode":"","toolPermission":"strict"}'"#));
+    ask_cfg.permission = vst_types::PermissionLevel::AutoApprove;
+    assert!(plugin
+        .get_launch_command(&ask_cfg)
+        .contains(&"--dangerously-skip-permissions".to_string()));
 }
 
 fn restore_args<'a>(
@@ -379,6 +410,7 @@ fn restore_args<'a>(
         cwd: "/repos/p1",
         model,
         account_dir: None,
+        permission: vst_types::PermissionLevel::AutoApprove,
     }
 }
 
@@ -414,6 +446,17 @@ async fn restore_command_passes_log_file() {
     let log_idx = argv.iter().position(|a| a == "--log-file").unwrap();
     assert_eq!(argv[model_idx + 1], "M");
     assert!(model_idx < log_idx);
+
+    let mut ask_restore = restore_args(&s, &project, Some("M"));
+    ask_restore.permission = vst_types::PermissionLevel::Ask;
+    let ask_argv = plugin
+        .get_restore_command(ask_restore)
+        .await
+        .expect("restore argv in Ask");
+    assert!(!ask_argv.contains(&"--dangerously-skip-permissions".to_string()));
+    assert!(ask_argv.windows(2).any(|w| {
+        w[0] == "--settings" && w[1] == r#"{"agentMode":"","toolPermission":"strict"}"#
+    }));
 }
 
 #[tokio::test]

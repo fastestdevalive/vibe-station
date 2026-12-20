@@ -270,6 +270,7 @@ impl JsonAgentSession {
                 .as_ref()
                 .map_or(false, |c| c.is_alive() && c.supports_steering())
             && self.0.plugin.supports_mid_turn_steering()
+            && !self.0.permissions.has_pending()
     }
 
     /// Submit a user turn, steering it mid-turn when possible. Steers iff
@@ -562,6 +563,9 @@ impl JsonAgentSession {
             self.spawn_reconcile();
             return true;
         }
+        if expected.is_none() {
+            self.0.permissions.cancel_all();
+        }
         if !s.running {
             return false;
         }
@@ -572,6 +576,7 @@ impl JsonAgentSession {
             if active.turn_id != expected_id {
                 return false;
             }
+            self.0.permissions.cancel_all();
         }
         let cancel = active.cancel.clone();
 

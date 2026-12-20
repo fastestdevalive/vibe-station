@@ -273,9 +273,6 @@ jobs:
           printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{}}}' > /tmp/acp-init.json
           (cat /tmp/acp-init.json; sleep 8) | docker run --rm -i -v "$(pwd)/$CLAUDE:/bin/claude-acp:ro" -e HOME=/tmp alpine:latest timeout 12 /bin/claude-acp > /tmp/acp-init.out || true
 
-          echo "==> Verifying the bundled agy-stream-acp subcommand answers initialize under Alpine..."
-          (cat /tmp/acp-init.json; sleep 2) | docker run --rm -i -v "$(pwd)/$BIN:/bin/vst:ro" -e HOME=/tmp alpine:latest /bin/vst agy-stream-acp > /tmp/agy-init.out
-          grep -q '"protocolVersion"' /tmp/agy-init.out || { echo "vst agy-stream-acp did not answer initialize"; cat /tmp/agy-init.out; exit 1; }
           grep -q '"protocolVersion"' /tmp/acp-init.out || { echo "claude-acp did not answer initialize"; cat /tmp/acp-init.out; exit 1; }
 
           echo "==> Verifying codex-acp answers ACP initialize under Alpine (static musl)..."
@@ -817,9 +814,6 @@ jobs:
           # codex-acp needs a `codex app-server` to answer initialize; use the stub.
           (cat "$D/acp-init.json"; sleep 8) | CODEX_PATH="$(pwd)/scripts/fake-codex-app-server.sh" "$CODEX" > "$D/codex-init.out" || true
           grep -q '"protocolVersion"' "$D/codex-init.out" || { echo "codex-acp did not answer initialize"; cat "$D/codex-init.out"; exit 1; }
-          # agy Rich Chat runs as a hidden subcommand of the vst binary itself.
-          (cat "$D/acp-init.json"; sleep 2) | "$BIN" agy-stream-acp > "$D/agy-init.out"
-          grep -q '"protocolVersion"' "$D/agy-init.out" || { echo "vst agy-stream-acp did not answer initialize"; cat "$D/agy-init.out"; exit 1; }
 
   # ──────────────────────────────────────────────────────────────────────────
   # 4. Sign the release manifest. The only job that reads the minisign secrets;

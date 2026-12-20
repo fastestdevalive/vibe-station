@@ -628,47 +628,58 @@ pub async fn run_doctor(
     // 3. daemon-reachable (Required, true)
     checks.push(check_daemon_reachable());
 
-    // 4. Supported CLIs (AgentCli, false)
-    for plugin in SUPPORTED_CLIS {
-        let name = match plugin {
-            vst_types::CliId::Claude => "claude",
-            vst_types::CliId::Cursor => "cursor",
-            vst_types::CliId::Opencode => "opencode",
-            vst_types::CliId::Agy => "agy",
-            vst_types::CliId::Codex => "codex",
-            vst_types::CliId::Pi => "pi",
-            vst_types::CliId::Omp => "omp",
-            vst_types::CliId::Grok => "grok",
-        };
-        let check_name = format!("plugin-{name}");
-        let name_str = name.to_string();
-        checks.push(
-            with_timeout(&check_name, CheckGroup::AgentCli, false, move || {
-                let path = resolve_bin_path(&name_str);
-                if let Some(path) = path {
-                    DoctorCheck {
-                        name: format!("plugin-{name_str}"),
-                        status: DoctorStatus::Ok,
-                        required: false,
-                        group: CheckGroup::AgentCli,
-                        message: format!("{name_str} found on PATH"),
-                        resolved_path: Some(path),
-                        ..Default::default()
-                    }
-                } else {
-                    DoctorCheck {
-                        name: format!("plugin-{name_str}"),
-                        status: DoctorStatus::Warn,
-                        required: false,
-                        group: CheckGroup::AgentCli,
-                        message: format!("{name_str} not found on PATH (plugin unavailable)"),
-                        resolved_path: None,
-                        ..Default::default()
-                    }
+    // 4. Supported CLIs (AgentCli, false) + optional `<cli>-version` (Feature, false)
+    for cli in SUPPORTED_CLIS {
+        let plugin = vst_agents::registry::resolve_plugin(cli);
+        let name_str = plugin.name().to_string();
+        let bin_str = plugin.binary_name().to_string();
+        let floor = plugin.version_floor();
+        let check_name = format!("plugin-{name_str}");
+        let cli_check = with_timeout(&check_name, CheckGroup::AgentCli, false, move || {
+            // The launch PATH (what spawns and omp's version gate use), not the
+            // daemon's raw one, so doctor probes the binary that would run.
+            let path = vst_agents::registry::resolve_binary(
+                &bin_str,
+                &vst_agents::context::effective_path(),
+            )
+            .map(|p| p.display().to_string());
+            if let Some(path) = path {
+                DoctorCheck {
+                    name: format!("plugin-{name_str}"),
+                    status: DoctorStatus::Ok,
+                    required: false,
+                    group: CheckGroup::AgentCli,
+                    message: format!("{name_str} found on PATH"),
+                    resolved_path: Some(path),
+                    ..Default::default()
                 }
-            })
-            .await,
-        );
+            } else {
+                DoctorCheck {
+                    name: format!("plugin-{name_str}"),
+                    status: DoctorStatus::Warn,
+                    required: false,
+                    group: CheckGroup::AgentCli,
+                    message: format!("{name_str} not found on PATH (plugin unavailable)"),
+                    resolved_path: None,
+                    ..Default::default()
+                }
+            }
+        })
+        .await;
+        let resolved_path = cli_check.resolved_path.clone();
+        let cli_name = plugin.name().to_string();
+        checks.push(cli_check);
+
+        if let (Some(bin_path), Some(floor)) = (resolved_path, floor) {
+            if let Ok(Some(found)) = tokio::time::timeout(
+                vst_agents::cli_version::PROBE_TIMEOUT + Duration::from_secs(1),
+                vst_agents::cli_version::detect(Path::new(&bin_path)),
+            )
+            .await
+            {
+                checks.push(version_check(&cli_name, found, floor));
+            }
+        }
     }
 
     // 6. cloudflared (Optional, false). Located async (PATH + shell PATH +
@@ -808,6 +819,32 @@ pub async fn run_doctor(
     }
 
     checks
+}
+
+fn version_check(
+    cli: &str,
+    found: vst_agents::cli_version::Version,
+    floor: vst_agents::VersionFloor,
+) -> DoctorCheck {
+    let (status, message) = if found >= floor.version {
+        (DoctorStatus::Ok, format!("{cli} {found}"))
+    } else {
+        (
+            DoctorStatus::Warn,
+            format!(
+                "{cli} {found} is older than {} — {}. Update it.",
+                floor.version, floor.why
+            ),
+        )
+    };
+    DoctorCheck {
+        name: format!("{cli}-version"),
+        status,
+        required: false,
+        group: CheckGroup::Feature,
+        message,
+        ..Default::default()
+    }
 }
 
 impl From<DoctorStatus> for vst_types::rest::doctor::DoctorCheckStatus {
@@ -1244,5 +1281,37 @@ mod tests {
         let dto: vst_types::rest::doctor::DoctorCheckDto = check.into();
         assert_eq!(dto.items.len(), 1);
         assert_eq!(dto.hint.unwrap().action, Some(DoctorAction::Forget));
+    }
+
+    #[test]
+    fn version_check_compares_found_against_floor() {
+        use vst_agents::cli_version::Version;
+        use vst_agents::VersionFloor;
+
+        let floor = VersionFloor {
+            version: Version::new(2, 1, 0),
+            why: "needs feature X",
+        };
+
+        let equal = version_check("tool", Version::new(2, 1, 0), floor);
+        assert_eq!(equal.name, "tool-version");
+        assert_eq!(equal.status, DoctorStatus::Ok);
+        assert_eq!(equal.group, CheckGroup::Feature);
+        assert!(!equal.required);
+        assert_eq!(equal.message, "tool 2.1.0");
+
+        let higher = version_check("tool", Version::new(2, 2, 0), floor);
+        assert_eq!(higher.status, DoctorStatus::Ok);
+        assert_eq!(higher.message, "tool 2.2.0");
+
+        let lower = version_check("tool", Version::new(2, 0, 9), floor);
+        assert_eq!(lower.name, "tool-version");
+        assert_eq!(lower.status, DoctorStatus::Warn);
+        assert_eq!(lower.group, CheckGroup::Feature);
+        assert!(!lower.required);
+        assert_eq!(
+            lower.message,
+            "tool 2.0.9 is older than 2.1.0 — needs feature X. Update it."
+        );
     }
 }

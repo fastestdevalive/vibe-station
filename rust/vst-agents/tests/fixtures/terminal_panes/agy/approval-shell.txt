@@ -1,0 +1,45 @@
+
+
+      ▄▀▀▄        Antigravity CLI 1.6.0
+     ▀▀▀▀▀▀       dev.user@example.com (Google AI Pro)
+    ▀▀▀▀▀▀▀▀      Gemini 4 Hydrogen (Low)
+   ▄▀▀    ▀▀▄     /tmp/vst-probe-agy-term-EquLGZ
+  ▄▀▀      ▀▀▄
+
+────────────────────────────────────────────────────────────
+> Use run_command to execute: echo agy-shell-ok > shell_out.txt
+
+● Ran (echo agy-shell-ok > shell_out.txt) (ctrl+o to expand)
+
+Command
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+Requesting permission for:
+   echo agy-shell-ok > shell_out.txt
+
+Run this command?
+> 1. Yes, run command
+  2. No, cancel
+
+  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command
+esc to cancel                                                                         Gemini 4 Hydrogen · low · ⚑ 1 needs you · alt+[ agents
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

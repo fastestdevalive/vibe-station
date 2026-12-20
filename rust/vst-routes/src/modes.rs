@@ -527,6 +527,20 @@ impl ModeRoutes {
                     } else {
                         hint_dto(&format!("plugin-{cli_name}"))
                     },
+                    ask_unsupported_json: plugin
+                        .ask_support(vst_types::Channel::Json)
+                        .unsupported_reason()
+                        .map(str::to_string),
+                    ask_unsupported_tmux: plugin
+                        .ask_support(vst_types::Channel::Tmux)
+                        .unsupported_reason()
+                        .map(str::to_string),
+                    ask_caveat_json: plugin
+                        .ask_caveat(vst_types::Channel::Json)
+                        .map(str::to_string),
+                    ask_caveat_tmux: plugin
+                        .ask_caveat(vst_types::Channel::Tmux)
+                        .map(str::to_string),
                 }
             })
             .collect()

@@ -31,16 +31,19 @@ async fn live_conn() -> Option<AcpConnection> {
     if std::env::var("VST_ACP_LIVE_TESTS").is_err() {
         return None;
     }
-    Some(AcpConnection::new(AcpLaunchSpec {
-        command: "npx".to_string(),
-        args: vec!["-y".to_string(), PINNED_ADAPTER_SPEC.to_string()],
-        cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")),
-        env: HashMap::new(),
-        initialize_timeout_ms: Some(60_000),
-        prompt_timeout_ms: Some(60_000),
-        reap_detached_descendants: false,
-        open_tool_idle_timeout_ms: None,
-    }))
+    Some(AcpConnection::new(
+        AcpLaunchSpec {
+            command: "npx".to_string(),
+            args: vec!["-y".to_string(), PINNED_ADAPTER_SPEC.to_string()],
+            cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")),
+            env: HashMap::new(),
+            initialize_timeout_ms: Some(60_000),
+            prompt_timeout_ms: Some(60_000),
+            reap_detached_descendants: false,
+            open_tool_idle_timeout_ms: None,
+        },
+        None,
+    ))
 }
 
 #[tokio::test]

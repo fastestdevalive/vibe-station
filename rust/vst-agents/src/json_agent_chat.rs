@@ -452,14 +452,20 @@ pub const BACKGROUND_REASON: &str = "background";
 pub const BACKGROUND_TURN_ENDED_REASON: &str = "background-turn-ended";
 /// `waiting_for_human` written when a background window goes quiet.
 pub const BACKGROUND_SETTLED_REASON: &str = "background-settled";
+/// `waiting_for_human` written when a Terminal Ask agent shows an approval prompt.
+pub const APPROVAL_REASON: &str = "approval";
 
 /// Reasons whose lifecycle transitions are invisible to the subagent-notify
-/// listener (a `ready`/`background*` transition is not "a subagent finished").
+/// listener (a `ready`/`background*`/`approval` transition is not "a subagent finished").
 /// `subagent-notice` is deliberately NOT silent.
 pub fn is_silent_state_reason(reason: &str) -> bool {
     matches!(
         reason,
-        READY_REASON | BACKGROUND_REASON | BACKGROUND_TURN_ENDED_REASON | BACKGROUND_SETTLED_REASON
+        READY_REASON
+            | BACKGROUND_REASON
+            | BACKGROUND_TURN_ENDED_REASON
+            | BACKGROUND_SETTLED_REASON
+            | APPROVAL_REASON
     )
 }
 

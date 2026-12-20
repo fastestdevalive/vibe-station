@@ -1,0 +1,45 @@
+
+
+      ▄▀▀▄        Antigravity CLI 1.6.0
+     ▀▀▀▀▀▀       dev.user@example.com (Google AI Pro)
+    ▀▀▀▀▀▀▀▀      Gemini 4 Hydrogen (Low)
+   ▄▀▀    ▀▀▄     /tmp/vst-probe-agy-term-EquLGZ
+  ▄▀▀      ▀▀▄
+
+────────────────────────────────────────────────────────────
+> Use run_command to execute: echo agy-shell-ok > shell_out.txt
+
+● Ran (echo agy-shell-ok > shell_out.txt) failed (ctrl+o to expand)
+
+Command
+  ⎿  User declined the tool call
+
+  ⎿  Interrupted · What should Antigravity CLI do instead?
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+>
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+? for shortcuts                                                                                                      Gemini 4 Hydrogen · low
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

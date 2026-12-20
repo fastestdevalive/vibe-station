@@ -1,5 +1,5 @@
 fd not found. Downloading...
-fd installed to /Users/gb/.pi/agent/bin/fd
+fd installed to /Users/dev/.pi/agent/bin/fd
 
  pi v0.73.1
  escape interrupt · ctrl+c/ctrl+d clear/exit · / commands · ! bash · ctrl+o more

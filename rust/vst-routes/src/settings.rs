@@ -15,11 +15,14 @@ use vst_agents::plugin::AgentPlugin;
 use vst_agents::resolve_plugin;
 use vst_agents::skill_resolution;
 use vst_git::paths::Paths;
+use vst_store::StoreHandle;
 use vst_types::domain::{Channel, CliId};
 use vst_types::events::{Broadcaster, ServerEvent};
 use vst_types::rest::settings::{
     FileScrollMap, MarkdownStyle, PatchSettingsBody, PatchSettingsResult, Settings,
+    SettingsPermissions,
 };
+use vst_types::PermissionLevel;
 
 /// Errors returned by `PATCH /settings`.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -32,6 +35,8 @@ pub enum SettingsRouteError {
     InvalidMarkdownStyle,
     #[error("validation_error: invalid defaultChannelByCli: {0}")]
     InvalidDefaultChannel(String),
+    #[error("Only a person can do this.")]
+    AgentCaller,
     #[error("internal_error: {0}")]
     Internal(String),
 }
@@ -43,6 +48,7 @@ impl SettingsRouteError {
             | Self::SkillPathsNotAbsolute
             | Self::InvalidMarkdownStyle
             | Self::InvalidDefaultChannel(_) => "validation_error",
+            Self::AgentCaller => "PERMISSION_AGENT_CALLER",
             Self::Internal(_) => "internal_error",
         }
     }
@@ -159,6 +165,7 @@ pub fn default_theme_id() -> String {
 pub struct SettingsRoutes {
     paths: Paths,
     broadcaster: Broadcaster,
+    store: Option<StoreHandle>,
     // Serializes `patch_settings`'s read-modify-write of config.json. Shared
     // across every clone of `SettingsRoutes` (Axum clones the handler state
     // per request) via the Arc, so two concurrent PATCHes (e.g. clicking two
@@ -184,6 +191,16 @@ impl SettingsRoutes {
         Self {
             paths,
             broadcaster,
+            store: None,
+            write_lock: Arc::new(tokio::sync::Mutex::new(())),
+        }
+    }
+
+    pub fn with_store(paths: Paths, broadcaster: Broadcaster, store: StoreHandle) -> Self {
+        Self {
+            paths,
+            broadcaster,
+            store: Some(store),
             write_lock: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
@@ -268,6 +285,14 @@ impl SettingsRoutes {
         let file_scroll_map = parse_file_scroll_map(&raw);
         let compact_tool_blocks = parse_compact_tool_blocks(&raw);
 
+        let default_permission = match &self.store {
+            Some(store) => store
+                .get_global_permission_level()
+                .await
+                .unwrap_or(PermissionLevel::AutoApprove),
+            None => PermissionLevel::AutoApprove,
+        };
+
         Settings {
             default_projects_dir: Some(default_projects_dir),
             skill_paths: Some(skill_paths),
@@ -294,6 +319,9 @@ impl SettingsRoutes {
                     Some(overrides)
                 }
             },
+            permissions: Some(SettingsPermissions {
+                default: default_permission,
+            }),
         }
     }
 
@@ -301,6 +329,21 @@ impl SettingsRoutes {
     pub async fn patch_settings(
         &self,
         body: PatchSettingsBody,
+    ) -> Result<PatchSettingsResult, SettingsRouteError> {
+        self.patch_settings_with_caller(body, None).await
+    }
+
+    fn store_ref(&self) -> Result<&StoreHandle, SettingsRouteError> {
+        self.store
+            .as_ref()
+            .ok_or_else(|| SettingsRouteError::Internal("store unavailable".to_string()))
+    }
+
+    /// `PATCH /settings` with optional caller identity for tighten-only check.
+    pub async fn patch_settings_with_caller(
+        &self,
+        body: PatchSettingsBody,
+        caller_session_id: Option<&str>,
     ) -> Result<PatchSettingsResult, SettingsRouteError> {
         if let Some(ref dir) = body.default_projects_dir {
             if dir.is_empty() || !Path::new(dir).is_absolute() {
@@ -332,6 +375,19 @@ impl SettingsRoutes {
                 .filter_map(|(cli, ch)| ch.map(|c| (*cli, c)))
                 .collect();
             validate_default_channel_overrides(&to_validate, resolve_plugin)?;
+        }
+
+        // An agent may not lower the global level. Checked before anything is
+        // written so a refused request leaves every other setting untouched.
+        if let (Some(perms), Some(_)) = (&body.permissions, caller_session_id) {
+            let current = self
+                .store_ref()?
+                .get_global_permission_level()
+                .await
+                .map_err(|e| SettingsRouteError::Internal(e.to_string()))?;
+            if perms.default < current {
+                return Err(SettingsRouteError::AgentCaller);
+            }
         }
 
         // Hold the write lock across the whole read-modify-write cycle (see
@@ -488,6 +544,13 @@ impl SettingsRoutes {
             let _ = tokio::fs::set_permissions(&cfg_path, perms).await;
         }
 
+        if let Some(perms) = body.permissions {
+            self.store_ref()?
+                .set_global_permission_level(perms.default)
+                .await
+                .map_err(|e| SettingsRouteError::Internal(e.to_string()))?;
+        }
+
         self.broadcaster.send(ServerEvent::SettingsThemeUpdated {
             theme_id: result_theme_id,
             markdown_style: result_markdown_style,
@@ -495,7 +558,10 @@ impl SettingsRoutes {
             compact_tool_blocks: effective_compact_tool_blocks,
         });
 
-        Ok(PatchSettingsResult { ok: true })
+        Ok(PatchSettingsResult {
+            ok: true,
+            permissions: None,
+        })
     }
 }
 

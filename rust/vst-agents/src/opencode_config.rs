@@ -22,6 +22,7 @@ use std::path::Path;
 use serde::Serialize;
 use serde_json::json;
 use tokio::fs;
+use vst_types::PermissionLevel;
 
 /// The opencode config shape (`OpenCodeConfig`).
 #[derive(Serialize)]
@@ -35,16 +36,24 @@ struct OpenCodeConfig<'a> {
     model: Option<&'a str>,
 }
 
-/// Render `{ instructions: [<paths>], permission: {"*":{"*":"allow"}}, experimental: {todo: true}[, model] }`.
+/// Render `{ instructions: [<paths>], permission: {"*":{"*":"allow"|"ask"}}, experimental: {todo: true}[, model] }`.
 ///
 /// `model` is how opencode **v2** selects a session's model (its top-level
 /// `-m/--model` flag was removed — see
 /// `rust/vst-agents/src/opencode.rs`'s `OpencodeCli`). Passing it also on v1 is
 /// harmless: v1 additionally receives `-m <model>` with the same value.
-fn render_config(instruction_files: &[String], model: Option<&str>) -> String {
+pub fn render_config(
+    instruction_files: &[String],
+    model: Option<&str>,
+    permission: PermissionLevel,
+) -> String {
+    let perm_value = match permission {
+        PermissionLevel::AutoApprove => "allow",
+        PermissionLevel::Ask => "ask",
+    };
     let config = OpenCodeConfig {
         instructions: instruction_files,
-        permission: json!({ "*": { "*": "allow" } }),
+        permission: json!({ "*": { "*": perm_value } }),
         experimental: json!({ "todo": true }),
         model: model.filter(|m| !m.is_empty()),
     };
@@ -57,8 +66,13 @@ pub async fn write_opencode_config(
     config_path: &Path,
     instruction_files: &[String],
     model: Option<&str>,
-) {
-    let _ = fs::write(config_path, render_config(instruction_files, model)).await;
+    permission: PermissionLevel,
+) -> std::io::Result<()> {
+    fs::write(
+        config_path,
+        render_config(instruction_files, model, permission),
+    )
+    .await
 }
 
 /// Synchronous twin of [`write_opencode_config`] for `AgentPlugin::get_environment`
@@ -67,8 +81,12 @@ pub fn write_opencode_config_blocking(
     config_path: &Path,
     instruction_files: &[String],
     model: Option<&str>,
+    permission: PermissionLevel,
 ) {
-    let _ = std::fs::write(config_path, render_config(instruction_files, model));
+    let _ = std::fs::write(
+        config_path,
+        render_config(instruction_files, model, permission),
+    );
 }
 
 #[cfg(test)]
@@ -77,8 +95,12 @@ mod tests {
 
     #[test]
     fn render_enables_experimental_todo() {
-        let v: serde_json::Value =
-            serde_json::from_str(&render_config(&["a.md".to_string()], Some("m"))).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&render_config(
+            &["a.md".to_string()],
+            Some("m"),
+            PermissionLevel::AutoApprove,
+        ))
+        .unwrap();
         assert_eq!(v["experimental"]["todo"], true);
         assert_eq!(v["permission"]["*"]["*"], "allow");
         assert_eq!(v["instructions"][0], "a.md");
@@ -86,8 +108,21 @@ mod tests {
     }
 
     #[test]
+    fn render_sets_ask_permission() {
+        let v: serde_json::Value = serde_json::from_str(&render_config(
+            &["a.md".to_string()],
+            Some("m"),
+            PermissionLevel::Ask,
+        ))
+        .unwrap();
+        assert_eq!(v["permission"]["*"]["*"], "ask");
+    }
+
+    #[test]
     fn empty_model_is_omitted() {
-        let v: serde_json::Value = serde_json::from_str(&render_config(&[], Some(""))).unwrap();
+        let v: serde_json::Value =
+            serde_json::from_str(&render_config(&[], Some(""), PermissionLevel::AutoApprove))
+                .unwrap();
         assert!(v.get("model").is_none());
         assert_eq!(v["experimental"]["todo"], true);
     }

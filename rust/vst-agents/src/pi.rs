@@ -12,14 +12,83 @@ use std::path::{Path, PathBuf};
 use vst_proc::sq;
 
 use vst_types::{
-    rest::modes::AccountSwitchSupport, AccountHandover, AccountIdentity, AccountLinkMeta, Channel,
-    HandoverArgs, ResolvedAccount, SessionRecord, SharedEntries,
+    rest::modes::AccountSwitchSupport, AccountHandover, AccountIdentity, AccountLinkMeta,
+    AskSupport, Channel, HandoverArgs, PaneSnapshot, PermissionLevel, ResolvedAccount,
+    SessionRecord, SharedEntries, TerminalReadiness,
 };
 
+use crate::paths::Paths;
 use crate::plugin::{
     AgentPlugin, AsyncResult, CaptureArgs, ComposePromptInput, ComposePromptResult, LaunchConfig,
     ListModelsResult, PromptDelivery, ReadySignal, RestoreArgs,
 };
+
+/// Zero-import `pi` extension loaded via `-e` when a session runs in Ask mode.
+///
+/// Gates every tool outside pi's read-only built-ins (`read`, `grep`, `find`,
+/// `ls`) — covering `bash`, `edit`, `write`, and any custom/extension tools —
+/// through `ctx.ui.select`. Runs in pi's `tool_call` chain where any handler
+/// returning `{ block: true }` short-circuits execution, so permissive user
+/// extensions cannot bypass it, and explicit `-e` paths still load even when
+/// discovery is disabled or after `/reload`.
+const VST_ASK_EXTENSION_JS: &str = r#"const READ_ONLY_TOOLS = new Set(["read", "grep", "find", "ls"]);
+
+export default function (pi) {
+  const allowedTools = new Set();
+
+  pi.on("tool_call", async (event, ctx) => {
+    if (READ_ONLY_TOOLS.has(event.toolName)) return undefined;
+    if (allowedTools.has(event.toolName)) return undefined;
+
+    if (!ctx.hasUI) {
+      return {
+        block: true,
+        reason: `Tool "${event.toolName}" blocked (Ask mode requires interactive UI)`,
+      };
+    }
+
+    const input = event.input && typeof event.input === "object" ? event.input : {};
+    const rawDetail =
+      event.toolName === "bash" && typeof input.command === "string"
+        ? input.command
+        : typeof input.path === "string"
+          ? input.path
+          : JSON.stringify(input);
+    const detail = String(rawDetail ?? "").replace(/\s+/g, " ").trim().slice(0, 120);
+
+    const allowSession = `Allow ${event.toolName} for this session`;
+    const choice = await ctx.ui.select(
+      `Allow tool: ${event.toolName} — ${detail}`,
+      ["Allow once", allowSession, "Deny"],
+    );
+
+    if (choice === "Allow once") return undefined;
+    if (choice === allowSession) {
+      allowedTools.add(event.toolName);
+      return undefined;
+    }
+    return { block: true, reason: "Denied by user" };
+  });
+}
+"#;
+
+/// Where [`VST_ASK_EXTENSION_JS`] lives, relative to the vst home (outside the
+/// repo so a checkout cannot tamper with it and `git status` stays clean).
+const ASK_EXTENSION_REL: &str = "pi/vst-ask.js";
+
+/// Materialize [`VST_ASK_EXTENSION_JS`] (atomically, see
+/// `vst_files::write_atomic_under_vst_home`). Not cached: a failed write is
+/// retried on the next call.
+fn ensure_ask_extension() -> std::io::Result<PathBuf> {
+    crate::vst_files::write_atomic_under_vst_home(ASK_EXTENSION_REL, VST_ASK_EXTENSION_JS)
+}
+
+/// The extension path for an Ask argv. `ask_support` is false when the write
+/// fails, so a failure here is a race; still pass the intended path so pi can't
+/// start without the approval extension.
+fn ask_extension_path() -> PathBuf {
+    ensure_ask_extension().unwrap_or_else(|_| Paths::default().vst_home().join(ASK_EXTENSION_REL))
+}
 
 /// `pi` coding agent plugin.
 pub struct PiPlugin;
@@ -140,6 +209,13 @@ impl AgentPlugin for PiPlugin {
         "pi"
     }
 
+    fn version_floor(&self) -> Option<crate::plugin::VersionFloor> {
+        Some(crate::plugin::VersionFloor {
+            version: crate::cli_version::Version::new(0, 73, 1),
+            why: "Ask needs -e extension tool_call gating",
+        })
+    }
+
     fn default_channel(&self) -> Channel {
         Channel::Tmux
     }
@@ -175,8 +251,17 @@ impl AgentPlugin for PiPlugin {
             "pi".to_string(),
             "--tui-mode".to_string(),
             "regular".to_string(),
-            "--approve".to_string(),
         ];
+        match cfg.permission {
+            PermissionLevel::AutoApprove => {
+                argv.push("--approve".to_string());
+            }
+            PermissionLevel::Ask => {
+                let ext = ask_extension_path();
+                argv.push("-e".to_string());
+                argv.push(ext.to_string_lossy().into_owned());
+            }
+        }
         if let Some(model) = &cfg.model {
             argv.push("--model".to_string());
             argv.push(model.clone());
@@ -205,7 +290,13 @@ impl AgentPlugin for PiPlugin {
             .parent()
             .map(PathBuf::from)
             .unwrap_or_default();
-        let mut shell_line = "pi --tui-mode regular --approve".to_string();
+        let mut shell_line = match input.launch_cfg.permission {
+            PermissionLevel::AutoApprove => "pi --tui-mode regular --approve".to_string(),
+            PermissionLevel::Ask => {
+                let ext = ask_extension_path();
+                format!("pi --tui-mode regular -e {}", sq(&ext.to_string_lossy()))
+            }
+        };
         if let Some(model) = &input.launch_cfg.model {
             shell_line.push_str(&format!(" --model {}", sq(model)));
         }
@@ -352,10 +443,30 @@ impl AgentPlugin for PiPlugin {
         AccountSwitchSupport::Native
     }
 
+    fn ask_support(&self, channel: Channel) -> AskSupport {
+        match channel {
+            Channel::Tmux if ensure_ask_extension().is_err() => AskSupport::Unsupported {
+                reason: "Couldn't write pi's approval extension under the vibe-station home folder, so Ask is off. Check that folder is writable.",
+            },
+            Channel::Tmux => AskSupport::Supported,
+            Channel::Json => AskSupport::Unsupported {
+                reason: "pi only runs in Terminal.",
+            },
+            Channel::Pty => AskSupport::Unsupported {
+                reason: "pi in a plain PTY can't ask for approval.",
+            },
+        }
+    }
+
+    fn terminal_readiness(&self, pane: &PaneSnapshot) -> TerminalReadiness {
+        pi_terminal_readiness(pane)
+    }
+
     fn get_restore_command(&self, args: RestoreArgs<'_>) -> AsyncResult<Option<Vec<String>>> {
         let id = session_chat_id(args.session);
         let root = pi_sessions_root(args.account_dir.as_deref());
         let model = args.model.map(|m| m.to_string());
+        let permission = args.permission;
         let prompt_file = system_prompt_path(std::path::Path::new(args.cwd), &args.session.id);
         Box::pin(async move {
             // No user turn ⇒ no conversation to resume; the caller must re-launch
@@ -369,8 +480,17 @@ impl AgentPlugin for PiPlugin {
                 "regular".to_string(),
                 "--session-id".to_string(),
                 id,
-                "--approve".to_string(),
             ];
+            match permission {
+                PermissionLevel::AutoApprove => {
+                    argv.push("--approve".to_string());
+                }
+                PermissionLevel::Ask => {
+                    let ext = ask_extension_path();
+                    argv.push("-e".to_string());
+                    argv.push(ext.to_string_lossy().into_owned());
+                }
+            }
             if let Some(model) = model {
                 argv.push("--model".to_string());
                 argv.push(model);
@@ -381,6 +501,40 @@ impl AgentPlugin for PiPlugin {
             }
             Some(argv)
         })
+    }
+}
+
+/// Runtime approval detector for `pi`'s TUI (`AgentPlugin::terminal_readiness`).
+///
+/// Only reports `AwaitingApproval` or `Unknown` (never `Ready`: scheduled
+/// terminal delivery is not enabled for `pi`). Our `vst-ask.js` extension
+/// opens pi's `ctx.ui.select` component in the live box framed by the last two
+/// full-width `─` rule rows, showing `Allow tool: …` and pi's select footer
+/// (`↑↓ navigate  enter select  escape/ctrl+c cancel`). Checking only between
+/// the last two rules prevents transcript lines above from false-triggering.
+fn pi_terminal_readiness(pane: &PaneSnapshot) -> TerminalReadiness {
+    let lines: Vec<&str> = pane.text.lines().collect();
+    let is_rule = |line: &str| {
+        let t = line.trim();
+        t.chars().count() >= 20 && t.chars().all(|c| c == '─')
+    };
+    let Some(last_rule) = lines.iter().rposition(|l| is_rule(l)) else {
+        return TerminalReadiness::Unknown;
+    };
+    let Some(prev_rule) = lines[..last_rule].iter().rposition(|l| is_rule(l)) else {
+        return TerminalReadiness::Unknown;
+    };
+    let live_box = &lines[prev_rule + 1..last_rule];
+    let has_title = live_box
+        .iter()
+        .any(|l| l.trim_start().starts_with("Allow tool: "));
+    let has_select_footer = live_box
+        .iter()
+        .any(|l| l.contains("↑↓ navigate") && l.contains("enter select"));
+    if has_title && has_select_footer {
+        TerminalReadiness::AwaitingApproval
+    } else {
+        TerminalReadiness::Unknown
     }
 }
 
@@ -495,6 +649,7 @@ mod tests {
             cwd,
             model: None,
             account_dir: None,
+            permission: vst_types::PermissionLevel::AutoApprove,
         };
         let capture_args = || CaptureArgs {
             session: &session,
@@ -541,6 +696,22 @@ mod tests {
         assert_eq!(captured.as_deref(), Some(sid));
         let established = plugin.chat_established(restore_args()).await;
         assert!(established);
+
+        // Restore in Ask omits `--approve` and loads `-e <vst_home>/pi/vst-ask.js`.
+        let mut ask_restore_args = restore_args();
+        ask_restore_args.permission = PermissionLevel::Ask;
+        let ask_argv = plugin
+            .get_restore_command(ask_restore_args)
+            .await
+            .expect("restore in Ask");
+        assert!(!ask_argv.iter().any(|a| a == "--approve"), "{ask_argv:?}");
+        let ext_idx = ask_argv
+            .iter()
+            .position(|a| a == "-e")
+            .expect("Ask restore must pass -e");
+        let ext_path = PathBuf::from(&ask_argv[ext_idx + 1]);
+        assert!(ext_path.is_file(), "extension file must be written");
+        assert_eq!(fs::read_to_string(&ext_path).unwrap(), VST_ASK_EXTENSION_JS);
 
         fs::remove_dir_all(&root).unwrap();
     }

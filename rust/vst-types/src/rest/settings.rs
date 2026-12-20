@@ -7,6 +7,13 @@ use serde_with::skip_serializing_none;
 
 use crate::domain::{Channel, CliId};
 
+/// Permission settings block inside `GET /settings` and `PATCH /settings`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsPermissions {
+    pub default: crate::PermissionLevel,
+}
+
 /// The full config shape returned by `GET /settings`: `MainConfig` +
 /// `UserSettings` + a runtime `homeDir`.
 #[skip_serializing_none]
@@ -41,6 +48,8 @@ pub struct Settings {
     pub file_scroll_map: Option<FileScrollMap>,
     /// When `true`, file/code-change Rich Chat tool entry rows default collapsed.
     pub compact_tool_blocks: Option<bool>,
+    #[serde(default)]
+    pub permissions: Option<SettingsPermissions>,
 }
 
 /// `PATCH /settings` request body (all optional).
@@ -67,6 +76,7 @@ pub struct PatchSettingsBody {
     pub last_mode_id: Option<String>,
     pub file_scroll_map: Option<FileScrollMap>,
     pub compact_tool_blocks: Option<bool>,
+    pub permissions: Option<SettingsPermissions>,
 }
 
 /// File preview scroll map preference. Default `minimap`; the web UI falls back
@@ -167,8 +177,11 @@ pub struct LinkStyle {
 }
 
 /// `PATCH /settings` success response.
+#[skip_serializing_none]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PatchSettingsResult {
     pub ok: bool,
+    #[serde(default)]
+    pub permissions: Option<crate::PermissionChangeResult>,
 }

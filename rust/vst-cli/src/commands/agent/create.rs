@@ -4,6 +4,7 @@ use vst_types::rest::sessions::{CreateSessionBody, SessionOrDraft};
 use crate::client::{daemon_post, DaemonResult};
 use crate::env::get_vst_session;
 use crate::output::warn;
+use crate::permission_flag::parse_permission_choice;
 use crate::preflight::preflight;
 use crate::text_source::{resolve_file_or_inline, to_wire_text};
 
@@ -19,6 +20,7 @@ pub struct AgentCreateOptions {
     pub no_parent: bool,
     /// Account id, label or `"system"` (multi-account); absent = CLI default.
     pub account: Option<String>,
+    pub permissions: Option<String>,
 }
 
 pub fn parse_agent_create_options(args: &[String]) -> Result<AgentCreateOptions, String> {
@@ -95,6 +97,16 @@ pub fn parse_agent_create_options(args: &[String]) -> Result<AgentCreateOptions,
             s if s.starts_with("--account=") => {
                 opts.account = Some(s.trim_start_matches("--account=").to_string());
             }
+            "--permissions" => {
+                opts.permissions = Some(
+                    iter.next()
+                        .cloned()
+                        .ok_or_else(|| "--permissions requires an argument".to_string())?,
+                );
+            }
+            s if s.starts_with("--permissions=") => {
+                opts.permissions = Some(s.trim_start_matches("--permissions=").to_string());
+            }
             other if other.starts_with('-') => {
                 return Err(format!("Unknown option: {other}"));
             }
@@ -130,6 +142,9 @@ pub async fn run_agent_create(opts: AgentCreateOptions) -> Result<(), (String, i
             ));
         }
     };
+
+    let permission_choice =
+        parse_permission_choice(opts.permissions.as_deref()).map_err(|e| (e, 1))?;
 
     let prompt = resolve_file_or_inline(opts.prompt, opts.prompt_file, "--prompt-file")
         .map(|p| to_wire_text(&p));
@@ -173,6 +188,7 @@ pub async fn run_agent_create(opts: AgentCreateOptions) -> Result<(), (String, i
         source_agent_id,
         skip_auto_turn: None,
         only_if_none: None,
+        permission_choice,
     };
 
     let result = daemon_post::<SessionOrDraft, _>("/sessions", Some(&body))
@@ -181,11 +197,14 @@ pub async fn run_agent_create(opts: AgentCreateOptions) -> Result<(), (String, i
 
     match result {
         DaemonResult::Ok { data, .. } => {
-            let id = match data {
-                SessionOrDraft::Session(s) => s.id,
-                SessionOrDraft::GlobalDraft(g) => g.id,
+            let (id, clamped) = match data {
+                SessionOrDraft::Session(s) => (s.id, s.permission_clamped == Some(true)),
+                SessionOrDraft::GlobalDraft(g) => (g.id, false),
             };
             println!("Created session: {id}");
+            if clamped {
+                println!("permissions: ask (kept from the calling agent)");
+            }
             println!("{id}");
             Ok(())
         }

@@ -1,0 +1,45 @@
+`agent` runs the Grok CLI; `cursor-agent update --channel cursor` switches back
+
+
+  Cursor Agent
+  v2026.12.15-99da7c2
+  Tip: Cursor CLI is now Grok Build! Run `cursor-agent update` to switch.
+
+
+  Run the shell command: touch probe-c.txt . Then say done.
+
+
+  Creating probe-c.txt, then confirming.
+
+  $ touch probe-c.txt Waiting for approval...
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ $  touch probe-c.txt in /tmp/cprobe2
+
+ Run this command?
+ Hook requested approval: vst ask
+  → Run (once) (y)
+    Run Everything (shift+tab)
+    Skip & tell the agent what to do instead (esc or n)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

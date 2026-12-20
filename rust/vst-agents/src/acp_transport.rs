@@ -37,8 +37,8 @@
 use std::path::Path;
 
 use agent_client_protocol::schema::v1::{ContentBlock, SessionUpdate, StopReason};
-use tokio::sync::{mpsc, oneshot};
-use vst_types::UsageInfo;
+use tokio::sync::{mpsc, oneshot, watch};
+use vst_types::{PermissionLevel, UsageInfo};
 
 /// Mirrors the TS class's typed failure modes (`ConnectionSpawnFailed`,
 /// `InitializeFailed`, `SessionLoadFailed`) plus a catch-all for any other
@@ -225,6 +225,30 @@ pub trait AcpTransport: Send + Sync {
     /// don't track it.
     fn has_open_tools(&self) -> bool {
         false
+    }
+
+    /// Last mode id reported by `session/new`, `session/load`, or
+    /// `current_mode_update`.
+    fn current_mode(&self) -> Option<String> {
+        None
+    }
+
+    /// Permission level this connection was most recently set up for.
+    fn applied_permission_level(&self) -> Option<PermissionLevel> {
+        None
+    }
+
+    /// Record the permission level this connection is now set up for.
+    fn set_applied_permission_level(&self, _level: PermissionLevel) {}
+
+    /// True while a permission request is waiting for a human answer.
+    fn has_pending_permission(&self) -> bool {
+        false
+    }
+
+    /// Watch channel that increments when pending permissions change or resolve.
+    fn permission_activity_rx(&self) -> Option<watch::Receiver<u64>> {
+        None
     }
 
     /// Hard teardown: terminate the child process and release resources.

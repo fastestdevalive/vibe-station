@@ -27,6 +27,9 @@ pub struct CreateWorktreeBody {
     /// `"system"`); the server resolves it. Absent = the CLI's default account.
     #[serde(default)]
     pub account_id: Option<String>,
+    /// Optional permission choice for the new worktree's main session.
+    #[serde(default)]
+    pub permission_choice: Option<crate::PermissionChoice>,
 }
 
 /// `PATCH /worktrees/:id/pin` and `PATCH /worktrees/:id/hide` request body.

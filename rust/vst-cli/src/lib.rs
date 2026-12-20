@@ -9,6 +9,7 @@ pub mod env;
 pub mod launch;
 pub mod output;
 pub mod paths;
+pub mod permission_flag;
 pub mod platform;
 pub mod preflight;
 pub mod program;

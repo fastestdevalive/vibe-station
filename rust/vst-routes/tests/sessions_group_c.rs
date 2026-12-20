@@ -1141,6 +1141,7 @@ async fn spawn_session_flattens_wire_task_prompt_for_terminal_launch() {
         tmux: &tmux,
         direct_ptys: &ptys,
         accounts: None,
+        permission: vst_types::PermissionLevel::AutoApprove,
     })
     .await;
     if let Some(h) = ptys.read().unwrap().get("s1") {
@@ -1216,6 +1217,7 @@ async fn spawn_session_replaces_a_lingering_dead_pane() {
         tmux: &tmux,
         direct_ptys: &ptys,
         accounts: None,
+        permission: vst_types::PermissionLevel::AutoApprove,
     })
     .await
     .expect("fresh launch must clear the lingering dead session");

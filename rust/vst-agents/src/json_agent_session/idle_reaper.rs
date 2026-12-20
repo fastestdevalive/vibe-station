@@ -67,6 +67,7 @@ impl JsonAgentSession {
                 && s.queue.is_empty()
                 && s.holds.is_empty()
                 && !s.bg_working
+                && !self.0.permissions.has_pending()
                 && s.last_busy_at.elapsed() >= after;
             if !idle {
                 return false;

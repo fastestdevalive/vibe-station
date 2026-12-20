@@ -60,6 +60,7 @@ fn ev(kind: NormalizedEventKind, turn_id: Option<&str>, text: Option<&str>) -> N
         plan_entries: None,
         review: None,
         client_message_id: None,
+        permission: None,
     }
 }
 

@@ -1,0 +1,40 @@
+   New session                   +
+     Build · Mock 1 · 14.9s · 500.0 tok/s · interrupted
+
+  ┃
+  ┃  hello again
+  ┃
+
+     mock reply to: hello again
+
+     Build · Mock 1 · 21.8s · 19.4 tok/s
+
+  ┃
+  ┃  RUN_BASH touch ALLOWED_SHELL.txt
+  ┃
+
+  ┃
+  ┃  $ touch ALLOWED_SHELL.txt
+  ┃
+  ┃  (no output)
+  ┃
+
+     TOOL_RESULT_SEEN (no output)
+
+     Build · Mock 1 · 3.7s · 30.9 tok/s
+
+  ┃
+  ┃  WRITE_FILE w.txt
+  ┃
+
+     ← Write w.txt
+
+     Build · Mock 1 · 10.4s · 73.5 tok/s · interrupted
+
+  ┃
+  ┃
+  ┃
+  ┃  Build · Mock 1 Mock
+  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+  /…/tmp/oc-probe/work  15 (0%)  ctrl+p commands
+

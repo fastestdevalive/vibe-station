@@ -116,6 +116,7 @@ pub fn wt_launch(project_id: &str, session: SessionRecord, cwd: &str) -> LaunchC
         daemon_port: 7421,
         model: None,
         account_dir: None,
+        permission: vst_types::PermissionLevel::AutoApprove,
     }
 }
 
@@ -128,6 +129,7 @@ pub fn proj_launch(project_id: &str, session: SessionRecord, cwd: &str) -> Launc
         daemon_port: 7421,
         model: None,
         account_dir: None,
+        permission: vst_types::PermissionLevel::AutoApprove,
     }
 }
 

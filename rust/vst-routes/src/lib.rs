@@ -24,6 +24,7 @@ pub mod modes;
 pub mod oobe;
 pub mod open;
 pub mod ordered_lists;
+pub mod permission_routes;
 pub mod projects;
 pub mod reset_carry;
 pub mod resolve_link;

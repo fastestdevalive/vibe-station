@@ -1,4 +1,5 @@
 use vst_types::rest::sessions::SessionOrDraft;
+use vst_types::{PermissionLevel, PermissionSource, SessionPermissions};
 
 use crate::client::{daemon_get, DaemonResult};
 use crate::output::print_json;
@@ -72,6 +73,24 @@ pub async fn run_session_info(opts: SessionInfoOptions) -> Result<(), (String, i
                     }
                     if !s.created_at.is_empty() {
                         println!("Created: {}", s.created_at);
+                    }
+                    if let Ok(DaemonResult::Ok { data: perms, .. }) =
+                        daemon_get::<SessionPermissions>(&format!("/sessions/{}/permissions", s.id))
+                            .await
+                    {
+                        let level_str = match perms.effective.level {
+                            PermissionLevel::Ask => "ask",
+                            PermissionLevel::AutoApprove => "auto-approve",
+                        };
+                        let source_str = match perms.effective.source {
+                            PermissionSource::Agent => "agent",
+                            PermissionSource::Worktree => "worktree",
+                            PermissionSource::Global => "global",
+                        };
+                        println!("permissions: {level_str} (from {source_str})");
+                        if !perms.pending.is_empty() {
+                            println!("waiting for approval: {}", perms.pending.len());
+                        }
                     }
                 }
                 SessionOrDraft::GlobalDraft(g) => {

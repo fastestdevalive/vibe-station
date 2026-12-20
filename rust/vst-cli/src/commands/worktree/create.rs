@@ -8,6 +8,7 @@ use vst_types::rest::worktrees::CreateWorktreeBody;
 use crate::client::{daemon_post, DaemonResult};
 use crate::env::get_vst_session;
 use crate::output::{die, success};
+use crate::permission_flag::parse_permission_choice;
 use crate::preflight::preflight;
 use crate::text_source::{resolve_file_or_inline, to_wire_text};
 
@@ -25,6 +26,7 @@ pub struct WorktreeCreateOptions {
     pub channel: Option<String>,
     pub parent: Option<String>,
     pub no_parent: bool,
+    pub permissions: Option<String>,
 }
 
 pub fn parse_worktree_create_options(args: &[String]) -> Result<WorktreeCreateOptions, String> {
@@ -95,6 +97,16 @@ pub fn parse_worktree_create_options(args: &[String]) -> Result<WorktreeCreateOp
             "--no-parent" => {
                 opts.no_parent = true;
             }
+            "--permissions" => {
+                opts.permissions = Some(
+                    iter.next()
+                        .cloned()
+                        .ok_or_else(|| "--permissions requires an argument".to_string())?,
+                );
+            }
+            s if s.starts_with("--permissions=") => {
+                opts.permissions = Some(s.trim_start_matches("--permissions=").to_string());
+            }
             other if other.starts_with('-') => {
                 return Err(format!("Unknown option: {other}"));
             }
@@ -131,6 +143,9 @@ pub async fn run_worktree_create(opts: WorktreeCreateOptions) -> Result<(), (Str
         }
     };
 
+    let permission_choice =
+        parse_permission_choice(opts.permissions.as_deref()).map_err(|e| (e, 1))?;
+
     let prompt = resolve_file_or_inline(opts.prompt, opts.prompt_file, "--prompt-file")
         .map(|p| to_wire_text(&p));
 
@@ -160,6 +175,7 @@ pub async fn run_worktree_create(opts: WorktreeCreateOptions) -> Result<(), (Str
         source_agent_id,
         skip_auto_turn: None,
         account_id: None,
+        permission_choice,
     };
 
     let result = daemon_post::<Worktree, _>("/worktrees", Some(&body))
@@ -169,6 +185,9 @@ pub async fn run_worktree_create(opts: WorktreeCreateOptions) -> Result<(), (Str
     match result {
         DaemonResult::Ok { data, .. } => {
             success(&format!("Created worktree: {}", data.branch));
+            if data.permission_clamped == Some(true) {
+                println!("permissions: ask (kept from the calling agent)");
+            }
             println!("{}", data.id);
             Ok(())
         }

@@ -34,6 +34,7 @@ async fn every_plugin_returns_none_for_a_fresh_session() {
                 cwd: cwd.path().to_str().unwrap(),
                 model: None,
                 account_dir: None,
+                permission: vst_types::PermissionLevel::AutoApprove,
             })
             .await;
         assert_eq!(

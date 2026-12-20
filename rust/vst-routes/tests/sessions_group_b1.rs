@@ -179,6 +179,7 @@ fn draft_config(entry: DraftEntryPoint, mode_id: &str) -> DraftConfig {
         base_branch: None,
         use_tmux: None,
         use_worktree: None,
+        permission_choice: None,
     }
 }
 

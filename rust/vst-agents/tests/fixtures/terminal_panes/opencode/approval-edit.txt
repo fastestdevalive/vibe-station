@@ -1,0 +1,40 @@
+ ! New session                   +
+  ┃  (no output)
+  ┃
+
+     TOOL_RESULT_SEEN (no output)
+
+     Build · Mock 1 · 3.7s · 30.9 tok/s
+
+  ┃
+  ┃  WRITE_FILE w.txt
+  ┃
+
+     ← Write w.txt
+
+     Build · Mock 1 · 10.4s · 73.5 tok/s · interrupted
+
+  ┃
+  ┃  EDIT_FILE e.txt
+  ┃
+
+  ┃
+  ┃  ← Edit e.txt
+  ┃
+
+  ┃
+  ┃  △ Permission required
+  ┃    → Edit e.txt
+  ┃
+  ┃  1 - line one
+  ┃  1 + edited-by-edit
+  ┃  2   line two
+  ┃
+  ┃
+  ┃
+  ┃
+  ┃
+  ┃
+  ┃   Allow once   Always allow   Reject                                 ctrl+f fullscreen  ⇆ select  enter confirm
+  ┃
+

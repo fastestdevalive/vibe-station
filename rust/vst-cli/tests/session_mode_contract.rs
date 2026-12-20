@@ -511,6 +511,8 @@ fn test_previous_walks_three_session_chain() {
             last_activity_at: None,
             last_line: None,
             last_tool: None,
+            pending_approvals: 0,
+            permission_clamped: None,
         }
     }
 
@@ -907,6 +909,7 @@ async fn test_mock_daemon_session_and_mode_endpoints() {
         parent: None,
         no_parent: true,
         account: None,
+        permissions: None,
     })
     .await;
     assert!(sess_create_res.is_ok());
@@ -922,6 +925,7 @@ async fn test_mock_daemon_session_and_mode_endpoints() {
         parent: None,
         no_parent: true,
         account: None,
+        permissions: None,
     })
     .await;
     assert!(sess_create_404.is_err());
@@ -1078,6 +1082,7 @@ async fn test_mock_agent_create_channel_body_omitted_vs_explicit() {
         parent: None,
         no_parent: true,
         account: None,
+        permissions: None,
     })
     .await;
     assert!(r.is_ok());
@@ -1099,6 +1104,7 @@ async fn test_mock_agent_create_channel_body_omitted_vs_explicit() {
         parent: None,
         no_parent: true,
         account: None,
+        permissions: None,
     })
     .await;
     assert!(r.is_ok());
@@ -1560,6 +1566,7 @@ async fn test_mock_cli_escapes_prompt_and_send_text_to_skill_grammar() {
         parent: None,
         no_parent: true,
         account: None,
+        permissions: None,
     })
     .await;
     assert!(r.is_ok());

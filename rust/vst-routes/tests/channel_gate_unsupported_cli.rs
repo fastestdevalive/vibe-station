@@ -259,6 +259,7 @@ async fn start_draft_pi_explicit_json_rejected() {
             base_branch: None,
             use_tmux: None,
             use_worktree: None,
+            permission_choice: None,
         },
         skip_auto_turn: Some(true),
         review_comment_ids: None,

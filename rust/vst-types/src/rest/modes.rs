@@ -94,6 +94,19 @@ pub struct SupportedCli {
     /// is not detected on PATH.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub install_hint: Option<DoctorHintDto>,
+    /// Reason Ask is unsupported on Rich Chat (`json`), or `None` when supported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask_unsupported_json: Option<String>,
+    /// Reason Ask is unsupported on Terminal (`tmux`), or `None` when supported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask_unsupported_tmux: Option<String>,
+    /// What Ask does not cover on Rich Chat (`json`) when it is supported but
+    /// partial; `None` when Ask is complete (or unsupported).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask_caveat_json: Option<String>,
+    /// Same for Terminal (`tmux`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask_caveat_tmux: Option<String>,
 }
 
 /// `GET /cli-models` response.

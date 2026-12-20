@@ -21,9 +21,10 @@ use tokio::fs;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use vst_types::{
-    rest::modes::AccountSwitchSupport, AccountHandover, AccountIdentity, AccountLinkMeta, Channel,
-    HandoverArgs, NormalizedEvent, NormalizedEventKind, NormalizedEventProvider, ResolvedAccount,
-    Role, SharedEntries, ToolResult, UsageInfo,
+    rest::modes::AccountSwitchSupport, AccountHandover, AccountIdentity, AccountLinkMeta,
+    AskSupport, Channel, HandoverArgs, NormalizedEvent, NormalizedEventKind,
+    NormalizedEventProvider, PaneSnapshot, ResolvedAccount, Role, SharedEntries, TerminalReadiness,
+    ToolResult, UsageInfo,
 };
 
 use crate::acp_connection::AcpLaunchSpec;
@@ -486,6 +487,24 @@ impl AgentPlugin for CursorPlugin {
         true
     }
 
+    /// Ask is Unsupported on every channel because Cursor never asks before a
+    /// file edit. Verified live on `cursor-agent` 2026.12.15 (TUI and
+    /// `cursor-agent acp`): a shell command asks (`Run this command?` /
+    /// `session/request_permission`), but the `Write` tool runs with no prompt
+    /// even when the shell was denied, and a hook's `preToolUse` `ask` is
+    /// ignored (only `deny` is enforced). Gating shell alone would be a false
+    /// "Ask". See `docs/AGENT-PERMISSIONS-STATUS.md`.
+    fn ask_support(&self, _channel: Channel) -> AskSupport {
+        AskSupport::Unsupported {
+            reason:
+                "Cursor can't ask before editing files, so Ask would only cover shell commands.",
+        }
+    }
+
+    fn terminal_readiness(&self, pane: &PaneSnapshot) -> TerminalReadiness {
+        cursor_terminal_readiness(pane)
+    }
+
     fn supports_json_to_terminal_resume(&self) -> bool {
         false
     }
@@ -592,6 +611,37 @@ impl AgentPlugin for CursorPlugin {
         };
         tokio::spawn(run_turn_acp(tx, input, ctx, cancel, params));
         rx
+    }
+}
+
+/// Classify the visible `cursor-agent` pane. Only the two blocking dialogs are
+/// recognised (everything else is `Unknown`): the shell approval list and the
+/// first-run workspace trust box.
+///
+/// Both must be the LAST thing on screen (nothing but blank rows below), so
+/// transcript text that quotes the dialog wording while the composer is shown
+/// below it cannot match.
+fn cursor_terminal_readiness(pane: &PaneSnapshot) -> TerminalReadiness {
+    let lines: Vec<&str> = pane.text.lines().collect();
+    let Some(last) = lines.iter().rposition(|l| !l.trim().is_empty()) else {
+        return TerminalReadiness::Unknown;
+    };
+    // Bounded look-back: the dialogs are a handful of rows tall.
+    let block = &lines[last.saturating_sub(20)..=last];
+    let has = |needle: &str| block.iter().any(|l| l.trim().contains(needle));
+    let approval = block[block.len() - 1]
+        .trim()
+        .starts_with("Skip & tell the agent what to do instead")
+        && has("Run this command?")
+        && has("Run (once) (y)");
+    let trust = block[block.len() - 1].trim().starts_with('\u{2570}')
+        && has("Workspace Trust Required")
+        && has("[a] Trust this workspace")
+        && has("[q] Quit");
+    if approval || trust {
+        TerminalReadiness::AwaitingApproval
+    } else {
+        TerminalReadiness::Unknown
     }
 }
 

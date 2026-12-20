@@ -149,7 +149,7 @@ RUN pnpm install --no-frozen-lockfile
 # Bun is still needed in-image for `omp` (below). The Claude/Codex Rich Chat adapters
 # are the pinned Rust ports (`claude-acp`/`codex-acp`), bind-mounted from the host through
 # the overlay dev-sandbox.sh generates (fetched with `scripts/build-rust-acp.sh <name> --docker`); agy's
-# runs as the hidden `agy-stream-acp` subcommand of the daemon's own `vst`. Installed as
+# is its own `agy acp` server (no adapter). Installed as
 # `vst` (not root) so it lands under $HOME/.bun.
 RUN curl -fsSL https://bun.sh/install | bash
 ENV PATH="/home/vst/.bun/bin:${PATH}"

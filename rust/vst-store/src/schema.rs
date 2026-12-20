@@ -255,6 +255,28 @@ pub fn ensure_schema(db: &Connection) -> rusqlite::Result<()> {
     CREATE INDEX IF NOT EXISTS idx_comments_scope_path ON comments(scopeKind, scopeId, path);
     CREATE INDEX IF NOT EXISTS idx_comments_attachedTo ON comments(attachedTo);
 
+    -- Agent permissions: NO foreign keys to sessions or worktrees on purpose.
+    -- A project save deletes and re-inserts sessions/worktrees, so an
+    -- ON DELETE CASCADE would wipe choices and revoked/allowed kinds.
+    -- Rows are cleared explicitly on session, worktree and project delete.
+    CREATE TABLE IF NOT EXISTS permissionLevels (
+      scope TEXT NOT NULL CHECK (scope IN ('global','worktree','session')),
+      id    TEXT NOT NULL,
+      level TEXT NOT NULL,
+      PRIMARY KEY (scope, id)
+    );
+
+    CREATE TABLE IF NOT EXISTS permissionAllowedKinds (
+      sessionId TEXT NOT NULL,
+      kind      TEXT NOT NULL,
+      PRIMARY KEY (sessionId, kind)
+    );
+
+    CREATE TABLE IF NOT EXISTS permissionLaunchedLevels (
+      sessionId TEXT NOT NULL PRIMARY KEY,
+      level     TEXT NOT NULL
+    );
+
   ",
     )?;
 

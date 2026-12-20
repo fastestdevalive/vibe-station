@@ -15,7 +15,8 @@ use tokio_util::sync::CancellationToken;
 use vst_proc::sq;
 use vst_types::{
     rest::modes::AccountSwitchSupport, AccountHandover, AccountIdentity, AccountLinkMeta, Channel,
-    HandoverArgs, NormalizedEvent, NormalizedEventProvider, ResolvedAccount, SharedEntries,
+    HandoverArgs, NormalizedEvent, NormalizedEventProvider, PaneSnapshot, PermissionLevel,
+    ResolvedAccount, SharedEntries, TerminalReadiness,
 };
 
 use crate::acp_connection::AcpLaunchSpec;
@@ -185,6 +186,19 @@ fn developer_instructions_override(system_prompt: &str) -> String {
     )
 }
 
+/// Permission + sandbox CLI flags for Codex Terminal launch and resume.
+///
+/// AutoApprove stays byte-for-byte unchanged (`--dangerously-bypass-approvals-and-sandbox`).
+/// Ask explicitly passes `-a on-request -s read-only`, which overrides any
+/// permissive `config.toml` and gates both `apply_patch` file edits and
+/// escalated shell commands behind Codex's interactive confirmation prompt.
+fn terminal_permission_args(permission: PermissionLevel) -> &'static [&'static str] {
+    match permission {
+        PermissionLevel::AutoApprove => &["--dangerously-bypass-approvals-and-sandbox"],
+        PermissionLevel::Ask => &["-a", "on-request", "-s", "read-only"],
+    }
+}
+
 /// Codex agent plugin.
 pub struct CodexPlugin;
 
@@ -196,6 +210,13 @@ pub fn create_codex_plugin() -> CodexPlugin {
 impl AgentPlugin for CodexPlugin {
     fn name(&self) -> &str {
         "codex"
+    }
+
+    fn version_floor(&self) -> Option<crate::plugin::VersionFloor> {
+        Some(crate::plugin::VersionFloor {
+            version: crate::cli_version::Version::new(0, 178, 0),
+            why: "Ask needs -a on-request -s read-only",
+        })
     }
 
     fn default_channel(&self) -> Channel {
@@ -242,12 +263,15 @@ impl AgentPlugin for CodexPlugin {
             // Inline mode: codex's default alternate screen leaves tmux with no
             // scrollback (copy-mode shows 0/0), so the web terminal can't scroll.
             "--no-alt-screen".to_string(),
-            "--dangerously-bypass-approvals-and-sandbox".to_string(),
-            // Without hook-trust the vibe-uploads hook silently never runs
-            // (codex 0.160). vst already runs codex with sandbox/approvals fully
-            // bypassed, and the hook is vst-authored: no new trust surface.
-            "--dangerously-bypass-hook-trust".to_string(),
         ];
+        argv.extend(
+            terminal_permission_args(cfg.permission)
+                .iter()
+                .map(|s| (*s).to_string()),
+        );
+        // Without hook-trust the vibe-uploads hook silently never runs
+        // (codex 0.160). The hook is vst-authored: no new trust surface.
+        argv.push("--dangerously-bypass-hook-trust".to_string());
         for value in hook_config_overrides(&cfg.ctx.cwd) {
             argv.push("-c".to_string());
             argv.push(value);
@@ -284,7 +308,10 @@ impl AgentPlugin for CodexPlugin {
         if input.task_prompt.is_none() && input.system_prompt.is_empty() {
             return ComposePromptResult::default();
         }
-        let mut shell_line = "codex --no-daemon --no-alt-screen --dangerously-bypass-approvals-and-sandbox --dangerously-bypass-hook-trust".to_string();
+        let perm_flags = terminal_permission_args(input.launch_cfg.permission).join(" ");
+        let mut shell_line = format!(
+            "codex --no-daemon --no-alt-screen {perm_flags} --dangerously-bypass-hook-trust"
+        );
         for value in hook_config_overrides(&input.launch_cfg.ctx.cwd) {
             shell_line.push_str(&format!(" -c {}", sq(&value)));
         }
@@ -480,6 +507,7 @@ impl AgentPlugin for CodexPlugin {
         let cwd = args.cwd.to_string();
         let model = args.model.map(|m| m.to_string());
         let account_dir = args.account_dir.clone();
+        let permission = args.permission;
         Box::pin(async move {
             let recorded = read_recorded_chat_id(&token_file).await;
             // Whichever of the stored / hook-recorded ids still has a rollout (see
@@ -500,9 +528,13 @@ impl AgentPlugin for CodexPlugin {
                 "--no-alt-screen".to_string(),
                 "resume".to_string(),
                 id,
-                "--dangerously-bypass-approvals-and-sandbox".to_string(),
-                "--dangerously-bypass-hook-trust".to_string(),
             ];
+            argv.extend(
+                terminal_permission_args(permission)
+                    .iter()
+                    .map(|s| (*s).to_string()),
+            );
+            argv.push("--dangerously-bypass-hook-trust".to_string());
             for value in hook_config_overrides(std::path::Path::new(&cwd)) {
                 argv.push("-c".to_string());
                 argv.push(value);
@@ -611,14 +643,35 @@ impl AgentPlugin for CodexPlugin {
         Some(("model".to_string(), model.to_string()))
     }
 
-    fn acp_session_config_options(&self, _model: &str) -> Vec<(String, String)> {
-        // codex-acp defaults to its "Approve for me" mode (workspace-write
-        // sandbox via bubblewrap). bwrap can't create user namespaces in
-        // containers/restricted hosts, so EVERY shell command fails. The
-        // terminal channel already runs with
-        // `--dangerously-bypass-approvals-and-sandbox`; "Full access" is the
-        // ACP equivalent, and vst agents run unattended with no approval UI.
-        vec![("mode".to_string(), "agent-full-access".to_string())]
+    fn terminal_readiness(&self, pane: &PaneSnapshot) -> TerminalReadiness {
+        codex_terminal_readiness(pane)
+    }
+
+    fn ask_support(&self, channel: Channel) -> vst_types::AskSupport {
+        match channel {
+            Channel::Json | Channel::Tmux => vst_types::AskSupport::Supported,
+            Channel::Pty => vst_types::AskSupport::Unsupported {
+                reason: "Codex in a plain PTY can't ask for approval.",
+            },
+        }
+    }
+
+    fn permission_switch(&self) -> crate::plugin::PermissionSwitch {
+        // `codex-acp` advertises `read-only`, `workspace-write`, `agent` (Auto review),
+        // and `agent-full-access` (Full access), defaulting to `agent`. Only
+        // `read-only` asks before file edits and requires escalation for mutating
+        // shell commands; `agent` auto-reviews without prompting.
+        crate::plugin::PermissionSwitch::ConfigOption {
+            id: "mode",
+            ask_values: &["read-only"],
+            auto_value: Some("agent-full-access"),
+        }
+    }
+
+    fn permission_card_note(&self, _kind: Option<vst_types::ToolKind>) -> Option<&'static str> {
+        Some(
+            "Codex runs in a read-only sandbox in Ask mode and asks before editing files or running escalated commands.",
+        )
     }
 
     fn run_turn(
@@ -661,6 +714,46 @@ impl AgentPlugin for CodexPlugin {
         tokio::spawn(run_turn_acp(tx, input, ctx, cancel, params));
         rx
     }
+}
+
+/// Runtime approval detector for Codex's TUI (`AgentPlugin::terminal_readiness`).
+///
+/// Only reports `AwaitingApproval` or `Unknown` (never `Ready`: scheduled
+/// terminal delivery is not enabled for Codex). Matches:
+/// - command / file-edit approval prompts whose bottom line is
+///   `Press enter to confirm or esc to cancel` with numbered choices directly
+///   above it, and
+/// - the folder-trust prompt whose bottom line is
+///   `enter continue · esc back · ⌃c quit` with `Trust this folder?` above it.
+/// Checking the actual bottom-most non-empty row prevents transcript text above
+/// an idle prompt from false-triggering.
+fn codex_terminal_readiness(pane: &PaneSnapshot) -> TerminalReadiness {
+    let non_empty: Vec<&str> = pane
+        .text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    let Some(&footer) = non_empty.last() else {
+        return TerminalReadiness::Unknown;
+    };
+    let tail_start = non_empty.len().saturating_sub(11);
+    let tail = &non_empty[tail_start..non_empty.len() - 1];
+    if footer == "Press enter to confirm or esc to cancel" {
+        let has_choices = tail
+            .iter()
+            .any(|l| l.contains("1. Yes,") || l.contains("No, and tell Codex"));
+        if has_choices {
+            return TerminalReadiness::AwaitingApproval;
+        }
+    }
+    if footer == "enter continue · esc back · ⌃c quit" {
+        let has_trust = tail.iter().any(|l| l.starts_with("Trust this folder?"));
+        if has_trust {
+            return TerminalReadiness::AwaitingApproval;
+        }
+    }
+    TerminalReadiness::Unknown
 }
 
 /// Env for the codex-acp adapter: where the real `codex` is, plus the vst system

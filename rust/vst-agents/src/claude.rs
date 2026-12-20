@@ -323,8 +323,11 @@ impl AgentPlugin for ClaudePlugin {
 
     fn compose_launch_prompt(&self, input: ComposePromptInput) -> ComposePromptResult {
         let file_part = format!("\"$(cat {})\"", sq(&input.system_prompt_file));
-        let mut shell_line =
-            format!("claude --dangerously-skip-permissions --chrome --system-prompt {file_part}");
+        let perm_flag = match input.launch_cfg.permission {
+            vst_types::PermissionLevel::Ask => "--permission-mode default",
+            vst_types::PermissionLevel::AutoApprove => "--dangerously-skip-permissions",
+        };
+        let mut shell_line = format!("claude {perm_flag} --chrome --system-prompt {file_part}");
         if let Some(model) = &input.launch_cfg.model {
             shell_line.push_str(&format!(" --model {}", sq(model)));
         }
@@ -473,10 +476,13 @@ impl AgentPlugin for ClaudePlugin {
             if let Err(e) = fs::create_dir_all(&probe_cwd).await {
                 return fail(format!("couldn't create the probe directory: {e}"));
             }
-            let conn = AcpConnection::new(AcpLaunchSpec {
-                initialize_timeout_ms: Some(LIST_MODELS_TIMEOUT_MS),
-                ..claude_acp_spec(probe_cwd.clone())
-            });
+            let conn = AcpConnection::new(
+                AcpLaunchSpec {
+                    initialize_timeout_ms: Some(LIST_MODELS_TIMEOUT_MS),
+                    ..claude_acp_spec(probe_cwd.clone())
+                },
+                None,
+            );
             let outcome = tokio::time::timeout(
                 std::time::Duration::from_millis(LIST_MODELS_TIMEOUT_MS),
                 async {
@@ -638,6 +644,7 @@ impl AgentPlugin for ClaudePlugin {
         let session_id = args.session.id.clone();
         let token_file = chat_id_token_file(args.cwd, &args.session.id);
         let model = args.model.map(|m| m.to_string());
+        let permission = args.permission;
         let projects = claude_projects_dir(args.account_dir.as_deref());
         Box::pin(async move {
             let recorded = fs::read_to_string(&token_file)
@@ -665,13 +672,17 @@ impl AgentPlugin for ClaudePlugin {
             .await;
             resolution.log_fresh_launch("claude", &session_id);
             let uuid = resolution.id?;
-            let mut argv = vec![
-                "claude".to_string(),
-                "--resume".to_string(),
-                uuid,
-                "--dangerously-skip-permissions".to_string(),
-                "--chrome".to_string(),
-            ];
+            let mut argv = vec!["claude".to_string(), "--resume".to_string(), uuid];
+            match permission {
+                vst_types::PermissionLevel::Ask => {
+                    argv.push("--permission-mode".to_string());
+                    argv.push("default".to_string());
+                }
+                vst_types::PermissionLevel::AutoApprove => {
+                    argv.push("--dangerously-skip-permissions".to_string());
+                }
+            }
+            argv.push("--chrome".to_string());
             if let Some(model) = model {
                 argv.push("--model".to_string());
                 argv.push(model);
@@ -829,6 +840,23 @@ impl AgentPlugin for ClaudePlugin {
     /// every time — there is no startup race to win by respawning.
     fn acp_model_refusal_is_final(&self) -> bool {
         true
+    }
+
+    fn ask_support(&self, channel: vst_types::Channel) -> vst_types::AskSupport {
+        match channel {
+            vst_types::Channel::Json | vst_types::Channel::Tmux => vst_types::AskSupport::Supported,
+            vst_types::Channel::Pty => vst_types::AskSupport::Unsupported {
+                reason: "Claude in a plain PTY can't ask for approval.",
+            },
+        }
+    }
+
+    fn permission_switch(&self) -> crate::plugin::PermissionSwitch {
+        crate::plugin::PermissionSwitch::ConfigOption {
+            id: "mode",
+            ask_values: &["default", "plan"],
+            auto_value: None,
+        }
     }
 }
 

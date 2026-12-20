@@ -23,7 +23,7 @@ use vst_types::rest::review::{
 };
 use vst_types::review::ReviewError;
 
-use crate::server::AppState;
+use crate::server::{caller_session_id, chat_err_to_response, AppState};
 
 /// The review routes, relative to `/api`.
 pub fn routes() -> Router<AppState> {
@@ -345,9 +345,19 @@ fn terminal_error(e: TerminalError) -> Response {
 /// comments leave the panel into an immediate row and its job starts. `202`.
 async fn create_delivery(
     state: &AppState,
+    headers: &axum::http::HeaderMap,
     scope: ScopeKey,
     body: CreateTerminalDeliveryBody,
 ) -> Response {
+    // The paste lands in `body.session_id`'s terminal: an Ask agent must not
+    // type into an Auto-approve one.
+    if let Err(e) = state
+        .session_routes
+        .guard_agent_caller(caller_session_id(headers), &body.session_id)
+        .await
+    {
+        return chat_err_to_response(e).into_response();
+    }
     match state.review.send_terminal(&scope, body).await {
         Ok(delivery) => (
             StatusCode::ACCEPTED,
@@ -360,18 +370,20 @@ async fn create_delivery(
 
 async fn create_delivery_worktree(
     State(s): State<AppState>,
+    headers: axum::http::HeaderMap,
     Path(id): Path<String>,
     Json(b): Json<CreateTerminalDeliveryBody>,
 ) -> Response {
-    create_delivery(&s, ScopeKey::worktree(id), b).await
+    create_delivery(&s, &headers, ScopeKey::worktree(id), b).await
 }
 
 async fn create_delivery_project(
     State(s): State<AppState>,
+    headers: axum::http::HeaderMap,
     Path(id): Path<String>,
     Json(b): Json<CreateTerminalDeliveryBody>,
 ) -> Response {
-    create_delivery(&s, ScopeKey::project(id), b).await
+    create_delivery(&s, &headers, ScopeKey::project(id), b).await
 }
 
 /// `DELETE /terminal-deliveries/:id`: stop the job; the outcome observer puts

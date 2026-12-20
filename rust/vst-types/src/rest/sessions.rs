@@ -106,6 +106,9 @@ pub struct CreateSessionBody {
     /// it. Absent = the CLI's default account.
     #[serde(default)]
     pub account_id: Option<String>,
+    /// Optional permission choice for the new agent session.
+    #[serde(default)]
+    pub permission_choice: Option<crate::PermissionChoice>,
 }
 
 /// `CreateSessionBody.target`.

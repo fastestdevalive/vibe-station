@@ -61,7 +61,7 @@ fn ctx_with_spec(spec: AcpLaunchSpec) -> (TurnContext, Arc<Mutex<Option<AcpConne
     let get_acp_connection: GetAcpConnection = Arc::new(move |given_spec, _enrich| {
         let captured = Arc::clone(&captured2);
         Box::pin(async move {
-            let conn = AcpConnection::new(given_spec);
+            let conn = AcpConnection::new(given_spec, None);
             conn.initialize().await?;
             let _sid = conn.new_session(&PathBuf::from("/tmp"), None).await?;
             *captured.lock().unwrap() = Some(conn.clone());
@@ -84,6 +84,7 @@ fn ctx_with_spec(spec: AcpLaunchSpec) -> (TurnContext, Arc<Mutex<Option<AcpConne
             on_spawn: None,
             on_prompt_dispatched: None,
             get_acp_connection,
+            permission: vst_types::PermissionLevel::AutoApprove,
         },
         captured,
     )
@@ -330,6 +331,7 @@ async fn get_acp_connection_failure_emits_error() {
         on_spawn: None,
         on_prompt_dispatched: None,
         get_acp_connection,
+        permission: vst_types::PermissionLevel::AutoApprove,
     };
 
     let (tx, mut rx) = mpsc::unbounded_channel();

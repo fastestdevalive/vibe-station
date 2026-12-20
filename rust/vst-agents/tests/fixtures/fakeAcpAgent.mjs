@@ -17,11 +17,16 @@
 //   FAKE_ACP_MODE=permission_request — session/prompt sends a
 //     session/request_permission client-request (offering reject_once,
 //     allow_once, allow_always in that order) before resolving; the daemon's
-//     outcome is echoed back as stopReason ("selected:<optionId>" or
-//     "cancelled") so a test can assert it without a human in the loop.
+//     outcome is sent as an agent_message_chunk ("selected:<optionId>" or
+//     "cancelled") followed by stopReason "end_turn".
 //   FAKE_ACP_MODE=permission_request_reject_only — same, but every offered
 //     option is reject-kind (no allow_once/allow_always at all) — asserts the
 //     daemon cancels rather than ever "selecting" a rejection as an approval.
+//   FAKE_ACP_MODE=permission_request_allow_always_only — offers reject_once
+//     and allow_always (no allow_once) — asserts fallback to allow_always.
+//   FAKE_ACP_MODE=permission_request_switch_mode — toolCall.kind = "switch_mode"
+//     with reject_once, allow_once, allow_always — asserts switch_mode still
+//     prefers allow_always.
 //   FAKE_ACP_MODE=prompt_hang — initialize/session/new succeed normally, but
 //     session/prompt NEVER responds and ignores session/cancel too (unlike
 //     "cancel" mode) — simulates a connection that looks alive (child process
@@ -235,15 +240,23 @@ rl.on("line", (line) => {
       writeFileSync(process.env.CLIENT_CAPS_OUT_FILE, JSON.stringify(msg.params?.clientCapabilities ?? null));
     }
     const result = { protocolVersion: 1, agentCapabilities: { loadSession: mode !== "no_load_session" } };
-    if (mode === "steering_supported" || mode === "steering_strict" || mode === "steering_method_not_found") {
+    if (mode === "steering_supported" || mode === "steering_strict" || mode === "steering_method_not_found" || mode === "permission_cuj") {
       result._meta = { steering: { supported: mode !== "steering_method_not_found" } };
     }
     write({ jsonrpc: "2.0", id: msg.id, result });
     return;
   }
+  if (msg.method === "session/set_config_option") {
+    if (process.env.CONFIG_LOG_FILE) {
+      appendFileSync(process.env.CONFIG_LOG_FILE, JSON.stringify({ configId: msg.params?.configId, value: msg.params?.value }) + "\n");
+    }
+    write({ jsonrpc: "2.0", id: msg.id, result: { configOptions: [] } });
+    return;
+  }
   if (msg.method === "session/new") {
     recordMeta(msg.params, "session/new");
-    const answer = () => write({ jsonrpc: "2.0", id: msg.id, result: { sessionId, configOptions: modelConfigOptions() } });
+    const modes = mode === "permission_cuj" ? { currentModeId: "bypassPermissions", availableModes: [] } : undefined;
+    const answer = () => write({ jsonrpc: "2.0", id: msg.id, result: { sessionId, configOptions: modelConfigOptions(), modes } });
     const delay = Number(process.env.SESSION_NEW_DELAY_MS ?? 0);
     if (delay > 0) setTimeout(answer, delay);
     else answer();
@@ -468,19 +481,32 @@ rl.on("line", (line) => {
       write({ jsonrpc: "2.0", id: reqId, method: "fs/write_text_file", params: { sessionId: sid, path, content: "hello fs\n" } });
       return;
     }
-    if (mode === "permission_request" || mode === "permission_request_reject_only") {
+    if (
+      mode === "permission_request" ||
+      mode === "permission_request_reject_only" ||
+      mode === "permission_request_allow_always_only" ||
+      mode === "permission_request_switch_mode"
+    ) {
       const reqId = nextClientReqId++;
       pendingClientRequests.set(reqId, (resp) => {
-        // Echo the daemon's actual outcome back as stopReason: "selected:<id>"
-        // or "cancelled" (or "error:<msg>" if it errored) — lets a test assert
-        // on the daemon's decision without inspecting the wire protocol.
+        // Report the daemon's actual outcome in an agent_message_chunk
+        // ("selected:<id>" or "cancelled", or "error:<msg>") and finish with
+        // stopReason: "end_turn" so strict ACP clients can parse it.
         const outcome = resp.result?.outcome;
-        const stopReason = outcome
+        const text = outcome
           ? outcome.outcome === "selected"
             ? `selected:${outcome.optionId}`
             : outcome.outcome
           : `error:${resp.error?.message}`;
-        write({ jsonrpc: "2.0", id: msg.id, result: { stopReason } });
+        write({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: sid,
+            update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } },
+          },
+        });
+        write({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
       });
       const options =
         mode === "permission_request_reject_only"
@@ -488,16 +514,25 @@ rl.on("line", (line) => {
               { optionId: "reject_once", name: "Reject once", kind: "reject_once" },
               { optionId: "reject_always", name: "Reject always", kind: "reject_always" },
             ]
-          : [
-              { optionId: "reject_once", name: "Reject", kind: "reject_once" },
-              { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
-              { optionId: "allow_always", name: "Allow always", kind: "allow_always" },
-            ];
+          : mode === "permission_request_allow_always_only"
+            ? [
+                { optionId: "reject_once", name: "Reject", kind: "reject_once" },
+                { optionId: "allow_always", name: "Allow always", kind: "allow_always" },
+              ]
+            : [
+                { optionId: "reject_once", name: "Reject", kind: "reject_once" },
+                { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
+                { optionId: "allow_always", name: "Allow always", kind: "allow_always" },
+              ];
+      const toolCall =
+        mode === "permission_request_switch_mode"
+          ? { toolCallId: "tc-1", kind: "switch_mode" }
+          : { toolCallId: "tc-1" };
       write({
         jsonrpc: "2.0",
         id: reqId,
         method: "session/request_permission",
-        params: { sessionId: sid, toolCall: { toolCallId: "tc-1" }, options },
+        params: { sessionId: sid, toolCall, options },
       });
       return;
     }
@@ -517,6 +552,86 @@ rl.on("line", (line) => {
           write({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
         }, Number(process.env.TOOL_SILENT_MS ?? 400));
       }
+      return;
+    }
+    if (mode === "permission_cuj") {
+      const promptText = msg.params?.prompt?.[0]?.text ?? "";
+      const permOpts = [
+        { optionId: "reject_once", name: "Reject", kind: "reject_once" },
+        { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
+        { optionId: "allow_always", name: "Allow always", kind: "allow_always" },
+      ];
+      const sendPerm = (toolCallId, cb) => {
+        const reqId = nextClientReqId++;
+        pendingClientRequests.set(reqId, cb);
+        write({
+          jsonrpc: "2.0",
+          id: reqId,
+          method: "session/request_permission",
+          params: { sessionId: sid, toolCall: { toolCallId, kind: "execute", title: toolCallId }, options: permOpts },
+        });
+        return reqId;
+      };
+      if (promptText === "turn1_auto") {
+        sendPerm("tc-auto", (resp) => {
+          const opt = resp.result?.outcome?.optionId ?? resp.result?.outcome?.outcome;
+          write({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `auto:${opt}` } } } });
+          write({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+        });
+        return;
+      }
+      if (promptText === "turn2_ask") {
+        let answered = 0;
+        const onBoth = () => {
+          answered += 1;
+          if (answered === 2) {
+            sendPerm("tc-3", (resp3) => {
+              const opt3 = resp3.result?.outcome?.optionId ?? resp3.result?.outcome?.outcome;
+              write({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `third:${opt3}` } } } });
+              write({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+            });
+          }
+        };
+        sendPerm("tc-1", onBoth);
+        setTimeout(() => {
+          write({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "chunk_while_pending" } } } });
+          sendPerm("tc-2", onBoth);
+        }, 30);
+        return;
+      }
+      if (promptText === "hold_past_timeouts") {
+        sendPerm("tc-hold", () => {
+          setTimeout(() => {
+            write({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "survived" } } } });
+            write({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+          }, Number(process.env.AFTER_ANSWER_DELAY_MS ?? 120));
+        });
+        return;
+      }
+      if (promptText === "withdraw_request") {
+        const reqId = sendPerm("tc-withdraw", () => {});
+        setTimeout(() => {
+          pendingClientRequests.delete(reqId);
+          write({ jsonrpc: "2.0", method: "$/cancel_request", params: { requestId: reqId } });
+          setTimeout(() => {
+            write({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+          }, 30);
+        }, 50);
+        return;
+      }
+      if (promptText === "hold_until_cancel") {
+        sendPerm("tc-cancel", () => {});
+        const check = setInterval(() => {
+          if (cancelRequested) {
+            clearInterval(check);
+            cancelRequested = false;
+            write({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "cancelled" } });
+          }
+        }, 10);
+        return;
+      }
+      write({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: `echo:${promptText}` } } } });
+      write({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
       return;
     }
     if (mode === "silent_no_tool") {

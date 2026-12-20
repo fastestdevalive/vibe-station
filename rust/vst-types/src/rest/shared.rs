@@ -63,6 +63,12 @@ pub struct Session {
     /// The account this session runs under (absent = the CLI's System login).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_id: Option<String>,
+    /// Number of pending approval requests for this session.
+    #[serde(default)]
+    pub pending_approvals: usize,
+    /// Set to `true` in `POST /sessions` when clamped by the calling agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_clamped: Option<bool>,
 }
 
 /// A global (project-less) draft session — same key set as `Session`, with
@@ -127,6 +133,11 @@ pub struct Worktree {
     pub main_session_id: Option<String>,
     #[serde(default)]
     pub lsp_enabled: bool,
+    #[serde(default)]
+    pub permission_choice: crate::PermissionChoice,
+    /// Set to `true` in `POST /worktrees` when clamped by the calling agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_clamped: Option<bool>,
 }
 
 /// The canonical serialized project object (`serializeProject`).

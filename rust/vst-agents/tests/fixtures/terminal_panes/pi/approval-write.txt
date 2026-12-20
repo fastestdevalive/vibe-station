@@ -1,0 +1,40 @@
+
+
+ TEST_BASH_ALLOW
+
+
+
+ $ echo pi_allowed > pi_allowed.txt
+
+ (no output)
+
+ Took 0.5s
+
+
+ DONE: (no output)
+
+
+ TEST_WRITE
+
+
+
+ write pi_written.txt
+
+ hello
+
+
+ ⠋ Working...
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+ Allow tool: write — pi_written.txt
+
+ → Allow once
+   Allow write for this session
+   Deny
+
+ ↑↓ navigate  enter select  escape/ctrl+c cancel
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+/tmp/probe-pi-tui-jijimjz1
+0.0%/128k (auto)                                                                                              mock-model

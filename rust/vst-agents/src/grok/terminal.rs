@@ -3,10 +3,12 @@
 use std::path::Path;
 
 use sha2::{Digest, Sha256};
-use vst_types::{PaneSnapshot, TerminalReadiness};
+use vst_types::{PaneSnapshot, PermissionLevel, TerminalReadiness};
 
 use crate::plugin::{ComposePromptInput, ComposePromptResult, LaunchConfig};
 
+/// Non-empty trailing pane lines a live dialog or permission card occupies.
+const BOTTOM_LINES: usize = 15;
 pub const TRUST_DIALOG: &str = "Do you trust the contents of this directory?";
 pub const READY_SENTINEL: &str = "Shift+Tab:mode";
 
@@ -35,27 +37,36 @@ pub(super) fn system_prompt_file_args(path: &Path) -> Option<Vec<String>> {
 
 /// The start of every TUI command line. Neither launch nor resume passes model
 /// flags: grok would save them as the user's defaults, so the model and effort
-/// travel in the environment (`config.rs`). `--always-approve` matches Rich
-/// Chat (`grok agent --always-approve`) and every other harness's Terminal:
-/// vst agents run unattended. grok does not save it (only the opt-in
-/// `features.remember_mode` would remember a mode).
-fn base_argv() -> Vec<String> {
-    ["grok", "--no-auto-update", "--always-approve"]
-        .map(String::from)
-        .into()
+/// travel in the environment (`config.rs`). In AutoApprove, `--always-approve`
+/// matches Rich Chat and every other harness's Terminal (grok does not save it
+/// unless `features.remember_mode` is set). In Ask, `--permission-mode default`
+/// explicitly overrides any user/global `ui.permission_mode` setting.
+fn base_argv(permission: PermissionLevel) -> Vec<String> {
+    match permission {
+        PermissionLevel::AutoApprove => ["grok", "--no-auto-update", "--always-approve"]
+            .map(String::from)
+            .into(),
+        PermissionLevel::Ask => ["grok", "--no-auto-update", "--permission-mode", "default"]
+            .map(String::from)
+            .into(),
+    }
 }
 
 /// Fresh launch argv. `sessions.rs` appends the `launch_args` of
 /// [`compose_launch_prompt`] (the system prompt file).
 pub fn launch_argv(cfg: &LaunchConfig) -> Vec<String> {
-    let mut argv = base_argv();
+    let mut argv = base_argv(cfg.permission);
     argv.extend(["--session-id".to_string(), initial_chat_id(&cfg.session.id)]);
     argv
 }
 
 /// Resume argv: the system prompt file, then `-r <id>`.
-pub fn restore_argv(agent_chat_id: &str, system_prompt_file: &Path) -> Vec<String> {
-    let mut argv = base_argv();
+pub fn restore_argv(
+    agent_chat_id: &str,
+    system_prompt_file: &Path,
+    permission: PermissionLevel,
+) -> Vec<String> {
+    let mut argv = base_argv(permission);
     argv.extend(system_prompt_file_args(system_prompt_file).unwrap_or_default());
     argv.extend(["-r".to_string(), agent_chat_id.to_string()]);
     argv
@@ -82,6 +93,45 @@ pub fn launch_readiness(pane: &PaneSnapshot) -> TerminalReadiness {
         return TerminalReadiness::Ready;
     }
     TerminalReadiness::Unknown
+}
+
+/// Runtime approval detector for Grok's TUI (`AgentPlugin::terminal_readiness`).
+///
+/// Only reports `AwaitingApproval` or `Unknown` (never `Ready`: scheduled
+/// terminal delivery is not enabled for Grok). Matches:
+/// - the folder trust dialog (`Do you trust the contents of this directory?`),
+/// - an active permission card: the bottom footer switches from
+///   `Shift+Tab:mode` to `Tab:next option` (focused) or `Tab:permission`
+///   (while scrolled back with the card still waiting), with `┃`-bordered
+///   card rows directly above the footer.
+pub fn terminal_readiness(pane: &PaneSnapshot) -> TerminalReadiness {
+    let non_empty: Vec<&str> = pane
+        .text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    // Only the bottom block counts, like the permission card below: the dialog
+    // text scrolled up in the history (or quoted in a transcript) is not a live
+    // prompt.
+    let bottom = non_empty.len().saturating_sub(BOTTOM_LINES);
+    if non_empty[bottom..].iter().any(|l| l.contains(TRUST_DIALOG)) {
+        return TerminalReadiness::AwaitingApproval;
+    }
+    let Some(&footer) = non_empty.last() else {
+        return TerminalReadiness::Unknown;
+    };
+    if !footer.contains("Tab:next option") && !footer.contains("Tab:permission") {
+        return TerminalReadiness::Unknown;
+    }
+    let has_card = non_empty[bottom..non_empty.len() - 1]
+        .iter()
+        .any(|l| l.starts_with('┃'));
+    if has_card {
+        TerminalReadiness::AwaitingApproval
+    } else {
+        TerminalReadiness::Unknown
+    }
 }
 
 #[cfg(test)]
@@ -154,6 +204,7 @@ mod tests {
             daemon_port: 0,
             model: Some("grok-4.6[effort=high]".into()),
             account_dir: None,
+            permission: vst_types::PermissionLevel::AutoApprove,
         }
     }
 
@@ -170,6 +221,24 @@ mod tests {
         assert_eq!(
             launch_readiness(&pane(READY_SENTINEL.into())),
             TerminalReadiness::Ready,
+        );
+    }
+
+    #[test]
+    fn runtime_trust_dialog_only_counts_in_the_bottom_block() {
+        let pane = |text| PaneSnapshot {
+            text,
+            ..Default::default()
+        };
+        let live = format!("{TRUST_DIALOG}\n(y/n)");
+        assert_eq!(
+            terminal_readiness(&pane(live.clone())),
+            TerminalReadiness::AwaitingApproval
+        );
+        let scrolled = format!("{live}\n{}", "later output\n".repeat(BOTTOM_LINES));
+        assert_eq!(
+            terminal_readiness(&pane(scrolled)),
+            TerminalReadiness::Unknown
         );
     }
 
@@ -237,7 +306,11 @@ mod tests {
         let plugin = crate::grok::create_grok_plugin();
         for argv in [
             plugin.get_launch_command(&cfg),
-            super::restore_argv("uuid-1", Path::new("/nonexistent")),
+            super::restore_argv(
+                "uuid-1",
+                Path::new("/nonexistent"),
+                PermissionLevel::AutoApprove,
+            ),
         ] {
             assert!(
                 !argv
@@ -263,18 +336,42 @@ mod tests {
     }
 
     #[test]
-    fn launch_and_restore_always_approve() {
+    fn launch_and_restore_respect_permission_level() {
         for argv in [
             launch_argv(&sample_cfg()),
-            super::restore_argv("uuid-1", Path::new("/nonexistent")),
+            super::restore_argv(
+                "uuid-1",
+                Path::new("/nonexistent"),
+                PermissionLevel::AutoApprove,
+            ),
         ] {
             assert!(argv.iter().any(|a| a == "--always-approve"), "{argv:?}");
+            assert!(!argv.iter().any(|a| a == "--permission-mode"), "{argv:?}");
+        }
+        let ask_cfg = LaunchConfig {
+            permission: PermissionLevel::Ask,
+            ..sample_cfg()
+        };
+        for argv in [
+            launch_argv(&ask_cfg),
+            super::restore_argv("uuid-1", Path::new("/nonexistent"), PermissionLevel::Ask),
+        ] {
+            assert!(!argv.iter().any(|a| a == "--always-approve"), "{argv:?}");
+            let idx = argv
+                .iter()
+                .position(|a| a == "--permission-mode")
+                .expect("--permission-mode in Ask");
+            assert_eq!(argv[idx + 1], "default");
         }
     }
 
     #[test]
     fn restore_ends_with_resume_flag() {
-        let argv = super::restore_argv("uuid-1", Path::new("/nonexistent"));
+        let argv = super::restore_argv(
+            "uuid-1",
+            Path::new("/nonexistent"),
+            PermissionLevel::AutoApprove,
+        );
         assert_eq!(argv[argv.len() - 2], "-r");
         assert_eq!(argv[argv.len() - 1], "uuid-1");
         assert!(!argv.iter().any(|a| a == "--rules"));
@@ -285,7 +382,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let prompt = dir.path().join("p.md");
         std::fs::write(&prompt, "x".repeat(50_000)).unwrap();
-        let argv = super::restore_argv("uuid-1", &prompt);
+        let argv = super::restore_argv("uuid-1", &prompt, PermissionLevel::AutoApprove);
         assert!(argv.iter().any(|a| a == "--system-prompt-file"));
         let path_arg = argv
             .iter()

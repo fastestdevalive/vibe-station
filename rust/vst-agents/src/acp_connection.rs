@@ -42,24 +42,24 @@ use std::time::{Duration, Instant};
 
 use agent_client_protocol::schema::v1::{
     CancelNotification, ClientCapabilities, ContentBlock, CreateTerminalRequest,
-    CreateTerminalResponse, FileSystemCapabilities, InitializeRequest, InitializeResponse,
-    KillTerminalRequest, KillTerminalResponse, LoadSessionRequest, NewSessionRequest,
-    PermissionOptionKind, PromptRequest, PromptResponse, ReadTextFileRequest, ReadTextFileResponse,
-    ReleaseTerminalRequest, ReleaseTerminalResponse, RequestPermissionOutcome,
-    RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome,
-    SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory,
+    CreateTerminalResponse, CurrentModeUpdate, FileSystemCapabilities, InitializeRequest,
+    InitializeResponse, KillTerminalRequest, KillTerminalResponse, LoadSessionRequest,
+    NewSessionRequest, PermissionOptionKind, PromptRequest, PromptResponse, ReadTextFileRequest,
+    ReadTextFileResponse, ReleaseTerminalRequest, ReleaseTerminalResponse,
+    RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
+    SelectedPermissionOutcome, SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory,
     SessionConfigSelectOptions, SessionId, SessionNotification, SessionUpdate,
     SetSessionConfigOptionRequest, SetSessionConfigOptionResponse,
     TerminalExitStatus as AcpTerminalExitStatus, TerminalOutputRequest, TerminalOutputResponse,
-    ToolCallStatus, WaitForTerminalExitRequest, WaitForTerminalExitResponse, WriteTextFileRequest,
-    WriteTextFileResponse,
+    ToolCallContent, ToolCallStatus, ToolKind, WaitForTerminalExitRequest,
+    WaitForTerminalExitResponse, WriteTextFileRequest, WriteTextFileResponse,
 };
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::{
     on_receive_notification, on_receive_request, AcpAgent, AcpAgentConfig, Agent, Client,
     ConnectionTo, JsonRpcRequest, JsonRpcResponse, LineDirection, Responder, UntypedMessage,
 };
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::acp_file_system;
 use crate::acp_terminal_manager::{TerminalCreateParams, TerminalExitStatus, TerminalManager};
@@ -67,6 +67,11 @@ use crate::acp_transport::{
     AcpTransport, AcpTransportError, InitializeOutcome, LoadSessionOutcome, NewSessionOutcome,
     PromptTurn, PromptTurnOutcome, SteerOutcome,
 };
+use crate::permissions::{
+    decide_auto_answer, BrokerOption, BrokerOptionKind, BrokerOutcome, BrokerRequest, HandleResult,
+    PermissionBroker,
+};
+use crate::plugin::PermissionSwitch;
 use crate::plugin::{AcpBackgroundedTerminal, AcpContextProbe, BackgroundedTask, ContextSnapshot};
 
 /// Largest ext-notification `params` (serialized) forwarded to the ext sink.
@@ -264,7 +269,17 @@ struct Shared {
     terminals: Mutex<Option<TerminalManager>>,
     /// The plugin's `acp_backgrounded_terminal`, applied to ext notifications.
     backgrounded_terminal: OnceLock<AcpBackgroundedTerminal>,
+    /// Per-session permission broker (`None` for sessionless connections like `claude.rs` health probes).
+    broker: Option<Arc<PermissionBroker>>,
+    /// Last mode id reported by `session/new`, `session/load`, or `current_mode_update`.
+    current_mode: Mutex<Option<String>>,
+    /// Permission level this connection was most recently set up for.
+    applied_permission_level: Mutex<Option<vst_types::PermissionLevel>>,
 }
+
+/// Bound on `session/set_config_option` inside the command loop so a hung
+/// adapter fails closed in 10 s without blocking `Dispose`.
+const SET_CONFIG_OPTION_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Longest a new prompt waits for a cancelled predecessor to finish unwinding
 /// before it is sent anyway (a wedged agent must not block the session).
@@ -284,7 +299,7 @@ struct ContextState {
 }
 
 impl Shared {
-    fn new() -> Self {
+    fn new(broker: Option<Arc<PermissionBroker>>) -> Self {
         Self {
             active_update: Mutex::new(None),
             out_of_band: Mutex::new(None),
@@ -302,6 +317,9 @@ impl Shared {
             prompt_gate: tokio::sync::Mutex::new(()),
             terminals: Mutex::new(None),
             backgrounded_terminal: OnceLock::new(),
+            broker,
+            current_mode: Mutex::new(None),
+            applied_permission_level: Mutex::new(None),
         }
     }
 }
@@ -426,10 +444,10 @@ impl AcpConnection {
 
     /// Build a connection handle and spawn its background actor. Must be
     /// called from within a tokio runtime (as all tests and the daemon are).
-    pub fn new(spec: AcpLaunchSpec) -> Self {
+    pub fn new(spec: AcpLaunchSpec, broker: Option<Arc<PermissionBroker>>) -> Self {
         let command_desc = crate::account_env::describe_command(&spec.command, &spec.args);
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel::<Command>();
-        let shared = Arc::new(Shared::new());
+        let shared = Arc::new(Shared::new(broker));
         let spec = Arc::new(spec);
         spawn_actor(Arc::clone(&spec), Arc::clone(&shared), cmd_rx);
         Self(Arc::new(Inner {
@@ -641,9 +659,40 @@ impl AcpTransport for AcpConnection {
         !self.0.shared.open_tools.lock().unwrap().is_empty()
     }
 
+    fn current_mode(&self) -> Option<String> {
+        self.0.shared.current_mode.lock().unwrap().clone()
+    }
+
+    fn applied_permission_level(&self) -> Option<vst_types::PermissionLevel> {
+        *self.0.shared.applied_permission_level.lock().unwrap()
+    }
+
+    fn set_applied_permission_level(&self, level: vst_types::PermissionLevel) {
+        *self.0.shared.applied_permission_level.lock().unwrap() = Some(level);
+    }
+
+    fn has_pending_permission(&self) -> bool {
+        self.0
+            .shared
+            .broker
+            .as_ref()
+            .is_some_and(|b| b.has_pending())
+    }
+
+    fn permission_activity_rx(&self) -> Option<watch::Receiver<u64>> {
+        self.0
+            .shared
+            .broker
+            .as_ref()
+            .map(|b| b.subscribe_activity())
+    }
+
     async fn dispose(&self) {
         if self.0.shared.disposed.swap(true, Ordering::SeqCst) {
             return; // idempotent
+        }
+        if let Some(broker) = &self.0.shared.broker {
+            broker.cancel_all();
         }
         // Clear any active sink so late notifications are dropped.
         self.0.shared.active_update.lock().unwrap().take();
@@ -676,6 +725,9 @@ impl Drop for ConnectionDeathGuard {
         }
         let shared = &self.0;
         shared.disposed.store(true, Ordering::SeqCst);
+        if let Some(broker) = &shared.broker {
+            broker.cancel_all();
+        }
         lock(&shared.active_update).take();
         lock(&shared.open_tools).clear();
         lock(&shared.out_of_band).take();
@@ -728,7 +780,19 @@ fn spawn_actor(
 
         // Notification handler: route session/update to the active prompt sink.
         let notif_shared = Arc::clone(&shared);
-        let notif_handler = async move |notification: SessionNotification, _cx| {
+        let notif_handler = async move |notification: SessionNotification,
+                                        cx: ConnectionTo<Agent>| {
+            let current = notif_shared.session_id.lock().unwrap().clone();
+            let for_current = current
+                .as_deref()
+                .map_or(true, |c| c == notification.session_id.to_string());
+            if for_current {
+                permissions::record_update_for_permissions(
+                    &notif_shared,
+                    &notification.update,
+                    &cx,
+                );
+            }
             // Only count this as activity for `do_send_prompt`'s idle-timeout
             // clock while a prompt sink is actually attached. A sink is
             // attached only while a turn is in flight, so a stray/late
@@ -810,34 +874,11 @@ fn spawn_actor(
         };
 
         // --- agent -> client request handlers ---
+        let perm_shared = Arc::clone(&shared);
         let perm_handler = async move |request: RequestPermissionRequest,
                                        responder: Responder<RequestPermissionResponse>,
-                                       _cx| {
-            let chosen = request
-                .options
-                .iter()
-                .find(|o| o.kind == PermissionOptionKind::AllowAlways)
-                .or_else(|| {
-                    request
-                        .options
-                        .iter()
-                        .find(|o| o.kind == PermissionOptionKind::AllowOnce)
-                });
-            match chosen {
-                Some(opt) => {
-                    let _ = responder.respond(RequestPermissionResponse::new(
-                        RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(
-                            opt.option_id.clone(),
-                        )),
-                    ));
-                }
-                None => {
-                    let _ = responder.respond(RequestPermissionResponse::new(
-                        RequestPermissionOutcome::Cancelled,
-                    ));
-                }
-            }
-            Ok(())
+                                       cx: ConnectionTo<Agent>| {
+            permissions::handle_permission_request(&perm_shared, request, responder, cx)
         };
 
         let fs_cwd = cwd.clone();
@@ -1260,8 +1301,40 @@ async fn command_loop(
                 value,
                 reply,
             } => {
-                let result = do_set_config_option(&cx, &shared, &config_id, &value).await;
-                let _ = reply.send(result);
+                // Spawn with a 10 s bound so a hung adapter fails closed
+                // without blocking `Dispose`.
+                let cx2 = cx.clone();
+                let shared2 = Arc::clone(&shared);
+                let spawned = cx.spawn(async move {
+                    let result = match tokio::time::timeout(
+                        SET_CONFIG_OPTION_TIMEOUT,
+                        do_set_config_option(&cx2, &shared2, &config_id, &value),
+                    )
+                    .await
+                    {
+                        Ok(res) => res,
+                        Err(_) => Err(AcpTransportError::RequestFailed(format!(
+                            "set_config_option({config_id}) timed out after {}s",
+                            SET_CONFIG_OPTION_TIMEOUT.as_secs()
+                        ))),
+                    };
+                    if result.is_ok() {
+                        let matches_perm_id = shared2.broker.as_ref().is_some_and(|b| {
+                            matches!(
+                                b.permission_switch(),
+                                PermissionSwitch::ConfigOption { id, .. } if id == config_id
+                            )
+                        });
+                        if matches_perm_id {
+                            *shared2.current_mode.lock().unwrap() = Some(value);
+                        }
+                    }
+                    let _ = reply.send(result);
+                    Ok(())
+                });
+                if spawned.is_err() {
+                    // Connection is dead; dropping `reply` surfaces the error.
+                }
             }
             Command::Dispose { reply } => {
                 shared.disposed.store(true, Ordering::SeqCst);
@@ -1375,6 +1448,17 @@ async fn do_new_session(
     let session_id = response.session_id.to_string();
     *shared.session_id.lock().unwrap() = Some(session_id.clone());
     shared.open_tools.lock().unwrap().clear();
+    if let Some(broker) = &shared.broker {
+        broker.clear_tool_kinds();
+    }
+    permissions::seed_current_mode(
+        shared,
+        response
+            .modes
+            .as_ref()
+            .map(|m| m.current_mode_id.to_string()),
+        response.config_options.as_deref(),
+    );
     let (models, current_model) = response
         .config_options
         .as_deref()
@@ -1432,6 +1516,17 @@ async fn do_load_session(
         .map_err(|e| AcpTransportError::SessionLoadFailed(e.to_string()))?;
     *shared.session_id.lock().unwrap() = Some(prior_session_id.to_string());
     shared.open_tools.lock().unwrap().clear();
+    if let Some(broker) = &shared.broker {
+        broker.clear_tool_kinds();
+    }
+    permissions::seed_current_mode(
+        shared,
+        response
+            .modes
+            .as_ref()
+            .map(|m| m.current_mode_id.to_string()),
+        response.config_options.as_deref(),
+    );
     let (models, current_model) = response
         .config_options
         .as_deref()
@@ -1512,6 +1607,8 @@ async fn send_prompt_inner(
     if let Some(t) = open_tool_timeout {
         poll_interval = poll_interval.min(t);
     }
+    let mut perm_activity_rx = shared.broker.as_ref().map(|b| b.subscribe_activity());
+    let mut was_pending = false;
     loop {
         match tokio::time::timeout(poll_interval, &mut future).await {
             Ok(response) => {
@@ -1522,6 +1619,26 @@ async fn send_prompt_inner(
                 return Ok(PromptTurnOutcome { stop_reason, usage });
             }
             Err(_) => {
+                let is_pending = shared.broker.as_ref().is_some_and(|b| b.has_pending());
+                let perm_changed = perm_activity_rx
+                    .as_mut()
+                    .is_some_and(|rx| rx.has_changed().unwrap_or(false));
+                if perm_changed {
+                    if let Some(rx) = perm_activity_rx.as_mut() {
+                        let _ = rx.borrow_and_update();
+                    }
+                    *shared.last_activity.lock().unwrap() = Instant::now();
+                }
+                if is_pending {
+                    *shared.last_activity.lock().unwrap() = Instant::now();
+                    was_pending = true;
+                    continue;
+                }
+                if was_pending {
+                    *shared.last_activity.lock().unwrap() = Instant::now();
+                    was_pending = false;
+                    continue;
+                }
                 let idle_for = shared.last_activity.lock().unwrap().elapsed();
                 let has_open = !shared.open_tools.lock().unwrap().is_empty();
                 let limit = match (has_open, open_tool_timeout) {
@@ -1757,101 +1874,16 @@ async fn do_set_config_option(
     Ok(())
 }
 
+#[path = "acp_connection_permissions.rs"]
+mod permissions;
+
 #[cfg(test)]
 #[path = "acp_connection_wire_tests.rs"]
 mod wire_tests;
 
 #[cfg(test)]
-mod tool_tracking_tests {
-    use super::*;
-    use agent_client_protocol::schema::v1::{
-        ToolCall, ToolCallId, ToolCallUpdate, ToolCallUpdateFields,
-    };
-    use std::collections::HashSet;
-
-    fn call(id: &str, status: ToolCallStatus) -> SessionUpdate {
-        SessionUpdate::ToolCall(ToolCall::new(ToolCallId::new(id), "t").status(status))
-    }
-    fn upd(id: &str, status: Option<ToolCallStatus>) -> SessionUpdate {
-        let mut f = ToolCallUpdateFields::new();
-        f.status = status;
-        SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(ToolCallId::new(id), f))
-    }
-
-    #[test]
-    fn insert_then_complete_removes() {
-        let mut s = HashSet::new();
-        apply_tool_update(&mut s, &call("a", ToolCallStatus::InProgress));
-        assert!(s.contains("a"));
-        apply_tool_update(&mut s, &upd("a", Some(ToolCallStatus::Completed)));
-        assert!(s.is_empty());
-    }
-
-    #[test]
-    fn completed_at_birth_not_inserted() {
-        let mut s = HashSet::new();
-        apply_tool_update(&mut s, &call("a", ToolCallStatus::Completed));
-        apply_tool_update(&mut s, &call("b", ToolCallStatus::Failed));
-        assert!(s.is_empty());
-    }
-
-    #[test]
-    fn content_only_update_does_not_reopen() {
-        let mut s = HashSet::new();
-        apply_tool_update(&mut s, &call("a", ToolCallStatus::Pending));
-        apply_tool_update(&mut s, &upd("a", Some(ToolCallStatus::Completed)));
-        apply_tool_update(&mut s, &upd("a", None));
-        assert!(s.is_empty());
-        // ...and a status-less update never opens an unknown tool either.
-        apply_tool_update(&mut s, &upd("z", None));
-        assert!(s.is_empty());
-    }
-
-    #[test]
-    fn duplicate_call_is_idempotent_and_unknown_removal_harmless() {
-        let mut s = HashSet::new();
-        apply_tool_update(&mut s, &call("a", ToolCallStatus::Pending));
-        apply_tool_update(&mut s, &call("a", ToolCallStatus::Pending));
-        assert_eq!(s.len(), 1);
-        apply_tool_update(&mut s, &upd("nope", Some(ToolCallStatus::Completed)));
-        assert_eq!(s.len(), 1);
-    }
-
-    #[test]
-    fn failed_removes_and_progress_reopens() {
-        let mut s = HashSet::new();
-        apply_tool_update(&mut s, &upd("a", Some(ToolCallStatus::InProgress)));
-        assert!(s.contains("a"));
-        apply_tool_update(&mut s, &upd("a", Some(ToolCallStatus::Failed)));
-        assert!(s.is_empty());
-    }
-
-    #[test]
-    fn completed_call_for_open_id_removes_it() {
-        let mut s = HashSet::new();
-        apply_tool_update(&mut s, &call("a", ToolCallStatus::InProgress));
-        apply_tool_update(&mut s, &call("a", ToolCallStatus::Completed));
-        assert!(s.is_empty());
-    }
-
-    #[test]
-    fn stale_turn_release_keeps_newer_turns_open_tools() {
-        let shared = Shared::new();
-        let (old_tx, _old_rx) = mpsc::unbounded_channel::<SessionUpdate>();
-        let (new_tx, _new_rx) = mpsc::unbounded_channel::<SessionUpdate>();
-        // Newer turn owns the sink and has a tool open.
-        *shared.active_update.lock().unwrap() = Some(new_tx.clone());
-        shared.open_tools.lock().unwrap().insert("t".to_string());
-        // The stale predecessor finishes late: must not touch either.
-        release_turn_sink(&shared, &old_tx);
-        assert!(shared.active_update.lock().unwrap().is_some());
-        assert!(shared.open_tools.lock().unwrap().contains("t"));
-        // The owner's own release clears both.
-        release_turn_sink(&shared, &new_tx);
-        assert!(shared.active_update.lock().unwrap().is_none());
-        assert!(shared.open_tools.lock().unwrap().is_empty());
-    }
-}
+#[path = "acp_connection_tool_tracking_tests.rs"]
+mod tool_tracking_tests;
 
 #[cfg(test)]
 mod death_guard_tests {
@@ -1859,7 +1891,7 @@ mod death_guard_tests {
 
     #[tokio::test]
     async fn a_panicked_connection_task_is_marked_disposed() {
-        let shared = Arc::new(Shared::new());
+        let shared = Arc::new(Shared::new(None));
         let (tx, mut rx) = mpsc::unbounded_channel();
         *shared.active_update.lock().unwrap() = Some(tx);
 

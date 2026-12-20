@@ -1724,6 +1724,7 @@ async fn start_draft_agy_no_channel_defaults_to_tmux() {
             base_branch: None,
             use_tmux: None,
             use_worktree: None,
+            permission_choice: None,
         },
         skip_auto_turn: Some(true),
         review_comment_ids: None,
@@ -1765,6 +1766,7 @@ async fn worktree_draft_is_created_on_top_but_direct_draft_keeps_its_own_slot() 
         worktree_choice: None,
         existing_worktree_id: None,
         use_worktree: None,
+        permission_choice: None,
     });
     p.direct_sessions = vec![existing];
     add_project(&store, p).await;

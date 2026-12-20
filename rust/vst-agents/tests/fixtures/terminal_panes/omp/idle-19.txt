@@ -1,0 +1,40 @@
+                                               ██  ██       ▄▀▀▄ █▀▄▀▄ █▀▀▄
+                                               ██  ██       ▀▄▄▀ █ █ █ █▄▄▀
+                                               ▒▒  ██                  █
+                                                   ██       v19.7.0
+
+                        Tip: Log in to several accounts of the same provider — `/login` again —
+                                    and omp load-balances across them automatically
+
+
+
+ WRITE_FILE tui.txt
+
+
+╭─── ✘ Write: 🗒 tui.txt ───────────────────────────────────────────────────────────────────────────────────────────────╮
+│   Tool call denied by user: write                                                                                    │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+ TOOL_RESULT_SEEN Tool call denied by user: write
+ ⏱ 1.2s · 30 tok this turn
+
+
+ WRITE_FILE tui2.txt
+
+
+╭─── ✎ Write: 🗒 tui2.txt · 2 lines ────────────────────────────────────────────────────────────────────────────────────╮
+│   1 hello-from-write                                                                                                 │
+│   2                                                                                                                  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+
+ TOOL_RESULT_SEEN Successfully wrote 17 bytes to tui2.txt
+ ⏱ 11.5s · 30 tok this turn
+
+ π > ⬢ Mock 1 > 🗑 probe-omp-19 > ⑂ main ?2 ▶─0.0%───────────────────────────────────╎─────┃────────100K─
+╰─ mock reply to: <composer-prediction> Predict the user's next message in thi
+
+
+
+
+
+

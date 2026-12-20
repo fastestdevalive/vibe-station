@@ -221,6 +221,8 @@ pub enum ServerMessage {
     WorktreeUpdated {
         worktree: serde_json::Map<String, serde_json::Value>,
     },
+    #[serde(rename = "session:permissions")]
+    SessionPermissions(crate::SessionPermissions),
     /// One worktree's cached diffstat changed — see
     /// `ServerEvent::WorktreeDiffStat`. Client keeps the higher `rev`.
     #[serde(rename = "worktree:diffstat", rename_all = "camelCase")]
@@ -568,6 +570,9 @@ pub struct SessionCreatedSnapshot {
     /// The account the session runs under; absent = the CLI's System login.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_id: Option<String>,
+    /// Number of pending approval requests for this session.
+    #[serde(default)]
+    pub pending_approvals: usize,
 }
 
 /// `SessionCreatedSnapshot` lifecycle — accepts `needs_review` as input only.
@@ -632,6 +637,7 @@ impl From<&crate::rest::shared::Session> for SessionCreatedSnapshot {
             draft_prompt: s.draft_prompt.clone(),
             draft_config: s.draft_config.clone(),
             account_id: s.account_id.clone(),
+            pending_approvals: s.pending_approvals,
         }
     }
 }
@@ -669,6 +675,7 @@ impl From<&crate::rest::shared::GlobalDraft> for SessionCreatedSnapshot {
             draft_prompt: s.draft_prompt.clone(),
             draft_config: s.draft_config.clone(),
             account_id: None,
+            pending_approvals: 0,
         }
     }
 }

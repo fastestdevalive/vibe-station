@@ -71,6 +71,23 @@ impl JsonAgentSession {
                 "session was released".to_string(),
             ));
         }
+        // Resolve the live permission level before checking the cached connection
+        // so an Auto -> Ask change is enforced on the very next turn.
+        let worktree_id = {
+            let s = self.0.state.lock().unwrap();
+            s.worktree.as_ref().map(|w| w.id.clone())
+        };
+        let desired_level = crate::permissions::resolve_launch_level(
+            &self.0.store_handle,
+            &self.0.session_id,
+            worktree_id.as_deref(),
+            self.0.plugin.ask_support(vst_types::Channel::Json),
+            crate::permissions::LaunchKind::Relaunch,
+        )
+        .await
+        .map_err(AcpTransportError::RequestFailed)?;
+        let switch = self.0.plugin.permission_switch();
+
         // Check liveness of any cached connection.
         let existing = {
             let s = self.0.state.lock().unwrap();
@@ -78,10 +95,29 @@ impl JsonAgentSession {
         };
         if let Some(conn) = existing {
             if conn.is_alive() {
-                return Ok(conn);
+                match super::permissions::ensure_applied_cached(
+                    &conn,
+                    desired_level,
+                    switch,
+                    super::permissions::APPLY_PERMISSION_TIMEOUT,
+                )
+                .await
+                {
+                    Ok(super::permissions::EnsureAppliedOutcome::Ready) => return Ok(conn),
+                    Ok(super::permissions::EnsureAppliedOutcome::NeedRespawn) => {
+                        self.0.state.lock().unwrap().connection = None;
+                        conn.dispose().await;
+                    }
+                    Err(e) => {
+                        self.0.state.lock().unwrap().connection = None;
+                        conn.dispose().await;
+                        return Err(e);
+                    }
+                }
+            } else {
+                // Dead connection — clear it (self-healing respawn path).
+                self.0.state.lock().unwrap().connection = None;
             }
-            // Dead connection — clear it (self-healing respawn path).
-            self.0.state.lock().unwrap().connection = None;
         }
 
         // Build spec with merged VST environment (Decision 1).
@@ -217,11 +253,13 @@ impl JsonAgentSession {
                 on_first_retry: Some(&notify_retry),
             };
             let backgrounded = self.0.plugin.acp_backgrounded_terminal();
+            let broker = self.0.permissions.broker_arc();
             let est = establish_with_recovery(
                 || {
                     let spec = round_spec.clone();
+                    let broker = Arc::clone(&broker);
                     async move {
-                        let conn = AcpConnection::new(spec);
+                        let conn = AcpConnection::new(spec, Some(broker));
                         conn.set_backgrounded_terminal_reader(backgrounded);
                         match conn.initialize().await {
                             Ok(init) => Ok((conn, init)),
@@ -237,6 +275,18 @@ impl JsonAgentSession {
             )
             .await?;
             let conn = est.conn.clone();
+
+            if let Err(e) = super::permissions::ensure_applied_fresh(
+                &conn,
+                desired_level,
+                switch,
+                super::permissions::APPLY_PERMISSION_TIMEOUT,
+            )
+            .await
+            {
+                conn.dispose().await;
+                return Err(e);
+            }
 
             // Final check + store under one lock. No awaits inside.
             let mut stale_kept = false;
