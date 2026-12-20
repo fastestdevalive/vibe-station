@@ -63,6 +63,17 @@ describe("restartDaemon (real response shapes)", () => {
 });
 
 describe("update mutators surface the daemon `error` as ApiError.code", () => {
+  it("installUpdate sends ?force=true only when forced", async () => {
+    const fn = vi
+      .fn()
+      .mockImplementation(async () => new Response(JSON.stringify({ current: "1.0.0" }), { status: 202 }));
+    vi.stubGlobal("fetch", fn);
+    await installUpdate();
+    await installUpdate({ force: true });
+    expect(String(fn.mock.calls[0]?.[0])).toMatch(/\/update\/install$/);
+    expect(String(fn.mock.calls[1]?.[0])).toMatch(/\/update\/install\?force=true$/);
+  });
+
   it("installUpdate 422 no_asset carries code and message", async () => {
     stubFetch(422, { error: "no_asset", message: "No update is available" });
     const err = await installUpdate().catch((e: unknown) => e);
