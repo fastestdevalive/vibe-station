@@ -75,17 +75,21 @@ export function DownloadedFileBlock({
           <button
             type="button"
             className="btn btn--secondary btn--sm update-dialog__copy-btn"
+            aria-label="Copy command"
             onClick={() => onCopyCommand(cmd)}
           >
-            <span>{copiedCommand ? "Copied" : "Copy command"}</span>
+            <span>{copiedCommand ? "Copied" : "Copy"}</span>
           </button>
         </div>
       ) : null}
-      <ul className="update-dialog__step-list">
-        {steps.map((s) => (
-          <li key={s}>{s}</li>
-        ))}
-      </ul>
+      <details className="update-details">
+        <summary>How to finish ({steps.length} steps)</summary>
+        <ul className="update-dialog__step-list">
+          {steps.map((s) => (
+            <li key={s}>{s}</li>
+          ))}
+        </ul>
+      </details>
     </div>
   );
 }

@@ -23,13 +23,22 @@ export function ManualStepsBlock({
   copiedCommand: boolean;
 }) {
   const manual = visibleManual(result);
-  const listSteps = manual.filter((s) => s.kind !== "command");
+  // With a saved package, a step that just says "update <package target> manually"
+  // repeats the package's own instructions: drop it.
+  const packagePaths = targets.filter((t) => downloadedKind && t.method === downloadedKind).map((t) => t.path);
+  const listSteps = manual.filter(
+    (s) => s.kind !== "command" && !packagePaths.some((p) => s.text.includes(p)),
+  );
   const commandSteps = manual.filter((s) => s.kind === "command");
 
   const updatedCopies = result.updated ?? [];
   const updatedSet = new Set(updatedCopies);
+  // A target already named by a step above is not listed a second time.
   const notUpdatedTargets = targets.filter(
-    (t) => !updatedSet.has(t.path) && t.method !== downloadedKind,
+    (t) =>
+      !updatedSet.has(t.path) &&
+      t.method !== downloadedKind &&
+      !listSteps.some((s) => s.text.includes(t.path)),
   );
 
   // Nothing left to show: no empty container taking a layout gap.
@@ -87,9 +96,10 @@ export function ManualStepsBlock({
             <button
               type="button"
               className="btn btn--secondary btn--sm update-dialog__copy-btn"
+              aria-label="Copy command"
               onClick={() => onCopyCommand(step.text)}
             >
-              <span>{copiedCommand ? "Copied" : "Copy command"}</span>
+              <span>{copiedCommand ? "Copied" : "Copy"}</span>
             </button>
           </div>
         </div>

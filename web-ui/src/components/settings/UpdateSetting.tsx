@@ -1,33 +1,20 @@
 import { useEffect, useState } from "react";
-import {
-  fetchUpdateStatus,
-  setAutoCheck,
-  installUpdate,
-  skipUpdate,
-  unskipUpdate,
-} from "@/api/update";
-import type { UpdateStatus } from "@/api/types";
+import { fetchUpdateStatus, setAutoCheck } from "@/api/update";
 import { useUpdateStore } from "@/hooks/useUpdateStore";
 import { SectionHeader } from "./SectionHeader";
-import { ChangelogView } from "@/components/update/ChangelogView";
 import { METHOD_LABEL } from "@/components/update/methodLabel";
-import { installLabel, installPct } from "@/components/update/installProgress";
+import { useUpdateActions } from "@/components/update/useUpdateActions";
 import { actionErrorCopy } from "@/components/update/errorRecovery";
-import {
-  formatVersion,
-  isLatestSkipped,
-  isSemver,
-  restartPendingIsLatest,
-  rolledBackRetry,
-} from "@/components/update/updateView";
+import { dialogState, formatVersion, isSemver, restartPendingIsLatest, rolledBackRetry } from "@/components/update/updateView";
 import {
   CheckError,
   InstallErrorBox,
-  OfferRow,
   RestartPendingBanner,
   RolledBackBanner,
   Row,
 } from "./UpdateSettingParts";
+import { UpdateCard } from "./UpdateCard";
+import { refreshUpdateStatus } from "@/components/update/refreshStatus";
 import "@/styles/update.css";
 import { forceFloor } from "./forceFloor";
 
@@ -38,11 +25,18 @@ const FORCE_FLOOR_MS = 30_000;
 export function UpdateSetting() {
   const status = useUpdateStore((s) => s.status);
   const canInstall = useUpdateStore((s) => s.canInstall);
+  const canDownload = useUpdateStore((s) => s.canDownload);
+  const canOpen = useUpdateStore((s) => s.canOpen);
+  const actions = useUpdateActions();
   const [checking, setChecking] = useState(false);
-  const [actionBusy, setActionBusy] = useState(false);
   const [justChecked, setJustChecked] = useState(false);
   const [floorWaitS, setFloorWaitS] = useState(0);
   const [actionError, setActionError] = useState<string | null>(null);
+
+  // Opening Settings re-reads the snapshot (a deleted saved package drops out; no GitHub call).
+  useEffect(() => {
+    void refreshUpdateStatus();
+  }, []);
 
   // "checked just now" is only true for a minute.
   useEffect(() => {
@@ -87,21 +81,9 @@ export function UpdateSetting() {
     }
   }
 
-  /** Run a request that replaces the status snapshot, surfacing its error copy. */
-  async function act(request: () => Promise<UpdateStatus>) {
-    setActionBusy(true);
-    setActionError(null);
-    try {
-      useUpdateStore.getState().setStatus(await request());
-    } catch (err) {
-      setActionError(actionErrorCopy(err));
-    } finally {
-      setActionBusy(false);
-    }
-  }
-  const handleInstall = () => void act(installUpdate);
-  const handleSkip = (version: string) => void act(() => skipUpdate(version));
-  const handleUnskip = (version: string) => void act(() => unskipUpdate(version));
+  const actionBusy = actions.busy;
+  const handleInstall = () => actions.install();
+  const handleSkip = (version: string) => actions.skip(version);
 
   if (!status) {
     return (
@@ -184,59 +166,23 @@ export function UpdateSetting() {
         />
       )}
 
-      {/* In-flight install progress */}
-      {status.install && (
+      {/* The offered version: same state machine and primary action as the dialog. */}
+      {!devBuild && ((status.updateAvailable && latest && !restartPendingIsLatest(status)) || status.install) && (
         <div className="update-setting__block">
-          <div className="update-setting__progress-head">
-            <span>{installLabel(status.install)}</span>
-          </div>
-          <div
-            className="update-dialog__progress-bar"
-            role="progressbar"
-            aria-label="Update progress"
-            aria-valuenow={installPct(status.install)}
-            aria-valuemin={0}
-            aria-valuemax={100}
-          >
-            <div
-              className="update-dialog__progress-fill"
-              style={{ width: `${Math.min(100, Math.max(0, installPct(status.install)))}%` }}
-            />
-          </div>
-        </div>
-      )}
-
-      {/* Available / skipped version actions, with the changelog */}
-      {!devBuild && status.updateAvailable && latest && !status.install && !restartPendingIsLatest(status) && (
-        <div className="update-setting__block">
-          <OfferRow
-            status={status}
-            canInstall={canInstall}
-            busy={actionBusy}
-            skipped={isLatestSkipped(status)}
-            onInstall={handleInstall}
-            onSkip={handleSkip}
-            onUnskip={handleUnskip}
-          />
-          <ChangelogView
-            changelog={status.changelog}
-            behindCount={status.behindCount}
-            currentVersion={status.current}
-            latestVersion={status.latest}
-            releaseUrl={status.releaseUrl}
-          />
+          <UpdateCard status={status} caps={{ canInstall, canDownload, canOpen }} actions={actions} />
         </div>
       )}
 
       {!devBuild && <CheckError status={status} busy={checking} onRetry={() => void check()} />}
 
-      {!devBuild && status.lastError?.kind === "install" && (
+      {!devBuild && status.lastError?.kind === "install" && dialogState(status) === "error" && (
         <InstallErrorBox status={status} canInstall={canInstall} busy={actionBusy} onInstall={handleInstall} />
       )}
 
-      {actionError && (
+      {/* An open failure is already told by the card ("Download needed"). */}
+      {(actionError ?? (actions.openFailed ? null : actions.actionError)) && (
         <div role="alert" className="update-setting__alert">
-          {actionError}
+          {actionError ?? actions.actionError}
         </div>
       )}
 

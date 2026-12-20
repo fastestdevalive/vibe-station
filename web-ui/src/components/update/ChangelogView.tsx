@@ -94,3 +94,16 @@ export function ChangelogView({
     </div>
   );
 }
+
+/** The changelog folded into a "What's new" disclosure with a capped, scrolling body. */
+export function WhatsNew(props: ChangelogViewProps) {
+  const n = props.behindCount ?? 0;
+  return (
+    <details className="update-details">
+      <summary>{n > 1 ? `What's new (${n} releases)` : "What's new"}</summary>
+      <div className="update-details__scroll">
+        <ChangelogView {...props} />
+      </div>
+    </details>
+  );
+}

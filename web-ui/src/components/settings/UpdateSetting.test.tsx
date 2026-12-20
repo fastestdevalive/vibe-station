@@ -6,6 +6,8 @@ import { useUpdateStore } from "@/hooks/useUpdateStore";
 import { forceFloor } from "./forceFloor";
 import { UpdateSetting } from "./UpdateSetting";
 
+vi.mock("@/components/update/refreshStatus", () => ({ refreshUpdateStatus: vi.fn() }));
+
 vi.mock("@/api/update", () => ({
   fetchUpdateStatus: vi.fn(),
   setAutoCheck: vi.fn(),
@@ -13,12 +15,16 @@ vi.mock("@/api/update", () => ({
   skipUpdate: vi.fn(),
   unskipUpdate: vi.fn(),
   restartDaemon: vi.fn(),
+  openDownloaded: vi.fn(),
+  cancelUpdate: vi.fn(),
 }));
 import {
   fetchUpdateStatus,
   installUpdate,
   skipUpdate,
   restartDaemon,
+  openDownloaded,
+  cancelUpdate,
 } from "@/api/update";
 import { ApiError } from "@/api/errors";
 
@@ -40,7 +46,7 @@ function status(over: Partial<UpdateStatus> = {}): UpdateStatus {
 beforeEach(() => {
   vi.clearAllMocks();
   forceFloor.lastForcedAt = 0;
-  useUpdateStore.setState({ status: null, canInstall: false });
+  useUpdateStore.setState({ status: null, canInstall: false, canDownload: false, canOpen: false });
 });
 
 describe("UpdateSetting", () => {
@@ -88,7 +94,7 @@ describe("UpdateSetting", () => {
     render(<UpdateSetting />);
     expect(screen.getByText("v1.0.0")).toBeInTheDocument();
     expect(screen.getByText("/home/u/.local/bin/vst (v1.0.0)")).toBeInTheDocument();
-    expect(screen.getByText("Version v1.2.3 is available.")).toBeInTheDocument();
+    expect(screen.getByText("v1.2.3 is available")).toBeInTheDocument();
   });
 
   it("enables Retry for an offline error", () => {
@@ -233,7 +239,7 @@ describe("UpdateSetting error handling", () => {
       canInstall: true,
     });
     render(<UpdateSetting />);
-    await userEvent.click(screen.getByRole("button", { name: "Update" }));
+    await userEvent.click(screen.getByRole("button", { name: "Update now" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("No prebuilt");
   });
 
@@ -274,7 +280,7 @@ describe("UpdateSetting error handling", () => {
     render(<UpdateSetting />);
     expect(screen.queryByRole("button", { name: "Update" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Skip" })).toBeNull();
-    expect(screen.getByText("No prebuilt v1.2.3 for linux-riscv64.")).toBeInTheDocument();
+    expect(screen.getByText("No prebuilt v1.2.3 for linux-riscv64")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "View release" })).toHaveAttribute(
       "href",
       "https://github.com/fastestdevalive/vibe-station/releases/tag/v1.2.3",
@@ -422,7 +428,7 @@ describe("UpdateSetting round-3 fixes", () => {
     it("still shows a newer release", () => {
       useUpdateStore.setState({ status: pending({ latest: "0.0.6-beta" }), canInstall: true });
       render(<UpdateSetting />);
-      expect(screen.getByText(/Version v0.0.6-beta is available/)).toBeInTheDocument();
+      expect(screen.getByText("v0.0.6-beta is available")).toBeInTheDocument();
     });
   });
 
@@ -450,5 +456,170 @@ describe("UpdateSetting round-3 fixes", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("UpdateSetting shares the dialog's state machine", () => {
+  const DL = {
+    version: "1.2.3",
+    kind: "dmg" as const,
+    path: "/Users/u/Downloads/vibe-station-1.2.3-aarch64-apple-darwin.dmg",
+    sha256: "a".repeat(64),
+    size: 48_000_000,
+  };
+  const downloaded = (over: Partial<UpdateStatus> = {}) =>
+    status({
+      updateAvailable: true,
+      latest: "1.2.3",
+      installMethod: "dmg",
+      targets: [{ method: "dmg", path: "/Applications/vibe-station.app", auto: false }],
+      downloaded: DL,
+      ...over,
+    });
+
+  it("a finished download shows Ready to install: Install + Show in Finder, no Update/Skip", async () => {
+    useUpdateStore.setState({ status: downloaded(), canInstall: true, canDownload: true, canOpen: true });
+    render(<UpdateSetting />);
+    expect(screen.getByText("v1.2.3 ready to install")).toBeInTheDocument();
+    expect(screen.getByText(DL.path)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Install" })).toHaveClass("btn--primary");
+    expect(screen.getByRole("button", { name: "Show in Finder" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Update now" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Update" })).toBeNull();
+    expect(installUpdate).not.toHaveBeenCalled();
+  });
+
+  it("Install opens the package on the host", async () => {
+    vi.mocked(openDownloaded).mockResolvedValue();
+    useUpdateStore.setState({ status: downloaded(), canInstall: true, canDownload: true, canOpen: true });
+    render(<UpdateSetting />);
+    await userEvent.click(screen.getByRole("button", { name: "Install" }));
+    expect(openDownloaded).toHaveBeenCalledWith("install");
+  });
+
+  it("skipped and downloaded: muted Skipped, Unskip link, Install stays", () => {
+    useUpdateStore.setState({
+      status: downloaded({ skipped: ["1.2.3"] }),
+      canInstall: true,
+      canDownload: true,
+      canOpen: true,
+    });
+    render(<UpdateSetting />);
+    expect(screen.getByText("Skipped")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Unskip" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Install" })).toBeInTheDocument();
+  });
+
+  it("skipped, not downloaded: Update anyway + Unskip", () => {
+    useUpdateStore.setState({
+      status: status({ updateAvailable: true, latest: "1.2.3", skipped: ["1.2.3"] }),
+      canInstall: true,
+    });
+    render(<UpdateSetting />);
+    expect(screen.getByText("v1.2.3 skipped")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Update anyway" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Unskip" })).toBeInTheDocument();
+  });
+
+  it("off-host viewer: path and one muted line, no buttons", () => {
+    useUpdateStore.setState({ status: downloaded(), canInstall: false, canDownload: true, canOpen: false });
+    render(<UpdateSetting />);
+    expect(screen.getByText(DL.path)).toBeInTheDocument();
+    expect(screen.getByText("Open it on the host computer to finish.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Install" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Download again" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Show in Finder" })).toBeNull();
+  });
+
+  it("installing: progress and Cancel", async () => {
+    vi.mocked(cancelUpdate).mockResolvedValue(status());
+    useUpdateStore.setState({
+      status: status({
+        updateAvailable: true,
+        latest: "1.2.3",
+        install: { stage: "downloading", pct: 42, startedBy: "ui" },
+      }),
+      canInstall: true,
+    });
+    render(<UpdateSetting />);
+    expect(screen.getByRole("progressbar", { name: "Update progress" })).toHaveAttribute("aria-valuenow", "42");
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(cancelUpdate).toHaveBeenCalled();
+  });
+});
+
+describe("UpdateSetting round-1 fixes", () => {
+  const DL = {
+    version: "1.2.3",
+    kind: "dmg" as const,
+    path: "/Users/u/Downloads/vibe-station-1.2.3-aarch64-apple-darwin.dmg",
+    sha256: "a".repeat(64),
+    size: 1000,
+  };
+  const dl = (over: Partial<UpdateStatus> = {}) =>
+    status({
+      updateAvailable: true,
+      latest: "1.2.3",
+      installMethod: "dmg",
+      targets: [{ method: "dmg", path: "/Applications/vibe-station.app", auto: false }],
+      downloaded: DL,
+      ...over,
+    });
+
+  it("mounting re-reads the snapshot", async () => {
+    const { refreshUpdateStatus } = await import("@/components/update/refreshStatus");
+    vi.mocked(refreshUpdateStatus).mockClear();
+    useUpdateStore.setState({ status: status() });
+    render(<UpdateSetting />);
+    expect(refreshUpdateStatus).toHaveBeenCalledTimes(1);
+  });
+
+  it("an open failure retitles the card Download needed (same title as the dialog)", async () => {
+    vi.mocked(openDownloaded).mockRejectedValue(new ApiError("x", 409, "download_missing"));
+    useUpdateStore.setState({ status: dl(), canInstall: true, canDownload: true, canOpen: true });
+    render(<UpdateSetting />);
+    await userEvent.click(screen.getByRole("button", { name: "Install" }));
+    expect(await screen.findByText("Download needed")).toBeInTheDocument();
+    expect(screen.queryByText("v1.2.3 ready to install")).toBeNull();
+    expect(screen.getByRole("button", { name: "Download again" })).toBeInTheDocument();
+  });
+
+  it("manual steps without a package: titled and listed", () => {
+    useUpdateStore.setState({
+      status: status({
+        updateAvailable: true,
+        latest: "1.2.3",
+        lastResult: { version: "1.2.3", updated: [], manual: [{ kind: "text", text: "Update foo manually." }] },
+      }),
+      canInstall: true,
+    });
+    render(<UpdateSetting />);
+    expect(screen.getByText("Manual update required")).toBeInTheDocument();
+    expect(screen.getByText("Update foo manually.")).toBeInTheDocument();
+  });
+
+  it("an install error with a saved package keeps Install and shows a muted note, no red banner", () => {
+    useUpdateStore.setState({
+      status: dl({ lastError: { kind: "install", reason: "write_failed", message: "x" } }),
+      canInstall: true,
+      canDownload: true,
+      canOpen: true,
+    });
+    render(<UpdateSetting />);
+    expect(screen.getByRole("button", { name: "Install" })).toBeInTheDocument();
+    expect(screen.getByText(/Last attempt failed/)).toBeInTheDocument();
+    expect(screen.queryByText(/Update failed/)).toBeNull();
+  });
+
+  it("Skip from the card raises the Undo toast state", async () => {
+    vi.mocked(skipUpdate).mockResolvedValue(status({ updateAvailable: true, latest: "1.2.3", skipped: ["1.2.3"] }));
+    useUpdateStore.setState({
+      status: status({ updateAvailable: true, latest: "1.2.3" }),
+      canInstall: true,
+      undoSkipVersion: null,
+    });
+    render(<UpdateSetting />);
+    await userEvent.click(screen.getByRole("button", { name: "Skip this version" }));
+    await waitFor(() => expect(useUpdateStore.getState().undoSkipVersion).toBe("1.2.3"));
   });
 });

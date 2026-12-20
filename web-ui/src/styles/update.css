@@ -250,15 +250,35 @@
   flex: 0 0 auto;
 }
 
+/* Errors and recoverable conditions: a calm card with a warning accent, never a red fill. */
 .update-dialog__error-box {
-  background: var(--destructive-muted);
-  border: 1px solid var(--destructive);
+  background: var(--bg-card);
+  border: 1px solid var(--border-default);
+  border-left: 3px solid var(--warning);
   color: var(--fg-primary);
   padding: var(--space-3);
   border-radius: var(--radius-md);
   display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  font-size: var(--font-size-sm);
+}
+
+.update-dialog__notice-icon {
+  flex: 0 0 auto;
+  margin-top: 2px;
+  color: var(--warning);
+}
+
+.update-dialog__notice-body {
+  display: flex;
   flex-direction: column;
   gap: var(--space-1);
+  min-width: 0;
+}
+
+.update-dialog__notice-body p {
+  margin: 0;
 }
 
 .update-dialog__muted {
@@ -419,8 +439,8 @@
 
 .update-dialog__cmd-text {
   font-family: var(--font-mono);
-  overflow-x: auto;
-  white-space: pre;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   color: var(--fg-primary);
   min-width: 0;
   flex: 1 1 auto;
@@ -431,7 +451,7 @@
   flex: 0 0 auto;
 }
 
-/* "Copied" keeps the "Copy command" width: both labels share one grid cell. */
+/* "Copied" keeps the "Copy" width: both labels share one grid cell. */
 .update-dialog__cmd-box > .update-dialog__copy-btn {
   display: inline-grid;
   justify-items: center;
@@ -444,7 +464,7 @@
 
 .update-dialog__copy-btn::after {
   grid-area: 1 / 1;
-  content: "Copy command";
+  content: "Copied";
   visibility: hidden;
 }
 
@@ -670,8 +690,9 @@
 .update-setting__error-box {
   margin: var(--space-3) 0;
   padding: var(--space-3);
-  background: var(--destructive-muted);
-  border: 1px solid var(--destructive);
+  background: var(--bg-card);
+  border: 1px solid var(--border-default);
+  border-left: 3px solid var(--warning);
   border-radius: var(--radius-md);
 }
 
@@ -706,4 +727,137 @@
   gap: var(--space-2);
   font-size: var(--font-size-sm);
   margin-top: var(--space-3);
+}
+
+/* ---- Calm update dialog + Settings card (one primary action per state) ---- */
+.update-dialog__header {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin-bottom: var(--space-3);
+}
+
+.update-dialog__header-logo {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 44px;
+  height: 44px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-lg);
+  background: var(--bg-card);
+  color: var(--fg-primary);
+}
+
+.update-dialog__header-text {
+  min-width: 0;
+}
+
+.update-dialog__headline {
+  font-size: var(--font-size-base);
+  font-weight: 600;
+  color: var(--fg-primary);
+}
+
+.update-dialog__subtitle {
+  font-size: var(--font-size-xs);
+  color: var(--fg-muted);
+}
+
+/* Quiet text links: Skip this version, Show in Finder, Unskip. */
+.update-dialog__links,
+.update-setting__links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-4);
+}
+
+.update-dialog__link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--fg-secondary);
+  font: inherit;
+  font-size: var(--font-size-xs);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.update-dialog__link:hover:not(:disabled) {
+  color: var(--fg-primary);
+}
+
+.update-dialog__link:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.update-details > summary {
+  cursor: pointer;
+  font-size: var(--font-size-xs);
+  color: var(--fg-secondary);
+  padding: var(--space-1) 0;
+}
+
+.update-details[open] > summary {
+  margin-bottom: var(--space-2);
+}
+
+.update-setting__card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-lg);
+  background: var(--bg-card);
+}
+
+.update-setting__card-title {
+  font-size: var(--font-size-sm);
+  font-weight: 600;
+  color: var(--fg-primary);
+}
+
+.update-setting__card-path {
+  font-family: var(--font-mono);
+  font-size: var(--font-size-xs);
+  color: var(--fg-secondary);
+  overflow-wrap: anywhere;
+}
+
+.update-setting__card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+/* Phone width: the command takes its own row, Copy drops below it. */
+@media (max-width: 480px) {
+  .update-dialog__cmd-box {
+    flex-wrap: wrap;
+  }
+
+  .update-dialog__cmd-box > .update-dialog__copy-btn {
+    margin-left: auto;
+  }
+}
+
+/* Release notes carry their own H1-H3; keep them at body/subhead size next to "What's new". */
+.update-changelog__body :is(h1, h2, h3, h4) {
+  margin: var(--space-2) 0 var(--space-1);
+  font-size: var(--font-size-sm);
+  font-weight: 600;
+  line-height: var(--line-height-normal);
+  color: var(--fg-primary);
+}
+
+.update-setting__steps {
+  margin: 0;
+  padding-left: var(--space-4);
+  font-size: var(--font-size-xs);
+  color: var(--fg-secondary);
 }
