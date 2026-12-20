@@ -14,6 +14,7 @@ import {
 import { worktreePrStatus } from "@/lib/statusColor";
 import { useServerStore } from "./useServerStore";
 import { useWorkspaceStore, DEFAULT_WORKTREE_LAYOUT } from "./useStore";
+import { usePermissionsStore } from "@/store/permissionsStore";
 
 /**
  * 1.T4 — the daemon already broadcasts `name`/`archivedAt` (and now
@@ -1403,5 +1404,34 @@ describe("useServerSync — accounts", () => {
     });
 
     await waitFor(() => expect(getAccountsSpy).toHaveBeenCalledTimes(2));
+  });
+});
+
+describe("useServerSync — permissions globalDefault", () => {
+  beforeEach(() => {
+    __resetForDemo();
+    usePermissionsStore.setState({ globalDefault: "auto_approve", bySession: {} });
+  });
+
+  it("settings:updated refetches settings and updates globalDefault", async () => {
+    const api = createMockApi();
+    let defaultPerm: "auto_approve" | "ask" = "auto_approve";
+    const getSettingsSpy = vi.spyOn(api, "getSettings").mockImplementation(async () => ({
+      defaultProjectsDir: "/tmp/projects",
+      defaultModeId: "claude-sonnet-4-5",
+      permissions: { default: defaultPerm },
+    }));
+
+    renderHook(() => useServerSync(api));
+    await waitFor(() => expect(getSettingsSpy).toHaveBeenCalledTimes(1));
+    expect(usePermissionsStore.getState().globalDefault).toBe("auto_approve");
+
+    defaultPerm = "ask";
+    act(() => {
+      api.__test.emit({ type: "settings:updated" });
+    });
+
+    await waitFor(() => expect(usePermissionsStore.getState().globalDefault).toBe("ask"));
+    expect(getSettingsSpy).toHaveBeenCalledTimes(2);
   });
 });

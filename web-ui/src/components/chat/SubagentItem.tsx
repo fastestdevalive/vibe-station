@@ -6,14 +6,21 @@ import { StatusDot } from "@/components/layout/StatusDot";
 import { SessionModeIcon } from "@/components/agent/SessionModeIcon";
 import { useServerStore } from "@/hooks/useServerStore";
 import { sessionLabel } from "@/lib/sessionLabel";
-import { sessionStatus } from "@/lib/worktreeStatus";
+import { isNeedsApproval, sessionStatus } from "@/lib/worktreeStatus";
 
 /**
  * Wording for a SUBAGENT's state. `waiting_for_human` is the daemon's name for "blocked, needs a
  * reply" — but a session spawned by an agent is blocked on that agent, not on the person reading
  * this row. Only the wording changes; the colour/glyph stay (no `docs/STATUS-INDICATORS.md` change).
  */
-export function statusPhrase(state: SessionState): string {
+export function statusPhrase(
+  state: SessionState,
+  pendingApprovals?: number,
+  stateReason?: string | null,
+): string {
+  if (isNeedsApproval(state, pendingApprovals, stateReason)) {
+    return "needs approval";
+  }
   if (state === "waiting_for_human") return "waiting for agent";
   return state.replace(/_/g, " ");
 }
@@ -187,7 +194,7 @@ export function SubagentItem({
         isParent
           ? `Parent: ${label}${hint ? ` (${hint})` : ""}`
           : target.type === "agent"
-            ? `${label} — ${statusPhrase(state)}${hint ? ` (${hint})` : ""}`
+            ? `${label} — ${statusPhrase(state, target.pendingApprovals, target.stateReason)}${hint ? ` (${hint})` : ""}`
             : label
       }
     >
@@ -206,7 +213,7 @@ export function SubagentItem({
       ) : null}
       {target.type === "agent" ? (
         // Terminals have no idle/waiting lifecycle (docs/STATUS-INDICATORS.md): a dot would read "working" forever.
-        <StatusDot status={sessionStatus(state)} pr={null} />
+        <StatusDot status={sessionStatus(state, target.pendingApprovals, target.stateReason)} pr={null} />
       ) : null}
       <SessionModeIcon session={target} api={api} />
       <span className="chat-subagent-row__label" title={isParent ? label : undefined}>
@@ -214,8 +221,12 @@ export function SubagentItem({
       </span>
       {variant === "row" && hint ? <span className="chat-subagent-row__where">{hint}</span> : null}
       {variant === "row" && target.type === "agent" ? (
-        <span className="chat-subagent-row__status" data-state={state}>
-          {statusWord(state)}
+        <span
+          className="chat-subagent-row__status"
+          data-state={state}
+          style={isNeedsApproval(state, target.pendingApprovals, target.stateReason) ? { color: "var(--status-waiting)" } : undefined}
+        >
+          {isNeedsApproval(state, target.pendingApprovals, target.stateReason) ? "Needs approval" : statusWord(state)}
         </span>
       ) : null}
     </div>
@@ -287,7 +298,7 @@ function InlineDetachConfirm({
         onCancel();
       }}
     >
-      {target.type === "agent" ? <StatusDot status={sessionStatus(state)} pr={null} /> : null}
+      {target.type === "agent" ? <StatusDot status={sessionStatus(state, target.pendingApprovals, target.stateReason)} pr={null} /> : null}
       <SessionModeIcon session={target} api={api} />
       <span className="chat-subagent-row__label">{label}</span>
       <button type="button" className="chat-subagent-row__confirm-btn" onClick={onConfirm}>

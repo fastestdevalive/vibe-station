@@ -8,6 +8,7 @@ import {
 import { sessionLabel } from "@/lib/sessionLabel";
 
 export type WorktreeRolledUpStatus =
+  | "needs_approval"
   | "waiting_for_human"
   | "working"
   | "spawning"
@@ -16,12 +17,13 @@ export type WorktreeRolledUpStatus =
   | "exited"
   | "none";
 
-// Precedence: working outranks waiting_for_human — if any agent in the
-// worktree is actively running, the worktree should show as working, not
-// waiting. A single blocked agent shouldn't mask another that is still
-// making progress. PR outcome is a separate axis layered on top by
-// `statusColor.ts#resolveStatusClass`, not part of this lifecycle rank.
+// Precedence: needs_approval outranks working — one agent waiting for approval
+// turns its worktree row red, even if a sibling is working or the branch has a PR.
+// Next, working outranks waiting_for_human — if any agent in the worktree is
+// actively running, the worktree should show as working, not waiting.
+// PR outcome is a separate axis layered on top by `statusColor.ts#resolveStatusClass`.
 const rank: Record<WorktreeRolledUpStatus, number> = {
+  needs_approval: 9,
   working: 8,
   waiting_for_human: 6,
   spawning: 5,
@@ -37,7 +39,25 @@ const rank: Record<WorktreeRolledUpStatus, number> = {
  * and `AgentPaneSlot.tsx` (direct-session chrome) so both surfaces use one source
  * of truth for "what color does this session's state map to."
  */
-export function sessionStatus(state: SessionState): WorktreeRolledUpStatus {
+export function isNeedsApproval(
+  state: SessionState,
+  pendingApprovals?: number,
+  stateReason?: string | null,
+): boolean {
+  if (state === "done" || state === "exited" || state === "drafting") {
+    return false;
+  }
+  return (pendingApprovals ?? 0) > 0 || (state === "waiting_for_human" && stateReason === "approval");
+}
+
+export function sessionStatus(
+  state: SessionState,
+  pendingApprovals?: number,
+  stateReason?: string | null,
+): WorktreeRolledUpStatus {
+  if (isNeedsApproval(state, pendingApprovals, stateReason)) {
+    return "needs_approval";
+  }
   switch (state) {
     case "not_started":
       return "spawning";
@@ -118,7 +138,7 @@ export function worktreeRolledUpStatusDetail(
   let drivers: Session[] = [];
 
   for (const s of agents) {
-    const step = sessionStatus(live[s.id] ?? s.state);
+    const step = sessionStatus(live[s.id] ?? s.state, s.pendingApprovals, s.stateReason);
     const r = rank[step];
     if (r > bestRank) {
       bestRank = r;

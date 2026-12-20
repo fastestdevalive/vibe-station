@@ -1056,7 +1056,7 @@ export function WorkspaceCanvas({
       (session.type === "agent" || session.state === "exited" || session.state === "done");
     const status =
       tile.kind !== "tools" && session && tracksStatus && showAgentStatusBorders
-        ? sessionStatus(session.state)
+        ? sessionStatus(sessionStates[session.id] ?? session.state, session.pendingApprovals, session.stateReason)
         : null;
     // BLOCKING-2 — PR is resolved per WORKTREE via `worktreePrById` (built
     // from `worktreePrStatus()` above), not read off this tile's own

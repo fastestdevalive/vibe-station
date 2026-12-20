@@ -187,6 +187,11 @@ button.wcard__chev:hover:not(:disabled) {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* Needs-approval mark before the row's time (the word lives in the tooltip). */
+.wcard__appr {
+  flex: none;
+  color: var(--status-waiting);
+}
 .wcard__row[data-state="exited"],
 .wcard__row[data-state="done"] {
   opacity: 0.7;

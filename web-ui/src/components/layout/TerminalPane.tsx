@@ -3,7 +3,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { Terminal, type ITheme } from "@xterm/xterm";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type MutableRefObject, type ReactNode } from "react";
 import type { ApiInstance } from "@/api";
 import { ApiError } from "@/api/errors";
 import { apiErrorText } from "@/lib/apiErrorText";
@@ -63,6 +63,8 @@ interface TerminalPaneProps {
    * incomplete, read.
    */
   themed?: boolean;
+  /** Optional ref populated with a `reattach()` callback (used after permission restart). */
+  reattachRef?: MutableRefObject<(() => void) | null>;
 }
 
 /**
@@ -140,7 +142,7 @@ function exitReasonText(reason: string): string {
   return RECOVERY_REASON_TEXT[reason] ?? reason;
 }
 
-export function TerminalPane({ api, sessionId, session, channelToggle, focusOnMount = true, themed = true }: TerminalPaneProps) {
+export function TerminalPane({ api, sessionId, session, channelToggle, focusOnMount = true, themed = true, reattachRef }: TerminalPaneProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
@@ -699,19 +701,25 @@ export function TerminalPane({ api, sessionId, session, channelToggle, focusOnMo
     setResumeError(null);
   }, [activeSessionId]);
 
+  function reattach() {
+    if (!activeSessionId) return;
+    patchSessionState(activeSessionId, "working");
+    const term = termRef.current;
+    if (term) {
+      term.reset();
+      markSessionAttachPending(activeSessionId);
+      void api.openSession(activeSessionId, term.cols, term.rows);
+    }
+  }
+  if (reattachRef) reattachRef.current = reattach;
+
   async function resume() {
     if (!activeSessionId || resumePending) return;
     setResumePending(true);
     setResumeError(null);
     try {
       await api.resumeSession(activeSessionId);
-      patchSessionState(activeSessionId, "working");
-      const term = termRef.current;
-      if (term) {
-        term.reset();
-        markSessionAttachPending(activeSessionId);
-        void api.openSession(activeSessionId, term.cols, term.rows);
-      }
+      reattach();
     } catch (err) {
       // 404: the daemon already deleted this exited terminal (its tab is going
       // away via `session:deleted`). Anything else is a real failure.

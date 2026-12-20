@@ -1,5 +1,5 @@
 import { useViewportWidth, usePortalRoot, useEventTargets, useDemoEnv } from "../../context/DemoEnv";
-import { Bot, Check, ChevronDown, ChevronRight, Eye, EyeOff, Folder, FolderOpen, FolderPlus, FolderTree, Github, Home, MoreHorizontal, Pin, Plus, Settings, Trash2, X } from "lucide-react";
+import { Bot, Check, ChevronDown, ChevronRight, Eye, EyeOff, Folder, FolderOpen, FolderPlus, FolderTree, Github, Home, MoreHorizontal, Pin, Plus, Settings, Shield, Trash2, X } from "lucide-react";
 import { fuzzyScore } from "@/lib/fuzzyMatch";
 import { createPortal } from "react-dom";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
@@ -21,7 +21,7 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import type { ApiInstance } from "@/api";
-import type { Project, Session, SessionState, Worktree } from "@/api/types";
+import type { Project, Session, Worktree } from "@/api/types";
 import { useDoctorStatus } from "@/hooks/useDoctorStatus";
 import { doctorSummary } from "@/components/doctor/doctorSummary";
 import { useGlobalDraftStore } from "@/store/globalDraftStore";
@@ -49,7 +49,7 @@ import { worktreePrStatus } from "@/lib/statusColor";
 import {
   worktreeRolledUpStatusDetail,
   workingDriversDetail,
-  type WorktreeRolledUpStatus,
+  sessionStatus,
 } from "@/lib/worktreeStatus";
 import { sessionLabel, draftLabel, worktreeLabel } from "@/lib/sessionLabel";
 import { renderDraftText } from "@/lib/mentions";
@@ -60,6 +60,11 @@ import { CollapsedProjectRail } from "@/components/layout/CollapsedProjectRail";
 import { ProjectPlusMenu } from "@/components/layout/ProjectPlusMenu";
 import { clampPopupPosition } from "@/lib/popupPosition";
 import { WallpaperMenuRow } from "@/components/background/WallpaperMenuRow";
+import {
+  WorktreePermissionsMenuItem,
+  WorktreePermissionsSubView,
+} from "@/components/permissions/WorktreePermissionsMenuRow";
+import { usePermissionsStore } from "@/store/permissionsStore";
 import { RelativeTime } from "@/components/layout/RelativeTime";
 import { WorktreeIcon } from "@/components/shared/WorktreeIcon";
 import { closestCenterWithinGroup } from "@/lib/groupCollision";
@@ -214,11 +219,19 @@ function disambiguatedAbbrev(
   return `${stem}${tail}`.slice(0, 3);
 }
 
-/** Map SessionState to WorktreeRolledUpStatus for StatusDot. */
-function sessionStateToStatus(state: SessionState): WorktreeRolledUpStatus {
-  if (state === "not_started") return "spawning";
-  if (state === "drafting") return "none";
-  return state; // working, idle, waiting_for_human, done, exited all map directly
+function WorktreePermissionMark({ permissionChoice }: { permissionChoice?: Worktree["permissionChoice"] }) {
+  const globalDefault = usePermissionsStore((s) => s.globalDefault);
+  if (permissionChoice !== "ask" || globalDefault === "ask") return null;
+  return (
+    <span
+      className="wt-perm-mark"
+      role="img"
+      aria-label="Permissions: Ask"
+      title="Permissions: Ask"
+    >
+      <Shield size={12} aria-hidden="true" />
+    </span>
+  );
 }
 
 interface LeftSidebarProps {
@@ -920,7 +933,12 @@ export function LeftSidebar({
     : null;
 
   const [plusMenu, setPlusMenu] = useState<{ project: Project; rect: DOMRect } | null>(null);
-  const [wtMenu, setWtMenu] = useState<{ projectId: string; worktree: Worktree; rect: DOMRect } | null>(null);
+  const [wtMenu, setWtMenu] = useState<{
+    projectId: string;
+    worktree: Worktree;
+    rect: DOMRect;
+    subView?: "permissions";
+  } | null>(null);
   const [sessMenu, setSessMenu] = useState<{ session: Session; rect: DOMRect } | null>(null);
   const [projMenu, setProjMenu] = useState<{ project: Project; rect: DOMRect } | null>(null);
 
@@ -1744,7 +1762,7 @@ export function LeftSidebar({
                               />
                               <span className="wt-leading-slot pinned-row__leading">
                                 <StatusDot
-                                  status={sessionStateToStatus(sessionStates[sess.id] ?? sess.state)}
+                                  status={sessionStatus(sessionStates[sess.id] ?? sess.state, sess.pendingApprovals, sess.stateReason)}
                                   // Direct session — no worktree to branch-guard a PR against, so
                                   // it can never show one (docs/STATUS-INDICATORS.md).
                                   pr={null}
@@ -1894,6 +1912,7 @@ export function LeftSidebar({
                                   ) : (
                                     <span className="pinned-row__primary">{label}</span>
                                   )}
+                                  <WorktreePermissionMark permissionChoice={w.permissionChoice} />
                                 </span>
                                 <span className="pinned-row__subhead" title={proj?.path}>
                                   {proj?.name ?? w.projectId}
@@ -2544,7 +2563,7 @@ export function LeftSidebar({
                                       />
                                       <span className="direct-session__icon">
                                         <StatusDot
-                                          status={sessionStateToStatus(sessionStates[sess.id] ?? sess.state)}
+                                          status={sessionStatus(sessionStates[sess.id] ?? sess.state, sess.pendingApprovals, sess.stateReason)}
                                           // Direct session — no worktree to branch-guard a PR
                                           // against, so it can never show one
                                           // (docs/STATUS-INDICATORS.md).
@@ -2831,6 +2850,7 @@ export function LeftSidebar({
                                             : label}
                                         </span>
                                       )}
+                                      {!collapsed ? <WorktreePermissionMark permissionChoice={w.permissionChoice} /> : null}
                                     </div>
                                     {!collapsed ? (
                                       bulkSelecting || bulkStatus ? (
@@ -2967,7 +2987,7 @@ export function LeftSidebar({
                                                       />
                                                       <span className="direct-session__icon">
                                                         <StatusDot
-                                                          status={sessionStateToStatus(sessionStates[sess.id] ?? sess.state)}
+                                                          status={sessionStatus(sessionStates[sess.id] ?? sess.state, sess.pendingApprovals, sess.stateReason)}
                                                           pr={null}
                                                         />
                                                       </span>
@@ -3176,6 +3196,9 @@ export function LeftSidebar({
 
       {wtMenu
         ? (() => {
+            // Live row, not the snapshot taken when the menu opened: a permission
+            // edit in the sub-view must show on Back.
+            const liveWorktree = worktrees.find((w) => w.id === wtMenu.worktree.id) ?? wtMenu.worktree;
             const popupWidth = 160;
             const popupHeight = 165;
             const { top, left } = clampPopupPosition(
@@ -3216,7 +3239,15 @@ export function LeftSidebar({
                   zIndex: 4000,
                 }}
               >
-                <div className="wt-menu__info-row">
+                {wtMenu.subView === "permissions" ? (
+                  <WorktreePermissionsSubView
+                    api={api}
+                    worktree={liveWorktree}
+                    onBack={() => setWtMenu({ ...wtMenu, subView: undefined })}
+                  />
+                ) : (
+                  <>
+                    <div className="wt-menu__info-row">
                   <span className="wt-menu__info-label">ID</span>
                   <span className="wt-menu__info-value">{wtMenu.worktree.id}</span>
                 </div>
@@ -3252,6 +3283,10 @@ export function LeftSidebar({
                   label={wtMenu.worktree.name ?? wtMenu.worktree.branch}
                   kind="worktree"
                   onDone={() => setWtMenu(null)}
+                />
+                <WorktreePermissionsMenuItem
+                  worktree={liveWorktree}
+                  onOpenSubView={() => setWtMenu({ ...wtMenu, subView: "permissions" })}
                 />
                 <button
                   type="button"
@@ -3306,6 +3341,8 @@ export function LeftSidebar({
                 >
                   Delete worktree…
                 </button>
+                  </>
+                )}
               </div>,
               portalRoot,
             );

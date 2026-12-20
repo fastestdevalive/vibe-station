@@ -1,5 +1,7 @@
 import { useState, useEffect } from "react";
 import type { ApiInstance } from "@/api";
+import type { PermissionLevel } from "@/api/types";
+import { levelLabel } from "@/components/permissions/permissionLabels";
 import { useDoctorStatus } from "@/hooks/useDoctorStatus";
 import { DoctorCheckList } from "@/components/doctor/DoctorCheckList";
 import { doctorSummary } from "@/components/doctor/doctorSummary";
@@ -15,6 +17,21 @@ export function OobeStep3Doctor({ api, onCompleted }: OobeStep3DoctorProps) {
   const [completeBusy, setCompleteBusy] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
   const [secondsAgo, setSecondsAgo] = useState<number | null>(null);
+
+  const [permDefault, setPermDefault] = useState<PermissionLevel | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    void api
+      .getSettings()
+      .then((s) => {
+        if (!cancelled) setPermDefault(s?.permissions?.default ?? "auto_approve");
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [api]);
 
   useEffect(() => {
     if (lastCheckedAt === null) return;
@@ -76,6 +93,17 @@ export function OobeStep3Doctor({ api, onCompleted }: OobeStep3DoctorProps) {
           {checking ? "Checking…" : "Re-check"}
         </button>
       </div>
+
+      {permDefault ? (
+        <div data-testid="oobe-step3-permissions" style={{ marginBottom: "var(--space-3)" }}>
+          <div style={{ fontSize: "var(--fs-ui)", color: "var(--fg-primary)" }}>
+            Permissions: {levelLabel(permDefault)} by default
+          </div>
+          <div style={{ fontSize: "var(--fs-meta)", color: "var(--fg-muted)", marginTop: 2 }}>
+            You can change this later in Settings → Permissions
+          </div>
+        </div>
+      ) : null}
 
       {report ? (
         <>

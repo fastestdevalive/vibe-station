@@ -4,6 +4,7 @@ import type { PrStatus, Session } from "@/api/types";
 import { apiErrorText } from "@/lib/apiErrorText";
 import { sessionLabel } from "@/lib/sessionLabel";
 import { ScheduleButton } from "@/components/schedule/ScheduleButton";
+import { StatusDot } from "./StatusDot";
 import { ScheduleStrip } from "@/components/schedule/ScheduleStrip";
 import { RescheduleHost, type EditingScheduled } from "@/components/schedule/RescheduleHost";
 import { useScheduledSends } from "@/components/schedule/useScheduledSends";
@@ -18,7 +19,9 @@ import { PaneDialogHost } from "./PaneDialogHost";
 import { ResetPendingBar } from "./ResetPendingBar";
 import { SubagentRow } from "@/components/chat/SubagentRow";
 import { useOpenSubagent } from "@/components/chat/useOpenSubagent";
-import { sessionStatus } from "@/lib/worktreeStatus";
+import { sessionStatus, isNeedsApproval } from "@/lib/worktreeStatus";
+import { TerminalPermissionStrip } from "@/components/permissions/TerminalPermissionStrip";
+import { useSessionPermissions } from "@/components/permissions/useSessionPermissions";
 import { resolveStatusClass } from "@/lib/statusColor";
 import { useWorkspaceStore } from "@/hooks/useStore";
 import { usePaneDialogs } from "@/hooks/usePaneDialogs";
@@ -80,18 +83,29 @@ export function AgentPaneSlot({ api, sessionId, session, branch = null, pr = nul
   // value the session had on page load. WorkspaceCanvas.tsx already reads
   // `.state` for the same reason — match it.
   const isTerminal = !isJson && !!session;
-  const terminalLive = isTerminal && session!.state !== "exited" && session!.state !== "done";
-
   // Terminal busy for the pane's dialog busy block. Same live resolution as the
   // sidebar/TerminalPane (`sessionStates[id] ?? session.state` — docs/STATUS-INDICATORS.md);
   // ChatPane writes the Rich Chat side (turn active + queued count) itself.
   const liveState =
     useWorkspaceStore((s) => (sessionId ? s.sessionStates[sessionId] : undefined)) ?? session?.state;
+  const terminalLive = isTerminal && liveState !== "exited" && liveState !== "done";
+
+  const sessionPermissions = useSessionPermissions(
+    api,
+    isTerminal && sessionId ? sessionId : undefined,
+    isTerminal && terminalLive,
+  );
+  const hasPendingApproval = session
+    ? isNeedsApproval(liveState!, session.pendingApprovals, session.stateReason)
+    : false;
   useEffect(() => {
     if (!sessionId || !isTerminal) return undefined;
-    usePaneDialogs.getState().setBusy(sessionId, { busy: liveState === "working", queued: 0 });
+    usePaneDialogs.getState().setBusy(sessionId, {
+      busy: liveState === "working" || hasPendingApproval,
+      queued: 0,
+    });
     return () => usePaneDialogs.getState().clearBusy(sessionId);
-  }, [sessionId, isTerminal, liveState]);
+  }, [sessionId, isTerminal, liveState, hasPendingApproval]);
   // The only client copy of this Terminal agent's scheduled sends (one fetch +
   // one subscribe per pane). It keeps running after the agent exits so the
   // inline strip below can still show a pending or failed row. The Rich Chat
@@ -101,6 +115,7 @@ export function AgentPaneSlot({ api, sessionId, session, branch = null, pr = nul
   const [editingScheduled, setEditingScheduled] = useState<EditingScheduled | null>(null);
   const editScheduledAnchorRef = useRef<HTMLButtonElement | null>(null);
   const [scheduleError, setScheduleError] = useState<string | null>(null);
+  const reattachRef = useRef<(() => void) | null>(null);
   useEffect(() => {
     setScheduleError(null);
     setEditingScheduled(null);
@@ -175,10 +190,19 @@ export function AgentPaneSlot({ api, sessionId, session, branch = null, pr = nul
   const sessionPr = pr && branch && pr.prBranch === branch ? pr : null;
   const status =
     session && showAgentStatusBorders
-      ? resolveStatusClass(sessionStatus(session.state), sessionPr)
+      ? resolveStatusClass(sessionStatus(liveState!, session.pendingApprovals, session.stateReason), sessionPr)
       : null;
   return (
     <div className={`agent-pane-slot${status ? ` agent-pane-slot--${status}` : ""}`}>
+      {isTerminal && terminalLive ? (
+        <TerminalPermissionStrip
+          api={api}
+          session={session!}
+          permissions={sessionPermissions}
+          liveState={liveState}
+          onRestarted={() => reattachRef.current?.()}
+        />
+      ) : null}
       <div
         className="agent-pane-slot__terminal"
         style={isJson ? { display: "none" } : { flex: 1, minHeight: 0, display: "flex", position: "relative" }}
@@ -189,6 +213,7 @@ export function AgentPaneSlot({ api, sessionId, session, branch = null, pr = nul
           session={isJson ? undefined : session}
           channelToggle={exitedControls}
           focusOnMount={!canvasMode}
+          reattachRef={reattachRef}
         />
         {isTerminal && terminalLive ? (
           <div className="agent-pane-overlay-stack">
@@ -211,6 +236,14 @@ export function AgentPaneSlot({ api, sessionId, session, branch = null, pr = nul
               {accountSwitch}
             </div>
           </div>
+          {hasPendingApproval ? (
+            <div className="perm-term-waiting" role="status">
+              <StatusDot status="needs_approval" pr={null} />
+              <span className="perm-term-waiting__text">
+                <strong>Waiting for approval in the terminal.</strong> Answer it below.
+              </span>
+            </div>
+          ) : null}
           {renderScheduleStrip("overlay")}
           {scheduleErrorLine}
           </div>

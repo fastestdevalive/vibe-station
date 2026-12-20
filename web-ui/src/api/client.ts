@@ -50,6 +50,9 @@ import type {
   Mention,
   Mode,
   NetworkAccess,
+  PermissionAnswerChoice,
+  PermissionChangeResult,
+  PermissionChoice,
   Project,
   ProjectBranchesResponse,
   RemoveAccountResponse,
@@ -63,6 +66,7 @@ import type {
   Session,
   ScheduleSnapshot,
   SessionMeta,
+  SessionPermissions,
   Settings,
   SkillsResponse,
   StarterBundleResult,
@@ -70,6 +74,7 @@ import type {
   StartSignInResponse,
   SubmoduleInfo,
   SupportedCli,
+  ToolKind,
   TranscriptResponse,
   TaskOutput,
   TranscriptAroundPage,
@@ -834,6 +839,20 @@ export function createClientApi() {
       return parseJson<{ ok: true; sortOrder: number }>(res);
     },
 
+    /** Update a worktree's permission override (`PATCH /worktrees/:id/permissions`). */
+    async patchWorktreePermissions(
+      id: string,
+      permissionChoice: PermissionChoice,
+    ): Promise<PermissionChangeResult> {
+      const root = baseUrl();
+      const res = await apiFetch(`${root}/worktrees/${encodeURIComponent(id)}/permissions`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ permissionChoice }),
+      });
+      return parseJson<PermissionChangeResult>(res);
+    },
+
     /** Send a project's full worktree-list order (worktrees + worktree drafts); the server renumbers 0..n. */
     async setWorktreeOrder(projectId: string, ids: string[]): Promise<WorktreeOrderResult> {
       const root = baseUrl();
@@ -1060,6 +1079,63 @@ export function createClientApi() {
         method: "PATCH",
       });
       return parseJson<{ ok: true }>(res);
+    },
+
+    async getSessionPermissions(id: string): Promise<SessionPermissions> {
+      const root = baseUrl();
+      const res = await apiFetch(`${root}/sessions/${encodeURIComponent(id)}/permissions`);
+      return parseJson<SessionPermissions>(res);
+    },
+
+    async patchSessionPermissions(
+      id: string,
+      permissionChoice: PermissionChoice,
+    ): Promise<SessionPermissions> {
+      const root = baseUrl();
+      const res = await apiFetch(`${root}/sessions/${encodeURIComponent(id)}/permissions`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ permissionChoice }),
+      });
+      return parseJson<SessionPermissions>(res);
+    },
+
+    async answerSessionPermission(
+      id: string,
+      requestId: string,
+      choice: PermissionAnswerChoice,
+    ): Promise<SessionPermissions> {
+      const root = baseUrl();
+      const res = await apiFetch(
+        `${root}/sessions/${encodeURIComponent(id)}/permissions/requests/${encodeURIComponent(requestId)}/answer`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ choice }),
+        },
+      );
+      return parseJson<SessionPermissions>(res);
+    },
+
+    async deleteSessionAllowedKind(
+      id: string,
+      kind: ToolKind,
+    ): Promise<SessionPermissions> {
+      const root = baseUrl();
+      const res = await apiFetch(
+        `${root}/sessions/${encodeURIComponent(id)}/permissions/allowed/${encodeURIComponent(kind)}`,
+        { method: "DELETE" },
+      );
+      return parseJson<SessionPermissions>(res);
+    },
+
+    async restartSessionPermissions(id: string): Promise<SessionPermissions> {
+      const root = baseUrl();
+      const res = await apiFetch(
+        `${root}/sessions/${encodeURIComponent(id)}/permissions/restart`,
+        { method: "POST" },
+      );
+      return parseJson<SessionPermissions>(res);
     },
 
 
@@ -1497,14 +1573,14 @@ export function createClientApi() {
         resetMarkdownStyle?: boolean;
         defaultChannelByCli?: Partial<Record<CliId, "tmux" | "json" | null>>;
       },
-    ): Promise<{ ok: true }> {
+    ): Promise<{ ok: true; permissions?: PermissionChangeResult }> {
       const root = baseUrl();
       const res = await apiFetch(`${root}/settings`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
-      return parseJson<{ ok: true }>(res);
+      return parseJson<{ ok: true; permissions?: PermissionChangeResult }>(res);
     },
 
     // ── Harness limits ──────────────────────────────────────────────────────────

@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef } from "react";
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { ChevronDown, ChevronRight, Shield } from "lucide-react";
 import type { ApiInstance } from "@/api";
-import type { Session } from "@/api/types";
+import type { Session, SessionState } from "@/api/types";
 import { AccountBadge } from "@/components/accounts/AccountBadge";
 import { ModeIcon } from "@/components/agent/ModeIcon";
 import { ActivityBand } from "@/components/layout/ActivityBand";
@@ -13,6 +13,8 @@ import { sessionLabel } from "@/lib/sessionLabel";
 import { toolActivityLabel } from "@/lib/toolActivityLabel";
 import type { WorktreeCardModel } from "@/lib/worktreeCards";
 import { sessionStatus } from "@/lib/worktreeStatus";
+import { useWorkspaceStore } from "@/hooks/useStore";
+import { useApprovalPreview } from "@/components/permissions/useSessionPermissions";
 import { useModeIcon } from "@/store/modesStore";
 import { WorktreeIcon } from "@/components/shared/WorktreeIcon";
 import "./worktreeCard.css";
@@ -37,9 +39,9 @@ export interface WorktreeCardProps {
   showProject?: boolean;
 }
 
-/** Row word for a lifecycle state; a working Rich Chat agent shows its last tool instead. */
-function stateWord(s: Session): string {
-  switch (s.state) {
+/** Row tooltip word for a lifecycle state; a working Rich Chat agent shows its last tool instead. */
+function stateWord(state: SessionState): string {
+  switch (state) {
     case "waiting_for_human":
       return "Needs you";
     case "idle":
@@ -57,12 +59,29 @@ function stateWord(s: Session): string {
   }
 }
 
-function rowWord(s: Session): string {
-  if (s.state === "working" && s.channel === "json") {
+function rowWord(
+  s: Session,
+  liveState: SessionState,
+  needsApproval: boolean,
+  approvalPreview: string | null,
+): string {
+  if (needsApproval) {
+    return approvalPreview ? `Needs approval · ${approvalPreview}` : "Needs approval";
+  }
+  if (liveState === "working" && s.channel === "json") {
     const act = toolActivityLabel(s.lastTool);
     if (act) return act.text;
   }
-  return stateWord(s);
+  return stateWord(liveState);
+}
+
+/**
+ * The card's band, for its main agent: approval-aware, so a main agent waiting
+ * on a permission prompt shows "Needs approval" there instead of its last tool.
+ */
+function MainAgentBand({ agent, api, pr }: { agent: Session; api: ApiInstance; pr: WorktreeCardModel["pr"] }) {
+  const { needsApproval, preview } = useApprovalPreview(api, agent);
+  return <ActivityBand agent={agent} pr={pr} approval={needsApproval ? { preview } : null} />;
 }
 
 export function AgentRow({
@@ -75,24 +94,30 @@ export function AgentRow({
   onClick: () => void;
 }) {
   const modeIconKey = useModeIcon(sessionModeId(session), api, session.modeIcon);
-  const word = rowWord(session);
+  const liveState = useWorkspaceStore((st) => st.sessionStates[session.id]) ?? session.state;
+  const { needsApproval, preview: approvalPreview } = useApprovalPreview(api, session);
+  const word = rowWord(session, liveState, needsApproval, approvalPreview);
   const label = sessionLabel(session);
   return (
     <li className="wcard__li">
       <button
         type="button"
         className="wcard__row"
-        data-state={session.state}
+        data-state={liveState}
+        data-needs-approval={needsApproval || undefined}
         title={`${label} · ${word}`}
         onClick={onClick}
       >
         {/* Lifecycle only: the card's PR rides on the chip. */}
-        <StatusDot status={sessionStatus(session.state)} pr={null} />
+        <StatusDot status={sessionStatus(liveState, session.pendingApprovals, session.stateReason)} pr={null} />
         <span className={`wcard__agent${session.channel !== "json" ? " wcard__agent--tty" : ""}`}>
           <ModeIcon iconKey={modeIconKey ?? undefined} channel={session.channel} size={14} />
         </span>
         <span className="wcard__label">{label}</span>
         <AccountBadge session={session} api={api} />
+        {needsApproval ? (
+          <Shield size={12} className="wcard__appr" aria-label="Needs approval" />
+        ) : null}
         <RelativeTime at={sessionActivityAt(session)} className="wcard__time" />
       </button>
     </li>
@@ -249,7 +274,11 @@ export function WorktreeCard({
           ) : null}
         </div>
       ) : null}
-      <ActivityBand agent={mainAgent} pr={card.pr} />
+      {mainAgent ? (
+        <MainAgentBand agent={mainAgent} api={api} pr={card.pr} />
+      ) : (
+        <ActivityBand agent={mainAgent} pr={card.pr} />
+      )}
     </div>
   );
 }

@@ -25,6 +25,8 @@ export interface SendStopInput {
   sendBlockedReason?: string | undefined;
   /** The session's account is rate-limited (the banner warns; sending still works). */
   accountLimited: boolean;
+  /** At least one permission approval card is pending; Enter queues instead of steering. */
+  hasPendingApproval?: boolean;
 }
 
 export type SendMode = "send" | "steer" | "queue";
@@ -62,8 +64,16 @@ export function wouldSteer(i: {
   hasMentions: boolean;
   hasReview: boolean;
   queuedCount: number;
+  hasPendingApproval?: boolean;
 }): boolean {
-  return i.canSteer && !i.hasAttachments && !i.hasMentions && !i.hasReview && i.queuedCount === 0;
+  return (
+    i.canSteer &&
+    !i.hasPendingApproval &&
+    !i.hasAttachments &&
+    !i.hasMentions &&
+    !i.hasReview &&
+    i.queuedCount === 0
+  );
 }
 
 export function sendStopState(i: SendStopInput): SendStopState {

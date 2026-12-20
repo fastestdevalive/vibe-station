@@ -9,6 +9,7 @@ import { CliDetectionPanel } from "@/components/agent/CliDetectionPanel";
 import { EditModeDialog } from "@/components/dialogs/EditModeDialog";
 import { NewModeDialog } from "@/components/dialogs/NewModeDialog";
 import { cliDisplayName } from "@/lib/cliNames";
+import { OobePermissionsRow } from "./OobePermissionsRow";
 
 interface OobeStep2ModesProps {
   api: ApiInstance;
@@ -133,6 +134,8 @@ export function OobeStep2Modes({ api, onStep2Confirmed }: OobeStep2ModesProps) {
       </div>
 
       <CliDetectionPanel api={api} variant="oobe" refreshSignal={refreshSignal} />
+
+      <OobePermissionsRow api={api} clis={supportedClis} />
 
       {detectError && (
         <div

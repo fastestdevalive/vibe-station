@@ -228,7 +228,7 @@ export function CollapsedProjectRail({
                           key={s.id}
                           to={`/project/${openProject.id}/${s.id}`}
                           active={pathname === `/project/${openProject.id}/${s.id}`}
-                          status={sessionStatus(sessionStates[s.id] ?? s.state)}
+                          status={sessionStatus(sessionStates[s.id] ?? s.state, s.pendingApprovals, s.stateReason)}
                           label={sessionLabel(s)}
                         />
                       ))}
@@ -267,7 +267,7 @@ export function CollapsedProjectRail({
                           key={s.id}
                           to={`/project/${s.projectId}/${s.id}`}
                           active={pathname === `/project/${s.projectId}/${s.id}`}
-                          status={sessionStatus(sessionStates[s.id] ?? s.state)}
+                          status={sessionStatus(sessionStates[s.id] ?? s.state, s.pendingApprovals, s.stateReason)}
                           label={sessionLabel(s)}
                           hint={s.projectId != null ? projectById[s.projectId]?.name : undefined}
                         />

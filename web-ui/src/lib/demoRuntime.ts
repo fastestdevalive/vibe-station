@@ -32,6 +32,7 @@ import * as chatSnapshotCache from "@/hooks/chatSnapshotCache";
 import { useUpdateStore } from "@/hooks/useUpdateStore";
 import { useScopePickerStore } from "@/components/background/scopePickerStore";
 import { useDashboardLayoutStore, resetDashboardLayoutStore } from "@/store/dashboardLayoutStore";
+import { usePermissionsStore } from "@/store/permissionsStore";
 import { defaultThemeId } from "@/theme/registry";
 
 export { setThemeRoot, getThemeRoot, setStyleHost, getStyleHost } from "./demoRoots";
@@ -58,6 +59,7 @@ export const APP_STORES = [
   useSwitchNotices,
   useScopePickerStore,
   useDashboardLayoutStore,
+  usePermissionsStore,
   useRefStore,
 ] as const;
 

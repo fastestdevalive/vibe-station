@@ -3,10 +3,13 @@ export function SegmentedControl({
   options,
   value,
   onChange,
+  disabled = false,
 }: {
   options: { value: string; label: string }[];
   value: string;
   onChange: (v: string) => void;
+  /** Blocks every option (e.g. while a value loads or saves). */
+  disabled?: boolean;
 }) {
   return (
     <div
@@ -26,12 +29,14 @@ export function SegmentedControl({
           type="button"
           role="radio"
           aria-checked={value === opt.value}
+          disabled={disabled}
           onClick={() => onChange(opt.value)}
           style={{
             border: "none",
             borderRadius: "calc(var(--radius-md) - 2px)",
             padding: "var(--space-1) var(--space-3)",
-            cursor: "pointer",
+            cursor: disabled ? "default" : "pointer",
+            opacity: disabled ? 0.6 : 1,
             font: "inherit",
             fontSize: "var(--font-size-xs)",
             fontWeight: "var(--font-weight-medium)",

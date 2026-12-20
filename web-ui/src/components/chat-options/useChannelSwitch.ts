@@ -6,6 +6,7 @@ import { useSupportedClis } from "@/hooks/useSupportedClis";
 import { sessionCli } from "@/lib/accounts";
 import { cliDisplayName } from "@/lib/cliNames";
 import { isSessionModeMissing } from "@/lib/modeIcon";
+import { isNeedsApproval } from "@/lib/worktreeStatus";
 import { ensureLoaded, retainSubscription, useModesStore } from "@/store/modesStore";
 
 /** Props handed to `ChannelToggleButton` (the logic is unchanged; only its trigger moved into the menu). */
@@ -77,7 +78,9 @@ export function useChannelSwitch({ api, session, state, online, viewingEarlier, 
     const base = { filterMode, confirmBlocked: false } as const;
 
     if (channel === "json") {
-      const busy = state === "working" || !!paneBusy?.turn || (paneBusy?.queued ?? 0) > 0;
+      const pendingApproval = (session.pendingApprovals ?? 0) > 0;
+      const busy =
+        state === "working" || !!paneBusy?.turn || (paneBusy?.queued ?? 0) > 0 || pendingApproval;
       const warnings = [
         cap?.supportsJsonToTerminalResume === false
           ? `⚠ ${cliDisplayName(cliId ?? "")} can't resume in the terminal — this switch starts a FRESH terminal conversation instead of continuing this one. Your Rich Chat history stays intact and untouched.`
@@ -93,7 +96,9 @@ export function useChannelSwitch({ api, session, state, online, viewingEarlier, 
           : viewingEarlier
             ? "Not available for an earlier session."
             : busy
-              ? "Wait for the turn and the queue to finish."
+              ? pendingApproval
+                ? "Answer or stop the approval first."
+                : "Wait for the turn and the queue to finish."
               : null,
         toggleProps: {
           ...base,
@@ -110,22 +115,30 @@ export function useChannelSwitch({ api, session, state, online, viewingEarlier, 
 
     const modeMissing = isSessionModeMissing(session, modes);
     const importsHistory = modeMissing || (cap?.importsNativeHistory ?? true);
+    const awaitingApproval =
+      state !== undefined && isNeedsApproval(state as Session["state"], session.pendingApprovals, session.stateReason);
     return {
       label: "Switch to Rich Chat",
       disabledReason: !online
         ? "You are offline."
         : viewingEarlier
           ? "Not available for an earlier session."
-          : !modesLoaded || !clis
-            ? "Loading agent details…"
-            : !modeMissing && cap?.supportsJson === false
-              ? "This agent has no Rich Chat."
-              : null,
+          : awaitingApproval
+            ? "Waiting for approval in the terminal."
+            : !modesLoaded || !clis
+              ? "Loading agent details…"
+              : !modeMissing && cap?.supportsJson === false
+                ? "This agent has no Rich Chat."
+                : null,
       toggleProps: {
         ...base,
         direction: "toJson",
         needsMode: modeMissing,
         importsHistory,
+        confirmBlocked: awaitingApproval,
+        ...(awaitingApproval
+          ? { blockedMessage: "Waiting for approval in the terminal." }
+          : {}),
         ...(!modeMissing && !importsHistory
           ? { warning: "⚠ your terminal turns won't be imported into Rich Chat yet — the agent still remembers them." }
           : {}),

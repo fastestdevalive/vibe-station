@@ -2553,6 +2553,8 @@ export interface CreateWorktreeBody {
    *  account (id, label, or `"system"`; the server resolves it). Absent = the
    *  server's default rule. */
   accountId?: string;
+  /** Optional permission choice for the new agent (absent ≡ inherit). */
+  permissionChoice?: PermissionChoice;
 }
 
 export interface CreateSessionBody {
@@ -2576,6 +2578,8 @@ export interface CreateSessionBody {
   /** Account to run the session under (id, label, or `"system"`; the server
    *  resolves it). Absent = the server's default rule. */
   accountId?: string;
+  /** Optional permission choice for the new agent (absent ≡ inherit). */
+  permissionChoice?: PermissionChoice;
 }
 
 /** Body for creating a direct session (no worktree). */
@@ -2595,6 +2599,8 @@ export interface CreateDirectSessionBody {
   onlyIfNone?: boolean;
   /** See `CreateSessionBody.accountId` — the same `POST /sessions` body. */
   accountId?: string;
+  /** Optional permission choice for the new agent (absent ≡ inherit). */
+  permissionChoice?: PermissionChoice;
 }
 
 /** Body for adding a new project. */
@@ -2732,6 +2738,7 @@ export interface CreateProjectBody {
     useWorktree?: boolean;
     /** Branch name for the worktree (useWorktree only). Default "feature". */
     branch?: string;
+    permissionChoice?: PermissionChoice;
   };
 }
 
@@ -2959,10 +2966,3 @@ export interface SettingsPermissions {
   default: PermissionLevel;
 }
 
-export interface PatchPermissionBody {
-  permissionChoice: PermissionChoice;
-}
-
-export interface AnswerPermissionBody {
-  choice: PermissionAnswerChoice;
-}

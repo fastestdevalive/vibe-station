@@ -7,6 +7,7 @@ import { createWorktreeRepository } from "@/api/repositories/worktreeRepository"
 import { ensureDraftTextSync } from "@/components/draftsync";
 import { evict as evictChatSnapshot } from "./chatSnapshotCache";
 import { useServerStore } from "./useServerStore";
+import { usePermissionsStore } from "@/store/permissionsStore";
 import {
   useWorkspaceStore,
   findScratchCanvasesTilingSession,
@@ -105,6 +106,18 @@ export function warnOrderedSyncFailure(scope: OrderedScope, err: unknown): void 
     scope,
     status: err instanceof ApiError ? err.status : undefined,
   });
+}
+
+function refetchGlobalPermissionDefault(api: ApiInstance): void {
+  if (typeof api.getSettings !== "function") return;
+  void api
+    .getSettings()
+    .then((s) => {
+      if (s.permissions) {
+        usePermissionsStore.getState().setGlobalDefault(s.permissions.default);
+      }
+    })
+    .catch(() => {});
 }
 
 /**
@@ -284,19 +297,39 @@ export function useServerSync(api: ApiInstance): void {
       return p;
     }
 
+    function refetchPermissions() {
+      const loadedIds = Object.keys(usePermissionsStore.getState().bySession);
+      for (const sid of loadedIds) {
+        if (typeof api.getSessionPermissions === "function") {
+          void api
+            .getSessionPermissions(sid)
+            .then((snap) => usePermissionsStore.getState().applySnapshot(snap))
+            .catch(() => {});
+        }
+      }
+      refetchGlobalPermissionDefault(api);
+    }
+
     // One engine per api: it fetches now and on ws:open / ws:resync itself.
     ensureDraftTextSync(api);
     void refresh();
+    refetchPermissions();
     void syncOrderedList("pinned-all");
     void syncOrderedList("projects");
-    const off = api.on("ws:open", () => {
+    const onReconnect = () => {
       void refresh();
+      refetchPermissions();
       void syncOrderedList("pinned-all");
       // Re-probe: the daemon may have been upgraded since it was marked.
       unsupportedOrderedScopes.delete("projects");
       void syncOrderedList("projects");
-    });
-    return off;
+    };
+    const offOpen = api.on("ws:open", onReconnect);
+    const offResync = api.on("ws:resync", onReconnect);
+    return () => {
+      offOpen();
+      offResync();
+    };
     // `api` stays a dep — `listProjects()` above and `ws:open` here are both
     // direct `api` calls, out of Session/WorktreeRepository's scope (Decision 4).
   }, [api, sessionRepo, worktreeRepo, replaceAll, replaceAccounts, syncSessionsFromApi]);
@@ -388,7 +421,10 @@ export function useServerSync(api: ApiInstance): void {
       if (ev.type === "session:state") {
         applySessionUpdated(ev.sessionId, {
           state: ev.state,
-          stateReason: ev.state === "exited" ? (ev.reason ?? null) : null,
+          stateReason:
+            ev.state === "exited" || ev.state === "waiting_for_human"
+              ? (ev.reason ?? null)
+              : null,
         });
         patchSessionState(ev.sessionId, ev.state);
       }
@@ -456,6 +492,7 @@ export function useServerSync(api: ApiInstance): void {
         const deletedWorktreeId = deletedSession?.worktreeId;
         const deletedProjectId = deletedSession?.projectId;
         applySessionDeleted(ev.sessionId);
+        usePermissionsStore.getState().removeSession(ev.sessionId);
         // Explicit deletion (not a natural exit — a session can resume from
         // that) is the "this is gone" signal: drop any canvas/workspace tile
         // still referencing it, live, without a reload (Requirement 5). Pass
@@ -534,6 +571,18 @@ export function useServerSync(api: ApiInstance): void {
     const offAccountLimited = api.on("account:limited", (ev) => {
       if (ev.type === "account:limited") applyAccountLimited(ev.cli, ev.accountId, ev.limited);
     });
+    const offSessPermissions = api.on("session:permissions", (ev) => {
+      if (ev.type === "session:permissions") {
+        if (usePermissionsStore.getState().applySnapshot(ev)) {
+          applySessionUpdated(ev.sessionId, { pendingApprovals: ev.pending.length });
+        }
+      }
+    });
+    const offSettingsUpdated = api.on("settings:updated", (ev) => {
+      if (ev.type === "settings:updated") {
+        refetchGlobalPermissionDefault(api);
+      }
+    });
     return () => {
       offProjCreated();
       offProjDeleted();
@@ -554,6 +603,8 @@ export function useServerSync(api: ApiInstance): void {
       offAccountUpdated();
       offAccountRemoved();
       offAccountLimited();
+      offSessPermissions();
+      offSettingsUpdated();
     };
     // `api` stays a dep — `project:*` listeners above are direct `api` calls,
     // out of Session/WorktreeRepository's scope (Decision 4).

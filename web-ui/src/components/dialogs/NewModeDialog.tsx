@@ -2,6 +2,8 @@ import { useEffect, useId, useReducer, useMemo, useState } from "react";
 import type { ApiInstance } from "@/api";
 import type { CliId, SupportedCli } from "@/api/types";
 import { Dialog } from "./Dialog";
+import { AskCaveats, askCaveatsOf } from "../permissions/AskCaveat";
+import { usePermissionsStore } from "@/store/permissionsStore";
 import { Input } from "../ui/Input";
 import { Radio } from "../ui/Radio";
 import { ModeContextField } from "./ModeContextField";
@@ -47,6 +49,7 @@ export function NewModeDialog({
 }: NewModeDialogProps) {
   const [clis, setClis] = useState<SupportedCli[]>([]);
   const [clisLoading, setClisLoading] = useState(true);
+  const globalAsk = usePermissionsStore((s) => s.globalDefault) === "ask";
   const [name, setName] = useState("");
   const [cli, setCli] = useState<CliId>("");
   // The dialog owns the context field's state (Dialog's children unmount while
@@ -202,6 +205,7 @@ export function NewModeDialog({
           }}
         />
       ))}
+      {globalAsk ? <AskCaveats texts={askCaveatsOf(clis.filter((c) => c.id === cli))} /> : null}
       <ModeContextField state={contextState} dispatch={dispatchContext} errorId={error ? errorId : undefined} />
       <div className="field-label">Model</div>
       <ModelPicker api={api} cli={cli || null} value={model} onChange={setModel} />

@@ -189,6 +189,9 @@
   stroke-width: 1.7;
   color: var(--fg-muted);
 }
+.acard__act-ico--approval {
+  color: var(--status-waiting);
+}
 /* Working cards: indeterminate ring in place of the tool-kind glyph (reuses
    workspace.css's status-spin; static ring under reduced motion). */
 .acard__act-ring {

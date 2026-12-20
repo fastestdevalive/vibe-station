@@ -5,6 +5,7 @@ import { resolveStatusClass } from "@/lib/statusColor";
 /** Raw-lifecycle glyph fallback — used whenever the PR axis doesn't produce
  *  a distinct resolved state (see `StatusDot` below). */
 const GLYPH: Record<WorktreeRolledUpStatus, string> = {
+  needs_approval: "!",
   waiting_for_human: "!",
   working: "●",
   spawning: "◐",

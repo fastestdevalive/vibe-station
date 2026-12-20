@@ -160,4 +160,24 @@ describe("AgentCard.css", () => {
     expect(rule(".acard__name")).toMatch(/flex:\s*1 1 auto/);
     expect(rule(".acard__name")).toMatch(/min-width:\s*0/);
   });
+
+  it("waiting on approval: the band shows Needs approval with the preview, on any channel, and the title says so", () => {
+    const { container, rerender } = render(
+      chip(
+        { name: "Term Agent", state: "waiting_for_human", stateReason: "approval", channel: "tmux", lastTool: { name: "Bash", detail: "old command" } },
+        { approval: { preview: "npm test" } },
+      ),
+    );
+    const act = container.querySelector(".acard__band .acard__act") as HTMLElement;
+    expect(act.querySelector(".acard__act-ico--approval")).not.toBeNull();
+    expect(act.textContent).toBe("Needs approval · npm test");
+    expect(act.querySelector("code")?.textContent).toBe("npm test");
+    const title = screen.getByText("Term Agent").getAttribute("title") ?? "";
+    expect(title).toContain("needs approval");
+    expect(title).toContain("Needs approval · npm test");
+    expect(title).not.toContain("old command");
+
+    rerender(chip({ name: "Term Agent", state: "waiting_for_human", stateReason: "approval", channel: "tmux" }, { approval: { preview: null } }));
+    expect(container.querySelector(".acard__band .acard__act")?.textContent).toBe("Needs approval");
+  });
 });
