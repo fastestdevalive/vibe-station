@@ -28,9 +28,10 @@ export interface ModePrompt {
   options: ResetRunOptions;
 }
 
-/** The fallback notice after a cancelled/failed summary (Decision 9 / OQ2). */
+/** The fallback notice after a cancelled/failed summary (Decision 9 / OQ2), or an ask-unsupported refusal. */
 export interface ResetNotice {
   sessionId: string;
+  kind?: "fallback" | "ask_unsupported";
   text: string;
   options: ResetRunOptions;
 }

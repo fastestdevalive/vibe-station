@@ -1,5 +1,5 @@
 import type { ComponentType } from "react";
-import { Bot, Eye, Globe, ListChecks, Pencil, Plug, Search, SquareTerminal, Wrench } from "lucide-react";
+import { Bot, Eye, Globe, ListChecks, Pencil, Plug, Search, Shield, SquareTerminal, Wrench } from "lucide-react";
 import type { PrStatus, Session } from "@/api/types";
 import { PrChip, hasPrChip } from "@/components/layout/PrChip";
 import { toolActivityLabel, type ToolActivityKind } from "@/lib/toolActivityLabel";
@@ -25,21 +25,57 @@ export function agentActivity(agent: ActivitySource | null | undefined) {
   return toolActivityLabel(agent.lastTool, agent.state === "working" ? "present" : "past");
 }
 
+/** An agent's pending approval, as the band shows it. */
+export interface BandApproval {
+  /** Short preview of the first pending request (Rich Chat only), if known. */
+  preview: string | null;
+}
+
+/** "Needs approval" plus the preview, for the band and the name link's title. */
+export function approvalText(approval: BandApproval): string {
+  return approval.preview ? `Needs approval · ${approval.preview}` : "Needs approval";
+}
+
 /**
  * Bottom band of a dashboard card: the agent's last tool call (a ring while it
  * works, the tool's glyph otherwise) and, at the right, the PR chip. Renders
  * nothing when it has neither. `agent` is the card's own agent for a direct
  * agent and the main agent for a worktree; pass its LIVE state.
+ *
+ * `approval` set: the agent waits on a permission prompt. The band then shows
+ * "Needs approval" (with the request's preview) in place of the tool call, on
+ * any channel, since that is what the user must act on.
  */
-export function ActivityBand({ agent, pr }: { agent: ActivitySource | null | undefined; pr?: PrStatus | null }) {
-  const activity = agentActivity(agent);
+export function ActivityBand({
+  agent,
+  pr,
+  approval,
+}: {
+  agent: ActivitySource | null | undefined;
+  pr?: PrStatus | null;
+  approval?: BandApproval | null;
+}) {
+  const activity = approval ? null : agentActivity(agent);
   const chip = pr != null && hasPrChip(pr);
-  if (!activity && !chip) return null;
+  if (!approval && !activity && !chip) return null;
   const Glyph = activity ? ACTIVITY_GLYPH[activity.kind] : null;
   return (
     <div className="acard__band">
-      <span className="acard__act" title={activity?.text}>
-        {activity && Glyph ? (
+      <span className="acard__act" title={approval ? approvalText(approval) : activity?.text}>
+        {approval ? (
+          <>
+            <Shield size={13} className="acard__act-ico acard__act-ico--approval" aria-hidden="true" />
+            <span className="acard__act-t">
+              Needs approval
+              {approval.preview ? (
+                <>
+                  {" · "}
+                  <code>{approval.preview}</code>
+                </>
+              ) : null}
+            </span>
+          </>
+        ) : activity && Glyph ? (
           <>
             {agent?.state === "working" ? (
               <span className="acard__act-ring" aria-hidden="true" />

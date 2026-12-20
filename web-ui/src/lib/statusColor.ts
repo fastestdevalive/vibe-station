@@ -70,6 +70,7 @@ export function resolveStatusClass(
     if (pr?.state === "open") return "pr-open";
     return lifecycle === "exited" ? "exited" : null;
   }
+  if (lifecycle === "needs_approval") return "waiting_for_human";
   if (lifecycle === "working") return "working";
   if (lifecycle === "spawning") return "spawning";
   if (pr?.state === "merged") return "pr-merged";

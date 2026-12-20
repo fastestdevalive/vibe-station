@@ -5,6 +5,7 @@ import type { ApiInstance } from "@/api";
 import { createMockApi } from "@/api/mock";
 import type { Session } from "@/api/types";
 import { __resetForDemo, useModesStore } from "@/store/modesStore";
+import { useWorkspaceStore } from "@/hooks/useStore";
 
 // Instrument TerminalPane to count mounts/unmounts and expose its sessionId prop.
 let terminalMounts = 0;
@@ -488,15 +489,17 @@ describe("AgentPaneSlot scheduled sends (Terminal)", () => {
 
   it("uses the live sessionStates entry, not the session record, for the not-running gate", () => {
     const a = createMockApi({ simulateOutput: false });
-    // Record says exited, so the inline strip renders; the live map says it is
-    // working again (resume in flight), so Send now is enabled.
+    // Record says exited, but the live map says it is working again (resume in
+    // flight): the pane is live (overlay strip, not the inline exited one) and
+    // Send now is enabled.
     return import("@/hooks/useStore").then(({ useWorkspaceStore }) => {
       useWorkspaceStore.setState({ sessionStates: { tty1: "working" } });
       const { container } = render(
         <AgentPaneSlot api={a as unknown as ApiInstance} sessionId="tty1" session={{ ...session("tty1", "tmux"), state: "exited" }} />,
       );
       act(() => emitScheduled(a, "tty1", { scheduledSends: [pendingRow("p1")] }));
-      const strip = container.querySelector(".sched-strip--inline") as HTMLElement;
+      expect(container.querySelector(".sched-strip--inline")).toBeNull();
+      const strip = container.querySelector(".sched-strip") as HTMLElement;
       expect((within(strip).getByRole("button", { name: "Send now" }) as HTMLButtonElement).disabled).toBe(false);
       useWorkspaceStore.setState({ sessionStates: {} });
     });
@@ -554,5 +557,28 @@ describe("AgentPaneSlot scheduled sends (Terminal)", () => {
     const { container } = render(<AgentPaneSlot api={a as unknown as ApiInstance} sessionId="js1" session={session("js1", "json")} />);
     expect(get).not.toHaveBeenCalled();
     expect(container.querySelector(".sched-strip")).toBeNull();
+  });
+
+  it("E1 — renders the terminal waiting strip in the overlay stack for live approval prompts and hides it when answered", () => {
+    const a = createMockApi({ simulateOutput: false });
+    useWorkspaceStore.setState({ sessionStates: { tty1: "waiting_for_human" } });
+    const { container } = render(
+      <AgentPaneSlot
+        api={a as unknown as ApiInstance}
+        sessionId="tty1"
+        session={{ ...session("tty1", "tmux"), state: "working", stateReason: "approval" }}
+      />,
+    );
+    const strip = container.querySelector(".agent-pane-overlay-stack > .perm-term-waiting");
+    expect(strip).not.toBeNull();
+    expect(strip?.getAttribute("role")).toBe("status");
+    expect(strip?.textContent).toContain("Waiting for approval in the terminal. Answer it below.");
+    expect(strip?.querySelector(".status-dot")).not.toBeNull();
+
+    act(() => {
+      useWorkspaceStore.setState({ sessionStates: { tty1: "working" } });
+    });
+    expect(container.querySelector(".agent-pane-overlay-stack > .perm-term-waiting")).toBeNull();
+    useWorkspaceStore.setState({ sessionStates: {} });
   });
 });

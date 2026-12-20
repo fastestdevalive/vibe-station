@@ -1,7 +1,7 @@
 import type { CSSProperties } from "react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { ArrowLeftRight, ChevronLeft, ChevronRight, EllipsisVertical, History, Minus, Plus, RotateCcw, Type } from "lucide-react";
+import { ArrowLeftRight, ChevronLeft, ChevronRight, EllipsisVertical, History, Minus, Plus, RotateCcw, Shield, Type } from "lucide-react";
 import { api } from "@/api";
 import { ChannelToggleButton } from "@/components/chat/ChannelToggleButton";
 import { PreviousSessionsList } from "@/components/layout/PreviousSessionsList";
@@ -13,6 +13,13 @@ import { listPredecessors, resolveSupersededChain } from "@/lib/sessionVisibilit
 import { sessionLabel } from "@/lib/sessionLabel";
 import { chatFontVars } from "./chatFontVars";
 import { useChannelSwitch, type PaneBusy } from "./useChannelSwitch";
+import { AskCaveat } from "@/components/permissions/AskCaveat";
+import { PermissionPicker } from "@/components/permissions/PermissionPicker";
+import { useSessionPermissions } from "@/components/permissions/useSessionPermissions";
+import { inheritOptionProps, levelLabel } from "@/components/permissions/permissionLabels";
+import { apiErrorText } from "@/lib/apiErrorText";
+import { usePermissionsStore } from "@/store/permissionsStore";
+import type { PermissionChoice } from "@/api/types";
 import "./chat-options.css";
 
 /** Text-size step (shared with the old pane buttons) and the store's clamp (0.75 .. 1.5). */
@@ -20,7 +27,7 @@ export const FONT_STEP = 0.05;
 export const FONT_MIN = 0.75;
 export const FONT_MAX = 1.5;
 
-type View = "menu" | "previous";
+type View = "menu" | "previous" | "permissions";
 
 interface ChatOptionsButtonProps {
   /** The agent session of THE pane this button sits in (never "the last active agent"). */
@@ -66,13 +73,23 @@ export function ChatOptionsButton({ sessionId, variant, paneBusy }: ChatOptionsB
   const bumpFont = useWorkspaceStore((s) => s.bumpTerminalFont);
   const resetFont = useWorkspaceStore((s) => s.resetTerminalFont);
   const sessions = useServerStore((s) => s.sessions);
+  const worktrees = useServerStore((s) => s.worktrees);
+  const globalDefault = usePermissionsStore((s) => s.globalDefault);
   const session = sessions.find((s) => s.id === sessionId && s.type === "agent") ?? null;
+  const sessionWorktree = session?.worktreeId
+    ? worktrees.find((w) => w.id === session.worktreeId)
+    : undefined;
+  const inheritProps = inheritOptionProps(sessionWorktree, globalDefault);
   const state = session ? (liveState ?? session.state) : undefined;
 
   const headId = session ? resolveSupersededChain(session.id, sessions) : null;
   const preds = headId ? listPredecessors(headId, sessions) : [];
   const viewingEarlier = !!session && headId !== session.id;
   const channelSwitch = useChannelSwitch({ api, session, state, online, viewingEarlier, paneBusy });
+  const isTerminalAgent = !!session && session.channel !== "json";
+  const perms = useSessionPermissions(api, isTerminalAgent ? session.id : undefined, isTerminalAgent);
+  const [permSaving, setPermSaving] = useState(false);
+  const [permError, setPermError] = useState<string | null>(null);
 
   // The menu is portaled out of the pane, so it carries the pane's scaled font tokens itself.
   const fontStyle = chatFontVars(scale, false) as CSSProperties;
@@ -114,7 +131,7 @@ export function ChatOptionsButton({ sessionId, variant, paneBusy }: ChatOptionsB
       if (e.key !== "Escape") return;
       // Capture phase: beat the tools-pane Esc handler so one Esc closes only this menu.
       e.stopPropagation();
-      if (view === "previous") setView("menu");
+      if (view === "previous" || view === "permissions") setView("menu");
       else close(true);
     };
     doc.addEventListener("mousedown", onDown as EventListener);
@@ -235,6 +252,32 @@ export function ChatOptionsButton({ sessionId, variant, paneBusy }: ChatOptionsB
             {channelSwitch.disabledReason ? <div className="chat-options__why">{channelSwitch.disabledReason}</div> : null}
           </>
         ) : null}
+        {isTerminalAgent ? (
+          <>
+            <hr className="chat-options__sep" />
+            <button
+              type="button"
+              role="menuitem"
+              className="chat-options__item"
+              data-co-item
+              onClick={() => {
+                setPermError(null);
+                setView("permissions");
+              }}
+            >
+              <Shield size={14} />
+              <span>Permissions</span>
+              <span className="chat-options__count">
+                {perms
+                  ? perms.cannotAskReason
+                    ? "Auto-approve · can't ask"
+                    : levelLabel(perms.effective.level)
+                  : "Loading…"}
+                <ChevronRight size={14} />
+              </span>
+            </button>
+          </>
+        ) : null}
         <button type="button" role="menuitem" className="chat-options__item" data-co-item onClick={() => setView("previous")}>
           <History size={14} />
           <span>Previous sessions</span>
@@ -243,6 +286,56 @@ export function ChatOptionsButton({ sessionId, variant, paneBusy }: ChatOptionsB
             <ChevronRight size={14} />
           </span>
         </button>
+      </>
+    ) : session && view === "permissions" ? (
+      <>
+        <button
+          type="button"
+          role="menuitem"
+          className="chat-options__item chat-options__item--head"
+          data-co-item
+          onClick={() => setView("menu")}
+        >
+          <ChevronLeft size={14} />
+          <span>Permissions</span>
+        </button>
+        <hr className="chat-options__sep" />
+        <div style={{ padding: "4px 6px" }}>
+          <PermissionPicker
+            value={perms?.permissionChoice ?? "inherit"}
+            inheritLabel={inheritProps.inheritLabel}
+            inheritDetail={inheritProps.inheritDetail}
+            disabled={permSaving || !perms}
+            onChange={(choice: PermissionChoice) => {
+              setPermError(null);
+              setPermSaving(true);
+              void api
+                .patchSessionPermissions(session.id, choice)
+                .then((snap) => {
+                  usePermissionsStore.getState().applySnapshot(snap);
+                })
+                .catch((err) => {
+                  setPermError(apiErrorText(err, "Couldn't update permissions."));
+                })
+                .finally(() => {
+                  setPermSaving(false);
+                });
+            }}
+          />
+          {perms?.askCaveat && perms.effective.level === "ask" && !perms.cannotAskReason ? (
+            <AskCaveat text={perms.askCaveat} />
+          ) : null}
+          {perms?.needsRestart ? (
+            <div className="chat-options__why" style={{ paddingTop: 6 }}>
+              Restart the terminal agent to apply this change.
+            </div>
+          ) : null}
+          {permError ? (
+            <div className="chat-options__why" role="alert" style={{ color: "var(--fg-danger)", paddingTop: 6 }}>
+              {permError}
+            </div>
+          ) : null}
+        </div>
       </>
     ) : session ? (
       <>

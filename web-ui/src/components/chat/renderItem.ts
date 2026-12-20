@@ -1,4 +1,4 @@
-import type { Attachment, CarryOver, ReviewRecord } from "@/api/types";
+import type { Attachment, CarryOver, PermissionOutcomeLine, ReviewRecord } from "@/api/types";
 import type { ToolCallEntry } from "./toolFormat";
 
 /** One rendered transcript row (what `groupEvents` / `mergeToolRuns` produce). Lives here, not in MessageList, so lib/ can use it without importing a component. */
@@ -41,7 +41,7 @@ export type RenderItem =
   | ({ type: "tool" } & ToolCallEntry)
   | { type: "toolRun"; id: string; tools: ToolCallEntry[] }
   | { type: "error"; id: string; text: string; ts?: string }
-  | { type: "status"; id: string; text: string; ts?: string }
+  | { type: "status"; id: string; text: string; permission?: PermissionOutcomeLine; ts?: string }
   | { type: "system_event"; id: string; text: string; agentName?: string; ts?: string }
   | {
       type: "session_break";

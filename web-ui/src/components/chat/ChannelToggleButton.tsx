@@ -4,6 +4,7 @@ import type { Channel, Mode } from "@/api/types";
 import { ApiError } from "@/api/errors";
 import { ConfirmDialog } from "@/components/dialogs/ConfirmDialog";
 import { ResetModeDialog } from "@/components/dialogs/ResetModeDialog";
+import { usePermissionsStore } from "@/store/permissionsStore";
 
 /**
  * The daemon's PATCH …/channel route returns a specific reason as JSON
@@ -180,6 +181,28 @@ export function ChannelToggleButton({
   const [pickerReason, setPickerReason] = useState<string | null>(null);
   const [switching, setSwitching] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [askUnsupported, setAskUnsupported] = useState(false);
+
+  const handleToggleError = (err: unknown) => {
+    if (isMissingModeError(err)) {
+      setConfirmOpen(false);
+      // Fixed copy: the daemon text is API-facing (it says "JSON chat").
+      setPickerReason("This session's mode no longer exists.");
+      setPickerOpen(true);
+      return;
+    }
+    if (err instanceof ApiError && err.code === "PERMISSION_ASK_UNSUPPORTED") {
+      setAskUnsupported(true);
+    }
+    // "not_idle" (409) is the residual race window the live confirmBlocked
+    // check (item 2) can't close (network round trip, not a UI gap) — show
+    // the friendly per-direction busy copy for that one. Any OTHER reason
+    // (e.g. "<cli> does not support channel toggle", a 400) means the
+    // generic busy copy would be actively misleading — show the daemon's
+    // real reason instead.
+    const reason = extractServerReason(err);
+    setError(!reason || reason === "not_idle" ? copy.errorMessage : reason);
+  };
 
   const doToggle = async () => {
     setSwitching(true);
@@ -191,27 +214,32 @@ export function ChannelToggleButton({
       setConfirmOpen(false);
       setSelectedModeId(null);
     } catch (err) {
-      if (isMissingModeError(err)) {
-        setConfirmOpen(false);
-        // Fixed copy: the daemon text is API-facing (it says "JSON chat").
-        setPickerReason("This session's mode no longer exists.");
-        setPickerOpen(true);
-        return;
-      }
-      // "not_idle" (409) is the residual race window the live confirmBlocked
-      // check (item 2) can't close (network round trip, not a UI gap) — show
-      // the friendly per-direction busy copy for that one. Any OTHER reason
-      // (e.g. "<cli> does not support channel toggle", a 400) means the
-      // generic busy copy would be actively misleading — show the daemon's
-      // real reason instead.
-      const reason = extractServerReason(err);
-      setError(!reason || reason === "not_idle" ? copy.errorMessage : reason);
+      handleToggleError(err);
+    } finally {
+      setSwitching(false);
+    }
+  };
+
+  const doAutoApproveAndToggle = async () => {
+    setSwitching(true);
+    setError(null);
+    try {
+      const snap = await api.patchSessionPermissions(sessionId, "auto_approve");
+      usePermissionsStore.getState().applySnapshot(snap);
+      setAskUnsupported(false);
+      await api.setSessionChannel(sessionId, copy.targetChannel, selectedModeId ?? undefined);
+      setConfirmOpen(false);
+      setSelectedModeId(null);
+    } catch (err) {
+      handleToggleError(err);
     } finally {
       setSwitching(false);
     }
   };
 
   const handleTriggerClick = () => {
+    setAskUnsupported(false);
+    setError(null);
     if (needsMode) {
       setPickerReason(null);
       setPickerOpen(true);
@@ -279,12 +307,19 @@ export function ChannelToggleButton({
             .filter(Boolean)
             .join("\n\n")
         }
-        confirmLabel={switching ? "Switching…" : copy.confirmVerb}
+        confirmLabel={
+          switching
+            ? "Switching…"
+            : askUnsupported
+              ? "Auto-approve this agent"
+              : copy.confirmVerb
+        }
         confirmDisabled={!!confirmBlocked || switching}
-        onConfirm={() => void doToggle()}
+        onConfirm={() => void (askUnsupported ? doAutoApproveAndToggle() : doToggle())}
         onCancel={() => {
           setConfirmOpen(false);
           setError(null);
+          setAskUnsupported(false);
           setSelectedModeId(null);
         }}
       />

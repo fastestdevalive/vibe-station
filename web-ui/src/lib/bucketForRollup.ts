@@ -34,6 +34,7 @@ export function bucketForRollup(
   pr: PrStatus | null,
 ): DashboardBucket {
   if (r === "done" || r === "exited") return "finished";
+  if (r === "needs_approval") return "needs-you";
   if (r === "working" || r === "spawning") return "working";
   if (pr?.state === "open" || pr?.state === "merged") return "pr";
   if (r === "waiting_for_human") return "needs-you";

@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import type { Session } from "@/api/types";
 import { ModeIcon } from "@/components/agent/ModeIcon";
-import { ActivityBand, agentActivity } from "@/components/layout/ActivityBand";
+import { ActivityBand, agentActivity, approvalText, type BandApproval } from "@/components/layout/ActivityBand";
 import { RelativeTime } from "@/components/layout/RelativeTime";
 import { StatusDot } from "@/components/layout/StatusDot";
 import { formatFullTimestamp } from "@/lib/timeAgo";
@@ -27,15 +27,18 @@ export interface DirectAgentCardViewProps {
   modeIconKey?: string;
   /** The session's account mark (`AccountBadge`); renders nothing for a one-account CLI. */
   accountMark?: ReactNode;
+  /** Set while the agent waits on a permission prompt (`useApprovalPreview`). */
+  approval?: BandApproval | null;
   href: string;
   onClick: () => void;
 }
 
-export function DirectAgentCardView({ session, projectLabel, modeIconKey, accountMark, href, onClick }: DirectAgentCardViewProps) {
-  const status = sessionStatus(session.state);
+export function DirectAgentCardView({ session, projectLabel, modeIconKey, accountMark, approval, href, onClick }: DirectAgentCardViewProps) {
+  const status = sessionStatus(session.state, session.pendingApprovals, session.stateReason);
   const statusText = status.replace(/_/g, " ");
   const label = sessionLabel(session);
   const activity = agentActivity(session);
+  const bandSummary = approval ? approvalText(approval) : activity?.text ?? null;
   const activityAt = sessionActivityAt(session);
 
   // The stretched ::after covers the card, so the tooltips of the icon, path,
@@ -44,7 +47,7 @@ export function DirectAgentCardView({ session, projectLabel, modeIconKey, accoun
   const nameTitle =
     `${label} · ${statusText}` +
     (projectLabel ? ` — ${projectLabel}` : "") +
-    (activity ? ` — ${activity.text}` : "") +
+    (bandSummary ? ` — ${bandSummary}` : "") +
     (fullTime ? ` · Last activity ${fullTime}` : "");
 
   return (
@@ -84,7 +87,7 @@ export function DirectAgentCardView({ session, projectLabel, modeIconKey, accoun
           </div>
         ) : null}
       </div>
-      <ActivityBand agent={session} />
+      <ActivityBand agent={session} approval={approval} />
     </article>
   );
 }

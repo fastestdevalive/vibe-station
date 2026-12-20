@@ -46,6 +46,10 @@ import type {
   LimitsSnapshot,
   Mode,
   NetworkAccess,
+  PermissionAnswerChoice,
+  PermissionChangeResult,
+  PermissionChoice,
+  PermissionLevel,
   Project,
   ProjectBranchesResponse,
   ResolveLinkResult,
@@ -58,6 +62,9 @@ import type {
   Session,
   ScheduleSnapshot,
   SessionMeta,
+  SessionPermissions,
+  SettingsPermissions,
+  ToolKind,
   Settings,
   SkillsResponse,
   StarterBundleResult,
@@ -344,7 +351,9 @@ export function createMockApi(seed: MockSeed = {}) {
     defaultChannelByCli?: Record<string, "tmux" | "json">;
     fileScrollMap?: FileScrollMap;
     compactToolBlocks?: boolean;
+    permissions?: SettingsPermissions;
   } = {};
+  const sessionPermissionsMap = new Map<string, { choice: PermissionChoice; allowedKinds: ToolKind[]; rev: number }>();
   let connState: ConnectionState = "online";
   const connListeners = new Set<(s: ConnectionState) => void>();
   if (seed.settings?.themeId !== undefined) {
@@ -1041,6 +1050,17 @@ export function createMockApi(seed: MockSeed = {}) {
       return { ok: true, sortOrder };
     },
 
+    async patchWorktreePermissions(
+      id: string,
+      permissionChoice: PermissionChoice,
+    ): Promise<PermissionChangeResult> {
+      const wt = worktrees.find((w) => w.id === id);
+      if (!wt) throw new ApiError("not found", 404);
+      wt.permissionChoice = permissionChoice;
+      emit({ type: "worktree:updated", worktree: structuredClone(wt) });
+      return { permissionChoice, cannotAsk: 0, waiting: 0 };
+    },
+
     async setWorktreeOrder(projectId: string, ids: string[]): Promise<WorktreeOrderResult> {
       // Mirrors the server: listed ids get 0..n-1; an unknown id rejects with nothing written.
       const wts = ids.map((id) => worktrees.find((w) => w.id === id && w.projectId === projectId));
@@ -1578,6 +1598,77 @@ export function createMockApi(seed: MockSeed = {}) {
       return { ok: true };
     },
 
+    async getSessionPermissions(id: string): Promise<SessionPermissions> {
+      const s = sessions.find((x) => x.id === id);
+      if (!s) throw new ApiError("not found", 404);
+      const entry = sessionPermissionsMap.get(id) ?? { choice: "inherit" as PermissionChoice, allowedKinds: [] as ToolKind[], rev: 0 };
+      const wt = s.worktreeId ? worktrees.find((w) => w.id === s.worktreeId) : undefined;
+      const globalLevel: PermissionLevel = mockSettings.permissions?.default ?? "auto_approve";
+      const wtChoice: PermissionChoice = wt?.permissionChoice ?? "inherit";
+      const effective =
+        entry.choice !== "inherit"
+          ? { level: entry.choice, source: "agent" as const }
+          : wtChoice !== "inherit"
+            ? { level: wtChoice, source: "worktree" as const }
+            : { level: globalLevel, source: "global" as const };
+      return {
+        sessionId: id,
+        rev: entry.rev,
+        permissionChoice: entry.choice,
+        effective,
+        cannotAskReason: null,
+        allowedKinds: [...entry.allowedKinds],
+        pending: [],
+      };
+    },
+
+    async patchSessionPermissions(
+      id: string,
+      permissionChoice: PermissionChoice,
+    ): Promise<SessionPermissions> {
+      const prev = sessionPermissionsMap.get(id) ?? { choice: "inherit" as PermissionChoice, allowedKinds: [] as ToolKind[], rev: 0 };
+      sessionPermissionsMap.set(id, { ...prev, choice: permissionChoice, rev: prev.rev + 1 });
+      const snap = await this.getSessionPermissions(id);
+      emit({ type: "session:permissions", ...snap });
+      return snap;
+    },
+
+    async answerSessionPermission(
+      id: string,
+      requestId: string,
+      choice: PermissionAnswerChoice,
+    ): Promise<SessionPermissions> {
+      void requestId;
+      void choice;
+      const prev = sessionPermissionsMap.get(id) ?? { choice: "inherit" as PermissionChoice, allowedKinds: [] as ToolKind[], rev: 0 };
+      sessionPermissionsMap.set(id, { ...prev, rev: prev.rev + 1 });
+      const snap = await this.getSessionPermissions(id);
+      emit({ type: "session:permissions", ...snap });
+      return snap;
+    },
+
+    async deleteSessionAllowedKind(
+      id: string,
+      kind: ToolKind,
+    ): Promise<SessionPermissions> {
+      const prev = sessionPermissionsMap.get(id) ?? { choice: "inherit" as PermissionChoice, allowedKinds: [] as ToolKind[], rev: 0 };
+      sessionPermissionsMap.set(id, {
+        ...prev,
+        allowedKinds: prev.allowedKinds.filter((k) => k !== kind),
+        rev: prev.rev + 1,
+      });
+      const snap = await this.getSessionPermissions(id);
+      emit({ type: "session:permissions", ...snap });
+      return snap;
+    },
+
+    async restartSessionPermissions(id: string): Promise<SessionPermissions> {
+      const snap = await this.getSessionPermissions(id);
+      const next = { ...snap, rev: snap.rev + 1, needsRestart: undefined };
+      emit({ type: "session:permissions", ...next });
+      return next;
+    },
+
 
     async send(message: {
       type: "file:watch" | "file:unwatch" | "tree:watch" | "tree:unwatch" | "ping";
@@ -2087,9 +2178,9 @@ export function createMockApi(seed: MockSeed = {}) {
         },
         {
           id: "agy",
-          defaultModel: "Gemini 3.1 Pro (High)",
-          // Mirrors the daemon's agy `supports_json() == true` (stream-json
-          // ACP agent); agy still defaults to Terminal.
+          defaultModel: "",
+          // Mirrors the daemon's agy `supports_json() == true` (native
+          // `agy acp` server); agy still defaults to Terminal.
           supportsJson: true,
           supportsTerminalDelivery: false,
           supportsTerminalComments: false,
@@ -2372,6 +2463,7 @@ export function createMockApi(seed: MockSeed = {}) {
         ...(mockSettings.compactToolBlocks !== undefined
           ? { compactToolBlocks: mockSettings.compactToolBlocks }
           : {}),
+        permissions: mockSettings.permissions ?? { default: "auto_approve" },
       };
     },
 
@@ -2380,13 +2472,18 @@ export function createMockApi(seed: MockSeed = {}) {
         resetMarkdownStyle?: boolean;
         defaultChannelByCli?: Partial<Record<CliId, "tmux" | "json" | null>>;
       },
-    ): Promise<{ ok: true }> {
+    ): Promise<{ ok: true; permissions?: PermissionChangeResult }> {
       // Persist the fields the mock cares about and broadcast a settings:updated
       // event mirroring the real daemon's narrow payload (themeId/markdownStyle/fileScrollMap).
       if (body.themeId !== undefined) mockSettings.themeId = body.themeId;
       if (body.markdownStyle !== undefined) mockSettings.markdownStyle = body.markdownStyle;
       if (body.fileScrollMap !== undefined) mockSettings.fileScrollMap = body.fileScrollMap;
       if (body.compactToolBlocks !== undefined) mockSettings.compactToolBlocks = body.compactToolBlocks;
+      let permissionsResult: PermissionChangeResult | undefined;
+      if (body.permissions !== undefined) {
+        mockSettings.permissions = body.permissions;
+        permissionsResult = { permissionChoice: body.permissions.default, cannotAsk: 0, waiting: 0 };
+      }
       // Per-key merge for defaultChannelByCli (mirrors the Rust route): set or
       // clear one CLI's override at a time, never a whole-map replace.
       if (body.defaultChannelByCli !== undefined) {
@@ -2422,7 +2519,7 @@ export function createMockApi(seed: MockSeed = {}) {
           ...(body.compactToolBlocks !== undefined ? { compactToolBlocks: body.compactToolBlocks } : {}),
         });
       }
-      return { ok: true };
+      return permissionsResult ? { ok: true, permissions: permissionsResult } : { ok: true };
     },
 
     // ── Harness limits ──────────────────────────────────────────────────────────

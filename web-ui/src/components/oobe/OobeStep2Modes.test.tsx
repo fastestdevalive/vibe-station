@@ -109,6 +109,7 @@ describe("OobeStep2Modes", () => {
     } as DetectAndBundleResult);
     vi.spyOn(api, "listModes").mockResolvedValue([mode({ id: "m1", cli: "claude" })]);
     const step2Spy = vi.spyOn(api, "confirmOobeStep2").mockResolvedValue({ ok: true });
+    const updateSpy = vi.spyOn(api, "updateSettings");
 
     const onStep2Confirmed = vi.fn();
     render(<OobeStep2Modes api={api} onStep2Confirmed={onStep2Confirmed} />);
@@ -125,6 +126,8 @@ describe("OobeStep2Modes", () => {
     await waitFor(() => {
       expect(onStep2Confirmed).toHaveBeenCalledTimes(1);
     });
+    // The permissions row never writes unless the user clicks it.
+    expect(updateSpy).not.toHaveBeenCalled();
   });
 
   it("a failed detectAndBundleOobe() shows an error + Retry instead of leaving the screen stuck with no way forward", async () => {

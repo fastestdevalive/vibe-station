@@ -5,6 +5,7 @@ import { ScheduleSendPopover } from "@/components/chat/ScheduleSendPopover";
 import { scheduleScope, useDraftText } from "@/components/draftsync";
 import { apiErrorText } from "@/lib/apiErrorText";
 import { SCHEDULE_COPY } from "./scheduleCopy";
+import { useSessionPermissions } from "@/components/permissions/useSessionPermissions";
 
 /** Shown above the actions; verbatim from board 12 / the plan. */
 export const TERMINAL_SCHEDULE_NOTE =
@@ -77,6 +78,12 @@ export function ScheduleMessagePopover({
       .finally(() => setBusy(false));
   }
 
+  const perms = useSessionPermissions(api, sessionId, open);
+  const askNote =
+    perms?.effective.level === "ask" && !perms.cannotAskReason
+      ? `${TERMINAL_SCHEDULE_NOTE} This agent asks in its terminal. If it is waiting for approval, this message fails after 10 minutes.`
+      : TERMINAL_SCHEDULE_NOTE;
+
   return (
     <ScheduleSendPopover
       open={open}
@@ -85,7 +92,7 @@ export function ScheduleMessagePopover({
       messageValue={message}
       onMessageChange={onMessageChange}
       targetLabel={targetLabel}
-      note={TERMINAL_SCHEDULE_NOTE}
+      note={askNote}
       error={error}
       busy={busy}
       onSchedule={submit}

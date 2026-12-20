@@ -14,6 +14,11 @@ import { ComposerHint, ComposerShell, type HintItem } from "./ComposerShell";
 import { ModelSwitch, type ModelAction } from "./ModelSwitch";
 import { SendStopControls } from "./SendStopControls";
 import { sendStopState } from "./sendStopModel";
+import { PermissionChip } from "@/components/permissions/PermissionChip";
+import { useSessionPermissions } from "@/components/permissions/useSessionPermissions";
+import { inheritOptionProps } from "@/components/permissions/permissionLabels";
+import { usePermissionsStore } from "@/store/permissionsStore";
+import { useServerStore } from "@/hooks/useServerStore";
 import { ScheduleSendPopover } from "./ScheduleSendPopover";
 import { SkillEditor, useSoftKeyboardVisible, type SkillEditorHandle } from "./SkillEditor";
 import { useMentionConfig } from "@/components/mentions/useMentionConfig";
@@ -192,6 +197,15 @@ export function Composer({
     return () => window.removeEventListener(COMPOSER_DRAFT_EXTERNAL_EVENT, onExternal);
   }, [sessionId]);
 
+  const sessionPermissions = useSessionPermissions(api, sessionId);
+  const globalDefault = usePermissionsStore((s) => s.globalDefault);
+  const sessionWorktree = useServerStore((s) => {
+    const sess = s.sessions.find((x) => x.id === sessionId);
+    return sess?.worktreeId ? s.worktrees.find((w) => w.id === sess.worktreeId) : undefined;
+  });
+  const inheritProps = inheritOptionProps(sessionWorktree, globalDefault);
+  const hasPendingApproval = (sessionPermissions?.pending.length ?? 0) > 0;
+
   const hasAnyContent = hasContent || readyAttachments.length > 0 || hasReview;
   const sendStop = sendStopState({
     busy: !!busy,
@@ -206,6 +220,7 @@ export function Composer({
     disabled: !!disabled,
     sendBlockedReason,
     accountLimited,
+    hasPendingApproval,
   });
   const canSend = sendStop.send.enabled;
 
@@ -387,6 +402,26 @@ export function Composer({
               started as {startedAsMode}
             </span>
           ) : null}
+          {sessionPermissions && typeof api.patchSessionPermissions === "function" ? (
+            <PermissionChip
+              effectiveLevel={sessionPermissions.effective.level}
+              permissionChoice={sessionPermissions.permissionChoice}
+              cannotAskReason={sessionPermissions.cannotAskReason}
+              askCaveat={sessionPermissions.askCaveat}
+              allowedKinds={sessionPermissions.allowedKinds}
+              inheritLabel={inheritProps.inheritLabel}
+              inheritDetail={inheritProps.inheritDetail}
+              turnRunning={!!busy}
+              onSelectChoice={async (choice) => {
+                const snap = await api.patchSessionPermissions(sessionId, choice);
+                usePermissionsStore.getState().applySnapshot(snap);
+              }}
+              onRevokeKind={async (kind) => {
+                const snap = await api.deleteSessionAllowedKind(sessionId, kind);
+                usePermissionsStore.getState().applySnapshot(snap);
+              }}
+            />
+          ) : null}
         </>
       }
       toolbarEnd={
@@ -415,6 +450,9 @@ export function Composer({
                 anchorRef={scheduleAnchorRef}
                 error={scheduleError}
                 busy={sending}
+                {...(sessionPermissions?.effective.level === "ask" && !sessionPermissions.cannotAskReason
+                  ? { note: "This agent asks before commands. If you're away when it runs, it will wait for you." }
+                  : {})}
                 {...(hasReview ? { commentChip: <ReviewChip review={review} /> } : {})}
                 onSchedule={(fireAt) => void handleSchedule(fireAt)}
                 onClose={() => {

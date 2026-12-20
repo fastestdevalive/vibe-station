@@ -22,6 +22,7 @@ import { restrictToHorizontalAxis } from "@dnd-kit/modifiers";
 import type { ApiInstance } from "@/api";
 import type { Channel, Session } from "@/api/types";
 import { sessionLabel, draftLabel } from "@/lib/sessionLabel";
+import { isNeedsApproval } from "@/lib/worktreeStatus";
 import { compareTabOrder, isProjectTabAgent, listPredecessors, pickWorktreeAgent, resolveSupersededChain } from "@/lib/sessionVisibility";
 import { ModeIcon } from "@/components/agent/ModeIcon";
 import { useModeIcon, useModesStore } from "@/store/modesStore";
@@ -35,6 +36,7 @@ import { usePaneDialogs } from "@/hooks/usePaneDialogs";
 import { useDragClickGuard } from "@/hooks/useDragClickGuard";
 import { NewTerminalDialog } from "@/components/dialogs/NewTerminalDialog";
 import { ConfirmDialog } from "@/components/dialogs/ConfirmDialog";
+import { StatusDot } from "@/components/layout/StatusDot";
 import { PaneTools } from "@/components/layout/PaneTools";
 import { createProjectDirectDraft } from "@/lib/projectDraft";
 import { ActionsHost } from "@/components/layout/TopActionsSlot";
@@ -156,6 +158,7 @@ export function TabsStrip({ api, worktreeId, kind, scope = "worktree" }: TabsStr
   const setActiveSession = useWorkspaceStore((s) =>
     isAgent ? s.setActiveSession : s.setActiveTerminalSession,
   );
+  const sessionStates = useWorkspaceStore((s) => s.sessionStates);
   const toggleTerminalDock = useWorkspaceStore((s) => s.toggleTerminalDock);
   const closeTerminalDock = useWorkspaceStore((s) => s.closeTerminalDock);
   /** This context's terminal dock is open. The dock's content stays mounted
@@ -850,6 +853,9 @@ export function TabsStrip({ api, worktreeId, kind, scope = "worktree" }: TabsStr
                           />
                         ) : (
                           <>
+                            {!active && isNeedsApproval(sessionStates[s.id] ?? s.state, s.pendingApprovals, s.stateReason) ? (
+                              <StatusDot status="needs_approval" pr={null} />
+                            ) : null}
                             {isAgent ? (
                               <AgentTabIcon
                                 modeId={sessionModeId(s)}

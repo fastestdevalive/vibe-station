@@ -333,4 +333,19 @@ describe("WorktreeCard", () => {
     const { container } = renderCard(cardOf([sess("t", { channel: "tmux" })]));
     expect(container.querySelector(".wcard__agent--tty")).not.toBeNull();
   });
+
+  it("E4 — a row waiting on approval: red dot, shield before the time, word in the tooltip; band says Needs approval", () => {
+    const { container } = renderCard(
+      cardOf([sess("a", { name: "Alpha", isMain: true, state: "working", pendingApprovals: 1, channel: "tmux" })]),
+    );
+    const row = container.querySelector("button.wcard__row") as HTMLElement;
+    expect(row.getAttribute("data-needs-approval")).toBe("true");
+    expect(row.getAttribute("title")).toBe("Alpha · Needs approval");
+    expect(row.querySelector(".wcard__appr")?.nextElementSibling).toHaveClass("wcard__time");
+    expect(row.lastElementChild?.matches("time.wcard__time")).toBe(true);
+    // Terminal main agent: no tool band normally, but an approval forces it.
+    const act = container.querySelector(".wcard > .acard__band .acard__act") as HTMLElement;
+    expect(act.querySelector(".acard__act-ico--approval")).not.toBeNull();
+    expect(act.textContent).toBe("Needs approval");
+  });
 });

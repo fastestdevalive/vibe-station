@@ -1,6 +1,8 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ApiInstance } from "@/api";
 import type { Session } from "@/api/types";
+import { apiErrorText } from "@/lib/apiErrorText";
+import { usePermissionsStore } from "@/store/permissionsStore";
 import { useSessionReset } from "@/hooks/useSessionReset";
 import { usePaneDialogs } from "@/hooks/usePaneDialogs";
 import { useServerStore } from "@/hooks/useServerStore";
@@ -30,6 +32,8 @@ interface PaneDialogHostProps {
 export function PaneDialogHost({ api, sessionId, session }: PaneDialogHostProps) {
   const { run } = useSessionReset(api);
   const rootRef = useRef<HTMLDivElement>(null);
+  const [autoApproving, setAutoApproving] = useState(false);
+  const [autoApproveError, setAutoApproveError] = useState<string | null>(null);
 
   const dialog = usePaneDialogs((s) => (sessionId ? s.dialogs[sessionId] : undefined));
   const busy = usePaneDialogs((s) => (sessionId ? s.busy[sessionId] : undefined));
@@ -133,35 +137,74 @@ export function PaneDialogHost({ api, sessionId, session }: PaneDialogHostProps)
               type="button"
               className="icon-btn"
               aria-label="Close dialog"
-              onClick={() => usePaneDialogs.getState().clearNotice(sessionId)}
+              onClick={() => {
+                setAutoApproveError(null);
+                usePaneDialogs.getState().clearNotice(sessionId);
+              }}
             >
               ×
             </button>
           </div>
           <div className="pane-dialog-card__body">
             <p className="fresh-dialog__subtitle">{notice.text}</p>
+            {autoApproveError ? (
+              <p className="fresh-dialog__subtitle" role="alert" style={{ color: "var(--fg-danger)" }}>
+                {autoApproveError}
+              </p>
+            ) : null}
           </div>
           <div className="pane-dialog-card__footer">
-            <button
-              type="button"
-              className="fresh-dialog__btn"
-              onClick={() => run(sessionId, { ...notice.options, carryOver: "transcript" })}
-            >
-              {noticeIsSwitch ? "Switch with Transcript" : "Start fresh with Transcript"}
-            </button>
-            {noticeIsSwitch ? null : (
+            {notice.kind === "ask_unsupported" ? (
               <button
                 type="button"
                 className="fresh-dialog__btn"
-                onClick={() => run(sessionId, { ...notice.options, carryOver: "none" })}
+                disabled={autoApproving}
+                onClick={() => {
+                  setAutoApproveError(null);
+                  setAutoApproving(true);
+                  void api
+                    .patchSessionPermissions(sessionId, "auto_approve")
+                    .then((snap) => {
+                      usePermissionsStore.getState().applySnapshot(snap);
+                      run(sessionId, notice.options);
+                    })
+                    .catch((err) => {
+                      setAutoApproveError(apiErrorText(err, "Couldn't update permissions."));
+                    })
+                    .finally(() => {
+                      setAutoApproving(false);
+                    });
+                }}
               >
-                Start fresh with Nothing
+                {autoApproving ? "Updating…" : "Auto-approve this agent"}
               </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className="fresh-dialog__btn"
+                  onClick={() => run(sessionId, { ...notice.options, carryOver: "transcript" })}
+                >
+                  {noticeIsSwitch ? "Switch with Transcript" : "Start fresh with Transcript"}
+                </button>
+                {noticeIsSwitch ? null : (
+                  <button
+                    type="button"
+                    className="fresh-dialog__btn"
+                    onClick={() => run(sessionId, { ...notice.options, carryOver: "none" })}
+                  >
+                    Start fresh with Nothing
+                  </button>
+                )}
+              </>
             )}
             <button
               type="button"
               className="fresh-dialog__btn"
-              onClick={() => usePaneDialogs.getState().clearNotice(sessionId)}
+              onClick={() => {
+                setAutoApproveError(null);
+                usePaneDialogs.getState().clearNotice(sessionId);
+              }}
             >
               Dismiss
             </button>

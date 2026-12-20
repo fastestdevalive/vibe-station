@@ -4,6 +4,7 @@ import { motion } from "framer-motion";
 import type { ApiInstance } from "@/api";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { ModesSetting } from "./ModesSetting";
+import { PermissionsSetting } from "./PermissionsSetting";
 import { AppearanceSetting } from "./AppearanceSetting";
 import { BackgroundSetting } from "./BackgroundSetting";
 import { MarkdownStyleSetting } from "./MarkdownStyleSetting";
@@ -38,6 +39,7 @@ export function SettingsPanel({ api }: SettingsPanelProps) {
 
   const sections: Section[] = [
     { id: "modes", label: L["modes"]!, content: <ModesSetting api={api} /> },
+    { id: "permissions", label: L["permissions"]!, content: <PermissionsSetting api={api} /> },
     { id: "appearance", label: L["appearance"]!, content: <AppearanceSetting /> },
     { id: "background", label: L["background"]!, content: <BackgroundSetting /> },
     { id: "markdown", label: L["markdown"]!, content: <MarkdownStyleSetting /> },

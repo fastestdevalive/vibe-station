@@ -111,6 +111,15 @@ export function useSessionReset(
             });
             return;
           }
+          if (err instanceof ApiError && err.code === "PERMISSION_ASK_UNSUPPORTED") {
+            usePaneDialogs.getState().setNotice({
+              sessionId,
+              kind: "ask_unsupported",
+              text: resetErrorText(err),
+              options: { ...opts, carryOver },
+            });
+            return;
+          }
           if (isFallbackError(err)) {
             usePaneDialogs.getState().setNotice({
               sessionId,

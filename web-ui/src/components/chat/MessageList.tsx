@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { useVirtualizer, defaultRangeExtractor, type Virtualizer } from "@tanstack/react-virtual";
 import type { ApiInstance } from "@/api";
 import type { Command, FileScope, NormalizedEvent, ReviewRecord } from "@/api/types";
+import { PermissionOutcomeLine } from "@/components/permissions/PermissionOutcomeLine";
 import type { PendingTurn } from "@/hooks/useChat";
 import type { RenderItem } from "./renderItem";
 import { TextMessage } from "./TextMessage";
@@ -370,9 +371,15 @@ export function groupEvents(events: NormalizedEvent[], seqIndex?: Map<number, st
         // "Thought for Xs" + a fresh "Thinking…" with nothing rendered in
         // between to explain why — a real status (or any other event kind)
         // still closes the group as before.
-        if (ev.text && !isBenignRateLimit(ev.text)) {
+        if ((ev.text && !isBenignRateLimit(ev.text)) || ev.permission) {
           closeOpenThinking(ev.turnId, ev.ts);
-          items.push({ type: "status", id: ev.id, text: ev.text, ts: ev.ts });
+          items.push({
+            type: "status",
+            id: ev.id,
+            text: ev.text ?? "",
+            ...(ev.permission ? { permission: ev.permission } : {}),
+            ts: ev.ts,
+          });
         }
         break;
       case "mode_update":
@@ -1918,6 +1925,9 @@ export function MessageList({
       case "error":
         return <ErrorCard text={item.text} onRetry={onRetry} />;
       case "status":
+        if (item.permission) {
+          return <PermissionOutcomeLine outcome={item.permission} />;
+        }
         return (
           <div className="chat-status-note" role="note">
             {item.text}

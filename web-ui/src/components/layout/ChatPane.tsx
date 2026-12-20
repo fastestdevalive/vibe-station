@@ -15,6 +15,8 @@ import { useTranscriptOutline } from "@/hooks/useTranscriptOutline";
 import { useOutlineWindows } from "@/hooks/useOutlineWindows";
 import { QueuedTray, type QueuedTrayRow } from "@/components/chat/QueuedTray";
 import { Composer } from "@/components/chat/Composer";
+import { ApprovalCard } from "@/components/permissions/ApprovalCard";
+import { useSessionPermissions } from "@/components/permissions/useSessionPermissions";
 import { RescheduleHost, type EditingScheduled } from "@/components/schedule/RescheduleHost";
 import { ScheduleStrip } from "@/components/schedule/ScheduleStrip";
 import { useScheduledSends } from "@/components/schedule/useScheduledSends";
@@ -260,6 +262,10 @@ export function ChatPane({ api, session, visible, focusOnMount = true }: ChatPan
     const s = meta?.turnState;
     return s === "thinking" || s === "responding" || s === "tool";
   }, [meta]);
+
+  const sessionPermissions = useSessionPermissions(api, sessionId ?? undefined);
+  const hasPendingApproval =
+    (session?.pendingApprovals ?? 0) > 0 || (sessionPermissions?.pending.length ?? 0) > 0;
 
   // Display-facing turn state, debounced (trailing ~250ms): the daemon
   // recomputes turnState per raw event, so it can oscillate thinking→tool→
@@ -697,9 +703,12 @@ export function ChatPane({ api, session, visible, focusOnMount = true }: ChatPan
   // Publish this pane's busy shape for the FreshDialog busy block (Decision 8).
   useEffect(() => {
     if (!sessionId) return undefined;
-    usePaneDialogs.getState().setBusy(sessionId, { busy: turnActive, queued: trayRows.length });
+    usePaneDialogs.getState().setBusy(sessionId, {
+      busy: turnActive || hasPendingApproval,
+      queued: trayRows.length,
+    });
     return () => usePaneDialogs.getState().clearBusy(sessionId);
-  }, [sessionId, turnActive, trayRows.length]);
+  }, [sessionId, turnActive, hasPendingApproval, trayRows.length]);
 
   // A held-open reset (summary wait / explicit wait) disables the composer and
   // shows the cancellable bar (Decision 9).
@@ -1004,6 +1013,13 @@ export function ChatPane({ api, session, visible, focusOnMount = true }: ChatPan
               </div>
             ) : null}
             <ResetPendingBar api={api} sessionId={sessionId} />
+            {sessionPermissions?.pending.length ? (
+              <ApprovalCard
+                api={api}
+                sessionId={sessionId}
+                pending={sessionPermissions.pending}
+              />
+            ) : null}
             <Composer
             key={`${sessionId}:${composerKey}`}
             api={api}
@@ -1055,6 +1071,7 @@ export function ChatPane({ api, session, visible, focusOnMount = true }: ChatPan
                   hasMentions: toWire(message).mentions.length > 0,
                   hasReview: !!reviewIds?.length,
                   queuedCount: meta?.queueDepth ?? 0,
+                  hasPendingApproval,
                 });
               const requestSessionId = sessionId;
               // A turn carrying comments always queues: the card shows "N review comments · M files · queued".

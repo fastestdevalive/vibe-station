@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, Folder, GitBranch, Lock, Play } from "lucide-react";
+import { AlertTriangle, ChevronDown, Folder, GitBranch, Lock, Play } from "lucide-react";
 import { useLocation, useNavigate } from "react-router-dom";
 import type { ApiInstance } from "@/api";
 import type { DraftAttachment } from "@/hooks/useAttachmentDrafts";
-import type { CreateWorktreeBody, DraftConfig, Mode, Project, Session, Settings, SupportedCli, Worktree } from "@/api/types";
+import type { CreateWorktreeBody, DraftConfig, Mode, PermissionChoice, Project, Session, Settings, SupportedCli, Worktree } from "@/api/types";
+import { PermissionChip } from "@/components/permissions/PermissionChip";
+import { inheritOptionProps } from "@/components/permissions/permissionLabels";
+import { usePermissionsStore } from "@/store/permissionsStore";
 import { ApiError, ReviewApiError, isAccountError } from "@/api/errors";
 import { ReviewAttachButton, ReviewChip } from "@/components/comments/ReviewAttachButton";
 import { reviewErrorText } from "@/components/comments/reviewActions";
@@ -208,6 +211,9 @@ function DraftComposerInner({
   // Account pick: `""` = untouched (server applies parent > CLI default > System);
   // only an explicit pick is sent. Reset when the mode moves to another CLI.
   const [accountId, setAccountId] = useState(initialConfig?.accountId ?? "");
+  const [permissionChoice, setPermissionChoice] = useState<PermissionChoice>(
+    initialConfig?.permissionChoice ?? "inherit",
+  );
   // The account the server refused as signed out; blocks Start while it is the displayed one and still signed out.
   const [blockedAccountId, setBlockedAccountId] = useState<string | null>(null);
   // Terminal always means tmux now — the plain-pty option is gone from the UI.
@@ -415,6 +421,49 @@ function DraftComposerInner({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedCli, clis, jsonSupported]);
 
+  const globalPermDefault = usePermissionsStore((s) => s.globalDefault);
+  const draftPermissionInfo = useMemo(() => {
+    const targetWtId =
+      entryPoint === "tab"
+        ? session?.worktreeId
+        : (entryPoint === "worktree" || ((entryPoint === "global" || entryPoint === "direct") && useWorktree)) &&
+            worktreeChoice === "existing"
+          ? existingWorktreeId
+          : undefined;
+    const targetWt = targetWtId ? worktrees.find((w) => w.id === targetWtId) : undefined;
+    const wtChoice = targetWt?.permissionChoice ?? "inherit";
+    const inheritedLevel = wtChoice !== "inherit" ? wtChoice : globalPermDefault;
+    const effectiveLevel = permissionChoice !== "inherit" ? permissionChoice : inheritedLevel;
+    const selectedCap = selectedCli ? clis.find((c) => c.id === selectedCli) : undefined;
+    const unsupportedReason = isJson ? selectedCap?.askUnsupportedJson : selectedCap?.askUnsupportedTmux;
+    const hasAskConflict = effectiveLevel === "ask" && Boolean(unsupportedReason);
+    const canUseTerminalFix = isJson && !selectedCap?.askUnsupportedTmux;
+    const askCaveat = unsupportedReason
+      ? null
+      : ((isJson ? selectedCap?.askCaveatJson : selectedCap?.askCaveatTmux) ?? null);
+    return {
+      askCaveat,
+      targetWt,
+      inheritedLevel,
+      effectiveLevel,
+      unsupportedReason,
+      hasAskConflict,
+      canUseTerminalFix,
+    };
+  }, [
+    entryPoint,
+    session?.worktreeId,
+    useWorktree,
+    worktreeChoice,
+    existingWorktreeId,
+    worktrees,
+    globalPermDefault,
+    permissionChoice,
+    selectedCli,
+    clis,
+    isJson,
+  ]);
+
   // ── Build the current DraftConfig. ────────────────────────────────────────
   const currentConfig = useMemo<DraftConfig>(() => {
     const base: DraftConfig = {
@@ -424,6 +473,7 @@ function DraftComposerInner({
       channelExplicit: channelTouchedRef.current,
     };
     if (accountExplicit) base.accountId = accountId;
+    if (permissionChoice !== "inherit") base.permissionChoice = permissionChoice;
     if (entryPoint === "worktree") {
       base.worktreeChoice = worktreeChoice;
       if (worktreeChoice === "existing") {
@@ -460,7 +510,7 @@ function DraftComposerInner({
       }
     }
     return base;
-  }, [entryPoint, modeId, isJson, worktreeChoice, existingWorktreeId, branch, baseBranch, useWorktree, accountExplicit, accountId]);
+  }, [entryPoint, modeId, isJson, worktreeChoice, existingWorktreeId, branch, baseBranch, useWorktree, accountExplicit, accountId, permissionChoice]);
 
   // Keep the unmount flush's source of truth in sync with the live values.
   useEffect(() => {
@@ -815,6 +865,7 @@ function DraftComposerInner({
           // pick travels; an untouched draft lets the server apply its own
           // default (parent > CLI default > System).
           ...(accountExplicit ? { accountId } : {}),
+          ...(permissionChoice !== "inherit" ? { permissionChoice } : {}),
         };
         try {
           const wt = await api.createWorktree(payload);
@@ -840,6 +891,7 @@ function DraftComposerInner({
           channel: currentConfig.channel,
           skipAutoTurn: true,
           ...(accountExplicit ? { accountId } : {}),
+          ...(permissionChoice !== "inherit" ? { permissionChoice } : {}),
         });
         const sessionId = sess.id;
         // Same as the worktree branch: register the direct session before
@@ -1431,10 +1483,44 @@ function DraftComposerInner({
                   onRemoveAttachment={(id) => setFiles((prev) => prev.filter((_, i) => stagedId(i) !== id))}
                   onFocusEditor={() => editorRef.current?.focus()}
                   error={
-                    attachmentNotice || review.error ? (
+                    attachmentNotice || review.error || draftPermissionInfo.hasAskConflict ? (
                       <>
                         {attachmentNotice}
                         {review.error ? <span role="alert">{review.error}</span> : null}
+                        {draftPermissionInfo.hasAskConflict ? (
+                          <div className="perm-conflict" role="alert">
+                            <span style={{ display: "flex", gap: 8, alignItems: "flex-start" }}>
+                              <AlertTriangle size={14} aria-hidden="true" style={{ color: "var(--fg-warning)", flex: "none", marginTop: 2 }} />
+                              <span>
+                                <strong style={{ fontWeight: 500, color: "var(--fg-warning)" }}>
+                                  {draftPermissionInfo.unsupportedReason}
+                                </strong>{" "}
+                                Pick one:
+                              </span>
+                            </span>
+                            <div className="perm-conflict__actions">
+                              {draftPermissionInfo.canUseTerminalFix ? (
+                                <button
+                                  type="button"
+                                  className="btn"
+                                  onClick={() => {
+                                    channelTouchedRef.current = true;
+                                    setChannel("terminal");
+                                  }}
+                                >
+                                  Use Terminal
+                                </button>
+                              ) : null}
+                              <button
+                                type="button"
+                                className="btn"
+                                onClick={() => setPermissionChoice("auto_approve")}
+                              >
+                                Auto-approve this agent
+                              </button>
+                            </div>
+                          </div>
+                        ) : null}
                       </>
                     ) : undefined
                   }
@@ -1479,6 +1565,16 @@ function DraftComposerInner({
                         onNewMode={() => setNewModeOpen(true)}
                       />
                       {selectedCli ? (
+                        <PermissionChip
+                          effectiveLevel={draftPermissionInfo.effectiveLevel}
+                          permissionChoice={permissionChoice}
+                          askCaveat={draftPermissionInfo.askCaveat}
+                          {...inheritOptionProps(draftPermissionInfo.targetWt, globalPermDefault)}
+                          warnHighlight={draftPermissionInfo.hasAskConflict}
+                          onSelectChoice={(c) => setPermissionChoice(c)}
+                        />
+                      ) : null}
+                      {selectedCli ? (
                         <AccountPicker
                           cli={selectedCli}
                           value={displayAccountId}
@@ -1495,7 +1591,14 @@ function DraftComposerInner({
                         type="button"
                         className="btn btn--primary chat-composer__send"
                         onClick={() => void handleStart()}
-                        disabled={submitting || (!prompt.trim() && !hasReview) || accountBlocked || newNameError !== null || branchError !== null}
+                        disabled={
+                          submitting ||
+                          (!prompt.trim() && !hasReview) ||
+                          accountBlocked ||
+                          newNameError !== null ||
+                          branchError !== null ||
+                          draftPermissionInfo.hasAskConflict
+                        }
                         aria-label="Start agent"
                       >
                         {/* 13px: the chat Send's icon size, so the button is the same size (M3). */}
