@@ -762,3 +762,29 @@ async fn open_downloaded_403_for_remote_browser() {
     assert_eq!(resp.status(), StatusCode::FORBIDDEN);
     assert_eq!(json(resp).await["error"], "not_on_host");
 }
+
+/// `?force=true` is optional: a bare POST and a forced one both reach the
+/// service (here: nothing to install -> 422 `no_asset`), for both scopes.
+#[tokio::test]
+async fn install_accepts_optional_force_query() {
+    let tmp = tempdir().unwrap();
+    let auth = AuthState::new("secret", 0);
+    let cli = mint_token(TokenScope::Cli, &auth, None);
+    let mobile = mint_token(TokenScope::Mobile, &auth, None);
+    let svc = mock_service(tmp.path());
+    svc.set_detected_for_tests(InstallMethod::Dmg, vec![target(InstallMethod::Dmg, false)]);
+    let router = build_app(opts(tmp.path(), Some(auth), svc));
+    for (uri, tok) in [
+        ("/api/update/install", &cli),
+        ("/api/update/install?force=true", &cli),
+        ("/api/update/install?force=true", &mobile),
+    ] {
+        let resp = router
+            .clone()
+            .oneshot(remote("POST", uri, tok, "{}"))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY, "{uri}");
+        assert_eq!(json(resp).await["error"], "no_asset");
+    }
+}

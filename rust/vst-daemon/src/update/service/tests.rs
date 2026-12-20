@@ -436,3 +436,134 @@ fn package_download_only_predicate() {
     s.set_detected_for_tests(InstallMethod::Deb, vec![target(InstallMethod::Deb, false)]);
     assert!(s.package_download_only());
 }
+
+// ---- reuse of a verified download / unskip on install ------------------
+
+/// A service with a saved, recorded, verified package for 1.2.3 and detection
+/// pinned to that package kind. `None` when this platform has no package asset.
+fn service_with_saved_package(dir: &Path) -> Option<(Arc<UpdateService>, DownloadedFile)> {
+    use crate::update::install::download::hex;
+    use crate::update::platform::{assets_for, platform_key};
+    use crate::update::state::SeenAsset;
+    use vst_types::rest::update::DownloadKind;
+
+    let pa = assets_for(platform_key());
+    let (name, method, kind, ext) = match (pa.dmg, pa.deb) {
+        (Some(n), _) => (n, InstallMethod::Dmg, DownloadKind::Dmg, "dmg"),
+        (None, Some(n)) => (n, InstallMethod::Deb, DownloadKind::Deb, "deb"),
+        _ => return None,
+    };
+    let s = UpdateService::for_tests(dir);
+    let folder = crate::update::install::save::downloads_dir(&s.env.home(), dir);
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join(format!("vibe-station-1.2.3-x.{ext}"));
+    let body = b"package-bytes";
+    std::fs::write(&file, body).unwrap();
+    let d = DownloadedFile {
+        version: "1.2.3".into(),
+        kind,
+        path: file.to_string_lossy().into_owned(),
+        sha256: hex(ring::digest::digest(&ring::digest::SHA256, body).as_ref()),
+        size: body.len() as u64,
+    };
+    {
+        let mut st = s.state.lock().unwrap();
+        let mut l = latest("1.2.3");
+        l.assets = vec![SeenAsset {
+            name: name.into(),
+            url: "http://127.0.0.1:9/pkg".into(),
+            size: 1,
+        }];
+        st.latest_seen = Some(l);
+        st.last_download = Some(d.clone());
+        st.skipped_versions = vec!["1.2.3".into(), "0.9.0".into()];
+    }
+    s.set_detected_for_tests(method.clone(), vec![target(method, false)]);
+    Some((s, d))
+}
+
+/// Wait (bounded) until the background install finished with a result or an error.
+async fn wait_install_done(s: &Arc<UpdateService>) {
+    for _ in 0..100 {
+        {
+            let rt = s.rt.lock().unwrap();
+            let st = s.state.lock().unwrap();
+            if rt.install.is_none() && (rt.last_result.is_some() || st.last_error.is_some()) {
+                return;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("install did not finish");
+}
+
+fn files_in(s: &UpdateService, dir: &Path) -> usize {
+    let folder = crate::update::install::save::downloads_dir(&s.env.home(), dir);
+    std::fs::read_dir(folder).unwrap().flatten().count()
+}
+
+#[tokio::test]
+async fn full_install_reuses_verified_download_and_unskips() {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some((s, d)) = service_with_saved_package(tmp.path()) else {
+        return;
+    };
+    s.start_install_with(StartedBy::Ui, InstallScope::Full, false)
+        .unwrap();
+    // The offered version is un-skipped at once; other skips stay.
+    assert_eq!(s.state.lock().unwrap().skipped_versions, vec!["0.9.0"]);
+    wait_install_done(&s).await;
+    let snap = s.snapshot();
+    assert!(snap.last_error.is_none(), "{:?}", snap.last_error);
+    assert_eq!(
+        snap.downloaded,
+        Some(d.clone()),
+        "stays in the manual state"
+    );
+    assert_eq!(snap.last_result.unwrap().downloaded, Some(d));
+    assert_eq!(files_in(&s, tmp.path()), 1, "no second copy");
+}
+
+#[tokio::test]
+async fn forced_install_does_not_reuse() {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some((s, d)) = service_with_saved_package(tmp.path()) else {
+        return;
+    };
+    s.start_install_with(StartedBy::Ui, InstallScope::Full, true)
+        .unwrap();
+    wait_install_done(&s).await;
+    // Reuse would have succeeded; a forced run tries the (unreachable) host instead.
+    assert!(s.snapshot().last_error.is_some());
+    assert_eq!(s.snapshot().downloaded, Some(d), "saved file untouched");
+}
+
+#[tokio::test]
+async fn package_only_install_ignores_force() {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some((s, d)) = service_with_saved_package(tmp.path()) else {
+        return;
+    };
+    s.start_install_with(StartedBy::Ui, InstallScope::PackagesOnly, true)
+        .unwrap();
+    wait_install_done(&s).await;
+    assert!(s.snapshot().last_error.is_none());
+    assert_eq!(s.snapshot().last_result.unwrap().downloaded, Some(d));
+}
+
+#[tokio::test]
+async fn tampered_download_is_not_reused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some((s, d)) = service_with_saved_package(tmp.path()) else {
+        return;
+    };
+    std::fs::write(&d.path, b"tampered").unwrap();
+    assert!(s.verified_download().await.is_none());
+    s.start_install_with(StartedBy::Ui, InstallScope::Full, false)
+        .unwrap();
+    wait_install_done(&s).await;
+    assert!(
+        s.snapshot().last_error.is_some(),
+        "fell through to a download"
+    );
+}
