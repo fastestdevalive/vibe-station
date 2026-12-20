@@ -169,16 +169,21 @@ impl UpdateService {
     /// fallback holding `.update.lock`) is already running; any other `Err`
     /// means nothing to install.
     pub fn start_install(self: &Arc<Self>, by: StartedBy) -> Result<UpdateStatus, UpdateError> {
-        self.start_install_with(by, InstallScope::Full)
+        self.start_install_with(by, InstallScope::Full, false)
     }
 
-    /// [`Self::start_install`] limited to `scope`.
+    /// [`Self::start_install`] limited to `scope`. A still-verified saved
+    /// package is reused unless `force_download` (never honoured for a
+    /// package-only install, so repeated phone taps cannot fill the folder).
+    /// Installing the offered version also un-skips it.
     pub fn start_install_with(
         self: &Arc<Self>,
         by: StartedBy,
         scope: InstallScope,
+        force_download: bool,
     ) -> Result<UpdateStatus, UpdateError> {
-        self.install_ctx()?; // fail fast: nothing to install
+        let ctx = self.install_ctx()?; // fail fast: nothing to install
+        let force_download = force_download && scope == InstallScope::Full;
         let cancel = Arc::new(CancelToken::new());
         let lock = {
             let mut rt = self.rt.lock().unwrap();
@@ -207,12 +212,16 @@ impl UpdateService {
             let mut s = self.state.lock().unwrap();
             s.last_error = None;
             s.rolled_back = None;
+            s.skipped_versions.retain(|v| *v != ctx.latest);
             self.persist(&s);
         }
         let snap = self.snapshot();
         self.publish(PublishKind::Progress, &snap);
         let this = self.clone();
-        tokio::spawn(async move { this.drive_install(by, scope, cancel, lock).await });
+        tokio::spawn(async move {
+            this.drive_install(by, scope, force_download, cancel, lock)
+                .await
+        });
         Ok(snap)
     }
 
@@ -220,6 +229,7 @@ impl UpdateService {
         self: Arc<Self>,
         by: StartedBy,
         scope: InstallScope,
+        force_download: bool,
         cancel: Arc<CancelToken>,
         lock: File,
     ) {
@@ -228,6 +238,10 @@ impl UpdateService {
             Ok(mut ctx) => {
                 if scope == InstallScope::PackagesOnly {
                     ctx.targets.retain(|t| is_package(&t.method));
+                }
+                // After redetect, before run_install: a changed/missing file
+                // fails verify and falls through to a normal download.
+                if !force_download {
                     ctx.reuse_download = self.verified_download().await;
                 }
                 let this = self.clone();
@@ -366,7 +380,9 @@ impl UpdateService {
     }
 
     /// The recorded download, if it still passes [`opener::verify`].
-    async fn verified_download(&self) -> Option<vst_types::rest::update::DownloadedFile> {
+    pub(super) async fn verified_download(
+        &self,
+    ) -> Option<vst_types::rest::update::DownloadedFile> {
         self.verify_recorded().await.ok().map(|(rec, _)| rec)
     }
 
