@@ -121,6 +121,14 @@ const CAPABILITIES: Record<string, MockAccountCapabilities> = {
       "agy keeps its login under the whole home directory; a separate login would hide your ssh and git setup from the agent, so multiple agy accounts are not supported yet.",
     accountLink: null,
   },
+  muse: {
+    // Mirrors the daemon's muse plugin: System login only (Decision 7).
+    supportsAccounts: false,
+    accountSwitch: "none",
+    accountsNote:
+      "Muse Code runs under the System login only; named accounts are not supported for this CLI.",
+    accountLink: null,
+  },
 };
 
 /** Capabilities for a CLI id; unknown ids support nothing (fixture data only). */

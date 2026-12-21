@@ -26,7 +26,7 @@ chown -R vst:vst /home/vst/.vibe-station /home/vst/projects
 # absent or empty mount (Docker turns a missing bind source into an empty dir)
 # leaves the image's pinned copy in place instead of a broken command.
 hb=/opt/host-bins
-for cli in opencode agy; do
+for cli in opencode agy muse; do
   if [ -f "$hb/$cli" ]; then
     ln -sf "$hb/$cli" "/usr/local/bin/$cli"
     echo "$cli: using host binary ($hb/$cli)"
@@ -231,6 +231,14 @@ seed_writable_home /seed/pi-agent /home/vst/.pi/agent "sessions bin"
 # dies with EACCES on `mkdir ~/.omp/run`.
 mkdir -p /home/vst/.omp && chown vst:vst /home/vst/.omp
 seed_writable_home /seed/omp-agent /home/vst/.omp/agent "sessions cache terminal-sessions custom-session-files predict blobs logs reports"
+
+# muse — `~/.config/muse/auth.json` holds the Meta subscription login (NOT an
+# API key; the launcher reads it or MUSE_AUTH_PATH). Settings/trust are kept in
+# full (tiny, 16K). `~/.local/share/muse` holds sessions/runtime/sockets —
+# bulk host history, fresh in-sandbox dirs suffice. Both persistent so an
+# in-sandbox login survives --force-recreate.
+seed_persistent_home /seed/muse-config /home/vst/.config/muse /home/vst/.vibe-station/cli-home/muse-config ""
+seed_persistent_home /seed/muse-data /home/vst/.local/share/muse /home/vst/.vibe-station/cli-home/muse-data "sessions runtime local-tracing session-index.db session-index.db-shm session-index.db-wal serve-exit.jsonl tui-history.jsonl tui-history.jsonl.lock .fork-staging"
 
 # codex and pi keep conversation history under ~/.codex and ~/.pi, which are
 # re-seeded from scratch whenever the container is recreated. Keep the history in

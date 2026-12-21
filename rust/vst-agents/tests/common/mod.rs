@@ -115,6 +115,8 @@ pub fn wt_launch(project_id: &str, session: SessionRecord, cwd: &str) -> LaunchC
         session,
         daemon_port: 7421,
         model: None,
+        effort: None,
+        contributor_mode: None,
         account_dir: None,
     }
 }
@@ -127,6 +129,8 @@ pub fn proj_launch(project_id: &str, session: SessionRecord, cwd: &str) -> Launc
         session,
         daemon_port: 7421,
         model: None,
+        effort: None,
+        contributor_mode: None,
         account_dir: None,
     }
 }
@@ -173,6 +177,8 @@ pub fn seeded_session(
             daemon_port: 0,
             cli: vst_types::NormalizedEventProvider::Claude,
             model: None,
+            effort: None,
+            contributor_mode: None,
             mode_id: None,
             mode_name: None,
             store_handle: store_handle.clone(),

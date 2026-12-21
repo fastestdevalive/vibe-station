@@ -1064,6 +1064,8 @@ async fn json_to_tmux_switch_leaves_a_live_painted_pane() {
             context: String::new(),
             created_at: "2026-09-15T00:00:00Z".to_string(),
             model: None,
+            effort: None,
+            contributor_mode: None,
             icon: None,
         }])
         .unwrap(),

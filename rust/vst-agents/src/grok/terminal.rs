@@ -153,6 +153,8 @@ mod tests {
             },
             daemon_port: 0,
             model: Some("grok-4.6[effort=high]".into()),
+            effort: None,
+            contributor_mode: None,
             account_dir: None,
         }
     }

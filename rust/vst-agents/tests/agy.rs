@@ -47,6 +47,8 @@ async fn get_launch_command_wires_per_session_log_file_and_creates_dir() {
         session: session("sess-launch"),
         daemon_port: 7421,
         model: None,
+        effort: None,
+        contributor_mode: None,
         account_dir: None,
     };
     let argv = plugin.get_launch_command(&cfg);
@@ -350,6 +352,8 @@ async fn compose_launch_prompt_writes_combined_prompt_file() {
         session: s.clone(),
         daemon_port: 1234,
         model: Some("Gemini 3.5 Flash (Medium)".to_string()),
+        effort: None,
+        contributor_mode: None,
         account_dir: None,
     };
     let result = plugin.compose_launch_prompt(ComposePromptInput {

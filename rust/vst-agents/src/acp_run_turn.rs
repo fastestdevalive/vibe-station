@@ -299,6 +299,7 @@ fn provider_name(p: NormalizedEventProvider) -> &'static str {
         NormalizedEventProvider::Pi => "pi",
         NormalizedEventProvider::Omp => "omp",
         NormalizedEventProvider::Grok => "grok",
+        NormalizedEventProvider::Muse => "muse",
     }
 }
 

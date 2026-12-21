@@ -196,6 +196,11 @@ services:
       # and models.db. Bulk state (sessions/, cache/, ...) is excluded by the entrypoint.
       # omp itself is installed IN the image (dev.Dockerfile) — never mounted.
       - ${OMP_AGENT_HOME:-${HOME}/.omp/agent}:/seed/omp-agent:ro
+      # muse creds: `~/.config/muse/auth.json` holds the Meta subscription
+      # login (not an API key). `~/.local/share/muse` (sessions/runtime) is
+      # bulk host history — seeded persistent with bulk excluded by entrypoint.
+      - ${MUSE_CONFIG_HOME:-${HOME}/.config/muse}:/seed/muse-config:ro
+      - ${MUSE_DATA_HOME:-${HOME}/.local/share/muse}:/seed/muse-data:ro
       # Rust daemon/CLI binaries. Mount the host's pre-built DEBUG binaries
       # read-only (scripts/dev-sandbox.sh builds `cargo build -p vst-daemon -p
       # vst-cli`, deliberately without `--release` — this is a dev sandbox for

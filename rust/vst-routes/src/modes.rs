@@ -61,8 +61,8 @@ pub const MAX_MODES: usize = 20;
 pub const MAX_CONTEXT_LEN: usize = 10_000;
 pub const MAX_MODEL_LEN: usize = 100;
 /// Icon keys the web-ui ships an asset for; an explicit `icon` must be one of these.
-pub const KNOWN_MODE_ICONS: [&str; 9] = [
-    "claude", "agy", "cursor", "opencode", "deepseek", "codex", "pi", "omp", "grok",
+pub const KNOWN_MODE_ICONS: [&str; 10] = [
+    "claude", "agy", "cursor", "opencode", "deepseek", "codex", "pi", "omp", "grok", "muse",
 ];
 
 fn validate_icon(icon: &str) -> Result<String, ModeRouteError> {
@@ -308,6 +308,41 @@ fn normalize_model_field(model: Option<&str>) -> Option<String> {
         .map(str::trim)
         .filter(|t| !t.is_empty())
         .map(ToString::to_string)
+}
+
+/// Reasoning-effort tiers accepted by `muse` (TUI/exec `--reasoning-effort`).
+pub const MUSE_EFFORT_TIERS: [&str; 8] = [
+    "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
+];
+
+/// Contributor modes accepted by `muse` (`--contributor-mode`).
+pub const MUSE_CONTRIBUTOR_MODES: [&str; 2] = ["on", "off"];
+
+/// Validate one muse-only create field (D20): `None` stays `None` (flag
+/// omitted, CLI default); `Some` must be in `allowed` and on a muse CLI,
+/// else a 4xx — never a silent omission.
+fn normalize_tier_field(
+    value: Option<&str>,
+    cli: CliId,
+    field: &str,
+    allowed: &[&str],
+) -> Result<Option<String>, ModeRouteError> {
+    let Some(v) = value else {
+        return Ok(None);
+    };
+    if cli != CliId::Muse {
+        return Err(ModeRouteError::validation(format!(
+            "'{field}' is only supported for Muse modes."
+        )));
+    }
+    let v = v.trim();
+    if !allowed.contains(&v) {
+        return Err(ModeRouteError::validation(format!(
+            "Invalid '{field}' value '{v}'. Expected one of: {}.",
+            allowed.join(", ")
+        )));
+    }
+    Ok(Some(v.to_string()))
 }
 
 fn generate_mode_id() -> String {
@@ -567,6 +602,22 @@ impl ModeRoutes {
             }
         }
 
+        // Effort/contributor are muse-only create fields (D20): an invalid
+        // tier, an invalid contributor value, or either field on another CLI
+        // is a 4xx — never a silent omission.
+        let effort_norm = normalize_tier_field(
+            body.effort.as_deref(),
+            body.cli,
+            "effort",
+            &MUSE_EFFORT_TIERS,
+        )?;
+        let contributor_norm = normalize_tier_field(
+            body.contributor_mode.as_deref(),
+            body.cli,
+            "contributorMode",
+            &MUSE_CONTRIBUTOR_MODES,
+        )?;
+
         let model_norm = normalize_model_field(body.model.as_deref());
 
         // Held across the whole check-then-write below (load_modes' snapshot,
@@ -611,6 +662,8 @@ impl ModeRoutes {
             context: context.to_string(),
             created_at: now_iso,
             model: model_norm,
+            effort: effort_norm,
+            contributor_mode: contributor_norm,
             icon: Some(icon),
         };
 
@@ -697,6 +750,14 @@ impl ModeRoutes {
             // Changing CLI invalidates the saved model unless caller explicitly supplies a new one
             if body.model.is_none() {
                 updated.model = None;
+            }
+            // Same for the muse-only create fields (D20): UpdateModeBody has
+            // no effort/contributor fields, so a CLI change must clear them —
+            // retaining them would store muse tiers on a CLI whose plugin
+            // silently ignores them at spawn.
+            if cli_changed {
+                updated.effort = None;
+                updated.contributor_mode = None;
             }
         }
         if let Some(ref model) = body.model {
@@ -873,6 +934,8 @@ impl ModeRoutes {
                     context: entry.context.clone(),
                     preset_id: None,
                     model,
+                    effort: None,
+                    contributor_mode: None,
                     icon: None,
                 })
                 .await
@@ -925,6 +988,8 @@ impl ModeRoutes {
                     context: "You are a helpful coding assistant.".into(),
                     preset_id: None,
                     model: non_empty(plugin.default_model()),
+                    effort: None,
+                    contributor_mode: None,
                     icon: None,
                 })
                 .await
@@ -1152,6 +1217,8 @@ mod tests {
                 context: "c".to_string(),
                 preset_id: None,
                 model: Some("sonnet".to_string()),
+                effort: None,
+                contributor_mode: None,
                 icon: None,
             })
             .await
@@ -1181,6 +1248,8 @@ mod tests {
                 context: "c".to_string(),
                 preset_id: None,
                 model: Some("sonnet".to_string()),
+                effort: None,
+                contributor_mode: None,
                 icon: None,
             })
             .await
@@ -1192,6 +1261,8 @@ mod tests {
                 context: "c".to_string(),
                 preset_id: None,
                 model: Some("opus".to_string()),
+                effort: None,
+                contributor_mode: None,
                 icon: None,
             })
             .await
@@ -1219,6 +1290,8 @@ mod tests {
                     context: "c".to_string(),
                     preset_id: None,
                     model: Some("x".to_string()),
+                    effort: None,
+                    contributor_mode: None,
                     icon: None,
                 })
                 .await
@@ -1246,6 +1319,8 @@ mod tests {
                 context: "c".to_string(),
                 preset_id: None,
                 model: Some("auto".to_string()),
+                effort: None,
+                contributor_mode: None,
                 icon: None,
             })
             .await
@@ -1325,6 +1400,8 @@ mod tests {
                         context: "c".to_string(),
                         preset_id: None,
                         model: Some("sonnet".to_string()),
+                        effort: None,
+                        contributor_mode: None,
                         icon: None,
                     })
                     .await
@@ -1340,6 +1417,8 @@ mod tests {
                         context: "c".to_string(),
                         preset_id: None,
                         model: Some("sonnet".to_string()),
+                        effort: None,
+                        contributor_mode: None,
                         icon: None,
                     })
                     .await
@@ -1455,6 +1534,8 @@ mod tests {
             context: String::new(),
             created_at: "2026-09-15T00:00:00Z".to_string(),
             model: None,
+            effort: None,
+            contributor_mode: None,
             icon: None,
         };
         let modes = vec![

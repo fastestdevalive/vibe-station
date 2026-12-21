@@ -160,6 +160,8 @@ fn harness(block: bool) -> Harness {
         daemon_port: 0,
         cli: vst_types::NormalizedEventProvider::Claude,
         model: None,
+        effort: None,
+        contributor_mode: None,
         mode_id: None,
         mode_name: None,
         store_handle: store.clone(),

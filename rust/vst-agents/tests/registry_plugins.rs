@@ -14,6 +14,7 @@ use vst_agents::codex::create_codex_plugin;
 use vst_agents::cursor::create_cursor_plugin;
 use vst_agents::grok::create_grok_plugin;
 use vst_agents::home::with_home;
+use vst_agents::muse::create_muse_plugin;
 use vst_agents::omp::create_omp_plugin;
 use vst_agents::opencode::create_opencode_plugin;
 use vst_agents::paths::Paths;
@@ -2197,6 +2198,208 @@ mod omp_plugin {
         assert!(line.contains("--append-system-prompt '"), "{line}");
         assert!(line.len() < 4_000, "line is {} bytes", line.len());
         assert!(!line.contains("xxxxx"), "{line}");
+    }
+}
+
+mod muse_plugin {
+    use super::*;
+    use std::str::FromStr;
+
+    #[test]
+    fn muse_cli_id_round_trips_through_its_wire_string() {
+        assert_eq!(CliId::Muse.as_str(), "muse");
+        assert_eq!(CliId::from_str("muse"), Ok(CliId::Muse));
+        assert_eq!(CliId::Muse.to_string(), "muse");
+    }
+
+    #[test]
+    fn muse_resolves_via_the_registry_without_panicking() {
+        assert!(vst_agents::SUPPORTED_CLIS.contains(&CliId::Muse));
+        let p = resolve_plugin(CliId::Muse);
+        assert_eq!(p.name(), "muse");
+    }
+
+    #[test]
+    fn muse_defaults_tmux_with_json_offered_after_the_acp_fixture() {
+        // D15 (Phase 5): the 5.1 live fixture proved `muse acp`, so
+        // `supports_json` flips to true while the default channel stays
+        // Tmux (agy precedent) — the plugin's default_channel is Tmux.
+        let p = create_muse_plugin();
+        assert_eq!(p.default_channel(), Channel::Tmux);
+        assert!(p.supports_json());
+        // D16 `identical` + D18 wiring: ACP is driven natively, its id is
+        // the native resume id, json→tty resume stays supported (default
+        // `true`, explicitly NOT cursor's `false`), and the toggle has a
+        // native-history importer.
+        assert!(p.supports_acp());
+        assert!(p.acp_session_id_is_native());
+        assert!(p.supports_json_to_terminal_resume());
+        assert!(p.native_history_importer().is_some());
+    }
+
+    #[test]
+    fn muse_launch_argv_carries_no_task_text() {
+        // R3: the task is a post-launch paste, never argv. 6.T1: effort +
+        // contributor ride argv exactly when set, and are absent when unset.
+        let mut cfg = launch_cfg_worktree();
+        cfg.model = Some("muse-ember-1.0".into());
+        cfg.effort = Some("high".into());
+        cfg.contributor_mode = Some("on".into());
+        let argv = create_muse_plugin().get_launch_command(&cfg);
+        assert_eq!(
+            argv,
+            vec![
+                "muse".to_string(),
+                "--model".to_string(),
+                "muse-ember-1.0".to_string(),
+                "--reasoning-effort".to_string(),
+                "high".to_string(),
+                "--contributor-mode".to_string(),
+                "on".to_string()
+            ]
+        );
+        // No model/effort/contributor configured: bare `muse`, nothing else.
+        assert_eq!(
+            create_muse_plugin().get_launch_command(&launch_cfg_worktree()),
+            vec!["muse".to_string()]
+        );
+    }
+
+    #[test]
+    fn muse_environment_is_empty_for_a_temp_cwd() {
+        // Subscription file auth is opened by the `muse` launcher itself —
+        // never read here, never injected as env (Decision 2).
+        let env = create_muse_plugin().get_environment(&launch_cfg_worktree());
+        assert!(env.is_empty());
+    }
+
+    fn seed_muse_session(home: &std::path::Path, uuid: &str, with_user_turn: bool) {
+        let dir = home
+            .join(".local/share/muse/sessions/2026/12/07")
+            .join(uuid);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut content = String::from("{\"payload_type\":\"session.started\"}\n");
+        if with_user_turn {
+            content.push_str("{\"payload_type\":\"top_level_turn.run_origin\"}\n");
+        }
+        std::fs::write(dir.join("session.jsonl"), content).unwrap();
+    }
+
+    const MUSE_UUID: &str = "01a252e8-7311-75e2-819a-2d79935b6663";
+
+    #[tokio::test]
+    async fn muse_restore_command_is_exact_argv_when_established() {
+        let home = tempfile::tempdir().unwrap();
+        let _guard = with_home(home.path().to_path_buf());
+        seed_muse_session(home.path(), MUSE_UUID, true);
+        let mut session = make_session("s1");
+        session.agent_chat_id = Some(MUSE_UUID.into());
+        let result = create_muse_plugin()
+            .get_restore_command(RestoreArgs {
+                session: &session,
+                project: &make_project("p1"),
+                cwd: "/tmp/vst-test-cwd",
+                model: None,
+                account_dir: None,
+            })
+            .await;
+        assert_eq!(
+            result,
+            Some(vec![
+                "muse".to_string(),
+                "resume".to_string(),
+                MUSE_UUID.to_string()
+            ])
+        );
+    }
+
+    #[tokio::test]
+    async fn muse_restore_command_is_none_without_a_validated_store() {
+        let home = tempfile::tempdir().unwrap();
+        let _guard = with_home(home.path().to_path_buf());
+        let plugin = create_muse_plugin();
+        // No stored id at all.
+        let none_session = make_session("s1");
+        let none_result = plugin
+            .get_restore_command(RestoreArgs {
+                session: &none_session,
+                project: &make_project("p1"),
+                cwd: "/tmp/vst-test-cwd",
+                model: None,
+                account_dir: None,
+            })
+            .await;
+        assert_eq!(none_result, None);
+        // Stored id, but startup-only (no user turn) → still None.
+        seed_muse_session(home.path(), MUSE_UUID, false);
+        let mut session = make_session("s1");
+        session.agent_chat_id = Some(MUSE_UUID.into());
+        let startup_result = plugin
+            .get_restore_command(RestoreArgs {
+                session: &session,
+                project: &make_project("p1"),
+                cwd: "/tmp/vst-test-cwd",
+                model: None,
+                account_dir: None,
+            })
+            .await;
+        assert_eq!(startup_result, None);
+    }
+
+    #[tokio::test]
+    async fn muse_capture_chat_id_revalidates_the_stored_id() {
+        let home = tempfile::tempdir().unwrap();
+        let _guard = with_home(home.path().to_path_buf());
+        let plugin = create_muse_plugin();
+        let mut session = make_session("s1");
+        session.agent_chat_id = Some(MUSE_UUID.into());
+        let project = make_project("p1");
+        let args = || CaptureArgs {
+            session: &session,
+            project: &project,
+            cwd: "/tmp/vst-test-cwd",
+            worktree: None,
+            account_dir: None,
+        };
+        // Unknown id → None (never a sibling guess).
+        assert_eq!(plugin.capture_chat_id(args()).await, None);
+        // Startup-only file → None.
+        seed_muse_session(home.path(), MUSE_UUID, false);
+        assert_eq!(plugin.capture_chat_id(args()).await, None);
+        // First user turn → the stored id.
+        seed_muse_session(home.path(), MUSE_UUID, true);
+        assert_eq!(
+            plugin.capture_chat_id(args()).await,
+            Some(MUSE_UUID.to_string())
+        );
+    }
+
+    #[test]
+    fn muse_compose_prompt_pastes_system_task_and_needle() {
+        let out = create_muse_plugin().compose_launch_prompt(compose_input(Some("do X")));
+        assert!(out.post_launch_submit);
+        let body = out.post_launch_input.expect("task present → paste body");
+        assert!(body.contains("You are helpful"));
+        assert!(body.contains("do X"));
+        assert!(body.contains("<!--"));
+    }
+
+    #[test]
+    fn muse_compose_prompt_is_none_when_nothing_to_say() {
+        let mut input = compose_input(None);
+        input.system_prompt.clear();
+        let out = create_muse_plugin().compose_launch_prompt(input);
+        assert_eq!(out.post_launch_input, None);
+    }
+
+    #[test]
+    fn muse_ready_signal_has_no_sentinel() {
+        assert!(create_muse_plugin().get_ready_signal().sentinel.is_none());
+    }
+
+    #[test]
+    fn muse_terminal_delivery_stays_default_none() {
+        assert!(create_muse_plugin().terminal_delivery().is_none());
     }
 }
 

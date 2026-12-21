@@ -54,6 +54,8 @@ export function NewModeDialog({
   const [contextState, dispatchContext] = useReducer(contextFieldReducer, undefined, initContextField);
   const context = contextState.text;
   const [model, setModel] = useState<string | undefined>(undefined);
+  const [effort, setEffort] = useState<string>("");
+  const [contributorMode, setContributorMode] = useState<string>("");
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const errorId = useId();
@@ -141,6 +143,10 @@ export function NewModeDialog({
         context,
         presetId: presetIdForSave(context),
         model: model && model.length > 0 ? model : undefined,
+        // Muse-only fields: sent verbatim when selected, omitted otherwise
+        // (the CLI default applies — the client never substitutes a value).
+        effort: effort ? effort : undefined,
+        contributorMode: contributorMode ? contributorMode : undefined,
       });
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -205,6 +211,28 @@ export function NewModeDialog({
       <ModeContextField state={contextState} dispatch={dispatchContext} errorId={error ? errorId : undefined} />
       <div className="field-label">Model</div>
       <ModelPicker api={api} cli={cli || null} value={model} onChange={setModel} />
+      {cli === "muse" ? (
+        <>
+          <div className="field-label">Reasoning effort</div>
+          <select value={effort} onChange={(e) => setEffort(e.target.value)} aria-label="Reasoning effort">
+            <option value="">Default</option>
+            <option value="none">none</option>
+            <option value="minimal">minimal</option>
+            <option value="low">low</option>
+            <option value="medium">medium</option>
+            <option value="high">high</option>
+            <option value="xhigh">xhigh</option>
+            <option value="max">max</option>
+            <option value="ultra">ultra</option>
+          </select>
+          <div className="field-label">Contributor mode</div>
+          <select value={contributorMode} onChange={(e) => setContributorMode(e.target.value)} aria-label="Contributor mode">
+            <option value="">Default</option>
+            <option value="on">on (discounted usage, data shared)</option>
+            <option value="off">off</option>
+          </select>
+        </>
+      ) : null}
       {cli ? (
         <div
           data-testid="new-mode-icon-preview"

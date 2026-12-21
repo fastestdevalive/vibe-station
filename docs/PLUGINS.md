@@ -102,6 +102,7 @@ One file per CLI in `rust/vst-agents/src/`:
   login.
 - **History import:** see [Rich Chat over ACP](RICH-CHAT-ACP.md#5-two-session-identities).
 
+| `muse.rs` | Muse Code |
 
 `registry.rs` holds `SUPPORTED_CLIS` and `resolve_plugin(cli) -> Box<dyn AgentPlugin>`
 — the single place that maps a `CliId` to a concrete plugin.
@@ -176,6 +177,13 @@ every harness — see [Current plugin methods](#current-plugin-methods).
 - **omp specifics** (`omp_import.rs`): active-branch walk from the leaf entry
   via `parentId`, sealed watermark (`id` of the settled leaf), events in file
   order per the plan's mapping table.
+- **muse specifics** (`muse_import.rs`): `session.jsonl` under
+  `~/.local/share/muse/sessions/**/<uuid>/`, located via the same confined
+  walk `capture_chat_id` uses; watermark is the decimal 1-based line count
+  (a deliberate per-CLI deviation from the entry-id rule above, per plan
+  D18); a turn is complete on its `model_completed` stop frame or when a
+  later user turn / `session.end` follows. Rich Chat runs over native
+  `muse acp` (`identical` id strategy; no adapter crate).
 
 ## Adding a new CLI
 

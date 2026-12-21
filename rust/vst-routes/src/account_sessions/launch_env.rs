@@ -343,6 +343,8 @@ mod tests {
             session,
             daemon_port: 7000,
             model: None,
+            effort: None,
+            contributor_mode: None,
             account_dir: None,
         }
     }

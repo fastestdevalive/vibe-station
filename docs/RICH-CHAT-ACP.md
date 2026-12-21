@@ -281,6 +281,7 @@ each plugin declares it only by which optional methods it implements:
 | pi | no ACP / no json channel | N/A — no ACP layer exists for pi | not implemented | `true` (default, but meaningless — json channel is never offered for pi) | N/A — terminal only |
 | omp | `identical` | Yes | not implemented | `true` (default) | Resumes correctly via `omp --resume <id>` |
 | grok | `identical` | Yes (`acp_session_id_is_native`) | not implemented | `true` (default) | Resumes correctly via `grok -r <id>`. A Terminal start passes `--session-id <id>`, an id derived from the vst session id, so an uncaptured session still resumes its own conversation once grok has written it |
+| muse | `identical` | Yes — the ACP `session/new` id is muse's own resume id (fixture-verified: ACP id is the on-disk session dir, the indexed session-store id, and the stream id; fresh-process `session/load` replays history) | not implemented | `true` (default) | Resumes correctly via `muse resume <id>` |
 
 > **History import for omp:** omp's terminal turns are imported into Rich Chat
 > after a tty→json toggle (`historyImported: true`) by reading its session
@@ -311,6 +312,14 @@ each plugin declares it only by which optional methods it implements:
 > updates, mapped by the live `normalize_session_update` in log order. The
 > digest covers text only. `grok export` markdown names tools but has no ids or
 > results, so turns read that way import as text only.
+> **History import for muse:** muse's terminal turns are imported the same
+> way by reading `~/.local/share/muse/sessions/**/<uuid>/session.jsonl`
+> directly — user turns from `runtime.user_intent.accepted` markers,
+> assistant text from `run:assistant_message_committed`, tool rows from
+> `run:assistant_tool_calls_committed` / `run:tool_result_batch_committed` —
+> with the watermark sealed on json→tty so ACP-written turns are never
+> re-imported. Implemented via `AgentPlugin::native_history_importer()`;
+> see `rust/vst-agents/src/muse_import.rs`.
 
 Per-CLI native-id resolvers live in `rust/vst-agents/src/native_chat_id.rs`; opencode's
 absence there is meaningful (its id never needs out-of-band discovery).
@@ -342,6 +351,7 @@ flowchart LR
 | agy | No | none (no hook exists); polls per-session `--log-file` | **`refresh_chat_id_on_toggle`**, unconditional overwrite, single read | `capture_chat_id`, only if unset |
 | codex | No | `SessionStart` hook (`.codex/vibe-recorder.sh`) writes the thread id to `.vibe-station/agent-chat-ids/<sessionId>`; `capture_chat_id` / `get_restore_command` read it (per session, so two agents in one worktree never share a thread) | Not needed (ACP session id IS the native thread_id) | `capture_chat_id`, only if unset |
 | pi | No | Pre-assigned: launched with `--session-id <vst session id>` (pi creates it if missing, resumes it otherwise); `capture_chat_id` returns that id | N/A — no Rich Chat | `capture_chat_id`, only if unset |
+| muse | No (no pre-mint flag exists) | Stored id only, re-validated against `~/.local/share/muse/sessions/**/<uuid>/session.jsonl` (user-turn marker required); never a cwd-keyed "newest chat" guess | N/A — terminal cannot move to an unknown id (`resume` needs the stored one); Rich Chat learns the id from `session/new` (`first_turn_session_init`) | Re-validation only |
 
 Rules that matter:
 - Every JSON turn's `session_init.agentChatId` is adopted **only if unset** (or
@@ -372,6 +382,7 @@ extension); otherwise the message is queued (cancel-and-resend is the ceiling).
 | codex | **Supported** | The `codex-acp` adapter (npm 2.2.2 and the Rust port alike) answers `_session/steering` with `injected` on a running turn and reports `_meta.steering.supported`; the plugin opts in via `supports_mid_turn_steering()` |
 | omp | **Supported, verified omp 18.12.6 (injected + promptRequired)** | Model re-streams the answer so text can appear duplicated |
 | pi | N/A | Terminal only — no Rich Chat channel at all |
+| muse | Not supported | `muse acp` 1.5.1 neither advertises `_meta.steering.supported` nor honors a forced `_session/steering` (live Docker probe 2026-12-21: outcome `Unsupported`, steered token absent); the daemon queues follow-ups and the plugin keeps `supports_mid_turn_steering() == false` |
 | grok | Not supported | grok 1.0.112: `initialize` advertises no `_meta.steering`; queue-only |
 
 **Two gates, both required:** `supportsSteering` (what the CLI *claims* in

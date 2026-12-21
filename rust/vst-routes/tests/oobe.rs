@@ -64,6 +64,8 @@ fn seed_one_claude_mode(modes_file: &std::path::Path) {
         context: "c".to_string(),
         created_at: "t".to_string(),
         model: Some("sonnet".to_string()),
+        effort: None,
+        contributor_mode: None,
         icon: None,
     };
     std::fs::write(modes_file, serde_json::to_string(&vec![mode]).unwrap()).unwrap();

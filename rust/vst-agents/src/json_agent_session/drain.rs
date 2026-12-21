@@ -246,13 +246,24 @@ impl JsonAgentSession {
         self.emit_meta();
 
         // Resolve skill invocations at RUN time (never enqueue time — A1).
-        let (project, worktree, session, requested_model, first_turn_done, fork_from_chat_id) = {
+        let (
+            project,
+            worktree,
+            session,
+            requested_model,
+            requested_effort,
+            requested_contributor_mode,
+            first_turn_done,
+            fork_from_chat_id,
+        ) = {
             let s = self.0.state.lock().unwrap();
             (
                 s.project.clone(),
                 s.worktree.clone(),
                 s.session.clone(),
                 s.requested_model.clone(),
+                s.requested_effort.clone(),
+                s.requested_contributor_mode.clone(),
                 s.first_turn_done,
                 turn.fork_from_chat_id.clone(),
             )
@@ -364,6 +375,8 @@ impl JsonAgentSession {
             },
             fork_from_chat_id,
             model: requested_model,
+            effort: requested_effort,
+            contributor_mode: requested_contributor_mode,
             system_prompt_file: self.0.system_prompt_file.clone(),
             daemon_port: self.0.daemon_port,
             account_dir: self.account_dir(),
@@ -784,6 +797,8 @@ mod tests {
             daemon_port: 0,
             cli: vst_types::NormalizedEventProvider::Claude,
             model: None,
+            effort: None,
+            contributor_mode: None,
             mode_id: None,
             mode_name: None,
             store_handle: store,

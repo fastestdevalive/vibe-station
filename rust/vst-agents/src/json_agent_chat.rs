@@ -54,6 +54,7 @@ pub fn cli_id_to_provider(id: CliId) -> NormalizedEventProvider {
         CliId::Pi => NormalizedEventProvider::Pi,
         CliId::Omp => NormalizedEventProvider::Omp,
         CliId::Grok => NormalizedEventProvider::Grok,
+        CliId::Muse => NormalizedEventProvider::Muse,
     }
 }
 
@@ -67,6 +68,7 @@ fn provider_to_cli_id(p: NormalizedEventProvider) -> CliId {
         NormalizedEventProvider::Pi => CliId::Pi,
         NormalizedEventProvider::Omp => CliId::Omp,
         NormalizedEventProvider::Grok => CliId::Grok,
+        NormalizedEventProvider::Muse => CliId::Muse,
     }
 }
 
@@ -88,6 +90,8 @@ pub struct JsonSessionContext {
 pub struct ResolvedMode {
     pub cli: NormalizedEventProvider,
     pub model: Option<String>,
+    pub effort: Option<String>,
+    pub contributor_mode: Option<String>,
     pub mode_id: Option<String>,
     pub mode_name: Option<String>,
     pub context: Option<String>,
@@ -171,6 +175,8 @@ async fn resolve_mode(
         return Ok(ResolvedMode {
             cli: cli_id_to_provider(mode.cli),
             model: mode.model.clone(),
+            effort: mode.effort.clone(),
+            contributor_mode: mode.contributor_mode.clone(),
             mode_id: Some(mode.id.clone()),
             mode_name: Some(mode.name.clone()),
             context: if mode.context.is_empty() {
@@ -193,6 +199,8 @@ async fn resolve_mode(
     Ok(ResolvedMode {
         cli,
         model: None,
+        effort: None,
+        contributor_mode: None,
         mode_id: live_mode_id.or_else(|| Some(mode_id.to_string())),
         mode_name: live_mode_name,
         context: None,
@@ -303,6 +311,8 @@ pub async fn resolve_json_agent(
             daemon_port,
             cli: mode.cli,
             model: seed_model,
+            effort: mode.effort.clone(),
+            contributor_mode: mode.contributor_mode.clone(),
             mode_id: mode.mode_id.clone(),
             mode_name: mode.mode_name.clone(),
             store_handle: store.clone(),

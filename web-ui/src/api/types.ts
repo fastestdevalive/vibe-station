@@ -552,7 +552,8 @@ export type NormalizedEventProvider =
   | "codex"
   | "pi"
   | "omp"
-  | "grok";
+  | "grok"
+  | "muse";
 
 export type NormalizedEventKind =
   | "session_init"
@@ -1241,6 +1242,10 @@ export interface Mode {
   presetId?: string;
   /** Passed as CLI `--model` / `-m` when set; omitted uses CLI default. */
   model?: string;
+  /** Reasoning-effort tier (`none|minimal|low|medium|high|xhigh|max|ultra`) when set; omitted uses CLI default. */
+  effort?: string;
+  /** Contributor mode (`on|off`) when set; omitted uses CLI default. */
+  contributorMode?: string;
   /** Key into the mode-icon asset set (claude|agy|opencode|deepseek|cursor); absent → generic fallback. */
   icon?: string;
 }
@@ -2594,6 +2599,10 @@ export interface CreateModeBody {
   context: string;
   presetId?: string;
   model?: string;
+  /** Reasoning-effort tier when set (muse only); omitted uses CLI default. */
+  effort?: string;
+  /** Contributor mode (`on|off`) when set (muse only); omitted uses CLI default. */
+  contributorMode?: string;
   /** Optional explicit icon key; when absent the daemon derives it from cli/model. */
   icon?: string;
 }

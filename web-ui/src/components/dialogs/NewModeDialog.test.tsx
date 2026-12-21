@@ -62,6 +62,34 @@ describe("NewModeDialog", () => {
     expect(spy.mock.calls[0]?.[0]).toMatchObject({ context: PRESET_BUG_FIX_TEXT });
   });
 
+  it("muse selectors send effort + contributorMode; unset omits them", async () => {
+    const user = userEvent.setup();
+    const mock = createMockApi();
+    const spy = vi.spyOn(mock, "createMode");
+    render(<NewModeDialog open api={mock} onClose={() => {}} existingNames={[]} />);
+    // Select Muse so the muse-only selectors appear.
+    await user.click(await screen.findByRole("radio", { name: /Muse/i }));
+    await user.selectOptions(screen.getByRole("combobox", { name: /Reasoning effort/i }), "high");
+    await user.selectOptions(screen.getByRole("combobox", { name: /Contributor mode/i }), "on");
+    await user.type(screen.getByRole("textbox", { name: /mode name/i }), "M");
+    await user.click(screen.getByRole("button", { name: /Save/i }));
+    await waitFor(() => expect(spy).toHaveBeenCalledTimes(1));
+    expect(spy.mock.calls[0]?.[0]).toMatchObject({ effort: "high", contributorMode: "on" });
+  });
+
+  it("non-muse selection shows no muse selectors and sends no fields", async () => {
+    const user = userEvent.setup();
+    const mock = createMockApi();
+    const spy = vi.spyOn(mock, "createMode");
+    render(<NewModeDialog open api={mock} onClose={() => {}} existingNames={[]} />);
+    expect(screen.queryByRole("combobox", { name: /Reasoning effort/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("combobox", { name: /Contributor mode/i })).not.toBeInTheDocument();
+    await user.type(screen.getByRole("textbox", { name: /mode name/i }), "C");
+    await user.click(screen.getByRole("button", { name: /Save/i }));
+    await waitFor(() => expect(spy).toHaveBeenCalledTimes(1));
+    expect(spy.mock.calls[0]?.[0]).toMatchObject({ effort: undefined, contributorMode: undefined });
+  });
+
   it("shows the daemon's error when createMode fails", async () => {
     const user = userEvent.setup();
     const mock = createMockApi();

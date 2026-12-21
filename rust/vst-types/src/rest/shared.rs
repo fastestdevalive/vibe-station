@@ -160,6 +160,14 @@ pub struct Mode {
     pub context: String,
     pub created_at: String,
     pub model: Option<String>,
+    /// Reasoning-effort tier (`none|minimal|low|medium|high|xhigh|max|ultra`)
+    /// for CLIs that support one (muse). `None` = flag omitted, CLI default.
+    #[serde(default)]
+    pub effort: Option<String>,
+    /// Contributor mode (`on|off`) for CLIs that support one (muse). `None` =
+    /// flag omitted, CLI default.
+    #[serde(default)]
+    pub contributor_mode: Option<String>,
     /// Icon key (claude|agy|cursor|opencode|deepseek). Absent on legacy rows
     /// until backfilled on the next save.
     pub icon: Option<String>,

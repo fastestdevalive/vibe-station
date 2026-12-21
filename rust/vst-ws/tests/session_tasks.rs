@@ -225,6 +225,8 @@ async fn chat_open_sends_a_tasks_snapshot_on_every_branch() {
         daemon_port: 0,
         cli: vst_types::NormalizedEventProvider::Claude,
         model: None,
+        effort: None,
+        contributor_mode: None,
         mode_id: Some("m".into()),
         mode_name: None,
         store_handle: store.clone(),

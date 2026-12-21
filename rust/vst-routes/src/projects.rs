@@ -1330,6 +1330,8 @@ impl ProjectRoutes {
             system_prompt: built_prompt.system_prompt,
             task_prompt: built_prompt.task_prompt,
             model: mode.model,
+            effort: mode.effort,
+            contributor_mode: mode.contributor_mode,
             tmux: &self.tmux,
             direct_ptys: &direct_ptys_map,
             accounts: self
@@ -1432,6 +1434,8 @@ impl ProjectRoutes {
             system_prompt: built_prompt.system_prompt,
             task_prompt: built_prompt.task_prompt,
             model: mode.model,
+            effort: mode.effort,
+            contributor_mode: mode.contributor_mode,
             tmux: &self.tmux,
             direct_ptys: &direct_ptys_map,
             accounts: self

@@ -34,6 +34,23 @@ describe("mock api contract", () => {
     }
   });
 
+  it("mock mirrors the daemon muse contract: tmux-only cli row + muse- model list (3.5)", async () => {
+    const api = createMockApi();
+    const muse = (await api.getSupportedClis()).find((c) => c.id === "muse");
+    expect(muse).toMatchObject({
+      id: "muse",
+      defaultModel: "",
+      supportsJson: false,
+      defaultChannel: "tmux",
+      importsNativeHistory: false,
+      supportsTerminalDelivery: false,
+      supportsAccounts: false,
+    });
+    expect(muse?.accountsNote).toContain("System login only");
+    const { models } = await api.listCliModels("muse");
+    expect(models).toEqual(["muse-wonder-1.0", "muse-ember-1.0", "muse-spark-1.3", "muse-spark-1.2"]);
+  });
+
   it("creating a session emits session:created on mock WS", async () => {
     const api = createMockApi();
     const handler = vi.fn();

@@ -248,6 +248,8 @@ async fn env() -> Env {
                     daemon_port: 0,
                     cli: NormalizedEventProvider::Claude,
                     model: None,
+                    effort: None,
+                    contributor_mode: None,
                     mode_id: Some("my-mode".into()),
                     mode_name: Some("My Mode".into()),
                     store_handle: store.clone(),

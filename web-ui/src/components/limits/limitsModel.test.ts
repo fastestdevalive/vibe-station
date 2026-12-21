@@ -266,6 +266,10 @@ describe("harnessLabel", () => {
     expect(harnessLabel("opencode")).toBe("OpenCode");
     expect(harnessLabel("grok")).toBe("Grok Build");
   });
+
+  it("labels the muse harness 'Muse Code'", () => {
+    expect(harnessLabel("muse")).toBe("Muse Code");
+  });
 });
 
 describe("statusReason", () => {

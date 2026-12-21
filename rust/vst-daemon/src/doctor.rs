@@ -538,6 +538,240 @@ async fn acp_adapter_version(bin: &Path) -> Result<Option<String>, String> {
         .filter(|l| !l.is_empty()))
 }
 
+/// First `major.minor.patch` triple in `text`.
+///
+/// Verified against the real `muse --version` output
+/// (`Muse Code 1.4.25 (1.4.25-R9361.1)` → `1.4.25`). Pure and manual — no
+/// regex, no panics — so an unrecognized format degrades to `None`
+/// ("unknown"), never a fake version.
+fn parse_muse_version(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_digit() {
+            let mut nums: Vec<&str> = Vec::new();
+            let mut j = i;
+            while nums.len() < 3 && j < bytes.len() {
+                let start = j;
+                while j < bytes.len() && bytes[j].is_ascii_digit() {
+                    j += 1;
+                }
+                if start == j {
+                    break;
+                }
+                nums.push(&text[start..j]);
+                if nums.len() < 3 {
+                    if j < bytes.len() && bytes[j] == b'.' {
+                        j += 1;
+                    } else {
+                        break;
+                    }
+                }
+            }
+            if nums.len() == 3 {
+                return Some(nums.join("."));
+            }
+            i = j.max(i + 1);
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
+/// Muse subscription state as observed through the `muse` CLI itself — the
+/// daemon never reads `~/.config/muse/auth.json` or any keychain (Decision 2).
+#[derive(Debug, PartialEq, Eq)]
+enum MuseAuth {
+    /// `muse usage` exited 0 and printed a `Tier:` line; the tier display
+    /// name rides along for the Ok message.
+    SignedIn { tier: Option<String> },
+    /// The probe explicitly reported "not logged in".
+    SignedOut,
+    /// Anything else (timeout, exec failure, unrecognized output): the state
+    /// is unknown, never assumed. The String is the human reason.
+    Unknown(String),
+}
+
+/// Pure mapping of a finished `muse usage` probe to [`MuseAuth`].
+///
+/// Observed shapes (host, 2026-12-07): signed in prints
+/// `Tier: <name>` / `Window: …` / `Weekly: …` on stdout with exit 0;
+/// signed out prints "muse usage: not logged in: run `muse login` first"
+/// on stderr with exit 1. Success without a `Tier:` line is `Unknown`, not
+/// signed in — a green exit alone is not proof of auth.
+fn muse_auth_from_output(exit_ok: bool, stdout: &str, stderr: &str) -> MuseAuth {
+    if exit_ok {
+        let tier = stdout
+            .lines()
+            .next()
+            .map(str::trim)
+            .filter(|l| l.starts_with("Tier:"))
+            .map(|l| l.trim_start_matches("Tier:").trim().to_string())
+            .filter(|t| !t.is_empty());
+        if stdout.lines().any(|l| l.trim_start().starts_with("Tier:")) {
+            return MuseAuth::SignedIn { tier };
+        }
+        return MuseAuth::Unknown("`muse usage` succeeded but printed no Tier: line".to_string());
+    }
+    let combined = format!("{stdout}\n{stderr}");
+    if combined.to_lowercase().contains("not logged in") {
+        MuseAuth::SignedOut
+    } else {
+        MuseAuth::Unknown(
+            stderr
+                .lines()
+                .next()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .unwrap_or("`muse usage` failed with no message")
+                .to_string(),
+        )
+    }
+}
+
+/// Pure rendering of the `plugin-muse` row from its three axes. `timed_out`
+/// marks a probe timeout, which (like every timed-out check) reads as
+/// `Timeout`, never as signed out.
+fn muse_check_from_parts(
+    resolved_path: Option<String>,
+    version: Option<String>,
+    auth: MuseAuth,
+    timed_out: bool,
+) -> DoctorCheck {
+    let missing = || DoctorCheck {
+        name: "plugin-muse".to_string(),
+        status: DoctorStatus::Warn,
+        required: false,
+        group: CheckGroup::AgentCli,
+        message: "muse not found on PATH (plugin unavailable)".to_string(),
+        resolved_path: None,
+        ..Default::default()
+    };
+    let Some(path) = resolved_path else {
+        return missing();
+    };
+    let detected = match version {
+        Some(v) => format!("muse {v} detected"),
+        None => "muse detected (version unknown)".to_string(),
+    };
+    let (status, message) = match auth {
+        MuseAuth::SignedIn { tier } => (
+            DoctorStatus::Ok,
+            match tier {
+                Some(t) => format!("{detected}, signed in ({t})"),
+                None => format!("{detected}, signed in"),
+            },
+        ),
+        MuseAuth::SignedOut => (
+            DoctorStatus::Warn,
+            format!("{detected}, signed out — run `muse login`"),
+        ),
+        MuseAuth::Unknown(reason) => (
+            if timed_out {
+                DoctorStatus::Timeout
+            } else {
+                DoctorStatus::Warn
+            },
+            format!("{detected}, auth unknown ({reason})"),
+        ),
+    };
+    DoctorCheck {
+        name: "plugin-muse".to_string(),
+        status,
+        required: false,
+        group: CheckGroup::AgentCli,
+        message,
+        resolved_path: Some(path),
+        ..Default::default()
+    }
+}
+
+/// Bounded `muse` probe: `<bin> <args...>`, stdin null, `MUSE_NO_AUTO_UPDATE=1`
+/// (the launcher would otherwise write its update-check file beside the
+/// binary). `kill_on_drop` so a timeout never leaves the child behind.
+async fn muse_probe(
+    bin: &str,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<std::process::Output, String> {
+    let mut cmd = tokio::process::Command::new(bin);
+    cmd.args(args)
+        .stdin(std::process::Stdio::null())
+        .env("MUSE_NO_AUTO_UPDATE", "1")
+        .kill_on_drop(true);
+    match tokio::time::timeout(timeout, cmd.output()).await {
+        Err(_) => Err("timed out".to_string()),
+        Ok(Err(e)) => Err(e.to_string()),
+        Ok(Ok(out)) => Ok(out),
+    }
+}
+
+/// `plugin-muse` row: detected (PATH presence) × version (`muse --version`,
+/// real `Muse Code 1.4.25 (…)` shape) × auth (`muse usage` exit/output, never
+/// a credential file). The unknown, unsupported, and signed-out states stay
+/// distinct — a
+/// missing version or an indecisive probe reads as "unknown", never a fake
+/// `0`/blank, and only an explicit "not logged in" reads as signed out.
+async fn check_muse_plugin() -> DoctorCheck {
+    let path = resolve_bin_path("muse");
+    if path.is_none() {
+        return muse_check_from_parts(None, None, MuseAuth::Unknown(String::new()), false);
+    }
+    let bin = path.clone().unwrap_or_else(|| "muse".to_string());
+
+    let mut timed_out = false;
+    let mut exec_error: Option<String> = None;
+    let version = match muse_probe(&bin, &["--version"], Duration::from_secs(3)).await {
+        Ok(out) => parse_muse_version(&String::from_utf8_lossy(&out.stdout)),
+        Err(e) => {
+            timed_out = e == "timed out";
+            if !timed_out {
+                exec_error = Some(e);
+            }
+            None
+        }
+    };
+
+    let auth = match muse_probe(&bin, &["usage"], Duration::from_secs(5)).await {
+        Ok(out) => muse_auth_from_output(
+            out.status.success(),
+            &String::from_utf8_lossy(&out.stdout),
+            &String::from_utf8_lossy(&out.stderr),
+        ),
+        Err(e) => {
+            timed_out = timed_out || e == "timed out";
+            if e != "timed out" && exec_error.is_none() {
+                exec_error = Some(e.clone());
+            }
+            MuseAuth::Unknown(format!("`muse usage` {e}"))
+        }
+    };
+
+    // Present on PATH but neither probe could even spawn it (wrong-OS binary,
+    // missing exec bit, …): unsupported on this host — distinct from a binary
+    // that runs but reports signed out or unknown auth. Mirrors the
+    // `check_acp_adapter` "present but cannot be executed" wording.
+    if version.is_none() && matches!(auth, MuseAuth::Unknown(_)) && !timed_out {
+        if let Some(e) = exec_error {
+            let shown = path.unwrap_or_else(|| bin.clone());
+            return DoctorCheck {
+                name: "plugin-muse".to_string(),
+                status: DoctorStatus::Warn,
+                required: false,
+                group: CheckGroup::AgentCli,
+                message: format!(
+                    "muse present at {shown} but cannot be executed ({e}) — unsupported on this host."
+                ),
+                resolved_path: Some(shown),
+                ..Default::default()
+            };
+        }
+    }
+
+    muse_check_from_parts(path, version, auth, timed_out)
+}
+
 /// Doctor row for a Rust ACP adapter binary: Ok with its reported
 /// `<crate>+upstream.<npm>` version, or Warn when missing. A binary that is
 /// present but won't report a version is still Ok-but-annotated — it is
@@ -628,8 +862,13 @@ pub async fn run_doctor(
     // 3. daemon-reachable (Required, true)
     checks.push(check_daemon_reachable());
 
-    // 4. Supported CLIs (AgentCli, false)
+    // 4. Supported CLIs (AgentCli, false). Muse is last in SUPPORTED_CLIS
+    // and gets its own detailed check below (detected/version/auth), which is
+    // pushed in the same position to keep check order stable.
     for plugin in SUPPORTED_CLIS {
+        if plugin == vst_types::CliId::Muse {
+            continue;
+        }
         let name = match plugin {
             vst_types::CliId::Claude => "claude",
             vst_types::CliId::Cursor => "cursor",
@@ -639,6 +878,7 @@ pub async fn run_doctor(
             vst_types::CliId::Pi => "pi",
             vst_types::CliId::Omp => "omp",
             vst_types::CliId::Grok => "grok",
+            vst_types::CliId::Muse => "muse",
         };
         let check_name = format!("plugin-{name}");
         let name_str = name.to_string();
@@ -670,6 +910,11 @@ pub async fn run_doctor(
             .await,
         );
     }
+
+    // 5. plugin-muse (AgentCli, false): detected/version/auth distinctly.
+    // Own async check (bounded probes, kill_on_drop) instead of the generic
+    // PATH-presence closure above.
+    checks.push(check_muse_plugin().await);
 
     // 6. cloudflared (Optional, false). Located async (PATH + shell PATH +
     // well-known dirs) and probed with a bounded `--version`; the outer budget is
@@ -1220,6 +1465,123 @@ mod tests {
         assert_eq!(shell_quote("$(rm -rf ~)"), "'$(rm -rf ~)'");
         assert_eq!(shell_quote("`x`;y"), "'`x`;y'");
         assert_eq!(shell_quote(""), "''");
+    }
+
+    // 3.1 — Muse detected/version/auth stay distinct, never a fake 0.
+    #[test]
+    fn parse_muse_version_matches_real_version_output() {
+        assert_eq!(
+            parse_muse_version("Muse Code 1.4.25 (1.4.25-R9361.1)\n"),
+            Some("1.4.25".to_string())
+        );
+        assert_eq!(parse_muse_version(""), None);
+        assert_eq!(parse_muse_version("muse: command not found\n"), None);
+        // Not a triple — never a fake version.
+        assert_eq!(parse_muse_version("Muse Code dev\n"), None);
+    }
+
+    #[test]
+    fn muse_auth_signed_in_only_on_tier_line() {
+        let out = "Tier: Muse Code High Usage\nWindow: 23% used, resets in 2h 14m\n";
+        match muse_auth_from_output(true, out, "") {
+            MuseAuth::SignedIn { tier } => {
+                assert_eq!(tier.as_deref(), Some("Muse Code High Usage"));
+            }
+            other => panic!("expected SignedIn, got {other:?}"),
+        }
+        // Green exit without a Tier: line is unknown, never signed in.
+        assert!(matches!(
+            muse_auth_from_output(true, "ok\n", ""),
+            MuseAuth::Unknown(_)
+        ));
+    }
+
+    #[test]
+    fn muse_auth_signed_out_only_on_explicit_not_logged_in() {
+        assert_eq!(
+            muse_auth_from_output(
+                false,
+                "",
+                "muse usage: not logged in: run `muse login` first\n"
+            ),
+            MuseAuth::SignedOut
+        );
+        // A slow/broken probe is unknown, never signed out.
+        let unknown = muse_auth_from_output(false, "", "connection reset\n");
+        assert!(matches!(unknown, MuseAuth::Unknown(_)));
+        assert!(!format!("{unknown:?}").contains("SignedOut"));
+    }
+
+    #[test]
+    fn muse_check_renders_each_state_distinctly() {
+        let path = Some("/home/vst/.local/bin/muse".to_string());
+        let signed_in = muse_check_from_parts(
+            path.clone(),
+            Some("1.4.25".to_string()),
+            MuseAuth::SignedIn {
+                tier: Some("Muse Code High Usage".to_string()),
+            },
+            false,
+        );
+        assert_eq!(signed_in.status, DoctorStatus::Ok);
+        assert_eq!(signed_in.name, "plugin-muse");
+        assert_eq!(signed_in.group, CheckGroup::AgentCli);
+        assert!(!signed_in.required);
+        assert!(
+            signed_in.message.contains("1.4.25"),
+            "{}",
+            signed_in.message
+        );
+        assert!(
+            signed_in.message.contains("signed in"),
+            "{}",
+            signed_in.message
+        );
+
+        let signed_out = muse_check_from_parts(
+            path.clone(),
+            Some("1.4.25".to_string()),
+            MuseAuth::SignedOut,
+            false,
+        );
+        assert_eq!(signed_out.status, DoctorStatus::Warn);
+        assert!(
+            signed_out.message.contains("signed out"),
+            "{}",
+            signed_out.message
+        );
+        assert!(
+            !signed_out.message.contains("signed in"),
+            "{}",
+            signed_out.message
+        );
+
+        let unknown = muse_check_from_parts(
+            path.clone(),
+            None,
+            MuseAuth::Unknown("`muse usage` timed out".to_string()),
+            true,
+        );
+        assert_eq!(unknown.status, DoctorStatus::Timeout);
+        assert!(
+            unknown.message.contains("version unknown"),
+            "{}",
+            unknown.message
+        );
+        assert!(
+            unknown.message.contains("auth unknown"),
+            "{}",
+            unknown.message
+        );
+
+        let missing = muse_check_from_parts(None, None, MuseAuth::Unknown(String::new()), false);
+        assert_eq!(missing.status, DoctorStatus::Warn);
+        assert_eq!(missing.resolved_path, None);
+        assert!(
+            missing.message.contains("not found on PATH"),
+            "{}",
+            missing.message
+        );
     }
 
     #[test]

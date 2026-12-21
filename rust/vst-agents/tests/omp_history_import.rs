@@ -851,6 +851,8 @@ async fn seal_then_import_emits_only_post_seal_turn() {
         daemon_port: 0,
         cli: vst_types::NormalizedEventProvider::Omp,
         model: None,
+        effort: None,
+        contributor_mode: None,
         mode_id: None,
         mode_name: None,
         store_handle,

@@ -136,6 +136,8 @@ async fn shell_written_files_become_artifact_rows() {
         daemon_port: 0,
         cli: NormalizedEventProvider::Claude,
         model: None,
+        effort: None,
+        contributor_mode: None,
         mode_id: None,
         mode_name: None,
         store_handle: store,

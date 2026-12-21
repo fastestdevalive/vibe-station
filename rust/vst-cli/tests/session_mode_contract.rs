@@ -522,6 +522,8 @@ fn test_previous_walks_three_session_chain() {
             context: String::new(),
             created_at: "2026-01-01T00:00:00Z".to_string(),
             model: None,
+            effort: None,
+            contributor_mode: None,
             icon: None,
         }
     }

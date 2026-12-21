@@ -395,6 +395,8 @@ async fn live_session_over_carried_store_first_turn_pending() {
         daemon_port: 0,
         cli: vst_types::NormalizedEventProvider::Opencode,
         model: None,
+        effort: None,
+        contributor_mode: None,
         mode_id: None,
         mode_name: None,
         store_handle,

@@ -25,6 +25,7 @@ pub mod model_race;
 pub mod out_of_band;
 pub mod pids;
 mod plan;
+mod provider_names;
 pub mod queue;
 pub mod review;
 pub mod stale;
@@ -36,6 +37,8 @@ pub mod transcript_search;
 
 pub use store_lease::StoreLease;
 use store_lease::StoreSlot;
+
+pub(crate) use provider_names::provider_str;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -187,6 +190,12 @@ pub struct JsonAgentSessionOptions {
     /// CLI / provider id (from the session's mode).
     pub cli: NormalizedEventProvider,
     pub model: Option<String>,
+    /// Per-mode reasoning-effort tier, boundary-validated at mode creation
+    /// (`None` = flag omitted, CLI default).
+    pub effort: Option<String>,
+    /// Per-mode contributor mode (`on|off`), boundary-validated at mode
+    /// creation (`None` = flag omitted, CLI default).
+    pub contributor_mode: Option<String>,
     pub mode_id: Option<String>,
     pub mode_name: Option<String>,
     /// For lifecycle persistence and project mutations.
@@ -210,6 +219,9 @@ pub(super) struct State {
     // ---- turn execution ----
     /// REQUESTED model (what we spawn with — never drift to observed model).
     pub(super) requested_model: Option<String>,
+    /// REQUESTED effort/contributor (what we spawn with; mode-sourced).
+    pub(super) requested_effort: Option<String>,
+    pub(super) requested_contributor_mode: Option<String>,
     /// OBSERVED/display model (from harness events).
     pub(super) model: Option<String>,
     pub(super) usage: Option<UsageInfo>,
@@ -510,6 +522,8 @@ impl JsonAgentSession {
             mode_id: opts.mode_id,
             mode_name: opts.mode_name,
             requested_model: opts.model,
+            requested_effort: opts.effort,
+            requested_contributor_mode: opts.contributor_mode,
             model,
             usage,
             turn_state: TurnState::Idle,
@@ -1542,26 +1556,7 @@ pub fn carry_session_transcript(
     new.append_batch(&mut carried).unwrap_or(0)
 }
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-/// Convert `NormalizedEventProvider` to its snake_case string representation
-/// (matching the wire format). Used for `SessionMeta.cli` and
-/// `NormalizedEvent.provider` string comparisons.
-pub(crate) fn provider_str(p: NormalizedEventProvider) -> String {
-    match p {
-        NormalizedEventProvider::Claude => "claude".to_string(),
-        NormalizedEventProvider::Cursor => "cursor".to_string(),
-        NormalizedEventProvider::Opencode => "opencode".to_string(),
-        NormalizedEventProvider::Agy => "agy".to_string(),
-        NormalizedEventProvider::Codex => "codex".to_string(),
-        NormalizedEventProvider::Pi => "pi".to_string(),
-        NormalizedEventProvider::Omp => "omp".to_string(),
-        NormalizedEventProvider::Grok => "grok".to_string(),
-    }
-}
-
+/* `provider_str` lives in [`provider_names`] (repo gate: no file over 2000 lines). */
 /// Current wall-clock milliseconds (for out-of-band burst gap check).
 #[allow(dead_code)]
 pub(super) fn now_ms() -> u64 {
@@ -1718,6 +1713,8 @@ mod tests {
             daemon_port: 0,
             cli: NormalizedEventProvider::Claude,
             model: None,
+            effort: None,
+            contributor_mode: None,
             mode_id: None,
             mode_name: None,
             store_handle,

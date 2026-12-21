@@ -86,6 +86,8 @@ pub async fn run_mode_add(opts: ModeAddOptions) -> Result<(), (String, i32)> {
         context,
         preset_id: opts.preset,
         model: None,
+        effort: None,
+        contributor_mode: None,
         icon: None,
     };
 

@@ -1,6 +1,6 @@
 //! Phase 2 harness-limits probe tests: fixture-driven parser tests for the
-//! claude and codex probes, the default `unsupported` for every other plugin,
-//! and ignored live probe tests (2.T5) for eyeballing Spike results.
+//! claude, codex, agy and muse probes, the default `unsupported` for every
+//! other plugin, and ignored live probe tests (2.T5) for eyeballing Spike results.
 
 use std::path::PathBuf;
 
@@ -442,6 +442,35 @@ mod agy_parser {
     }
 }
 
+mod muse_parser {
+    use super::*;
+
+    const AS_OF: &str = "2026-12-07T22:00:00.000Z";
+
+    #[test]
+    fn ok_fixture_plan_windows_with_reset_times() {
+        let msg = fixture("muse-usage-ok.json");
+        let res = vst_agents::muse_limits::interpret_muse_response(&msg, AS_OF);
+        assert_eq!(res.harness, "muse");
+        assert_eq!(res.status, LimitStatus::Ok);
+        assert_eq!(res.windows.len(), 2);
+        let win = window(&res, "window");
+        assert_eq!(win.used_pct, Some(58.0));
+        assert!(chrono::DateTime::parse_from_rfc3339(win.resets_at.as_deref().unwrap()).is_ok());
+        let weekly = window(&res, "weekly");
+        assert_eq!(weekly.used_pct, Some(22.0));
+        assert!(chrono::DateTime::parse_from_rfc3339(weekly.resets_at.as_deref().unwrap()).is_ok());
+    }
+
+    #[test]
+    fn empty_fixture_is_nodata_never_zero() {
+        let msg = fixture("muse-usage-empty.json");
+        let res = vst_agents::muse_limits::interpret_muse_response(&msg, AS_OF);
+        assert_eq!(res.status, LimitStatus::NoData);
+        assert!(res.windows.iter().all(|w| w.used_pct.is_none()));
+    }
+}
+
 #[tokio::test]
 async fn default_plugins_report_unsupported() {
     for cli in [CliId::Cursor, CliId::Opencode, CliId::Pi, CliId::Omp] {
@@ -466,6 +495,8 @@ async fn limit_plugins_override_get_limits() {
     assert_ne!(codex.status, LimitStatus::Unsupported);
     let agy = create_agy_plugin().get_limits().await;
     assert_ne!(agy.status, LimitStatus::Unsupported);
+    let muse = vst_agents::muse::create_muse_plugin().get_limits().await;
+    assert_ne!(muse.status, LimitStatus::Unsupported);
 }
 
 // 2.T5 — live probes (manual): `cargo test -p vst-agents --test limits_probes
@@ -490,4 +521,11 @@ async fn live_codex() {
 async fn live_agy() {
     let res = vst_agents::agy_limits::probe_agy_limits(std::collections::BTreeMap::new()).await;
     println!("agy: {}", serde_json::to_string_pretty(&res).unwrap());
+}
+
+#[tokio::test]
+#[ignore]
+async fn live_muse() {
+    let res = vst_agents::muse_limits::probe_muse_limits().await;
+    println!("muse: {}", serde_json::to_string_pretty(&res).unwrap());
 }

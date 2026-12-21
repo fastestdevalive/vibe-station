@@ -2189,6 +2189,27 @@ export function createMockApi(seed: MockSeed = {}) {
               { os: "any", command: "curl -fsSL https://x.ai/cli/install.sh | bash" },
               { os: "windows", command: "irm https://x.ai/cli/install.ps1 | iex" },
             ],
+          id: "muse",
+          defaultModel: "",
+          // Mirrors the daemon's muse plugin: Rich Chat over `muse acp`
+          // (supports_json() == true), new modes default to tmux (D15).
+          supportsJson: true,
+          supportsTerminalDelivery: false,
+          supportsTerminalComments: false,
+          importsNativeHistory: true,
+          supportsJsonToTerminalResume: true,
+          detected: false,
+          starterBundleNames: ["Generic"],
+          usingFallbackOnly: false,
+          defaultChannel: "tmux",
+          defaultChannelOverridden: false,
+          installHint: {
+            title: null,
+            why: "Optional agent CLI (Muse Code, subscription login).",
+            commands: [],
+            docsUrl: null,
+            action: null,
+          },
             docsUrl: null,
             action: null,
           },
@@ -2240,6 +2261,13 @@ export function createMockApi(seed: MockSeed = {}) {
       if (cli === "omp") {
         return {
           models: ["deepseek-local/deepseek-v4-flash-0731", "anthropic/claude-opus-4-1", "openai/gpt-5"],
+        };
+      }
+      if (cli === "muse") {
+        // Mirrors `muse exec --list-models` via the daemon's muse plugin
+        // (only `muse-`-prefixed ids are kept; verified on host 2026-12-07).
+        return {
+          models: ["muse-wonder-1.0", "muse-ember-1.0", "muse-spark-1.3", "muse-spark-1.2"],
         };
       }
       return { models: ["opencode/big-pickle", "opencode/other"] };

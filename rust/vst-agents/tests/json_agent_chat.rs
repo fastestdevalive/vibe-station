@@ -103,6 +103,8 @@ fn mode(context: Option<&str>) -> ResolvedMode {
     ResolvedMode {
         cli: NormalizedEventProvider::Claude,
         model: None,
+        effort: None,
+        contributor_mode: None,
         mode_id: Some("mode-1".into()),
         mode_name: Some("Default".into()),
         context: context.map(|s| s.to_string()),

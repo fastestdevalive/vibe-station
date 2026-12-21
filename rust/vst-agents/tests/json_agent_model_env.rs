@@ -92,6 +92,8 @@ fn session_with_model(home: &std::path::Path, model: Option<&str>) -> JsonAgentS
         daemon_port: 0,
         cli: vst_types::NormalizedEventProvider::Claude,
         model: model.map(str::to_string),
+        effort: None,
+        contributor_mode: None,
         mode_id: None,
         mode_name: None,
         store_handle,

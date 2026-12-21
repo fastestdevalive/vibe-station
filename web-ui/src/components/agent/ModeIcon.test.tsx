@@ -14,6 +14,7 @@ describe("ModeIcon (2.T1 — keys, fallback, terminal frame)", () => {
       "pi",
       "omp",
       "grok",
+      "muse",
     ]) {
       const { container } = render(<ModeIcon iconKey={key} channel="json" />);
       expect(container.querySelector("svg")).toBeInTheDocument();
@@ -25,6 +26,13 @@ describe("ModeIcon (2.T1 — keys, fallback, terminal frame)", () => {
     const { container } = render(<ModeIcon iconKey="nope" channel="json" />);
     expect(container.querySelector("svg")).toBeNull();
     expect(container.querySelector(".mode-icon__glyph--fallback")).toHaveTextContent("◈");
+  });
+
+  it("renders the official Muse brand SVG for muse (gradient M mark, source muse.ai)", () => {
+    const { container } = render(<ModeIcon iconKey="muse" channel="json" />);
+    expect(container.querySelector("svg")).toBeInTheDocument();
+    expect(container.querySelector(".mode-icon__glyph--fallback")).toBeNull();
+    expect(container.querySelector("svg linearGradient")).not.toBeNull();
   });
 
   it("renders the generic fallback glyph for a null/undefined icon key", () => {

@@ -84,6 +84,12 @@ pub struct LaunchConfig {
     pub daemon_port: u16,
     /// Per-mode model override passed to the agent CLI when set.
     pub model: Option<String>,
+    /// Per-mode reasoning-effort tier (`none|minimal|low|medium|high|xhigh|max|ultra`),
+    /// boundary-validated at mode creation (`None` = flag omitted, CLI default).
+    pub effort: Option<String>,
+    /// Per-mode contributor mode (`on|off`), boundary-validated at mode
+    /// creation (`None` = flag omitted, CLI default).
+    pub contributor_mode: Option<String>,
     /// The session's account folder, set by the spawn site after the account
     /// resolves; `None` = System login.
     pub account_dir: Option<PathBuf>,
@@ -234,6 +240,12 @@ pub struct TurnContext {
     pub fork_from_chat_id: Option<String>,
     /// Per-mode model override.
     pub model: Option<String>,
+    /// Per-mode reasoning-effort tier, boundary-validated at mode creation
+    /// (`None` = flag omitted, CLI default).
+    pub effort: Option<String>,
+    /// Per-mode contributor mode (`on|off`), boundary-validated at mode
+    /// creation (`None` = flag omitted, CLI default).
+    pub contributor_mode: Option<String>,
     /// Absolute path to the system-prompt file (applied on the first turn).
     pub system_prompt_file: PathBuf,
     pub daemon_port: u16,

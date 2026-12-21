@@ -116,6 +116,12 @@ pub struct CreateModeBody {
     pub context: String,
     pub preset_id: Option<String>,
     pub model: Option<String>,
+    /// Reasoning-effort tier for CLIs that support one (muse). Validated at
+    /// creation; `None` = flag omitted, CLI default applies.
+    pub effort: Option<String>,
+    /// Contributor mode (`on|off`) for CLIs that support one (muse).
+    /// Validated at creation; `None` = flag omitted, CLI default applies.
+    pub contributor_mode: Option<String>,
     /// Explicit icon key; when present it wins over plugin derivation.
     pub icon: Option<String>,
 }
