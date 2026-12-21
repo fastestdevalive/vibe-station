@@ -167,7 +167,8 @@ export type DialogState =
 /**
  * Which body the update dialog shows. First match wins, in this order:
  * no prebuilt asset, install running, restart pending, manual steps,
- * installed-elsewhere "done", install failure, then the plain "available" view.
+ * installed-elsewhere "done", a verified saved package, install failure, then
+ * the plain "available" view.
  */
 export function dialogState(status: UpdateStatus): DialogState {
   if (status.noAsset) return "no_asset";
@@ -175,20 +176,35 @@ export function dialogState(status: UpdateStatus): DialogState {
   if (status.restartPending) return "restart_pending";
   if (status.lastResult && visibleManual(status.lastResult).length > 0) return "manual";
   if (isInstalledDone(status)) return "done";
+  // A verified saved package for the offered release outranks an install error:
+  // the user keeps Install (the error shows as a notice in that view).
+  if (status.downloaded && status.downloaded.version === status.latest) return "manual";
   if (status.lastError?.kind === "install") return "error";
   if (status.downloaded) return "manual";
   return "available";
 }
 
-/** The dialog's heading. */
-export function dialogTitle(status: UpdateStatus): string {
+/** The dialog's heading: the state's name; the version sits in the header block. */
+export function dialogTitle(status: UpdateStatus, openFailed = false): string {
   const latest = formatVersion(status.latest ?? "");
-  if (status.install) return `Updating to ${latest}`;
-  if (status.restartPending) return `${formatVersion(status.restartPending.version)} installed`;
-  if (isInstalledDone(status)) return `${latest} installed`;
-  if (status.lastResult && visibleManual(status.lastResult).length > 0) {
-    return status.lastResult.updated.length > 0 ? `${latest} installed` : `Update to ${latest}`;
+  switch (dialogState(status)) {
+    case "no_asset":
+      return "No download for this platform";
+    case "installing":
+      return "Updating…";
+    case "restart_pending":
+      return `${formatVersion(status.restartPending!.version)} installed`;
+    case "done":
+      return `${latest} installed`;
+    case "error":
+      return "Update failed";
+    case "manual":
+      if (status.lastResult && visibleManual(status.lastResult).length > 0 && status.lastResult.updated.length > 0) {
+        return `${latest} installed`;
+      }
+      if (!status.downloaded) return "Manual update required";
+      return openFailed ? "Download needed" : "Ready to install";
+    case "available":
+      return "Update available";
   }
-  if (status.downloaded) return `Update to ${latest}`;
-  return `vibe-station ${latest} available`;
 }

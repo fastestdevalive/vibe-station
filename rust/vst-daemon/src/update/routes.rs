@@ -106,19 +106,28 @@ async fn handle_settings(
     Ok(Json(state.update.set_auto_check(body.auto_check).await))
 }
 
+#[derive(Deserialize)]
+struct InstallQuery {
+    /// Download again even if a verified copy is saved (ignored for Mobile).
+    #[serde(default)]
+    force: bool,
+}
+
 /// 202 + the first snapshot; 409 `update_in_progress{startedBy}` or
 /// `restart_in_progress` (a restart was accepted first). A Mobile token may
 /// start a package-only download (see [`require_install_scope`]).
 async fn handle_install(
     State(state): State<AppState>,
     payload: Option<Extension<TokenPayload>>,
+    q: Option<Query<InstallQuery>>,
 ) -> Result<(StatusCode, Json<UpdateStatus>), ApiError> {
     let scope = require_install_scope(payload.as_deref(), &state.update)?;
     let by = match payload.as_deref() {
         Some(p) if p.scope == TokenScope::Cli => StartedBy::Cli,
         _ => StartedBy::Ui,
     };
-    match state.update.start_install_with(by, scope) {
+    let force = q.is_some_and(|Query(q)| q.force);
+    match state.update.start_install_with(by, scope, force) {
         Ok(snap) => Ok((StatusCode::ACCEPTED, Json(snap))),
         Err(_) if state.update.is_restarting() => {
             Err(api_err(StatusCode::CONFLICT, Code::RestartInProgress))

@@ -19,10 +19,10 @@ export interface BucketDef {
 
 /** The one label / icon / empty-text / column-class table for every dashboard bucket, in column order. */
 export const BUCKETS: ReadonlyArray<BucketDef> = [
-  { key: "working", label: "working", empty: "Nothing working", icon: Play, colClass: "working" },
   { key: "needs-you", label: "needs you", empty: "Nothing waiting on you", icon: AlertCircle, colClass: "needsYou" },
-  { key: "idle", label: "idle", empty: "Nothing idle", icon: Clock, colClass: "idle" },
+  { key: "working", label: "working", empty: "Nothing working", icon: Play, colClass: "working" },
   { key: "pr", label: "pr created", empty: "No open or merged PRs", icon: GitPullRequest, colClass: "pr" },
+  { key: "idle", label: "idle", empty: "Nothing idle", icon: Clock, colClass: "idle" },
   { key: "finished", label: "finished", empty: "Nothing finished", icon: CheckCircle2, colClass: "finished" },
 ];
 

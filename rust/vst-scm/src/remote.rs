@@ -32,6 +32,32 @@ impl ScmRepo {
         format!("{}/{}", self.owner, self.name)
     }
 
+    /// `https://{host}/{owner}/{name}` for building forge page links, or
+    /// `None` when the host cannot be a plain https host (e.g. a GitLab
+    /// `host:port` remote). Owner subgroup slashes are kept; every segment is
+    /// percent-encoded. Pure string work: no forge API call, no credentials.
+    pub fn web_url(&self) -> Option<String> {
+        let host_ok = !self.host.is_empty()
+            && self
+                .host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-');
+        if !host_ok {
+            return None;
+        }
+        let owner: Vec<String> = self.owner.split('/').map(encode_segment).collect();
+        if self.owner.is_empty() || self.name.is_empty() || self.owner.split('/').any(str::is_empty)
+        {
+            return None;
+        }
+        Some(format!(
+            "https://{}/{}/{}",
+            self.host,
+            owner.join("/"),
+            encode_segment(&self.name)
+        ))
+    }
+
     pub fn query_key(&self, branch: &str) -> ScmQueryKey {
         ScmQueryKey {
             provider: self.provider,
@@ -41,6 +67,19 @@ impl ScmRepo {
             branch: branch.to_string(),
         }
     }
+}
+
+/// Percent-encode one URL path segment (RFC 3986 unreserved kept).
+fn encode_segment(seg: &str) -> String {
+    let mut out = String::with_capacity(seg.len());
+    for b in seg.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(b));
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
 }
 
 /// Merge key for batched forge lookups — includes provider so identical
@@ -255,6 +294,66 @@ mod tests {
         std::fs::write(&path, body).expect("write fake script");
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
         path
+    }
+
+    fn repo(provider: ForgeProvider, host: &str, owner: &str, name: &str) -> ScmRepo {
+        ScmRepo {
+            provider,
+            host: host.into(),
+            owner: owner.into(),
+            name: name.into(),
+        }
+    }
+
+    fn classified(url: &str) -> Option<ScmRepo> {
+        let multi = crate::multi::Multi::from_env();
+        match multi.classify(url) {
+            RemoteClass::Known(r) => Some(r),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn web_url_https_and_ssh_origin() {
+        let https = classified("https://github.com/acme/demo.git").expect("known");
+        assert_eq!(
+            https.web_url().as_deref(),
+            Some("https://github.com/acme/demo")
+        );
+        let ssh = classified("git@github.com:acme/demo.git").expect("known");
+        assert_eq!(
+            ssh.web_url().as_deref(),
+            Some("https://github.com/acme/demo")
+        );
+    }
+
+    #[test]
+    fn web_url_percent_encodes_segments_and_keeps_subgroup_slashes() {
+        let r = repo(ForgeProvider::Gitlab, "gitlab.com", "grp/su b", "na?me");
+        assert_eq!(
+            r.web_url().as_deref(),
+            Some("https://gitlab.com/grp/su%20b/na%3Fme")
+        );
+        let r = repo(ForgeProvider::Gitlab, "gitlab.com", "grp/sub", "name");
+        assert_eq!(
+            r.web_url().as_deref(),
+            Some("https://gitlab.com/grp/sub/name")
+        );
+    }
+
+    #[test]
+    fn web_url_none_for_host_port_or_bad_host_or_empty_parts() {
+        let r = repo(ForgeProvider::Gitlab, "git.example.com:8443", "a", "b");
+        assert_eq!(r.web_url(), None);
+        let r = repo(ForgeProvider::Github, "evil.com/x", "a", "b");
+        assert_eq!(r.web_url(), None);
+        let r = repo(ForgeProvider::Github, "github.com", "", "b");
+        assert_eq!(r.web_url(), None);
+    }
+
+    #[test]
+    fn no_origin_classifies_to_no_url() {
+        assert!(classified("not a url").is_none());
     }
 
     #[tokio::test]

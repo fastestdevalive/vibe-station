@@ -54,7 +54,8 @@ use vst_types::rest::projects::{
 use vst_types::rest::shared::Project;
 use vst_types::rest::worktrees::{
     ChangedPath, CommitLogEntry, CommitsResult, FileListResult, FileSearchResult, FileStat,
-    GutterResult, SearchResult, SubmodulesResult,
+    GutterResult, ResolveLinkBody, ResolveLinkResult, ResolveRefsBody, ResolveRefsResult,
+    SearchResult, SubmodulesResult,
 };
 use vst_types::ws::WatchScope;
 use vst_ws::services::file_list::FileList;
@@ -71,6 +72,7 @@ use crate::modes::{
     find_mode, mode_icon_for, mode_not_found_message, resolve_effective_default_channel,
     resolve_mode, resolve_mode_id,
 };
+use crate::resolve_link::{compose_refs, ResolveLinkError};
 use crate::sessions::{serialize_session, spawn_session, SpawnSessionOpts};
 use crate::settings::load_default_channel_overrides;
 use crate::worktrees::{
@@ -177,6 +179,8 @@ pub struct ProjectRoutes {
     /// The accounts registry (multi-account, Decision 11). `None` = every
     /// session is the System login (tests).
     pub accounts: Option<vst_accounts::AccountsHandle>,
+    /// Forge dispatch for `resolve-refs`' `forge` (`None` = no forge links).
+    pub scm: Option<Arc<vst_scm::Multi>>,
 }
 
 impl ProjectRoutes {
@@ -201,7 +205,15 @@ impl ProjectRoutes {
             artifacts: None,
             terminal_delivery: None,
             accounts: None,
+            scm: None,
         }
+    }
+
+    /// Install the forge dispatch so project chats get `#N` forge links.
+    #[must_use]
+    pub fn with_scm(mut self, scm: Arc<vst_scm::Multi>) -> Self {
+        self.scm = Some(scm);
+        self
     }
 
     /// Install the accounts registry (Decision 11).
@@ -415,6 +427,47 @@ impl ProjectRoutes {
         });
 
         Ok(OpenFilesResult { paths })
+    }
+
+    pub async fn resolve_link(
+        &self,
+        project_id: &str,
+        body: ResolveLinkBody,
+    ) -> Result<ResolveLinkResult, ProjectRouteError> {
+        let project = self.store.get_project(project_id).await.ok_or_else(|| {
+            ProjectRouteError::NotFound(format!("Project '{project_id}' not found"))
+        })?;
+        let root = Path::new(&project.absolute_path);
+        let home = home_dir();
+        crate::artifact_gate::resolve_link_gated(
+            self.artifacts.as_ref(),
+            &ScopeKey::project(project_id),
+            root,
+            &body.path,
+            body.cwd.as_deref(),
+            &home,
+        )
+        .await
+        .map_err(|e| match e {
+            ResolveLinkError::Invalid(msg) => ProjectRouteError::validation(msg),
+            ResolveLinkError::RootMissing => {
+                ProjectRouteError::NotFound(format!("Project '{project_id}' root not found"))
+            }
+        })
+    }
+
+    pub async fn resolve_refs(
+        &self,
+        project_id: &str,
+        body: ResolveRefsBody,
+    ) -> Result<ResolveRefsResult, ProjectRouteError> {
+        let project = self.store.get_project(project_id).await.ok_or_else(|| {
+            ProjectRouteError::NotFound(format!("Project '{project_id}' not found"))
+        })?;
+        let root = Path::new(&project.absolute_path);
+        compose_refs(self.scm.as_ref(), root, root, &body)
+            .await
+            .map_err(|e| ProjectRouteError::validation(e.to_string()))
     }
 
     pub async fn close_file_durable(
@@ -1809,11 +1862,10 @@ impl ProjectRoutes {
             Gated::InRoot(canonical) => canonical,
             Gated::Artifact(id) => {
                 // The ONLY outside-root bytes: the hardened artifact reader.
-                let outcome = match &self.artifacts {
-                    Some(a) => a.read_content(&id).await,
-                    None => vst_artifacts::ReadOutcome::NotFound,
-                };
-                return Ok(FileResponse::Artifact(outcome));
+                return Ok(match &self.artifacts {
+                    Some(a) => crate::file_serving::read_gated_artifact(a, &id, file_path).await,
+                    None => FileResponse::Artifact(vst_artifacts::ReadOutcome::NotFound),
+                });
             }
         };
 

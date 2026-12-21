@@ -69,7 +69,7 @@ describe("chat column (Decision 9)", () => {
   });
 
   it("wide blocks keep the column width and scroll inside", () => {
-    const m = /\.file-edit\s*\{([^}]*)\}/.exec(css)!;
+    const m = /^\.file-edit\s*\{([^}]*)\}/m.exec(css)!;
     expect(m[1]).toContain("width: 100%");
     expect(m[1]).toContain("max-width: 100%");
     expect(m[1]).toContain("min-width: 0");

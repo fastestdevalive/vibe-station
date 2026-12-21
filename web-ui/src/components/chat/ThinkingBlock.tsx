@@ -32,6 +32,8 @@ interface ThinkingBlockProps {
   scope?: FileScope;
   /** The live tail of an active turn: while open, its text is revealed at a steady pace, like the reply (M11). */
   live?: boolean;
+  sessionId?: string;
+  cwd?: string;
 }
 
 /** "Thought for Xs" once `endedTs` is set, else the live "Thinking" label —
@@ -61,7 +63,7 @@ function thinkingLabel(startedTs: string, endedTs: string | undefined, hadToolCa
  *  extended by Decision 4). Signature-only / redacted thinking events carry no
  *  text — those render as a plain label with no chevron, since there's
  *  nothing to expand. */
-export const ThinkingBlock = memo(function ThinkingBlock({ text, defaultOpen = false, rowKey, findKeyPrefix, startedTs, endedTs, hadToolCall, api, worktreeId, scope, live = false }: ThinkingBlockProps) {
+export const ThinkingBlock = memo(function ThinkingBlock({ text, defaultOpen = false, rowKey, findKeyPrefix, startedTs, endedTs, hadToolCall, api, worktreeId, scope, live = false, sessionId, cwd }: ThinkingBlockProps) {
   const [open, setOpen] = useRowOpen(rowKey != null ? `think:${rowKey}` : undefined, defaultOpen);
   // Paced only while it is open, still thinking and the live tail; opening it mid-stream shows what is there at once.
   const streaming = live && open && !endedTs;
@@ -100,7 +102,7 @@ export const ThinkingBlock = memo(function ThinkingBlock({ text, defaultOpen = f
       {open ? (
         <div className="chat-thinking__body">
           <FindMarksContext.Provider value={findMarksForThinking}>
-            <StreamingMarkdown source={shownText} api={api} worktreeId={worktreeId} scope={scope} rowKey={rowKey} findKeyPrefix={findKeyPrefix} streaming={streaming} fresh={fresh} />
+            <StreamingMarkdown source={shownText} api={api} worktreeId={worktreeId} scope={scope} rowKey={rowKey} findKeyPrefix={findKeyPrefix} streaming={streaming} fresh={fresh} sessionId={sessionId} cwd={cwd} />
           </FindMarksContext.Provider>
         </div>
       ) : null}

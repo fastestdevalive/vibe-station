@@ -7,6 +7,12 @@ import { FindMarksProvider } from "../find/FindMarksContext";
 import { useWorkspaceStore } from "@/hooks/useStore";
 import { FileEditBlock } from "./FileEditBlock";
 
+const dispatchSpy = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/links/linkHandlers", async (orig) => ({
+  ...(await orig<typeof import("@/lib/links/linkHandlers")>()),
+  dispatchLink: dispatchSpy,
+}));
+
 const tool = (o: Partial<ToolCallEntry> = {}): ToolCallEntry => ({ id: "t1", toolName: "Edit", toolKind: "edit", ...o });
 const diff = (o: Partial<ToolDiff> = {}): ToolDiff => ({ path: "/app/src/a.ts", oldText: "a\n", newText: "b\n", ...o });
 const lines = (n: number) => Array.from({ length: n }, (_, i) => `line ${i}`).join("\n") + "\n";
@@ -72,29 +78,26 @@ describe("FileEditBlock", () => {
     expect(rows.some((r) => r.getAttribute("data-line") === "7")).toBe(true);
   });
 
-  it("D2: Open file jumps to the first changed line", () => {
-    const spy = vi.fn();
-    const orig = useWorkspaceStore.getState().setActiveFilePathAtLine;
-    useWorkspaceStore.setState({ setActiveFilePathAtLine: spy } as never);
-    render(<FileEditBlock tool={tool({ locations: [{ path: "/app/src/a.ts", line: 55 }] })} diffs={[diff()]} worktreeId="w1" />);
+  it("D2: Open file dispatches a file target at the first changed line (raw path, session cwd)", () => {
+    dispatchSpy.mockClear();
+    render(<FileEditBlock tool={tool({ locations: [{ path: "/app/src/a.ts", line: 55 }] })} diffs={[diff()]} worktreeId="w1" cwd="/app" />);
     fireEvent.click(screen.getByLabelText(/Open file/));
-    expect(spy).toHaveBeenCalledWith("w1", "/app/src/a.ts", 55);
-    useWorkspaceStore.setState({ setActiveFilePathAtLine: orig } as never);
+    expect(dispatchSpy).toHaveBeenCalledTimes(1);
+    const [target, ctx] = dispatchSpy.mock.calls[0]!;
+    expect(target).toEqual({ kind: "file", path: "/app/src/a.ts", line: 55 });
+    expect(ctx).toMatchObject({ contextId: "w1", scope: "worktree", cwd: "/app" });
   });
 
-  it("direct agent (no worktree): Open file targets the project's tools pane", () => {
-    const spy = vi.fn();
+  it("direct agent (no worktree): Open file targets the project's context with project scope", () => {
+    dispatchSpy.mockClear();
     const prev = useWorkspaceStore.getState();
-    useWorkspaceStore.setState({
-      setActiveFilePathAtLine: spy,
-      activeWorktreeId: null,
-      activeDirectContextId: "proj-1",
-    } as never);
+    useWorkspaceStore.setState({ activeWorktreeId: null, activeDirectContextId: "proj-1" } as never);
     render(<FileEditBlock tool={tool({ locations: [{ path: "/app/src/a.ts", line: 55 }] })} diffs={[diff()]} />);
     fireEvent.click(screen.getByLabelText(/Open file/));
-    expect(spy).toHaveBeenCalledWith("proj-1", "/app/src/a.ts", 55);
+    const [target, ctx] = dispatchSpy.mock.calls[0]!;
+    expect(target).toEqual({ kind: "file", path: "/app/src/a.ts", line: 55 });
+    expect(ctx).toMatchObject({ contextId: "proj-1", scope: "project" });
     useWorkspaceStore.setState({
-      setActiveFilePathAtLine: prev.setActiveFilePathAtLine,
       activeWorktreeId: prev.activeWorktreeId,
       activeDirectContextId: prev.activeDirectContextId,
     } as never);
@@ -156,11 +159,11 @@ describe("FileEditBlock", () => {
     expect(document.querySelector(".file-edit__gap")).toBeNull();
   });
 
-  it("title bar: row chevron, icon, verb, name, then counts at the right", () => {
+  it("title bar: row chevron, verb, icon, name, then counts at the right", () => {
     render(<FileEditBlock tool={tool({ toolName: "Write" })} diffs={[diff({ oldText: undefined, newText: "x\n" })]} />);
     const header = document.querySelector(".file-edit__header")!;
     const kids = Array.from(header.children).map((e) => e.className.split(" ")[0]);
-    expect(kids.slice(0, 4)).toEqual(["chat-tool-entry__caret", "file-edit__icon", "file-edit__verb", "file-edit__name"]);
+    expect(kids.slice(0, 4)).toEqual(["chat-tool-entry__caret", "file-edit__verb", "file-edit__icon", "file-edit__name"]);
     expect(kids[kids.length - 1]).toBe("file-edit__counts");
     expect(header.querySelector(".file-edit__verb")?.textContent).toBe("Created");
     expect(header.children[0]?.textContent).toBe("▾");
@@ -195,8 +198,8 @@ describe("FileEditBlock", () => {
     expect(screen.getByText("Deleted")).toBeTruthy();
   });
 
-  it("failed shows plain 'Edit failed'", () => {
+  it("failed shows plain 'Failed'", () => {
     render(<FileEditBlock tool={tool({ status: "failed" })} diffs={[diff()]} />);
-    expect(screen.getByText("Edit failed")).toBeTruthy();
+    expect(screen.getByText("Failed")).toBeTruthy();
   });
 });

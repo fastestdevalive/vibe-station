@@ -127,8 +127,7 @@ describe("LeftSidebar — bulk select mode", () => {
     const row = link.closest(".tree-row") as HTMLElement;
     expect(row.getAttribute("data-bulk-selected")).toBe("true");
 
-    await screen.findByRole("button", { name: /Expand direct agents for Proj A/i });
-    await user.click(screen.getByRole("button", { name: /Expand direct agents for Proj A/i }));
+    await screen.findByRole("button", { name: /Collapse direct agents for Proj A/i });
 
     await waitFor(() => {
       expect(document.querySelectorAll(".tree-row--direct-session").length).toBeGreaterThan(0);

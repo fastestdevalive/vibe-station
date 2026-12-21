@@ -17,6 +17,10 @@ export interface CodeLineProps {
   /** Git gutter kinds for this line — each becomes a `workspace-code-line--{kind}` modifier. */
   gutterMark: ReadonlySet<GutterMarkKind> | undefined;
   isTarget: boolean;
+  /** Row inside a highlighted line range, start line excluded (tint only; never the match mark). */
+  inRange?: boolean;
+  /** Transient jump flash (`workspace-line-highlight`), owned by React so gutter/virtual re-renders keep it. */
+  flash?: boolean;
   /** `[markStart, markEnd)` column span to mark on the target line (see
    *  `targetMatchSpan`). Primitives, not an object, so `memo` stays effective. */
   markStart?: number;
@@ -51,6 +55,8 @@ export const CodeLine = memo(function CodeLine({
   html,
   gutterMark,
   isTarget,
+  inRange,
+  flash,
   markStart,
   markEnd,
   noGutter,
@@ -69,7 +75,7 @@ export const CodeLine = memo(function CodeLine({
     for (const kind of gutterMark) gutterClass += ` workspace-code-line--${kind}`;
   }
   const commented = covers && covers.length > 0;
-  const modifierClass = `${gutterClass}${isTarget ? " workspace-code-line--target" : ""}${commented ? " workspace-code-line--commented" : ""}`;
+  const modifierClass = `${gutterClass}${isTarget ? " workspace-code-line--target" : ""}${inRange ? " workspace-code-line--range" : ""}${flash ? " workspace-line-highlight" : ""}${commented ? " workspace-code-line--commented" : ""}`;
   // Comment text marks go into the Shiki HTML (never wrapped around React-owned DOM afterwards).
   const marks = useMemo(
     () => rowMarks(draft ? [...(covers ?? []), draft] : covers, line, lineNum),

@@ -49,6 +49,12 @@ Content outside a worktree root is readable through exactly two gates:
 
 ---
 
+## Video — byte-range on the file read route, never HTML preview
+
+`FileResponse::Video` (`.mp4`/`.webm`/`.mov`) carries path+len+etag, not bytes. All four handlers (project/worktree get-file, two LSP external-file) call the one `vst_routes::file_serving::render_file_response`; `video_range_response` there streams only the requested slice in 256 KiB positional reads (50 MB `HARD_LIMIT` from metadata; every range capped at 8 MB; parsing in `file_serving::parse_range`). HEAD reads nothing. The in-root path is re-opened `O_NOFOLLOW|O_NONBLOCK` and its fstat must still match the ETag (else 412). One MIME table and one cap: `vst_artifacts::reader::{video_mime, VIDEO_CAP_BYTES}`. Video is rendered by a `<video src>` pointing at the raw file route (CSP `media-src 'self' blob:` in `SPA_CSP` and the Tauri CSP); it never goes through `buildHtmlSrcdoc`/an iframe.
+
+**Out-of-root video = same rule as chat images.** Inside the root → plain relative path. Outside → only a live artifact (`vst artifact add <abs-path>`): `gate_read` → `Gated::Artifact(id)` → `file_serving::read_gated_artifact` → `ArtifactsHandle::open_video` (same hardened `open_artifact`; 50 MB `VIDEO_CAP_BYTES`, `TooLarge` over it) → `FileResponse::ArtifactVideo` carrying the validated fd; ranges are positional `read_at` on that fd (`VideoSource::Fd`; a moved video is `Missing`, the hash-move relocation is deliberately not followed), never a re-open by path and never `read_content` (1 MiB text cap). Unregistered → 403 → `VideoPlayer` shows `Not shown — run \`vst artifact add <path>\`` (blob mode: ApiError 403; direct mode: HEAD probe 403), Retry + bounded auto-retry on artifact-row changes.
+
 ## File scroll map — one owner, line-index mapping
 
 **Files:** `web-ui/src/components/preview/scrollmap/` · `web-ui/src/hooks/useFileScrollMap.ts`
@@ -59,3 +65,12 @@ Content outside a worktree root is readable through exactly two gates:
 - **Default is the minimap (desktop default); `effectiveScrollMapMode` is the one resolver:** nothing is shown for files that fit; marks are shown for phones (`MOBILE_QUERY`), diffs, files over the cap, panes under `MINIMAP_MIN_PANE_WIDTH` (480px, border-box width) and when the worker is unavailable. Never add a second fallback condition in a component.
 - **Scroll map jump contract:** `onJump(line)` puts that line at the top of the view (code line or diff row). Centring is the caller's job (`centeredTopLine`).
 - **DOM boundary:** the scroll map reads another component's DOM in exactly two places — `scrollmap/codeLines.ts` (`CodeView` / `CodeLine` rows for the range, plus the diff rows for the thumb range) and `FilePreviewPane.handleDiffJump`. Both diff-side reads use `.diff-line[data-diff-row]` only, never `data-line`: the diff scale is the 1-based flattened hunk-row index (`DiffView`'s `lineRowIndex`, mirrored by `buildDiffMarks`), while `data-line` is the new-file line number — a hunk at line 800 in a 40-row diff would put the thumb off the track. Collapsed hunks render no rows but their indices still count, so never derive a diff row index from the DOM list position. `scrollmap/codeLines.contract.test.tsx` pins both DOMs (incl. a real `DiffView` starting past line 1) and must stay green when those selectors change. The scroll map re-measures on `scroll`, on resize and when the scroller's rows change (a `MutationObserver` in `ScrollMap`), because the code virtualiser mounts rows after the scroll event.
+
+## Agent link chips — one `LinkChip`, label stays `children`
+
+Every agent link renders through `web-ui/src/components/links/LinkChip.tsx` (call sites: `MarkdownLink`, `EntityLinks` `AppAnchor` + `ForgeRefLink`, `MarkdownView` `ExternalLink`). Kind/hue/icon decisions live in `lib/links/chipKind.ts` (pure, tested); hues are the `--link-*` tokens in `styles/tokens.css` (dark in `:root`, light under `[data-appearance="light"]`).
+
+- The chip label is always the link's `children` — never a derived string (selection copy, find marks and streaming spans depend on it). Shorten only with CSS; icon and ↗ are `aria-hidden` + `user-select: none`. Descriptive names (worktree name, session name, full path + line range) go in `title`.
+- Bare variant (tool rows: `.chat-tool-entry__dir/__pre/__md`) is chosen by CSS ancestor selectors in `linkChip.css`, not a prop; chat lists stay pills.
+- Keep the `md-path-link` / `md-entity-link` / `md-link-disabled` class hooks. Unconfirmed commit/session/worktree ids, blocked schemes and file links without `api`+`contextId` stay plain text; `#anchor` links stay plain styled links.
+- Folder = trailing `/` only. Artifact icon only when cheaply known (absolute path outside `ctx.cwd`, or `row.inRepo === false`). Session dot status = `sessionStates[id] ?? session.state`.

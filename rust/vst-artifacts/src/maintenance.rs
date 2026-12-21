@@ -19,8 +19,8 @@ use vst_types::artifacts::{ArtifactRemoveReason, ScopeKey};
 use crate::hashing::{find_move_target, sha256_file};
 use crate::pipeline::{mtime_ms_of, ScopeCtx};
 use crate::reader::{
-    open_artifact, outcome_for_error, read_opened, unreadable_internal, ArtifactStatOutcome,
-    ReadError, ReadOutcome,
+    open_artifact, outcome_for_error, read_opened, unreadable_internal, video_from_opened,
+    ArtifactStatOutcome, ArtifactVideo, ReadError, ReadOutcome,
 };
 use crate::{
     ArtifactChange, ArtifactError, ArtifactId, ArtifactsHandle, Inner, ListResult,
@@ -334,6 +334,49 @@ impl ArtifactsHandle {
     /// order image -> binary -> text, move detection on ENOENT.
     pub async fn read_content(&self, id: &str) -> ReadOutcome {
         self.0.read_by_id(id, true).await
+    }
+
+    /// A registered video opened through the SAME hardened open as
+    /// `read_content`, without reading bytes (the caller serves byte ranges
+    /// from the returned descriptor). Never relaxes the gate: an unknown or
+    /// hidden row is `NotFound`, a denied path `Denied`. A stored path that is
+    /// not a video falls back to the normal `read_content` outcome.
+    pub async fn open_video(&self, id: &str) -> Result<ArtifactVideo, ReadOutcome> {
+        let inner = &self.0;
+        let rec = match inner.store.get_artifact(id).await {
+            Ok(Some(r)) if !r.hidden => r,
+            Ok(_) => return Err(ReadOutcome::NotFound),
+            Err(e) => {
+                return Err(unreadable_internal(
+                    "artifact store read failed",
+                    &e,
+                    "store error",
+                ))
+            }
+        };
+        let deny = inner.deny_ctx().await;
+        let stored = PathBuf::from(&rec.path);
+        let allow_hardlink = rec.in_repo;
+        let opened = tokio::task::spawn_blocking(move || {
+            let (file, meta) = open_artifact(&stored, allow_hardlink, &deny)?;
+            Ok::<_, ReadError>(video_from_opened(file, &meta, &stored))
+        })
+        .await;
+        match opened {
+            Ok(Ok(Some(res))) => res,
+            Ok(Ok(None)) => Err(inner.read_by_id(id, true).await),
+            // ENOENT: `allow_retry = false` skips the hash-move relocation that
+            // `read_content` does, so a moved video is `Missing` (and the row
+            // is marked missing). The range reader must not silently switch to
+            // another file mid-playback; the UI re-fetches once the row updates.
+            Ok(Err(ReadError::NotFound)) => Err(inner.on_enoent(&rec, false).await),
+            Ok(Err(e)) => Err(outcome_for_error(e)),
+            Err(e) => Err(unreadable_internal(
+                "artifact read task failed",
+                &e,
+                "read task failed",
+            )),
+        }
     }
 
     /// Metadata of an artifact's file through the SAME hardened open as

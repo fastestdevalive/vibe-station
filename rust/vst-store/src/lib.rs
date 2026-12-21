@@ -223,6 +223,13 @@ impl StoreHandle {
             .collect()
     }
 
+    /// Snapshot of all project ids currently in the store. Used by
+    /// `dashboard_layout` to prune deleted project ids on write.
+    pub async fn project_id_set(&self) -> std::collections::HashSet<String> {
+        self.ensure_loaded().await;
+        self.0.cache.read().unwrap().keys().cloned().collect()
+    }
+
     /// Whether a session with `id` exists — worktree sessions AND direct
     /// sessions — without cloning any project. Same hot-path rationale and
     /// `ensure_loaded()` requirement as `worktree_exists`.

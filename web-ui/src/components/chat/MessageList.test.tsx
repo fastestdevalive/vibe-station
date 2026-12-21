@@ -4,6 +4,9 @@ import { __resetSendForTests, armSend, hasArmedSend } from "./motion/sendRise";
 import type { NormalizedEvent } from "@/api/types";
 import { createMockApi } from "@/api/mock";
 import { MessageList, groupEvents, mergeToolRuns } from "./MessageList";
+import { useWorkspaceStore } from "@/hooks/useStore";
+import { setLinkNavigator } from "@/lib/links/linkNavigator";
+import type { ApiInstance } from "@/api";
 
 function userEvent(turnId: string, text: string, edited = false): NormalizedEvent {
   return {
@@ -2990,5 +2993,158 @@ describe("groupEvents + render — session_break card (Phase 3)", () => {
 
     // Tool run body should be open again
     expect(container.querySelector(".chat-tool-run__body")).toBeTruthy();
+  });
+});
+describe("MessageList links", () => {
+  it("a path clicked in a chat whose worktree is not active navigates to that chat's route, then opens the file there", async () => {
+    const navigate = vi.fn((path: string) => {
+      window.history.pushState({}, "", path);
+      useWorkspaceStore.setState({ activeWorktreeId: "B" });
+    });
+    setLinkNavigator(navigate);
+    const mockApi = {
+      resolveLink: vi.fn().mockResolvedValue({ status: "ok", rel: "src/main.rs", kind: "file", size: 10, binary: false }),
+      openFileDurable: vi.fn().mockResolvedValue({ paths: [] }),
+    };
+    useWorkspaceStore.setState({ activeWorktreeId: "A", activeDirectContextId: null, openFileTabsByWorktree: {}, activeFileTabIdxByWorktree: {} });
+    window.history.pushState({}, "", "/worktree/A/s0");
+
+    const { container } = render(
+      <MessageList
+        events={[textEvent("e1", "t1", "Look at `src/main.rs` for details")]}
+        pending={[]}
+        api={mockApi as unknown as ApiInstance}
+        worktreeId="B"
+        sessionId="s1"
+        onForkTurn={vi.fn()}
+      />,
+    );
+    fireEvent.click(container.querySelector("a.md-path-link")!);
+
+    await waitFor(() => {
+      expect(navigate).toHaveBeenCalledWith("/worktree/B/s1");
+      expect(useWorkspaceStore.getState().openFileTabsByWorktree["B"]).toContain("src/main.rs");
+    });
+    setLinkNavigator(null);
+  });
+});
+
+describe("end-of-turn row", () => {
+  const at = (s: string) => `2026-12-18T10:${s}Z`;
+  const base = { sessionId: "s1", provider: "claude" } as const;
+  const events: NormalizedEvent[] = [
+    { ...base, id: "u1", ts: at("00:00"), kind: "user", role: "user", text: "go", turnId: "t1" },
+    { ...base, id: "a1", ts: at("00:30"), kind: "text", role: "assistant", text: "done", turnId: "t1" },
+    { ...base, id: "r1", ts: at("03:12"), kind: "result", turnId: "t1" },
+  ];
+  it("renders one row inside the last item for a finished turn, and none while active", () => {
+    const { container, rerender } = render(<MessageList events={events} pending={[]} />);
+    const rows = container.querySelectorAll(".chat-actions--agent");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.closest(".chat-vrow")!.getAttribute("aria-posinset")).toBe("2");
+    expect(rows[0]!.textContent).toContain("Worked for 3m 12s");
+    expect(container.querySelectorAll(".chat-vrow")).toHaveLength(2);
+    rerender(<MessageList events={events} pending={[]} turnActive />);
+    expect(container.querySelector(".chat-actions--agent")).toBeNull();
+  });
+});
+
+describe("MessageList block gap (tool run / thinking)", () => {
+  // user, thinking, toolRun A, text (splits runs), toolRun B, toolRun C(after thinking), assistant
+  function blockEvents(): NormalizedEvent[] {
+    return [
+      userEvent("t1", "go"),
+      thinkingEvent("th1", "t1", "hmm", "2024-01-01T00:00:00.000Z"),
+      toolUseEvent("u1", "t1", "2024-01-01T00:00:01.000Z"),
+      toolResultEvent("r1", "u1", "t1", "completed", "2024-01-01T00:00:02.000Z"),
+      { id: "a1", sessionId: "s1", ts: "2024-01-01T00:00:03.000Z", provider: "claude", kind: "text", role: "assistant", text: "mid", turnId: "t1" },
+      toolUseEvent("u2", "t1", "2024-01-01T00:00:04.000Z"),
+      toolResultEvent("r2", "u2", "t1", "completed", "2024-01-01T00:00:05.000Z"),
+      { id: "a2", sessionId: "s1", ts: "2024-01-01T00:00:06.000Z", provider: "claude", kind: "text", role: "assistant", text: "end", turnId: "t1" },
+    ];
+  }
+
+  it("flow mode: only a block directly above another block gets --block-gap; prose neighbours and the last row keep 12px", () => {
+    const events = blockEvents();
+    const items = mergeToolRuns(groupEvents(events));
+    const { container } = render(<MessageList events={events} pending={[]} />);
+    const rows = Array.from(container.querySelectorAll(".chat-vrow--flow"));
+    expect(rows).toHaveLength(items.length);
+    items.forEach((it, i) => {
+      const next = items[i + 1];
+      const block = (x?: { type: string }) => x?.type === "toolRun" || x?.type === "thinking";
+      const expected = block(it) && block(next) && !rows[i]!.querySelector(".chat-actions");
+      expect(rows[i]!.classList.contains("chat-vrow--block-gap")).toBe(expected);
+    });
+    // Never on the last row.
+    expect(rows[rows.length - 1]!.classList.contains("chat-vrow--block-gap")).toBe(false);
+    // Never on a row followed by prose.
+    const toolIdx = items.findIndex((i) => i.type === "toolRun");
+    expect(toolIdx).toBeGreaterThan(-1);
+    expect(items[toolIdx + 1]!.type).toBe("assistant");
+    expect(rows[toolIdx]!.classList.contains("chat-vrow--block-gap")).toBe(false);
+  });
+
+  it("flow mode: two adjacent tool runs (separated by a thinking block) get the tight gap", () => {
+    const events: NormalizedEvent[] = [
+      userEvent("t1", "go"),
+      toolUseEvent("u1", "t1", "2024-01-01T00:00:01.000Z"),
+      toolResultEvent("r1", "u1", "t1", "completed", "2024-01-01T00:00:02.000Z"),
+      thinkingEvent("th1", "t1", "hmm", "2024-01-01T00:00:03.000Z"),
+      toolUseEvent("u2", "t1", "2024-01-01T00:00:04.000Z"),
+      toolResultEvent("r2", "u2", "t1", "completed", "2024-01-01T00:00:05.000Z"),
+    ];
+    const items = mergeToolRuns(groupEvents(events));
+    const types = items.map((i) => i.type);
+    const { container } = render(<MessageList events={events} pending={[]} />);
+    const rows = Array.from(container.querySelectorAll(".chat-vrow--flow"));
+    const tight = rows.map((r) => r.classList.contains("chat-vrow--block-gap"));
+    types.forEach((t, i) => {
+      const nt = types[i + 1];
+      const b = (x?: string) => x === "toolRun" || x === "thinking";
+      expect(tight[i]).toBe(b(t) && b(nt) && !rows[i]!.querySelector(".chat-actions"));
+    });
+    expect(tight.some(Boolean)).toBe(true);
+  });
+
+  it("virtual mode: the same per-row class is applied to windowed rows", async () => {
+    const mountDiv = document.createElement("div");
+    document.body.appendChild(mountDiv);
+    stubScroller(mountDiv);
+    try {
+      // 60 turns of (user, tool, tool-after-thinking): enough items to virtualize.
+      const events: NormalizedEvent[] = [];
+      for (let i = 0; i < 40; i++) {
+        const t = `t${i}`;
+        events.push(
+          userEvent(t, `q${i}`),
+          toolUseEvent(`u${i}`, t, "2024-01-01T00:00:01.000Z"),
+          toolResultEvent(`r${i}`, `u${i}`, t, "completed", "2024-01-01T00:00:02.000Z"),
+          thinkingEvent(`th${i}`, t, "hmm", "2024-01-01T00:00:03.000Z"),
+          toolUseEvent(`v${i}`, t, "2024-01-01T00:00:04.000Z"),
+          toolResultEvent(`s${i}`, `v${i}`, t, "completed", "2024-01-01T00:00:05.000Z"),
+          { id: `a${i}`, sessionId: "s1", ts: "2024-01-01T00:00:06.000Z", provider: "claude", kind: "text", role: "assistant", text: `end ${i}`, turnId: t },
+        );
+      }
+      const items = mergeToolRuns(groupEvents(events));
+      const { container } = render(<MessageList events={events} pending={[]} />, { container: mountDiv });
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 0));
+      });
+      expect(container.querySelector(".chat-vrow-sizer")).toBeTruthy();
+      const rows = Array.from(container.querySelectorAll<HTMLElement>(".chat-vrow"));
+      expect(rows.length).toBeGreaterThan(0);
+      const b = (x?: string) => x === "toolRun" || x === "thinking";
+      let sawTight = false;
+      for (const r of rows) {
+        const i = Number(r.dataset.rowIndex);
+        const expected = b(items[i]!.type) && b(items[i + 1]?.type) && !r.querySelector(".chat-actions");
+        expect(r.classList.contains("chat-vrow--block-gap")).toBe(expected);
+        sawTight ||= expected;
+      }
+      expect(sawTight).toBe(true);
+    } finally {
+      document.body.removeChild(mountDiv);
+    }
   });
 });

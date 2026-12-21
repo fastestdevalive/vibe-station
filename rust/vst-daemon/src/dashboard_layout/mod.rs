@@ -1,6 +1,6 @@
 //! Dashboard-layout owner — the single writer of `shared_prefs` key
 //! `dashboardLayout`; serializes patch-merges under one lock, prunes against
-//! live worktree ids on every write, and broadcasts
+//! live worktree and project ids on every write, and broadcasts
 //! `ServerEvent::DashboardLayoutChanged` only on a real change.
 //!
 //! Logs carry revision, counts, and `client_id_len` only (never id lists).
@@ -43,16 +43,16 @@ impl std::fmt::Display for DashboardLayoutError {
                 write!(f, "clientId must be 1..={MAX_CLIENT_ID_BYTES} bytes")
             }
             Self::EmptyPatch => f.write_str(
-                "at least one of expandWorktrees, collapseWorktrees, or directAgentsOpen is required",
+                "at least one of expandWorktrees, collapseWorktrees, hideDirectAgentProjects, showDirectAgentProjects, or hideDirectAgentsOnHome is required",
             ),
             Self::ConflictingIds => {
-                f.write_str("an id cannot appear in both expandWorktrees and collapseWorktrees")
+                f.write_str("an id cannot appear in both lists of an expand/collapse or hide/show pair")
             }
             Self::TooManyIds => write!(
                 f,
-                "expandWorktrees, collapseWorktrees and the resulting expandedWorktrees each cannot exceed {MAX_IDS} ids"
+                "each id list in the patch and in the resulting doc cannot exceed {MAX_IDS} ids"
             ),
-            Self::BadId => write!(f, "each worktree id must be 1..={MAX_ID_BYTES} bytes"),
+            Self::BadId => write!(f, "each id must be 1..={MAX_ID_BYTES} bytes"),
             Self::Store(e) => write!(f, "store error: {e}"),
         }
     }
@@ -77,7 +77,7 @@ impl DashboardLayoutHandle {
         }
     }
 
-    /// The current doc (an absent row reads as `[]` / `true` / 0 / null / null).
+    /// The current doc (an absent row reads as `[]` / `[]` / false / 0 / null / null).
     pub async fn get(&self) -> Result<DashboardLayoutDoc, DashboardLayoutError> {
         match self.store.get_shared_pref(PREF_KEY).await {
             Ok(Some(row)) => Ok(doc_of(row)),
@@ -96,27 +96,19 @@ impl DashboardLayoutHandle {
         }
         if body.expand_worktrees.is_none()
             && body.collapse_worktrees.is_none()
-            && body.direct_agents_open.is_none()
+            && body.hide_direct_agent_projects.is_none()
+            && body.show_direct_agent_projects.is_none()
+            && body.hide_direct_agents_on_home.is_none()
         {
             return Err(DashboardLayoutError::EmptyPatch);
         }
 
         let expand = body.expand_worktrees.as_deref().unwrap_or(&[]);
         let collapse = body.collapse_worktrees.as_deref().unwrap_or(&[]);
-        if expand.len() > MAX_IDS || collapse.len() > MAX_IDS {
-            return Err(DashboardLayoutError::TooManyIds);
-        }
-        for id in expand.iter().chain(collapse.iter()) {
-            if id.is_empty() || id.len() > MAX_ID_BYTES {
-                return Err(DashboardLayoutError::BadId);
-            }
-        }
-        if !expand.is_empty() && !collapse.is_empty() {
-            let expand_set: HashSet<&str> = expand.iter().map(String::as_str).collect();
-            if collapse.iter().any(|id| expand_set.contains(id.as_str())) {
-                return Err(DashboardLayoutError::ConflictingIds);
-            }
-        }
+        let hide = body.hide_direct_agent_projects.as_deref().unwrap_or(&[]);
+        let show = body.show_direct_agent_projects.as_deref().unwrap_or(&[]);
+        validate_pair(expand, collapse)?;
+        validate_pair(hide, show)?;
 
         let _guard = self.write_lock.lock().await;
         let existing = self
@@ -124,35 +116,28 @@ impl DashboardLayoutHandle {
             .get_shared_pref(PREF_KEY)
             .await
             .map_err(|e| DashboardLayoutError::Store(e.to_string()))?;
-        let live_ids = self.store.worktree_id_set().await;
 
         let current: StoredLayout = existing
             .as_ref()
             .and_then(|r| serde_json::from_str(&r.value).ok())
             .unwrap_or_default();
 
-        let mut set: BTreeSet<String> = current.expanded_worktrees.iter().cloned().collect();
-        for id in collapse {
-            set.remove(id);
-        }
-        for id in expand {
-            if live_ids.contains(id) {
-                set.insert(id.clone());
-            }
-        }
-        set.retain(|id| live_ids.contains(id));
-
-        // Reachable: each patch is capped, but stored + newly expanded live
-        // ids can still exceed the cap when more than MAX_IDS worktrees exist.
-        if set.len() > MAX_IDS {
-            return Err(DashboardLayoutError::TooManyIds);
-        }
-
         let merged = StoredLayout {
-            expanded_worktrees: set.into_iter().collect(),
-            direct_agents_open: body
-                .direct_agents_open
-                .unwrap_or(current.direct_agents_open),
+            expanded_worktrees: merge_ids(
+                &current.expanded_worktrees,
+                expand,
+                collapse,
+                &self.store.worktree_id_set().await,
+            )?,
+            hidden_direct_agent_projects: merge_ids(
+                &current.hidden_direct_agent_projects,
+                hide,
+                show,
+                &self.store.project_id_set().await,
+            )?,
+            hide_direct_agents_on_home: body
+                .hide_direct_agents_on_home
+                .unwrap_or(current.hide_direct_agents_on_home),
         };
 
         // No-op when absent and merged equals the default doc.
@@ -173,9 +158,9 @@ impl DashboardLayoutHandle {
         self.write_and_broadcast(&merged, &body.client_id).await
     }
 
-    /// Prune any deleted worktree ids from the stored set. Writes with client
-    /// id `""` (mapped back to `None` in `doc_of`) so no client mistakes a GC
-    /// event for its own echo.
+    /// Prune deleted worktree and project ids from the stored sets. Writes with
+    /// client id `""` (mapped back to `None` in `doc_of`) so no client mistakes
+    /// a GC event for its own echo.
     async fn prune_deleted(&self) -> Result<(), DashboardLayoutError> {
         let _guard = self.write_lock.lock().await;
         let Some(row) = self
@@ -187,19 +172,23 @@ impl DashboardLayoutHandle {
             return Ok(());
         };
         let current: StoredLayout = serde_json::from_str(&row.value).unwrap_or_default();
-        if current.expanded_worktrees.is_empty() {
+        if current == StoredLayout::default() {
             return Ok(());
         }
-        let live_ids = self.store.worktree_id_set().await;
-        let pruned_set: BTreeSet<String> = current
-            .expanded_worktrees
-            .iter()
-            .filter(|id| live_ids.contains(id.as_str()))
-            .cloned()
-            .collect();
         let pruned = StoredLayout {
-            expanded_worktrees: pruned_set.into_iter().collect(),
-            direct_agents_open: current.direct_agents_open,
+            expanded_worktrees: merge_ids(
+                &current.expanded_worktrees,
+                &[],
+                &[],
+                &self.store.worktree_id_set().await,
+            )?,
+            hidden_direct_agent_projects: merge_ids(
+                &current.hidden_direct_agent_projects,
+                &[],
+                &[],
+                &self.store.project_id_set().await,
+            )?,
+            hide_direct_agents_on_home: current.hide_direct_agents_on_home,
         };
         if pruned == current {
             return Ok(());
@@ -225,14 +214,16 @@ impl DashboardLayoutHandle {
                 let doc = doc_of(row);
                 tracing::debug!(
                     expanded_count = doc.expanded_worktrees.len(),
-                    direct_agents_open = doc.direct_agents_open,
+                    hidden_direct_count = doc.hidden_direct_agent_projects.len(),
+                    hide_direct_on_home = doc.hide_direct_agents_on_home,
                     client_id_len = client_id.len(),
                     revision = doc.revision,
                     "dashboard layout written"
                 );
                 self.broadcaster.send(ServerEvent::DashboardLayoutChanged {
                     expanded_worktrees: doc.expanded_worktrees.clone(),
-                    direct_agents_open: doc.direct_agents_open,
+                    hidden_direct_agent_projects: doc.hidden_direct_agent_projects.clone(),
+                    hide_direct_agents_on_home: doc.hide_direct_agents_on_home,
                     revision: doc.revision,
                     updated_at: doc.updated_at.clone().unwrap_or(now),
                     client_id: doc.client_id.clone(),
@@ -243,20 +234,20 @@ impl DashboardLayoutHandle {
         }
     }
 
-    /// Prune deleted worktrees from `dashboardLayout` whenever `WorktreeDeleted`
+    /// Prune `dashboardLayout` whenever `WorktreeDeleted` or `ProjectDeleted`
     /// fires. On `RecvError::Lagged`, runs one full prune pass so missed events
     /// self-heal immediately.
-    pub fn spawn_worktree_deleted_subscriber(&self) -> tokio::task::JoinHandle<()> {
+    pub fn spawn_prune_subscriber(&self) -> tokio::task::JoinHandle<()> {
         let handle = self.clone();
         let mut rx = self.broadcaster.subscribe();
         tokio::spawn(async move {
             loop {
                 match rx.recv().await {
-                    Ok(ServerEvent::WorktreeDeleted { .. }) => {
+                    Ok(
+                        ServerEvent::WorktreeDeleted { .. } | ServerEvent::ProjectDeleted { .. },
+                    ) => {
                         if let Err(e) = handle.prune_deleted().await {
-                            tracing::warn!(
-                                "[vst] dashboard layout prune on worktree delete failed: {e}"
-                            );
+                            tracing::warn!("[vst] dashboard layout prune on delete failed: {e}");
                         }
                     }
                     Ok(_) => {}
@@ -274,12 +265,58 @@ impl DashboardLayoutHandle {
     }
 }
 
+fn validate_pair(add: &[String], remove: &[String]) -> Result<(), DashboardLayoutError> {
+    if add.len() > MAX_IDS || remove.len() > MAX_IDS {
+        return Err(DashboardLayoutError::TooManyIds);
+    }
+    if add
+        .iter()
+        .chain(remove)
+        .any(|id| id.is_empty() || id.len() > MAX_ID_BYTES)
+    {
+        return Err(DashboardLayoutError::BadId);
+    }
+    let add_set: HashSet<&str> = add.iter().map(String::as_str).collect();
+    if remove.iter().any(|id| add_set.contains(id.as_str())) {
+        return Err(DashboardLayoutError::ConflictingIds);
+    }
+    Ok(())
+}
+
+/// `current` minus `remove` plus `add`, keeping only live ids; sorted, unique.
+fn merge_ids(
+    current: &[String],
+    add: &[String],
+    remove: &[String],
+    live: &HashSet<String>,
+) -> Result<Vec<String>, DashboardLayoutError> {
+    let mut set: BTreeSet<&String> = current.iter().collect();
+    for id in remove {
+        set.remove(id);
+    }
+    set.extend(add);
+    set.retain(|id| live.contains(id.as_str()));
+    // Reachable: each patch is capped, but stored + newly added live ids can
+    // still exceed the cap.
+    if set.len() > MAX_IDS {
+        return Err(DashboardLayoutError::TooManyIds);
+    }
+    Ok(set.into_iter().cloned().collect())
+}
+
+fn sorted_unique(ids: Vec<String>) -> Vec<String> {
+    ids.into_iter()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
 fn doc_of(row: SharedPrefRow) -> DashboardLayoutDoc {
     let parsed: StoredLayout = serde_json::from_str(&row.value).unwrap_or_default();
-    let expanded_set: BTreeSet<String> = parsed.expanded_worktrees.into_iter().collect();
     DashboardLayoutDoc {
-        expanded_worktrees: expanded_set.into_iter().collect(),
-        direct_agents_open: parsed.direct_agents_open,
+        expanded_worktrees: sorted_unique(parsed.expanded_worktrees),
+        hidden_direct_agent_projects: sorted_unique(parsed.hidden_direct_agent_projects),
+        hide_direct_agents_on_home: parsed.hide_direct_agents_on_home,
         revision: row.revision,
         updated_at: Some(row.updated_at),
         client_id: row.client_id.filter(|s| !s.is_empty()),

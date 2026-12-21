@@ -545,6 +545,37 @@ describe("FilePreviewPane — 3.T4 (scroll to pendingLineTarget, from search cli
     expect(line2).toHaveClass("workspace-code-line--target");
   });
 
+  it("2.T4 — a range in a rendered .md flashes the innermost overlapping [data-sl] blocks", async () => {
+    const api = createMockApi();
+    useWorkspaceStore.setState({
+      activeWorktreeId: "wt-1",
+      activeFilePath: "README.md",
+      diffScopeByWorktree: {},
+      pendingLineTarget: { worktreeId: "wt-1", path: "README.md", line: 3, endLine: 4, matchText: null },
+    });
+    const { container } = render(<FilePreviewPane api={api} worktreeId="wt-1" />);
+    await vi.waitFor(() => {
+      const flashed = container.querySelectorAll("[data-sl].workspace-line-highlight");
+      expect(Array.from(flashed).map((e) => e.textContent)).toEqual(["item one", "item two"]);
+    });
+  });
+
+  it("2.T4 — a line past EOF clamps to the last line instead of staying pending", async () => {
+    const api = createMockApi();
+    useWorkspaceStore.setState({
+      activeWorktreeId: "wt-1",
+      activeFilePath: "src/App.tsx",
+      diffScopeByWorktree: {},
+      pendingLineTarget: { worktreeId: "wt-1", path: "src/App.tsx", line: 9999, matchText: null },
+    });
+    const { container } = render(<FilePreviewPane api={api} worktreeId="wt-1" />);
+    await waitFor(() => expect(container.querySelector(".workspace-code-viewer")).toBeTruthy());
+    await vi.waitFor(() => {
+      const rows = container.querySelectorAll(".workspace-code-line");
+      expect(rows[rows.length - 1]).toHaveClass("workspace-line-highlight");
+    });
+  });
+
   it("does not scroll when pendingLineTarget is null", async () => {
     const api = createMockApi();
     useWorkspaceStore.setState({
@@ -598,6 +629,58 @@ describe("FilePreviewPane — 3.T4 (scroll to pendingLineTarget, from search cli
       await vi.waitFor(() => expect(container.querySelector('[data-line="1"]')).toHaveClass("workspace-line-highlight"));
       expect(container.querySelector('[data-line="1"]')).toHaveClass("workspace-line-highlight");
       expect(container.querySelectorAll(".workspace-line-highlight")).toHaveLength(1);
+
+      act(() => {
+        vi.advanceTimersByTime(5_000);
+      });
+      expect(container.querySelectorAll(".workspace-line-highlight")).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("R1F-08 — range flash survives late getGutter resolution on big.ts lines 10-20 and clears after 5s", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const api = createMockApi();
+      const bigBody = Array.from({ length: 30 }, (_, i) => `const line${i + 1} = ${i + 1};`).join("\n");
+      vi.spyOn(api, "getFile").mockResolvedValue(bigBody);
+      let resolveGutter!: (res: GutterResult) => void;
+      vi.spyOn(api, "getGutter").mockImplementation(
+        () =>
+          new Promise<GutterResult>((r) => {
+            resolveGutter = r;
+          }),
+      );
+
+      useWorkspaceStore.setState({
+        activeWorktreeId: "wt-1",
+        activeFilePath: "src/big.ts",
+        diffScopeByWorktree: {},
+        pendingLineTarget: { worktreeId: "wt-1", path: "src/big.ts", line: 10, endLine: 20, matchText: null, seq: 1 },
+      });
+      const { container } = render(<FilePreviewPane api={api} worktreeId="wt-1" />);
+      await vi.waitFor(() => {
+        for (let n = 10; n <= 20; n++) {
+          expect(container.querySelector(`[data-line="${n}"]`)).toHaveClass("workspace-line-highlight");
+        }
+      });
+
+      // Gutter marks arrive after the jump and mark line 15 as modified.
+      await act(async () => {
+        resolveGutter({
+          added: [],
+          modified: [15],
+          deleted: [],
+        });
+      });
+
+      await vi.waitFor(() => {
+        expect(container.querySelector('[data-line="15"]')).toHaveClass("workspace-code-line--modified");
+      });
+      for (let n = 10; n <= 20; n++) {
+        expect(container.querySelector(`[data-line="${n}"]`)).toHaveClass("workspace-line-highlight");
+      }
 
       act(() => {
         vi.advanceTimersByTime(5_000);

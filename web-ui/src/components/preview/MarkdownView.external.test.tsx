@@ -70,7 +70,7 @@ describe("MarkdownView external (8.T6)", () => {
 
   it("http(s) and mailto links stay normal links", () => {
     render(<MarkdownView source="[web](https://example.com) [mail](mailto:a@b.co)" api={null} worktreeId={WT} filePath={FILE} external />);
-    expect(screen.getByRole("link", { name: "web" })).toHaveAttribute("href", "https://example.com");
+    expect(screen.getByRole("link", { name: "web" })).toHaveAttribute("href", "https://example.com/");
     expect(screen.getByRole("link", { name: "mail" })).toHaveAttribute("href", "mailto:a@b.co");
   });
 
@@ -100,8 +100,10 @@ describe("MarkdownView external (8.T6)", () => {
     expect(open).toHaveBeenLastCalledWith(WT, "/home/u/.claude/plans/résumé.md");
   });
 
-  it("without external, links render as before (no inert rewrite)", () => {
-    render(<MarkdownView source="[local](./other.md)" api={null} worktreeId={WT} filePath="docs/a.md" />);
-    expect(screen.getByRole("link", { name: "local" })).toHaveAttribute("href", "./other.md");
+  it("without external, links are never rewritten as blocked", () => {
+    render(<MarkdownView source="[local](./other.md)" api={null} worktreeId="wt1" filePath="docs/a.md" />);
+    // No api ⇒ a file link has nothing to open with: plain disabled text, not the outside-repo "blocked" one.
+    expect(screen.getByText("local")).toHaveClass("md-link-disabled");
+    expect(screen.getByText("local")).not.toHaveClass("markdown-link-inert");
   });
 });

@@ -1,11 +1,20 @@
-import { Fragment, memo } from "react";
+import { Fragment, memo, useMemo, type ComponentPropsWithoutRef, type MouseEvent } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { DiffView } from "@/components/preview/DiffView";
+import { MarkdownLink } from "@/components/links/MarkdownLink";
+import { fileTargetHref, linkUrlTransform } from "@/lib/links/classifyLink";
+import { dispatchLink } from "@/lib/links/linkHandlers";
+import { canLink, useLinkContext } from "@/components/links/LinkContextReact";
+import { LinkedText } from "@/components/links/LinkedText";
+import { REMARK_PLUGINS_LINKIFY } from "@/lib/links/remarkLinkifyPaths";
+import { toolFileTarget } from "@/lib/links/toolPathHints";
+import type { LinkContext } from "@/lib/links/types";
 import type { ToolDiff } from "@/api/types";
 import { ScrollRegion } from "./ScrollRegion";
 import { useRowOpen } from "./rowUiState";
 import { FileEditTool } from "./diff/FileEditTool";
+import { ToolEntryHeaderRow } from "./ToolEntryHeaderRow";
 import { hiddenLinesBetween, isFileEditTool } from "./diff/editBlockModel";
 import { useCompactToolBlocks } from "@/hooks/useCompactToolBlocks";
 import { mutationEntryDefaultOpen } from "./toolEntryDefaults";
@@ -25,6 +34,9 @@ import {
   type ToolCallEntry,
   isToolPending,
 } from "./toolFormat";
+
+const NO_FILE_CTX: LinkContext = { api: null, contextId: null, scope: "worktree" };
+const PLAIN_PLUGINS = [remarkGfm];
 
 const BASH_TOOL_NAMES = new Set(["bash", "terminal"]);
 // Read-only/search tool names (Claude Code native names, lowercased).
@@ -259,66 +271,61 @@ function ToolRunEntryRow({ tool, running, cwd }: { tool: ToolCallEntry; running:
   const done = tool.status ? tool.status === "completed" : (!hasBody && !!result);
   const findMarks = useFindMarks();
   const findInAll = findMarks?.scope === "all";
+  // Links resolve through the chat's context; without one (or without a file context) text stays plain.
+  const linkCtx = useLinkContext();
+  const linkable = canLink(linkCtx);
+  const mdCtx = linkCtx ?? NO_FILE_CTX;
+  const mdComponents = useMemo(
+    () => ({
+      a: ({ href, children }: ComponentPropsWithoutRef<"a">) => (
+        <MarkdownLink href={href} ctx={mdCtx}>
+          {children}
+        </MarkdownLink>
+      ),
+    }),
+    [mdCtx],
+  );
+  // The raw path (the daemon resolves it against the cwd) + start line, only for read/edit/write rows.
+  const fileTarget = linkable && isPathInline ? toolFileTarget(tool) : null;
+  const openFile = (ev: MouseEvent<HTMLAnchorElement>) => {
+    ev.preventDefault();
+    if (!fileTarget || !linkCtx) return;
+    dispatchLink({ kind: "file", ...fileTarget }, { ...linkCtx, ...(cwd ? { cwd } : {}) }, ev.nativeEvent);
+  };
+  // Code font is for real commands and search patterns only; every other inline label is chat text.
+  const inlineIsCode = isBash || tool.toolKind === "search" || name === "grep" || name === "glob";
+  const verb = isBash ? "Ran" : tool.toolName;
 
   return (
     <div className={`chat-tool-entry${isError ? " chat-tool-entry--error" : ""}`}>
-      <button
-        type="button"
-        className="chat-tool-entry__header"
-        aria-expanded={hasBody ? open : undefined}
-        disabled={!hasBody}
-        onClick={() => hasBody && setOpen((v) => !v)}
-      >
-        {hasBody ? (
-          <span className="chat-tool-entry__caret" aria-hidden>
-            {open ? "▾" : "▸"}
-          </span>
-        ) : (
-          <span className="chat-tool-entry__caret chat-tool-entry__caret--spacer" aria-hidden />
-        )}
-        <span className="chat-tool-entry__icon" aria-hidden>
-          {isError ? "⚠" : "🔧"}
-        </span>
-        <span className="chat-tool-entry__name">
-          {isBash ? (
-            "Ran"
-          ) : findInAll ? (
-            <FindText text={tool.toolName} keyPrefix={`t:${tool.id}/name`} />
-          ) : (
-            tool.toolName
-          )}
-        </span>
-        {pathParts ? (
-          <code className="chat-tool-entry__inline chat-tool-entry__inline--path">
-            {findInAll ? (
-              <FindText text={pathParts.name} keyPrefix={`t:${tool.id}/path`} />
-            ) : (
-              pathParts.name
-            )}
-          </code>
-        ) : inline ? (
-          <code className="chat-tool-entry__inline">{inline}</code>
-        ) : null}
-        {hasChildren ? (
-          <span className="chat-tool-entry__child-count">
-            {tool.children!.length} tool{tool.children!.length === 1 ? "" : "s"}
-          </span>
-        ) : null}
-        <span className="chat-tool-entry__status">
-          {running ? (
-            <span className="chat-spinner" aria-label="running" />
-          ) : done ? (
-            <span className="chat-tool-entry__done" aria-hidden>
-              ✓
-            </span>
-          ) : null}
-        </span>
-      </button>
+      <ToolEntryHeaderRow
+        tool={tool}
+        isBash={isBash}
+        hasBody={hasBody}
+        open={open}
+        onToggle={() => setOpen((v) => !v)}
+        pathParts={pathParts}
+        fileTarget={fileTarget}
+        inline={inline}
+        inlineIsCode={inlineIsCode}
+        findInAll={findInAll}
+        verb={verb}
+        running={running}
+        isError={isError}
+        done={done}
+        onOpenFile={openFile}
+      />
       {open && hasBody ? (
         <div className="chat-tool-entry__body">
           {pathParts && pathParts.dir ? (
             <div className="chat-tool-entry__dir">
-              <code>{pathParts.dir + pathParts.name}</code>
+              {fileTarget ? (
+                <MarkdownLink href={fileTargetHref(fileTarget)} ctx={mdCtx}>
+                  <code>{pathParts.dir + pathParts.name}</code>
+                </MarkdownLink>
+              ) : (
+                <code>{pathParts.dir + pathParts.name}</code>
+              )}
             </div>
           ) : null}
           {hasInputBody && !hasDiffs ? (
@@ -339,8 +346,10 @@ function ToolRunEntryRow({ tool, running, cwd }: { tool: ToolCallEntry; running:
             ) : isBash ? (
               <div className="chat-tool-entry__md workspace-markdown-preview">
                 <ReactMarkdown
-                  remarkPlugins={[remarkGfm]}
+                  remarkPlugins={linkable && !findInAll ? REMARK_PLUGINS_LINKIFY : PLAIN_PLUGINS}
                   rehypePlugins={findInAll && findMarks ? [rehypeFindMarks({ terms: findMarks.terms, keyPrefix: `t:${tool.id}/output` })] : undefined}
+                  urlTransform={linkUrlTransform}
+                  components={mdComponents}
                 >
                   {resultText}
                 </ReactMarkdown>
@@ -348,7 +357,7 @@ function ToolRunEntryRow({ tool, running, cwd }: { tool: ToolCallEntry; running:
             ) : (
               <ScrollRegion label="Tool output" className="scroll-region--tool">
                 <pre className="chat-tool-entry__pre">
-                  <code>{findInAll ? <FindText text={resultText} keyPrefix={`t:${tool.id}/output`} /> : resultText}</code>
+                  <code>{findInAll ? <FindText text={resultText} keyPrefix={`t:${tool.id}/output`} /> : <LinkedText text={resultText} />}</code>
                 </pre>
               </ScrollRegion>
             )
@@ -445,9 +454,12 @@ export const ToolRunSummary = memo(
             while the run is COLLAPSED, so carry it as a glyph instead — the
             information survives without the alarm. */}
         {hasError ? (
-          <span className="chat-tool-run__warn" aria-hidden>
-            ⚠
-          </span>
+          <>
+            <span className="chat-tool-run__warn" aria-hidden>
+              ⚠
+            </span>
+            <span className="chat-tool-entry__sr">failed</span>
+          </>
         ) : null}
         <span className={`chat-tool-run__text${hasError ? " chat-tool-run__text--error" : ""}`}>
           {summarizeGroup(tools)}

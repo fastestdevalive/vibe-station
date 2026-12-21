@@ -276,17 +276,15 @@ covers every project's branches.
 | Surface | File | Notes |
 |---|---|---|
 | Sidebar rows | `LeftSidebar.tsx` (4 `<StatusDot>` sites) | worktree rows roll up per worktree; the sidebar's session rows are both direct-session sites, hardcoded to `pr={null}` — a direct session never has a worktree to show a PR for |
-| Dashboard cards | `DashboardPanel.tsx` | one card per non-archived agent session (Phase 6) for the `working`/`needs-you`/`idle`/`finished` buckets — **except** the `pr` bucket, which rolls up to one card per worktree (dashboard-polish, 2026-09) — see below |
-| Dashboard card status carrier | `SessionChip.tsx` (renders the `.acard` agent card, `AgentCard.css`: head = agent icon + stretched name link, path row `project / branch` or project + `project` pill, time top-right of the head on every card; footer band only when there is an activity label or a PR chip) | **No status glyph on the card.** The card shows the AGENT icon (`ModeIcon`); the status category is carried by the kanban column / list section heading (`bucketForRollup`). The state resolves via `sessionStates[id] ?? session.state` and is exposed only as the icon's `aria-label`/`title` (`status: <resolved class>`). No new colours. Sidebar rows, canvas tile borders and agent pane borders are unchanged and still use `StatusDot`/`--status-*`. The band activity label (last tool call, Rich Chat Working/Needs-you only; terminal agents get no band and no empty slot) is informational: it never affects colour or bucket. Agents-mode direct-agent pill reads `project` |
-| Dashboard worktree cards (Projects & worktrees grouping) | `WorktreeDashboardBody.tsx`, `WorktreeCard.tsx`, `ProjectCard.tsx`, model in `lib/worktreeCards.ts` | One card per worktree plus one PROJECT card per project with >=1 live direct agent, rolled up by `bucketForRollup(worktreeRolledUpStatus(directAgents), null)` (never PR created, no PR chip). Worktree bucket = `bucketForRollup(worktreeRolledUpStatus(filtered agents), worktreePrStatus(...))`, so the same precedence as everywhere else (done/exited -> finished, working/spawning -> working, open/merged PR -> pr, then needs-you, idle). Agents are filtered in this order: archived -> superseded -> drafts -> terminals -> hidden projects (then the project filter); a worktree/project with no agent left produces no card. The PR chip shows once per worktree card whenever the branch-guarded PR is set, in any bucket (informational, never recolours) |
-| Worktree card agent rows | `WorktreeCard.tsx` | One row per agent (3 shown, then "N more agents"): `StatusDot` with `pr = null`, i.e. lifecycle only; the card's PR rides on the footer chip, never on a row dot. Row word is the last tool for a working Rich Chat agent, else Needs you / Idle / Starting / Done / Exited. Rows are ordered needs-you, working, then newest; the order never affects colour or bucket |
-| Collapsed worktree card head dot | `WorktreeCard.tsx` (`<StatusDot status={card.rolled} pr={card.pr} />`, rendered only while the card is collapsed) | The one dot on a collapsed card: `card.rolled` = `worktreeRolledUpStatus(filtered agents, sessionStates)` (live state first) and `card.pr` = `worktreePrStatus(...)` (isMain, branch-guarded), resolved through `resolveStatusClass` with the usual precedence (`working` beats PR, PR beats `waiting_for_human`). Project cards have no head dot. Expanded cards show no head dot (the agent rows carry lifecycle only) |
-| Project overview Direct agents section | `DirectAgentsSection.tsx` | Same roll-up (`worktreeRolledUpStatus(directAgents)` with `pr = null`), no bucket of its own; sits above the Worktrees \| Agents toggle and is absent when there is no live direct agent |
-| Project overview rows | `ProjectHomeTab.tsx` | Worktrees mode uses `WorktreeDashboardBody` (`includeProjectCards: false`); Agents mode uses `AgentsDashboardBody` (`worktreeOnly: true` — direct sessions stay in `DirectAgentsSection`, never repeated) |
+| Dashboard cards | `DashboardPanel.tsx`, `ProjectHomeTab.tsx` → `WorktreeDashboardBody.tsx` | one list on Home and on the project dashboard (no Worktrees \| Agents switch): one card per worktree and one per live direct agent, mixed in the same buckets, drawn in the order Needs you, Working, PR created, Idle, Finished (`buckets.ts`). The "Show direct agents" filter (checked by default, daemon-owned in the shared dashboard layout) is one flag for all of Home (`hideDirectAgentsOnHome`) and a separate flag per project dashboard (`hiddenDirectAgentProjects`); neither screen reads or writes the other's, and unchecked it drops every direct card from that screen. Direct cards wait for the layout doc (no flash), the checkbox is disabled offline and hidden when the daemon has no layout pref |
+| Direct-agent card | `DirectAgentCard.tsx` → `DirectAgentCardView.tsx` (the `.acard` card: harness icon + stretched name link, then `direct` tag, account initials, status dot and time on the right, no chevron; project name on line two on Home only) | `StatusDot` before the time, state via `sessionStates[id] ?? session.state`, PR always `null`. Bucket = `bucketForRollup(worktreeRolledUpStatus([agent]), null)`. The footer band is its own last tool call (Rich Chat only) and is informational: it never affects colour or bucket |
+| Dashboard worktree cards | `WorktreeDashboardBody.tsx`, `WorktreeCard.tsx`, model in `lib/worktreeCards.ts` | One card per worktree; the project name line shows on Home only. Bucket = `bucketForRollup(worktreeRolledUpStatus(filtered agents), worktreePrStatus(...))`, so the same precedence as everywhere else (done/exited -> finished, working/spawning -> working, open/merged PR -> pr, then needs-you, idle). Agents are filtered in this order: archived -> superseded -> drafts -> terminals -> hidden projects (then the project filter); a worktree with no agent left produces no card. There are no project cards |
+| Worktree card agent rows | `WorktreeCard.tsx` | One row per agent (3 shown, then "N more agents"): `StatusDot` with `pr = null`, i.e. lifecycle only; the card's PR rides on the footer chip, never on a row dot. A row is status dot, harness icon, name, account initials (hidden for a healthy system login), time; no status or activity word is drawn. The word (last tool for a working Rich Chat agent, else Needs you / Idle / Starting / Done / Exited) appears only in the row tooltip. Rows are ordered needs-you, working, then newest; the order never affects colour or bucket |
+| Dashboard card head dot | `WorktreeCard.tsx` (`<StatusDot status={card.rolled} pr={card.pr} />`) | Always drawn on the right of the card's top line (before the time and chevron), collapsed or expanded. Same components on the Dashboard and the project screen. `card.rolled` = `worktreeRolledUpStatus(filtered agents, sessionStates)` (live state first) and `card.pr` = `worktreePrStatus(...)` (isMain, branch-guarded), resolved through `resolveStatusClass` with the usual precedence (`working` beats PR, PR beats `waiting_for_human`). An expanded card's agent rows still carry lifecycle only |
 | Canvas tile border | `WorkspaceCanvas.tsx` | gated on the `showAgentStatusBorders` setting (default off; Settings > Appearance); per-session (`sessionStatus(session.state)` + a per-tile branch-guarded `session.pr`), not rolled up |
 | Agent pane border | `AgentPaneSlot.tsx` | single session, so no rollup |
 | VCS panel PR pill | `workspace.css` `.vcs-pr--*` | must use the same `--pr-*` tokens |
-| Card band PR chip (list and kanban, worktree cards only; never on direct agents) | `PrChip.tsx` (icon + `#number`; state in icon, tint and aria-label) via `SessionChip.tsx` | `worktreePrStatus()` (isMain, branch-guarded); all states incl. `draft`/`closed`; informational only — never changes dot colour or bucket; tinted by the same `--pr-*` tokens |
+| Card activity band + PR chip (list and kanban) | `ActivityBand.tsx`, `PrChip.tsx` (icon + `#number`; state in icon, tint and aria-label) | Bottom band of a card: a worktree shows its main agent's last tool call, a direct agent its own (Rich Chat only). The PR chip sits at the right end of a worktree card's band, never on a direct agent; no activity and no PR means no band. `worktreePrStatus()` (isMain, branch-guarded); all states incl. `draft`/`closed`; informational only — never changes dot colour or bucket; tinted by the same `--pr-*` tokens |
 
 ### Superseded sessions are excluded from rollups
 
@@ -332,74 +330,24 @@ a pane that died before the option was set, plain terminals) is still `exited` w
 ## Per-session vs per-worktree
 
 - The **dot** is always per session.
-- **Two dashboard groupings, one set of rules.** The grouping (Worktrees | Agents) is a
-  server-owned UI preference; it only chooses which cards are drawn and has **no effect on any
-  colour or bucket** — both groupings call the same `bucketForRollup`.
-  - **Agents view: unchanged and per-session** (the bullets below describe it).
-  - **Worktrees view: rolled up per worktree, rows per session.** A worktree card's status is
-    `worktreeRolledUpStatus` over its filtered agents and its PR is `worktreePrStatus` (isMain,
-    branch-guarded), then `bucketForRollup(rolled, pr)`. **"Working beats needs-you" is kept**: a
-    worktree with one working and one waiting agent sits in Working, and says "N needs you" in the
-    card footer and in the Needs-you header (`n, and m in other columns`) so the waiter is not
-    hidden. Its rows stay per session (`StatusDot`, lifecycle only, `pr = null`).
-  - **Finished only when every remaining agent is done/exited** (the rollup's rank order); one idle
-    agent keeps the whole card in Idle. A project's live direct agents roll up into one project card
-    (`bucketForRollup(worktreeRolledUpStatus(directAgents), null)`, `pr = null`).
-- **The dashboard is per-session for LIFECYCLE, but per-worktree for PR** (Phase 6 amendment,
-  2026-08-17; PR resolution corrected 2026-08-17 — BLOCKING-2). Every non-archived agent session
-  (`type === "agent" && archivedAt == null`) gets its own card, bucketed by its own lifecycle
-  status (`bucketForRollup`) — worktree-attached and direct alike. This replaces an earlier
-  per-worktree rollup that picked one "winning" session's status for the whole worktree; that
-  rollup shipped a real bug (`966b676`): one session's `waiting_for_human` (rank 8) hid a
-  sibling's `working` (rank 6) for the entire worktree, patched at the time with a
-  `hasLiveActivity` short-circuit. Both the rollup and the patch are gone from
-  `DashboardPanel.tsx` — per-session cards make that class of bug structurally impossible, since
-  each session always gets its own card in its own column.
-  - **PR is a property of the BRANCH, not the session, and the daemon only ever writes it to
-    ONE session.** `prPoller.ts` writes `SessionRecord.pr` exclusively to a worktree's `isMain`
-    session — nothing else in the daemon ever writes it, so a sibling (non-main) session's own
-    `.pr` field is always empty. The UI resolves the PR **per worktree** — `worktreePrStatus()`
-    (`web-ui/src/lib/statusColor.ts`, not `worktreeStatus.ts`) reads the `isMain` session's `pr`
-    and branch-guards it against the worktree's CURRENT branch (D20) — then fans that single
-    resolved value out to every non-archived agent session card belonging to that worktree. This
-    is "one write, N reads": the daemon never fans out the write itself (that would reintroduce
-    write amplification), but every session card of a multi-agent worktree still shows the
-    branch's PR colour/bucket. This is intentional duplication, not a bug (user decision, Phase 6
-    amendment): a worktree is normally single-agent, so this only shows up in the rare multi-agent
-    case, and every session showing the branch's real outcome is more truthful than picking a
-    "winner" to hide behind.
+- **Dashboard cards: rolled up per worktree, rows per session.** A worktree card's status is
+  `worktreeRolledUpStatus` over its filtered agents and its PR is `worktreePrStatus` (isMain,
+  branch-guarded), then `bucketForRollup(rolled, pr)`. **"Working beats needs-you" is kept**: a
+  worktree with one working and one waiting agent sits in Working, and says "N needs you" on the
+  card and in the Needs-you header so the waiter is not hidden. Its rows stay per session
+  (`StatusDot`, lifecycle only, `pr = null`). **Finished only when every remaining agent is
+  done/exited** (the rollup's rank order); one idle agent keeps the whole card in Idle.
+- **A direct agent is its own card**, bucketed by its own lifecycle with `pr = null`, in the same
+  groups as the worktree cards.
+- **PR is a property of the BRANCH, not the session, and the daemon only ever writes it to ONE
+  session** (the worktree's `isMain` session). The UI resolves it per worktree with
+  `worktreePrStatus()` (`web-ui/src/lib/statusColor.ts`), branch-guarded against the worktree's
+  CURRENT branch (D20). Main-session promotion carries the old main's `pr` onto the promoted
+  session in the same atomic step, so the PR colour does not blank until the next poll.
   - A direct (worktree-less) session has no worktree to resolve a PR against, so it can **never**
-    show a PR — its card is always lifecycle-only, regardless of what `session.pr` holds.
+    show a PR, regardless of what `session.pr` holds.
   - Archived sessions (`archivedAt != null`) produce no card at all.
-  - **Which session holds `isMain` for a worktree can change at runtime** (main-session
-    promotion — `DELETE /sessions/:id` on the main session promotes an eligible sibling to
-    `isMain` before deleting the old main, `daemon/src/routes/sessions.ts`). This does not weaken
-    the invariant above: at every instant exactly one session is `isMain` and `prPoller`/
-    `worktreePrStatus()` still read/write only that one — promotion just means "that one" can be a
-    different session than a moment ago. The promotion itself carries the old main's `pr` forward
-    onto the promoted session in the same atomic step, so there is no gap where the worktree's PR
-    colour blanks while waiting for the next poll tick.
-- **The `pr` bucket only is rolled up per worktree, not per session** (dashboard-polish, 2026-09
-  — `web-ui/src/lib/prWorktreeRollup.ts`, `rollupPrSessionsByWorktree()`). This is a narrow,
-  deliberately-scoped exception to the per-session-cards rule above, not a reintroduction of the
-  `966b676` bug it replaced:
-  - `bucketForRollup` still runs first, per session, exactly as described above — a session whose
-    lifecycle is `working`/`spawning` or `waiting_for_human` (or `done`/`exited`) never lands in
-    the `pr` bucket regardless of its PR state, so it is never eligible to be grouped away. Only
-    sessions `bucketForRollup` already placed in `pr` are given to the rollup.
-  - The rollup then only **groups** those already-same-bucket sessions by worktree (one row
-    instead of N duplicate rows for the same branch) — it does not pick a "winning" status across
-    sessions that disagree on urgency, because by construction every session in one group agrees
-    on being in the `pr` bucket.
-  - The group's representative session (its `isMain`, falling back to the first) must be chosen
-    from the **group's own sessions**, never from the worktree's full session list — a `working`
-    sibling that isn't in this `pr` group (it has its own card in the `working` bucket) must never
-    donate its status to this card. `DashboardWorktreePrItem` (`DashboardPanel.tsx`) and
-    `renderWorktreePrRow` (`ProjectHomeTab.tsx`) both take the rollup's per-group `sessions`
-    array for this, separately from whatever full session list they otherwise need (e.g.
-    `setActiveWorktree`'s click handler still wants the worktree's complete session list).
-  - The other four buckets (`working`/`needs-you`/`idle`/`finished`) are untouched — still one
-    card per session, no rollup.
+
 - **The sidebar's worktree rows roll up per worktree** (unchanged by Phase 6) — see
   `worktreeRolledUpStatus()` in `web-ui/src/lib/worktreeStatus.ts`, used by `LeftSidebar.tsx`'s
   worktree-row `<StatusDot>` sites. There, the rolled-up worktree PR colour comes from

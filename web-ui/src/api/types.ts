@@ -800,21 +800,14 @@ export interface SessionPlan {
   turnsSincePlan?: number;
 }
 
-/** Dashboard grouping, server-owned (mirror of `vst-types/src/dashboard_grouping.rs`). */
-export type DashboardGrouping = "agents" | "worktrees";
-export interface DashboardGroupingDoc {
-  grouping: DashboardGrouping;
-  revision: number;
-  updatedAt: string | null;
-  clientId: string | null;
-}
-/** Codes a failed `PUT /dashboard-grouping` returns. */
-export type DashboardGroupingErrorCode = "bad_grouping" | "bad_client_id";
-
 /** Dashboard layout, server-owned (mirror of `vst-types/src/dashboard_layout.rs`). */
 export interface DashboardLayoutDoc {
   expandedWorktrees: string[];
-  directAgentsOpen: boolean;
+  /** Projects whose project-dashboard "Show direct agents" filter is unchecked (never affects Home). */
+  hiddenDirectAgentProjects: string[];
+  /** Home's "Show direct agents" filter is unchecked: one flag for the whole Home list (never
+   *  affects a project dashboard). Absent from an older daemon; read it as `false` (checked). */
+  hideDirectAgentsOnHome: boolean;
   revision: number;
   updatedAt: string | null;
   clientId: string | null;
@@ -825,7 +818,9 @@ export interface PutDashboardLayoutBody {
   clientId: string;
   expandWorktrees?: string[];
   collapseWorktrees?: string[];
-  directAgentsOpen?: boolean;
+  hideDirectAgentProjects?: string[];
+  showDirectAgentProjects?: string[];
+  hideDirectAgentsOnHome?: boolean;
 }
 
 /** Codes a failed `PUT /dashboard-layout` returns. */
@@ -1740,20 +1735,12 @@ export type WSEvent =
       clientId: string | null;
     }
   | {
-      /** The server-owned dashboard grouping changed (`PUT /api/dashboard-grouping`).
-       *  Sent only on a real change; keep the highest `revision`, ignore your own `clientId`. */
-      type: "dashboard-grouping:changed";
-      grouping: DashboardGrouping;
-      revision: number;
-      updatedAt: string;
-      clientId: string | null;
-    }
-  | {
       /** The server-owned dashboard layout changed (`PUT /api/dashboard-layout` or GC).
        *  Sent only on a real change; keep the highest `revision`, ignore your own `clientId`. */
       type: "dashboard-layout:changed";
       expandedWorktrees: string[];
-      directAgentsOpen: boolean;
+      hiddenDirectAgentProjects: string[];
+      hideDirectAgentsOnHome: boolean;
       revision: number;
       updatedAt: string;
       clientId: string | null;
@@ -2869,3 +2856,18 @@ export interface WorktreeSelfNameResult {
   /** Present iff `applied === false`. */
   reason?: "already_named" | "user_named" | "not_main";
 }
+
+/** `POST /worktrees|projects/:id/resolve-refs` response (mirrors `vst-types` `ResolveRefsResult`). */
+export interface ResolveRefsResult {
+  /** Input sha -> full 40-char sha, for the shas that are commits in this repo (absent = not a commit). */
+  commits: Record<string, string>;
+  /** The repo's forge when `origin` is a known GitHub/GitLab remote; `webUrl` is always `https://…`. */
+  forge: { provider: ForgeProvider; webUrl: string } | null;
+}
+
+export type ResolveLinkResult =
+  | { status: "ok"; rel: string; kind: "file" | "dir"; size: number; binary: boolean }
+  /** Outside the root but a live artifact of the chat's scope; `path` is the canonical absolute path (the tab key). */
+  | { status: "artifact"; path: string; size: number }
+  | { status: "not_found" }
+  | { status: "outside" };

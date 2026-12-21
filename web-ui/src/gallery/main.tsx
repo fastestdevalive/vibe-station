@@ -24,7 +24,7 @@ import { useServerSync } from "@/hooks/useServerSync";
 import { useDashboardLayoutSync } from "@/hooks/useDashboardLayoutSync";
 import { DraftComposer } from "@/components/draft/DraftComposer";
 import { DashboardPanel } from "@/components/layout/DashboardPanel";
-import { SessionChip } from "@/components/layout/SessionChip";
+import { DirectAgentCardView } from "@/components/dashboard/DirectAgentCardView";
 
 import "@/styles/tokens.css";
 import "@/styles/global.css";
@@ -507,26 +507,36 @@ function DashboardScene() {
   );
 }
 
-/** Agent-card stress matrix (path truncation, direct, terminal, PR chip) for visual QA. */
+/** Direct-agent card stress matrix (name/project truncation, activity, terminal) for visual QA. */
 function AgentCardsScene() {
   const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
-  const prOf = (state: "open" | "draft" | "closed", number: number) =>
-    ({ state, number, url: `https://github.com/acme/repo/pull/${number}`, checkedAt: ago(1) }) as const;
-  type P = React.ComponentProps<typeof SessionChip>;
-  const cases: Array<[string, P]> = [
-    ["Long project + long branch", { status: "working", modeIconKey: "claude", channel: "json", sessionLabel: "Agent 12 · review-and-cleanup", projectLabel: "northstar-api-gateway-service", worktreeLabel: "gb/vs-269-dashboard-card-cohesion-footer-activity-label", lastTool: { name: "Edit", detail: "DashboardCardGroup.tsx" }, pr: prOf("open", 1287), activityAt: ago(5) }],
-    ["Short project + very long branch", { status: "working", modeIconKey: "cursor", channel: "json", sessionLabel: "main", projectLabel: "forge-cli", worktreeLabel: "feat/plugin-system-loader-hot-reload-with-sandboxed-wasm-runtime", lastTool: { name: "Bash", detail: "cargo test --workspace" }, pr: null, activityAt: ago(0) }],
-    ["Long project + short branch", { status: "working", modeIconKey: "opencode", channel: "json", sessionLabel: "Agent 4", projectLabel: "luminary-documentation-site", worktreeLabel: "fix/csp", lastTool: { name: "Read", detail: "README.md" }, pr: prOf("draft", 37), activityAt: ago(180) }],
-    ["Direct agent, long project", { status: "working", modeIconKey: "claude", channel: "json", isDirect: true, sessionLabel: "Agent 7 · migrate-config-loader", projectLabel: "northstar-api-gateway-service", lastTool: { name: "mcp__github__x", detail: "github" }, pr: null, activityAt: ago(1) }],
-    ["Terminal agent, long everything", { status: "working", modeIconKey: "codex", channel: "tmux", sessionLabel: "Agent 3 · image pipeline rewrite", projectLabel: "luminary-documentation-site", worktreeLabel: "feat/image-renderer-avif-fallback", pr: prOf("closed", 12), activityAt: ago(60 * 24 * 21) }],
+  const agent = (id: string, o: Partial<Session>): Session =>
+    ({
+      id,
+      worktreeId: null,
+      projectId: "p1",
+      modeId: null,
+      type: "agent",
+      isMain: false,
+      state: "working",
+      lifecycleState: "working",
+      tmuxName: id,
+      channel: "json",
+      createdAt: ago(600),
+      ...o,
+    }) as Session;
+  const cases: Array<[string, Session, string, string]> = [
+    ["Working, long project", agent("a", { name: "Agent 7 · migrate-config-loader", lastTool: { name: "Edit", detail: "DashboardCardGroup.tsx" }, lastActivityAt: ago(1) }), "northstar-api-gateway-service", "claude"],
+    ["Idle, past activity", agent("b", { name: "Release checklist", state: "idle", lastTool: { name: "Bash", detail: "cargo test --workspace" }, lastActivityAt: ago(180) }), "forge-cli", "cursor"],
+    ["Terminal agent, no band", agent("c", { name: "Agent 3 · image pipeline rewrite", channel: "tmux", lastActivityAt: ago(60 * 24 * 21) }), "luminary-documentation-site", "codex"],
   ];
   const w = Number(new URLSearchParams(window.location.search).get("w") ?? 300);
   return (
     <div style={{ display: "flex", flexWrap: "wrap", gap: 16 }}>
-      {cases.map(([label, props]) => (
+      {cases.map(([label, session, project, icon]) => (
         <div key={label} style={{ width: w }} data-case={label}>
           <div className="gallery-label" style={{ marginBottom: 6 }}>{label}</div>
-          <SessionChip {...props} href="#x" onClick={() => {}} />
+          <DirectAgentCardView session={session} projectLabel={project} modeIconKey={icon} href="#x" onClick={() => {}} />
         </div>
       ))}
     </div>

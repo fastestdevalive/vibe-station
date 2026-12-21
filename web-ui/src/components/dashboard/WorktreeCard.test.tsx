@@ -5,7 +5,7 @@ import { MemoryRouter } from "react-router-dom";
 import { createMockApi } from "@/api/mock";
 import type { PrStatus, Project, Session, Worktree } from "@/api/types";
 import { buildWorktreeCards, type WorktreeCardModel } from "@/lib/worktreeCards";
-import { WorktreeCard } from "./WorktreeCard";
+import { AgentRow, WorktreeCard } from "./WorktreeCard";
 
 vi.mock("@/lib/openExternal", () => ({ openExternal: vi.fn() }));
 
@@ -85,6 +85,21 @@ function renderCard(
 }
 
 describe("WorktreeCard", () => {
+  it("ends each agent row with its relative time, with no status or activity word", () => {
+    const at = new Date(Date.now() - 40 * 60_000).toISOString();
+    const { container } = render(
+      <ul>
+        <AgentRow session={sess("a", { lastActivityAt: at })} api={createMockApi()} onClick={() => {}} />
+      </ul>,
+    );
+    const row = container.querySelector(".wcard__row")!;
+    const time = row.lastElementChild!;
+    expect(time.matches("time.wcard__time")).toBe(true);
+    expect(time.textContent).toBe("40m");
+    expect(time.previousElementSibling).toHaveClass("wcard__label");
+    expect(row).not.toHaveTextContent(/Idle/);
+  });
+
   it("root is a div; title is a link and rows are buttons, none nested", () => {
     const { container } = renderCard(cardOf([sess("a", { name: "Alpha" }), sess("b", { name: "Beta" })]));
     const root = container.firstElementChild as HTMLElement;
@@ -108,7 +123,46 @@ describe("WorktreeCard", () => {
     expect(screen.getByRole("link", { name: /pull request #12/i })).toBeInTheDocument();
   });
 
-  it("row word: tool activity for working Rich Chat, state words otherwise", () => {
+  describe("activity band", () => {
+    const tool = (detail: string) => ({ name: "Edit", detail });
+
+    it("shows the main agent's last tool call, not a sibling's", () => {
+      const { container } = renderCard(
+        cardOf([
+          sess("m", { isMain: true, state: "working", lastTool: tool("main.ts") }),
+          sess("o", { state: "waiting_for_human", lastTool: tool("other.ts") }),
+        ]),
+      );
+      const band = container.querySelector(".wcard > .acard__band:last-child")!;
+      expect(band.querySelector(".acard__act")?.textContent).toBe("Editing main.ts");
+      expect(band.querySelector(".acard__act-ring")).not.toBeNull();
+    });
+
+    it("uses the past tense and the tool glyph once the main agent stops", () => {
+      const { container } = renderCard(cardOf([sess("m", { isMain: true, state: "idle", lastTool: tool("main.ts") })]));
+      const act = container.querySelector(".acard__band .acard__act")!;
+      expect(act.textContent).toBe("Edited main.ts");
+      expect(act.querySelector(".acard__act-ring")).toBeNull();
+    });
+
+    it("is absent with no tool call and no PR, and for a terminal main agent", () => {
+      const a = renderCard(cardOf([sess("m", { isMain: true })]));
+      expect(a.container.querySelector(".acard__band")).toBeNull();
+      a.unmount();
+      const b = renderCard(cardOf([sess("m", { isMain: true, channel: "tmux", lastTool: tool("x.ts") })]));
+      expect(b.container.querySelector(".acard__band")).toBeNull();
+    });
+
+    it.each([false, true])("a PR alone shows the band, chip at its right end (collapsed: %s)", (collapsed) => {
+      const { container } = renderCard(cardOf([sess("m", { isMain: true, pr })]), { collapsed });
+      const chips = container.querySelectorAll(".pr-chip");
+      expect(chips).toHaveLength(1);
+      expect(chips[0]!.parentElement).toHaveClass("acard__band");
+      expect(chips[0]!.parentElement!.lastElementChild).toBe(chips[0]);
+    });
+  });
+
+  it("rows show no status or activity word; it stays in the tooltip", () => {
     renderCard(
       cardOf([
         sess("w", { name: "W", state: "working", lastTool: { name: "Edit", detail: "a.ts" } }),
@@ -116,9 +170,10 @@ describe("WorktreeCard", () => {
         sess("s", { name: "S", state: "not_started" }),
       ]),
     );
-    expect(screen.getByText(/Editing/)).toHaveTextContent(/a\.ts/);
-    expect(screen.getByText("Needs you")).toBeInTheDocument();
-    expect(screen.getByText("Starting")).toBeInTheDocument();
+    expect(screen.queryByText(/Editing|Needs you|Starting/)).toBeNull();
+    expect(screen.getByTitle(/^W · Editing.*a\.ts$/)).toBeInTheDocument();
+    expect(screen.getByTitle("N · Needs you")).toBeInTheDocument();
+    expect(screen.getByTitle("S · Starting")).toBeInTheDocument();
   });
 
   it("caps at 3 rows and offers 'N more agents' that opens the worktree", async () => {
@@ -192,12 +247,21 @@ describe("WorktreeCard", () => {
     expect(onOpenWorktree).toHaveBeenCalledTimes(2);
   });
 
-  it("draws the worktree icon (Material account_tree, as on mobile), not the lucide branch", () => {
+  it("draws the three-circle worktree icon (as on mobile), not the lucide branch", () => {
     const { container } = renderCard(cardOf([sess("a", { name: "Alpha" })]));
     const icon = container.querySelector("svg.wcard__icon");
-    expect(icon).not.toBeNull();
-    expect(icon?.querySelector("path")?.getAttribute("d")).toMatch(/^M22 11V3h-7v3H9V3H2v8h7V8h2v10/);
+    expect(icon?.querySelectorAll("circle")).toHaveLength(3);
     expect(container.querySelector(".lucide-git-branch")).toBeNull();
+  });
+
+  it.each([false, true])("head: icon + name, then status, time, chevron; no branch, no +/- (collapsed=%s)", (collapsed) => {
+    const { container } = renderCard(cardOf([sess("a")]), { collapsed, showChevron: true });
+    const head = container.querySelector(".wcard__head") as HTMLElement;
+    const line1 = Array.from(head.querySelector(".wcard__l1")!.children).map((c) => c.classList[c.classList.length - 1]);
+    expect(line1.filter((c) => c !== "wcard__time")).toEqual(["wcard__icon", "wcard__title", "wcard__status", "wcard__chev"]);
+    expect(head.querySelector(".wcard__status")?.childElementCount).toBe(1);
+    expect(head.querySelector(".wcard__path")?.textContent).not.toContain("/");
+    expect(head.querySelector(".diff-stat-badge, [class*='diff-stat']")).toBeNull();
   });
 
   it("disabled chevron titles itself 'Offline' only when told the cause is offline", () => {
@@ -220,7 +284,7 @@ describe("WorktreeCard", () => {
     expect(screen.getByRole("button", { name: "Expand worktree feat/a" })).toHaveAttribute("title", "Offline");
   });
 
-  it("collapsed head shows line 2, 'N needs you' in Working/PR (not Needs you), and non-ellipsized PR chip", () => {
+  it("collapsed head shows line 2, 'N needs you' in Working/PR (not Needs you), and the PR chip in the band", () => {
     const { container } = renderCard(
       cardOf([sess("w", { state: "working", isMain: true, pr }), sess("n", { state: "waiting_for_human" })]),
       { collapsed: true, showChevron: true },
@@ -228,7 +292,7 @@ describe("WorktreeCard", () => {
     expect(container.firstElementChild).toHaveClass("wcard--collapsed");
     expect(container.querySelectorAll("button.wcard__row")).toHaveLength(0);
     expect(screen.getByText("1 needs you")).toBeInTheDocument();
-    expect(container.querySelector(".wcard__pr")).not.toBeNull();
+    expect(container.querySelector(".acard__band .pr-chip")).not.toBeNull();
   });
 
   it("moves focus to the chevron when a focused row's card collapses", async () => {

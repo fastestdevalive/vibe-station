@@ -79,4 +79,12 @@ The chip is an overlay: anything that ends up at the top-right of `#workspace-la
 
 ## Dashboard layout pref
 
-`rust/vst-daemon/src/dashboard_layout/` (`DashboardLayoutHandle`) is the single writer of `shared_prefs` key `dashboardLayout`: every PUT runs a locked read-merge-prune against `StoreHandle::worktree_id_set()`, and `spawn_worktree_deleted_subscriber()` prunes deleted worktrees (GC writes carry `clientId: null`). On the client, `dashboardLayoutStore` + `useDashboardLayoutSync` (mounted once in `Workspace.tsx` and `gallery/main.tsx`) is the single source for both `dashboardLayout` and `dashboardGrouping`.
+`rust/vst-daemon/src/dashboard_layout/` (`DashboardLayoutHandle`) is the single writer of `shared_prefs` key `dashboardLayout`: every PUT runs a locked read-merge-prune against `StoreHandle::worktree_id_set()` and `project_id_set()`, and `spawn_prune_subscriber()` prunes deleted worktrees (`expandedWorktrees`) and deleted projects (`hiddenDirectAgentProjects`) (GC writes carry `clientId: null`). On the client, `dashboardLayoutStore` + `useDashboardLayoutSync` (mounted once in `Workspace.tsx` and `gallery/main.tsx`) is the single source for `dashboardLayout`. The daemon still serves `dashboardGrouping` for older clients; the web UI no longer reads it. The two "Show direct agents" filters live in `dashboardLayout` and are independent: `hideDirectAgentsOnHome` (one flag, Home only) and `hiddenDirectAgentProjects` (per project, project dashboards only).
+
+## Chat tool blocks — spacing, row heights, fonts
+
+**Files:** `web-ui/src/components/chat/{ToolRunSummary,MessageList}.tsx` · `chat/diff/{FileEditBlock.tsx,diff.css}` · `styles/chat.css`
+
+- Rows (run line, tool row, thinking line, edit/creation bar) are `min-height` 24px, 32px under `@media (pointer: coarse), (max-width: 640px)`; they grow with the Aa size, never clip.
+- Block-to-block gap (6px web / 8px phone, open or closed) is the virtual row's bottom padding via `chat-vrow--block-gap`, set only when this item and the next are `toolRun`/`thinking`. Prose on either side, the last row, and rows ending a turn keep 12px. Flow (short chats) and virtual lists share the class; the list's flex `gap` is 0.
+- Labels use the chat font and size; only real bash commands, search patterns and diff lines are code font. A read row's file name is a `LinkChip` sibling of the fold toggle (never nested in the button; the toggle's `::after` is the row hit area).

@@ -61,7 +61,7 @@ use vst_routes::sessions::{
 use vst_routes::settings::{SettingsRouteError, SettingsRoutes};
 use vst_routes::skills::SkillsRoutes;
 use vst_routes::tailscale::{TailscaleRouteError, TailscaleRoutes};
-use vst_routes::worktrees::{DiffResponse, FileResponse, WorktreeRouteError, WorktreeRoutes};
+use vst_routes::worktrees::{DiffResponse, WorktreeRouteError, WorktreeRoutes};
 use vst_store::StoreHandle;
 use vst_types::domain::{TokenPayload, TokenScope, VerifyResult};
 use vst_types::events::Broadcaster;
@@ -107,8 +107,8 @@ use vst_types::rest::worktrees::{
     FileSearchResult, OpenFileBody, OpenFilesBody as WorktreeOpenFilesBody,
     OpenFilesResult as WorktreeOpenFilesResult, PatchWorktreeResult, PatchWorktreeToggleBody,
     PrLookupResult, RenameWorktreeBody, RenameWorktreeResult, ReorderWorktreeBody,
-    ReorderWorktreeResult, SearchResult, SubmodulesResult, WorktreeDoneResult, WorktreeOrderBody,
-    WorktreeOrderResult,
+    ReorderWorktreeResult, ResolveLinkBody, ResolveLinkResult, ResolveRefsBody, ResolveRefsResult,
+    SearchResult, SubmodulesResult, WorktreeDoneResult, WorktreeOrderBody, WorktreeOrderResult,
 };
 use vst_types::ws::{ClientMessage, WatchScope};
 use vst_ws::broadcaster::{close_auth_expired, spawn_event_fanout, WsHub};
@@ -575,7 +575,8 @@ pub fn build_state(opts: BuildServerOptions) -> AppState {
         opts.tmux.clone(),
         opts.port,
     )
-    .with_paths(opts.paths.clone());
+    .with_paths(opts.paths.clone())
+    .with_scm(scm.clone());
     let artifacts = vst_artifacts::ArtifactsHandle::new(
         opts.store.clone(),
         opts.broadcaster.clone(),
@@ -983,6 +984,14 @@ pub fn router_from_state(state: AppState) -> Router {
                 .post(handle_project_open_file_durable)
                 .delete(handle_project_close_file_durable),
         )
+        .route(
+            "/projects/:id/resolve-link",
+            post(handle_project_resolve_link),
+        )
+        .route(
+            "/projects/:id/resolve-refs",
+            post(handle_project_resolve_refs),
+        )
         // Worktrees
         .route(
             "/worktrees",
@@ -1026,6 +1035,14 @@ pub fn router_from_state(state: AppState) -> Router {
         .route("/worktrees/:id/pr", get(handle_worktree_pr))
         .route("/worktrees/:id/focus", post(handle_worktree_focus))
         .route("/worktrees/:id/open-file", post(handle_worktree_open_file))
+        .route(
+            "/worktrees/:id/resolve-link",
+            post(handle_worktree_resolve_link),
+        )
+        .route(
+            "/worktrees/:id/resolve-refs",
+            post(handle_worktree_resolve_refs),
+        )
         .route(
             "/worktrees/:id/pending-file-opens",
             get(handle_worktree_get_pending_file_opens)
@@ -2386,6 +2403,8 @@ async fn handle_project_artifact_stat(
 
 async fn handle_project_get_file(
     State(state): State<AppState>,
+    method: Method,
+    headers: HeaderMap,
     axum::extract::Path((id, file_path)): axum::extract::Path<(String, String)>,
 ) -> Result<Response, (StatusCode, Json<serde_json::Value>)> {
     let resp = state
@@ -2393,27 +2412,13 @@ async fn handle_project_get_file(
         .get_file(&id, &file_path)
         .await
         .map_err(project_err_to_response)?;
-    match resp {
-        FileResponse::Text { etag, content } => Ok(harden_raw_file_response(
-            (
-                [
-                    (header::ETAG, etag),
-                    (
-                        header::CONTENT_TYPE,
-                        "text/plain; charset=utf-8".to_string(),
-                    ),
-                ],
-                content,
-            )
-                .into_response(),
-        )),
-        FileResponse::Image { mime, content } => Ok(harden_raw_file_response(
-            ([(header::CONTENT_TYPE, mime)], content).into_response(),
-        )),
-        FileResponse::Artifact(outcome) => {
-            Ok(vst_routes::artifact_response::outcome_response(outcome))
-        }
-    }
+    vst_routes::file_serving::render_file_response(
+        resp,
+        &headers,
+        &method,
+        harden_raw_file_response,
+    )
+    .await
 }
 
 async fn handle_project_changed_paths(
@@ -2544,6 +2549,32 @@ async fn handle_project_open_file_durable(
     state
         .project_routes
         .open_file_durable(&id, body)
+        .await
+        .map(Json)
+        .map_err(project_err_to_response)
+}
+
+async fn handle_project_resolve_link(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    Json(body): Json<ResolveLinkBody>,
+) -> Result<Json<ResolveLinkResult>, (StatusCode, Json<serde_json::Value>)> {
+    state
+        .project_routes
+        .resolve_link(&id, body)
+        .await
+        .map(Json)
+        .map_err(project_err_to_response)
+}
+
+async fn handle_project_resolve_refs(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    Json(body): Json<ResolveRefsBody>,
+) -> Result<Json<ResolveRefsResult>, (StatusCode, Json<serde_json::Value>)> {
+    state
+        .project_routes
+        .resolve_refs(&id, body)
         .await
         .map(Json)
         .map_err(project_err_to_response)
@@ -2866,6 +2897,8 @@ async fn handle_worktree_artifact_stat(
 
 async fn handle_worktree_get_file(
     State(state): State<AppState>,
+    method: Method,
+    headers: HeaderMap,
     axum::extract::Path((id, file_path)): axum::extract::Path<(String, String)>,
 ) -> Result<Response, (StatusCode, Json<serde_json::Value>)> {
     let resp = state
@@ -2873,27 +2906,13 @@ async fn handle_worktree_get_file(
         .get_file(&id, &file_path)
         .await
         .map_err(worktree_err_to_response)?;
-    match resp {
-        FileResponse::Text { etag, content } => Ok(harden_raw_file_response(
-            (
-                [
-                    (header::ETAG, etag),
-                    (
-                        header::CONTENT_TYPE,
-                        "text/plain; charset=utf-8".to_string(),
-                    ),
-                ],
-                content,
-            )
-                .into_response(),
-        )),
-        FileResponse::Image { mime, content } => Ok(harden_raw_file_response(
-            ([(header::CONTENT_TYPE, mime)], content).into_response(),
-        )),
-        FileResponse::Artifact(outcome) => {
-            Ok(vst_routes::artifact_response::outcome_response(outcome))
-        }
-    }
+    vst_routes::file_serving::render_file_response(
+        resp,
+        &headers,
+        &method,
+        harden_raw_file_response,
+    )
+    .await
 }
 
 #[derive(Deserialize)]
@@ -3071,6 +3090,32 @@ async fn handle_worktree_open_file(
         .open_file(&id, body)
         .await
         .map(|_| StatusCode::NO_CONTENT)
+        .map_err(worktree_err_to_response)
+}
+
+async fn handle_worktree_resolve_link(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    Json(body): Json<ResolveLinkBody>,
+) -> Result<Json<ResolveLinkResult>, (StatusCode, Json<serde_json::Value>)> {
+    state
+        .worktree_routes
+        .resolve_link(&id, body)
+        .await
+        .map(Json)
+        .map_err(worktree_err_to_response)
+}
+
+async fn handle_worktree_resolve_refs(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    Json(body): Json<ResolveRefsBody>,
+) -> Result<Json<ResolveRefsResult>, (StatusCode, Json<serde_json::Value>)> {
+    state
+        .worktree_routes
+        .resolve_refs(&id, body)
+        .await
+        .map(Json)
         .map_err(worktree_err_to_response)
 }
 
@@ -3361,6 +3406,8 @@ async fn handle_worktree_lsp_outline(
 
 async fn handle_worktree_lsp_external_file(
     State(state): State<AppState>,
+    method: Method,
+    headers: HeaderMap,
     axum::extract::Path((id, token)): axum::extract::Path<(String, String)>,
 ) -> Result<Response, (StatusCode, Json<serde_json::Value>)> {
     let resp = state
@@ -3375,31 +3422,19 @@ async fn handle_worktree_lsp_external_file(
         .await
         .map_err(lsp_err_to_response)?;
 
-    match resp {
-        FileResponse::Text { etag, content } => Ok(harden_raw_file_response(
-            (
-                [
-                    (header::ETAG, etag),
-                    (
-                        header::CONTENT_TYPE,
-                        "text/plain; charset=utf-8".to_string(),
-                    ),
-                ],
-                content,
-            )
-                .into_response(),
-        )),
-        FileResponse::Image { mime, content } => Ok(harden_raw_file_response(
-            ([(header::CONTENT_TYPE, mime)], content).into_response(),
-        )),
-        FileResponse::Artifact(outcome) => {
-            Ok(vst_routes::artifact_response::outcome_response(outcome))
-        }
-    }
+    vst_routes::file_serving::render_file_response(
+        resp,
+        &headers,
+        &method,
+        harden_raw_file_response,
+    )
+    .await
 }
 
 async fn handle_project_lsp_external_file(
     State(state): State<AppState>,
+    method: Method,
+    headers: HeaderMap,
     axum::extract::Path((id, token)): axum::extract::Path<(String, String)>,
 ) -> Result<Response, (StatusCode, Json<serde_json::Value>)> {
     let resp = state
@@ -3408,27 +3443,13 @@ async fn handle_project_lsp_external_file(
         .await
         .map_err(lsp_err_to_response)?;
 
-    match resp {
-        FileResponse::Text { etag, content } => Ok(harden_raw_file_response(
-            (
-                [
-                    (header::ETAG, etag),
-                    (
-                        header::CONTENT_TYPE,
-                        "text/plain; charset=utf-8".to_string(),
-                    ),
-                ],
-                content,
-            )
-                .into_response(),
-        )),
-        FileResponse::Image { mime, content } => Ok(harden_raw_file_response(
-            ([(header::CONTENT_TYPE, mime)], content).into_response(),
-        )),
-        FileResponse::Artifact(outcome) => {
-            Ok(vst_routes::artifact_response::outcome_response(outcome))
-        }
-    }
+    vst_routes::file_serving::render_file_response(
+        resp,
+        &headers,
+        &method,
+        harden_raw_file_response,
+    )
+    .await
 }
 
 async fn handle_worktree_list_open_files(
@@ -5507,7 +5528,7 @@ pub const RAW_FILE_CSP: &str =
     "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:";
 pub const SPA_CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; \
 style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; \
-img-src 'self' blob: data: https: http:; connect-src 'self' ws: wss:; worker-src 'self' blob:; \
+img-src 'self' blob: data: https: http:; media-src 'self' blob:; connect-src 'self' ws: wss:; worker-src 'self' blob:; \
 object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'";
 
 pub fn harden_raw_file_response(mut resp: Response) -> Response {

@@ -1,10 +1,17 @@
 import type { ReactNode } from "react";
 import type { OpenDownloadedAction, UpdateStatus } from "@/api/types";
+import type { ActionHandlers } from "./ActionButtons";
+import type { ActionId, ActionModel } from "./updateActions";
 import type { DaemonRestart } from "./useDaemonRestart";
 
 /** What the dialog hands to each state view: the snapshot, flags and actions. */
 export interface DialogCtx {
   status: UpdateStatus;
+  /** Buttons and links for this state (`updateActions`), and what each does here. */
+  model: ActionModel;
+  handlers: ActionHandlers;
+  /** The action whose request is running (busy label + disabled buttons). */
+  pending: ActionId | null;
   canInstall: boolean;
   /** Mobile may start a package-only download (true whenever `canInstall` is). */
   canDownload: boolean;
@@ -25,11 +32,7 @@ export interface DialogCtx {
   restart: DaemonRestart;
   onClose: () => void;
   onUpdateNow: () => void;
-  onCancel: () => void;
-  onSkip: () => void;
-  onRemindLater: () => void;
   onCopyCommand: (cmd: string) => void;
-  onOpenDownloaded: (action: OpenDownloadedAction) => void;
 }
 
 /** One dialog state: its body, and the footer buttons. */

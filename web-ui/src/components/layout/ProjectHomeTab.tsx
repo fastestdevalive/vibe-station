@@ -3,16 +3,13 @@ import { useNavigate } from "react-router-dom";
 import { Columns3, GitBranch, GitCommitHorizontal, LayoutList, Sparkles } from "lucide-react";
 import type { ApiInstance } from "@/api";
 import type { Project, Session, Worktree } from "@/api/types";
-import { AgentsDashboardBody } from "@/components/dashboard/AgentsDashboardBody";
 import { CollapseAllButtons } from "@/components/dashboard/CollapseAllButtons";
-import { DashboardGroupingToggle } from "@/components/dashboard/DashboardGroupingToggle";
+import { DashboardFilterMenu } from "@/components/dashboard/DashboardFilterMenu";
 import { DashboardPrefsToast } from "@/components/dashboard/DashboardPrefsToast";
-import { DashboardSkeleton } from "@/components/dashboard/DashboardSkeleton";
-import { DirectAgentsSection } from "@/components/dashboard/DirectAgentsSection";
 import { useDashboardViewState } from "@/components/dashboard/useDashboardViewState";
+import { useDashboardLayout } from "@/hooks/useDashboardLayout";
 import { useNarrowContainer } from "@/components/dashboard/useNarrowContainer";
 import { WorktreeDashboardBody } from "@/components/dashboard/WorktreeDashboardBody";
-import { useDashboardGrouping } from "@/hooks/useDashboardGrouping";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { useServerStore } from "@/hooks/useServerStore";
 import { useWorkspaceStore } from "@/hooks/useStore";
@@ -24,43 +21,39 @@ export interface ProjectHomeTabProps {
   project: Project;
   sessions: Session[];
   worktrees: Worktree[];
-  /**
-   * Called when an Agents-mode worktree agent row is clicked. Reuses
-   * Workspace.tsx's `handleAgentCreated`, which selects the target worktree
-   * (and session) in the store before navigating — sidestepping the one-shot
-   * worktree URL-sync gap rather than hand-rolling `navigate('/worktree/:wt/:sid')`.
-   */
-  onOpenAgent: (result: { worktreeId?: string; sessionId?: string }) => void;
 }
 
-/** Empty-state copy when the Direct agents section already lists agents. */
-const OVERVIEW_EMPTY_TEXT = "No worktree agents yet.";
 /** Below this content width the Overview forces the list: four kanban columns no longer fit. */
 const OVERVIEW_KANBAN_MIN_PX = 640;
 
 /**
  * The pinned "Overview" tab of the project workspace. Shows the project's
- * header, Direct agents section, Worktrees|Agents toggle row with git status
- * and Collapse all controls, and either WorktreeDashboardBody or
- * AgentsDashboardBody (worktreeOnly).
+ * header (with the "New agent" buttons and the filter), git status and view
+ * controls, and the same mixed worktree + direct-agent cards as Home.
  */
 export function ProjectHomeTab({
   api,
   project,
   sessions,
   worktrees,
-  onOpenAgent,
 }: ProjectHomeTabProps) {
   const [gitInitError, setGitInitError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [creating, setCreating] = useState<"worktree" | "direct" | null>(null);
   const navigate = useNavigate();
   const isMobile = useIsMobile();
-  const directHeaderRef = useRef<HTMLButtonElement | null>(null);
   const homeRef = useRef<HTMLDivElement | null>(null);
 
-  const dashboardGrouping = useDashboardGrouping();
-  const { dashboardView: selectedView, setDashboardView, showFinished, setShowFinished } = useDashboardViewState();
+  const {
+    dashboardView: selectedView,
+    setDashboardView,
+    showFinished,
+    setShowFinished,
+  } = useDashboardViewState();
+  // This project dashboard's own "Show direct agents" filter (`hiddenDirectAgentProjects`,
+  // daemon-stored per project). It never reads or writes Home's flag.
+  const layout = useDashboardLayout();
+  const showDirectAgents = !layout.hiddenDirectProjects.has(project.id);
   // Like Home on a phone, a narrow Overview is always the list whatever was picked (the pick is kept, not
   // overwritten). The Overview is a pane, so its own width counts as well as the viewport's.
   const paneNarrow = useNarrowContainer(homeRef, OVERVIEW_KANBAN_MIN_PX);
@@ -84,21 +77,6 @@ export function ProjectHomeTab({
   );
   const isEmpty = worktrees.length === 0 && directAgents.length === 0;
 
-  const directWaitingCount = useMemo(
-    () => directAgents.filter((s) => (sessionStates[s.id] ?? s.state) === "waiting_for_human").length,
-    [directAgents, sessionStates],
-  );
-
-  const openAgentRow = useCallback(
-    (s: Session) => onOpenAgent({ worktreeId: s.worktreeId ?? undefined, sessionId: s.id }),
-    [onOpenAgent],
-  );
-
-  const jumpToDirectAgents = useCallback(() => {
-    directHeaderRef.current?.scrollIntoView?.({ block: "center", behavior: "smooth" });
-    directHeaderRef.current?.focus({ preventScroll: true });
-  }, []);
-
   const scopeIds = useMemo(
     () =>
       buildWorktreeCards({
@@ -107,7 +85,7 @@ export function ProjectHomeTab({
         sessions: storeSessions,
         sessionStates,
         projectFilter: project.id,
-        includeProjectCards: false,
+        includeDirectAgents: false,
       })
         .map((c) => c.worktree?.id)
         .filter((id): id is string => Boolean(id)),
@@ -179,8 +157,6 @@ export function ProjectHomeTab({
 
   const newWorktreeDisabled = !isGit || creating !== null;
   const newDirectDisabled = creating !== null;
-  const worktreesView =
-    dashboardGrouping.grouping === "worktrees" && dashboardGrouping.status === "ready";
   const toggleViewLabel =
     dashboardView === "list" ? "Switch to kanban layout" : "Switch to list layout";
 
@@ -213,27 +189,18 @@ export function ProjectHomeTab({
               <Sparkles size={14} />
               New direct agent
             </button>
+            {layout.status !== "unsupported" ? (
+              <DashboardFilterMenu
+                showDirectAgents={showDirectAgents}
+                onShowDirectAgentsChange={() => layout.toggleShowDirectAgents(project.id)}
+                disabled={layout.disabled}
+                disabledTitle={layout.offline ? "Offline" : undefined}
+              />
+            ) : null}
           </div>
         </header>
 
-        <DirectAgentsSection
-          api={api}
-          projectId={project.id}
-          sessions={sessions}
-          headerRef={directHeaderRef}
-        />
-
         <div className="project-home__toggle-row">
-          {dashboardGrouping.status !== "unsupported" ? (
-            <DashboardGroupingToggle
-              variant="project"
-              value={dashboardGrouping.grouping}
-              onChange={dashboardGrouping.setGrouping}
-              disabled={dashboardGrouping.disabled || dashboardGrouping.status === "loading"}
-              disabledTitle={dashboardGrouping.offline ? "Offline" : undefined}
-            />
-          ) : null}
-
           <div className="project-home__git-status">
             {isGit ? (
               <span className="project-home__git-ok">
@@ -277,7 +244,7 @@ export function ProjectHomeTab({
               {dashboardView === "list" ? <Columns3 size={18} /> : <LayoutList size={18} />}
             </button>
           ) : null}
-          {worktreesView ? <CollapseAllButtons scopeIds={scopeIds} /> : null}
+          <CollapseAllButtons scopeIds={scopeIds} />
         </div>
 
         <DashboardPrefsToast />
@@ -291,36 +258,16 @@ export function ProjectHomeTab({
               direct agent in this directory.
             </p>
           </div>
-        ) : dashboardGrouping.status === "loading" ? (
-          <DashboardSkeleton view={dashboardView} showFinished={showFinished} isMobile={isMobile} />
-        ) : worktreesView ? (
+        ) : (
           <WorktreeDashboardBody
             api={api}
             projectFilter={project.id}
             view={dashboardView}
             showFinished={showFinished}
+            showDirectAgents={showDirectAgents}
             isMobile={isMobile}
-            includeProjectCards={false}
             showProject={false}
-            emptyText={directAgents.length > 0 ? OVERVIEW_EMPTY_TEXT : undefined}
-            extraElsewhere={
-              directWaitingCount > 0 ? { count: 1, onJump: jumpToDirectAgents } : undefined
-            }
-          />
-        ) : (
-          <AgentsDashboardBody
-            api={api}
-            projectFilter={project.id}
-            worktreeOnly
-            view={dashboardView}
-            showFinished={showFinished}
-            onOpenAgent={openAgentRow}
-            emptyText={directAgents.length > 0 ? OVERVIEW_EMPTY_TEXT : undefined}
-            extraElsewhere={
-              directWaitingCount > 0
-                ? { count: directWaitingCount, onJump: jumpToDirectAgents }
-                : undefined
-            }
+            emptyText="No active agent sessions in this project."
           />
         )}
       </div>

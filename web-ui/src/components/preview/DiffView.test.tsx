@@ -275,6 +275,18 @@ describe("diff-view-shortcuts-expand-context: inline gap affordance", () => {
     await act(async () => {});
   });
 
+  it("2.T4 — rendered rows in (revealLine, highlightEndLine] carry diff-line--range; the start and later rows do not", async () => {
+    const { container } = render(
+      <DiffView diffText={gapDiff} fileContentFallback={gapFile} interactive revealLine={3} highlightEndLine={4} />,
+    );
+    const row = (n: number) => container.querySelector(`[data-line="${n}"]`);
+    expect(row(3)).toBeInTheDocument();
+    expect(row(3)).not.toHaveClass("diff-line--range");
+    expect(row(4)).toHaveClass("diff-line--range");
+    expect(container.querySelector('[data-line="5"]')).not.toHaveClass("diff-line--range");
+    await act(async () => {});
+  });
+
   it("2.T1 — side-by-side renders gap rows spanning both columns and expands identically", async () => {
     const user = userEvent.setup();
     useWorkspaceStore.setState({ diffLayoutMode: "side-by-side" });

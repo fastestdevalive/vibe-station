@@ -19,6 +19,9 @@ import { summarizeToolInput, type ToolCallEntry } from "./toolFormat";
 import type { ToolDiff } from "@/api/types";
 import { FindMarksProvider } from "./find/FindMarksContext";
 import { RowUiStateProvider } from "./rowUiState";
+import { LinkContextProvider } from "@/components/links/LinkContextReact";
+import type { LinkContext } from "@/lib/links/types";
+import type { ApiInstance } from "@/api";
 
 function tool(overrides: Partial<ToolCallEntry> = {}): ToolCallEntry {
   return { id: "t1", toolName: "Bash", ...overrides };
@@ -611,5 +614,87 @@ describe("ToolRunSummary — edit blocks are rows of the run", () => {
     render(<ToolRunSummary tools={tools} live={false} rowKey="k" />);
     fireEvent.click(document.querySelector(".chat-tool-run > button")!);
     expect(document.querySelector(".file-edit")).toBeNull();
+  });
+});
+describe("ToolRunSummary links", () => {
+  const resolveLink = vi.fn();
+  const linkCtx: LinkContext = { api: { resolveLink } as unknown as ApiInstance, contextId: "wt1", scope: "worktree", cwd: "/work/repo" };
+  /** Render one tool row inside a chat link context and expand it. */
+  function renderRow(entry: ToolCallEntry, opts: { ctx?: boolean; expand?: boolean } = {}) {
+    const ui = <ToolRunSummary tools={[entry]} cwd="/work/repo" />;
+    render(opts.ctx === false ? ui : <LinkContextProvider value={linkCtx}>{ui}</LinkContextProvider>);
+    if (opts.expand !== false) fireEvent.click(document.querySelector(".chat-tool-entry__header") as HTMLElement);
+  }
+  const readTool = (extra: Partial<ToolCallEntry> = {}) =>
+    tool({ toolName: "Read", toolKind: "read", toolInput: { file_path: "/work/repo/src/a.rs" }, status: "completed", ...extra });
+  const outputTool = (toolName: string, toolKind: ToolCallEntry["toolKind"], content: string) =>
+    tool({ toolName, toolKind, toolInput: { command: "x" }, result: { content }, status: "completed" });
+
+  beforeEach(() => {
+    resolveLink.mockReset();
+    resolveLink.mockResolvedValue({ status: "not_found" });
+  });
+
+  it("without a file context a file link in output is plain text; an external URL still opens a new tab", () => {
+    renderRow(outputTool("Bash", undefined, "[link to file](src/a.ts) and [external](https://example.com)"), { ctx: false });
+    const file = screen.getByText("link to file");
+    expect(file.tagName).toBe("SPAN");
+    expect(file.className).toContain("md-link-disabled");
+    const external = screen.getByText("external").closest("a")!;
+    expect(external.tagName).toBe("A");
+    expect(external.getAttribute("target")).toBe("_blank");
+  });
+
+  it("Read row: the file name is a chip beside the fold toggle (never inside it); clicking it opens the RAW path with the cwd", async () => {
+    renderRow(readTool({ locations: [{ path: "/work/repo/src/a.rs", line: 40 }] }), { expand: false });
+    const chip = document.querySelector(".chat-tool-entry__header-row a.link-chip") as HTMLElement;
+    expect(chip.textContent).toBe("a.rs");
+    // No link nested in the button; the toggle keeps the file name in its accessible name.
+    expect(document.querySelector("button a")).toBeNull();
+    expect(chip.closest("button")).toBeNull();
+    expect(screen.getByRole("button", { name: "Read a.rs" })).toBeTruthy();
+    expect(screen.queryByLabelText(/Open file/)).toBeNull();
+    fireEvent.click(document.querySelector(".chat-tool-entry__header") as HTMLElement); // fold toggle: not an open
+    expect(resolveLink).not.toHaveBeenCalled();
+    fireEvent.click(chip);
+    await vi.waitFor(() => expect(resolveLink).toHaveBeenCalledTimes(1));
+    expect(resolveLink).toHaveBeenCalledWith("wt1", { path: "/work/repo/src/a.rs", cwd: "/work/repo" }, "worktree");
+  });
+
+  it("only real commands use the code font; a fetch URL is chat text", () => {
+    render(
+      <ToolRunSummary
+        tools={[
+          tool({ toolName: "Bash", toolKind: "execute", toolInput: { command: "ls -la" } }),
+          tool({ toolName: "WebFetch", toolKind: "fetch", toolInput: { description: "fetch example page" } }),
+        ]}
+      />,
+    );
+    expect(screen.getByText("ls -la").className).toContain("chat-tool-entry__inline--code");
+    expect(screen.getByText("fetch example page").className).not.toContain("--code");
+  });
+
+  it("subagent children: the count is in the right-hand trail", () => {
+    render(
+      <ToolRunSummary
+        tools={[tool({ toolName: "Task", toolInput: { prompt: "go" }, children: [tool({ id: "c1", toolName: "Read", toolKind: "read", toolInput: { file_path: "/a/b.ts" } })] })]}
+      />,
+    );
+    expect(document.querySelector(".chat-tool-entry__trail .chat-tool-entry__child-count")?.textContent).toBe("1 step");
+  });
+
+  it("Read row: the expanded folder line is a path link", () => {
+    renderRow(readTool({ result: { content: "fn main() {}" } }));
+    expect(document.querySelector(".chat-tool-entry__dir a.md-path-link")?.textContent).toBe("src/a.rs");
+  });
+
+  it.each([
+    ["Bash output (markdown)", "Bash", "execute", ".chat-tool-entry__md a"],
+    ["plain tool output (<pre>)", "Grep", "search", "pre a"],
+  ] as const)("%s: `src/a.rs:12:use x` (grep -n) links the path to line 12", (_name, toolName, toolKind, selector) => {
+    renderRow(outputTool(toolName, toolKind, "src/a.rs:12:use x"));
+    const a = document.querySelector(selector) as HTMLAnchorElement;
+    expect(a.getAttribute("href")).toContain("line=12");
+    expect(a.textContent).toBe("src/a.rs:12");
   });
 });

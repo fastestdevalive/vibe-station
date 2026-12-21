@@ -1,8 +1,7 @@
 import type { PrStatus, Project, Session, SessionState, Worktree } from "@/api/types";
-import type { SessionBuckets } from "@/lib/sessionBuckets";
 import { bucketForRollup, type DashboardBucket } from "@/lib/bucketForRollup";
 import { sessionActivityAt, sortByActivity } from "@/lib/sessionActivity";
-import { worktreeLabel } from "@/lib/sessionLabel";
+import { sessionLabel, worktreeLabel } from "@/lib/sessionLabel";
 import { excludeSuperseded } from "@/lib/sessionVisibility";
 import { worktreePrStatus } from "@/lib/statusColor";
 import {
@@ -11,29 +10,29 @@ import {
 } from "@/lib/worktreeStatus";
 
 /**
- * Worktrees-grouping dashboard model: one card per worktree plus one PROJECT
- * card per project with >=1 live direct agent, pure and React-free.
+ * Dashboard card model (Home and project dashboard): one card per worktree plus
+ * one card per live direct agent, pure and React-free.
  * Colour/bucket rules are the existing ones (`worktreeRolledUpStatus` +
  * `worktreePrStatus` -> `bucketForRollup`).
  */
 export type CardBucket = DashboardBucket;
 
 export interface WorktreeCardModel {
-  /** `wt:${worktree.id}` | `proj:${project.id}` */
+  /** `wt:${worktree.id}` | `agent:${session.id}` */
   key: string;
-  kind: "worktree" | "project";
+  kind: "worktree" | "direct";
   project: Project;
   worktree?: Worktree;
-  /** Worktree name/branch, or the project name for a project card. */
+  /** Worktree name/branch, or the agent's name for a direct agent. */
   title: string;
-  /** "project / branch" for a worktree card, "project" for a project card. */
+  /** Line two of the card: the project name (never the branch). */
   subtitle: string;
   /** Filtered agents, ordered: needs-you, working, then the rest, newest first.
    *  Each carries its LIVE state in `state` (`sessionStates[id] ?? state`), so a
    *  card is self-contained and never needs the live map again. */
   agents: Session[];
   rolled: WorktreeRolledUpStatus;
-  /** Branch-guarded PR of the worktree; always null on a project card. */
+  /** Branch-guarded PR of the worktree; always null on a direct agent. */
   pr: PrStatus | null;
   bucket: CardBucket;
   activityAt: string | null;
@@ -45,8 +44,8 @@ export interface BuildWorktreeCardsInput {
   sessions: Session[];
   sessionStates: Record<string, SessionState>;
   projectFilter?: string;
-  /** Include project cards for direct agents (default true; Overview passes false). */
-  includeProjectCards?: boolean;
+  /** False leaves out every direct-agent card (worktree-only callers). Default true. */
+  includeDirectAgents?: boolean;
 }
 
 function resolvedState(s: Session, live: Record<string, SessionState>): SessionState {
@@ -134,7 +133,7 @@ export function buildWorktreeCards(i: BuildWorktreeCardsInput): WorktreeCardMode
       project,
       worktree: wt,
       title: worktreeLabel(wt),
-      subtitle: `${project.name} / ${wt.branch}`,
+      subtitle: project.name,
       agents: orderAgents(agents, i.sessionStates),
       rolled,
       pr,
@@ -143,30 +142,23 @@ export function buildWorktreeCards(i: BuildWorktreeCardsInput): WorktreeCardMode
     });
   }
 
-  if (i.includeProjectCards !== false) {
-    const directByProject = new Map<string, Session[]>();
+  if (i.includeDirectAgents !== false) {
     for (const s of live) {
-      if (s.worktreeId != null || !s.projectId) continue;
-      if (!visibleProject(s.projectId)) continue;
-      const list = directByProject.get(s.projectId) ?? [];
-      list.push(s);
-      directByProject.set(s.projectId, list);
-    }
-    for (const [projectId, projAgents] of directByProject) {
-      const project = projectById.get(projectId)!;
-      const ordered = orderAgents(projAgents, i.sessionStates);
-      const rolled = worktreeRolledUpStatus(ordered, i.sessionStates);
+      if (s.worktreeId != null) continue;
+      const project = visibleProject(s.projectId);
+      if (!project) continue;
+      const rolled = worktreeRolledUpStatus([s], i.sessionStates);
       cards.push({
-        key: `proj:${project.id}`,
-        kind: "project",
+        key: `agent:${s.id}`,
+        kind: "direct",
         project,
-        title: project.name,
+        title: sessionLabel(s),
         subtitle: project.name,
-        agents: ordered,
+        agents: [s],
         rolled,
         pr: null,
         bucket: bucketForRollup(rolled, null),
-        activityAt: newestActivity(ordered),
+        activityAt: sessionActivityAt(s),
       });
     }
   }
@@ -198,17 +190,4 @@ export function isNeedsYouElsewhere(card: WorktreeCardModel): boolean {
 /** Cards NOT in the needs-you bucket that still hold an agent waiting on the user. */
 export function needsYouElsewhere(cards: WorktreeCardModel[]): number {
   return cards.filter(isNeedsYouElsewhere).length;
-}
-
-/** Agents-mode count of `waiting_for_human` agents sitting in columns other than `needsYou`
- *  (PR created / Working / Idle, and Finished only when `showFinished` is on). */
-export function needsYouElsewhereAgents(
-  buckets: SessionBuckets,
-  sessionStates: Record<string, SessionState>,
-  showFinished: boolean,
-): number {
-  const others = showFinished
-    ? [...buckets.working, ...buckets.idle, ...buckets.pr, ...buckets.finished]
-    : [...buckets.working, ...buckets.idle, ...buckets.pr];
-  return others.filter((s) => (sessionStates[s.id] ?? s.state) === "waiting_for_human").length;
 }

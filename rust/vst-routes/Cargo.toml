@@ -31,10 +31,13 @@ ring = "0.17"
 subtle = "2.6"
 base64 = "0.22"
 libc = "0.2"
+futures = "0.3"
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
 tempfile = "3"
+# `artifact_gate` tests: a fixed `ScopeResolver` for a real `ArtifactsHandle`.
+async-trait = "0.1"
 tracing-subscriber = { workspace = true }
 tokio = { workspace = true, features = ["rt", "macros", "time", "test-util"] }
 # Plugin-trait tests (MockTurnPlugin's `run_turn` receives a CancellationToken).

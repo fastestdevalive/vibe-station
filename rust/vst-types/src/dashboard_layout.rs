@@ -4,33 +4,27 @@
 
 use serde::{Deserialize, Serialize};
 
-fn default_true() -> bool {
-    true
-}
-
 /// `GET`/`PUT /api/dashboard-layout` response. An absent row reads as
-/// `[]` / `true` / `0` / `null` / `null`; `updatedAt` and `clientId` are always
-/// serialized (`null` is meaningful).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// `[]` / `[]` / `false` / `0` / `null` / `null`; `updatedAt` and `clientId`
+/// are always serialized (`null` is meaningful).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DashboardLayoutDoc {
+    #[serde(default)]
     pub expanded_worktrees: Vec<String>,
-    pub direct_agents_open: bool,
+    /// Projects whose project-dashboard "Show direct agents" filter is
+    /// unchecked. Stored as the unchecked ones, so every project (new ones
+    /// included) starts checked. Never affects Home.
+    #[serde(default)]
+    pub hidden_direct_agent_projects: Vec<String>,
+    /// Home's "Show direct agents" filter is unchecked (one flag for the whole
+    /// Home list; default `false` = checked). Never affects a project dashboard.
+    /// `default` so a doc from an older daemon still deserializes.
+    #[serde(default)]
+    pub hide_direct_agents_on_home: bool,
     pub revision: u64,
     pub updated_at: Option<String>,
     pub client_id: Option<String>,
-}
-
-impl Default for DashboardLayoutDoc {
-    fn default() -> Self {
-        Self {
-            expanded_worktrees: Vec::new(),
-            direct_agents_open: true,
-            revision: 0,
-            updated_at: None,
-            client_id: None,
-        }
-    }
 }
 
 /// `PUT /api/dashboard-layout` body (PATCH-style merge; fields independent,
@@ -44,26 +38,23 @@ pub struct PutDashboardLayoutBody {
     #[serde(default)]
     pub collapse_worktrees: Option<Vec<String>>,
     #[serde(default)]
-    pub direct_agents_open: Option<bool>,
+    pub hide_direct_agent_projects: Option<Vec<String>>,
+    #[serde(default)]
+    pub show_direct_agent_projects: Option<Vec<String>>,
+    #[serde(default)]
+    pub hide_direct_agents_on_home: Option<bool>,
 }
 
 /// Persisted JSON value stored in `shared_prefs` under key `dashboardLayout`.
 /// Missing fields fall back to their defaults so older/partial rows stay
 /// readable.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StoredLayout {
     #[serde(default)]
     pub expanded_worktrees: Vec<String>,
-    #[serde(default = "default_true")]
-    pub direct_agents_open: bool,
-}
-
-impl Default for StoredLayout {
-    fn default() -> Self {
-        Self {
-            expanded_worktrees: Vec::new(),
-            direct_agents_open: true,
-        }
-    }
+    #[serde(default)]
+    pub hidden_direct_agent_projects: Vec<String>,
+    #[serde(default)]
+    pub hide_direct_agents_on_home: bool,
 }

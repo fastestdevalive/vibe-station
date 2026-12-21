@@ -1,4 +1,4 @@
-import { memo, useState } from "react";
+import { memo } from "react";
 import { Clock } from "lucide-react";
 import type { Attachment, ReviewRecord } from "@/api/types";
 import type { ApiInstance } from "@/api";
@@ -9,6 +9,7 @@ import { FindText } from "./find/FindText";
 import { StreamingMarkdown } from "./StreamingMarkdown";
 import { useStreamRevealFresh } from "./motion/useStreamReveal";
 import { AttachmentChip } from "./AttachmentChip";
+import { MessageActions } from "./MessageActions";
 import { ReviewFooter } from "@/components/comments/ReviewFooter";
 
 interface TextMessageProps {
@@ -28,27 +29,23 @@ interface TextMessageProps {
   /** Find-mark key prefix: the row's `MessageNav` anchor (`u:` / `a:`), so the
    *  ordinal walk resolves marks inside that anchor only. */
   findKeyPrefix?: string;
-  /** ISO timestamp of the message; clicking the bubble toggles showing it. */
+  /** ISO timestamp of the message (delivery time), shown in the user action row. */
   ts?: string;
+  /** User: a queued/steering message — the row reads "Queued" instead of the time. */
+  queued?: boolean;
+  /** User: hide the copy/time row (cancelled rows). */
+  noActions?: boolean;
   /** User bubbles: the review comments this turn carried (footer `N review comments · M files`). */
   review?: ReviewRecord;
   /** The footer's record came from parsing imported history: no stored snapshot, nothing to restore. */
   reviewParsed?: boolean;
-  /** Session and turn of a sent bubble: `Restore to comments` needs both. */
+  /** Session and turn of a sent bubble (`Restore to comments` needs both); assistant text uses the session for file links. */
   sessionId?: string;
   turnId?: string;
   /** Assistant only: this message is the live tail of an active turn, so its text is revealed at a steady pace (M11). */
   live?: boolean;
-}
-
-/** "14:32" for today, "Oct 22, 14:32" otherwise (seconds in the tooltip). */
-function formatSentTime(ts: string): { label: string; full: string } | null {
-  const d = new Date(ts);
-  if (Number.isNaN(d.getTime())) return null;
-  const sameDay = d.toDateString() === new Date().toDateString();
-  const time = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-  const label = sameDay ? time : `${d.toLocaleDateString([], { month: "short", day: "numeric" })}, ${time}`;
-  return { label, full: d.toLocaleString() };
+  /** Assistant only: working directory that relative file links resolve against first. */
+  cwd?: string;
 }
 
 /**
@@ -56,28 +53,23 @@ function formatSentTime(ts: string): { label: string; full: string } | null {
  * plain-text bubble; assistant messages render GFM markdown (streaming-tolerant,
  * raw-HTML off — Decision 9).
  */
-export const TextMessage = memo(function TextMessage({ role, text, attachments, pending, api, worktreeId, scope, scheduled, rowKey, findKeyPrefix, ts, review, reviewParsed, sessionId, turnId, live = false }: TextMessageProps) {
+export const TextMessage = memo(function TextMessage({ role, text, attachments, pending, api, worktreeId, scope, scheduled, rowKey, findKeyPrefix, ts, queued, noActions, review, reviewParsed, sessionId, turnId, live = false, cwd }: TextMessageProps) {
   const isUser = role === "user";
   const streaming = live && !isUser;
   const { text: shownText, fresh } = useStreamRevealFresh(text, streaming, rowKey != null ? `a:${rowKey}` : undefined);
-  const [showTime, setShowTime] = useState(false);
-  const sent = ts ? formatSentTime(ts) : null;
-  const onBubbleClick = (e: React.MouseEvent) => {
-    if (!sent) return;
-    // Don't toggle when the click was a text selection or hit a link/button.
-    if (window.getSelection()?.toString()) return;
-    // Portal clicks (e.g. the image zoom overlay) bubble through React but are
-    // not DOM descendants of the bubble.
-    if (!e.currentTarget.contains(e.target as Node)) return;
-    if ((e.target as HTMLElement).closest("a, button, summary, input, textarea, img, [role=button]")) return;
-    setShowTime((v) => !v);
-  };
+  // Copy = the text as sent (+ attachment names). A non-queued optimistic
+  // `pending` bubble has no delivery time yet, so it shows none.
+  const copyBody = isUser
+    ? [text, attachments && attachments.length > 0 ? `Attachments: ${attachments.map((a) => a.name).join(", ")}` : ""]
+        .filter((p) => p.length > 0)
+        .join("\n\n")
+    : "";
   return (
     <div
       className={`chat-msg chat-msg--${role}${pending ? " chat-msg--pending" : ""}`}
       data-role={role}
     >
-      <div className={`chat-bubble chat-bubble--${role}${sent ? " chat-bubble--clickable" : ""}`} onClick={onBubbleClick}>
+      <div className={`chat-bubble chat-bubble--${role}`}>
         {isUser && (text.length > 0 || !review) ? (
           // Phase 7B.10: a sent user message still carries the internal
           // `{/name args}` wire encoding (Decision 2) — never surface it.
@@ -110,7 +102,7 @@ export const TextMessage = memo(function TextMessage({ role, text, attachments, 
             )}
           </div>
         ) : !isUser ? (
-          <StreamingMarkdown source={shownText} api={api} worktreeId={worktreeId} scope={scope} renderHtml chatImages rowKey={rowKey} findKeyPrefix={findKeyPrefix} streaming={streaming} fresh={fresh} />
+          <StreamingMarkdown source={shownText} api={api} worktreeId={worktreeId} scope={scope} renderHtml chatImages rowKey={rowKey} findKeyPrefix={findKeyPrefix} streaming={streaming} fresh={fresh} sessionId={sessionId} cwd={cwd} />
         ) : null}
         {attachments && attachments.length > 0 ? (
           <div className="chat-bubble__attachments">
@@ -136,13 +128,8 @@ export const TextMessage = memo(function TextMessage({ role, text, attachments, 
           </div>
         ) : null}
       </div>
-      {sent && showTime ? (
-        // Overlay, not inline: sibling of the bubble (which clips overflow) and
-        // absolutely positioned under it, so toggling it never reflows the
-        // message the user may be mid-selection in.
-        <div className="chat-bubble__time" title={sent.full}>
-          {sent.label}
-        </div>
+      {isUser && !noActions ? (
+        <MessageActions variant="user" text={copyBody} {...(pending || queued ? {} : { ts })} queued={!!queued} />
       ) : null}
     </div>
   );

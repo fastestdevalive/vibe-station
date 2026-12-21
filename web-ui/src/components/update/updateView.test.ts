@@ -115,10 +115,10 @@ describe("dialogState order", () => {
     expect(dialogState(OFFER)).toBe("available");
   });
 
-  it("titles each state with a v-prefixed version", () => {
-    expect(dialogTitle(OFFER)).toBe("vibe-station v1.2.3 available");
+  it("titles each state with its name; versions are v-prefixed where shown", () => {
+    expect(dialogTitle(OFFER)).toBe("Update available");
     expect(dialogTitle({ ...OFFER, lastResult: RESULT })).toBe("v1.2.3 installed");
-    expect(dialogTitle({ ...OFFER, install: { stage: "preflight", pct: 0, startedBy: "ui" } })).toBe("Updating to v1.2.3");
+    expect(dialogTitle({ ...OFFER, install: { stage: "preflight", pct: 0, startedBy: "ui" } })).toBe("Updating…");
   });
 });
 
@@ -140,23 +140,29 @@ describe("downloaded package", () => {
     ],
   };
 
-  it("a downloaded file shows the manual view, but an install error wins", () => {
+  it("a verified saved package outranks an install error; an error alone is an error", () => {
+    const lastError = { kind: "install" as const, reason: "checksum_mismatch" as const, message: "x" };
     expect(dialogState({ ...OFFER, downloaded: D })).toBe("manual");
-    expect(
-      dialogState({
-        ...OFFER,
-        downloaded: D,
-        lastError: { kind: "install", reason: "checksum_mismatch", message: "x" },
-      }),
-    ).toBe("error");
+    expect(dialogState({ ...OFFER, downloaded: D, lastError })).toBe("manual");
+    expect(dialogState({ ...OFFER, lastError })).toBe("error");
+  });
+
+  it("manual steps without a saved package are titled Manual update required", () => {
+    const status: UpdateStatus = {
+      ...OFFER,
+      lastResult: { version: "1.2.3", updated: [], manual: [{ kind: "text", text: "Update foo manually." }] },
+    };
+    expect(dialogState(status)).toBe("manual");
+    expect(dialogTitle(status)).toBe("Manual update required");
   });
 
   it("is not 'installed' while a package is waiting", () => {
     expect(isInstalledDone({ ...OFFER, downloaded: D, lastResult: RESULT })).toBe(false);
   });
 
-  it("titles a download-only status as an update", () => {
-    expect(dialogTitle({ ...OFFER, downloaded: D })).toBe("Update to v1.2.3");
+  it("titles a download-only status as ready to install", () => {
+    expect(dialogTitle({ ...OFFER, downloaded: D })).toBe("Ready to install");
+    expect(dialogTitle({ ...OFFER, downloaded: D }, true)).toBe("Download needed");
   });
 
   it("drops the legacy deb steps once the download is gone", () => {
@@ -197,6 +203,6 @@ describe("downloaded package", () => {
       },
     };
     expect(dialogState(status)).toBe("manual");
-    expect(dialogTitle(status)).toBe("Update to v1.2.3");
+    expect(dialogTitle(status)).toBe("Ready to install");
   });
 });

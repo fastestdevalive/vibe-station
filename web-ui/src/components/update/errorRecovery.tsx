@@ -175,6 +175,7 @@ export function InstallRecoveryActions({
   busy,
   onRetry,
   extra,
+  hideRelease = false,
 }: {
   status: UpdateStatus;
   error: UpdateError;
@@ -183,6 +184,8 @@ export function InstallRecoveryActions({
   onRetry: () => void;
   /** Rendered before the actions (e.g. the dialog's Close button). */
   extra?: React.ReactNode;
+  /** The caller shows "View release" as a text link instead. */
+  hideRelease?: boolean;
 }) {
   const recovery = recoveryFor(error);
   const [wait, setWait] = useState(recovery.retryAfterMs);
@@ -209,7 +212,7 @@ export function InstallRecoveryActions({
           {busy ? "Retrying…" : "Retry"}
         </button>
       ) : null}
-      {recovery.actions.includes("view_release") && status.releaseUrl ? (
+      {!hideRelease && recovery.actions.includes("view_release") && status.releaseUrl ? (
         <a
           href={status.releaseUrl}
           target="_blank"

@@ -30,6 +30,8 @@ const DMG: DownloadedFile = {
   size: 1,
 };
 
+vi.mock("./refreshStatus", () => ({ refreshUpdateStatus: vi.fn() }));
+
 describe("UpdateDialog", () => {
   beforeEach(() => {
     useUpdateStore.setState({
@@ -58,7 +60,8 @@ describe("UpdateDialog", () => {
 
     render(<UpdateDialog />);
 
-    expect(screen.getByText("vibe-station v1.2.3 available")).toBeInTheDocument();
+    expect(screen.getByText("Update available")).toBeInTheDocument();
+    expect(screen.getByText("Vibe Station v1.2.3")).toBeInTheDocument();
     const updateBtn = screen.getByRole("button", { name: "Update now" });
     await user.click(updateBtn);
 
@@ -76,7 +79,7 @@ describe("UpdateDialog", () => {
 
     render(<UpdateDialog />);
 
-    expect(screen.getByText("Updating to v1.2.3")).toBeInTheDocument();
+    expect(screen.getByText("Updating…")).toBeInTheDocument();
     expect(screen.getByText("Started from CLI")).toBeInTheDocument();
     expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "50");
   });
@@ -112,7 +115,7 @@ describe("UpdateDialog", () => {
     await user.click(cancelBtn);
 
     expect(cancelSpy).toHaveBeenCalledTimes(1);
-    expect(screen.getByText("vibe-station v1.2.3 available")).toBeInTheDocument();
+    expect(screen.getByText("Update available")).toBeInTheDocument();
   });
 
   it("no-asset state shows View release only and does not offer Update now", () => {
@@ -245,14 +248,15 @@ describe("UpdateDialog", () => {
 
     render(<UpdateDialog />);
 
-    expect(screen.getByText("Update to v1.2.3")).toBeInTheDocument();
-    expect(screen.getByText("macOS app — downloaded and verified ✓")).toBeInTheDocument();
+    expect(screen.getByText("Ready to install")).toBeInTheDocument();
+    expect(screen.getByText(/Downloaded and verified ✓/)).toBeInTheDocument();
     expect(screen.getByText("Install opens the disk image.")).toBeInTheDocument();
     expect(
       screen.getByText("Quit vibe-station (Cmd+Q), then drag vibe-station to Applications (Replace)."),
     ).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Download .dmg" })).toBeNull();
-    expect(screen.queryByText(/Downloaded and verified/)).toBeNull();
+    // The compat step (with the path) is dropped; only the header subtitle says "verified".
+    expect(screen.queryByText(/Downloaded and verified \//)).toBeNull();
     // The downloaded dmg's own target is not repeated under "Not updated" (R1F-05).
     expect(screen.queryByText("/Applications/vibe-station.app (dmg)")).toBeNull();
 
@@ -284,7 +288,7 @@ describe("UpdateDialog", () => {
 
     render(<UpdateDialog />);
 
-    expect(screen.getByText(".deb package — downloaded and verified ✓")).toBeInTheDocument();
+    expect(screen.getByText(/Downloaded and verified ✓/)).toBeInTheDocument();
     expect(screen.getByText(debPath)).toBeInTheDocument();
     expect(screen.getAllByText(/sudo apt install/)).toHaveLength(1);
     expect(screen.getAllByText("Then quit and relaunch vibe-station.")).toHaveLength(1);
@@ -605,5 +609,144 @@ describe("UpdateDialog", () => {
     render(<UpdateDialog />);
     const href = screen.getByRole("link", { name: /2 releases since v1\.0\.0/ }).getAttribute("href")!;
     expect(href.endsWith("/compare/v1.0.0...v1.2.3")).toBe(true);
+  });
+
+  describe("calm footer: at most two buttons per state", () => {
+    const footerButtons = () => document.querySelectorAll(".update-dialog__footer .btn").length;
+    const cases: Array<[string, Partial<UpdateStatus>]> = [
+      ["available", {}],
+      ["installing", { install: { stage: "downloading", pct: 5, startedBy: "ui" } }],
+      ["downloaded", { downloaded: DMG, targets: [{ method: "dmg", path: "/A/v.app", auto: false }] }],
+      ["done", { lastResult: { version: "1.2.3", updated: ["/bin/vst"], manual: [] } }],
+      ["error", { lastError: { kind: "install", reason: "write_failed", message: "x" } }],
+      ["restart", { restartPending: { kind: "daemon", version: "1.2.3" } }],
+      ["noAsset", { noAsset: true, releaseUrl: "https://example.test/r" }],
+    ];
+    it.each(cases)("%s", (_name, over) => {
+      useUpdateStore.setState({ status: { ...BASE_STATUS, ...over } });
+      render(<UpdateDialog />);
+      expect(footerButtons()).toBeGreaterThan(0);
+      expect(footerButtons()).toBeLessThanOrEqual(2);
+    });
+  });
+
+  it("available: Later reminds for this version, Skip is a link that skips", async () => {
+    const user = userEvent.setup();
+    const skip = vi.spyOn(updateApi, "skipUpdate").mockResolvedValue({ ...BASE_STATUS, skipped: ["1.2.3"] });
+    const { unmount } = render(<UpdateDialog />);
+    expect(screen.getByRole("button", { name: "Skip this version" })).toHaveClass("update-dialog__link");
+    await user.click(screen.getByRole("button", { name: "Later" }));
+    expect(useUpdateStore.getState().remindedFor).toBe("1.2.3");
+    expect(useUpdateStore.getState().dialogOpen).toBe(false);
+    unmount();
+
+    useUpdateStore.setState({ dialogOpen: true, remindedFor: null });
+    render(<UpdateDialog />);
+    await user.click(screen.getByRole("button", { name: "Skip this version" }));
+    expect(skip).toHaveBeenCalledWith("1.2.3");
+  });
+
+  it("Update now installs without force", async () => {
+    const user = userEvent.setup();
+    const install = vi.spyOn(updateApi, "installUpdate").mockReturnValue(new Promise(() => {}));
+    render(<UpdateDialog />);
+    await user.click(screen.getByRole("button", { name: "Update now" }));
+    expect(install).toHaveBeenCalledWith(undefined);
+  });
+
+  it("error: Retry + Close, View release is a text link", () => {
+    useUpdateStore.setState({
+      status: {
+        ...BASE_STATUS,
+        releaseUrl: "https://example.test/r",
+        lastError: { kind: "install", reason: "write_failed", message: "x" },
+      },
+    });
+    render(<UpdateDialog />);
+    expect(screen.getByRole("button", { name: "Retry" })).toHaveClass("btn--primary");
+    expect(screen.getByRole("button", { name: "Close" })).toBeInTheDocument();
+    expect(document.querySelectorAll(".update-dialog__footer .btn").length).toBeLessThanOrEqual(2);
+  });
+
+  describe("round-1 fixes", () => {
+    it("opening the dialog re-reads the snapshot without forcing a check", async () => {
+      const { refreshUpdateStatus } = await import("./refreshStatus");
+      vi.mocked(refreshUpdateStatus).mockClear();
+      render(<UpdateDialog />);
+      expect(refreshUpdateStatus).toHaveBeenCalledTimes(1);
+    });
+
+    it("a verified saved package outranks an install error: Install stays, the error is a muted notice", () => {
+      useUpdateStore.setState({
+        status: {
+          ...BASE_STATUS,
+          downloaded: DMG,
+          targets: [{ method: "dmg", path: "/A/v.app", auto: false }],
+          lastError: { kind: "install", reason: "write_failed", message: "x" },
+        },
+      });
+      render(<UpdateDialog />);
+      expect(screen.getByText("Ready to install")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Install" })).toBeInTheDocument();
+      expect(screen.getByText(/Last attempt failed/)).toBeInTheDocument();
+    });
+
+    it("the error view does not repeat the title or the unchanged-version line", () => {
+      useUpdateStore.setState({
+        status: { ...BASE_STATUS, lastError: { kind: "install", reason: "write_failed", message: "x" } },
+      });
+      render(<UpdateDialog />);
+      expect(screen.getAllByText(/Update failed/)).toHaveLength(1); // the dialog title only
+      expect(screen.getAllByText(/unchanged/)).toHaveLength(1); // the subtitle only
+      expect(screen.getByRole("alert").className).toContain("update-dialog__error-box");
+    });
+
+    it("manual steps without a saved package: titled Manual update required, steps shown once", () => {
+      useUpdateStore.setState({
+        status: {
+          ...BASE_STATUS,
+          targets: [{ method: "deb", path: "/usr/bin/vst", auto: false }],
+          lastResult: {
+            version: "1.2.3",
+            updated: [],
+            manual: [{ kind: "text", text: "Update /usr/bin/vst (.deb package) manually." }],
+          },
+        },
+      });
+      render(<UpdateDialog />);
+      expect(screen.getByText("Manual update required")).toBeInTheDocument();
+      expect(screen.getAllByText(/\/usr\/bin\/vst/)).toHaveLength(1);
+      expect(screen.getByRole("button", { name: "Close" })).toHaveClass("btn--primary");
+    });
+
+    it("downloaded: the per-target 'update manually' step is not repeated", () => {
+      useUpdateStore.setState({
+        status: {
+          ...BASE_STATUS,
+          downloaded: DMG,
+          targets: [{ method: "dmg", path: "/Applications/vibe-station.app", auto: false }],
+          lastResult: {
+            version: "1.2.3",
+            updated: [],
+            manual: [{ kind: "text", text: "Update /Applications/vibe-station.app (dmg) manually." }],
+            downloaded: DMG,
+          },
+        },
+      });
+      render(<UpdateDialog />);
+      expect(screen.queryByText(/manually\./)).toBeNull();
+    });
+
+    it("available with only manual targets says one line instead of per-row 'update manually'", () => {
+      useUpdateStore.setState({
+        status: {
+          ...BASE_STATUS,
+          targets: [{ method: "deb", path: "/usr/bin/vst", auto: false }],
+        },
+      });
+      render(<UpdateDialog />);
+      expect(screen.getByText("You'll get a package to install.")).toBeInTheDocument();
+      expect(screen.queryByText(/update manually/)).toBeNull();
+    });
   });
 });

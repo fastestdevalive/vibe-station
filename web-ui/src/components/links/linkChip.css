@@ -1,0 +1,170 @@
+/* Agent link chips (Rich Chat): icon + label pill. Hue per kind via --link-* tokens (tokens.css). */
+.link-chip {
+  --chip-hue: var(--fg-muted);
+  /* Not inline-flex: flex items are blockified, and copying a selection across a chip then yields stray newlines. */
+  display: inline-block;
+  box-sizing: border-box;
+  height: 1.6em;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-block: -0.2em;
+  padding: 0 0.75em 0 0.6em;
+  vertical-align: middle;
+  white-space: nowrap;
+  border: 1px solid color-mix(in oklab, var(--chip-hue) 24%, var(--border-subtle));
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--chip-hue) 8%, var(--bg-secondary));
+  color: var(--fg-primary);
+  /* Exactly the surrounding chat text: family and size inherit (chat font + Aa zoom); only colour/geometry differ. */
+  font-family: inherit;
+  font-size: inherit;
+  line-height: calc(1.6em - 2px);
+  text-decoration: none;
+  cursor: pointer;
+}
+.link-chip:visited {
+  color: var(--fg-primary);
+}
+.link-chip:hover {
+  background: color-mix(in oklab, var(--chip-hue) 15%, var(--bg-secondary));
+  border-color: color-mix(in oklab, var(--chip-hue) 38%, var(--border-subtle));
+  text-decoration: none;
+}
+.link-chip:focus-visible {
+  outline: 2px solid var(--chip-hue);
+  outline-offset: 1px;
+}
+
+.link-chip[data-chip-hue="file"] { --chip-hue: var(--link-file); }
+.link-chip[data-chip-hue="folder"] { --chip-hue: var(--link-folder); }
+.link-chip[data-chip-hue="media"] { --chip-hue: var(--link-media); }
+.link-chip[data-chip-hue="artifact"] { --chip-hue: var(--link-artifact); }
+.link-chip[data-chip-hue="git"] { --chip-hue: var(--link-git); }
+.link-chip[data-chip-hue="ext"] { --chip-hue: var(--link-ext); }
+/* Session chip: status dot + name, no tint. */
+.link-chip[data-chip-hue="none"] {
+  background: var(--bg-secondary);
+  border-color: var(--border-subtle);
+}
+.link-chip[data-chip-hue="none"]:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-default);
+}
+
+.link-chip__icon,
+.link-chip__ext {
+  display: inline-block;
+  user-select: none;
+  -webkit-user-select: none;
+  line-height: 1;
+}
+.link-chip__icon {
+  margin-right: 0.36em;
+  vertical-align: -0.18em;
+  color: var(--chip-hue);
+}
+.link-chip[data-chip-hue="none"] .link-chip__icon {
+  color: inherit;
+}
+.link-chip__ext {
+  margin-left: 0.36em;
+  font-size: 0.8em;
+  color: var(--fg-muted);
+}
+.link-chip__label {
+  display: inline;
+}
+.link-chip__name {
+  display: inline-block;
+  /* Soft cap by viewport (the chip's own width is cyclic for a percentage): the name ellipsizes, the range stays.
+     The chip's own overflow below is the hard net for a pane narrower than the viewport. */
+  max-width: min(30em, calc(100vw - 9em));
+  overflow: hidden;
+  vertical-align: bottom;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.link-chip__name:has(+ .link-chip__range) {
+  max-width: min(30em, calc(100vw - 15em));
+}
+.link-chip__range {
+  margin-left: 0.25em;
+  color: var(--fg-muted);
+}
+/* A linkified code span: the chip supplies the look, the inner <code> only supplies text. The markdown-surface
+   `code` pill and `a` colour rules exclude `.link-chip` at the source (workspace.css, chat.css), so this only
+   resets the UA monospace default. */
+a.link-chip code {
+  font-family: inherit;
+  font-size: inherit;
+  line-height: inherit;
+  color: inherit;
+}
+
+/* BARE variant: dense places (tool rows, command output) keep icon + name, no pill. Chat lists are not bare. */
+:is(.chat-tool-entry__dir, .chat-tool-entry__pre, .chat-tool-entry__md) .link-chip {
+  display: inline;
+  height: auto;
+  margin: 0;
+  padding: 0 0.15em;
+  border-color: transparent;
+  border-radius: 0.3em;
+  background: transparent;
+  line-height: inherit;
+  vertical-align: baseline;
+}
+:is(.chat-tool-entry__dir, .chat-tool-entry__pre, .chat-tool-entry__md) .link-chip:hover {
+  border-color: transparent;
+  background: color-mix(in oklab, var(--chip-hue) 12%, transparent);
+}
+:is(.chat-tool-entry__dir, .chat-tool-entry__pre, .chat-tool-entry__md) .link-chip__icon,
+:is(.chat-tool-entry__dir, .chat-tool-entry__pre, .chat-tool-entry__md) .link-chip__label {
+  display: inline;
+  margin-right: 0;
+  vertical-align: baseline;
+}
+:is(.chat-tool-entry__dir, .chat-tool-entry__pre, .chat-tool-entry__md) .link-chip__icon svg {
+  display: inline-block;
+  vertical-align: -0.15em;
+  margin-right: 0.3em;
+}
+:is(.chat-tool-entry__dir, .chat-tool-entry__pre, .chat-tool-entry__md) .link-chip__name,
+:is(.chat-tool-entry__dir, .chat-tool-entry__pre, .chat-tool-entry__md) .link-chip__name:has(+ .link-chip__range) {
+  display: inline;
+  max-width: none;
+}
+
+/* Read-row header: the file name is a bare chip (icon + name), a sibling of the fold toggle. */
+.chat-tool-entry__header-row .link-chip {
+  display: inline-flex;
+  align-items: center;
+  height: auto;
+  min-width: 0;
+  margin: 0 -2px;
+  padding: 0 2px;
+  border-color: transparent;
+  border-radius: 0.3em;
+  background: transparent;
+  line-height: inherit;
+  vertical-align: baseline;
+}
+.chat-tool-entry__header-row .link-chip:hover {
+  border-color: transparent;
+  background: color-mix(in oklab, var(--chip-hue) 12%, transparent);
+}
+.chat-tool-entry__header-row .link-chip__icon {
+  flex-shrink: 0;
+  margin-right: 0.3em;
+}
+.chat-tool-entry__header-row .link-chip__label {
+  min-width: 0;
+  overflow: hidden;
+}
+.chat-tool-entry__header-row .link-chip__name {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

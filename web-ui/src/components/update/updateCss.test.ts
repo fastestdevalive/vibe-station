@@ -32,10 +32,26 @@ describe("update.css footer and command buttons", () => {
     expect(rule(".update-dialog__cmd-box")).not.toContain("font-family");
   });
 
-  it("Copied keeps the Copy command width", () => {
+  it("Copied keeps the Copy button width", () => {
     const after = rule(".update-dialog__copy-btn::after");
-    expect(after).toContain('content: "Copy command"');
+    expect(after).toContain('content: "Copied"');
     expect(after).toContain("visibility: hidden");
     expect(rule(".update-dialog__cmd-box > .update-dialog__copy-btn")).toContain("display: inline-grid");
+  });
+
+  it("the command wraps instead of scrolling, and Copy drops below at phone width", () => {
+    const text = rule(".update-dialog__cmd-text");
+    expect(text).toContain("white-space: pre-wrap");
+    expect(text).toContain("overflow-wrap: anywhere");
+    expect(text).not.toContain("overflow-x");
+    expect(css).toMatch(/@media \(max-width: 480px\)[\s\S]*\.update-dialog__cmd-box \{\s*flex-wrap: wrap/);
+  });
+
+  it("error boxes are calm: card surface, no red fill", () => {
+    for (const sel of [".update-dialog__error-box", ".update-setting__error-box"]) {
+      const r = rule(sel);
+      expect(r).toContain("var(--bg-card)");
+      expect(r).not.toContain("destructive");
+    }
   });
 });

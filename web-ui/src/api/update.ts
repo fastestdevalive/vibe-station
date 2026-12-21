@@ -84,12 +84,15 @@ export async function setAutoCheck(on: boolean): Promise<UpdateStatus> {
 }
 
 /**
- * `POST /update/install` — trigger update install.
+ * `POST /update/install[?force=true]` — trigger update install (reuses a verified
+ * saved package unless `force`).
  * 409 `update_in_progress` re-fetches and returns the running snapshot; any other
  * failure throws an `ApiError` whose `code` is the daemon `error` field.
  */
-export async function installUpdate(): Promise<UpdateStatus> {
-  const res = await apiFetch(`${baseUrl()}/update/install`, {
+export async function installUpdate(opts?: { force?: boolean }): Promise<UpdateStatus> {
+  // `force` = "Download again": skip the daemon's reuse of a verified saved package.
+  const query = opts?.force ? "?force=true" : "";
+  const res = await apiFetch(`${baseUrl()}/update/install${query}`, {
     method: "POST",
   });
   if (res.status === 409) {

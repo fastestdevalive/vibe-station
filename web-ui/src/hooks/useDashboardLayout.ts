@@ -10,15 +10,20 @@ export interface DashboardLayoutHook {
   isExpanded: (worktreeId: string) => boolean;
   toggleWorktree: (id: string) => void;
   setScope: (ids: string[], expanded: boolean) => void;
-  directAgentsOpen: boolean;
-  setDirectAgentsOpen: (open: boolean) => void;
+  /** Project dashboards whose "Show direct agents" filter is unchecked (never read by Home). */
+  hiddenDirectProjects: ReadonlySet<string>;
+  toggleShowDirectAgents: (projectId: string) => void;
+  /** Home's "Show direct agents" filter is unchecked (one flag for the whole Home list). */
+  hideDirectOnHome: boolean;
+  setShowDirectAgentsOnHome: (show: boolean) => void;
 }
 
-/** Thin selector over `dashboardLayoutStore` for worktree collapse state and
- *  the global Direct agents section flag. */
+/** Thin selector over `dashboardLayoutStore` for worktree collapse state and the two independent
+ *  "Show direct agents" filters: Home's single flag and each project dashboard's own. */
 export function useDashboardLayout(): DashboardLayoutHook {
   const expanded = useDashboardLayoutStore((s) => s.layout.expanded);
-  const directAgentsOpen = useDashboardLayoutStore((s) => s.layout.directAgentsOpen);
+  const hiddenDirectProjects = useDashboardLayoutStore((s) => s.layout.hiddenDirectProjects);
+  const hideDirectOnHome = useDashboardLayoutStore((s) => s.layout.hideDirectOnHome);
   const hasDoc = useDashboardLayoutStore((s) => s.layout.hasDoc);
   const status = useDashboardLayoutStore((s) => s.layoutStatus);
   const online = useDashboardLayoutStore((s) => s.online);
@@ -46,10 +51,19 @@ export function useDashboardLayout(): DashboardLayoutHook {
     [disabled, putLayout],
   );
 
-  const setDirectAgentsOpen = useCallback(
-    (open: boolean) => {
+  const toggleShowDirectAgents = useCallback(
+    (projectId: string) => {
       if (disabled) return;
-      putLayout({ directAgentsOpen: open });
+      if (hiddenDirectProjects.has(projectId)) putLayout({ showDirectAgentProjects: [projectId] });
+      else putLayout({ hideDirectAgentProjects: [projectId] });
+    },
+    [disabled, hiddenDirectProjects, putLayout],
+  );
+
+  const setShowDirectAgentsOnHome = useCallback(
+    (show: boolean) => {
+      if (disabled) return;
+      putLayout({ hideDirectAgentsOnHome: !show });
     },
     [disabled, putLayout],
   );
@@ -62,7 +76,9 @@ export function useDashboardLayout(): DashboardLayoutHook {
     isExpanded,
     toggleWorktree,
     setScope,
-    directAgentsOpen,
-    setDirectAgentsOpen,
+    hiddenDirectProjects,
+    toggleShowDirectAgents,
+    hideDirectOnHome,
+    setShowDirectAgentsOnHome,
   };
 }

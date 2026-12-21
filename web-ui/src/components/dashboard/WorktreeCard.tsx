@@ -4,10 +4,11 @@ import type { ApiInstance } from "@/api";
 import type { Session } from "@/api/types";
 import { AccountBadge } from "@/components/accounts/AccountBadge";
 import { ModeIcon } from "@/components/agent/ModeIcon";
-import { PrChip, hasPrChip } from "@/components/layout/PrChip";
+import { ActivityBand } from "@/components/layout/ActivityBand";
 import { RelativeTime } from "@/components/layout/RelativeTime";
 import { StatusDot } from "@/components/layout/StatusDot";
 import { sessionModeId } from "@/lib/modeIcon";
+import { sessionActivityAt } from "@/lib/sessionActivity";
 import { sessionLabel } from "@/lib/sessionLabel";
 import { toolActivityLabel } from "@/lib/toolActivityLabel";
 import type { WorktreeCardModel } from "@/lib/worktreeCards";
@@ -32,7 +33,7 @@ export interface WorktreeCardProps {
   /** Tooltip for a disabled chevron (set only when the cause is being offline). */
   chevronDisabledTitle?: string;
   onToggleCollapsed?: (worktreeId: string) => void;
-  /** Show "project / branch" (true, Home) or only "branch" (false, Overview). */
+  /** Show the project on line two (true, Home) or no subtitle (false, Overview). */
   showProject?: boolean;
 }
 
@@ -92,7 +93,7 @@ export function AgentRow({
         </span>
         <span className="wcard__label">{label}</span>
         <AccountBadge session={session} api={api} />
-        <span className="wcard__word">{word}</span>
+        <RelativeTime at={sessionActivityAt(session)} className="wcard__time" />
       </button>
     </li>
   );
@@ -103,7 +104,7 @@ export function AgentRow({
  * child (title link, chevron, agent rows, "more", PR chip) so each keeps its own
  * action; keyboard users keep the title link, so the root needs no role.
  */
-export function openOnCardClick(open: () => void) {
+function openOnCardClick(open: () => void) {
   return (e: React.MouseEvent<HTMLElement>) => {
     if (e.defaultPrevented || e.button !== 0) return;
     // A modified click keeps its browser meaning (new tab/window, selection);
@@ -149,12 +150,15 @@ export function WorktreeCard({
   const shown = card.agents.slice(0, WORKTREE_CARD_ROW_CAP);
   const hidden = card.agents.length - shown.length;
   const needsYou = card.agents.filter((a) => a.state === "waiting_for_human").length;
-  const showPr = hasPrChip(card.pr);
+  // The band speaks for the main agent; `agents` carries live state.
+  const mainAgent = card.agents.find((a) => a.isMain);
   // "N needs you" shows in Working and PR created (any bucket except Needs you).
   const showNeedsYou = card.bucket !== "needs-you" && needsYou > 0;
   const wtId = card.worktree?.id ?? "";
   const href = `/worktree/${wtId}`;
-  const line2 = showProject ? card.subtitle : (card.worktree?.branch ?? card.subtitle);
+  // The branch is never drawn in the card; it stays reachable in the title's tooltip.
+  const tooltip = card.worktree ? `${card.project.name} / ${card.worktree.branch}` : card.subtitle;
+  const showLine2 = showProject || (collapsed && showNeedsYou);
   const chevLabel = `${collapsed ? "Expand" : "Collapse"} worktree ${card.title}`;
 
   return (
@@ -164,43 +168,48 @@ export function WorktreeCard({
       onClick={openOnCardClick(() => onOpenWorktree(card))}
     >
       <div className="wcard__head">
-        <WorktreeIcon size={14} className="wcard__icon" />
-        <a
-          className="wcard__title"
-          href={href}
-          title={line2}
-          onClick={(e) => {
-            if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-            e.preventDefault();
-            onOpenWorktree(card);
-          }}
-        >
-          {card.title}
-        </a>
-        {collapsed ? <StatusDot status={card.rolled} pr={card.pr} /> : null}
-        <RelativeTime at={card.activityAt} className="wcard__time" />
-        {showChevron && wtId ? (
-          <button
-            ref={chevRef}
-            type="button"
-            className="wcard__chev"
-            aria-expanded={!collapsed}
-            aria-controls={rowsId}
-            aria-label={chevLabel}
-            title={chevronDisabled && chevronDisabledTitle ? chevronDisabledTitle : chevLabel}
-            disabled={chevronDisabled}
-            onClick={() => onToggleCollapsed?.(wtId)}
+        <div className="wcard__l1">
+          <WorktreeIcon size={14} className="wcard__icon" />
+          <a
+            className="wcard__title"
+            href={href}
+            title={tooltip}
+            onClick={(e) => {
+              if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+              e.preventDefault();
+              onOpenWorktree(card);
+            }}
           >
-            {collapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
-          </button>
+            {card.title}
+          </a>
+          <span className="wcard__status">
+            <StatusDot status={card.rolled} pr={card.pr} />
+          </span>
+          <RelativeTime at={card.activityAt} className="wcard__time" />
+          {showChevron && wtId ? (
+            <button
+              ref={chevRef}
+              type="button"
+              className="wcard__chev"
+              aria-expanded={!collapsed}
+              aria-controls={rowsId}
+              aria-label={chevLabel}
+              title={chevronDisabled && chevronDisabledTitle ? chevronDisabledTitle : chevLabel}
+              disabled={chevronDisabled}
+              onClick={() => onToggleCollapsed?.(wtId)}
+            >
+              {collapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
+            </button>
+          ) : null}
+        </div>
+        {showLine2 ? (
+          <div className="wcard__path">
+            {showProject ? <span className="wcard__path-text">{card.subtitle}</span> : null}
+            {collapsed && showNeedsYou ? (
+              <span className="wcard__needs">{needsYou} needs you</span>
+            ) : null}
+          </div>
         ) : null}
-      </div>
-      <div className="wcard__path" title={line2}>
-        <span className="wcard__path-text">{line2}</span>
-        {collapsed && showNeedsYou ? (
-          <span className="wcard__needs">{needsYou} needs you</span>
-        ) : null}
-        {collapsed && showPr ? <PrChip pr={card.pr} className="wcard__pr" /> : null}
       </div>
       {!collapsed ? (
         <div
@@ -233,14 +242,14 @@ export function WorktreeCard({
               {hidden} more {hidden === 1 ? "agent" : "agents"}
             </button>
           ) : null}
-          {showPr || showNeedsYou ? (
+          {showNeedsYou ? (
             <div className="wcard__foot">
-              {showNeedsYou ? <span className="wcard__needs">{needsYou} needs you</span> : <span />}
-              {showPr ? <PrChip pr={card.pr} className="wcard__pr" /> : null}
+              <span className="wcard__needs">{needsYou} needs you</span>
             </div>
           ) : null}
         </div>
       ) : null}
+      <ActivityBand agent={mainAgent} pr={card.pr} />
     </div>
   );
 }

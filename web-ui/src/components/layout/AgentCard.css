@@ -1,6 +1,6 @@
-/* Agent card: dashboard list + kanban + project home (design option E "path and status band").
-   Structure: article.acard > .acard__head (agent icon + .acard__name + .acard__time) > .acard__path > .acard__band (only when it has activity or a PR chip).
-   No status glyph: the column / section header carries status. .acard__name is a stretched link over the
+/* Agent card: dashboard list + kanban + project home.
+   Structure: article.acard > .acard__head (.acard__l1: icon + .acard__name + .acard__trail: direct, initials, status, time / .acard__path) > .acard__band (only when it has activity or a PR chip).
+   .acard__name is a stretched link over the
    card; the PR chip sits above it (z-index) so it can be its own link without nesting interactive content
    in an anchor. Mirrors `.acard` in design-ui-polish/project/tokens.css. */
 .acard {
@@ -16,6 +16,7 @@
   border-radius: var(--radius-lg);
   overflow: hidden;
   text-align: left;
+  container: acard / inline-size;
   transition: background var(--transition-fast), border-color var(--transition-fast);
 }
 .acard:hover {
@@ -28,10 +29,32 @@
 }
 .acard__head {
   display: flex;
-  align-items: center;
-  gap: 8px;
+  flex-direction: column;
+  gap: 2px;
   min-width: 0;
-  padding: 10px 12px 0;
+  padding: 10px 12px;
+}
+.acard__l1 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: var(--lh-ui);
+}
+.acard__status {
+  flex: none;
+  width: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+.acard__trail {
+  flex: none;
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 .acard__agent {
   width: 14px;
@@ -93,68 +116,31 @@
 .acard__name:focus-visible {
   outline: none;
 }
-/* Path: project / worktree. Free space is shared equally between the two minmax tracks, so with both
-   long the project stops near 45% and the worktree keeps the rest; a short branch hands its spare room
-   to the project and vice versa. Never wraps. */
+/* Line two: project / worktree, starting under the icon. Free space is shared between the two minmax
+   tracks, so with both long the project stops near 45% and the worktree keeps the rest. Never wraps. */
 .acard__path {
   display: grid;
-  grid-template-columns: minmax(0, max-content) max-content minmax(10%, max-content) max-content;
+  grid-template-columns: minmax(0, max-content) max-content minmax(10%, max-content);
   justify-content: start;
   align-items: center;
   column-gap: 5px;
   min-width: 0;
-  padding: 3px 12px 10px;
   font-size: var(--fs-meta);
   line-height: var(--lh-meta);
   white-space: nowrap;
+  color: var(--fg-muted);
 }
 .acard__project {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  color: var(--fg-secondary);
 }
-.acard__sep {
-  color: var(--fg-faint);
-}
-.acard__wt {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-  overflow: hidden;
-}
-.acard__glyph {
-  width: 12px;
-  height: 12px;
-  flex: none;
-  stroke: var(--fg-muted);
-  fill: none;
-  stroke-width: 1.7;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-.acard__branch {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  font-family: var(--font-mono);
-  color: var(--fg-secondary);
-}
-/* A custom worktree name is plain words, not a branch */
-.acard__branch--name {
-  font-family: inherit;
-}
-/* Direct agent: project + .dtag, no glyph, no slash, never a PR chip */
+/* Direct agent: just the project (the `direct` tag is in the trail) */
 .acard__path--direct {
-  grid-template-columns: minmax(0, max-content) max-content max-content;
-  column-gap: 6px;
-}
-.acard__path--plain {
-  grid-template-columns: minmax(0, max-content) max-content;
+  grid-template-columns: minmax(0, max-content);
 }
 /* The account mark (AccountBadge) sits above the stretched name link so its tooltip works. */
-.acard__path .account-chip {
+.acard__trail .account-chip {
   position: relative;
   z-index: 1;
 }
@@ -236,9 +222,22 @@
   z-index: 1;
 }
 .acard__time {
-  margin-left: auto;
   flex: none;
   font-size: var(--fs-meta);
   color: var(--fg-muted);
   font-variant-numeric: tabular-nums;
+}
+
+/* Narrow kanban columns: the trail would squeeze the name to nothing, so the name takes its own line. */
+@container acard (max-width: 220px) {
+  .acard .acard__l1 {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+  .acard .acard__name {
+    flex: 1 1 100%;
+  }
+  .acard .acard__agent {
+    display: none;
+  }
 }

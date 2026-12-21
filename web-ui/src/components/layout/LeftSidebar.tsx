@@ -1,5 +1,5 @@
 import { useViewportWidth, usePortalRoot, useEventTargets, useDemoEnv } from "../../context/DemoEnv";
-import { AlertTriangle, Bot, Check, ChevronDown, ChevronRight, Eye, EyeOff, Folder, FolderOpen, FolderPlus, FolderTree, Github, Home, MoreHorizontal, Pin, Plus, Settings, Trash2, X } from "lucide-react";
+import { Bot, Check, ChevronDown, ChevronRight, Eye, EyeOff, Folder, FolderOpen, FolderPlus, FolderTree, Github, Home, MoreHorizontal, Pin, Plus, Settings, Trash2, X } from "lucide-react";
 import { fuzzyScore } from "@/lib/fuzzyMatch";
 import { createPortal } from "react-dom";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
@@ -21,7 +21,7 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import type { ApiInstance } from "@/api";
-import type { DiffStatEntry, Project, Session, SessionState, Worktree } from "@/api/types";
+import type { Project, Session, SessionState, Worktree } from "@/api/types";
 import { useDoctorStatus } from "@/hooks/useDoctorStatus";
 import { doctorSummary } from "@/components/doctor/doctorSummary";
 import { useGlobalDraftStore } from "@/store/globalDraftStore";
@@ -43,6 +43,7 @@ import { useSubscription } from "@/hooks/useSubscription";
 import { StatusDot } from "@/components/layout/StatusDot";
 import { SessionModeIcon } from "@/components/agent/SessionModeIcon";
 import { AccountBadge } from "@/components/accounts/AccountBadge";
+import { WorktreeDiffStatBadge } from "@/components/layout/WorktreeDiffStat";
 import { Logo } from "@/components/shared/Logo";
 import { worktreePrStatus } from "@/lib/statusColor";
 import {
@@ -61,6 +62,7 @@ import { clampPopupPosition } from "@/lib/popupPosition";
 import { WallpaperMenuRow } from "@/components/background/WallpaperMenuRow";
 import { RelativeTime } from "@/components/layout/RelativeTime";
 import { WorktreeIcon } from "@/components/shared/WorktreeIcon";
+import { closestCenterWithinGroup } from "@/lib/groupCollision";
 import { sessionActivityAt } from "@/lib/sessionActivity";
 import { useSidebarRowLongPress } from "@/components/layout/useSidebarRowLongPress";
 import { buildWorktreeActivityMap } from "@/lib/sessionActivity";
@@ -217,65 +219,6 @@ function sessionStateToStatus(state: SessionState): WorktreeRolledUpStatus {
   if (state === "not_started") return "spawning";
   if (state === "drafting") return "none";
   return state; // working, idle, waiting_for_human, done, exited all map directly
-}
-
-/** `+N −N` LOC indicator (item 10, Decision 11, poller-redesign Phase 5.4).
- *  Renders:
- *  - "ok": +N −N (nothing if zero-diff)
- *  - "unknown": muted …
- *  - "unavailable": – (with tooltip)
- *  - "broken": warning icon (with repair hint tooltip) */
-function DiffStatBadge({
-  stat,
-}: {
-  stat: DiffStatEntry | { insertions: number; deletions: number; state?: string; hint?: string } | null | undefined;
-}) {
-  if (!stat) return null;
-  const state = stat.state ?? "ok";
-  if (state === "ok") {
-    if (stat.insertions === 0 && stat.deletions === 0) return null;
-    return (
-      <span className="wt-row__diffstat">
-        {stat.insertions > 0 ? <span className="vcs-graph__add">+{stat.insertions}</span> : null}
-        {stat.deletions > 0 ? <span className="vcs-graph__del">−{stat.deletions}</span> : null}
-      </span>
-    );
-  }
-  if (state === "unknown") {
-    return (
-      <span className="wt-row__diffstat wt-row__diffstat--unknown" title="Diffstat unknown">
-        …
-      </span>
-    );
-  }
-  if (state === "unavailable") {
-    return (
-      <span className="wt-row__diffstat wt-row__diffstat--unavailable" title={stat.hint ?? "Diffstat unavailable"}>
-        –
-      </span>
-    );
-  }
-  if (state === "broken") {
-    return (
-      <span className="wt-row__diffstat wt-row__diffstat--broken" title={stat.hint ?? "git worktree repair"}>
-        <AlertTriangle size={12} className="wt-row__broken-icon" aria-label={stat.hint ?? "git worktree repair"} />
-      </span>
-    );
-  }
-  return null;
-}
-
-/** Per-row slice subscription: only this badge re-renders on its worktree's push. */
-function WorktreeDiffStatBadge({ worktreeId }: { worktreeId: string }) {
-  const stat = useServerStore((s) => s.diffStats[worktreeId]);
-  return <DiffStatBadge stat={stat ?? null} />;
-}
-
-/** The account mark of a worktree row: its main (`isMain`, non-archived)
- *  agent session's account. Renders nothing for a one-account CLI. */
-function WorktreeAccountMark({ sessions, api }: { sessions: Session[] | undefined; api: ApiInstance }) {
-  const main = sessions?.find((s) => s.isMain && s.archivedAt == null);
-  return main ? <AccountBadge session={main} api={api} hideDefault /> : null;
 }
 
 interface LeftSidebarProps {
@@ -869,17 +812,17 @@ export function LeftSidebar({
     return true;
   });
 
-  /** Direct agents section disclosure state per project — collapsed by default. */
-  const [openDirectAgents, setOpenDirectAgents] = useState<Set<string>>(() => {
+  /** Projects whose "N direct agents" section is collapsed. Stored as the closed ones, so every project starts open. */
+  const [closedDirectAgents, setClosedDirectAgents] = useState<Set<string>>(() => {
     try {
-      const saved = localStorage.getItem("sidebar:openDirectAgents");
+      const saved = localStorage.getItem("sidebar:closedDirectAgents");
       if (saved) return new Set(JSON.parse(saved) as string[]);
     } catch { /* ignore */ }
     return new Set<string>();
   });
 
   function toggleDirectAgents(projectId: string) {
-    setOpenDirectAgents((prev) => {
+    setClosedDirectAgents((prev) => {
       const next = new Set(prev);
       if (next.has(projectId)) next.delete(projectId);
       else next.add(projectId);
@@ -901,7 +844,7 @@ export function LeftSidebar({
   const preSearchSnapshotRef = useRef<{
     openProj: Set<string>;
     openWorktrees: Set<string>;
-    openDirectAgents: Set<string>;
+    closedDirectAgents: Set<string>;
     workspacesOpen: boolean;
     pinnedOpen: boolean;
   } | null>(null);
@@ -917,20 +860,20 @@ export function LeftSidebar({
       preSearchSnapshotRef.current = {
         openProj: new Set(openProj),
         openWorktrees: new Set(openWorktrees),
-        openDirectAgents: new Set(openDirectAgents),
+        closedDirectAgents: new Set(closedDirectAgents),
         workspacesOpen,
         pinnedOpen,
       };
       setOpenProj(new Set(projects.map((p) => p.id)));
       setOpenWorktrees(new Set(worktrees.map((w) => w.id)));
-      setOpenDirectAgents(new Set(projects.map((p) => p.id)));
+      setClosedDirectAgents(new Set());
       setWorkspacesOpen(true);
       setPinnedOpen(true);
     } else if (prev && !next) {
       if (preSearchSnapshotRef.current) {
         setOpenProj(preSearchSnapshotRef.current.openProj);
         setOpenWorktrees(preSearchSnapshotRef.current.openWorktrees);
-        setOpenDirectAgents(preSearchSnapshotRef.current.openDirectAgents);
+        setClosedDirectAgents(preSearchSnapshotRef.current.closedDirectAgents);
         setWorkspacesOpen(preSearchSnapshotRef.current.workspacesOpen);
         setPinnedOpen(preSearchSnapshotRef.current.pinnedOpen);
         preSearchSnapshotRef.current = null;
@@ -1232,9 +1175,9 @@ export function LeftSidebar({
   useEffect(() => {
     if (preSearchSnapshotRef.current != null) return;
     try {
-      localStorage.setItem("sidebar:openDirectAgents", JSON.stringify([...openDirectAgents]));
+      localStorage.setItem("sidebar:closedDirectAgents", JSON.stringify([...closedDirectAgents]));
     } catch { /* ignore */ }
-  }, [openDirectAgents]);
+  }, [closedDirectAgents]);
 
   useEffect(() => {
     if (preSearchSnapshotRef.current != null) return;
@@ -1249,10 +1192,10 @@ export function LeftSidebar({
     if (match) {
       const pid = match[1];
       if (pid) {
-        setOpenDirectAgents((prev) => {
-          if (prev.has(pid)) return prev;
+        setClosedDirectAgents((prev) => {
+          if (!prev.has(pid)) return prev;
           const next = new Set(prev);
-          next.add(pid);
+          next.delete(pid);
           return next;
         });
       }
@@ -1417,7 +1360,11 @@ export function LeftSidebar({
     void (async () => {
       try {
         const s = await createProjectDirectDraft(api, project.id);
-        setOpenDirectAgents((prev) => new Set(prev).add(project.id));
+        setClosedDirectAgents((prev) => {
+          const next = new Set(prev);
+          next.delete(project.id);
+          return next;
+        });
         navigate(`/project/${project.id}/${s.id}`);
       } catch (err) {
         setDraftError(err instanceof Error ? err.message : "Couldn't start a new draft. Please try again.");
@@ -1795,51 +1742,51 @@ export function LeftSidebar({
                                 }}
                                 tabIndex={-1}
                               />
-                              <span className="wt-leading-slot pinned-row__leading pinned-row__icon">
-                                <Bot size={14} aria-hidden />
+                              <span className="wt-leading-slot pinned-row__leading">
+                                <StatusDot
+                                  status={sessionStateToStatus(sessionStates[sess.id] ?? sess.state)}
+                                  // Direct session — no worktree to branch-guard a PR against, so
+                                  // it can never show one (docs/STATUS-INDICATORS.md).
+                                  pr={null}
+                                />
                               </span>
                               <div className="pinned-row__text">
-                                {inlineRename?.kind === "session" &&
-                                inlineRename.id === sess.id &&
-                                inlineRename.site === "pinned" ? (
-                                  <input
-                                    ref={inlineInputRef}
-                                    className="pinned-row__primary pinned-row__rename-input"
-                                    aria-label="Rename"
-                                    value={inlineValue}
-                                    autoFocus
-                                    onClick={(e) => e.stopPropagation()}
-                                    onPointerDown={(e) => e.stopPropagation()}
-                                    onChange={(e) => setInlineValue(e.target.value)}
-                                    onBlur={commitInlineRename}
-                                    onKeyDown={(e) => {
-                                      e.stopPropagation();
-                                      if (e.key === "Enter") { e.preventDefault(); commitInlineRename(); }
-                                      if (e.key === "Escape") { e.preventDefault(); setInlineRename(null); }
-                                    }}
-                                    maxLength={60}
-                                  />
-                                ) : (
-                                  <span className="pinned-row__line">
-                                    <span className="pinned-row__primary">{label}</span>
-                                    <StatusDot
-                                      status={sessionStateToStatus(sessionStates[sess.id] ?? sess.state)}
-                                      // Direct session — no worktree to branch-guard a PR against, so
-                                      // it can never show one (docs/STATUS-INDICATORS.md).
-                                      pr={null}
+                                <span className="pinned-row__line">
+                                  <SessionModeIcon session={sess} api={api} size={13} className="direct-session__mode-icon" />
+                                  {inlineRename?.kind === "session" &&
+                                  inlineRename.id === sess.id &&
+                                  inlineRename.site === "pinned" ? (
+                                    <input
+                                      ref={inlineInputRef}
+                                      className="pinned-row__primary pinned-row__rename-input"
+                                      aria-label="Rename"
+                                      value={inlineValue}
+                                      autoFocus
+                                      onClick={(e) => e.stopPropagation()}
+                                      onPointerDown={(e) => e.stopPropagation()}
+                                      onChange={(e) => setInlineValue(e.target.value)}
+                                      onBlur={commitInlineRename}
+                                      onKeyDown={(e) => {
+                                        e.stopPropagation();
+                                        if (e.key === "Enter") { e.preventDefault(); commitInlineRename(); }
+                                        if (e.key === "Escape") { e.preventDefault(); setInlineRename(null); }
+                                      }}
+                                      maxLength={60}
                                     />
-                                  </span>
-                                )}
+                                  ) : (
+                                    <span className="pinned-row__primary">{label}</span>
+                                  )}
+                                </span>
                                 <span className="pinned-row__subhead" title={proj?.path}>
                                   {proj?.name ?? sess.projectId}
-                                  <AccountBadge session={sess} api={api} hideDefault />
                                 </span>
                               </div>
+                              {sess.archivedAt != null ? (
+                                <span className="direct-session__badge">archived</span>
+                              ) : null}
+                              <span className="direct-session__badge">direct</span>
+                              <AccountBadge session={sess} api={api} />
                               <div className="wt-row__trail pinned-row__trail" style={{ position: "relative", zIndex: 2 }}>
-                                {sess.archivedAt != null ? (
-                                  <span className="direct-session__badge">archived</span>
-                                ) : null}
-                                <span className="direct-session__badge">direct</span>
                                 <RelativeTime className="wt-row__time" at={sessionActivityAt(sess)} />
                                 <button
                                   type="button"
@@ -1914,43 +1861,42 @@ export function LeftSidebar({
                                 }}
                                 tabIndex={-1}
                               />
-                              <span className="wt-leading-slot pinned-row__leading pinned-row__icon">
-                                <WorktreeIcon size={14} />
+                              <span className="wt-leading-slot pinned-row__leading">
+                                <StatusDot
+                                  status={rollup.status}
+                                  pr={worktreePrStatus(wtSessions, w.branch)}
+                                  detail={workingDriversDetail(rollup)}
+                                />
                               </span>
                               <div className="pinned-row__text">
-                                {inlineRename?.kind === "worktree" &&
-                                inlineRename.id === w.id &&
-                                inlineRename.site === "pinned" ? (
-                                  <input
-                                    ref={inlineInputRef}
-                                    className="pinned-row__primary pinned-row__rename-input"
-                                    aria-label="Rename"
-                                    value={inlineValue}
-                                    autoFocus
-                                    onClick={(e) => e.stopPropagation()}
-                                    onPointerDown={(e) => e.stopPropagation()}
-                                    onChange={(e) => setInlineValue(e.target.value)}
-                                    onBlur={commitInlineRename}
-                                    onKeyDown={(e) => {
-                                      e.stopPropagation();
-                                      if (e.key === "Enter") { e.preventDefault(); commitInlineRename(); }
-                                      if (e.key === "Escape") { e.preventDefault(); setInlineRename(null); }
-                                    }}
-                                    maxLength={60}
-                                  />
-                                ) : (
-                                  <span className="pinned-row__line">
-                                    <span className="pinned-row__primary">{label}</span>
-                                    <StatusDot
-                                      status={rollup.status}
-                                      pr={worktreePrStatus(wtSessions, w.branch)}
-                                      detail={workingDriversDetail(rollup)}
+                                <span className="pinned-row__line">
+                                  <WorktreeIcon size={13} className="row-wt-icon row-wt-icon--pinned" />
+                                  {inlineRename?.kind === "worktree" &&
+                                  inlineRename.id === w.id &&
+                                  inlineRename.site === "pinned" ? (
+                                    <input
+                                      ref={inlineInputRef}
+                                      className="pinned-row__primary pinned-row__rename-input"
+                                      aria-label="Rename"
+                                      value={inlineValue}
+                                      autoFocus
+                                      onClick={(e) => e.stopPropagation()}
+                                      onPointerDown={(e) => e.stopPropagation()}
+                                      onChange={(e) => setInlineValue(e.target.value)}
+                                      onBlur={commitInlineRename}
+                                      onKeyDown={(e) => {
+                                        e.stopPropagation();
+                                        if (e.key === "Enter") { e.preventDefault(); commitInlineRename(); }
+                                        if (e.key === "Escape") { e.preventDefault(); setInlineRename(null); }
+                                      }}
+                                      maxLength={60}
                                     />
-                                  </span>
-                                )}
+                                  ) : (
+                                    <span className="pinned-row__primary">{label}</span>
+                                  )}
+                                </span>
                                 <span className="pinned-row__subhead" title={proj?.path}>
                                   {proj?.name ?? w.projectId}
-                                  <WorktreeAccountMark sessions={sessionMap[w.id]} api={api} />
                                 </span>
                               </div>
                               <div className="wt-row__trail pinned-row__trail" style={{ position: "relative", zIndex: 2 }}>
@@ -2465,7 +2411,7 @@ export function LeftSidebar({
                     return sessionMatchesQuery(s);
                   });
                   if (directItems.length === 0) return null;
-                  const isExpanded = collapsed || openDirectAgents.has(p.id) || (trimmedQuery.length > 0);
+                  const isExpanded = collapsed || !closedDirectAgents.has(p.id) || (trimmedQuery.length > 0);
                   const count = directItems.length;
                   const label = `${count} ${count === 1 ? "direct agent" : "direct agents"}`;
                   const orderedDirect = directItems.slice().sort((a, b) => {
@@ -2502,7 +2448,7 @@ export function LeftSidebar({
                         <div className="direct-sessions-group">
                           <DndContext
                             sensors={activeDndSensors}
-                            collisionDetection={closestCenter}
+                            collisionDetection={closestCenterWithinGroup}
                             onDragStart={markDrag}
                             onDragCancel={markDrag}
                             onDragEnd={(e) => handleServerReorder(orderedDirect, "session", e)}
@@ -2608,7 +2554,6 @@ export function LeftSidebar({
                                       {!collapsed ? (
                                         <SessionModeIcon session={sess} api={api} className="direct-session__mode-icon" />
                                       ) : null}
-                                      {!collapsed ? <AccountBadge session={sess} api={api} hideDefault /> : null}
                                       {!collapsed &&
                                       inlineRename?.kind === "session" &&
                                       inlineRename.id === sess.id &&
@@ -2637,15 +2582,10 @@ export function LeftSidebar({
                                           {collapsed ? label.slice(0, 3) : label}
                                         </span>
                                       )}
-                                      {!collapsed && sess.pinnedAt ? (
-                                        <Pin size={10} fill="currentColor" aria-label="Pinned" style={{ flexShrink: 0, opacity: 0.7 }} />
-                                      ) : null}
                                       {!collapsed && sess.archivedAt != null ? (
                                         <span className="direct-session__badge">archived</span>
                                       ) : null}
-                                      {!collapsed && (
-                                        <span className="direct-session__badge">direct</span>
-                                      )}
+                                      {!collapsed ? <AccountBadge session={sess} api={api} /> : null}
                                       {!collapsed ? (
                                         <div className="wt-row__trail" style={{ position: "relative", zIndex: 2 }}>
                                           <RelativeTime className="wt-row__time" at={sessionActivityAt(sess)} />
@@ -2729,7 +2669,7 @@ export function LeftSidebar({
                   return (
                     <DndContext
                       sensors={activeDndSensors}
-                      collisionDetection={closestCenter}
+                      collisionDetection={closestCenterWithinGroup}
                       onDragStart={markDrag}
                       onDragCancel={markDrag}
                       onDragEnd={(e) => handleServerReorderMixed(p.id, fullItems, e)}
@@ -2858,6 +2798,7 @@ export function LeftSidebar({
                                           />
                                         </span>
                                       ) : null}
+                                      {!collapsed ? <WorktreeIcon size={13} className="row-wt-icon row-wt-icon--tree" /> : null}
                                       {!collapsed &&
                                       inlineRename?.kind === "worktree" &&
                                       inlineRename.id === w.id &&
@@ -2890,7 +2831,6 @@ export function LeftSidebar({
                                             : label}
                                         </span>
                                       )}
-                                      {!collapsed ? <WorktreeAccountMark sessions={sessionMap[w.id]} api={api} /> : null}
                                     </div>
                                     {!collapsed ? (
                                       bulkSelecting || bulkStatus ? (
@@ -3034,7 +2974,6 @@ export function LeftSidebar({
                                                       {!collapsed ? (
                                                         <SessionModeIcon session={sess} api={api} className="direct-session__mode-icon" />
                                                       ) : null}
-                                                      {!collapsed ? <AccountBadge session={sess} api={api} hideDefault /> : null}
                                                       {!collapsed &&
                                                       inlineRename?.kind === "session" &&
                                                       inlineRename.id === sess.id &&
@@ -3061,9 +3000,7 @@ export function LeftSidebar({
                                                           {collapsed ? sLabel.slice(0, 3) : sLabel}
                                                         </span>
                                                       )}
-                                                      {!collapsed && sess.pinnedAt ? (
-                                                        <Pin size={10} fill="currentColor" aria-label="Pinned" style={{ flexShrink: 0, opacity: 0.7 }} />
-                                                      ) : null}
+                                                      {!collapsed ? <AccountBadge session={sess} api={api} /> : null}
                                                       {!collapsed ? (
                                                         <div className="wt-row__trail" style={{ position: "relative", zIndex: 2 }}>
                                                           <RelativeTime className="wt-row__time" at={sessionActivityAt(sess)} />

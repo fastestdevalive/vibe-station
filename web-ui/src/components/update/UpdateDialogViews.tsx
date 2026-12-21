@@ -1,14 +1,15 @@
 import { InstallRecoveryActions, recoveryFor } from "./errorRecovery";
 import { InstallProgressBody } from "./UpdateDialogParts";
 import { InstalledDoneBody } from "./UpdateDoneState";
-import { ChangelogView } from "./ChangelogView";
-import { METHOD_LABEL } from "./methodLabel";
+import { WhatsNew } from "./ChangelogView";
+import { ActionButtons, ActionLinks } from "./ActionButtons";
+import { UpdateNotice } from "./UpdateNotice";
 import { formatVersion } from "./updateView";
 import type { DialogCtx, DialogView } from "./dialogContext";
 
 function Changelog({ status }: Pick<DialogCtx, "status">) {
   return (
-    <ChangelogView
+    <WhatsNew
       changelog={status.changelog}
       behindCount={status.behindCount}
       currentVersion={status.current}
@@ -18,16 +19,18 @@ function Changelog({ status }: Pick<DialogCtx, "status">) {
   );
 }
 
-function CloseButton({ onClose }: { onClose: () => void }) {
+/** The model's one-or-two buttons as the dialog footer. */
+function ModelFooter({ status, model, handlers, pending }: Pick<DialogCtx, "status" | "model" | "handlers" | "pending">) {
   return (
-    <button type="button" className="btn btn--ghost" onClick={onClose}>
-      Close
-    </button>
+    <div className="update-dialog__footer">
+      <ActionButtons model={model} handlers={handlers} pending={pending} releaseUrl={status.releaseUrl} />
+    </div>
   );
 }
 
 /** No prebuilt asset for this platform: point at the release page. */
-export function noAssetView({ status, onClose }: DialogCtx): DialogView {
+export function noAssetView(ctx: DialogCtx): DialogView {
+  const { status } = ctx;
   return {
     body: (
       <div className="update-dialog__body">
@@ -37,67 +40,47 @@ export function noAssetView({ status, onClose }: DialogCtx): DialogView {
         <Changelog status={status} />
       </div>
     ),
-    footer: (
-      <div className="update-dialog__footer">
-        <CloseButton onClose={onClose} />
-        {status.releaseUrl ? (
-          <a href={status.releaseUrl} target="_blank" rel="noopener noreferrer" className="btn btn--primary">
-            View release
-          </a>
-        ) : null}
-      </div>
-    ),
+    footer: <ModelFooter {...ctx} />,
   };
 }
 
 /** An install is running: preflight, downloading, verifying or installing. */
-export function installingView({ status, canInstall, cancelling, onCancel, onClose }: DialogCtx): DialogView {
-  const { stage, pct, startedBy } = status.install!;
+export function installingView(ctx: DialogCtx): DialogView {
+  const { stage, pct, startedBy } = ctx.status.install!;
   return {
     body: <InstallProgressBody stage={stage} pct={pct} startedBy={startedBy} />,
-    footer: (
-      <div className="update-dialog__footer">
-        {stage === "downloading" && canInstall ? (
-          <button type="button" className="btn btn--danger" disabled={cancelling} onClick={onCancel}>
-            {cancelling ? "Cancelling…" : "Cancel"}
-          </button>
-        ) : (
-          <CloseButton onClose={onClose} />
-        )}
-      </div>
-    ),
+    footer: <ModelFooter {...ctx} />,
   };
 }
 
 /** Only non-running copies were updated, so there is nothing left to do. */
-export function installedDoneView({ status, copiedCommand, onCopyCommand, onClose }: DialogCtx): DialogView {
+export function installedDoneView(ctx: DialogCtx): DialogView {
+  const { status, copiedCommand, onCopyCommand } = ctx;
   return {
     body: <InstalledDoneBody status={status} copiedCommand={copiedCommand} onCopyCommand={onCopyCommand} />,
-    footer: (
-      <div className="update-dialog__footer">
-        <button type="button" className="btn btn--primary" onClick={onClose}>
-          Done
-        </button>
-      </div>
-    ),
+    footer: <ModelFooter {...ctx} />,
   };
 }
 
-/** The install failed: per-reason message and recovery actions. */
+/** The install failed: per-reason message; Retry + Close, "View release" as a link. */
 export function installErrorView({ status, canInstall, busy, onUpdateNow, onClose }: DialogCtx): DialogView {
   const installError = status.lastError!;
   const recovery = recoveryFor(installError);
+  const showRelease = recovery.actions.includes("view_release") && status.releaseUrl;
   return {
     body: (
       <div className="update-dialog__body">
-        <div className="update-dialog__error-box" role="alert">
-          <strong>Update failed</strong>
+        <UpdateNotice>
           <p>{recovery.message}</p>
           {recovery.detail ? <span className="update-dialog__muted">({recovery.detail})</span> : null}
-          <span className="update-dialog__muted">
-            Your current version ({formatVersion(status.current)}) is unchanged.
-          </span>
-        </div>
+        </UpdateNotice>
+        {showRelease ? (
+          <div className="update-dialog__links">
+            <a className="update-dialog__link" href={status.releaseUrl} target="_blank" rel="noopener noreferrer">
+              View release
+            </a>
+          </div>
+        ) : null}
       </div>
     ),
     footer: (
@@ -108,34 +91,27 @@ export function installErrorView({ status, canInstall, busy, onUpdateNow, onClos
           canInstall={canInstall}
           busy={busy}
           onRetry={onUpdateNow}
-          extra={<CloseButton onClose={onClose} />}
+          hideRelease
+          extra={
+            <button type="button" className="btn btn--ghost" onClick={onClose}>
+              Close
+            </button>
+          }
         />
       </div>
     ),
   };
 }
 
-/** An update is on offer: targets, changelog, and Skip / Remind / Update now. */
-export function availableView({
-  status,
-  canInstall,
-  canDownload,
-  busy,
-  cancelledElsewhere,
-  onUpdateNow,
-  onSkip,
-  onRemindLater,
-  onClose,
-}: DialogCtx): DialogView {
+/** An update is on offer: targets, changelog; Update now + Later, Skip as a link. */
+export function availableView(ctx: DialogCtx): DialogView {
+  const { status, canInstall, canDownload, cancelledElsewhere, model, handlers, pending } = ctx;
   const autoTargets = status.targets.filter((t) => t.auto);
   const manualTargets = status.targets.filter((t) => !t.auto);
+  const allManual = status.targets.length > 0 && autoTargets.length === 0;
   return {
     body: (
       <div className="update-dialog__body">
-        <p className="update-dialog__sub">
-          You're on {formatVersion(status.current)} · {METHOD_LABEL[status.installMethod]}
-        </p>
-
         {canInstall ? null : canDownload ? (
           <div className="update-dialog__readonly-notice">Downloads to the host computer's Downloads folder</div>
         ) : (
@@ -148,7 +124,9 @@ export function availableView({
           </div>
         ) : null}
 
-        {status.targets.length > 0 ? (
+        {allManual ? (
+          <p className="update-dialog__sub">You'll get a package to install.</p>
+        ) : status.targets.length > 0 ? (
           <div className="update-dialog__targets">
             <span className="update-dialog__targets-header">Will update:</span>
             <ul>
@@ -167,33 +145,9 @@ export function availableView({
         ) : null}
 
         <Changelog status={status} />
+        <ActionLinks model={model} handlers={handlers} pending={pending} />
       </div>
     ),
-    footer: (
-      <div className="update-dialog__footer">
-        {canInstall ? (
-          <>
-            <button type="button" className="btn btn--ghost" disabled={busy} onClick={onSkip}>
-              Skip this version
-            </button>
-            <button type="button" className="btn btn--ghost" disabled={busy} onClick={onRemindLater}>
-              Remind me later
-            </button>
-            <button type="button" className="btn btn--primary" disabled={busy} onClick={onUpdateNow}>
-              {busy ? "Starting…" : "Update now"}
-            </button>
-          </>
-        ) : canDownload ? (
-          <>
-            <CloseButton onClose={onClose} />
-            <button type="button" className="btn btn--primary" disabled={busy} onClick={onUpdateNow}>
-              {busy ? "Starting…" : "Download on host"}
-            </button>
-          </>
-        ) : (
-          <CloseButton onClose={onClose} />
-        )}
-      </div>
-    ),
+    footer: <ModelFooter {...ctx} />,
   };
 }

@@ -1,16 +1,21 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import { useVirtualizer, defaultRangeExtractor, type Virtualizer } from "@tanstack/react-virtual";
 import type { ApiInstance } from "@/api";
-import type { Attachment, CarryOver, Command, FileScope, NormalizedEvent, ReviewRecord } from "@/api/types";
+import type { Command, FileScope, NormalizedEvent, ReviewRecord } from "@/api/types";
 import type { PendingTurn } from "@/hooks/useChat";
+import type { RenderItem } from "./renderItem";
 import { TextMessage } from "./TextMessage";
+import { CopyAnnouncer, MessageActions } from "./MessageActions";
+import { createTurnSummaryCache, turnEndsByItemKey, type TurnSummary } from "@/lib/chatTurnSummary";
 import { QueuedTurnEditor } from "./QueuedTurnEditor";
 import { ThinkingBlock } from "./ThinkingBlock";
 import { ToolRunSummary } from "./ToolRunSummary";
 import { ErrorCard } from "./ErrorCard";
 import { WorkingDots } from "./WorkingDots";
 import { RowUiStateProvider, createRowUiStore } from "./rowUiState";
-import { blocksToPlaceholder, isTaskName, type ToolCallEntry } from "./toolFormat";
+import { LinkContextProvider } from "@/components/links/LinkContextReact";
+import type { LinkContext } from "@/lib/links/types";
+import { blocksToPlaceholder, isTaskName } from "./toolFormat";
 import { SessionBreakCard } from "./SessionBreakCard";
 import { fromWire } from "@/lib/mentions";
 import { looksLikeReviewText, parseReviewText } from "@/components/comments/parseReviewText";
@@ -38,61 +43,7 @@ function userReview(ev: Pick<NormalizedEvent, "review" | "cancelled">, text: str
   return result;
 }
 
-export type RenderItem =
-  | {
-      type: "user";
-      id: string;
-      text: string;
-      attachments?: Attachment[];
-      turnId?: string;
-      /** The event's seq, set on a persisted turn (absent on a row not in the log yet). */
-      seq?: number;
-      cancelled?: boolean;
-      ts?: string;
-      /** The turn's review comments (stored snapshot, or parsed from imported history). Never on cancelled rows. */
-      review?: ReviewRecord;
-      reviewParsed?: boolean;
-    }
-  | { type: "assistant"; id: string; text: string; turnId?: string; ts?: string }
-  | {
-      type: "thinking";
-      id: string;
-      text: string;
-      turnId?: string;
-      startedTs: string;
-      endedTs?: string;
-      /** True when at least one tool call happened while this group was open —
-       *  the completed label then reads "Worked for Xs" instead of "Thought
-       *  for Xs", since the span covered real work, not just reasoning. */
-      hadToolCall?: boolean;
-      /** Whether this group is still empty AT THE POSITION IT OCCUPIES —
-       *  set at push time, and cleared only by an append that lands while the
-       *  group is still the trailing item (so its position is honest).
-       *  `mergeToolRuns` drops such groups between tool calls, so an empty blip
-       *  never fragments one logical tool run. Testing the item's current text
-       *  at merge time instead would let text appended after an intervening
-       *  tool call resurrect the group at its stale, too-early position. */
-      openedEmpty: boolean;
-    }
-  | ({ type: "tool" } & ToolCallEntry)
-  | { type: "toolRun"; id: string; tools: ToolCallEntry[] }
-  | { type: "error"; id: string; text: string; ts?: string }
-  | { type: "status"; id: string; text: string; ts?: string }
-  | { type: "system_event"; id: string; text: string; agentName?: string; ts?: string }
-  | {
-      type: "session_break";
-      id: string;
-      kind: "reset" | "switch";
-      carryOver?: CarryOver;
-      fromMode?: string;
-      toMode?: string;
-      fromProvider?: string;
-      toProvider?: string;
-      fromAccount?: string;
-      toAccount?: string;
-      text?: string;
-      ts?: string;
-    };
+export type { RenderItem };
 
 /**
  * Consecutive `tool` items (no text/user message, and no turn boundary,
@@ -571,7 +522,35 @@ function itemKey(item: RenderItem): string {
 /** Ballpark per-type row height used by `estimateSize`. `measureElement`
  *  replaces each estimate once the row actually mounts, so these only need to
  *  be close enough to keep the scrollbar sane before rows measure. */
-function estimateItemSize(item: RenderItem): number {
+function estimateItemSize({ item, endsTurn, blockGap }: { item: RenderItem; endsTurn: boolean; blockGap: boolean }): number {
+  return estimateBaseSize(item) + (endsTurn ? END_ROW_PX : 0) - (blockGap ? BLOCK_GAP_SAVED_PX : 0);
+}
+/** Per-row layout facts, computed once per `items`/`turnEnds` change and read by the virtualizer and both row renderers. */
+interface RowMeta {
+  endsTurn: boolean;
+  blockGap: boolean;
+}
+/** Only these item types are "blocks" (tight spacing between neighbours). Everything else — prose,
+ *  user bubbles, error/status/system_event/session_break — keeps the 12px row gap. */
+function isBlockItem(item: RenderItem | undefined): boolean {
+  return item?.type === "toolRun" || item?.type === "thinking";
+}
+/** True when row `i` sits directly above another block and carries no end-of-turn action row, so its
+ *  bottom gap tightens from 12px to 6px (web) / 8px (phone). Last row, prose neighbours and turn
+ *  ends always keep 12px. */
+function hasBlockGap(items: readonly RenderItem[], i: number, turnEnds: ReadonlyMap<string, unknown>): boolean {
+  const item = items[i];
+  if (!item || !isBlockItem(item) || !isBlockItem(items[i + 1])) return false;
+  return !turnEnds.has(itemKey(item));
+}
+/** Web saving per block-gap row (12px -> 6px); phone (8px) saves 4px — the measured height replaces it. */
+const BLOCK_GAP_SAVED_PX = 6;
+/** End-of-turn action row, web: `.chat-actions` min-height (1.15em copy icon + 10px at the 14px base ≈ 26px) plus its 4px top margin.
+ *  Phones (36px row + 4px margin = 40px) are corrected by measurement. */
+const ACTIONS_ROW_PX = 26;
+const ACTIONS_ROW_MARGIN_PX = 4;
+const END_ROW_PX = ACTIONS_ROW_PX + ACTIONS_ROW_MARGIN_PX;
+function estimateBaseSize(item: RenderItem): number {
   switch (item.type) {
     case "user":
       return 80;
@@ -752,6 +731,19 @@ export function MessageList({
         ((it.endedTs || !turnActive || it.turnId !== activeTurnId) && (it.endedTs || it.text.trim().length > 0)),
     );
   }, [grouped, hiddenTurnIds, turnActive, activeTurnId]);
+  // End-of-turn row data, keyed by the LAST item of each finished turn. The row
+  // renders INSIDE that item's `.chat-vrow` (never a separate list item) so
+  // indices, aria-posinset, fork/seqIndex and find anchors stay unchanged.
+  // Finished-turn summaries are memoized across streaming deltas (the scan reruns only when a turn finishes or history changes).
+  const [summarize] = useState(createTurnSummaryCache);
+  const turnEnds = useMemo(
+    () => turnEndsByItemKey(items, summarize(events, grouped, activeTurnId), itemKey),
+    [summarize, events, grouped, items, activeTurnId],
+  );
+  const rowMeta = useMemo<RowMeta[]>(
+    () => items.map((it, i) => ({ endsTurn: turnEnds.has(itemKey(it)), blockGap: hasBlockGap(items, i, turnEnds) })),
+    [items, turnEnds],
+  );
   const bottomRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const prevPendingLenRef = useRef(pending.length);
@@ -1289,13 +1281,16 @@ export function MessageList({
     enabled: virtualized,
     getScrollElement: () => listRef.current?.parentElement ?? null,
     getItemKey: (i) => itemKey(items[i]!),
-    estimateSize: (i) => estimateItemSize(items[i]!),
+    estimateSize: (i) => estimateItemSize({ item: items[i]!, ...rowMeta[i]! }),
     overscan: 8,
     // Lazy: TanStack only calls this when it needs the offset (mount / the
     // moment virtualization turns on), so there's no per-render O(n) reduce and
     // it always reflects the CURRENT items.
     initialOffset: () =>
-      virtualized ? itemsRef.current.reduce((sum, it) => sum + estimateItemSize(it), 0) : 0,
+      virtualized ? itemsRef.current.reduce(
+            (sum, it, i) => sum + estimateItemSize({ item: it, ...rowMeta[i]! }),
+            0,
+          ) : 0,
     scrollMargin,
     // `useFlushSync` present in this version — disable it so the virtualizer
     // never forces a synchronous React flush (React 19 warnings).
@@ -1821,6 +1816,17 @@ export function MessageList({
           ...(item.turnId ? { turnId: item.turnId } : {}),
         }
       : {};
+  const renderRow = (item: RenderItem, i: number): React.ReactNode => {
+    const end: TurnSummary | undefined = turnEnds.get(itemKey(item));
+    return end ? (
+      <>
+        {renderItem(item, i)}
+        <MessageActions variant="agent" text={end.copyText} ts={end.endTs} {...(end.durationMs != null ? { durationMs: end.durationMs } : {})} />
+      </>
+    ) : (
+      renderItem(item, i)
+    );
+  };
   const renderItem = (item: RenderItem, i: number): React.ReactNode => {
     switch (item.type) {
       case "user": {
@@ -1829,7 +1835,7 @@ export function MessageList({
         if (item.cancelled) {
           return (
             <div className="chat-user-turn chat-user-turn--cancelled" data-role="user">
-              <TextMessage role="user" text={item.text} attachments={item.attachments} ts={item.ts} api={api} worktreeId={worktreeId} scope={scope} />
+              <TextMessage role="user" text={item.text} attachments={item.attachments} noActions api={api} worktreeId={worktreeId} scope={scope} />
               <span className="chat-user-turn__cancelled" title="This message was cancelled before the agent processed it.">
                 Canceled · not sent to agent
               </span>
@@ -1876,7 +1882,7 @@ export function MessageList({
       }
       case "assistant":
         // M11: the live tail of an active turn reveals its text at a steady pace (useStreamReveal).
-        return <TextMessage role="assistant" text={item.text} ts={item.ts} api={api} worktreeId={worktreeId} scope={scope} rowKey={itemKey(item)} findKeyPrefix={itemAnchorKey(item)} live={!!turnActive && i === items.length - 1} />;
+        return <TextMessage role="assistant" text={item.text} ts={item.ts} api={api} worktreeId={worktreeId} scope={scope} rowKey={itemKey(item)} findKeyPrefix={itemAnchorKey(item)} live={!!turnActive && i === items.length - 1} sessionId={sessionId} cwd={cwd} />;
       case "thinking":
         // The null-render gate for unclosed/empty thinking groups is folded
         // into the `items` memo (2.2b), so any thinking item that reaches here
@@ -1893,6 +1899,8 @@ export function MessageList({
             api={api}
             worktreeId={worktreeId}
             scope={scope}
+            sessionId={sessionId}
+            cwd={cwd}
           />
         );
       case "toolRun":
@@ -1943,8 +1951,16 @@ export function MessageList({
     }
   };
 
+  // Link context for tool rows and command output (null context id / api = plain text).
+  const linkCtx = useMemo<LinkContext>(
+    () => ({ api: api ?? null, contextId: worktreeId ?? null, scope: scope ?? "worktree", ...(sessionId ? { sessionId } : {}), ...(cwd ? { cwd } : {}) }),
+    [api, worktreeId, scope, sessionId, cwd],
+  );
+
   return (
+    <LinkContextProvider value={linkCtx}>
     <RowUiStateProvider store={rowUiStore}>
+    <CopyAnnouncer>
     <div
       ref={listRef}
       className={`chat-message-list${virtualized ? " chat-message-list--virtual" : ""}`}
@@ -2004,13 +2020,13 @@ export function MessageList({
                 data-index={v.index}
                 data-row-index={v.index}
                 data-find-anchor={itemAnchorKey(item)}
-                className="chat-vrow"
+                className={rowMeta[v.index]?.blockGap ? "chat-vrow chat-vrow--block-gap" : "chat-vrow"}
                 style={{ transform: `translateY(${v.start - scrollMargin}px)` }}
                 role="article"
                 aria-setsize={items.length}
                 aria-posinset={v.index + 1}
               >
-                {renderItem(item, v.index)}
+                {renderRow(item, v.index)}
               </div>
             );
           })}
@@ -2021,12 +2037,12 @@ export function MessageList({
             key={itemKey(item)}
             data-row-index={i}
             data-find-anchor={itemAnchorKey(item)}
-            className="chat-vrow chat-vrow--flow"
+            className={rowMeta[i]?.blockGap ? "chat-vrow chat-vrow--flow chat-vrow--block-gap" : "chat-vrow chat-vrow--flow"}
             role="article"
             aria-setsize={items.length}
             aria-posinset={i + 1}
           >
-            {renderItem(item, i)}
+            {renderRow(item, i)}
           </div>
         ))
       )}
@@ -2073,6 +2089,8 @@ export function MessageList({
 
       {outline}
     </div>
+    </CopyAnnouncer>
     </RowUiStateProvider>
+    </LinkContextProvider>
   );
 }

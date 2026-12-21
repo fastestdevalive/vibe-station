@@ -1,4 +1,5 @@
-import ReactMarkdown, { defaultUrlTransform, type Components, type UrlTransform } from "react-markdown";
+import { splitLineSuffix } from "@/lib/links/parsePathRef";
+import ReactMarkdown, { type Components, type Options, type UrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeHighlight from "rehype-highlight";
 import type { ComponentPropsWithoutRef, ReactNode } from "react";
@@ -22,6 +23,12 @@ import { rehypeFindMarks } from "@/lib/rehypeFindMarks";
 import { rehypeFreshWords, syncFreshAnimations, type FreshRange } from "@/lib/rehypeFreshWords";
 import { clipFresh, freshKey, parseFreshKey } from "@/components/chat/motion/streamReveal";
 import { motionTokens } from "@/components/chat/motion/motionTokens";
+import { LinkChip } from "@/components/links/LinkChip";
+import { fileChipKind } from "@/lib/links/chipKind";
+import { MarkdownLink } from "@/components/links/MarkdownLink";
+import { linkUrlTransform } from "@/lib/links/classifyLink";
+import { REMARK_PLUGINS_LINKIFY } from "@/lib/links/remarkLinkifyPaths";
+import type { LinkContext } from "@/lib/links/types";
 
 interface MarkdownImageProps {
   src?: string;
@@ -56,6 +63,7 @@ interface ExternalLinkProps {
   fileDir: string | null;
   /** One path -> row lookup per artifacts-store change (shared by every link). */
   rowsByPath: ReadonlyMap<string, ArtifactRow>;
+  ctx: LinkContext;
 }
 
 /** `normalizeUri` percent-encodes spaces / non-ASCII in link targets; compare the decoded segments. */
@@ -84,23 +92,42 @@ function useRowsByPath(worktreeId: string | null, enabled: boolean): ReadonlyMap
  * Link inside an outside-repo markdown file (R98, R111): http(s)/mailto behave as usual; a local path is inert
  * unless its resolved absolute path is an artifact row of this scope, in which case it opens that row's tab.
  */
-function ExternalLink({ href, children, worktreeId, fileDir, rowsByPath }: ExternalLinkProps) {
-  const target =
-    href && !REMOTE_HREF.test(href) && !href.startsWith("#") ? joinPath(fileDir, decodeSegments(href.split(/[?#]/)[0] ?? "")) : null;
+function ExternalLink({ href, children, worktreeId, fileDir, rowsByPath, ctx }: ExternalLinkProps) {
+  // `x.md:10-20` / `x.md#L10-L20`: strip the line suffix before the row lookup, then jump to it.
+  const suffix = href && !REMOTE_HREF.test(href) && !href.startsWith("#") ? splitLineSuffix(decodeSegments(href.split("?")[0] ?? "")) : null;
+  const target = suffix ? joinPath(fileDir, suffix.path.split("#")[0] ?? "") : null;
   const row = target ? rowsByPath.get(target) : undefined;
+  const line = suffix?.line;
+  const endLine = suffix?.endLine;
   const open = useCallback(
     (e: React.MouseEvent) => {
       e.preventDefault();
-      if (row && worktreeId) useWorkspaceStore.getState().openFileTabNew(worktreeId, row.inRepo ? row.displayPath : row.path);
+      if (!row || !worktreeId) return;
+      const tab = row.inRepo ? row.displayPath : row.path;
+      const store = useWorkspaceStore.getState();
+      if (line != null) store.setActiveFilePathAtLine(worktreeId, tab, line, undefined, endLine != null ? { endLine } : undefined);
+      else store.openFileTabNew(worktreeId, tab);
     },
-    [row, worktreeId],
+    [row, worktreeId, line, endLine],
   );
-  if (!href || href.startsWith("#") || REMOTE_HREF.test(href)) return <a href={href}>{children}</a>;
+  if (!href || href.startsWith("#") || REMOTE_HREF.test(href)) {
+    return (
+      <MarkdownLink href={href} ctx={ctx}>
+        {children}
+      </MarkdownLink>
+    );
+  }
   if (row) {
     return (
-      <a href={href} onClick={open} title={row.displayPath}>
+      <LinkChip
+        kind={fileChipKind(row.displayPath, { inRepo: row.inRepo })}
+        fileName={row.displayPath}
+        href={href}
+        onClick={open}
+        title={row.displayPath}
+      >
         {children}
-      </a>
+      </LinkChip>
     );
   }
   return (
@@ -166,11 +193,13 @@ function MarkdownImage({ src, alt, api, worktreeId, scope, fileDir, external = f
   );
 }
 
-/** Default sanitising, except `data:image/*` on an image `src` (a chat image the agent inlined). */
+/** Link-safe sanitising, plus `data:image/*` on an image `src` (a chat image the agent inlined). */
 const chatUrlTransform: UrlTransform = (url, key, node) =>
-  key === "src" && node.tagName === "img" && /^data:image\//i.test(url) ? url : defaultUrlTransform(url);
+  key === "src" && node.tagName === "img" && /^data:image\//i.test(url) ? url : linkUrlTransform(url, key);
 
-const REMARK_PLUGINS = [remarkGfm];
+type RemarkPlugins = NonNullable<Options["remarkPlugins"]>;
+const PLUGINS_PLAIN: RemarkPlugins = [remarkGfm];
+
 
 /**
  * One finished block of a streaming message (`blocks` mode): parsed once, re-rendered only when its own source, the
@@ -185,6 +214,7 @@ const MarkdownBlock = memo(function MarkdownBlock({
   fresh,
   components,
   urlTransform,
+  remarkPlugins,
 }: {
   source: string;
   /** This block's just-revealed ranges (`freshKey`), "" for none: the soft fade (M11). */
@@ -193,7 +223,8 @@ const MarkdownBlock = memo(function MarkdownBlock({
   findTerms: string[] | null;
   findKey: string;
   components: Components;
-  urlTransform: UrlTransform | undefined;
+  urlTransform: UrlTransform;
+  remarkPlugins: RemarkPlugins;
 }) {
   const rehypePlugins = useMemo(
     () => [
@@ -206,7 +237,7 @@ const MarkdownBlock = memo(function MarkdownBlock({
     [findTermsKey, findKey, fresh],
   );
   return (
-    <ReactMarkdown remarkPlugins={REMARK_PLUGINS} rehypePlugins={rehypePlugins} components={components} {...(urlTransform ? { urlTransform } : {})}>
+    <ReactMarkdown remarkPlugins={remarkPlugins} rehypePlugins={rehypePlugins} components={components} urlTransform={urlTransform}>
       {source}
     </ReactMarkdown>
   );
@@ -216,7 +247,8 @@ const MarkdownBlock = memo(function MarkdownBlock({
   a.findTermsKey === b.findTermsKey &&
   a.findKey === b.findKey &&
   a.components === b.components &&
-  a.urlTransform === b.urlTransform);
+  a.urlTransform === b.urlTransform &&
+  a.remarkPlugins === b.remarkPlugins);
 
 interface MarkdownViewProps {
   source: string;
@@ -236,6 +268,9 @@ interface MarkdownViewProps {
   scope?: FileScope;
   /** Absolute-style path of the file being previewed (e.g. "docs/README.md"). */
   filePath?: string | null;
+  /** Session and working directory that file links in the source resolve against. */
+  sessionId?: string;
+  cwd?: string;
   /** The file lives outside the repo (an artifact): relative images show "blocked", local links are inert unless they name an artifact. */
   external?: boolean;
   /**
@@ -256,7 +291,7 @@ interface MarkdownViewProps {
   scroller?: WideScroller;
 }
 
-export function MarkdownView({ source, blocks, fresh, api = null, worktreeId = null, scope = "worktree", filePath = null, external = false, commentSource, find, scroller: Scroller, renderImage }: MarkdownViewProps) {
+export function MarkdownView({ source, blocks, fresh, api = null, worktreeId = null, scope = "worktree", filePath = null, external = false, commentSource, find, scroller: Scroller, renderImage, sessionId, cwd }: MarkdownViewProps) {
   const cs = useCommentSurface();
   const startLine = commentSource?.startLine;
   const commentsOn = startLine != null && !!cs && cs.enabled && (filePath === cs.path || filePath?.endsWith(`/${cs.path}`) === true);
@@ -308,6 +343,14 @@ export function MarkdownView({ source, blocks, fresh, api = null, worktreeId = n
 
   const rowsByPath = useRowsByPath(worktreeId, external);
 
+  const linkCtx: LinkContext = useMemo(
+    () => ({ api, contextId: worktreeId, scope, sessionId, cwd, fileDir }),
+    [api, worktreeId, scope, sessionId, cwd, fileDir],
+  );
+  // Outside-repo files never get paths auto-linked: their local links stay inert unless they name an artifact.
+  const remarkPlugins = api && worktreeId && !external ? REMARK_PLUGINS_LINKIFY : PLUGINS_PLAIN;
+  const urlTransform: UrlTransform = renderImage ? chatUrlTransform : linkUrlTransform;
+
   const markdownComponents = useMemo(() => ({
     pre({ children }: { children?: ReactNode }) {
       return <CodeBlock scroller={Scroller}>{children}</CodeBlock>;
@@ -323,25 +366,28 @@ export function MarkdownView({ source, blocks, fresh, api = null, worktreeId = n
           },
         }
       : {}),
-    code({ className, children, ...props }: ComponentPropsWithoutRef<"code">) {
+    code({ className, children, node: _node, ...props }: ComponentPropsWithoutRef<"code"> & { node?: unknown }) {
       return <code className={className} {...props}>{children}</code>;
     },
     img({ src, alt }: ComponentPropsWithoutRef<"img">) {
       if (renderImage) return <>{renderImage({ src, alt })}</>;
       return <MarkdownImage src={src} alt={alt} api={api} worktreeId={worktreeId} scope={scope} fileDir={fileDir} external={external} />;
     },
-    ...(external
-      ? {
-          a({ href, children }: ComponentPropsWithoutRef<"a">) {
-            return (
-              <ExternalLink href={href} worktreeId={worktreeId} fileDir={fileDir} rowsByPath={rowsByPath}>
-                {children}
-              </ExternalLink>
-            );
-          },
-        }
-      : {}),
-  }), [api, worktreeId, scope, fileDir, external, rowsByPath, Scroller, renderImage]);
+    a({ href, children }: ComponentPropsWithoutRef<"a">) {
+      if (external) {
+        return (
+          <ExternalLink href={href} worktreeId={worktreeId} fileDir={fileDir} rowsByPath={rowsByPath} ctx={linkCtx}>
+            {children}
+          </ExternalLink>
+        );
+      }
+      return (
+        <MarkdownLink href={href} ctx={linkCtx}>
+          {children}
+        </MarkdownLink>
+      );
+    },
+  }), [api, worktreeId, scope, fileDir, external, rowsByPath, Scroller, renderImage, linkCtx]);
 
   // Each block's share of the fade, in its own offsets (finished blocks are exact slices of `source`).
   const blockFresh = useMemo(() => {
@@ -373,16 +419,17 @@ export function MarkdownView({ source, blocks, fresh, api = null, worktreeId = n
               findTerms={find?.terms ?? null}
               findKey={`${find?.keyPrefix ?? ""}.${j}`}
               components={markdownComponents}
-              urlTransform={renderImage ? chatUrlTransform : undefined}
+              urlTransform={urlTransform}
+              remarkPlugins={remarkPlugins}
             />
           </Fragment>
         ))
       ) : (
         <ReactMarkdown
-          remarkPlugins={REMARK_PLUGINS}
+          remarkPlugins={remarkPlugins}
           rehypePlugins={rehypePlugins}
           components={markdownComponents}
-          {...(renderImage ? { urlTransform: chatUrlTransform } : {})}
+          urlTransform={urlTransform}
         >
           {source}
         </ReactMarkdown>
@@ -391,3 +438,4 @@ export function MarkdownView({ source, blocks, fresh, api = null, worktreeId = n
     </div>
   );
 }
+

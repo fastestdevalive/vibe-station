@@ -401,13 +401,15 @@ pub fn server_event_to_message(e: ServerEvent) -> ServerMessage {
         },
         ServerEvent::DashboardLayoutChanged {
             expanded_worktrees,
-            direct_agents_open,
+            hidden_direct_agent_projects,
+            hide_direct_agents_on_home,
             revision,
             updated_at,
             client_id,
         } => ServerMessage::DashboardLayout {
             expanded_worktrees,
-            direct_agents_open,
+            hidden_direct_agent_projects,
+            hide_direct_agents_on_home,
             revision,
             updated_at,
             client_id,
