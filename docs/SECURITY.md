@@ -34,6 +34,22 @@ Formats: [Authentication](AUTH.md#client-identity).
 - "One driver per device", take-over and "agents may stop only devices they started" (`docs/DEVICES.md`) stop agents and the user tripping over each other. They are **not** a security boundary.
 - An agent with a shell can call `adb`, `xcrun simctl` or `idb` directly, or send requests without `x-vst-session` and be treated as the user. The skill tells agents to use `vst device`; nothing enforces it.
 
+## MCP server
+
+An app you connect can drive agents from outside this computer. See [MCP server](MCP.md) for levels and routes.
+
+| Statement | Detail |
+|---|---|
+| "Agents ask" is not a sandbox | Agents on Ask read files without asking, so an app can have an agent read anything you can and report it back |
+| Daemon tokens are redacted from tool results | A safety net only: it does not catch an encoded or split token, or other secrets |
+| The one-time code is the only proof | Anyone can register an app under any name, with any redirect address, so neither is trusted. A connected app's icon and "known" host only reflect what it registered |
+| A sign-in link someone else sends you | It opens your real sign-in page for their app, under any name. The page shows where access goes, and quotes the name unless that host is known. Paste a code only into a sign-in you started |
+| Strangers can block connecting | Junk posts to `/authorize/code` can use up the shared rate limit (and behind a proxy with no client-IP header, everyone shares one address). Availability only |
+| Sharing a code gives access | Someone talked into sending their code to another person lets that person in at the chosen level, until the app is removed |
+| A local agent could let an app in | Creating a code refuses the CLI token and agent calls, but a process running as you can read the desktop token in `config.json` (or drop the header, above) and create one |
+| The CLI and desktop tokens only work on this computer | Refused through a tunnel, a proxy or the network, so a leaked copy is useless elsewhere. See [AUTH](AUTH.md) |
+| The public process is not trusted | The daemon owns OAuth state and checks every call. A compromised `mcp-serve` can still reuse tokens it sees, within their levels |
+
 ## TODO: derive the caller from the process, not the header
 
 Status: not started. Separate effort, not part of agent permissions.

@@ -17,7 +17,7 @@
 # appear, the fresh-runner sign-macos job, artifact names, preflight / publish guards).
 require 'yaml'
 
-DEP_RUN = /\b(pnpm|npm|npx|yarn|bun|cargo|rustup|prep-sidecar|brew|pip3?|gem|docker)\b|go (install|build)/
+DEP_RUN = /\b(pnpm|npm|npx|yarn|bun|cargo|rustup|prep-sidecar|build-tsnet|brew|pip3?|gem|docker)\b|go (install|build)/
 DEP_USES = %r{\A(tauri-apps/|pnpm/|dtolnay/|actions/setup-|Swatinem/|taiki-e/|oven-sh/)}
 SIGN_FORBIDDEN_RUN = /\b(pnpm|npm|npx|yarn|bun|cargo|rustup|brew|pip3?|gem|docker|node|apt-get|apt|curl|wget)\b|go (install|build)/
 SIGN_ALLOWED_SCRIPTS = %w[macos-ci-sign.sh macos-unpack-unsigned.sh macos-repack-dmg.sh macos-verify-signed.sh package-cli-tarball.sh recompress-dmg.sh]
@@ -307,7 +307,14 @@ def check_release(file, wf, v)
   v << "#{file}: publish-release must create the release with `gh release create --verify-tag --draft`" unless c && pub[c]['run'].to_s.include?('--verify-tag') && pub[c]['run'].to_s.include?('--draft') && pub[c]['run'].to_s.include?('gh release create')
   v << "#{file}: publish-release must not use the release-signing environment" if jobs['publish-release']['environment'] == 'release-signing'
 
-  v << "#{file}: release.yml must not use caches" if wf.to_yaml.match?(/actions\/cache|rust-cache|^\s*cache:/)
+  # setup-go caches by default, so it has to say `cache: false`.
+  jobs.each do |jid, job|
+    (job['steps'] || []).each do |s|
+      next unless s['uses'].to_s.start_with?('actions/setup-go@')
+      v << "#{file}: job #{jid}: setup-go needs `cache: false`" unless s.dig('with', 'cache') == false
+    end
+  end
+  v << "#{file}: release.yml must not use caches" if wf.to_yaml.match?(/actions\/cache|rust-cache|^\s*cache:(?! false$)/)
 end
 
 abort 'usage: check-workflow-policy.rb <workflow.yml>... (no files given: nothing was checked)' if ARGV.empty?

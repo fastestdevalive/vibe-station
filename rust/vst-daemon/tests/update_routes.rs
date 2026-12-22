@@ -156,7 +156,7 @@ async fn check_reports_update_available_with_mock_github() {
         .create();
     let tmp = tempdir().unwrap();
     let auth = AuthState::new("secret", 0);
-    let tok = mint_token(TokenScope::Cli, &auth, None);
+    let tok = mint_token(TokenScope::Browser, &auth, None);
     let router = build_app(opts(tmp.path(), Some(auth), mock_service(tmp.path())));
     let resp = router
         .oneshot(remote("GET", "/api/update/check?force=true", &tok, ""))
@@ -776,14 +776,14 @@ async fn open_downloaded_403_for_remote_browser() {
 async fn install_accepts_optional_force_query() {
     let tmp = tempdir().unwrap();
     let auth = AuthState::new("secret", 0);
-    let cli = mint_token(TokenScope::Cli, &auth, None);
+    let browser = mint_token(TokenScope::Browser, &auth, None);
     let mobile = mint_token(TokenScope::Mobile, &auth, None);
     let svc = mock_service(tmp.path());
     svc.set_detected_for_tests(InstallMethod::Dmg, vec![target(InstallMethod::Dmg, false)]);
     let router = build_app(opts(tmp.path(), Some(auth), svc));
     for (uri, tok) in [
-        ("/api/update/install", &cli),
-        ("/api/update/install?force=true", &cli),
+        ("/api/update/install", &browser),
+        ("/api/update/install?force=true", &browser),
         ("/api/update/install?force=true", &mobile),
     ] {
         let resp = router

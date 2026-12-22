@@ -258,6 +258,22 @@ pub async fn sweep_orphans(port: u16) -> CloudflaredResult<()> {
     sweep_orphans_locked(&[port]).await
 }
 
+/// The local port the phone-access tunnel points at: the daemon's own port, or
+/// `VST_TUNNEL_PORT`. Enabling and boot restore must both use this, or a restored
+/// tunnel points at a port nobody serves.
+pub fn tunnel_port(daemon_port: u16) -> u16 {
+    tunnel_port_from(
+        std::env::var("VST_TUNNEL_PORT").ok().as_deref(),
+        daemon_port,
+    )
+}
+
+fn tunnel_port_from(override_port: Option<&str>, daemon_port: u16) -> u16 {
+    override_port
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(daemon_port)
+}
+
 /// Boot-time restore: sweep orphans, then re-enable the tunnel if the store
 /// says it was `enabled`. Sweep and enable run under ONE hold of the tunnel
 /// lock, so an API `enable`/`disable` issued while this runs (it is spawned
@@ -431,6 +447,13 @@ impl Drop for EnvVarGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tunnel_targets_the_daemon_port_unless_overridden() {
+        assert_eq!(tunnel_port_from(None, 7421), 7421);
+        assert_eq!(tunnel_port_from(Some("nope"), 7421), 7421);
+        assert_eq!(tunnel_port_from(Some("9000"), 7421), 9000);
+    }
 
     fn store_in(dir: &std::path::Path) -> StoreHandle {
         StoreHandle::open(&dir.join("t.db")).unwrap()

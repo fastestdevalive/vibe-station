@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<meta name="robots" content="noindex">
+<title>Connect {{app}} to vibe-station</title>
+<link rel="stylesheet" href="/authorize.css">
+<script src="/authorize.js" defer></script>
+</head>
+<body data-request-id="{{request_id}}" data-expires-in="{{expires_in}}">
+<main>
+<svg class="lg" viewBox="0 0 64 64" role="img" aria-label="vibe-station" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 32H28L38 18H50M20 32H56M20 32H28L38 46H50"/><g fill="currentColor" stroke="none"><circle cx="14" cy="32" r="6"/><circle cx="50" cy="18" r="3.5"/><circle cx="56" cy="32" r="3.5"/><circle cx="50" cy="46" r="3.5"/></g></svg>
+<div class="live">
+<section id="form">
+<h1>Connect {{app}} to vibe-station</h1>
+<p>Access goes to <b>{{destination}}</b>. Paste a code only if you started this.</p>
+<p>In vibe-station, open Settings, then Remote Access, and press Connect an app under MCP server. Paste the code here.</p>
+<form method="post">
+<input name="code" aria-label="Code" placeholder="XXXX-XXXX" maxlength="32" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" autofocus required>
+<button type="submit" disabled>Connect</button>
+</form>
+<p id="problem" role="alert" hidden></p>
+<noscript><p>Turn on JavaScript to connect.</p></noscript>
+</section>
+<section id="approved" role="status" hidden>
+<h1>{{app}} is connected</h1>
+<p>Taking you back to {{app}}…</p>
+</section>
+<section id="expired" role="status" hidden>
+<h1>This sign-in expired</h1>
+<p>Check that the MCP server is on in vibe-station, then press Connect in {{app}} again.</p>
+</section>
+</div>
+</main>
+</body>
+</html>

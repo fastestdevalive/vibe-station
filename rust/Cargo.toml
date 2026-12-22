@@ -30,6 +30,7 @@ members = [
     "vst-routes",
     "vst-daemon",
     "vst-lsp",
+    "vst-mcp",
     "vst-cli",
 ]
 
@@ -85,6 +86,7 @@ vst-ws = { path = "vst-ws" }
 vst-routes = { path = "vst-routes" }
 vst-daemon = { path = "vst-daemon" }
 vst-lsp = { path = "vst-lsp" }
+vst-mcp = { path = "vst-mcp" }
 vst-cli = { path = "vst-cli" }
 
 [workspace.lints.rust]

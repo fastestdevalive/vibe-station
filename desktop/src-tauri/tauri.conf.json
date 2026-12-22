@@ -43,7 +43,10 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
-    "externalBin": ["binaries/vst", "binaries/claude-acp", "binaries/codex-acp"],
+    "externalBin": ["binaries/vst", "binaries/claude-acp", "binaries/codex-acp", "binaries/vst-tsnet"],
+    "resources": {
+      "../../tsnet-helper/THIRD_PARTY_LICENSES": "vst-tsnet-LICENSES.txt"
+    },
     "macOS": {
       "entitlements": "entitlements.mac.plist",
       "frameworks": [],

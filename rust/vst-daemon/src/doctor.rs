@@ -296,6 +296,27 @@ pub fn check_tailscale_binary(
     }
 }
 
+/// The `vst-tsnet` helper the MCP server's Tailscale address needs.
+pub fn check_tsnet_binary(path: Option<std::path::PathBuf>) -> DoctorCheck {
+    let resolved_path = path.map(|p| p.display().to_string());
+    DoctorCheck {
+        name: "vst-tsnet".to_string(),
+        status: if resolved_path.is_some() {
+            DoctorStatus::Ok
+        } else {
+            DoctorStatus::Warn
+        },
+        required: false,
+        group: CheckGroup::Optional,
+        message: match &resolved_path {
+            Some(path) => format!("vst-tsnet at {path}"),
+            None => "The Tailscale helper is missing. Reinstall vibe-station.".to_string(),
+        },
+        resolved_path,
+        ..Default::default()
+    }
+}
+
 /// tmux sessions named `vr-*` that no stored session references.
 pub async fn list_orphan_session_names(store: &StoreHandle, tmux: &Tmux) -> Vec<String> {
     let vr_sessions: Vec<String> = tmux
@@ -722,6 +743,10 @@ pub async fn run_doctor(
             },
         },
     );
+
+    checks.push(check_tsnet_binary(
+        crate::mcp::address::tailscale::find_binary(),
+    ));
 
     // 8. Rust ACP adapters (`claude-acp`, `codex-acp`; pinned in
     // vendor/rust-acp/pins.toml). Only checked when the matching CLI is

@@ -31,6 +31,13 @@ vst-ws = { workspace = true }
 vst-routes = { workspace = true }
 vst-diffstat = { workspace = true }
 vst-lsp = { workspace = true }
+# MCP server: the `mcp-serve` entry and the tool argument structs.
+vst-mcp = { workspace = true }
+async-trait = "0.1"
+subtle = "2.6"
+thiserror = { workspace = true }
+# OAuth redirect URI and custom address validation (already in Cargo.lock).
+url = "2"
 vst-artifacts = { workspace = true }
 vst-browser = { workspace = true }
 vst-fswatch = { workspace = true }

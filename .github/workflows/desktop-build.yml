@@ -75,6 +75,13 @@ jobs:
         with:
           workspaces: "desktop/src-tauri -> target"
 
+      # ── Go (vst-tsnet sidecar, built by prep-sidecar.sh) ──────────────────
+      - name: Setup Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: tsnet-helper/go.mod
+          cache-dependency-path: tsnet-helper/go.sum
+
       # ── Linux system libraries for WebKitGTK ─────────────────────────────
       - name: Install Linux system dependencies
         if: runner.os == 'Linux'
@@ -90,7 +97,8 @@ jobs:
 
       # tauri.conf.json's beforeBuildCommand runs scripts/prep-sidecar.sh, which
       # builds the merged vst binary and the claude-acp / codex-acp adapters (the
-      # pinned Rust ports, scripts/build-rust-acp.sh — no bun/node needed).
+      # pinned Rust ports, scripts/build-rust-acp.sh — no bun/node needed) and the
+      # vst-tsnet helper (scripts/build-tsnet.sh).
 
       # ── Build Tauri app ───────────────────────────────────────────────────
       - name: Build Tauri app

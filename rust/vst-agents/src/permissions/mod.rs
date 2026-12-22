@@ -100,6 +100,10 @@ pub async fn build_session_permissions_snapshot(
     let effective = resolve_for_session(store, session_id, worktree_id).await?;
     let allowed_kinds = store.list_allowed_kinds(session_id).await?;
     let pending = broker.map(|b| b.snapshot()).unwrap_or_default();
+    let (started_by, started_by_host) = store
+        .mcp_session(session_id)
+        .await?
+        .map_or((None, None), |row| (Some(row.client_name), row.host_kind));
     let rev = store.next_permission_rev(session_id);
     Ok(vst_types::SessionPermissions {
         session_id: session_id.to_string(),
@@ -111,5 +115,7 @@ pub async fn build_session_permissions_snapshot(
         allowed_kinds,
         pending,
         needs_restart: None,
+        started_by,
+        started_by_host,
     })
 }
