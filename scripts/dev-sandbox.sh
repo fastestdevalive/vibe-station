@@ -379,6 +379,20 @@ case "$CMD" in
     COMPOSE_ARGS+=(-f "$BROWSER_OVERLAY")
     echo "    browser listeners: ports $BROWSER_PORT_RANGE (published on all host interfaces)"
 
+    # vst-tsnet (MCP server over Tailscale), mounted only if it built; dev-entrypoint.sh
+    # then sets VST_TSNET_BIN.
+    TSNET_OVERLAY="$(mktemp "${TMPDIR:-/tmp}/vst-dev-tsnet.XXXXXX")"
+    trap 'rm -f "${HOSTBINS_OVERLAY:-}" "${EXTRA_OVERLAY:-}" "$RUSTACP_OVERLAY" "$BROWSER_OVERLAY" "$TSNET_OVERLAY"' EXIT
+    case "$(uname -m)" in x86_64 | amd64) TSNET_ARCH=amd64 ;; *) TSNET_ARCH=arm64 ;; esac
+    if TSNET_BIN="$(bash scripts/build-tsnet.sh "linux/$TSNET_ARCH" --docker)"; then
+      TSNET_Q="${TSNET_BIN//\'/\'\'}"; TSNET_Q="${TSNET_Q//\$/\$\$}"   # YAML single-quote; `$` doubled for compose
+      { echo "services:"; echo "  vst-dev:"; echo "    volumes:"; echo "      - '${TSNET_Q}:/opt/vst-tsnet:ro'"; } > "$TSNET_OVERLAY"
+      COMPOSE_ARGS+=(-f "$TSNET_OVERLAY")
+      echo "    vst-tsnet: $TSNET_BIN"
+    else
+      echo "    vst-tsnet: NOT built (MCP over Tailscale unavailable in this sandbox)" >&2
+    fi
+
     export VST_RUST_DAEMON_BIN="$RUST_DAEMON_BIN"
     export VST_RUST_CLI_BIN="$RUST_CLI_BIN"
     echo "    daemon: RUST ($RUST_DAEMON_BIN)"

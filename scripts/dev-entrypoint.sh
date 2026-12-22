@@ -329,8 +329,11 @@ for acp in claude codex; do
   fi
 done
 
+# Tailscale Funnel helper, mounted by dev-sandbox.sh when it built.
+if [ -f /opt/vst-tsnet ] && [ -x /opt/vst-tsnet ]; then export VST_TSNET_BIN=/opt/vst-tsnet; fi
+
 echo "[daemon] starting Rust daemon (/usr/local/bin/vst-daemon-rust)"
-su vst -c "VST_CLAUDE_ACP_BIN='${VST_CLAUDE_ACP_BIN:-}' VST_CODEX_ACP_BIN='${VST_CODEX_ACP_BIN:-}' VST_NO_AUTH_BIND_ALL=1 /usr/local/bin/vst-daemon-rust" &
+su vst -c "VST_CLAUDE_ACP_BIN='${VST_CLAUDE_ACP_BIN:-}' VST_CODEX_ACP_BIN='${VST_CODEX_ACP_BIN:-}' VST_TSNET_BIN='${VST_TSNET_BIN:-}' VST_NO_AUTH_BIND_ALL=1 /usr/local/bin/vst-daemon-rust" &
 echo 'Waiting for daemon...'
 timeout=60
 while ! curl -sf http://127.0.0.1:7421/health > /dev/null 2>&1; do

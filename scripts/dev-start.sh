@@ -13,6 +13,7 @@
 #    other clients get a stale dist without it.
 # 4. Fetches the claude-acp / codex-acp Rich Chat adapters (pinned prebuilts,
 #    scripts/build-rust-acp.sh) and points the daemon at them.
+#    Also builds the vst-tsnet Funnel helper (go or docker) if it can.
 # 5. Runs the Rust daemon and Vite dev server concurrently, with VST_CLI_BIN set
 #    so the daemon writes the shim on first boot.
 #    The daemon ALWAYS authenticates (no loopback trust). The Tauri window gets its
@@ -54,7 +55,7 @@ if [[ ! -f "$VST_STUB" ]]; then
   echo "[dev-start] created vst stub: $VST_STUB"
 fi
 
-for ACP in claude-acp codex-acp; do
+for ACP in claude-acp codex-acp vst-tsnet; do
   ACP_STUB="$BINARIES_DIR/$ACP-$TRIPLE"
   if [[ ! -f "$ACP_STUB" ]]; then
     printf '#!/bin/sh\necho "dev stub — not for direct execution"\n' > "$ACP_STUB"
@@ -84,12 +85,16 @@ echo "[dev-start] fetching claude-acp / codex-acp adapters..."
 CLAUDE_ACP_BIN="$(bash "$REPO_ROOT/scripts/build-rust-acp.sh" claude)" || { echo "[dev-start] WARNING: claude-acp not built — Claude Rich Chat unavailable" >&2; CLAUDE_ACP_BIN=""; }
 CODEX_ACP_BIN="$(bash "$REPO_ROOT/scripts/build-rust-acp.sh" codex)" || { echo "[dev-start] WARNING: codex-acp not built — Codex Rich Chat unavailable" >&2; CODEX_ACP_BIN=""; }
 
+# Tailscale Funnel helper (MCP server). Same rule: no go/docker must not stop `tauri dev`.
+echo "[dev-start] building vst-tsnet..."
+VST_TSNET_BIN="$(bash "$REPO_ROOT/scripts/build-tsnet.sh" host)" || { echo "[dev-start] WARNING: vst-tsnet not built — MCP over Tailscale unavailable" >&2; VST_TSNET_BIN=""; }
+
 # Launch Rust daemon + Vite dev server concurrently.
 # --kill-others-on-fail: if either exits, kill the other (prevents orphaned daemon).
 # Don't exec — we need the shell alive to run the SIGTERM trap below.
 npx concurrently --kill-others-on-fail \
   "PORT=5180 pnpm --filter @vibestation/web dev" \
-  "VST_ALLOWED_ORIGINS=http://localhost:5180 VST_DIST_PATH='$REPO_ROOT/web-ui/dist' VST_CLI_BIN='$VST_CLI_BIN' VST_CLAUDE_ACP_BIN='$CLAUDE_ACP_BIN' VST_CODEX_ACP_BIN='$CODEX_ACP_BIN' cargo run --manifest-path '$REPO_ROOT/rust/Cargo.toml' -p vst-daemon" &
+  "VST_ALLOWED_ORIGINS=http://localhost:5180 VST_DIST_PATH='$REPO_ROOT/web-ui/dist' VST_CLI_BIN='$VST_CLI_BIN' VST_CLAUDE_ACP_BIN='$CLAUDE_ACP_BIN' VST_CODEX_ACP_BIN='$CODEX_ACP_BIN' VST_TSNET_BIN='$VST_TSNET_BIN' cargo run --manifest-path '$REPO_ROOT/rust/Cargo.toml' -p vst-daemon" &
 CONC_PID=$!
 
 trap '

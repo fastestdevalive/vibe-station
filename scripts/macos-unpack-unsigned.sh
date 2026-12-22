@@ -2,7 +2,7 @@
 # Verify and unpack the data produced by macos-pack-unsigned.sh. Runs in the sign-macos job,
 # from a FRESH checkout of the tagged commit; installs nothing and executes nothing it unpacks.
 #
-#   macos-unpack-unsigned.sh cli     <artifact-dir> <out-dir>   -> <out-dir>/{vst,claude-acp,codex-acp}
+#   macos-unpack-unsigned.sh cli     <artifact-dir> <out-dir>   -> <out-dir>/{vst,claude-acp,codex-acp,vst-tsnet}
 #   macos-unpack-unsigned.sh desktop <artifact-dir> <out-dir>   -> <out-dir>/app/<Name>.app, <out-dir>/unsigned.dmg
 #
 # Fails closed unless: the artifact holds exactly the expected regular files; MANIFEST.sha256
@@ -95,10 +95,10 @@ case "$kind" in
   cli)
     safe_members "$in/unsigned-cli.tar"
     members="$(tar -tf "$in/unsigned-cli.tar" | sort)"
-    [ "$members" = "$(printf '%s\n' claude-acp codex-acp vst)" ] || die "unexpected members in unsigned-cli.tar: $(echo $members)"
+    [ "$members" = "$(printf '%s\n' claude-acp codex-acp vst vst-tsnet)" ] || die "unexpected members in unsigned-cli.tar: $(echo $members)"
     member_types "$in/unsigned-cli.tar" -
     extract "$in/unsigned-cli.tar" "$out"
-    for b in vst claude-acp codex-acp; do
+    for b in vst claude-acp codex-acp vst-tsnet; do
       [ -f "$out/$b" ] && [ ! -L "$out/$b" ] || die "$b is not a regular file"
       chmod 755 "$out/$b"
     done

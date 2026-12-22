@@ -16,7 +16,7 @@ vibe-station uses a single shared secret (the *daemon token*). **Every request a
 - `Origin`, when present, must be **same-origin with the request's `Host`** (scheme-less, port included) and that host must be loopback, a private/CGNAT IP, `*.ts.net` or `*.trycloudflare.com` — so a page on `http://localhost:<other-port>` is refused (`SameSite` cannot tell localhost ports apart; this check does). Exact extras: `tauri://localhost`, `http(s)://tauri.localhost`, plus `VST_ALLOWED_ORIGINS` (comma-separated), e.g. `VST_ALLOWED_ORIGINS=http://localhost:5173` when using the Vite dev server (needed when the page is not served through a proxy that preserves `Host`, e.g. Tauri dev). Applies to REST, CORS, the WebSocket upgrade and exempt POSTs like logout. `VST_NO_AUTH` sandbox builds use a looser host-only test on REST and the WebSocket (any port on an allowed host — loopback, private/tailnet IPs, `*.ts.net`; a plain hostname such as `mybox.local` needs `VST_ALLOWED_ORIGINS`), never other websites
 - **CSRF header:** non-GET/HEAD/OPTIONS requests authenticated by the session cookie (no `Authorization: Bearer`) must carry `X-VST-CSRF` (the web UI's `apiFetch` adds it); cookie requests of any method are refused when the browser reports `Sec-Fetch-Site: same-site`/`cross-site` (covers no-`Origin` GETs from another localhost port). Bearer callers (desktop, CLI) are exempt
 - **Listen address / network access:** `127.0.0.1` by default. Toggle it live in **Settings → Remote access → Same network** — it persists `"allowNetworkAccess"` in `~/.vibe-station/config.json` and swaps the listener (`127.0.0.1` ↔ `0.0.0.0`) with **no restart needed**. Enabling also lets `POST /auth/local-qr` pair a phone over a LAN/Tailscale IP (without it that route returns 409); disabling cuts non-loopback HTTP and WebSockets immediately. `VST_ALLOW_NETWORK=1` overrides a persisted `false` at next boot. Remote (tunnel/mobile) sessions cannot toggle it — local-only. Cloudflare tunnels and `tailscale serve` dial loopback and work unchanged. `VST_NO_AUTH` builds ignore the toggle
-- **Desktop token is local-only:** a `Tauri`-scope token is refused (403 on REST, 4401 close on the WebSocket) when the request carries `cf-connecting-ip`, `x-forwarded-for` or `x-forwarded-host` or comes from a non-loopback peer. The Tauri CSP has no `'unsafe-inline'` for scripts
+- **Desktop and CLI tokens are local-only:** a `Tauri`- or `Cli`-scope token is refused (403 on REST, 4401 close on the WebSocket) when the request carries `cf-connecting-ip`, `x-forwarded-for` or `x-forwarded-host` or comes from a non-loopback peer. The Tauri CSP has no `'unsafe-inline'` for scripts
 - **Served content is sandboxed:** raw repo files (a worktree's `.svg`, `.md`, etc. served from `/api/worktrees/<id>/files/…`) are served with `X-Content-Type-Options: nosniff` and `Content-Security-Policy: sandbox; default-src 'none'…`, so an opened `.svg` cannot run script on the daemon origin; every daemon-served SPA response also carries a CSP (`script-src 'self' 'wasm-unsafe-eval'`, no inline scripts)
 - Token lookup order: `Authorization` header, then `?token=` (WebSocket only), then the session cookie
 - **`VST_NO_AUTH` only exists in binaries built with the `insecure-no-auth` cargo feature** (off by default; release builds are guarded in CI and `scripts/prep-sidecar.sh`). Such a build binds `127.0.0.1` unless `VST_NO_AUTH_BIND_ALL=1`. The Docker dev sandbox is the intended user
@@ -126,6 +126,12 @@ Clients say what they are so Settings → Remote access can label them. Every va
 - `machineId` (also on `/health`) is public and not proof of identity: a match may group addresses but must not alone send a token to a new one
 
 ---
+
+## Connected apps (MCP)
+
+- Apps such as Claude sign in to the MCP server with its own OAuth 2.1 server, not with vibe-station tokens. See [MCP server](MCP.md#sign-in).
+- App tokens work only on the public MCP process. Daemon tokens are refused there.
+- `/api/internal/mcp/*` sits outside the token auth: it accepts only the public process's per-spawn secret, from loopback, without proxy headers or `Origin` (also under `VST_NO_AUTH`).
 
 ## Session model
 

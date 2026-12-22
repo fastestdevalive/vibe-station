@@ -18,6 +18,7 @@ pub mod fs;
 pub mod health;
 pub mod layouts;
 pub mod lsp;
+pub mod mcp;
 pub mod media;
 pub mod mobile_auth;
 pub mod modes;

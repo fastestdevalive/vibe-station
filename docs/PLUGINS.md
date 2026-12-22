@@ -282,6 +282,7 @@ Keep CLI-specific behavior in the plugin. See [the boundary and Rust example](#t
 | `capture_chat_id(args)` | optional | Post-ready: capture the native chat ID |
 | `get_restore_command(args)` | optional | Return resume argv or `None` for a fresh spawn |
 | `supports_acp()` | optional | Indicates that `run_turn` uses a persistent ACP connection |
+| `command_prefixes()` | optional (default `!` `/` `$`) | Leading characters the CLI runs as a command. An MCP app without Full control can't start a message with one, so override it for a CLI with another |
 | `ask_support(channel)` | optional (default `Unsupported`) | Whether this harness can prompt the human for approval on `channel`; remains `Unsupported` until verified live against the real CLI. Sync and called from async paths: a plugin whose answer depends on the installed CLI version must probe once per process off the hot path (see `omp.rs`) and fail closed, never answer differently across a session's life |
 | `permission_switch()` | optional (default `Respawn`) | How a running Rich Chat agent is switched between permission levels (`ConfigOption` or `Respawn`) |
 | `ask_caveat(channel)` | optional (default `None`) | What Ask does NOT cover on `channel` when `ask_support` is `Supported` but partial (agy Rich Chat: shell commands only). Reported additively as `askCaveatJson`/`askCaveatTmux` (supported-clis) and `askCaveat` (session permissions); the UI shows it, generically and without blocking, wherever Ask is chosen |

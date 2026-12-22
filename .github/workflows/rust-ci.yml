@@ -3,9 +3,9 @@ name: Rust CI
 on:
   push:
     branches: [main]
-    paths: ["rust/**", "package.json", "desktop/package.json", "web-ui/package.json", "desktop/src-tauri/**", "scripts/check-version-sync.sh", "scripts/check-native-daemon-tests.sh", ".github/workflows/rust-ci.yml", "scripts/install.sh", ".github/workflows/release.yml", "scripts/check-*.sh", "scripts/macos-*.sh", "scripts/*release*.sh", "scripts/test-*.sh", "scripts/sync-forge-tokens-to-env.sh", "scripts/check-workflow-policy.rb", ".github/workflows/desktop-build.yml", "pnpm-lock.yaml", "web-ui/src/components/browser/injected/**", "web-ui/src/components/comments/**"]
+    paths: ["rust/**", "package.json", "desktop/package.json", "web-ui/package.json", "desktop/src-tauri/**", "scripts/check-version-sync.sh", "scripts/check-native-daemon-tests.sh", ".github/workflows/rust-ci.yml", "scripts/install.sh", ".github/workflows/release.yml", "scripts/check-*.sh", "scripts/macos-*.sh", "scripts/*release*.sh", "scripts/test-*.sh", "scripts/sync-forge-tokens-to-env.sh", "scripts/check-workflow-policy.rb", ".github/workflows/desktop-build.yml", "pnpm-lock.yaml", "web-ui/src/components/browser/injected/**", "web-ui/src/components/comments/**", "tsnet-helper/**", "scripts/build-tsnet.sh", "scripts/package-cli-tarball.sh"]
   pull_request:
-    paths: ["rust/**", "package.json", "desktop/package.json", "web-ui/package.json", "desktop/src-tauri/**", "scripts/check-version-sync.sh", "scripts/check-native-daemon-tests.sh", ".github/workflows/rust-ci.yml", "scripts/install.sh", ".github/workflows/release.yml", "scripts/check-*.sh", "scripts/macos-*.sh", "scripts/*release*.sh", "scripts/test-*.sh", "scripts/sync-forge-tokens-to-env.sh", "scripts/check-workflow-policy.rb", ".github/workflows/desktop-build.yml", "pnpm-lock.yaml", "web-ui/src/components/browser/injected/**", "web-ui/src/components/comments/**"]
+    paths: ["rust/**", "package.json", "desktop/package.json", "web-ui/package.json", "desktop/src-tauri/**", "scripts/check-version-sync.sh", "scripts/check-native-daemon-tests.sh", ".github/workflows/rust-ci.yml", "scripts/install.sh", ".github/workflows/release.yml", "scripts/check-*.sh", "scripts/macos-*.sh", "scripts/*release*.sh", "scripts/test-*.sh", "scripts/sync-forge-tokens-to-env.sh", "scripts/check-workflow-policy.rb", ".github/workflows/desktop-build.yml", "pnpm-lock.yaml", "web-ui/src/components/browser/injected/**", "web-ui/src/components/comments/**", "tsnet-helper/**", "scripts/build-tsnet.sh", "scripts/package-cli-tarball.sh"]
 
 # Least privilege: nothing here writes to the repo.
 permissions:
@@ -156,6 +156,7 @@ jobs:
     name: bridge.js is current
     runs-on: ubuntu-latest
     timeout-minutes: 10
+
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -180,6 +181,35 @@ jobs:
         run: |
           pnpm --filter ./web-ui run build:bridge
           git diff --exit-code rust/vst-browser/assets/bridge.js
+
+  tsnet-helper:
+    name: vst-tsnet (Go helper)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: tsnet-helper/go.mod
+          cache-dependency-path: tsnet-helper/go.sum
+
+      # Same build tag as scripts/build-tsnet.sh ships.
+      - name: Vet and test
+        working-directory: tsnet-helper
+        run: |
+          test -z "$(gofmt -l .)"
+          go vet -tags=ts_omit_logtail ./...
+          go test -tags=ts_omit_logtail ./...
+
+      - name: Cross-build the shipped targets
+        run: |
+          set -euo pipefail
+          for t in linux/amd64 linux/arm64 darwin/arm64; do bash scripts/build-tsnet.sh "$t"; done
 
   # The macOS-only installer matrix: install.sh's codesign fallback (verify_codesign),
   # plus the release-signing script tests on macOS (BSD userland, shasum, no GNU find).

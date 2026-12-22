@@ -7,3 +7,9 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+  # vst-tsnet faces the internet (MCP over Tailscale). After a bump, rerun
+  # scripts/gen-tsnet-licenses.sh.
+  - package-ecosystem: "gomod"
+    directory: "/tsnet-helper"
+    schedule:
+      interval: "weekly"
