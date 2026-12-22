@@ -151,6 +151,7 @@ import { createMockRevert } from "./mockRevert";
 import { createMockMediaClient } from "./mockMedia";
 import { createMockDevices } from "./mockDevices";
 import { createMockDashboardLayout } from "./mockDashboardLayout";
+import { createMockMcp, mockMcpScenarioFromUrl } from "./mockMcp";
 import {
   accountCapabilitiesFor,
   createMockAccounts,
@@ -533,7 +534,8 @@ export function createMockApi(seed: MockSeed = {}) {
   /** In-memory OOBE onboarding state (Phase 3) — mirrored within a single mock
    *  instance so `getOobeState` reflects prior `confirmOobeStep1`/`completeOobe`. */
   const oobeState: OobeState = {
-    completed: seed.oobeCompleted ?? false,
+    // A `?mcp=` link goes straight to the app.
+    completed: seed.oobeCompleted ?? mockMcpScenarioFromUrl() !== null,
     currentStep: 1,
     defaultProjectsDir: "/mock/projects",
     vstHome: "/mock/home/.vibe-station",
@@ -711,6 +713,13 @@ export function createMockApi(seed: MockSeed = {}) {
       sortOrder: 1,
     },
   ];
+
+  // `?mcp=agentask`: a Rich Chat agent that a connected MCP app started is waiting for approval.
+  const mcpAgentAsk = mockMcpScenarioFromUrl() === "agentask";
+  if (mcpAgentAsk) {
+    const agent = sessions.find((x) => x.id === "sess-agent2");
+    if (agent) Object.assign(agent, { channel: "json", pendingApprovals: 1 });
+  }
 
   /** Simulated file tree per worktree root path */
   const treeStore: Record<string, Record<string, TreeEntry[]>> = seed.tree ?? {
@@ -928,6 +937,7 @@ export function createMockApi(seed: MockSeed = {}) {
     ...revertMock.api,
     ...createMockMediaClient(),
     ...createMockDevices(emit),
+    ...createMockMcp(emit),
     ...createMockDashboardLayout(emit, { knownWorktreeIds: () => new Set(worktrees.map((w) => w.id)) }),
 
     __test: {
@@ -1859,7 +1869,19 @@ export function createMockApi(seed: MockSeed = {}) {
         effective,
         cannotAskReason: null,
         allowedKinds: [...entry.allowedKinds],
-        pending: [],
+        pending: mcpAgentAsk && id === "sess-agent2" && entry.rev === 0
+          ? [{
+              id: "perm-mcp-1",
+              toolCallId: "tc-mcp-1",
+              kind: "execute" as ToolKind,
+              title: "npm install jose",
+              preview: { type: "command" as const, command: "npm install jose" },
+              note: null,
+              choices: ["allow_once" as const, "allow_kind" as const, "deny" as const],
+              createdAt: nowIso(),
+            }]
+          : [],
+        ...(mcpAgentAsk && id === "sess-agent2" ? { startedBy: "Claude", startedByHost: "known" as const } : {}),
       };
     },
 
