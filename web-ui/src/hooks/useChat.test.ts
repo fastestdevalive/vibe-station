@@ -1755,3 +1755,174 @@ describe("useChat cold-start bound (registry-poison fix)", () => {
     expect(result.current.events).toHaveLength(1);
   });
 });
+
+describe("useChat cut inside a turn", () => {
+  it("a delta replay in the same batch as a detached page restores the live cursor", async () => {
+    const api = makeApi();
+    const { result } = renderHook(() => useChat(api as unknown as ApiInstance, "s1", true));
+    const userAt = (seq: number) => ev(`e${seq}`, { kind: "user", turnId: `t${seq}`, logSeq: seq });
+    act(() => {
+      api.emit({ type: "chat:replay", sessionId: "s1", events: [userAt(500)], oldestSeq: 500, hasMore: true });
+    });
+    api.getTranscriptAround.mockResolvedValueOnce({ events: [userAt(50)], oldestSeq: 50, hasMore: true, turnsBefore: 3 });
+    await act(async () => {
+      await result.current.viewAround(50);
+    });
+    let resolvePage!: (page: TranscriptPage) => void;
+    api.getTranscriptPage.mockReturnValueOnce(new Promise<TranscriptPage>((r) => (resolvePage = r)));
+    let earlier!: Promise<void>;
+    act(() => {
+      earlier = result.current.loadEarlier();
+    });
+    await act(async () => {
+      // A queued update first, so React cannot run the page's updater eagerly.
+      api.emit({ type: "session:meta", sessionId: "s1", meta: { sessionId: "s1" } as never });
+      resolvePage({ events: [userAt(1)], oldestSeq: 1, hasMore: false });
+      await earlier;
+      api.emit({ type: "chat:replay", sessionId: "s1", events: [userAt(501)] });
+    });
+    expect(result.current.events.map((e) => e.id)).toEqual(["e500", "e501"]);
+    await act(async () => {
+      await result.current.loadEarlier();
+    });
+    expect(api.getTranscriptPage).toHaveBeenLastCalledWith("s1", 500, undefined);
+  });
+
+  it.each([
+    ["not loaded", "text" as const, 1],
+    ["loaded", "user" as const, 2],
+  ])("a fork dropping the leading turn whose user row is %s adjusts turnsBefore", async (_name, kind, expected) => {
+    const api = makeApi();
+    const { result } = renderHook(() => useChat(api as unknown as ApiInstance, "s1", true));
+    const events = [ev("e10", { kind, turnId: "t2", logSeq: 10 })];
+    act(() => {
+      api.emit({ type: "chat:replay", sessionId: "s1", events, oldestSeq: 10, hasMore: true, turnsBefore: 2 });
+    });
+    const fork = () => api.emit({ type: "session:fork", sessionId: "s1", supersededTurnIds: ["t2"] });
+    act(() => fork());
+    expect(result.current.turnsBefore).toBe(expected);
+  });
+
+  it("a fork while detached also adjusts the stashed turnsBefore", async () => {
+    const api = makeApi();
+    const { result } = renderHook(() => useChat(api as unknown as ApiInstance, "s1", true));
+    act(() => {
+      api.emit({ type: "chat:replay", sessionId: "s1", events: [ev("e10", { turnId: "t2", logSeq: 10 })], oldestSeq: 10, hasMore: true, turnsBefore: 2 });
+    });
+    api.getTranscriptAround.mockResolvedValueOnce({ events: [ev("e1", { kind: "user", turnId: "t1", logSeq: 1 })], oldestSeq: 1, hasMore: false, turnsBefore: 0 });
+    await act(async () => {
+      await result.current.viewAround(1);
+    });
+    act(() => api.emit({ type: "session:fork", sessionId: "s1", supersededTurnIds: ["t2"] }));
+    act(() => result.current.returnToLatest());
+    expect(result.current.turnsBefore).toBe(1);
+  });
+
+  /** Rows `from`..`to` of one long turn whose `user` row is seq 1. */
+  const rows = (from: number, to: number) =>
+    Array.from({ length: to - from + 1 }, (_, i) =>
+      ev(`e${from + i}`, { kind: from + i === 1 ? "user" : "text", turnId: "t1", logSeq: from + i }),
+    );
+
+  function mount(events: NormalizedEvent[], hasMore: boolean) {
+    const api = makeApi();
+    const hook = renderHook(() => useChat(api as unknown as ApiInstance, "s1", true));
+    act(() => {
+      api.emit({ type: "chat:replay", sessionId: "s1", events, oldestSeq: events[0]!.logSeq!, hasMore, turnsBefore: hasMore ? 1 : 0 });
+    });
+    const live = (e: NormalizedEvent) => api.emit({ type: "session:message", sessionId: "s1", event: e });
+    return { api, live, ...hook };
+  }
+
+  function deferredPage(api: ReturnType<typeof makeApi>) {
+    let resolve!: (page: TranscriptPage) => void;
+    api.getTranscriptPage.mockImplementationOnce(() => new Promise<TranscriptPage>((r) => (resolve = r)));
+    return (page: TranscriptPage) => resolve(page);
+  }
+
+  it("trim inside the turn then loadEarlier gives the same rows and turnsBefore", async () => {
+    const all = rows(1, 5001);
+    const { api, live, result } = mount(all.slice(0, 5000), false);
+    act(() => live(all[5000]!));
+    expect(result.current.events[0]!.logSeq).toBe(1002);
+    expect(result.current.hasMore).toBe(true);
+    expect(result.current.turnsBefore).toBe(1);
+    api.getTranscriptPage.mockResolvedValueOnce({ events: all.slice(0, 1001), oldestSeq: 1, hasMore: false, turnsBefore: 0 });
+    await act(async () => {
+      await result.current.loadEarlier();
+    });
+    expect(result.current.events.map((e) => e.id)).toEqual(all.map((e) => e.id));
+    expect(result.current.turnsBefore).toBe(0);
+    expect(result.current.hasMore).toBe(false);
+  });
+
+  it("drops a page that resolves after a trim moved the cursor", async () => {
+    const { api, live, result } = mount(rows(100, 5099), true);
+    const resolve = deferredPage(api);
+    let load!: Promise<void>;
+    act(() => {
+      load = result.current.loadEarlier();
+    });
+    act(() => live(rows(5100, 5100)[0]!));
+    await act(async () => {
+      resolve({ events: rows(50, 99), oldestSeq: 50, hasMore: false });
+      await load;
+    });
+    expect(result.current.events[0]!.logSeq).toBe(1101);
+    expect(result.current.hasMore).toBe(true);
+    await act(async () => {
+      await result.current.loadEarlier();
+    });
+    expect(api.getTranscriptPage).toHaveBeenLastCalledWith("s1", 1101, undefined);
+  });
+
+  it("a trim in the same batch as an accepted page leaves no hole", async () => {
+    const { api, live, result } = mount(rows(100, 5099), true);
+    const resolve = deferredPage(api);
+    let load!: Promise<void>;
+    act(() => {
+      load = result.current.loadEarlier();
+    });
+    await act(async () => {
+      resolve({ events: rows(50, 99), oldestSeq: 50, hasMore: false, turnsBefore: 1 });
+      await load;
+      live(rows(5100, 5100)[0]!);
+    });
+    const head = result.current.events[0]!.logSeq!;
+    expect(head).toBeGreaterThan(100);
+    expect(result.current.hasMore).toBe(true);
+    await act(async () => {
+      await result.current.loadEarlier();
+    });
+    expect(api.getTranscriptPage).toHaveBeenLastCalledWith("s1", head, undefined);
+  });
+
+  it.each(["live", "replay"])("retires a pending send on a non-user row with its turnId (%s)", async (path) => {
+    const { api, live, result } = mount(rows(1, 2), false);
+    api.sendChat.mockResolvedValueOnce({ turnId: "t9", queuePosition: 0 });
+    await act(async () => {
+      await result.current.send("hi");
+    });
+    expect(result.current.pending).toHaveLength(1);
+    const row = ev("e3", { kind: "thinking", turnId: "t9", logSeq: 3 });
+    act(() => {
+      if (path === "live") live(row);
+      else api.emit({ type: "chat:replay", sessionId: "s1", events: [row] });
+    });
+    expect(result.current.pending).toEqual([]);
+  });
+
+  it("findLastUserMessage pages back past a cut turn without growing the window", async () => {
+    const { api, result } = mount(rows(100, 110), true);
+    api.getTranscriptPage
+      .mockResolvedValueOnce({ events: rows(50, 99), oldestSeq: 50, hasMore: true })
+      .mockResolvedValueOnce({ events: [ev("u1", { kind: "user", text: "the prompt", logSeq: 1 })], oldestSeq: 1, hasMore: false });
+    let found: string | null = null;
+    await act(async () => {
+      found = await result.current.findLastUserMessage();
+    });
+    expect(found).toBe("the prompt");
+    expect(api.getTranscriptPage).toHaveBeenLastCalledWith("s1", 50);
+    expect(result.current.events).toHaveLength(11);
+  });
+});

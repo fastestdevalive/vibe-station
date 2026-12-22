@@ -869,6 +869,7 @@ impl SessionRoutes {
             let json_ctx = find_json_session_context(&self.store, id)
                 .await
                 .ok_or_else(|| format!("json session context missing for '{id}'"))?;
+            // Must never cut: the output is the whole of the last `n` turns.
             let page = read_session_tail(&json_ctx, &self.json_registry, n, usize::MAX);
             // A carried (reset/switch) session shows ONLY the conversation after
             // its last session-break marker in `vst agent output` — the old rows
@@ -6833,7 +6834,7 @@ impl SessionRoutes {
     ///   ?beforeSeq=<n>&limit=<n> → keyset "load earlier" page { events, oldestSeq, hasMore }
     ///   ?since=<logSeq>          → reconnect delta { events, nextSeq, hasMore }
     ///   ?all=1                   → whole transcript { events }
-    ///   (no query / limit only)  → tail-N turns { events, oldestSeq, hasMore }
+    ///   (no query / limit only)  → tail-N turns within the byte budget { events, oldestSeq, hasMore }
     pub async fn get_session_transcript(
         &self,
         id: &str,
@@ -6899,7 +6900,12 @@ impl SessionRoutes {
         if limit <= 0 {
             return Err(TranscriptError::InvalidQuery("invalid limit".to_string()));
         }
-        let page = read_session_tail(&ctx, &self.json_registry, limit, usize::MAX);
+        let page = read_session_tail(
+            &ctx,
+            &self.json_registry,
+            limit,
+            vst_store::transcript::WINDOW_BYTE_BUDGET,
+        );
         Ok(TranscriptResponse::Page(TranscriptPage {
             events: page.events,
             oldest_seq: page.oldest_seq,

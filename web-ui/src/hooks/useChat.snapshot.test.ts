@@ -1,7 +1,7 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { ApiInstance } from "@/api";
-import type { NormalizedEvent } from "@/api/types";
+import type { NormalizedEvent, WSEvent } from "@/api/types";
 import { groupEvents } from "@/components/chat/MessageList";
 import { buildTurnOutline } from "@/components/chat/outline/buildTurnOutline";
 import { useChat } from "./useChat";
@@ -169,7 +169,7 @@ describe("useChat snapshot cache", () => {
   });
 
   it("an in-app return within 60 s keeps the outline's last turn, its beats and turnsBefore (empty delta)", () => {
-    // 439 events: turn 1 at 0, turn 2 at 154 followed by tool runs + replies (text beats).
+    // 1439 events: turn 1 at 0, turn 2 at 500 followed by tool runs + replies (text beats).
     const events: NormalizedEvent[] = [];
     let seq = 0;
     const push = (kind: NormalizedEvent["kind"], extra: Partial<NormalizedEvent>) => {
@@ -177,15 +177,15 @@ describe("useChat snapshot cache", () => {
       seq++;
     };
     push("user", { role: "user", turnId: "t1", text: "first" });
-    while (seq < 154) push("text", { role: "assistant", turnId: "t1", text: `filler ${seq}` });
+    while (seq < 500) push("text", { role: "assistant", turnId: "t1", text: `filler ${seq}` });
     push("user", { role: "user", turnId: "t2", text: "second" });
-    while (seq + 3 <= 439) {
+    while (seq + 3 <= 1439) {
       const tool = `tool${seq}`;
       push("tool_use", { turnId: "t2", toolId: tool, toolName: "Read" });
       push("tool_result", { turnId: "t2", toolId: tool, toolStatus: "completed" });
       push("text", { role: "assistant", turnId: "t2", text: `step ${seq}` });
     }
-    while (seq < 439) push("text", { role: "assistant", turnId: "t2", text: "tail" });
+    while (seq < 1439) push("text", { role: "assistant", turnId: "t2", text: "tail" });
 
     const outline = (r: { events: NormalizedEvent[]; turnsBefore: number | null }) =>
       buildTurnOutline(groupEvents(r.events), { turnsBefore: r.turnsBefore });
@@ -203,7 +203,7 @@ describe("useChat snapshot cache", () => {
     first.unmount();
 
     const second = renderHook(() => useChat(api as unknown as ApiInstance, "s1", true));
-    expect(api.openChat).toHaveBeenLastCalledWith("s1", 438);
+    expect(api.openChat).toHaveBeenLastCalledWith("s1", 1438);
     act(() => {
       api.emit({ type: "chat:replay", sessionId: "s1", events: [] });
     });
@@ -217,5 +217,53 @@ describe("useChat snapshot cache", () => {
     expect(second.result.current.turnsBefore).toBe(1);
     expect(turnsBeforeBefore).toBe(0);
     expect(second.result.current.hasMore).toBe(true);
+  });
+
+  // Wire rule 5: the tail replaces a stale window but keeps rows newer than it,
+  // also live rows that beat the replay.
+  const text = (seq: number) => ev(`e${seq}`, { kind: "text", role: "assistant", logSeq: seq, turnId: seq === 30 ? "t1" : "t0" });
+  it.each([
+    { name: "fresh snapshot, gap", age: 0, tail: [10, 11], expected: ["e10", "e11", "e30"] },
+    { name: "fresh snapshot, no gap", age: 0, tail: [4, 6], expected: ["e4", "e5", "e6", "e30"] },
+    { name: "stale snapshot, gap", age: 90_000, tail: [10, 11], expected: ["e10", "e11", "e30"] },
+    { name: "stale snapshot, no gap", age: 90_000, tail: [4, 6], expected: ["e4", "e5", "e6", "e30"] },
+  ])("$name: a live row before the tail survives and needs no pending bubble", async ({ age, tail, expected }) => {
+    chatSnapshotCache.save("s1", {
+      events: [text(5)],
+      hasMore: true,
+      userTurnIds: new Set(),
+      latestSeq: 5,
+      savedAt: Date.now() - age,
+    });
+    const api = makeApi();
+    const { result } = renderHook(() => useChat(api as unknown as ApiInstance, "s1", true));
+    act(() => {
+      api.emit({ type: "session:message", sessionId: "s1", event: text(30) });
+      api.emit({ type: "chat:replay", sessionId: "s1", events: tail.map(text), oldestSeq: tail[0]!, hasMore: true });
+    });
+    expect(result.current.events.map((e) => e.id)).toEqual(expected);
+    await act(async () => {
+      await result.current.send("hello");
+    });
+    expect(result.current.pending).toEqual([]);
+  });
+
+  it("a reconnect while detached keeps the stashed rows newer than the tail, not the around window", async () => {
+    const api = makeApi();
+    const { result } = renderHook(() => useChat(api as unknown as ApiInstance, "s1", true));
+    act(() => {
+      api.emit({ type: "chat:replay", sessionId: "s1", events: [text(5)], oldestSeq: 5, hasMore: true });
+    });
+    api.getTranscriptAround.mockResolvedValueOnce({ events: [text(1)], oldestSeq: 1, hasMore: false, turnsBefore: 0 });
+    await act(async () => {
+      await result.current.viewAround(1);
+    });
+    act(() => {
+      api.emit({ type: "ws:open" } as WSEvent);
+      api.emit({ type: "session:message", sessionId: "s1", event: text(30) });
+      api.emit({ type: "chat:replay", sessionId: "s1", events: [text(10)], oldestSeq: 10, hasMore: true });
+    });
+    expect(result.current.detached).toBe(false);
+    expect(result.current.events.map((e) => e.id)).toEqual(["e10", "e30"]);
   });
 });

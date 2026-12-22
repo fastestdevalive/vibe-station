@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import type { ApiInstance } from "@/api";
-import type { Attachment, NormalizedEvent, ReviewSummary, SessionMeta } from "@/api/types";
+import type { Attachment, NormalizedEvent, ReviewSummary, SessionMeta, TranscriptPage } from "@/api/types";
 import { createChatRepository } from "@/api/repositories/chatRepository";
 import { ensureTaskSubscription } from "@/hooks/useTaskStore";
 import { fromWire, toWire } from "@/lib/mentions";
@@ -10,13 +10,15 @@ import { ApiError } from "@/api/errors";
 import { randomId } from "@/lib/uuid";
 import * as chatSnapshotCache from "./chatSnapshotCache";
 import { countUserTurns } from "@/lib/chatTurns";
+import { chooseCutIndex } from "@/lib/transcriptCut";
 import { alignForwardPage, firstLogSeq } from "./chatForwardPage";
 
 /** Cap on live (non-load-all) events held in memory. When exceeded, the oldest
- *  events are trimmed back to `TRIM_TO` (at a `user` turn boundary). */
+ *  events are trimmed: the cut may land inside a turn (see `findTrimIndex`). */
 const MAX_LIVE_EVENTS = 5000;
-/** Keep this many most-recent events after a live trim. */
+/** A live trim keeps between TRIM_MIN and TRIM_TO of the most recent events. */
 const TRIM_TO = 4000;
+const TRIM_MIN = 2000;
 /** One stable empty queue while there is no meta yet (a fresh `[]` per render would change identity every render). */
 const NO_QUEUED: string[] = [];
 /** Bound on a cold-start load (no cached snapshot): with no `chat:replay` by
@@ -76,8 +78,13 @@ export interface UseChatResult {
   /** Fetch + prepend the previous keyset page of history (R2.2), `limit` events
    *  (the client's default when omitted). No-op at the top. */
   loadEarlier: (limit?: number) => Promise<void>;
-  /** Fetch + prepend history up to (and including) `seq`, aligned to turn boundaries. */
+  /** Fetch + prepend history up to (and including) `seq`. */
   loadEarlierTo: (seq: number) => Promise<void>;
+  /** The newest non-silent user message of the live conversation, paging back
+   *  (without growing the window) when a cut left it outside. `null` if none. */
+  findLastUserMessage: () => Promise<string | null>;
+  /** Loaded rows of the live conversation (the stash while detached), read at call time. */
+  getLiveEvents: () => readonly NormalizedEvent[];
   /** Guarded escape hatch: fetch the WHOLE transcript and merge it in (R2.5). */
   loadAll: () => Promise<void>;
   /** Runnable queued turnIds (from meta) — drives per-turn affordances. */
@@ -198,8 +205,8 @@ export function useChat(
   const newestSeqRef = useRef<number | null>(null);
   const loadingLaterRef = useRef(false);
 
-  /** turnIds that have an authoritative `user` event — used to dedupe optimistic
-   *  bubbles when the daemon echo lands (possibly before `send` resolves). */
+  /** turnIds of any loaded event — used to retire optimistic bubbles, also when
+   *  the turn's `user` row is outside the window or lands before `send` resolves. */
   const userTurnIdsRef = useRef<Set<string>>(new Set());
   /** Keyset cursor: `logSeq` of the oldest loaded event + whether older rows
    *  exist. Refs (not just state) so `loadEarlier` reads current values without
@@ -218,6 +225,8 @@ export function useChat(
    *  a double-invoked updater (StrictMode) records a trim once. The effect below
    *  folds them into `turnsBefore` (no setState inside an updater). */
   const pendingTrimsRef = useRef(new Map<string, number>());
+  /** Cursor fields of the last older page an updater accepted, for the effect below. */
+  const pageAcceptRef = useRef<{ hasMore: boolean; turnsBefore?: number } | null>(null);
   /** Bumped by every window load (`viewAround` / `loadEarlierTo`), by a session
    *  switch, by `returnToLatest` and by a reconnect replay that replaces a
    *  detached window: only the latest load may commit its page. */
@@ -241,7 +250,14 @@ export function useChat(
 
   // Sync snapshot-relevant refs on every render.
   eventsRef.current = events;
-  useEffect(() => {
+  // An accepted page first, then the trims: a trim queued after the page wins.
+  useLayoutEffect(() => {
+    const page = pageAcceptRef.current;
+    if (page) {
+      pageAcceptRef.current = null;
+      setHasMore(page.hasMore);
+      if (page.turnsBefore !== undefined) setTurnsBefore(page.turnsBefore);
+    }
     if (trimmedRef.current) {
       trimmedRef.current = false;
       setHasMore(true);
@@ -257,11 +273,59 @@ export function useChat(
 
   const active = enabled && !!sessionId;
 
+  /** Record the turnIds of loaded rows and retire their optimistic bubbles. */
+  const noteTurns = useCallback((loaded: readonly NormalizedEvent[]) => {
+    for (const ev of loaded) if (ev.turnId) userTurnIdsRef.current.add(ev.turnId);
+    setPending((prev) => {
+      const next = prev.filter((p) => !userTurnIdsRef.current.has(p.turnId));
+      return next.length === prev.length ? prev : next;
+    });
+  }, []);
+
+  /** Swap the whole window. Done inside the updater too, so that page accepts and
+   *  trims queued before this swap cannot leave their cursor or counts behind. */
+  const replaceWindow = useCallback(
+    (
+      next: (prev: NormalizedEvent[]) => NormalizedEvent[],
+      cursor: { oldestSeq: number | null; hasMore: boolean } | null,
+    ) => {
+      const apply = () => {
+        pageAcceptRef.current = null;
+        pendingTrimsRef.current.clear();
+        trimmedRef.current = false;
+        if (cursor) {
+          oldestSeqRef.current = cursor.oldestSeq;
+          hasMoreRef.current = cursor.hasMore;
+        }
+      };
+      apply();
+      setEvents((prev) => {
+        apply();
+        return next(prev);
+      });
+    },
+    [],
+  );
+
+  /** Prepend an older page, unless the window's head moved while it was fetched
+   *  (a trim or a replace): merging it then would leave a hole. */
+  const prependPage = useCallback((page: TranscriptPage, head: number | null) => {
+    setEvents((prev) => {
+      if (firstLogSeq(prev) !== head) return prev;
+      oldestSeqRef.current = page.oldestSeq ?? oldestSeqRef.current;
+      hasMoreRef.current = page.hasMore;
+      pageAcceptRef.current = { hasMore: page.hasMore, turnsBefore: page.turnsBefore };
+      return mergeEvents([...page.events, ...prev]);
+    });
+    noteTurns(page.events);
+  }, [noteTurns]);
+
   useEffect(() => {
     setLoadError(null);
     // A window load still in flight belongs to the previous session.
     windowLoadSeqRef.current++;
     pendingTrimsRef.current.clear();
+    pageAcceptRef.current = null;
     if (!active || !sessionId) {
       setEvents([]);
       setMeta(null);
@@ -382,19 +446,11 @@ export function useChat(
       armColdTimer();
     }
 
-    // ── Event helpers ────────────────────────────────────────────────────────
-
-    const noteUserTurn = (ev: NormalizedEvent) => {
-      if (ev.kind === "user" && ev.turnId) {
-        userTurnIdsRef.current.add(ev.turnId);
-        setPending((prev) => prev.filter((p) => p.turnId !== ev.turnId));
-      }
-    };
-
     // ── Listeners (registered BEFORE openChat so synchronous emits are caught) ──
 
     const offReplay = chatRepo.on("chat:replay", (e) => {
       if (e.type !== "chat:replay" || e.sessionId !== sessionId) return;
+      noteTurns(e.events);
 
       const wasDetached = detachedRef.current;
       if (wasDetached) {
@@ -409,9 +465,6 @@ export function useChat(
       if (e.hasMore === undefined) {
         // ── sinceSeq delta path ──────────────────────────────────────────────
         // Cursor fields absent → merge the delta, keep existing window top.
-        for (const ev of e.events) {
-          if (ev.kind === "user" && ev.turnId) userTurnIdsRef.current.add(ev.turnId);
-        }
         if (wasDetached) {
           // Reconnect while detached: the displayed window is an `around`
           // window, not a prefix of the live tail, so merging this delta into it
@@ -422,15 +475,16 @@ export function useChat(
           windowLoadSeqRef.current++;
           const stash = stashRef.current;
           const tail = stash?.events ?? [];
-          setEvents(() => mergeEvents([...e.events, ...tail]));
+          // Through `replaceWindow`: a page accept still queued from the `around`
+          // window must not leave its cursor behind.
+          replaceWindow(
+            () => mergeEvents([...e.events, ...tail]),
+            stash ? { oldestSeq: stash.oldestSeq ?? oldestSeqRef.current, hasMore: stash.hasMore } : null,
+          );
           if (stash?.turnsBefore != null) {
             setTurnsBefore(stash.turnsBefore);
           }
-          if (stash?.oldestSeq != null) {
-            oldestSeqRef.current = stash.oldestSeq;
-          }
           if (stash) {
-            hasMoreRef.current = stash.hasMore;
             setHasMore(stash.hasMore);
           }
           clearStash();
@@ -455,22 +509,22 @@ export function useChat(
         if (gapDetected || wasDetached) {
           // The window is replaced: an in-flight loadEarlier must not merge into it.
           windowLoadSeqRef.current++;
-          // Drop the current window; render only the fresh tail. `wasDetached`
-          // takes this branch too: a bounded tail is the newest window and must
-          // never be merged onto an `around` window (that left a hole).
-          userTurnIdsRef.current = new Set();
-          for (const ev of e.events) {
-            if (ev.kind === "user" && ev.turnId) userTurnIdsRef.current.add(ev.turnId);
-          }
-          setEvents(() => e.events.slice());
-          oldestSeqRef.current = e.oldestSeq ?? null;
-          hasMoreRef.current = e.hasMore;
+          loadedAllRef.current = false;
+          // Render the fresh tail plus any held row newer than it (live events
+          // that beat the replay). `wasDetached` takes this branch too: a bounded
+          // tail must never be merged onto an `around` window (that left a hole),
+          // so its held rows are the stashed live tail's.
+          const tailLast = computeLatestSeq(e.events);
+          const newer = (held: NormalizedEvent[]) =>
+            tailLast == null ? [] : held.filter((x) => x.logSeq != null && x.logSeq > tailLast);
+          const stashed = wasDetached ? newer(stashRef.current?.events ?? []) : null;
+          replaceWindow((prev) => mergeEvents([...e.events, ...(stashed ?? newer(prev))]), {
+            oldestSeq: e.oldestSeq ?? null,
+            hasMore: e.hasMore,
+          });
           setHasMore(e.hasMore);
         } else {
           // Normal merge: prepend fresh events, union bookkeeping.
-          for (const ev of e.events) {
-            if (ev.kind === "user" && ev.turnId) userTurnIdsRef.current.add(ev.turnId);
-          }
           setEvents((prev) => mergeEvents([...e.events, ...prev]));
           // The daemon's answer decides: `true` widens a window the snapshot
           // thought complete; `false` means the tail reaches the first event, so
@@ -494,7 +548,6 @@ export function useChat(
         if (wasDetached) clearStash();
       }
 
-      setPending((prev) => prev.filter((p) => !userTurnIdsRef.current.has(p.turnId)));
       setLoading(false);
       // A late replay still wins over a timed-out error.
       settleColdLoad();
@@ -511,7 +564,7 @@ export function useChat(
     const offMsg = chatRepo.on("session:message", (e) => {
       if (e.type !== "session:message" || e.sessionId !== sessionId) return;
       const ev = e.event;
-      noteUserTurn(ev);
+      noteTurns([ev]);
 
       if (detachedRef.current) {
         const stash = stashRef.current;
@@ -521,12 +574,12 @@ export function useChat(
           // Same live cap as the attached window: the stash is the live tail a
           // return to latest mounts, so it must not grow without bound.
           if (!loadedAllRef.current && stash.events.length > MAX_LIVE_EVENTS) {
-            const cut = findTrimIndex(stash.events, TRIM_TO);
+            const cut = findTrimIndex(stash.events);
             if (cut > 0) {
               const removed = stash.events.splice(0, cut);
               for (const r of removed) if (r.id) stash.ids.delete(r.id);
               if (stash.turnsBefore != null) stash.turnsBefore += countUserTurns(removed);
-              const firstSeq = stash.events[0]?.logSeq ?? null;
+              const firstSeq = firstLogSeq(stash.events);
               if (firstSeq != null) stash.oldestSeq = firstSeq;
               stash.hasMore = true;
             }
@@ -544,16 +597,16 @@ export function useChat(
         if (ev.id && prev.some((x) => x.id === ev.id)) return prev;
         let next = [...prev, ev];
         // Optional live-event cap (Phase 4): trim the oldest events back to
-        // TRIM_TO when the window grows past MAX_LIVE_EVENTS, cutting at a `user`
-        // turn boundary so a turn is never split. Skipped after `loadAll` and
-        // while the scroller is scrolled up (canTrimRef false).
+        // TRIM_TO or fewer when the window grows past MAX_LIVE_EVENTS; the cut
+        // prefers a turn or block start but may land inside a turn. Skipped after
+        // `loadAll` and while the scroller is scrolled up (canTrimRef false).
         if (!loadedAllRef.current && canTrimRef.current && next.length > MAX_LIVE_EVENTS) {
-          const cut = findTrimIndex(next, TRIM_TO);
+          const cut = findTrimIndex(next);
           if (cut > 0) {
             const removed = next.slice(0, cut);
             pendingTrimsRef.current.set(removed[0]!.id, countUserTurns(removed));
             next = next.slice(cut);
-            const firstSeq = next[0]?.logSeq ?? null;
+            const firstSeq = firstLogSeq(next);
             if (firstSeq != null) oldestSeqRef.current = firstSeq;
             // The trimmed-out history is recoverable via loadEarlier.
             hasMoreRef.current = true;
@@ -645,7 +698,13 @@ export function useChat(
       const dropped = new Set(e.supersededTurnIds);
       if (dropped.size === 0) return;
       for (const t of dropped) userTurnIdsRef.current.delete(t);
+      // `turnsBefore` counts a turn cut by the window's start. If the fork drops it, uncount it.
+      if (dropsCutTurn(eventsRef.current, hasMoreRef.current, dropped)) {
+        setTurnsBefore((tb) => (tb !== null && tb > 0 ? tb - 1 : tb));
+      }
       if (stashRef.current) {
+        const { events: held, hasMore: more, turnsBefore: tb } = stashRef.current;
+        if (tb !== null && tb > 0 && dropsCutTurn(held, more, dropped)) stashRef.current.turnsBefore = tb - 1;
         const kept = stashRef.current.events.filter((ev) => !ev.turnId || !dropped.has(ev.turnId));
         stashRef.current.events = kept;
         stashRef.current.ids = new Set(kept.flatMap((ev) => (ev.id ? [ev.id] : [])));
@@ -677,7 +736,8 @@ export function useChat(
     const offWsOpen = api.on(
       "ws:open" as unknown as Parameters<typeof api.on>[0],
       () => {
-        const latest = computeLatestSeq(eventsRef.current);
+        // Detached, the rendered window is historical: the live tail is the stash.
+        const latest = computeLatestSeq(detachedRef.current ? (stashRef.current?.events ?? []) : eventsRef.current);
         if (latest != null) restoredLatestSeqRef.current = latest;
         // The client re-sends `chat:open` on reconnect: restart the cold bound
         // from now, so time spent offline is not counted as "no reply".
@@ -741,7 +801,7 @@ export function useChat(
     };
     // `api` stays a dep (not just `chatRepo`) — the auth:expired listener above
     // registers directly on `api.on`, out of ChatRepository's scope (Decision 4).
-  }, [api, chatRepo, sessionId, active, cacheEnabled]);
+  }, [api, chatRepo, sessionId, active, cacheEnabled, noteTurns, replaceWindow]);
 
   /** Return to the latest live conversation window, restoring any stashed live messages. */
   const returnToLatest = useCallback(() => {
@@ -752,18 +812,17 @@ export function useChat(
     setDetached(false);
     const stash = stashRef.current;
     if (stash) {
-      setEvents(stash.events);
+      replaceWindow(() => stash.events, {
+        oldestSeq: stash.oldestSeq ?? oldestSeqRef.current,
+        hasMore: stash.hasMore,
+      });
       if (stash.turnsBefore != null) {
         setTurnsBefore(stash.turnsBefore);
       }
-      if (stash.oldestSeq != null) {
-        oldestSeqRef.current = stash.oldestSeq;
-      }
-      hasMoreRef.current = stash.hasMore;
       setHasMore(stash.hasMore);
       stashRef.current = null;
     }
-  }, []);
+  }, [replaceWindow]);
 
   /** The in-flight / last-failed send attempt (see `send`). */
   const attemptRef = useRef<{ key: string; id: string } | null>(null);
@@ -975,26 +1034,18 @@ export function useChat(
     if (!sessionId) return;
     if (!hasMoreRef.current || oldestSeqRef.current == null) return;
     const loadId = windowLoadSeqRef.current;
+    const head = firstLogSeq(eventsRef.current);
     const token = ++spinnerTokenRef.current;
     loadingEarlierOwnerRef.current = token;
     setLoadingEarlier(true);
     try {
       const page = await chatRepo.getTranscriptPage(sessionId, oldestSeqRef.current, limit);
       if (loadId !== windowLoadSeqRef.current || sessionIdRef.current !== sessionId) return;
-      for (const ev of page.events) {
-        if (ev.kind === "user" && ev.turnId) userTurnIdsRef.current.add(ev.turnId);
-      }
-      setEvents((prev) => mergeEvents([...page.events, ...prev]));
-      oldestSeqRef.current = page.oldestSeq ?? oldestSeqRef.current;
-      hasMoreRef.current = page.hasMore;
-      setHasMore(page.hasMore);
-      if (page.turnsBefore !== undefined) {
-        setTurnsBefore(page.turnsBefore);
-      }
+      prependPage(page, head);
     } finally {
       if (loadingEarlierOwnerRef.current === token) setLoadingEarlier(false);
     }
-  }, [chatRepo, sessionId]);
+  }, [chatRepo, sessionId, prependPage]);
 
   /** Load the WHOLE transcript (guarded "load all" escape hatch, R2.5). */
   const loadAll = useCallback(async () => {
@@ -1002,9 +1053,7 @@ export function useChat(
     setLoadingEarlier(true);
     try {
       const { events: all } = await chatRepo.getTranscriptAll(sessionId);
-      for (const ev of all) {
-        if (ev.kind === "user" && ev.turnId) userTurnIdsRef.current.add(ev.turnId);
-      }
+      noteTurns(all);
       setEvents((prev) => mergeEvents([...all, ...prev]));
       oldestSeqRef.current = all.length ? (all[0]!.logSeq ?? null) : oldestSeqRef.current;
       hasMoreRef.current = false;
@@ -1015,7 +1064,7 @@ export function useChat(
     } finally {
       setLoadingEarlier(false);
     }
-  }, [chatRepo, sessionId]);
+  }, [chatRepo, sessionId, noteTurns]);
 
   /** View a historical window around a specific log sequence number. Rejects
    *  when the fetch fails; a load superseded by a newer one or by a session
@@ -1039,11 +1088,7 @@ export function useChat(
         };
       }
       detachedRef.current = true;
-      for (const ev of page.events) {
-        if (ev.kind === "user" && ev.turnId) userTurnIdsRef.current.add(ev.turnId);
-      }
-      oldestSeqRef.current = page.oldestSeq ?? null;
-      hasMoreRef.current = page.hasMore;
+      noteTurns(page.events);
       newestSeqRef.current = computeLatestSeq(page.events) ?? seq;
       // Commit the window swap synchronously before the promise resolves: find's
       // `jumpTo` awaits this call and then reads `navRef.current`, which
@@ -1052,12 +1097,12 @@ export function useChat(
       // OLD nav (anchor `undefined` → no scroll, no highlight).
       flushSync(() => {
         setDetached(true);
-        setEvents(page.events.slice());
+        replaceWindow(() => page.events.slice(), { oldestSeq: page.oldestSeq ?? null, hasMore: page.hasMore });
         setHasMore(page.hasMore);
         setTurnsBefore(page.turnsBefore ?? 0);
       });
     },
-    [chatRepo, sessionId],
+    [chatRepo, sessionId, noteTurns, replaceWindow],
   );
 
   const loadLater = useCallback(async (): Promise<boolean> => {
@@ -1071,9 +1116,7 @@ export function useChat(
       if (loadId !== windowLoadSeqRef.current || sessionIdRef.current !== sessionId || !detachedRef.current) {
         return false;
       }
-      for (const ev of page.events) {
-        if (ev.kind === "user" && ev.turnId) userTurnIdsRef.current.add(ev.turnId);
-      }
+      noteTurns(page.events);
       newestSeqRef.current = page.cursor;
       // The stash is the live tail (plus what streamed in since the jump). Once
       // the window has no newer rows left to read, or its newest row is at or
@@ -1096,15 +1139,16 @@ export function useChat(
     } finally {
       loadingLaterRef.current = false;
     }
-  }, [chatRepo, sessionId]);
+  }, [chatRepo, sessionId, noteTurns]);
 
-  /** Fetch + prepend history up to (and including) `seq`, aligned to turn boundaries. */
+  /** Fetch + prepend history up to (and including) `seq`. */
   const loadEarlierTo = useCallback(
     async (seq: number) => {
       if (!sessionId) return;
       if (!hasMoreRef.current || oldestSeqRef.current == null) return;
       const limit = Math.max(1, oldestSeqRef.current - seq);
       const loadId = ++windowLoadSeqRef.current;
+      const head = firstLogSeq(eventsRef.current);
       const isLatest = () => loadId === windowLoadSeqRef.current && sessionIdRef.current === sessionId;
       const token = ++spinnerTokenRef.current;
       loadingEarlierOwnerRef.current = token;
@@ -1112,27 +1156,45 @@ export function useChat(
       try {
         const page = await chatRepo.getTranscriptPage(sessionId, oldestSeqRef.current, limit);
         if (!isLatest()) return;
-        for (const ev of page.events) {
-          if (ev.kind === "user" && ev.turnId) userTurnIdsRef.current.add(ev.turnId);
-        }
-        oldestSeqRef.current = page.oldestSeq ?? oldestSeqRef.current;
-        hasMoreRef.current = page.hasMore;
         // Same commit-before-resolve rule as `viewAround`: the caller reads
         // `navRef.current` on the line after awaiting this promise.
-        flushSync(() => {
-          setEvents((prev) => mergeEvents([...page.events, ...prev]));
-          setHasMore(page.hasMore);
-          if (page.turnsBefore !== undefined) {
-            setTurnsBefore(page.turnsBefore);
-          }
-        });
+        flushSync(() => prependPage(page, head));
       } finally {
         // A newer `loadEarlierTo` owns the spinner; a `viewAround` or a session
         // switch does not, so the spinner still clears for those.
         if (loadingEarlierOwnerRef.current === token) setLoadingEarlier(false);
       }
     },
-    [chatRepo, sessionId],
+    [chatRepo, sessionId, prependPage],
+  );
+
+  const findLastUserMessage = useCallback(async (): Promise<string | null> => {
+    if (!sessionId) return null;
+    const newestIn = (rows: NormalizedEvent[]) => {
+      for (let i = rows.length - 1; i >= 0; i--) {
+        const ev = rows[i]!;
+        if (ev.kind === "user" && !ev.silent && !ev.superseded) return fromWire(ev.text ?? "", ev.mentions);
+      }
+      return null;
+    };
+    const stash = detachedRef.current ? stashRef.current : null;
+    let found = newestIn(stash?.events ?? eventsRef.current);
+    let hasOlder = stash?.hasMore ?? hasMoreRef.current;
+    let cursor = stash ? stash.oldestSeq : oldestSeqRef.current;
+    while (found === null && hasOlder && cursor != null) {
+      const page = await chatRepo.getTranscriptPage(sessionId, cursor);
+      if (sessionIdRef.current !== sessionId) return null;
+      found = newestIn(page.events);
+      // No progress would repeat the same request forever.
+      hasOlder = page.hasMore && page.oldestSeq != null && page.oldestSeq < cursor;
+      cursor = page.oldestSeq ?? null;
+    }
+    return found;
+  }, [chatRepo, sessionId]);
+
+  const getLiveEvents = useCallback(
+    () => (detachedRef.current ? (stashRef.current?.events ?? []) : eventsRef.current),
+    [],
   );
 
   /** Enable/disable live-event trimming (Phase 4). Called with the scroller's
@@ -1156,6 +1218,8 @@ export function useChat(
     loadingEarlier,
     loadEarlier,
     loadEarlierTo,
+    findLastUserMessage,
+    getLiveEvents,
     loadAll,
     // Exactly the daemon's queue. It never lists a turn it dispatches at once (M10, `enqueue_full`), and
     // `turnState` is no signal for that: a `Result` reads `idle` while real turns still wait behind it.
@@ -1180,6 +1244,13 @@ export function useChat(
     returnToLatest,
     loadLater,
   };
+}
+
+/** True when `dropped` holds the leading turn and that turn's `user` row is not loaded. */
+function dropsCutTurn(events: NormalizedEvent[], hasMore: boolean, dropped: ReadonlySet<string>): boolean {
+  const head = events.find((ev) => ev.turnId)?.turnId;
+  if (!hasMore || !head || !dropped.has(head)) return false;
+  return !events.some((ev) => ev.kind === "user" && ev.turnId === head);
 }
 
 /**
@@ -1223,12 +1294,8 @@ function dropKey<T>(obj: Record<string, T>, key: string): Record<string, T> {
   return next;
 }
 
-/** Index of the first `user` event at/after `events.length - trimTo`, so a live
- *  trim keeps at least `trimTo` events and never splits a turn mid-way. Returns
- *  -1 when no `user` event exists in that tail region (nothing to cut at). */
-function findTrimIndex(events: NormalizedEvent[], trimTo: number): number {
-  for (let i = events.length - trimTo; i < events.length; i++) {
-    if (events[i]?.kind === "user") return i;
-  }
-  return -1;
+/** Where a live trim cuts an over-long window: between TRIM_TO and TRIM_MIN
+ *  events from the end. */
+function findTrimIndex(events: NormalizedEvent[]): number {
+  return chooseCutIndex(events, events.length - TRIM_TO, events.length - TRIM_MIN);
 }

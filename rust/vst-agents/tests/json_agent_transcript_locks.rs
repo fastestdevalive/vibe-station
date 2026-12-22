@@ -216,8 +216,8 @@ async fn release_latches_appends_off_atomically() {
     );
 }
 
-// live-path: `JsonAgentSession::tail` honours the byte budget (the
-// newest turn is ALWAYS whole; an oversize newest turn pushes older turns out).
+// live-path: `JsonAgentSession::tail` honours the byte budget (an oversize
+// newest turn pushes older turns out; a single oversized row is sent alone).
 #[test]
 fn live_tail_honours_byte_budget() {
     fn ev_turn(turn_id: &str, text: &str) -> NormalizedEvent {

@@ -63,7 +63,7 @@ impl JsonAgentSession {
         store.search(req)
     }
 
-    /// Turn-aligned window around `seq` within `max_bytes`.
+    /// Window around `seq` within `max_bytes` (see `TranscriptStore::page_around`).
     pub fn page_around(
         &self,
         seq: i64,
@@ -103,7 +103,7 @@ pub fn search_from_data_dir(
     )
 }
 
-/// Turn-aligned window around `seq` from disk (no live session).
+/// Window around `seq` from disk (no live session).
 pub fn read_page_around_from_data_dir(
     data_dir: &Path,
     session_id: &str,

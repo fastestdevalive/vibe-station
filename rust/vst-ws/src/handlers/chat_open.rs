@@ -155,11 +155,11 @@ fn send_snapshot(
 }
 
 /// A reconnect delta that fits in the bounded window is served as a delta
-/// frame; one that overflows (`page.has_more`) OR carries more bytes than the
-/// replay budget (`page.payload_bytes > TAIL_BYTE_BUDGET` — a delta under 200
-/// events can still be MBs) is served as the normal budgeted tail frame so the
-/// client's existing gap detection drops its stale cache instead of silently
-/// paging forever (Decision 5).
+/// frame. `since` stops at [`WINDOW_BYTE_BUDGET`] (no row cap), so a delta that
+/// does not fit has `page.has_more`; one single row over the budget shows up as
+/// `page.payload_bytes > WINDOW_BYTE_BUDGET`. Both are answered with the normal
+/// budgeted tail frame so the client's gap detection drops its stale cache
+/// instead of silently paging forever (Decision 5).
 fn since_or_tail_snapshot(
     session_id: &str,
     page: SincePage,

@@ -1,14 +1,17 @@
 /**
  * Module-level LRU cache of `ChatSnapshot`s, keyed by sessionId.
- * Capped at MAX_CACHE_SIZE entries; each snapshot keeps the newest
- * MAX_SNAPSHOT_EVENTS events.  `save`/`restore`/`evict`/`clear` are the only
+ * Capped at MAX_CACHE_SIZE entries; each snapshot keeps between
+ * MIN_SNAPSHOT_EVENTS and MAX_SNAPSHOT_EVENTS of the newest events.  `save`/`restore`/`evict`/`clear` are the only
  * public surface — auth:expired handling is registered in `useChat`, not here.
  */
 
 import type { NormalizedEvent } from "@/api/types";
-import { countUserTurns, isUserTurnEvent } from "@/lib/chatTurns";
+import { countUserTurns } from "@/lib/chatTurns";
+import { chooseCutIndex } from "@/lib/transcriptCut";
+import { firstLogSeq } from "./chatForwardPage";
 
-const MAX_SNAPSHOT_EVENTS = 200;
+const MIN_SNAPSHOT_EVENTS = 200;
+const MAX_SNAPSHOT_EVENTS = 1000;
 const MAX_CACHE_SIZE = 20;
 
 export interface ChatSnapshot {
@@ -17,7 +20,7 @@ export interface ChatSnapshot {
   oldestSeq: number | null;
   /** True when older events exist before the retained window. */
   hasMore: boolean;
-  /** Union of all `turnId`s seen in the retained window. */
+  /** Every `turnId` seen while the window was loaded. */
   userTurnIds: Set<string>;
   /** User turns before the retained window (the saved count plus any cut here); `null` if unknown. */
   turnsBefore: number | null;
@@ -31,21 +34,18 @@ export interface ChatSnapshot {
 const cache = new Map<string, ChatSnapshot>();
 
 /**
- * Index the retained window starts at: the user turn at or before the newest
- * MAX_SNAPSHOT_EVENTS events, so a restored window never opens mid-turn (the
- * outline needs the turn's user row). 0 (keep all) when no such turn exists.
+ * Index the retained window starts at (0 = keep all, only for a small window):
+ * the chooser's pick between the newest MAX_SNAPSHOT_EVENTS and the newest
+ * MIN_SNAPSHOT_EVENTS events. It may start inside a turn.
  */
-function turnBoundaryCut(events: NormalizedEvent[]): number {
-  if (events.length <= MAX_SNAPSHOT_EVENTS) return 0;
-  for (let i = events.length - MAX_SNAPSHOT_EVENTS; i > 0; i--) {
-    if (isUserTurnEvent(events[i]!)) return i;
-  }
-  return 0;
+function snapshotCut(events: NormalizedEvent[]): number {
+  if (events.length <= MIN_SNAPSHOT_EVENTS) return 0;
+  return chooseCutIndex(events, Math.max(0, events.length - MAX_SNAPSHOT_EVENTS), events.length - MIN_SNAPSHOT_EVENTS);
 }
 
 /**
- * Persist a snapshot.  No-ops when `events` is empty.  Keeps about the newest
- * MAX_SNAPSHOT_EVENTS events, cut on a user-turn boundary; recomputes
+ * Persist a snapshot.  No-ops when `events` is empty.  Keeps the newest part
+ * of the window (see `snapshotCut`); recomputes
  * `oldestSeq` and `turnsBefore`, and sets `hasMore = true` only when events
  * were actually dropped.
  */
@@ -67,14 +67,14 @@ export function save(
   let { hasMore } = snapshot;
   let turnsBefore = snapshot.turnsBefore ?? null;
 
-  const cut = turnBoundaryCut(events);
+  const cut = snapshotCut(events);
   if (cut > 0) {
     if (turnsBefore != null) turnsBefore += countUserTurns(events.slice(0, cut));
     events = events.slice(cut);
     hasMore = true;
   }
 
-  const oldestSeq = events[0]?.logSeq ?? null;
+  const oldestSeq = firstLogSeq(events);
 
   // LRU eviction: remove the oldest entry when at capacity (and this sessionId
   // is not already in the cache — inserting an existing key doesn't grow it).

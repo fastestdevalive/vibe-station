@@ -4,7 +4,7 @@ import { copyText } from "@/lib/copyText";
 import { formatChatTime, formatWorkedDuration } from "@/lib/chatTime";
 
 /** `say()` shows the shared "Copied" for 1.5s. Null outside a `CopyAnnouncer` (a row then keeps its own live region). */
-const CopyAnnounceContext = createContext<{ say: () => symbol; clear: (token: symbol) => void } | null>(null);
+const CopyAnnounceContext = createContext<{ say: (text?: string) => symbol; clear: (token: symbol) => void } | null>(null);
 
 /** ONE polite live region per chat for the "Copied" announcement, instead of one per message row. */
 export function CopyAnnouncer({ children }: { children: ReactNode }) {
@@ -13,12 +13,12 @@ export function CopyAnnouncer({ children }: { children: ReactNode }) {
   const api = useMemo(
     () => ({
       // Clear then set on the next tick so a repeat "Copied" is announced again; returns this caller's token.
-      say: () => {
+      say: (text = "Copied") => {
         const token = Symbol("copied");
         latest.current = token;
         setMsg("");
         setTimeout(() => {
-          if (latest.current === token) setMsg("Copied");
+          if (latest.current === token) setMsg(text);
         }, 0);
         return token;
       },
@@ -49,10 +49,12 @@ interface MessageActionsProps {
   durationMs?: number;
   /** User rows: a queued/steering message shows "Queued" instead of the time. */
   queued?: boolean;
+  /** `text` is only the loaded part of the reply: the button and the announcement say so. */
+  partial?: boolean;
 }
 
 /** Copy button + time (+ "Worked for") under a user bubble or at the end of an agent turn. */
-export const MessageActions = memo(function MessageActions({ variant, text, ts, durationMs, queued }: MessageActionsProps) {
+export const MessageActions = memo(function MessageActions({ variant, text, ts, durationMs, queued, partial }: MessageActionsProps) {
   const announce = useContext(CopyAnnounceContext);
   const [copied, setCopied] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -68,7 +70,7 @@ export const MessageActions = memo(function MessageActions({ variant, text, ts, 
   const onCopy = async () => {
     if (!(await copyText(text))) return;
     setCopied(true);
-    if (announce) token.current = announce.say();
+    if (announce) token.current = announce.say(partial ? "Copy loaded part" : undefined);
     clearTimeout(timer.current);
     timer.current = setTimeout(() => {
       timer.current = undefined;
@@ -84,20 +86,21 @@ export const MessageActions = memo(function MessageActions({ variant, text, ts, 
     .filter(Boolean)
     .join(" · ");
   const noun = variant === "user" ? "message" : "reply";
+  const copyLabel = partial ? "Copy loaded part" : `Copy ${noun}`;
   return (
     <div className={`chat-actions chat-actions--${variant}`}>
       {text ? (
         <button
           type="button"
           className="chat-actions__copy"
-          aria-label={`Copy ${noun}`}
-          title={`Copy ${noun}`}
+          aria-label={copyLabel}
+          title={copyLabel}
           onClick={onCopy}
         >
           {copied ? <Check size="1.15em" aria-hidden className="chat-actions__check" /> : <Copy size="1.15em" aria-hidden />}
         </button>
       ) : null}
-      {announce ? null : <span className="chat-actions__sr" role="status" aria-live="polite">{copied ? "Copied" : ""}</span>}
+      {announce ? null : <span className="chat-actions__sr" role="status" aria-live="polite">{copied ? (partial ? "Copy loaded part" : "Copied") : ""}</span>}
       {metaText ? (
         <span className="chat-actions__meta" {...(time && !queued ? { title: time.full } : {})}>
           {metaText}

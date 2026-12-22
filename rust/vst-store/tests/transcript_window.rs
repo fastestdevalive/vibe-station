@@ -170,6 +170,7 @@ fn page_around_is_turn_aligned() {
         turns
     };
     assert_eq!(zero_turns, vec!["t20".to_string()]);
+    assert_eq!(page_zero.events.len(), 1, "a turn over budget is cut");
 }
 
 #[test]
@@ -310,11 +311,11 @@ fn null_turn_id_non_user_rows_stay_inside_their_turn() {
     assert_eq!(seqs(&lead), vec![0]);
     assert_eq!(store.page_around(2, 1, usize::MAX).unwrap().turns_before, 0);
 
-    // A byte cap that fits only the centre turn starts at the user prompt, not
-    // at a status row inside the turn.
+    // A byte cap below the centre turn cuts it down to the requested row; the
+    // cut turn then counts in `turns_before`.
     let capped = store.page_around(9, 15, 1).unwrap();
-    assert_eq!(seqs(&capped), (5..=10).collect::<Vec<_>>());
-    assert_eq!(capped.turns_before, 2);
+    assert_eq!(seqs(&capped), vec![9]);
+    assert_eq!(capped.turns_before, 3);
 
     // Numbering: `turnsBefore` + user turns shown = each hit's `turnIndex`, and
     // a full window shows all four user turns.
