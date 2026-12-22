@@ -14,6 +14,7 @@ import { worktreeLabel } from "@/lib/sessionLabel";
 import { useToolsBaseStore } from "@/lib/toolsPaneView";
 import { useSpacesStore } from "@/store/spacesStore";
 import { useVibesStore } from "@/store/vibesStore";
+import { McpChip } from "@/components/mcp/McpChip";
 
 interface GlobalStatusBarProps {
   /** Untyped like `LspStatusRow`'s own `api`: forwarded to the LSP hooks. */
@@ -234,6 +235,7 @@ export function GlobalStatusBar({ api, projects, worktrees, base, focused, vibeL
       )}
       <div className="global-status-bar__spacer" />
       <LimitsBar />
+      <McpChip />
       {activeWorktreeId != null || activeProjectId != null ? (
         <LspStatusRow api={api} worktreeId={lspWorktreeId} scope={scope} />
       ) : null}

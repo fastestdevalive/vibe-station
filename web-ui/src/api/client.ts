@@ -56,6 +56,14 @@ import type {
   NetworkAccess,
   PatchSessionModeBody,
   PatchSessionModeResult,
+  McpAccess,
+  McpAccessBody,
+  McpConnectCode,
+  McpEnableBody,
+  McpRetryBody,
+  McpSignInResult,
+  McpStatus,
+  McpStatusResponse,
   PermissionAnswerChoice,
   PermissionChangeResult,
   PermissionChoice,
@@ -1727,6 +1735,69 @@ export function createClientApi() {
         body: JSON.stringify(body),
       });
       return parseJson<{ ok: true; permissions?: PermissionChangeResult }>(res);
+    },
+
+    // ── MCP server ──────────────────────────────────────────────────────────────
+
+    async getMcp(): Promise<McpStatusResponse> {
+      const res = await apiFetch(`${baseUrl()}/mcp`);
+      return parseJson<McpStatusResponse>(res);
+    },
+
+    async enableMcp(body: McpEnableBody): Promise<McpStatus> {
+      const res = await apiFetch(`${baseUrl()}/mcp/enable`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      return parseJson<McpStatus>(res);
+    },
+
+    async disableMcp(): Promise<McpStatus> {
+      const res = await apiFetch(`${baseUrl()}/mcp/disable`, { method: "POST" });
+      return parseJson<McpStatus>(res);
+    },
+
+    async retryMcp(body: McpRetryBody = {}): Promise<McpStatus> {
+      const res = await apiFetch(`${baseUrl()}/mcp/retry`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      return parseJson<McpStatus>(res);
+    },
+
+    async mcpSignIn(): Promise<McpSignInResult> {
+      const res = await apiFetch(`${baseUrl()}/mcp/sign-in`, { method: "POST" });
+      return parseJson<McpSignInResult>(res);
+    },
+
+    async createMcpConnectCode(access: McpAccess): Promise<McpConnectCode> {
+      const res = await apiFetch(`${baseUrl()}/mcp/connect-code`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ access } satisfies McpAccessBody),
+      });
+      return parseJson<McpConnectCode>(res);
+    },
+
+    async cancelMcpConnectCode(): Promise<McpStatus> {
+      const res = await apiFetch(`${baseUrl()}/mcp/connect-code`, { method: "DELETE" });
+      return parseJson<McpStatus>(res);
+    },
+
+    async setMcpAccess(clientId: string, access: McpAccess): Promise<McpStatus> {
+      const res = await apiFetch(`${baseUrl()}/mcp/apps/${encodeURIComponent(clientId)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ access } satisfies McpAccessBody),
+      });
+      return parseJson<McpStatus>(res);
+    },
+
+    async removeMcpApp(clientId: string): Promise<McpStatus> {
+      const res = await apiFetch(`${baseUrl()}/mcp/apps/${encodeURIComponent(clientId)}`, { method: "DELETE" });
+      return parseJson<McpStatus>(res);
     },
 
     // ── Harness limits ──────────────────────────────────────────────────────────

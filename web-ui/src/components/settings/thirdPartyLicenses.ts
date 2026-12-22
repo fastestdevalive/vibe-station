@@ -19,6 +19,12 @@ export const THIRD_PARTY_LICENSES: ThirdPartyLicense[] = [
     url: "https://github.com/agentclientprotocol/codex-acp",
   },
   {
+    name: "vst-tsnet (Tailscale tsnet)",
+    role: "Gives the MCP server its own Tailscale address, shipped beside vst",
+    license: "BSD-3-Clause",
+    url: "https://github.com/tailscale/tailscale",
+  },
+  {
     name: "Geist",
     role: "UI typeface, self-hosted via @fontsource/geist",
     license: "OFL-1.1",

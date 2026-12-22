@@ -13,8 +13,14 @@ import {
 } from "lucide-react";
 import type { ApiInstance } from "@/api";
 import { ApiError } from "@/api/errors";
-import type { PendingPermission, PermissionAnswerChoice, ToolKind } from "@/api/types";
+import type {
+  McpHostKind,
+  PendingPermission,
+  PermissionAnswerChoice,
+  ToolKind,
+} from "@/api/types";
 import { StatusDot } from "@/components/layout/StatusDot";
+import { appDisplayName } from "@/components/mcp/mcpLabels";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { usePermissionsStore } from "@/store/permissionsStore";
 import {
@@ -29,6 +35,9 @@ export interface ApprovalCardProps {
   api: Pick<ApiInstance, "answerSessionPermission">;
   sessionId: string;
   pending: PendingPermission[];
+  /** The connected MCP app that started this agent, if one did. */
+  startedBy?: string;
+  startedByHost?: McpHostKind;
 }
 
 function KindIcon({ kind }: { kind: ToolKind | null }) {
@@ -70,8 +79,13 @@ export function ApprovalCard({
   api,
   sessionId,
   pending,
+  startedBy,
+  startedByHost,
 }: ApprovalCardProps) {
   const isMobile = useIsMobile();
+  // An app can call itself anything, so it is quoted unless the daemon recorded it as a recognised
+  // one when it started the agent.
+  const starterKind = startedByHost ?? "unknown";
   const [index, setIndex] = useState(0);
   const [inFlight, setInFlight] = useState<PermissionAnswerChoice | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -193,6 +207,7 @@ export function ApprovalCard({
         ) : null}
       </div>
 
+      {startedBy ? <div className="perm-card__sub">Started by {appDisplayName(startedBy, starterKind)}</div> : null}
       {subline ? <div className="perm-card__sub">{subline}</div> : null}
 
       {current.kind !== "switch_mode" && current.preview ? (
