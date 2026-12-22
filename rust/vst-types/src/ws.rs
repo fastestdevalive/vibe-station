@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::domain::{Channel, LifecycleState, NormalizedEvent, PrStatus, SessionMeta};
 use crate::limits::LimitsSnapshot;
+use crate::rest::mcp::McpStatus;
 use crate::rest::settings::{FileScrollMap, MarkdownStyle};
 use crate::rest::update::UpdateStatus;
 
@@ -585,6 +586,8 @@ pub enum ServerMessage {
     Pong,
     #[serde(rename = "system:error")]
     SystemError { message: String },
+    #[serde(rename = "mcp:changed", rename_all = "camelCase")]
+    McpChanged { status: Box<McpStatus> },
 }
 
 /// `session:error` reason classification.

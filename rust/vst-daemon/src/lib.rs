@@ -25,6 +25,7 @@ pub mod env_setup;
 pub mod identity_routes;
 pub mod limits_wiring;
 pub mod lock;
+pub mod mcp;
 pub mod media_routes;
 pub mod network;
 pub mod origin_policy;

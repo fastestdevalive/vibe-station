@@ -209,6 +209,16 @@ jobs:
       - name: Build codex-acp adapter (pinned Rust port)
         run: bash scripts/build-rust-acp.sh codex --target ${{ matrix.target }}
 
+      # ── Go (vst-tsnet, the Tailscale Funnel helper; version from its go.mod) ─
+      - name: Setup Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: tsnet-helper/go.mod
+          cache: false
+
+      - name: Build vst-tsnet (Tailscale Funnel helper)
+        run: bash scripts/build-tsnet.sh ${{ matrix.target }}
+
       # ── Build merged vst binary ───────────────────────────────────────────
       - name: Build merged vst release binary
         run: |
@@ -284,6 +294,11 @@ jobs:
           (cat /tmp/acp-init.json; sleep 8) | docker run --rm -i -v "$(pwd)/$CODEX:/bin/codex-acp:ro" -v "$(pwd)/scripts/fake-codex-app-server.sh:/bin/fake-codex:ro" -e CODEX_PATH=/bin/fake-codex -e HOME=/tmp alpine:latest timeout 12 /bin/codex-acp > /tmp/codex-init.out || true
           grep -q '"protocolVersion"' /tmp/codex-init.out || { echo "codex-acp did not answer initialize"; cat /tmp/codex-init.out; exit 1; }
 
+          echo "==> Verifying vst-tsnet runs inside Alpine (static)..."
+          TSNET="tsnet-helper/dist/${{ matrix.target }}/vst-tsnet"
+          OUTPUT=$(docker run --rm -v "$(pwd)/$TSNET:/bin/vst-tsnet:ro" alpine:latest /bin/vst-tsnet --version)
+          test "$OUTPUT" = "${{ steps.ver.outputs.version }}"
+
           echo "==> Booting the actual daemon inside Alpine and hitting /health..."
           docker run --rm -d --name vst-alpine-boot-check \
             -v "$(pwd)/$BIN:/bin/vst:ro" \
@@ -332,11 +347,12 @@ jobs:
           mkdir -p "$DIST_DIR"
 
           ASSET="vst-${{ matrix.target }}.tar.gz"
-          # vst + claude-acp + codex-acp (see scripts/package-cli-tarball.sh)
+          # vst + claude-acp + codex-acp + vst-tsnet (see scripts/package-cli-tarball.sh)
           bash scripts/package-cli-tarball.sh \
             "$BIN_DIR/vst" \
             "rust/target/rust-acp/claude/${{ matrix.target }}/claude-acp" \
             "rust/target/rust-acp/codex/${{ matrix.target }}/codex-acp" \
+            "tsnet-helper/dist/${{ matrix.target }}/vst-tsnet" \
             "$DIST_DIR/$ASSET"
 
           cd "$DIST_DIR"
@@ -364,7 +380,8 @@ jobs:
           bash scripts/macos-pack-unsigned.sh cli dist-unsigned-cli \
             "rust/target/${{ matrix.target }}/release/vst" \
             "rust/target/rust-acp/claude/${{ matrix.target }}/claude-acp" \
-            "rust/target/rust-acp/codex/${{ matrix.target }}/codex-acp"
+            "rust/target/rust-acp/codex/${{ matrix.target }}/codex-acp" \
+            "tsnet-helper/dist/${{ matrix.target }}/vst-tsnet"
 
       - name: Upload unsigned CLI data (macOS)
         if: runner.os == 'macOS'
@@ -454,6 +471,13 @@ jobs:
         with:
           toolchain: stable
           targets: ${{ matrix.target }}
+
+      # ── Go (vst-tsnet, the Tailscale Funnel helper; version from its go.mod) ─
+      - name: Setup Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: tsnet-helper/go.mod
+          cache: false
 
       # ── Linux system dependencies ─────────────────────────────────────────
       - name: Install Linux system dependencies
@@ -626,7 +650,8 @@ jobs:
       # install.sh and the daemon do not rely on one. See docs/UPDATE.md "Verification".
       # The pinned Rust ACP prebuilts arrive without our signature, so they are
       # re-signed like vst itself; notarization rejects any Mach-O in the
-      # submission not signed with our identity. All three: hardened runtime, no entitlements.
+      # submission not signed with our identity (vst-tsnet, built by us, likewise).
+      # All four: hardened runtime, no entitlements.
       - name: Sign macOS CLI binaries
         if: steps.apple.outputs.enabled == 'true'
         env:
@@ -634,8 +659,8 @@ jobs:
         run: |
           set -euo pipefail
           W="$RUNNER_TEMP/work/cli"
-          bash scripts/macos-ci-sign.sh sign "$W/vst" "$W/claude-acp" "$W/codex-acp"
-          bash scripts/macos-verify-signed.sh binary "$W/vst" "$W/claude-acp" "$W/codex-acp"
+          bash scripts/macos-ci-sign.sh sign "$W/vst" "$W/claude-acp" "$W/codex-acp" "$W/vst-tsnet"
+          bash scripts/macos-verify-signed.sh binary "$W/vst" "$W/claude-acp" "$W/codex-acp" "$W/vst-tsnet"
 
       - name: Notarize macOS CLI binaries
         if: steps.apple.outputs.enabled == 'true'
@@ -647,7 +672,7 @@ jobs:
         run: |
           set -euo pipefail
           W="$RUNNER_TEMP/work/cli"
-          bash scripts/macos-ci-sign.sh notarize "$W/vst" "$W/claude-acp" "$W/codex-acp"
+          bash scripts/macos-ci-sign.sh notarize "$W/vst" "$W/claude-acp" "$W/codex-acp" "$W/vst-tsnet"
 
       - name: Package CLI archive and generate sha256
         run: |
@@ -655,7 +680,7 @@ jobs:
           W="$RUNNER_TEMP/work/cli"
           ASSET="vst-${{ matrix.target }}.tar.gz"
           mkdir -p dist-cli
-          bash scripts/package-cli-tarball.sh "$W/vst" "$W/claude-acp" "$W/codex-acp" "dist-cli/$ASSET"
+          bash scripts/package-cli-tarball.sh "$W/vst" "$W/claude-acp" "$W/codex-acp" "$W/vst-tsnet" "dist-cli/$ASSET"
           shasum -a 256 "dist-cli/$ASSET" | cut -d' ' -f1 > "dist-cli/$ASSET.sha256"
           cat "dist-cli/$ASSET.sha256"
 
@@ -803,10 +828,11 @@ jobs:
           D="$RUNNER_TEMP/cli"
           [ "$(cat "$D/vst-aarch64-apple-darwin.tar.gz.sha256")" = "$(shasum -a 256 "$D/vst-aarch64-apple-darwin.tar.gz" | cut -d' ' -f1)" ]
           mkdir "$D/x" && tar -xzf "$D/vst-aarch64-apple-darwin.tar.gz" -C "$D/x"
-          BIN="$D/x/vst"; CLAUDE="$D/x/claude-acp"; CODEX="$D/x/codex-acp"
-          test -x "$BIN" && test -x "$CLAUDE" && test -x "$CODEX"
+          BIN="$D/x/vst"; CLAUDE="$D/x/claude-acp"; CODEX="$D/x/codex-acp"; TSNET="$D/x/vst-tsnet"
+          test -x "$BIN" && test -x "$CLAUDE" && test -x "$CODEX" && test -x "$TSNET"
           TAG="$(bash scripts/resolve-release-tag.sh)"
           test "$("$BIN" --version)" = "${TAG#v}"
+          test "$("$TSNET" --version)" = "${TAG#v}"
           printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{}}}' > "$D/acp-init.json"
           # macOS has no `timeout`: let the server end on stdin EOF after the reply.
           (cat "$D/acp-init.json"; sleep 8) | "$CLAUDE" > "$D/acp-init.out" || true

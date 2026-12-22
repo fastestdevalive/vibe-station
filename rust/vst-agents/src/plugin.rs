@@ -328,6 +328,10 @@ pub struct AcpBackgroundedTerminal {
     pub ran: fn(&str, &[String], &str) -> bool,
 }
 
+/// Shell (`!`), slash command (`/`) and omp's Python prompt (`$`). Also what a
+/// harness that can't be determined is held to.
+pub const DEFAULT_COMMAND_PREFIXES: &[char] = &['!', '/', '$'];
+
 /// The agent-plugin extension point (`AgentPlugin` in `spawn.ts`).
 ///
 /// Implementations are stateless singletons; `resolve_plugin` returns a fresh
@@ -635,6 +639,13 @@ pub trait AgentPlugin: Send + Sync {
     /// is `04b`'s territory.
     fn supports_acp(&self) -> bool {
         false
+    }
+
+    /// Leading characters this CLI runs as a command instead of sending to the
+    /// model. A remote app without Full control can't start a message with one,
+    /// so a CLI that adds its own must override this.
+    fn command_prefixes(&self) -> &'static [char] {
+        DEFAULT_COMMAND_PREFIXES
     }
 
     /// Whether this harness can prompt the human for approval on `channel`.

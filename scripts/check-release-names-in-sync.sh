@@ -40,7 +40,7 @@ done
 # 2. Binaries: package-cli-tarball.sh == install.sh ALLOWED_BINS, and all are in KNOWN_NAMES.
 packed="$(sed -n 's/^COPYFILE_DISABLE=1 tar .* vst \(.*\)$/vst \1/p' "$PACK" | tr ' ' '\n' | grep . | sort -u)"
 allowed="$(sed -n 's/^ALLOWED_BINS="\(.*\)"$/\1/p' "$INSTALL" | head -n1 | tr ' ' '\n' | grep . | sort -u)"
-known="$(grep -E 'KNOWN_NAMES:' "$REPLACE" | grep -oE '"[a-z-]+"' | tr -d '"' | sort -u)"
+known="$(sed -n '/KNOWN_NAMES:/,/\];/p' "$REPLACE" | grep -oE '"[a-z-]+"' | tr -d '"' | sort -u)"
 [ -n "$packed" ] && [ -n "$allowed" ] && [ -n "$known" ] || bad "could not extract binary lists (packed='$packed' allowed='$allowed' known='$known')"
 [ "$packed" = "$allowed" ] || bad "tarball contents ($(echo $packed)) differ from install.sh ALLOWED_BINS ($(echo $allowed))"
 for b in $packed; do

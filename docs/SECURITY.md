@@ -34,6 +34,18 @@ Formats: [Authentication](AUTH.md#client-identity).
 - "One driver per device", take-over and "agents may stop only devices they started" (`docs/DEVICES.md`) stop agents and the user tripping over each other. They are **not** a security boundary.
 - An agent with a shell can call `adb`, `xcrun simctl` or `idb` directly, or send requests without `x-vst-session` and be treated as the user. The skill tells agents to use `vst device`; nothing enforces it.
 
+## MCP server
+
+An app you connect can drive agents from outside this computer. See [MCP server](MCP.md) for levels and routes.
+
+| Statement | Detail |
+|---|---|
+| "Agents ask" is not a sandbox | Agents on Ask read files without asking, so an app can have an agent read anything you can and report it back |
+| Daemon tokens are redacted from tool results | A safety net only: it does not catch an encoded or split token, or other secrets |
+| A local agent could approve an app | Approval refuses the CLI token and agent calls, but a process running as you can read the desktop token in `config.json` (or drop the header, above) and approve |
+| The CLI and desktop tokens only work on this computer | Refused through a tunnel, a proxy or the network, so a leaked copy is useless elsewhere. See [AUTH](AUTH.md) |
+| The public process is not trusted | The daemon owns OAuth state and checks every call. A compromised `mcp-serve` can still reuse tokens it sees, within their levels |
+
 ## TODO: derive the caller from the process, not the header
 
 Status: not started. Separate effort, not part of agent permissions.

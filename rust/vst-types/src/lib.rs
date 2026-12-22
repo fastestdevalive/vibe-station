@@ -29,6 +29,7 @@ pub mod draft_text;
 pub mod events;
 pub mod limits;
 pub mod machine;
+pub mod mcp_internal;
 pub mod permissions;
 pub mod plan;
 pub mod rest;

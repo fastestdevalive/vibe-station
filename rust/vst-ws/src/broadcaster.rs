@@ -591,6 +591,7 @@ pub fn server_event_to_message(e: ServerEvent) -> ServerMessage {
             rev,
             members,
         },
+        ServerEvent::McpChanged { status } => ServerMessage::McpChanged { status },
     }
 }
 

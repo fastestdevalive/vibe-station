@@ -67,6 +67,8 @@ via tmux (session processes) + SQLite (metadata).
 | `rust/vst-devices` | Devices (Android emulators and USB/Wi-Fi phones, iOS simulators): discovery, boot/stop, scrcpy and idb_companion video + input, shared H.264 streams. Depends only on `vst-types`; `DeviceService` is the one writer of device state. All input to a device goes through one task with per-viewer gesture ownership. Who is driving (free / agent / user) is `control.rs`; rules in `docs/DEVICES.md`; `vst-daemon/src/device_control.rs` maps session events onto it. `VST_FAKE_DEVICES=1` swaps in scripted devices. REST in `vst-daemon/src/device_routes.rs`; video + touch on `GET /ws/device` (`device_ws.rs`), gated like `/ws` and registered cut-only in `WsHub`. Never log typed text or screen bytes. |
 | `rust/vst-fswatch` | The `notify` file watchers, extracted from `vst-ws` (which re-exports them): `FileWatcher` / `IgnoreMatcher` (a pure move) and `PathWatcher`, one bounded watcher per daemon for commented files (200 watched directories, git HEAD/index of linked worktrees; evicted directories' comments read `cant_check`). |
 | `rust/vst-lsp`, `rust/vst-proc`, `rust/vst-ws`, `rust/vst-rpc`, `rust/vst-types` | Language-server integration, process/tmux control, WebSocket plumbing, internal RPC, shared types. |
+| `rust/vst-mcp` | The public MCP/OAuth process (`vst mcp-serve`), supervised by `vst-daemon/src/mcp/`. Depends on `vst-types` only. See [MCP server](MCP.md). |
+| `tsnet-helper/` | `vst-tsnet` (Go): the MCP server's own Tailscale device with Funnel; JSON lines on stdin/stdout. |
 | `rust/vst-cli` | The `vst` CLI binary — full scripting surface, drives the same REST API the UI uses. |
 | `web-ui/` | React 19 + Vite frontend (`@vibestation/web`). Served by the daemon; renders identically in the desktop shell and the browser. |
 | `desktop/` | Tauri v2 shell (`@vibe-station/desktop`). Rust + system webview; supervises the bundled `vst` sidecar (the `vst` binary is the merged CLI+daemon built with `--features vst-daemon/embed-ui`). |
@@ -203,7 +205,7 @@ to refactor it in an unrelated PR.
   `AccountPort` trait from `vst-types`; no library crate depends on `vst-routes`/`vst-daemon`. `vst-wallpapers`
   (deps: `vst-types` only) owns the bundled wallpaper catalog, its bounded fetcher and image cache, and is
   depended on only by `vst-daemon` (`wallpaper_routes.rs`). `vst-machine` (deps: `vst-types` only) is used by
-  `vst-routes` and `vst-daemon`.
+  `vst-routes` and `vst-daemon`. `vst-mcp` (deps: `vst-types` only) is used by `vst-daemon` and `vst-cli`.
 - **One feature, one owner.** A new service/domain gets its own module or crate owning its state,
   scheduling and cache. Don't grow `vst-lifecycle` (already a grab-bag), `vst-agents` or `vst-routes`.
 - **New feature crates stay CLI-agnostic (target):** take per-CLI behaviour by injection (closure/trait

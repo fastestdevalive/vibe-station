@@ -298,6 +298,12 @@ impl SessionRoutes {
         } else {
             None
         };
+        let (started_by, started_by_host) = self
+            .store
+            .mcp_session(&session.id)
+            .await
+            .map_err(|e| PermissionRouteError::Internal(e.to_string()))?
+            .map_or((None, None), |row| (Some(row.client_name), row.host_kind));
         Ok(SessionPermissions {
             session_id: session.id.clone(),
             rev,
@@ -308,6 +314,8 @@ impl SessionRoutes {
             allowed_kinds,
             pending,
             needs_restart,
+            started_by,
+            started_by_host,
         })
     }
 

@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::domain::{LifecycleState, PrStatus};
 use crate::limits::LimitsSnapshot;
+use crate::rest::mcp::McpStatus;
 use crate::rest::settings::{FileScrollMap, MarkdownStyle};
 use crate::rest::update::UpdateStatus;
 
@@ -443,6 +444,10 @@ pub enum ServerEvent {
         rev: i64,
         members: Vec<crate::rest::spaces::SpaceMember>,
     },
+    /// The MCP server's status, apps or pending requests changed (full
+    /// snapshot, replace-not-diff).
+    #[serde(rename = "mcp:changed", rename_all = "camelCase")]
+    McpChanged { status: Box<McpStatus> },
 }
 
 impl ServerEvent {

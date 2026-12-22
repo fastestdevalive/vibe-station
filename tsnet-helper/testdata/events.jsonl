@@ -1,0 +1,9 @@
+{"type":"state","state":"starting"}
+{"type":"needs_login","url":"https://login.tailscale.com/a/0000000000000","expired":false}
+{"type":"running","dnsName":"studio-mac-mcp.tail4c2e.ts.net"}
+{"type":"needs_login","url":"https://login.tailscale.com/a/1111111111111","expired":true}
+{"type":"error","code":"funnel_not_allowed","message":"Funnel is not enabled for this device.","adminUrl":"https://login.tailscale.com/admin/acls/file"}
+{"type":"error","code":"https_not_enabled","message":"HTTPS certificates are not enabled for this tailnet.","adminUrl":"https://login.tailscale.com/admin/dns"}
+{"type":"error","code":"needs_machine_auth","message":"This device is waiting for approval.","adminUrl":"https://login.tailscale.com/admin/machines"}
+{"type":"error","code":"listen_failed","message":"listen tcp :443: address already in use"}
+{"type":"error","code":"internal","message":"tsnet failed to start."}

@@ -16,11 +16,18 @@ use super::install_err;
 /// restores. Never remove a name (old installs must stay recognised and rolled
 /// back); add a new binary here when the archive starts shipping it.
 ///
-/// Today's tarball is `vst` + `claude-acp` + `codex-acp`
-/// (`scripts/package-cli-tarball.sh`). Legacy: `agy-acp` shipped in older releases
+/// Today's tarball is `vst` + `claude-acp` + `codex-acp` + `vst-tsnet` (the
+/// Tailscale Funnel helper; `scripts/package-cli-tarball.sh`). Legacy: `agy-acp` shipped in older releases
 /// (agy Rich Chat now speaks the user's own `agy acp`, so no adapter ships) and
 /// `vst-agy` was an older adapter name.
-pub(crate) const KNOWN_NAMES: [&str; 5] = ["agy-acp", "claude-acp", "codex-acp", "vst", "vst-agy"];
+pub(crate) const KNOWN_NAMES: [&str; 6] = [
+    "agy-acp",
+    "claude-acp",
+    "codex-acp",
+    "vst",
+    "vst-agy",
+    "vst-tsnet",
+];
 const SMOKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 fn dot(name: &str, suffix: &str) -> String {
@@ -264,7 +271,7 @@ mod tests {
         for n in ["vst", "claude-acp"] {
             script(&live.join(n), "1.0.0");
         }
-        let files: Vec<PathBuf> = ["vst", "claude-acp", "codex-acp"]
+        let files: Vec<PathBuf> = ["vst", "claude-acp", "codex-acp", "vst-tsnet"]
             .iter()
             .map(|n| {
                 let p = new.join(n);
@@ -291,7 +298,7 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        assert_eq!(order, ["claude-acp", "codex-acp", "vst"]);
+        assert_eq!(order, ["claude-acp", "codex-acp", "vst-tsnet", "vst"]);
         assert_eq!(done, order);
         assert!(read(&live.join("vst")).contains("2.0.0"));
         assert!(read(&live.join(".vst.prev")).contains("1.0.0"));

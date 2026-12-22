@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Pack UNSIGNED macOS build output as plain data for the sign-macos job.
 #
-#   macos-pack-unsigned.sh cli     <out-dir> <vst> <claude-acp> <codex-acp>
+#   macos-pack-unsigned.sh cli     <out-dir> <vst> <claude-acp> <codex-acp> <vst-tsnet>
 #   macos-pack-unsigned.sh desktop <out-dir> <App.app> <app.dmg>
 #
 # Runs in the build jobs (which run third-party dependency code and hold no secrets). Writes
@@ -19,12 +19,12 @@ mkdir -p "$out"
 [ -z "$(ls -A "$out")" ] || die "$out is not empty"
 case "$kind" in
   cli)
-    [ $# -eq 3 ] || die "usage: $0 cli <out-dir> <vst> <claude-acp> <codex-acp>"
+    [ $# -eq 4 ] || die "usage: $0 cli <out-dir> <vst> <claude-acp> <codex-acp> <vst-tsnet>"
     stage="$(mktemp -d)"; trap 'rm -rf "$stage"' EXIT
     for f in "$@"; do [ -f "$f" ] && [ ! -L "$f" ] || die "not a regular file: $f"; done
-    cp "$1" "$stage/vst"; cp "$2" "$stage/claude-acp"; cp "$3" "$stage/codex-acp"
-    chmod 755 "$stage"/vst "$stage"/claude-acp "$stage"/codex-acp
-    COPYFILE_DISABLE=1 tar -cf "$out/unsigned-cli.tar" -C "$stage" vst claude-acp codex-acp
+    cp "$1" "$stage/vst"; cp "$2" "$stage/claude-acp"; cp "$3" "$stage/codex-acp"; cp "$4" "$stage/vst-tsnet"
+    chmod 755 "$stage"/vst "$stage"/claude-acp "$stage"/codex-acp "$stage"/vst-tsnet
+    COPYFILE_DISABLE=1 tar -cf "$out/unsigned-cli.tar" -C "$stage" vst claude-acp codex-acp vst-tsnet
     files="unsigned-cli.tar"
     ;;
   desktop)

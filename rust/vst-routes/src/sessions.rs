@@ -36,6 +36,8 @@
 //! can wire them to axum. Wire shapes come exclusively from `vst-types::rest`
 //! (07a defines no new `Serialize`/`Deserialize` types).
 
+pub mod mcp_gate;
+
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -4247,6 +4249,12 @@ impl SessionRoutes {
         ))
     }
 
+    /// Whether this Terminal session's process is alive, whatever its
+    /// lifecycle says: `resume_session` leaves a live one alone.
+    pub fn has_live_process(&self, session: &SessionRecord) -> bool {
+        self.live.is_running(session, &self.tmux)
+    }
+
     /// The agent-or-terminal spawn branch of `resume_session`. Returns
     /// `(restored_from_history, newly_captured_chat_id)`.
     async fn resume_spawn(
@@ -5263,6 +5271,11 @@ impl SessionRoutes {
         new_session.pinned_at = carried.clone();
 
         let _ = self.store.clear_allowed_kinds(&old_id).await;
+
+        // "Started by <app>" follows the agent to its replacement.
+        if let Err(e) = self.store.copy_mcp_session(&old_id, &new_id).await {
+            tracing::warn!(session_id = %new_id, error = %e, "couldn't carry the app that started the agent");
+        }
 
         self.live.subagent_notify.forget_subagent_notify(&old_id);
 

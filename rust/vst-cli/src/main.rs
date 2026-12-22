@@ -15,9 +15,18 @@ fn unknown_browser_command(command: &str) -> ! {
 }
 
 #[tokio::main]
-async fn main() {
+async fn main() -> std::process::ExitCode {
     let raw_args: Vec<String> = std::env::args().collect();
     let entry = vst_cli::dispatch::resolve_entry_mode(&raw_args[0], &raw_args[1..]);
+    if entry == vst_cli::dispatch::EntryMode::McpServe {
+        // No `init_tracing`: it logs to stdout, which carries `ChildEvent` lines.
+        return vst_mcp::run_serve(&raw_args[2..]).await;
+    }
+    run(entry).await;
+    std::process::ExitCode::SUCCESS
+}
+
+async fn run(entry: vst_cli::dispatch::EntryMode) {
     if entry == vst_cli::dispatch::EntryMode::Daemon {
         vst_daemon::init_tracing();
         if let Err(e) = vst_daemon::run_daemon(vst_daemon::DaemonOptions::default()).await {

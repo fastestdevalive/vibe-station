@@ -175,6 +175,8 @@ if command -v ruby >/dev/null 2>&1; then
   mut step_if_always_outside_cleanup release.yml $'      - name: Build manifest\n' $'      - name: Build manifest\n        if: always()\n'
   mut validate_step_body_altered release.yml $'          tag="${INPUT_TAG:-${REF#refs/tags/}}"\n          printf' $'          tag="${INPUT_TAG:-${REF#refs/tags/}}"; true\n          printf'
   mut persist_credentials_rust_ci rust-ci.yml $'        with:\n          persist-credentials: false' $'        with:\n          fetch-depth: 1'
+  mut setup_go_cache_on release.yml '          cache: false' '          cache: true'
+  mut setup_go_cache_default release.yml $'          cache: false\n' ''
   mut no_permissions_desktop desktop-build.yml $'permissions:\n  contents: read\n' $'permissions:\n  contents: write\n'
   mut write_in_dep_job desktop-build.yml $'    timeout-minutes: 90\n' $'    timeout-minutes: 90\n    permissions:\n      contents: write\n'
 fi
@@ -182,8 +184,8 @@ fi
 # ── helper scripts, exercised for real (portable: bash 3.2 / BSD userland ok)
 T="$(mktemp -d)"; trap 'rm -f "$VL"; rm -rf "$MW" "$T"' EXIT
 PACK="$ROOT/scripts/macos-pack-unsigned.sh"; UNPACK="$ROOT/scripts/macos-unpack-unsigned.sh"
-printf a >"$T/vst"; printf b >"$T/c1"; printf c >"$T/c2"; chmod +x "$T/vst" "$T/c1" "$T/c2"
-check pack_unpack_cli_roundtrip bash -c "bash '$PACK' cli '$T/p1' '$T/vst' '$T/c1' '$T/c2' && bash '$UNPACK' cli '$T/p1' '$T/u1' && [ -x '$T/u1/vst' ] && [ -x '$T/u1/codex-acp' ]"
+printf a >"$T/vst"; printf b >"$T/c1"; printf c >"$T/c2"; printf d >"$T/c3"; chmod +x "$T/vst" "$T/c1" "$T/c2" "$T/c3"
+check pack_unpack_cli_roundtrip bash -c "bash '$PACK' cli '$T/p1' '$T/vst' '$T/c1' '$T/c2' '$T/c3' && bash '$UNPACK' cli '$T/p1' '$T/u1' && [ -x '$T/u1/vst' ] && [ -x '$T/u1/codex-acp' ] && [ -x '$T/u1/vst-tsnet' ]"
 mkdir -p "$T/X.app/Contents/MacOS"; echo z >"$T/X.app/Contents/MacOS/x"; echo d >"$T/a.dmg"
 check pack_unpack_desktop_roundtrip bash -c "bash '$PACK' desktop '$T/p2' '$T/X.app' '$T/a.dmg' && bash '$UNPACK' desktop '$T/p2' '$T/u2' && [ -d '$T/u2/app/X.app/Contents' ] && [ -f '$T/u2/unsigned.dmg' ]"
 cp -R "$T/p1" "$T/p1x"; echo junk >"$T/p1x/extra"
@@ -222,8 +224,8 @@ mkapp s5; ln "$T/s5/H.app/Contents/MacOS/h" "$T/s5/H.app/Contents/MacOS/h2"; des
 check_not unpack_rejects_hardlink_member bash "$UNPACK" desktop "$T/ds5" "$T/us5"
 mkapp s6; chmod 6777 "$T/s6/H.app/Contents/MacOS/h"; desk ds6 "$T/s6"
 check unpack_masks_setuid_and_group_world_write bash -c "bash '$UNPACK' desktop '$T/ds6' '$T/us6' && [ -z \"\$(find '$T/us6' \\( -perm -4000 -o -perm -2000 -o -perm -0020 -o -perm -0002 \\) -print -quit)\" ]"
-mkdir -p "$T/ch"; printf a >"$T/ch/vst"; ln "$T/ch/vst" "$T/ch/claude-acp"; printf c >"$T/ch/codex-acp"
-mkdir -p "$T/pc2"; ( cd "$T/ch" && tar -cf "$T/pc2/unsigned-cli.tar" vst claude-acp codex-acp ); ( cd "$T/pc2" && shaline unsigned-cli.tar >MANIFEST.sha256 )
+mkdir -p "$T/ch"; printf a >"$T/ch/vst"; ln "$T/ch/vst" "$T/ch/claude-acp"; printf c >"$T/ch/codex-acp"; printf d >"$T/ch/vst-tsnet"
+mkdir -p "$T/pc2"; ( cd "$T/ch" && tar -cf "$T/pc2/unsigned-cli.tar" vst claude-acp codex-acp vst-tsnet ); ( cd "$T/pc2" && shaline unsigned-cli.tar >MANIFEST.sha256 )
 check_not unpack_rejects_cli_hardlink_member bash "$UNPACK" cli "$T/pc2" "$T/uc2"
 
 # macos-repack-dmg.sh / macos-dmg-layout.sh: exactly one .app, nothing executable outside it (macOS only)

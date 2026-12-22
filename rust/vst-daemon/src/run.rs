@@ -297,18 +297,13 @@ impl BackgroundBoot {
 }
 
 /// Cloudflared sweep + restore (one task, one tunnel-lock hold — see
-/// `cloudflared::restore_on_boot`). `tunnel_port` = daemon_port + 1, overridable
-/// via `VST_TUNNEL_PORT` (same as mobile_auth.rs).
+/// `cloudflared::restore_on_boot`).
 async fn cloudflared_boot_task(
     guard: cloudflared::BootRestoreGuard,
     port: u16,
     store: StoreHandle,
 ) {
-    let tunnel_port: u16 = std::env::var("VST_TUNNEL_PORT")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or_else(|| port.saturating_add(1));
-    cloudflared::restore_on_boot(guard, tunnel_port, &store).await;
+    cloudflared::restore_on_boot(guard, cloudflared::tunnel_port(port), &store).await;
 }
 
 /// Initialize the user skill catalog from persisted settings so it is
@@ -601,6 +596,10 @@ pub async fn run_daemon(_opts: DaemonOptions) -> Result<()> {
         update: update_service.clone(),
     });
     state.install_accounts(accounts.clone());
+    // After `install_accounts` (the MCP route copies must carry the registry)
+    // and before `router_from_state` (which mounts its internal routes).
+    let mcp = crate::mcp::McpHandle::new(crate::mcp::McpDeps::from_state(&state, boot_exe.clone()));
+    state.mcp = Some(mcp.clone());
     // Probes the host in the background; the cached identity serves meanwhile.
     state.machine.spawn_detection();
     // Draft text follows session and Vibe deletion (no FK): subscribe before
@@ -766,6 +765,8 @@ pub async fn run_daemon(_opts: DaemonOptions) -> Result<()> {
         port,
     };
 
+    let mcp_for_shutdown = mcp.clone();
+
     // Register SIGINT + SIGTERM + the API-triggered stop signal + restart signal.
     // `lock_file` moves into this task — it MUST stay alive until cleanup releases it
     // here, not before.
@@ -827,6 +828,8 @@ pub async fn run_daemon(_opts: DaemonOptions) -> Result<()> {
         // Kill cloudflared but preserve `enabled` flag so restore_on_boot
         // can re-launch it on next restart (Decision 3 / tunnel-persistence).
         let _ = cloudflared::shutdown_kill(&store_for_shutdown).await;
+        // Stop the MCP server's children; its `enabled` flag stays.
+        mcp_for_shutdown.service.shutdown().await;
         release_lock(lock_file).await;
 
         if is_restart {
@@ -862,6 +865,7 @@ pub async fn run_daemon(_opts: DaemonOptions) -> Result<()> {
     let tunnel_guard = cloudflared::lock_for_boot_restore().await;
     background_boot.spawn(cloudflared_boot_task(tunnel_guard, port, store.clone()));
     background_boot.spawn(tailscale_drift_check_task(port));
+    background_boot.spawn(async move { mcp.service.start_on_boot().await });
     background_boot.spawn(update_service.clone().run_background());
     background_boot.spawn(skill_catalog_boot_task(
         config_path.clone(),

@@ -18,6 +18,8 @@
 #      desktop/src-tauri/binaries/claude-acp-<triple>
 #   6. Build the codex-acp adapter (pinned Rust port) →
 #      desktop/src-tauri/binaries/codex-acp-<triple>
+#   7. Build the Tailscale Funnel helper (build-tsnet.sh; needs go or docker) →
+#      desktop/src-tauri/binaries/vst-tsnet-<triple>
 #
 # Tauri resolves externalBin entries by appending the host triple, so the
 # triple suffix in the filename MUST match exactly what rustc reports.
@@ -153,6 +155,17 @@ DEST_CODEX_ACP="$BINARIES_DIR/codex-acp-$TRIPLE$EXE_SUFFIX"
 cp "$SRC_CODEX_ACP" "$DEST_CODEX_ACP"
 chmod +x "$DEST_CODEX_ACP"
 echo "    $(du -h "$DEST_CODEX_ACP" | cut -f1)  $DEST_CODEX_ACP"
+
+# ── Step 7: build the Tailscale Funnel helper (MCP's default address option) ─
+# Fails the build if it can't be produced: a bundle without it can't ship.
+
+echo ""
+echo "==> Building vst-tsnet (Tailscale Funnel helper)..."
+SRC_TSNET="$(bash "$SCRIPT_DIR/build-tsnet.sh" host)"
+DEST_TSNET="$BINARIES_DIR/vst-tsnet-$TRIPLE$EXE_SUFFIX"
+cp "$SRC_TSNET" "$DEST_TSNET"
+chmod +x "$DEST_TSNET"
+echo "    $(du -h "$DEST_TSNET" | cut -f1)  $DEST_TSNET"
 
 echo ""
 echo "==> prep-sidecar done!"

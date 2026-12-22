@@ -116,14 +116,14 @@ async fn auth_middleware_rejects_tampered_bearer_token() {
 }
 
 #[tokio::test]
-async fn auth_middleware_allows_valid_cli_token() {
+async fn auth_middleware_allows_a_phone_token_through_a_tunnel() {
     let tmp = tempdir().unwrap();
     let auth_state = AuthState::new("super-secret-token", 0);
-    let valid_token = mint_token(TokenScope::Cli, &auth_state, None);
+    let valid_token = mint_token(TokenScope::Mobile, &auth_state, None);
     let router = build_app(make_opts(tmp.path(), Some(auth_state), false));
 
     let resp = router
-        .oneshot(remote_get_with_auth("/sessions", &valid_token))
+        .oneshot(remote_get_with_auth("/api/sessions", &valid_token))
         .await
         .unwrap();
 
@@ -468,7 +468,6 @@ async fn daemon_stop_and_continue_mint_allow_a_cli_scoped_token() {
     let stop_req = Request::builder()
         .uri("/api/daemon/stop")
         .method("POST")
-        .header("cf-connecting-ip", "1.2.3.4")
         .header("authorization", format!("Bearer {cli_token}"))
         .body(axum::body::Body::empty())
         .unwrap();
@@ -850,7 +849,7 @@ async fn network_put_with_cookie_without_csrf_is_forbidden() {
 async fn network_routes_refuse_a_remote_caller() {
     let tmp = tempdir().unwrap();
     let auth_state = AuthState::new("super-secret-token", 0);
-    let token = mint_token(TokenScope::Cli, &auth_state, None);
+    let token = mint_token(TokenScope::Mobile, &auth_state, None);
     let router = build_app(make_opts(tmp.path(), Some(auth_state), false));
 
     // GET from a `cf-connecting-ip` (tunnel/phone) caller → 403.
@@ -1129,10 +1128,16 @@ async fn no_auth_rest_refuses_foreign_websites_but_not_known_hosts() {
 }
 
 #[tokio::test]
-async fn tauri_token_is_refused_off_machine_but_works_on_loopback() {
+async fn local_tokens_are_refused_off_machine_but_work_on_loopback() {
+    for scope in [TokenScope::Tauri, TokenScope::Cli] {
+        assert_local_only(scope).await;
+    }
+}
+
+async fn assert_local_only(scope: TokenScope) {
     let tmp = tempdir().unwrap();
     let auth_state = AuthState::new("super-secret-token", 0);
-    let token = mint_token(TokenScope::Tauri, &auth_state, None);
+    let token = mint_token(scope, &auth_state, None);
     let router = build_app(make_opts(tmp.path(), Some(auth_state), false));
 
     // Tunnel header, forwarded-for header, and a non-loopback peer are all refused.

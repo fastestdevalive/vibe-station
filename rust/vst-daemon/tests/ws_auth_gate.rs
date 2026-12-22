@@ -341,11 +341,17 @@ async fn no_auth_sandbox_still_refuses_foreign_websites_on_ws() {
 }
 
 #[tokio::test]
-async fn tauri_token_through_a_tunnel_is_closed_with_4401() {
+async fn local_tokens_through_a_tunnel_are_closed_with_4401() {
+    for scope in [TokenScope::Tauri, TokenScope::Cli] {
+        assert_tunnel_closed(scope).await;
+    }
+}
+
+async fn assert_tunnel_closed(scope: TokenScope) {
     let tmp = tempfile::tempdir().unwrap();
     let auth_state = AuthState::new("super-secret-token", 0);
     let base = serve(tmp.path(), auth_state.clone()).await;
-    let token = mint_token(TokenScope::Tauri, &auth_state, None);
+    let token = mint_token(scope, &auth_state, None);
 
     // `connect_remote` tags the upgrade with `cf-connecting-ip`.
     let mut ws = connect_remote(&base, &token).await;

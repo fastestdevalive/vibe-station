@@ -18,6 +18,7 @@ vst-types = { workspace = true }
 vst-agents = { workspace = true }
 vst-daemon = { workspace = true }
 vst-lifecycle = { workspace = true }
+vst-mcp = { workspace = true }
 vst-proc = { workspace = true }
 anyhow = { workspace = true }
 tokio = { workspace = true }

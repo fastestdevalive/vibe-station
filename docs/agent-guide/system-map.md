@@ -18,6 +18,10 @@ DraftComposer `POST /api/sessions/:id/start` → direct or worktree pane → ACP
 - [Workspace state and reconnect](views/workspace-state.md) — `ws:open` → session, draft and dashboard-layout snapshots + live patches → pane, dashboard and composer state.
 - [File access and rendering](views/content-access.md) — worktree path, `artifactId` or LSP peek token → gated bytes → file or sandboxed HTML preview.
 
+## Remote control
+
+- [MCP server](../MCP.md) — app request → `mcp-serve` → `/api/internal/mcp/*` → access gate → session services → tool result.
+
 ## Change verification
 
 - [Local checks and CI](views/change-verification.md) — worktree or commit SHA → local gates or a path-filtered GitHub check → result for the tested revision.
