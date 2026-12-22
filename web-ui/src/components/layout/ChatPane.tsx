@@ -994,6 +994,8 @@ export function ChatPane({ api, session, visible, focusOnMount = true, crumb }: 
                 api={api}
                 sessionId={sessionId}
                 pending={sessionPermissions.pending}
+                startedBy={sessionPermissions.startedBy}
+                startedByHost={sessionPermissions.startedByHost}
               />
             ) : null}
             <Composer

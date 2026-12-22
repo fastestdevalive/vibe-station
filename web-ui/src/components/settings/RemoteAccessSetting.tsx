@@ -17,6 +17,7 @@ import type {
 import { ApiError } from "@/api/errors";
 import { ConfirmDialog } from "@/components/dialogs/ConfirmDialog";
 import { DoctorHintBlock } from "@/components/doctor/DoctorHintBlock";
+import { McpSection } from "@/components/mcp/McpSection";
 import { ShellBlock } from "@/components/preview/ShellBlock";
 
 interface RemoteAccessSettingProps {
@@ -1375,6 +1376,15 @@ export function RemoteAccessSetting({ api }: RemoteAccessSettingProps) {
         onCancel={() => setNetworkConfirmOpen(false)}
       />
 
+      <div>
+        <div style={{ fontWeight: "var(--font-weight-semibold)", fontSize: "var(--font-size-base)" }}>
+          Open vibe-station on another device
+        </div>
+        <div style={{ fontSize: "var(--font-size-xs)", color: "var(--fg-muted)" }}>
+          Use the app itself from your phone or another computer.
+        </div>
+      </div>
+
       {/* Two cards side by side */}
       <div style={{ display: "flex", flexWrap: "wrap", gap: "var(--space-3)" }}>
         <SameNetworkCard
@@ -1539,6 +1549,8 @@ export function RemoteAccessSetting({ api }: RemoteAccessSettingProps) {
           )}
         </div>
       </div>
+
+      <McpSection api={api} />
     </div>
   );
 }
