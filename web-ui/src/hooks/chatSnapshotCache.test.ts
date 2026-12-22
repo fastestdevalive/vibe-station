@@ -29,19 +29,27 @@ describe("chatSnapshotCache.save", () => {
     chatSnapshotCache.clear();
   });
 
-  it("cuts an over-long window at the user turn at or before the newest 200 events", () => {
-    saveEvents(transcript(439, [0, 154]), { turnsBefore: 3 });
+  it("cuts an over-long window at a user turn between the newest 1000 and 200 events", () => {
+    saveEvents(transcript(1439, [0, 700]), { turnsBefore: 3 });
     const snap = chatSnapshotCache.restore("s1")!;
-    expect(snap.events[0]!.kind).toBe("user");
-    expect(snap.events[0]!.id).toBe("e154");
-    expect(snap.events).toHaveLength(439 - 154);
-    expect(snap.oldestSeq).toBe(154);
+    expect(snap.events[0]!.id).toBe("e700");
+    expect(snap.oldestSeq).toBe(700);
     expect(snap.hasMore).toBe(true);
     // The dropped turn (at 0) is added to the turns already before the window.
     expect(snap.turnsBefore).toBe(4);
   });
 
-  it("keeps everything when no user turn starts at or before the cut point", () => {
+  it("cuts inside a turn when the window is one long turn", () => {
+    saveEvents(transcript(1439, [0]), { turnsBefore: 3 });
+    const snap = chatSnapshotCache.restore("s1")!;
+    expect(snap.events).toHaveLength(1000);
+    expect(snap.oldestSeq).toBe(439);
+    expect(snap.hasMore).toBe(true);
+    // The cut turn counts as before the window.
+    expect(snap.turnsBefore).toBe(4);
+  });
+
+  it("keeps a mid-sized window whole when nothing but its start qualifies", () => {
     saveEvents(transcript(439, [300]), { turnsBefore: 2 });
     const snap = chatSnapshotCache.restore("s1")!;
     expect(snap.events).toHaveLength(439);
@@ -64,14 +72,15 @@ describe("chatSnapshotCache.save", () => {
   });
 
   it("an unknown turnsBefore stays unknown after a cut", () => {
-    saveEvents(transcript(439, [0, 154]));
+    saveEvents(transcript(1439, [0, 700]));
     expect(chatSnapshotCache.restore("s1")!.turnsBefore).toBeNull();
   });
 
-  it("silent notice turns are not boundaries and do not count as dropped turns", () => {
-    saveEvents(transcript(439, [0, 100, 200], (i) => (i === 200 ? { silent: true } : {})), { turnsBefore: 0 });
+  it("a silent notice turn is not a boundary and does not count as a dropped turn", () => {
+    saveEvents(transcript(1439, [0, 700], (i) => (i === 700 ? { silent: true } : {})), { turnsBefore: 0 });
     const snap = chatSnapshotCache.restore("s1")!;
-    expect(snap.oldestSeq).toBe(100);
+    // The text after the silent row is a run start; the silent row itself is not picked.
+    expect(snap.oldestSeq).toBe(701);
     expect(snap.turnsBefore).toBe(1);
   });
 });

@@ -266,9 +266,35 @@ describe("useChat: forward paging in a detached window", () => {
   });
 });
 
+describe("useChat: forward paging through one long turn", () => {
+  it("around, then loadLater until it rejoins the live window: no gap, no duplicate", async () => {
+    const all = Array.from({ length: 1000 }, (_, i) =>
+      ev(`r${i + 1}`, { kind: i === 0 ? "user" : "thinking", turnId: "t1", logSeq: i + 1, text: "x".repeat(2000) }),
+    );
+    const api = makeApi();
+    api.getTranscriptSince.mockImplementation(async (...args: unknown[]) => mockGetTranscriptSince(all, args[1] as number));
+    const { result } = renderHook(() => useChat(api as unknown as ApiInstance, "s1", true));
+    await act(async () => {
+      api.emit({ type: "chat:replay", sessionId: "s1", events: all.slice(900), oldestSeq: 901, hasMore: true, turnsBefore: 1 });
+    });
+    api.getTranscriptAround.mockResolvedValueOnce({ events: all.slice(200, 300), oldestSeq: 201, hasMore: true, turnsBefore: 1 });
+    await act(async () => {
+      await result.current.viewAround(250);
+    });
+    for (let loads = 0; result.current.detached && loads < 20; loads++) {
+      await act(async () => {
+        await result.current.loadLater();
+      });
+    }
+    expect(result.current.detached).toBe(false);
+    expect(ids(result.current.events)).toEqual(ids(all.slice(200)));
+  });
+});
+
 describe("useChat: jump into the middle of a 5,000-turn chat and scroll to its end", () => {
   it("keeps loading newer turns from turn 2344 until the live tail, with no gap or duplicate", async () => {
-    const all = turns(1, 5000);
+    // Padded rows: a byte-bounded `since` page holds only about 150 of them.
+    const all = turns(1, 5000).map((e) => ({ ...e, text: "x".repeat(2000) }));
     const api = makeApi();
     api.getTranscriptAround.mockImplementation(async (...args: unknown[]) => mockGetTranscriptAround(all, args[1] as number));
     api.getTranscriptSince.mockImplementation(async (...args: unknown[]) => mockGetTranscriptSince(all, args[1] as number));

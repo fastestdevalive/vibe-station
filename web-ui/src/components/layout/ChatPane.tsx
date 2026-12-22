@@ -3,6 +3,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSPrope
 import type { ApiInstance } from "@/api";
 import type { Attachment, FileScope, ReviewSummary, Session } from "@/api/types";
 import { useChat } from "@/hooks/useChat";
+import { useRetryLastMessage } from "@/hooks/useRetryLastMessage";
 import { useWorkspaceStore } from "@/hooks/useStore";
 import { useServerStore } from "@/hooks/useServerStore";
 import { listPredecessors } from "@/lib/sessionVisibility";
@@ -186,6 +187,8 @@ export function ChatPane({ api, session, visible, focusOnMount = true }: ChatPan
     loadingEarlier,
     loadEarlier,
     loadEarlierTo,
+    findLastUserMessage,
+    getLiveEvents,
     loadAll,
     turnsBefore,
     detached,
@@ -294,10 +297,13 @@ export function ChatPane({ api, session, visible, focusOnMount = true }: ChatPan
   const findBarMounted = useDelayedUnmount(find.open, 120);
   const isFindClosing = findBarMounted && !find.open;
   const loadedUserTurns = countUserTurns(events);
-  const detachedTurns: [number, number] | undefined =
-    detached && turnsBefore != null
-      ? [turnsBefore + 1, turnsBefore + loadedUserTurns]
-      : undefined;
+  // A window starting inside a turn holds part of turn `turnsBefore`, before its
+  // first `user` row (which is turn `turnsBefore + 1`).
+  let detachedTurns: [number, number] | undefined;
+  if (detached && turnsBefore != null) {
+    const first = turnsBefore > 0 && events[0]?.kind !== "user" ? turnsBefore : turnsBefore + 1;
+    detachedTurns = [first, Math.max(first, turnsBefore + loadedUserTurns)];
+  }
 
   useEffect(() => {
     if (!find.open) {
@@ -476,9 +482,10 @@ export function ChatPane({ api, session, visible, focusOnMount = true }: ChatPan
   // The turn outline holds trimming too while it is open or has just loaded
   // earlier turns, or the next live event would drop the pages it loaded.
   const [outlineHoldTrim, setOutlineHoldTrim] = useState(false);
+  const [topHoldTrim, setTopHoldTrim] = useState(false);
   useEffect(() => {
-    setCanTrim(atBottom && !find.open && !outlineHoldTrim);
-  }, [atBottom, find.open, outlineHoldTrim, setCanTrim]);
+    setCanTrim(atBottom && !find.open && !outlineHoldTrim && !topHoldTrim);
+  }, [atBottom, find.open, outlineHoldTrim, topHoldTrim, setCanTrim]);
   const [steerNotice, setSteerNotice] = useState<string | null>(null);
   // Strip actions on scheduled rows (send now / cancel / retry / dismiss) report
   // a daemon rejection in the shared notice strip instead of failing silently.
@@ -487,6 +494,14 @@ export function ChatPane({ api, session, visible, focusOnMount = true }: ChatPan
   useEffect(() => {
     setSteerNotice(null);
   }, [sessionId]);
+  const { retry: handleRetry, retrying } = useRetryLastMessage({
+    sessionId,
+    pending,
+    getLiveEvents,
+    findLastUserMessage,
+    send,
+    onError: setSteerNotice,
+  });
   // A failed cancel / edit / send-now of a queued turn (useChat re-synced the queue).
   useEffect(() => {
     if (!queueNotice) return;
@@ -636,19 +651,6 @@ export function ChatPane({ api, session, visible, focusOnMount = true }: ChatPan
     setSalvage({ text: message, attachments });
     setComposerKey((k) => k + 1);
   }, []);
-
-  // lastUserText drives the retry prefill — skip silent events (subagent-ux-v2,
-  // FIX-19) so the retry composer doesn't pre-fill with the notice-turn prompt.
-  const lastUserText = useMemo(() => {
-    for (let i = events.length - 1; i >= 0; i--) {
-      if (events[i]!.kind === "user" && !events[i]!.silent) return fromWire(events[i]!.text ?? "", events[i]!.mentions);
-    }
-    return pending.length > 0 ? pending[pending.length - 1]!.message : "";
-  }, [events, pending]);
-
-  const handleRetry = useCallback(() => {
-    if (lastUserText) void send(lastUserText, []);
-  }, [lastUserText, send]);
 
   const isEmpty = !loading && events.length === 0 && pending.length === 0;
   const archived = session?.archivedAt != null;
@@ -863,11 +865,13 @@ export function ChatPane({ api, session, visible, focusOnMount = true }: ChatPan
               outlineSource={outlineSource}
               navRef={navRef}
               onRetry={handleRetry}
+              retryBusy={retrying}
               api={api}
               worktreeId={contextId}
               scope={scope}
               {...(sessionId ? { sessionId } : {})}
               onAtBottomChange={setAtBottom}
+              onTrimHoldChange={setTopHoldTrim}
               {...(meta?.cwd ? { cwd: meta.cwd } : {})}
               commands={meta?.commands}
               scheduledTurnIds={meta?.scheduledTurnIds}

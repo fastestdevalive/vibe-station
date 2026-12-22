@@ -786,8 +786,12 @@ async fn test_mock_daemon_session_and_mode_endpoints() {
         )
         .route(
             "/api/sessions/:id/transcript",
-            get(|Path(id): Path<String>| async move {
-                Json(json!({
+            get(|Path(id): Path<String>, Query(params): Query<HashMap<String, String>>| async move {
+                // The CLI must ask for the whole log, not the bounded tail page.
+                if params.get("all").map(String::as_str) != Some("1") {
+                    return (StatusCode::BAD_REQUEST, Json(json!({"error": "missing all=1"})));
+                }
+                (StatusCode::OK, Json(json!({
                     "events": [
                         {
                             "id": "ev-1",
@@ -799,7 +803,7 @@ async fn test_mock_daemon_session_and_mode_endpoints() {
                             "text": "do something"
                         }
                     ]
-                }))
+                })))
             }),
         )
         .route(

@@ -10,7 +10,7 @@ export interface ForwardPage {
 }
 
 /**
- * Align a `since` page (a fixed number of rows, so it can stop mid-turn) to a
+ * Align a `since` page (bounded in bytes, so it can stop mid-turn) to a
  * turn boundary: while newer rows exist, the trailing rows of the page's last
  * turn are dropped and re-read by the next page, so a turn is appended whole.
  * A page holding a single turn is kept as is (the turn is longer than a page).

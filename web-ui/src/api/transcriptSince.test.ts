@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createClientApi } from "./client";
 import { createMockApi } from "./mock";
-import { MOCK_SINCE_PAGE_SIZE, mockGetTranscriptSince } from "./mockTranscriptSearch";
+import { MOCK_WINDOW_BYTE_BUDGET, mockGetTranscriptSince } from "./mockTranscriptSearch";
 import { createChatRepository } from "./repositories/chatRepository";
 import type { NormalizedEvent } from "./types";
 
@@ -17,20 +17,24 @@ function rows(count: number, start = 1): NormalizedEvent[] {
 }
 
 describe("mockGetTranscriptSince", () => {
-  it("returns the rows strictly newer than the cursor, one page at a time", () => {
-    const all = rows(MOCK_SINCE_PAGE_SIZE + 50);
-    const first = mockGetTranscriptSince(all, 10);
-    expect(first.events).toHaveLength(MOCK_SINCE_PAGE_SIZE);
-    expect(first.events[0]!.logSeq).toBe(11);
-    expect(first.nextSeq).toBe(10 + MOCK_SINCE_PAGE_SIZE);
+  it("returns the rows strictly newer than the cursor, one byte-bounded page at a time", () => {
+    // Each row is a bit over a quarter of the budget: three fit.
+    const all = rows(5).map((e) => ({ ...e, text: "x".repeat(MOCK_WINDOW_BYTE_BUDGET / 4) }));
+    const first = mockGetTranscriptSince(all, 1);
+    expect(first.events.map((e) => e.logSeq)).toEqual([2, 3, 4]);
+    expect(first.nextSeq).toBe(4);
     expect(first.hasMore).toBe(true);
 
     const second = mockGetTranscriptSince(all, first.nextSeq!);
-    expect(second.events.map((e) => e.logSeq)).toEqual(
-      Array.from({ length: 40 }, (_, i) => 11 + MOCK_SINCE_PAGE_SIZE + i),
-    );
-    expect(second.nextSeq).toBe(MOCK_SINCE_PAGE_SIZE + 50);
+    expect(second.events.map((e) => e.logSeq)).toEqual([5]);
     expect(second.hasMore).toBe(false);
+  });
+
+  it("sends a row larger than the budget alone", () => {
+    const all = rows(2).map((e) => ({ ...e, text: "x".repeat(MOCK_WINDOW_BYTE_BUDGET) }));
+    const page = mockGetTranscriptSince(all, 0);
+    expect(page.events.map((e) => e.logSeq)).toEqual([1]);
+    expect(page.hasMore).toBe(true);
   });
 
   it("answers an empty page with no cursor at the tail", () => {

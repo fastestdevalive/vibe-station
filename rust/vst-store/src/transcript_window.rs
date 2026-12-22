@@ -2,6 +2,7 @@ use rusqlite::params;
 use vst_types::NormalizedEvent;
 
 use crate::transcript::TranscriptStore;
+use crate::transcript_pages::split_rows;
 
 pub const WINDOW_TURNS: i64 = 15;
 pub const WINDOW_BYTE_BUDGET: usize = 300 * 1024;
@@ -105,8 +106,12 @@ impl TranscriptStore {
         Ok(result)
     }
 
-    /// Turn-aligned window around `around_seq` within `max_bytes`.
-    /// The turn containing `around_seq` is always returned whole.
+    /// Window around `around_seq` within `max_bytes`.
+    ///
+    /// When the turn containing `around_seq` fits, the window is turn-aligned:
+    /// that turn plus neighbouring turns. Otherwise it is only a part of that
+    /// turn which contains `around_seq` (and starts at the turn start when that
+    /// is within half the budget).
     pub fn page_around(
         &self,
         around_seq: i64,
@@ -124,58 +129,100 @@ impl TranscriptStore {
         let center_idx = starts
             .partition_point(|&s| s <= around_seq)
             .saturating_sub(1);
-        let (min_candidate_idx, max_candidate_idx, candidate_cut_seq, candidate_end_seq) =
-            candidate_window(&starts, center_idx, n);
 
-        // Query row byte sizes in candidate range
-        let sizes: Vec<(i64, usize)> = self
-            .conn
-            .prepare(
-                "SELECT seq, LENGTH(CAST(payload AS BLOB)) FROM message
-                 WHERE session_id = ?1 AND superseded = 0 AND seq >= ?2 AND seq < ?3
-                 ORDER BY seq ASC",
-            )?
-            .query_map(
-                params![self.session_id, candidate_cut_seq, candidate_end_seq],
-                |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as usize)),
-            )?
-            .collect::<Result<Vec<_>, _>>()?;
+        let Some(center_size) = self.turn_size(&starts, center_idx, max_bytes)? else {
+            return self.page_within_turn(&starts, center_idx, around_seq, max_bytes);
+        };
 
         let (from_seq, to_seq) = pick_window(
-            &starts,
-            &sizes,
+            starts.len(),
             center_idx,
+            center_size,
             n,
             max_bytes,
-            min_candidate_idx,
-            max_candidate_idx,
-        );
+            |i, cap| self.turn_size(&starts, i, cap),
+        )
+        .map(|(oldest, newest)| turn_range_bounds(&starts, oldest, newest))?;
 
-        let rows: Vec<(i64, String)> = self
-            .conn
-            .prepare(
-                "SELECT seq, payload FROM message WHERE session_id = ?1 AND superseded = 0 AND seq >= ?2 AND seq < ?3 ORDER BY seq ASC",
-            )?
-            .query_map(params![self.session_id, from_seq, to_seq], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-
-        let events: Vec<NormalizedEvent> = rows
-            .iter()
-            .filter_map(|(s, p)| self.parse_row(*s, p))
-            .collect();
+        let (events, _) = split_rows(self.rows_asc(from_seq, to_seq, usize::MAX, true, None)?);
 
         let oldest_seq = events.first().and_then(|e| e.log_seq).or(Some(from_seq));
-        let has_more = self.exists_before(from_seq);
-        let turns_before = self.user_turns_before(from_seq)?;
+        self.around_page(events, oldest_seq, from_seq)
+    }
 
+    /// The part of an over-budget turn around `around_seq`: cut back to half the
+    /// budget, then filled forward to the budget or the turn end.
+    fn page_within_turn(
+        &self,
+        starts: &[i64],
+        center_idx: usize,
+        around_seq: i64,
+        max_bytes: usize,
+    ) -> rusqlite::Result<AroundPage> {
+        let (turn_start, turn_end) = turn_range_bounds(starts, center_idx, center_idx);
+        // A stale jump can point before the first live row.
+        let seq = around_seq.max(turn_start);
+        let through = seq.saturating_add(1);
+        let Some(fit) = self.scan_back(turn_start, through, max_bytes / 2, max_bytes / 4)? else {
+            return Ok(AroundPage::default());
+        };
+
+        let from = if fit.reached_floor {
+            turn_start
+        } else {
+            fit.full
+        };
+        let mut rows = self.rows_asc(from, through, usize::MAX, true, None)?;
+        if !fit.reached_floor {
+            let index = self.choose_in(&rows, fit.half)?;
+            rows = rows.split_off(index);
+        }
+        let start = rows.first().map_or(from, |r| r.seq);
+
+        let used: usize = rows.iter().map(|r| r.bytes).sum();
+        rows.extend(self.rows_asc(
+            through,
+            turn_end,
+            max_bytes.saturating_sub(used),
+            false,
+            None,
+        )?);
+
+        let (events, _) = split_rows(rows);
+        self.around_page(events, Some(start), start)
+    }
+
+    fn around_page(
+        &self,
+        events: Vec<NormalizedEvent>,
+        oldest_seq: Option<i64>,
+        from_seq: i64,
+    ) -> rusqlite::Result<AroundPage> {
         Ok(AroundPage {
             events,
             oldest_seq,
-            has_more,
-            turns_before,
+            has_more: self.exists_before(from_seq),
+            turns_before: self.user_turns_before(from_seq)?,
         })
+    }
+
+    /// Payload bytes of turn `idx`, or `None` as soon as they exceed `cap`, so a
+    /// giant turn is never sized whole.
+    fn turn_size(&self, starts: &[i64], idx: usize, cap: usize) -> rusqlite::Result<Option<usize>> {
+        let (from, to) = turn_range_bounds(starts, idx, idx);
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT LENGTH(CAST(payload AS BLOB)) FROM message
+             WHERE session_id = ?1 AND superseded = 0 AND seq >= ?2 AND seq < ?3",
+        )?;
+        let mut rows = stmt.query(params![self.session_id, from, to])?;
+        let mut sum = 0usize;
+        while let Some(row) = rows.next()? {
+            sum = sum.saturating_add(usize::try_from(row.get::<_, i64>(0)?).unwrap_or(0));
+            if sum > cap {
+                return Ok(None);
+            }
+        }
+        Ok(Some(sum))
     }
 }
 
@@ -189,46 +236,22 @@ fn turn_range_bounds(starts: &[i64], from_idx: usize, to_idx: usize) -> (i64, i6
     (from_seq, to_seq)
 }
 
-fn candidate_window(starts: &[i64], center_idx: usize, n: usize) -> (usize, usize, i64, i64) {
-    let max_older = (n - 1) / 2;
-    let min_idx = center_idx.saturating_sub(max_older);
-    let max_idx = (center_idx + n - 1).min(starts.len() - 1);
-    let (cut_seq, end_seq) = turn_range_bounds(starts, min_idx, max_idx);
-    (min_idx, max_idx, cut_seq, end_seq)
-}
-
-/// Pure helper to select the `[from_seq, to_seq)` window bounds based on turn counts and byte budget.
+/// Select the oldest and newest turn index of the window around `center_idx`,
+/// by turn count and byte budget. `turn_size(idx, cap)` is `None` when the turn
+/// is larger than `cap`.
 fn pick_window(
-    starts: &[i64],
-    sizes: &[(i64, usize)],
+    turns: usize,
     center_idx: usize,
+    center_size: usize,
     n: usize,
     max_bytes: usize,
-    min_candidate_idx: usize,
-    max_candidate_idx: usize,
-) -> (i64, i64) {
-    let max_older = (n - 1) / 2;
-    let num_candidates = max_candidate_idx - min_candidate_idx + 1;
+    turn_size: impl Fn(usize, usize) -> rusqlite::Result<Option<usize>>,
+) -> rusqlite::Result<(usize, usize)> {
+    let mut acc_bytes = center_size;
+    let mut oldest = center_idx;
+    let mut newest = center_idx;
 
-    let mut turn_sizes = vec![0usize; num_candidates];
-    for (seq, size) in sizes {
-        let turn_rel = if *seq >= starts[max_candidate_idx] {
-            num_candidates - 1
-        } else {
-            let abs_idx = starts.partition_point(|&s| s <= *seq).saturating_sub(1);
-            abs_idx.saturating_sub(min_candidate_idx)
-        };
-        if turn_rel < turn_sizes.len() {
-            turn_sizes[turn_rel] += size;
-        }
-    }
-
-    let center_rel = center_idx - min_candidate_idx;
-    let mut acc_bytes = turn_sizes[center_rel];
-    let mut oldest_rel = center_rel;
-    let mut newest_rel = center_rel;
-
-    let mut older_wanted = max_older;
+    let mut older_wanted = (n - 1) / 2;
     let mut newer_wanted = n - 1 - older_wanted;
 
     let mut can_add_older = true;
@@ -236,15 +259,14 @@ fn pick_window(
 
     while (can_add_older && older_wanted > 0) || (can_add_newer && newer_wanted > 0) {
         if can_add_older && older_wanted > 0 {
-            if oldest_rel > 0 {
-                let next_older = oldest_rel - 1;
-                let size = turn_sizes[next_older];
-                if acc_bytes + size <= max_bytes {
-                    acc_bytes += size;
-                    oldest_rel = next_older;
-                    older_wanted -= 1;
-                } else {
-                    can_add_older = false;
+            if oldest > 0 {
+                match turn_size(oldest - 1, max_bytes - acc_bytes)? {
+                    Some(size) => {
+                        acc_bytes += size;
+                        oldest -= 1;
+                        older_wanted -= 1;
+                    }
+                    None => can_add_older = false,
                 }
             } else {
                 can_add_older = false;
@@ -254,15 +276,14 @@ fn pick_window(
         }
 
         if can_add_newer && newer_wanted > 0 {
-            if newest_rel + 1 < num_candidates {
-                let next_newer = newest_rel + 1;
-                let size = turn_sizes[next_newer];
-                if acc_bytes + size <= max_bytes {
-                    acc_bytes += size;
-                    newest_rel = next_newer;
-                    newer_wanted -= 1;
-                } else {
-                    can_add_newer = false;
+            if newest + 1 < turns {
+                match turn_size(newest + 1, max_bytes - acc_bytes)? {
+                    Some(size) => {
+                        acc_bytes += size;
+                        newest += 1;
+                        newer_wanted -= 1;
+                    }
+                    None => can_add_newer = false,
                 }
             } else {
                 can_add_newer = false;
@@ -270,8 +291,5 @@ fn pick_window(
         }
     }
 
-    let chosen_oldest_idx = min_candidate_idx + oldest_rel;
-    let chosen_newest_idx = min_candidate_idx + newest_rel;
-
-    turn_range_bounds(starts, chosen_oldest_idx, chosen_newest_idx)
+    Ok((oldest, newest))
 }

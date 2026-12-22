@@ -1,0 +1,321 @@
+{
+ "description": "Shared cases for the pure start-choosing function of long-turn paging (design-contract.md, 'Choosing the start of a cut page'). Run by Rust, TS and Kotlin.",
+ "format": [
+   "Each case: rows + zone [f, h] (logSeq values, inclusive; both are logSeqs of rows) -> expected = chosen start logSeq.",
+   "rows: ascending by logSeq, live (non-superseded) only; the last row is the page end. Rows below f are known context; anything before rows[0] is unknown.",
+   "Row fields use wire names: logSeq, kind, turnId?, toolId?, parentToolUseId?, silent? (absent = false/none). Build other event fields as your language needs.",
+   "Order: (1) lowest non-silent user row in the zone; (2) lowest top-level text-run start in the zone that splits no tool pair; (3) lowest top-level tool_use in the zone that splits no tool pair; (4) f.",
+   "Text-run start: top-level text row whose nearest earlier content row (user, text, thinking, tool_use, tool_result, error, session_break; nested and silent rows included) exists and is not a text of the same turnId. Two absent turnIds are the same turn.",
+   "Split pair at cut c: some tool_result with logSeq >= c whose tool_use (nearest earlier tool_use with the same toolId) has logSeq < c or is not in rows. Results without toolId are ignored."
+ ],
+ "cases": [
+  {
+   "name": "user_row_wins_over_text_start",
+   "why": "rule 1 beats rule 2; lowest user row in the zone",
+   "rows": [
+    {"logSeq": 1, "kind": "thinking", "turnId": "t1"},
+    {"logSeq": 2, "kind": "text", "turnId": "t1"},
+    {"logSeq": 3, "kind": "user", "turnId": "t2"},
+    {"logSeq": 4, "kind": "text", "turnId": "t2"},
+    {"logSeq": 5, "kind": "user", "turnId": "t3"},
+    {"logSeq": 6, "kind": "text", "turnId": "t3"}
+   ],
+   "f": 2, "h": 6, "expected": 3
+  },
+  {
+   "name": "silent_user_row_is_not_a_cut",
+   "why": "silent user skipped by rule 1; it still counts as the earlier content row of the text after it",
+   "rows": [
+    {"logSeq": 1, "kind": "thinking", "turnId": "t1"},
+    {"logSeq": 2, "kind": "thinking", "turnId": "t1"},
+    {"logSeq": 3, "kind": "user", "turnId": "t2", "silent": true},
+    {"logSeq": 4, "kind": "text", "turnId": "t2"},
+    {"logSeq": 5, "kind": "text", "turnId": "t2"}
+   ],
+   "f": 2, "h": 5, "expected": 4
+  },
+  {
+   "name": "text_start_beats_earlier_tool_use",
+   "why": "rule 2 ranks above rule 3",
+   "rows": [
+    {"logSeq": 1, "kind": "thinking", "turnId": "t1"},
+    {"logSeq": 2, "kind": "tool_use", "turnId": "t1", "toolId": "a"},
+    {"logSeq": 3, "kind": "tool_result", "turnId": "t1", "toolId": "a"},
+    {"logSeq": 4, "kind": "thinking", "turnId": "t1"},
+    {"logSeq": 5, "kind": "text", "turnId": "t1"},
+    {"logSeq": 6, "kind": "text", "turnId": "t1"}
+   ],
+   "f": 2, "h": 6, "expected": 5
+  },
+  {
+   "name": "middle_of_text_run_is_not_a_start",
+   "why": "F is inside a text run",
+   "rows": [
+    {"logSeq": 1, "kind": "text", "turnId": "t1"},
+    {"logSeq": 2, "kind": "text", "turnId": "t1"},
+    {"logSeq": 3, "kind": "text", "turnId": "t1"},
+    {"logSeq": 4, "kind": "thinking", "turnId": "t1"},
+    {"logSeq": 5, "kind": "text", "turnId": "t1"},
+    {"logSeq": 6, "kind": "text", "turnId": "t1"}
+   ],
+   "f": 2, "h": 6, "expected": 5
+  },
+  {
+   "name": "non_content_rows_do_not_break_a_text_run",
+   "why": "usage/status between two text rows of one turn",
+   "rows": [
+    {"logSeq": 1, "kind": "text", "turnId": "t1"},
+    {"logSeq": 2, "kind": "usage", "turnId": "t1"},
+    {"logSeq": 3, "kind": "status", "turnId": "t1"},
+    {"logSeq": 4, "kind": "text", "turnId": "t1"},
+    {"logSeq": 5, "kind": "tool_use", "turnId": "t1", "toolId": "a"},
+    {"logSeq": 6, "kind": "tool_result", "turnId": "t1", "toolId": "a"}
+   ],
+   "f": 3, "h": 6, "expected": 5
+  },
+  {
+   "name": "text_after_text_of_another_turn_is_a_start",
+   "why": "same kind, different turnId",
+   "rows": [
+    {"logSeq": 1, "kind": "text", "turnId": "t1"},
+    {"logSeq": 2, "kind": "text", "turnId": "t2"},
+    {"logSeq": 3, "kind": "text", "turnId": "t2"}
+   ],
+   "f": 2, "h": 3, "expected": 2
+  },
+  {
+   "name": "rows_without_turn_id_share_one_turn",
+   "why": "two absent turnIds compare equal",
+   "rows": [
+    {"logSeq": 1, "kind": "text"},
+    {"logSeq": 2, "kind": "text"},
+    {"logSeq": 3, "kind": "thinking"},
+    {"logSeq": 4, "kind": "text"}
+   ],
+   "f": 2, "h": 4, "expected": 4
+  },
+  {
+   "name": "text_after_error_or_session_break_is_a_start",
+   "why": "error and session_break are content rows",
+   "rows": [
+    {"logSeq": 1, "kind": "text", "turnId": "t1"},
+    {"logSeq": 2, "kind": "session_break", "turnId": "t1"},
+    {"logSeq": 3, "kind": "text", "turnId": "t1"},
+    {"logSeq": 4, "kind": "error", "turnId": "t1"},
+    {"logSeq": 5, "kind": "text", "turnId": "t1"}
+   ],
+   "f": 3, "h": 5, "expected": 3
+  },
+  {
+   "name": "f_with_no_earlier_row_is_not_a_text_start",
+   "why": "the row before F is unknown, so F cannot be a run start",
+   "rows": [
+    {"logSeq": 10, "kind": "text", "turnId": "t1"},
+    {"logSeq": 11, "kind": "text", "turnId": "t1"},
+    {"logSeq": 12, "kind": "thinking", "turnId": "t1"},
+    {"logSeq": 13, "kind": "tool_use", "turnId": "t1", "toolId": "a"},
+    {"logSeq": 14, "kind": "tool_result", "turnId": "t1", "toolId": "a"}
+   ],
+   "f": 10, "h": 14, "expected": 13
+  },
+  {
+   "name": "f_is_a_text_start_when_the_earlier_row_is_known",
+   "why": "rows before F are context only",
+   "rows": [
+    {"logSeq": 1, "kind": "thinking", "turnId": "t1"},
+    {"logSeq": 2, "kind": "text", "turnId": "t1"},
+    {"logSeq": 3, "kind": "text", "turnId": "t1"},
+    {"logSeq": 4, "kind": "tool_use", "turnId": "t1", "toolId": "a"}
+   ],
+   "f": 2, "h": 4, "expected": 2
+  },
+  {
+   "name": "tool_use_when_no_text_start",
+   "why": "rule 3: lowest top-level tool_use that splits no pair",
+   "rows": [
+    {"logSeq": 1, "kind": "thinking", "turnId": "t1"},
+    {"logSeq": 2, "kind": "thinking", "turnId": "t1"},
+    {"logSeq": 3, "kind": "tool_use", "turnId": "t1", "toolId": "a"},
+    {"logSeq": 4, "kind": "tool_result", "turnId": "t1", "toolId": "a"},
+    {"logSeq": 5, "kind": "thinking", "turnId": "t1"},
+    {"logSeq": 6, "kind": "tool_use", "turnId": "t1", "toolId": "b"},
+    {"logSeq": 7, "kind": "tool_result", "turnId": "t1", "toolId": "b"}
+   ],
+   "f": 2, "h": 7, "expected": 3
+  },
+  {
+   "name": "parallel_tools_are_not_split",
+   "why": "cuts at seq 3 and 4 would separate a result from its tool_use",
+   "rows": [
+    {"logSeq": 1, "kind": "thinking", "turnId": "t1"},
+    {"logSeq": 2, "kind": "tool_use", "turnId": "t1", "toolId": "a"},
+    {"logSeq": 3, "kind": "tool_use", "turnId": "t1", "toolId": "b"},
+    {"logSeq": 4, "kind": "tool_result", "turnId": "t1", "toolId": "a"},
+    {"logSeq": 5, "kind": "tool_result", "turnId": "t1", "toolId": "b"},
+    {"logSeq": 6, "kind": "thinking", "turnId": "t1"},
+    {"logSeq": 7, "kind": "tool_use", "turnId": "t1", "toolId": "c"},
+    {"logSeq": 8, "kind": "tool_result", "turnId": "t1", "toolId": "c"}
+   ],
+   "f": 3, "h": 8, "expected": 7
+  },
+  {
+   "name": "parallel_tools_block_a_text_start",
+   "why": "a text row between a tool_use and its result is not a legal cut",
+   "rows": [
+    {"logSeq": 1, "kind": "thinking", "turnId": "t1"},
+    {"logSeq": 2, "kind": "tool_use", "turnId": "t1", "toolId": "a"},
+    {"logSeq": 3, "kind": "thinking", "turnId": "t1"},
+    {"logSeq": 4, "kind": "text", "turnId": "t1"},
+    {"logSeq": 5, "kind": "tool_result", "turnId": "t1", "toolId": "a"},
+    {"logSeq": 6, "kind": "tool_use", "turnId": "t1", "toolId": "b"},
+    {"logSeq": 7, "kind": "tool_result", "turnId": "t1", "toolId": "b"}
+   ],
+   "f": 3, "h": 7, "expected": 6
+  },
+  {
+   "name": "repeated_results_for_one_tool",
+   "why": "a late second result for a keeps every cut after the tool_use illegal until it has passed",
+   "rows": [
+    {"logSeq": 1, "kind": "thinking", "turnId": "t1"},
+    {"logSeq": 2, "kind": "tool_use", "turnId": "t1", "toolId": "a"},
+    {"logSeq": 3, "kind": "tool_result", "turnId": "t1", "toolId": "a"},
+    {"logSeq": 4, "kind": "text", "turnId": "t1"},
+    {"logSeq": 5, "kind": "tool_use", "turnId": "t1", "toolId": "b"},
+    {"logSeq": 6, "kind": "tool_result", "turnId": "t1", "toolId": "b"},
+    {"logSeq": 7, "kind": "tool_result", "turnId": "t1", "toolId": "a"},
+    {"logSeq": 8, "kind": "thinking", "turnId": "t1"},
+    {"logSeq": 9, "kind": "text", "turnId": "t1"}
+   ],
+   "f": 3, "h": 9, "expected": 9
+  },
+  {
+   "name": "reused_tool_id_pairs_with_nearest_earlier_tool_use",
+   "why": "the result at seq 6 belongs to the tool_use at seq 5, not the one at seq 1",
+   "rows": [
+    {"logSeq": 1, "kind": "tool_use", "turnId": "t1", "toolId": "a"},
+    {"logSeq": 2, "kind": "tool_result", "turnId": "t1", "toolId": "a"},
+    {"logSeq": 3, "kind": "thinking", "turnId": "t2"},
+    {"logSeq": 4, "kind": "text", "turnId": "t2"},
+    {"logSeq": 5, "kind": "tool_use", "turnId": "t2", "toolId": "a"},
+    {"logSeq": 6, "kind": "tool_result", "turnId": "t2", "toolId": "a"}
+   ],
+   "f": 3, "h": 6, "expected": 4
+  },
+  {
+   "name": "result_with_unknown_tool_use_counts_as_split",
+   "why": "the tool_use of z is older than every known row",
+   "rows": [
+    {"logSeq": 20, "kind": "thinking", "turnId": "t1"},
+    {"logSeq": 21, "kind": "text", "turnId": "t1"},
+    {"logSeq": 22, "kind": "tool_use", "turnId": "t1", "toolId": "a"},
+    {"logSeq": 23, "kind": "tool_result", "turnId": "t1", "toolId": "a"},
+    {"logSeq": 24, "kind": "tool_result", "turnId": "t1", "toolId": "z"}
+   ],
+   "f": 21, "h": 23, "expected": 21
+  },
+  {
+   "name": "open_task_across_the_whole_zone",
+   "why": "Task T started before F and ends after H: no legal cut, take F",
+   "rows": [
+    {"logSeq": 1, "kind": "user", "turnId": "t1"},
+    {"logSeq": 2, "kind": "tool_use", "turnId": "t1", "toolId": "T"},
+    {"logSeq": 3, "kind": "thinking", "turnId": "t1", "parentToolUseId": "T"},
+    {"logSeq": 4, "kind": "text", "turnId": "t1", "parentToolUseId": "T"},
+    {"logSeq": 5, "kind": "tool_use", "turnId": "t1", "toolId": "n1", "parentToolUseId": "T"},
+    {"logSeq": 6, "kind": "tool_result", "turnId": "t1", "toolId": "n1", "parentToolUseId": "T"},
+    {"logSeq": 7, "kind": "text", "turnId": "t1"},
+    {"logSeq": 8, "kind": "tool_use", "turnId": "t1", "toolId": "b"},
+    {"logSeq": 9, "kind": "tool_result", "turnId": "t1", "toolId": "b"},
+    {"logSeq": 10, "kind": "tool_result", "turnId": "t1", "toolId": "T"}
+   ],
+   "f": 3, "h": 9, "expected": 3
+  },
+  {
+   "name": "nested_rows_are_never_text_or_tool_cuts",
+   "why": "only top-level rows qualify for rules 2 and 3",
+   "rows": [
+    {"logSeq": 1, "kind": "thinking", "turnId": "t1"},
+    {"logSeq": 2, "kind": "tool_use", "turnId": "t1", "toolId": "T"},
+    {"logSeq": 3, "kind": "text", "turnId": "t1", "parentToolUseId": "T"},
+    {"logSeq": 4, "kind": "tool_use", "turnId": "t1", "toolId": "n1", "parentToolUseId": "T"},
+    {"logSeq": 5, "kind": "tool_result", "turnId": "t1", "toolId": "n1", "parentToolUseId": "T"},
+    {"logSeq": 6, "kind": "tool_result", "turnId": "t1", "toolId": "T"},
+    {"logSeq": 7, "kind": "thinking", "turnId": "t1"},
+    {"logSeq": 8, "kind": "tool_use", "turnId": "t1", "toolId": "b"},
+    {"logSeq": 9, "kind": "tool_result", "turnId": "t1", "toolId": "b"}
+   ],
+   "f": 2, "h": 9, "expected": 2
+  },
+  {
+   "name": "nested_text_before_a_top_level_text_is_the_same_run",
+   "why": "the nearest earlier content row is text of the same turn, nested or not",
+   "rows": [
+    {"logSeq": 1, "kind": "thinking", "turnId": "t1"},
+    {"logSeq": 2, "kind": "text", "turnId": "t1", "parentToolUseId": "T"},
+    {"logSeq": 3, "kind": "text", "turnId": "t1"},
+    {"logSeq": 4, "kind": "thinking", "turnId": "t1"},
+    {"logSeq": 5, "kind": "text", "turnId": "t1"}
+   ],
+   "f": 2, "h": 5, "expected": 5
+  },
+  {
+   "name": "steered_user_row_inside_another_turn",
+   "why": "rule 1 takes the steered user row even though it splits a pair",
+   "rows": [
+    {"logSeq": 1, "kind": "user", "turnId": "t1"},
+    {"logSeq": 2, "kind": "thinking", "turnId": "t1"},
+    {"logSeq": 3, "kind": "tool_use", "turnId": "t1", "toolId": "a"},
+    {"logSeq": 4, "kind": "user", "turnId": "t2"},
+    {"logSeq": 5, "kind": "tool_result", "turnId": "t1", "toolId": "a"},
+    {"logSeq": 6, "kind": "text", "turnId": "t1"},
+    {"logSeq": 7, "kind": "text", "turnId": "t1"}
+   ],
+   "f": 2, "h": 7, "expected": 4
+  },
+  {
+   "name": "thinking_only",
+   "why": "nothing matches: F",
+   "rows": [
+    {"logSeq": 1, "kind": "thinking", "turnId": "t1"},
+    {"logSeq": 2, "kind": "thinking", "turnId": "t1"},
+    {"logSeq": 3, "kind": "thinking", "turnId": "t1"},
+    {"logSeq": 4, "kind": "thinking", "turnId": "t1"},
+    {"logSeq": 5, "kind": "thinking", "turnId": "t1"}
+   ],
+   "f": 2, "h": 4, "expected": 2
+  },
+  {
+   "name": "oversized_row_alone",
+   "why": "F and H are the same single row",
+   "rows": [
+    {"logSeq": 1, "kind": "thinking", "turnId": "t1"},
+    {"logSeq": 2, "kind": "thinking", "turnId": "t1"},
+    {"logSeq": 3, "kind": "tool_result", "turnId": "t1", "toolId": "z"}
+   ],
+   "f": 3, "h": 3, "expected": 3
+  },
+  {
+   "name": "matches_above_h_are_ignored",
+   "why": "a user row newer than H does not qualify",
+   "rows": [
+    {"logSeq": 1, "kind": "thinking", "turnId": "t1"},
+    {"logSeq": 2, "kind": "thinking", "turnId": "t1"},
+    {"logSeq": 3, "kind": "thinking", "turnId": "t1"},
+    {"logSeq": 4, "kind": "user", "turnId": "t2"},
+    {"logSeq": 5, "kind": "text", "turnId": "t2"}
+   ],
+   "f": 2, "h": 3, "expected": 2
+  },
+  {
+   "name": "seq_gaps",
+   "why": "superseded rows are absent, so seqs skip",
+   "rows": [
+    {"logSeq": 3, "kind": "thinking", "turnId": "t1"},
+    {"logSeq": 9, "kind": "thinking", "turnId": "t1"},
+    {"logSeq": 14, "kind": "text", "turnId": "t1"},
+    {"logSeq": 21, "kind": "text", "turnId": "t1"}
+   ],
+   "f": 9, "h": 21, "expected": 14
+  }
+ ]
+}

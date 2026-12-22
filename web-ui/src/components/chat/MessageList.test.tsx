@@ -3148,3 +3148,70 @@ describe("MessageList block gap (tool run / thinking)", () => {
     }
   });
 });
+
+describe("MessageList: a window cut inside a turn", () => {
+  // The active turn's open thinking renders no row.
+  const thinking = (from: number, to: number) =>
+    Array.from({ length: to - from + 1 }, (_, i) => ({ ...thinkingEvent(`h${from + i}`, "t1", "hmm"), logSeq: from + i }));
+  const props = { pending: [], hasMore: true, turnActive: true };
+
+  it("loads earlier once when nothing is visible, and not again after a failed load", async () => {
+    const onLoadEarlier = vi.fn(() => Promise.reject(new Error("offline")));
+    const { rerender } = render(<MessageList {...props} events={thinking(10, 12)} onLoadEarlier={onLoadEarlier} />);
+    await act(async () => {});
+    rerender(<MessageList {...props} events={thinking(10, 13)} onLoadEarlier={onLoadEarlier} />);
+    await act(async () => {});
+    expect(onLoadEarlier).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves a hidden window at the row cap alone, also across live appends", async () => {
+    const onLoadEarlier = vi.fn();
+    const { rerender } = render(<MessageList {...props} events={thinking(1, 2000)} onLoadEarlier={onLoadEarlier} />);
+    rerender(<MessageList {...props} events={thinking(1, 2001)} onLoadEarlier={onLoadEarlier} />);
+    await act(async () => {});
+    expect(onLoadEarlier).not.toHaveBeenCalled();
+  });
+
+  it("an orphan tool_result renders in place, merges once its tool_use loads, and has a seq anchor", () => {
+    const tail = [
+      { ...toolResultEvent("r1", "u1", "t1"), logSeq: 11 },
+      { ...textEvent("a1", "t1", "done"), logSeq: 12 },
+    ];
+    const anchors = new Map<number, string>();
+    expect(groupEvents(tail, anchors).map((i) => i.type)).toEqual(["tool", "assistant"]);
+    expect([...anchors.keys()]).toEqual([11, 12]);
+    const merged = groupEvents([{ ...toolUseEvent("u1", "t1"), logSeq: 10 }, ...tail], anchors);
+    expect(merged.map((i) => i.type)).toEqual(["tool", "assistant"]);
+    expect(anchors.get(11)).toBe(anchors.get(10));
+  });
+});
+
+
+describe("MessageList on a window cut inside one long turn", () => {
+  const rows = (count: number): NormalizedEvent[] =>
+    Array.from({ length: count }, (_, i) => ({
+      id: `cut${i}`,
+      sessionId: "s1",
+      ts: "2026-12-18T10:00:00Z",
+      provider: "claude",
+      kind: i === count - 1 ? "text" : "thinking",
+      text: "x",
+      turnId: "t1",
+      logSeq: i + 10,
+    }));
+
+  it("says the copy button copies only the loaded part", async () => {
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: vi.fn(async () => {}) } });
+    render(<MessageList events={rows(2)} pending={[]} hasMore onLoadEarlier={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Copy loaded part" }));
+    await waitFor(() => expect(screen.getByText("Copy loaded part", { selector: '[role="status"]' })).toBeTruthy());
+  });
+
+  it("offers the entire history by row count for a one-turn chat", () => {
+    const props = { pending: [], hasMore: true, onLoadEarlier: () => {}, onLoadAll: () => {} };
+    const { rerender } = render(<MessageList events={rows(5)} {...props} />);
+    expect(screen.queryByRole("button", { name: "Load entire history" })).toBeNull();
+    rerender(<MessageList events={rows(2000)} {...props} />);
+    expect(screen.getByRole("button", { name: "Load entire history" })).toBeTruthy();
+  });
+});

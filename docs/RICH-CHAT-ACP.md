@@ -167,10 +167,18 @@ meta. Lifecycle state is deliberately **not** changed by these updates.
 
 ### 3.3 Replay on open / reconnect
 
-`chat:open` with `sinceSeq` returns a delta (max 200 rows). If the delta
-overflows, the daemon answers with the normal tail frame instead, and the client
-drops its stale cache via gap detection; on WS reconnect the client re-arms gap
-detection from its last seen seq.
+Replay is bounded by `B` = 300 KB of payload, not by turns or rows
+([API contract, transcript paging](API-CONTRACT.md#transcript-paging)).
+
+- `chat:open` with `sinceSeq` returns a delta of the rows after the cursor, with
+  no row cap. A delta that does not fit in `B` is answered with the normal tail
+  frame instead.
+- **Gap rule (client):** if the tail's `oldestSeq` is newer than the newest seq
+  the client held, it replaces its window with the tail, keeping any rows it
+  holds that are newer than the tail's last row. On WS reconnect the client
+  re-arms gap detection from its last seen seq.
+- Pages start and end anywhere, including inside a turn. Never assume a page
+  starts at a `user` row, or that a `tool_result`'s `tool_use` is loaded.
 
 ### 3.4 History across start-fresh / switch
 

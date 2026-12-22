@@ -258,16 +258,25 @@ export function mockGetTranscriptAround(
   };
 }
 
-/** Rows per `since` page, the daemon's `SINCE_PAGE_SIZE`. */
-export const MOCK_SINCE_PAGE_SIZE = 200;
+/** Payload bytes per `since` page, the daemon's `WINDOW_BYTE_BUDGET`. */
+export const MOCK_WINDOW_BYTE_BUDGET = 300 * 1024;
 
-/** Mirror of the daemon's `since` reader: rows strictly newer than `sinceSeq`. */
+/** Mirror of the daemon's `since` reader: rows strictly newer than `sinceSeq`,
+ *  up to the byte budget (at least one row). */
 export function mockGetTranscriptSince(
   allEvents: readonly NormalizedEvent[],
   sinceSeq: number,
 ): TranscriptSincePage {
   const newer = allEvents.filter((e) => !e.superseded && (e.logSeq ?? -1) > sinceSeq);
-  const page = newer.slice(0, MOCK_SINCE_PAGE_SIZE);
+  const encoder = new TextEncoder();
+  let bytes = 0;
+  let count = 0;
+  for (const e of newer) {
+    bytes += encoder.encode(JSON.stringify(e)).length;
+    if (count > 0 && bytes > MOCK_WINDOW_BYTE_BUDGET) break;
+    count++;
+  }
+  const page = newer.slice(0, count);
   const last = page[page.length - 1]?.logSeq;
   return {
     events: structuredClone(page),

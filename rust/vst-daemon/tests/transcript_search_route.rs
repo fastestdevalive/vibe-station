@@ -19,6 +19,7 @@ use vst_agents::json_agent_session::{JsonAgentSession, JsonAgentSessionOptions};
 use vst_daemon::network::NetworkControl;
 use vst_daemon::server::{build_app, BuildServerOptions};
 use vst_git::paths::Paths;
+use vst_store::transcript::WINDOW_BYTE_BUDGET;
 use vst_store::StoreHandle;
 use vst_types::events::Broadcaster;
 use vst_types::{
@@ -32,6 +33,7 @@ const PID: &str = "p-1";
 const SID_LIVE: &str = "s-live";
 const SID_DISK: &str = "s-disk";
 const SID_TMUX: &str = "s-tmux";
+const SID_LONG: &str = "s-long";
 
 fn session_record(id: &str, channel: Option<Channel>, use_tmux: bool) -> SessionRecord {
     SessionRecord {
@@ -143,12 +145,14 @@ async fn transcript_search_and_around_routes() {
     let live_rec = session_record(SID_LIVE, Some(Channel::Json), false);
     let disk_rec = session_record(SID_DISK, Some(Channel::Json), false);
     let tmux_rec = session_record(SID_TMUX, Some(Channel::Tmux), true);
+    let long_rec = session_record(SID_LONG, Some(Channel::Json), false);
 
     store
         .add_project(project(vec![
             live_rec.clone(),
             disk_rec.clone(),
             tmux_rec.clone(),
+            long_rec.clone(),
         ]))
         .await
         .unwrap();
@@ -171,6 +175,26 @@ async fn transcript_search_and_around_routes() {
         broadcaster: broadcaster.clone(),
     }));
     json_registry.set(SID_LIVE.to_string(), live_session.clone());
+
+    // One turn far larger than the replay byte budget.
+    let long_session = Arc::new(JsonAgentSession::new(JsonAgentSessionOptions {
+        project: project(vec![long_rec.clone()]),
+        worktree: None,
+        session: long_rec,
+        plugin: Arc::new(create_claude_plugin()),
+        daemon_port: 0,
+        cli: NormalizedEventProvider::Claude,
+        model: None,
+        mode_id: None,
+        mode_name: None,
+        store_handle: store.clone(),
+        broadcaster: broadcaster.clone(),
+    }));
+    json_registry.set(SID_LONG.to_string(), long_session.clone());
+    long_session.persist_event_for_test(&user_ev(SID_LONG, "go", "turn-long"));
+    for _ in 0..500 {
+        long_session.persist_event_for_test(&text_ev(SID_LONG, &"x".repeat(2_000), "turn-long"));
+    }
 
     // Append some turns to live session
     live_session.persist_event_for_test(&user_ev(SID_LIVE, "Please refresh token", "turn-1"));
@@ -491,5 +515,35 @@ async fn transcript_search_and_around_routes() {
             body["turnsBefore"], 0,
             "beforeSeq mode should return turnsBefore == 0: {body}"
         );
+    }
+    // Long turn: the bare tail is byte-bounded and pages inside the turn;
+    // `?all=1` still returns every row.
+    {
+        let (st, _, body) = json_of(
+            app.clone()
+                .oneshot(get(&format!("/api/sessions/{SID_LONG}/transcript")))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let events = body["events"].as_array().expect("events array");
+        let size: usize = events.iter().map(|e| e.to_string().len()).sum();
+        assert!(size <= WINDOW_BYTE_BUDGET, "{size}");
+        assert!(!events.is_empty() && events.len() < 501);
+        assert_eq!(body["hasMore"], true);
+        assert_eq!(body["turnsBefore"], 1);
+        assert_eq!(body["oldestSeq"], events[0]["logSeq"]);
+    }
+    {
+        let (st, _, body) = json_of(
+            app.clone()
+                .oneshot(get(&format!("/api/sessions/{SID_LONG}/transcript?all=1")))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(body["events"].as_array().map(Vec::len), Some(501));
     }
 }

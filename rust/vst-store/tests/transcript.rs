@@ -892,32 +892,25 @@ fn tail_budget_fits_two_of_five_turns() {
     assert_eq!(page.payload_bytes, two.payload_bytes);
 }
 
-// a newest turn larger than the budget is returned WHOLE (turn-aligned
-// invariant), older turns are excluded, and `has_more` is set. Budget 0 behaves
-// the same (newest turn only).
+// a newest turn larger than the budget is cut: older turns stay excluded,
+// `has_more` is set and the page holds only what fits. Budget 0 still returns
+// one row.
 #[test]
-fn oversize_newest_turn_is_returned_whole_older_excluded() {
+fn oversize_newest_turn_is_cut_older_excluded() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = open_transcript_store(dir.path(), SESSION_ID).unwrap();
     append_turn_with_text(&mut store, "t1", "small");
     append_turn_with_text(&mut store, "t2", "small");
-    append_turn_with_text(&mut store, "t3", &"雪".repeat(1000)); // newest, huge
+    let first = append_turn_with_text(&mut store, "t3", &"雪".repeat(1000)); // newest, huge
 
-    let page = store.tail(5, 100);
-    assert_eq!(page.events.len(), 2);
-    assert!(page
-        .events
-        .iter()
-        .all(|e| e.turn_id.as_deref() == Some("t3")));
-    assert!(page.has_more);
-
-    let zero = store.tail(5, 0);
-    assert_eq!(zero.events.len(), 2);
-    assert!(zero
-        .events
-        .iter()
-        .all(|e| e.turn_id.as_deref() == Some("t3")));
-    assert!(zero.has_more);
+    for budget in [200, 0] {
+        let page = store.tail(5, budget);
+        assert_eq!(page.events.len(), 1, "budget {budget}");
+        assert_eq!(page.oldest_seq, Some(first + 1));
+        assert_eq!(page.events[0].turn_id.as_deref(), Some("t3"));
+        assert_eq!(page.turns_before, 3, "the cut turn counts");
+        assert!(page.has_more);
+    }
 }
 
 // contiguity: the walk STOPS at the first turn that does not fit, so a
@@ -930,7 +923,9 @@ fn tail_does_not_pull_older_turn_behind_oversize_middle() {
     append_turn_with_text(&mut store, "t2", &"雪".repeat(1000)); // middle, huge
     append_turn_with_text(&mut store, "t3", "small"); // newest, small
 
-    let page = store.tail(5, 200);
+    // Room for the newest turn and a little more, but not for the middle one.
+    let budget = store.tail(1, usize::MAX).payload_bytes + 200;
+    let page = store.tail(5, budget);
     assert_eq!(page.events.len(), 2);
     assert!(page
         .events

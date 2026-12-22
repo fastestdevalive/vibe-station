@@ -41,7 +41,8 @@ pub fn parse_session_transcript_options(
 pub async fn run_session_transcript(opts: SessionTranscriptOptions) -> Result<(), (String, i32)> {
     preflight().await;
 
-    let result = daemon_get::<AllEvents>(&format!("/sessions/{}/transcript", opts.id))
+    // `all=1`: the bare route returns only a byte-bounded tail page.
+    let result = daemon_get::<AllEvents>(&format!("/sessions/{}/transcript?all=1", opts.id))
         .await
         .map_err(|e| (e.to_string(), 1))?;
 

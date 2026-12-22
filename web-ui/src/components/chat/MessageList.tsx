@@ -23,6 +23,8 @@ import { looksLikeReviewText, parseReviewText } from "@/components/comments/pars
 import { itemAnchorKey, type MessageNav } from "./messageNav";
 import { useChatOutline } from "./useChatOutline";
 import { useLoadLater } from "./useLoadLater";
+import { AUTO_LOAD_MAX_ROWS, useLoadWhenHidden } from "./useLoadWhenHidden";
+import { useHoldTrimAtTop } from "./useHoldTrimAtTop";
 import type { OutlineSource } from "./outline/outlineSource";
 import { animateScrollTop, FOLLOW_MAX_STEP_PX, followScrollTop, motionTokens, prefersReducedMotion } from "./motion/motionTokens";
 import { consumeSend, hasArmedSend, playSendRise } from "./motion/sendRise";
@@ -602,6 +604,8 @@ interface MessageListProps {
   /** Guarded escape hatch: load the whole transcript. */
   onLoadAll?: () => void;
   onRetry?: () => void;
+  /** A retry is in progress: the Retry button is disabled. */
+  retryBusy?: boolean;
   /** API + session for the inline fork editor (edit an answered message). */
   api?: ApiInstance;
   sessionId?: string;
@@ -617,6 +621,8 @@ interface MessageListProps {
    *  footer `StatusBar` can show busy dots exactly when the in-feed
    *  `WorkingIndicator` is scrolled out of view. */
   onAtBottomChange?: (atBottom: boolean) => void;
+  /** Whether live trimming must wait: the oldest edge is on screen at the bottom (`useHoldTrimAtTop`). */
+  onTrimHoldChange?: (hold: boolean) => void;
   /** Absolute working directory — tool-call paths are shown relative to it. */
   cwd?: string;
   /** Session's slash-command/skill catalog, threaded into the fork editor's
@@ -668,12 +674,14 @@ export function MessageList({
   onLoadEarlier,
   onLoadAll,
   onRetry,
+  retryBusy,
   api,
   sessionId,
   worktreeId,
   scope,
   onForkTurn,
   onAtBottomChange,
+  onTrimHoldChange,
   cwd,
   commands,
   scheduledTurnIds,
@@ -744,8 +752,8 @@ export function MessageList({
   // Finished-turn summaries are memoized across streaming deltas (the scan reruns only when a turn finishes or history changes).
   const [summarize] = useState(createTurnSummaryCache);
   const turnEnds = useMemo(
-    () => turnEndsByItemKey(items, summarize(events, grouped, activeTurnId), itemKey),
-    [summarize, events, grouped, items, activeTurnId],
+    () => turnEndsByItemKey(items, summarize(events, grouped, activeTurnId, { detached, hasMore }), itemKey),
+    [summarize, events, grouped, items, activeTurnId, detached, hasMore],
   );
   const rowMeta = useMemo<RowMeta[]>(
     () => items.map((it, i) => ({ endsTurn: turnEnds.has(itemKey(it)), blockGap: hasBlockGap(items, i, turnEnds) })),
@@ -1450,6 +1458,8 @@ export function MessageList({
   });
 
   useLoadLater({ listRef, virtualizerRef, itemsRef, itemKey, detached: !!detached, onLoadLater });
+  useLoadWhenHidden({ events, visibleCount: items.length, hasMore, loadingEarlier, startLoadEarlier });
+  useHoldTrimAtTop({ listRef, atBottomRef, events, items, seqIndex, topPx: NEAR_TOP_PX, onHold: onTrimHoldChange });
 
   // The scroll listener is registered ONCE (empty deps, passive) — read the
   // current trigger through a ref instead of re-attaching on every prop change.
@@ -1828,7 +1838,7 @@ export function MessageList({
     return end ? (
       <>
         {renderItem(item, i)}
-        <MessageActions variant="agent" text={end.copyText} ts={end.endTs} {...(end.durationMs != null ? { durationMs: end.durationMs } : {})} />
+        <MessageActions variant="agent" text={end.copyText} ts={end.endTs} {...(end.durationMs != null ? { durationMs: end.durationMs } : {})} {...(end.partial ? { partial: true } : {})} />
       </>
     ) : (
       renderItem(item, i)
@@ -1923,7 +1933,7 @@ export function MessageList({
           />
         );
       case "error":
-        return <ErrorCard text={item.text} onRetry={onRetry} />;
+        return <ErrorCard text={item.text} onRetry={onRetry} busy={retryBusy} />;
       case "status":
         if (item.permission) {
           return <PermissionOutcomeLine outcome={item.permission} />;
@@ -1996,7 +2006,7 @@ export function MessageList({
           >
             {loadingEarlier ? "Loading…" : "Load earlier messages"}
           </button>
-          {loadedTurns > LOAD_ALL_WARN_TURNS && onLoadAll ? (
+          {(loadedTurns > LOAD_ALL_WARN_TURNS || events.length >= AUTO_LOAD_MAX_ROWS) && onLoadAll ? (
             <button
               type="button"
               className="chat-load-earlier__all"
