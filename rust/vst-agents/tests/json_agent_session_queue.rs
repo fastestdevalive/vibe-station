@@ -2681,3 +2681,22 @@ async fn submit_send_now_on_idle_session_never_broadcasts_the_turn_as_queued() {
     }
     wait_idle(&session).await;
 }
+
+#[tokio::test]
+async fn promoted_notice_slot_includes_continue_hint() {
+    let h = SteerHarness::new(&[("STEER_PROMPT_MS", "200")]);
+    h.finish_first_turn().await;
+    h.session
+        .populate_notice_slot("c1".into(), "Kid One".into());
+    h.session.promote_notice_slot();
+    wait_idle(&h.session).await;
+
+    let transcript = h.session.read_transcript();
+    let notice_row = transcript
+        .iter()
+        .find(|e| e.kind == NormalizedEventKind::User && e.silent == Some(true))
+        .expect("silent notice user row");
+    let text = notice_row.text.as_deref().unwrap_or("");
+    assert!(text.contains("Kid One is waiting for your reply"), "{text}");
+    assert!(text.contains("continue your previous work"), "{text}");
+}
