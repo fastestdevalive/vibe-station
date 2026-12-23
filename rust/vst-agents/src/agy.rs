@@ -34,10 +34,9 @@
 //!   prompts), so a live switch cannot leave Auto: the permission switch stays
 //!   `Respawn`. Terminal Ask uses `--settings` and gates everything.
 //!
-//! No history importer: agy's conversation store is not parsed yet, so
-//! `native_history_importer` stays `None` (the UI warns via
-//! `importsNativeHistory:false`). Reference parser for a future importer:
-//! orca's `ai-vault/antigravity-*`.
+//! History importer: `agy`'s conversation store is an internal protobuf,
+//! so [`crate::agy_import::AGY_HISTORY_IMPORTER`] delegates to `agy acp`
+//! `session/load` and normalizes the replayed `session/update`s.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -363,6 +362,12 @@ impl AgentPlugin for AgyPlugin {
                 }
             }
         })
+    }
+
+    fn native_history_importer(
+        &self,
+    ) -> Option<&'static dyn crate::native_history_importer::NativeHistoryImporter> {
+        Some(&crate::agy_import::AGY_HISTORY_IMPORTER)
     }
 
     fn supports_json(&self) -> bool {

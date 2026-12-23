@@ -148,7 +148,7 @@ async fn test_modes_supported_clis_and_models() {
     assert!(opencode.imports_native_history);
 
     let agy = supported.iter().find(|s| s.id == CliId::Agy).unwrap();
-    assert!(!agy.imports_native_history);
+    assert!(agy.imports_native_history);
     // agy runs Rich Chat (native `agy acp` server) but still defaults to Terminal.
     assert!(agy.supports_json);
     assert_eq!(agy.default_channel, vst_types::Channel::Tmux);

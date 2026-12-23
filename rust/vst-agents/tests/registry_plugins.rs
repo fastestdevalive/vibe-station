@@ -82,7 +82,7 @@ mod resolution {
         assert!(p.supports_json_to_terminal_resume());
         assert_eq!(p.default_channel(), Channel::Tmux);
         assert!(!p.supports_mid_turn_steering());
-        assert!(p.native_history_importer().is_none());
+        assert!(p.native_history_importer().is_some());
     }
 
     #[test]
