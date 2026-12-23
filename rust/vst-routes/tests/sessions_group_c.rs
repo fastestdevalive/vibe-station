@@ -405,6 +405,7 @@ async fn chat_missing_session_404() {
                 queue: None,
                 mentions: None,
                 review_comment_ids: None,
+                send_now: None,
             },
         )
         .await
@@ -427,6 +428,7 @@ async fn chat_global_draft_404() {
                 queue: None,
                 mentions: None,
                 review_comment_ids: None,
+                send_now: None,
             },
         )
         .await
@@ -454,6 +456,7 @@ async fn chat_archived_400() {
                 queue: None,
                 mentions: None,
                 review_comment_ids: None,
+                send_now: None,
             },
         )
         .await
@@ -479,6 +482,7 @@ async fn chat_attachment_not_found_400() {
                 queue: None,
                 mentions: None,
                 review_comment_ids: None,
+                send_now: None,
             },
         )
         .await
@@ -507,6 +511,7 @@ async fn chat_with_51_mentions_bad_request() {
                 queue: None,
                 mentions: Some(mentions),
                 review_comment_ids: None,
+                send_now: None,
             },
         )
         .await
@@ -533,6 +538,7 @@ async fn chat_with_control_char_label_bad_request() {
                 queue: None,
                 mentions: Some(mentions),
                 review_comment_ids: None,
+                send_now: None,
             },
         )
         .await
@@ -559,6 +565,7 @@ async fn chat_with_valid_mention_behaves_like_without() {
                 queue: None,
                 mentions: Some(mentions),
                 review_comment_ids: None,
+                send_now: None,
             },
         )
         .await
@@ -995,6 +1002,7 @@ async fn chat_json_returns_202_turn_id() {
                 queue: Some(true),
                 mentions: None,
                 review_comment_ids: None,
+                send_now: None,
             },
         )
         .await

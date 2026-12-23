@@ -104,6 +104,7 @@ pub async fn carry_to_json(
                 mentions,
                 daemon_port,
                 steer: Some(false),
+                send_now: false,
                 silent: false,
                 turn_id,
                 review,

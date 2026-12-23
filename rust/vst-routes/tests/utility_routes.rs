@@ -302,6 +302,7 @@ async fn test_settings_get_patch_and_validation() {
             default_channel_by_cli: None,
             file_scroll_map: None,
             compact_tool_blocks: None,
+            enter_is_send_now: None,
             permissions: None,
         })
         .await
@@ -327,6 +328,7 @@ async fn test_settings_get_patch_and_validation() {
             default_channel_by_cli: None,
             file_scroll_map: None,
             compact_tool_blocks: None,
+            enter_is_send_now: None,
             permissions: None,
         })
         .await
@@ -372,6 +374,7 @@ async fn test_settings_get_patch_and_validation() {
             default_channel_by_cli: None,
             file_scroll_map: None,
             compact_tool_blocks: None,
+            enter_is_send_now: None,
             permissions: None,
         })
         .await
@@ -451,6 +454,7 @@ async fn test_settings_theme_markdown_validation_and_broadcast() {
             default_channel_by_cli: None,
             file_scroll_map: None,
             compact_tool_blocks: None,
+            enter_is_send_now: None,
             permissions: None,
         })
         .await
@@ -510,6 +514,7 @@ async fn test_settings_theme_markdown_validation_and_broadcast() {
             default_channel_by_cli: None,
             file_scroll_map: None,
             compact_tool_blocks: None,
+            enter_is_send_now: None,
             permissions: None,
         })
         .await
@@ -550,6 +555,7 @@ async fn test_settings_theme_markdown_validation_and_broadcast() {
             default_channel_by_cli: None,
             file_scroll_map: None,
             compact_tool_blocks: None,
+            enter_is_send_now: None,
             permissions: None,
         })
         .await
@@ -594,6 +600,7 @@ async fn test_settings_theme_markdown_validation_and_broadcast() {
             default_channel_by_cli: None,
             file_scroll_map: None,
             compact_tool_blocks: None,
+            enter_is_send_now: None,
             permissions: None,
         })
         .await
@@ -619,6 +626,7 @@ fn baseline_patch() -> PatchSettingsBody {
         default_channel_by_cli: None,
         file_scroll_map: None,
         compact_tool_blocks: None,
+        enter_is_send_now: None,
         permissions: None,
     }
 }
@@ -719,6 +727,62 @@ async fn compact_tool_blocks_persists() {
         raw.get("compactToolBlocks").and_then(|v| v.as_bool()),
         Some(true)
     );
+}
+
+#[tokio::test]
+async fn enter_is_send_now_defaults_persists_and_broadcasts() {
+    let tmp = tempdir().unwrap();
+    let broadcaster = Broadcaster::new(16);
+    let mut rx = broadcaster.subscribe();
+    let paths = Paths::with_home(tmp.path().join(".vibe-station"));
+    let routes = SettingsRoutes::new(paths.clone(), broadcaster);
+
+    // Defaults to false when never set, and the startup loader agrees.
+    let s = routes.get_settings().await;
+    assert_eq!(s.enter_is_send_now, Some(false));
+    assert!(!vst_routes::settings::load_enter_is_send_now(&paths));
+
+    let res = routes
+        .patch_settings(PatchSettingsBody {
+            enter_is_send_now: Some(true),
+            ..baseline_patch()
+        })
+        .await
+        .unwrap();
+    assert!(res.ok);
+
+    let updated = routes.get_settings().await;
+    assert_eq!(updated.enter_is_send_now, Some(true));
+    assert!(vst_routes::settings::load_enter_is_send_now(&paths));
+
+    let ev = rx.try_recv().unwrap();
+    let msg = vst_ws::broadcaster::server_event_to_message(ev);
+    match msg {
+        vst_types::ws::ServerMessage::SettingsThemeUpdated {
+            enter_is_send_now, ..
+        } => {
+            assert_eq!(enter_is_send_now, Some(true));
+        }
+        other => panic!("expected settings:updated, got {:?}", other),
+    }
+
+    let cfg_path = paths.vst_home().join("config.json");
+    let raw: serde_json::Value =
+        serde_json::from_str(&tokio::fs::read_to_string(&cfg_path).await.unwrap()).unwrap();
+    assert_eq!(
+        raw.get("enterIsSendNow").and_then(|v| v.as_bool()),
+        Some(true)
+    );
+
+    // Wire shape uses camelCase `enterIsSendNow` and defaults absent=false.
+    let wire = serde_json::to_value(&updated).unwrap();
+    assert_eq!(
+        wire.get("enterIsSendNow").and_then(|v| v.as_bool()),
+        Some(true)
+    );
+    let patch: PatchSettingsBody =
+        serde_json::from_value(serde_json::json!({ "enterIsSendNow": true })).unwrap();
+    assert_eq!(patch.enter_is_send_now, Some(true));
 }
 
 #[tokio::test]

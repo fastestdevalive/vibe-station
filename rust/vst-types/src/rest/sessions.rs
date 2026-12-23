@@ -134,6 +134,26 @@ pub struct SessionOutput {
     pub output: String,
 }
 
+/// One session that satisfied a `GET /sessions/wait` request.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WaitMatch {
+    pub id: String,
+    pub name: Option<String>,
+    /// Lifecycle state snake_case, or `"deleted"` for a `session:deleted`.
+    pub state: String,
+    /// Tail of the session's output (up to 50 lines); empty when unavailable.
+    pub output_tail: String,
+}
+
+/// `GET /sessions/wait` success.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WaitResult {
+    pub matched: Vec<WaitMatch>,
+    pub timed_out: bool,
+}
+
 /// `PATCH /sessions/:id/draft` request body.
 #[skip_serializing_none]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -361,6 +381,11 @@ pub struct ChatBody {
     /// again; the id is echoed on the turn's `user` event and `queuedTurns[]`.
     #[serde(default)]
     pub client_message_id: Option<String>,
+    /// "Enter is send now": steer when eligible, otherwise interrupt the active
+    /// turn and run the new turn immediately. Forced FIFO when `queue` is true,
+    /// or when the turn is silent / carries review comments.
+    #[serde(default)]
+    pub send_now: Option<bool>,
 }
 
 /// `POST /sessions/:id/chat` success (202) — `EnqueueChatResult`.

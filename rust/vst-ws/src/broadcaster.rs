@@ -345,11 +345,13 @@ pub fn server_event_to_message(e: ServerEvent) -> ServerMessage {
             markdown_style,
             file_scroll_map,
             compact_tool_blocks,
+            enter_is_send_now,
         } => ServerMessage::SettingsThemeUpdated {
             theme_id,
             markdown_style,
             file_scroll_map,
             compact_tool_blocks,
+            enter_is_send_now,
         },
         ServerEvent::OobeStateUpdated { completed } => {
             ServerMessage::OobeStateUpdated { completed }

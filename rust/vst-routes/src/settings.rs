@@ -186,6 +186,24 @@ fn parse_compact_tool_blocks(raw: &serde_json::Value) -> bool {
         .unwrap_or(false)
 }
 
+fn parse_enter_is_send_now(raw: &serde_json::Value) -> bool {
+    raw.get("enterIsSendNow")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+}
+
+/// Load the persisted `enterIsSendNow` flag from `config.json` (default `false`).
+/// The daemon reads it at startup to seed the subagent-notify listener; the
+/// route later keeps that copy live from `settings:updated` broadcasts.
+pub fn load_enter_is_send_now(paths: &Paths) -> bool {
+    let path = paths.vst_home().join("config.json");
+    let raw: serde_json::Value = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_else(|| serde_json::json!({}));
+    parse_enter_is_send_now(&raw)
+}
+
 impl SettingsRoutes {
     pub fn new(paths: Paths, broadcaster: Broadcaster) -> Self {
         Self {
@@ -284,6 +302,7 @@ impl SettingsRoutes {
 
         let file_scroll_map = parse_file_scroll_map(&raw);
         let compact_tool_blocks = parse_compact_tool_blocks(&raw);
+        let enter_is_send_now = parse_enter_is_send_now(&raw);
 
         let default_permission = match &self.store {
             Some(store) => store
@@ -308,6 +327,7 @@ impl SettingsRoutes {
             last_mode_id,
             file_scroll_map: Some(file_scroll_map),
             compact_tool_blocks: Some(compact_tool_blocks),
+            enter_is_send_now: Some(enter_is_send_now),
             search_case_sensitive: Some(search_case_sensitive),
             search_regex: Some(search_regex),
             search_whole_word: Some(search_whole_word),
@@ -517,6 +537,13 @@ impl SettingsRoutes {
             None
         };
 
+        let effective_enter_is_send_now = if let Some(v) = body.enter_is_send_now {
+            raw["enterIsSendNow"] = serde_json::Value::Bool(v);
+            Some(v)
+        } else {
+            None
+        };
+
         let vst_home = self.paths.vst_home();
         tokio::fs::create_dir_all(vst_home)
             .await
@@ -556,6 +583,7 @@ impl SettingsRoutes {
             markdown_style: result_markdown_style,
             file_scroll_map: effective_file_scroll_map,
             compact_tool_blocks: effective_compact_tool_blocks,
+            enter_is_send_now: effective_enter_is_send_now,
         });
 
         Ok(PatchSettingsResult {

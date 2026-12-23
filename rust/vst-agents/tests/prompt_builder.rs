@@ -285,6 +285,45 @@ fn rich_chat_splits_subagent_section() {
     assert!(!without
         .system_prompt
         .contains("Rendering HTML (Rich Chat only)"));
+    assert!(!with.system_prompt.contains("vst agent wait --children"));
+    assert!(
+        without.system_prompt.contains("vst agent wait --children"),
+        "terminal prompt teaches vst agent wait"
+    );
+    assert!(without.system_prompt.contains("Subagents (Terminal)"));
+    assert!(!with.system_prompt.contains("Subagents (Terminal)"));
+}
+
+#[test]
+fn terminal_and_direct_prompts_include_wait_instructions() {
+    reset_skill_cache_for_test();
+    let tmp = tempfile::tempdir().unwrap();
+    let rich = build_direct_prompt(&BuildDirectPromptInput {
+        project: make_project(tmp.path().to_str().unwrap()),
+        mode_context: None,
+        user_prompt: None,
+        rich_chat: true,
+        self_name: SelfName::Off,
+    });
+    let terminal = build_direct_prompt(&BuildDirectPromptInput {
+        project: make_project(tmp.path().to_str().unwrap()),
+        mode_context: None,
+        user_prompt: None,
+        rich_chat: false,
+        self_name: SelfName::Off,
+    });
+    assert!(terminal.system_prompt.contains("vst agent wait --children"));
+    assert!(terminal.system_prompt.contains("vst agent ls"));
+    assert!(terminal
+        .system_prompt
+        .contains("still running, run `vst agent wait --children` again"));
+    assert!(terminal
+        .system_prompt
+        .contains("`vst agent wait --children` blocks"));
+    assert!(!terminal
+        .system_prompt
+        .contains("Subagents (Rich Chat only)"));
+    assert!(!rich.system_prompt.contains("vst agent wait --children"));
 }
 
 #[test]

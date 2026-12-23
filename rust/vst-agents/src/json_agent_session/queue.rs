@@ -68,6 +68,7 @@ pub struct SubmitSpec {
     pub client_message_id: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SubmitDelivery {
     Queued,
     Steered,
@@ -315,6 +316,63 @@ impl JsonAgentSession {
         .await
     }
 
+    /// Attempt the instant-steer path shared by [`submit_full`](Self::submit_full)
+    /// and [`submit_send_now`](Self::submit_send_now). Returns `Some` only when
+    /// the message was actually injected into the running turn.
+    async fn try_steer(
+        &self,
+        message: &str,
+        attachments: &[Attachment],
+        mentions: &[Mention],
+        client_message_id: &Option<String>,
+    ) -> Option<SubmitResult> {
+        let can_attempt_steer = {
+            let s = self.0.state.lock().unwrap();
+            self.can_steer_now(&s)
+                && s.queue.is_empty()
+                && attachments.is_empty()
+                && !mentions_block_steer(mentions)
+        };
+        if !can_attempt_steer {
+            return None;
+        }
+        // Read the connection handle without holding the lock across .await.
+        let (conn, cmds) = {
+            let s = self.0.state.lock().unwrap();
+            (s.connection.clone(), s.commands.clone().unwrap_or_default())
+        };
+        // `message` is wire-form (skill grammar): resolve it like the drain
+        // does. A resolved skill invocation needs the full turn pipeline, so
+        // fall through to the queue; otherwise steer the plain text. The
+        // echoed/stored text below stays wire-form.
+        let merged = crate::skill_resolution::get_merged_skill_catalog(&cmds);
+        let resolved = crate::skill_resolution::resolve_skill_invocations(message, &merged);
+        let conn = conn.filter(|_| resolved.skill_invocations.is_empty())?;
+        use agent_client_protocol::schema::v1::{ContentBlock, TextContent};
+        let blocks = vec![ContentBlock::Text(TextContent::new(resolved.message))];
+        use crate::acp_transport::SteerOutcome;
+        let outcome = conn.steer(blocks).await;
+        if matches!(outcome, SteerOutcome::Injected) {
+            let turn_id = new_uuid_v4();
+            self.emit_user_event(
+                &turn_id,
+                message,
+                &[],
+                EmitUserEventOpts {
+                    mentions: mentions.to_vec(),
+                    client_message_id: client_message_id.clone(),
+                    ..Default::default()
+                },
+            );
+            return Some(SubmitResult {
+                turn_id,
+                queue_position: 0,
+                delivery: SubmitDelivery::Steered,
+            });
+        }
+        None
+    }
+
     /// The general submit: every option of [`SubmitSpec`].
     pub async fn submit_full(&self, spec: SubmitSpec) -> SubmitResult {
         let SubmitSpec {
@@ -325,50 +383,11 @@ impl JsonAgentSession {
             fork_from_chat_id,
             client_message_id,
         } = spec;
-        let can_attempt_steer = {
-            let s = self.0.state.lock().unwrap();
-            self.can_steer_now(&s)
-                && s.queue.is_empty()
-                && attachments.is_empty()
-                && !mentions_block_steer(&mentions)
-        };
-
-        if can_attempt_steer {
-            // Read the connection handle without holding the lock across .await.
-            let (conn, cmds) = {
-                let s = self.0.state.lock().unwrap();
-                (s.connection.clone(), s.commands.clone().unwrap_or_default())
-            };
-            // `message` is wire-form (skill grammar): resolve it like the drain
-            // does. A resolved skill invocation needs the full turn pipeline, so
-            // fall through to the queue; otherwise steer the plain text. The
-            // echoed/stored text below stays wire-form.
-            let merged = crate::skill_resolution::get_merged_skill_catalog(&cmds);
-            let resolved = crate::skill_resolution::resolve_skill_invocations(&message, &merged);
-            if let Some(conn) = conn.filter(|_| resolved.skill_invocations.is_empty()) {
-                use agent_client_protocol::schema::v1::{ContentBlock, TextContent};
-                let blocks = vec![ContentBlock::Text(TextContent::new(resolved.message))];
-                use crate::acp_transport::SteerOutcome;
-                let outcome = conn.steer(blocks).await;
-                if matches!(outcome, SteerOutcome::Injected) {
-                    let turn_id = new_uuid_v4();
-                    self.emit_user_event(
-                        &turn_id,
-                        &message,
-                        &[],
-                        EmitUserEventOpts {
-                            mentions: mentions.clone(),
-                            client_message_id: client_message_id.clone(),
-                            ..Default::default()
-                        },
-                    );
-                    return SubmitResult {
-                        turn_id,
-                        queue_position: 0,
-                        delivery: SubmitDelivery::Steered,
-                    };
-                }
-            }
+        if let Some(steered) = self
+            .try_steer(&message, &attachments, &mentions, &client_message_id)
+            .await
+        {
+            return steered;
         }
 
         let result = self.enqueue_full(EnqueueSpec {
@@ -383,6 +402,81 @@ impl JsonAgentSession {
         SubmitResult {
             turn_id: result.turn_id,
             queue_position: result.queue_position,
+            delivery: SubmitDelivery::Queued,
+        }
+    }
+
+    /// "Enter is send now": steer when eligible, otherwise interrupt the active
+    /// turn and run this new turn immediately. The front-of-queue push and the
+    /// captured active-turn id happen under one `state` lock, so no drain can
+    /// pop an older queued turn between the push and the stop.
+    pub async fn submit_send_now(&self, spec: SubmitSpec) -> SubmitResult {
+        let SubmitSpec {
+            message,
+            attachments,
+            mentions,
+            system_prompt,
+            fork_from_chat_id,
+            client_message_id,
+        } = spec;
+        if let Some(steered) = self
+            .try_steer(&message, &attachments, &mentions, &client_message_id)
+            .await
+        {
+            return steered;
+        }
+
+        if let Some(sp) = system_prompt {
+            let _ = std::fs::create_dir_all(&self.0.data_dir);
+            let _ = std::fs::write(&self.0.system_prompt_file, sp);
+        }
+
+        let turn_id = new_uuid_v4();
+        let (queue_position, active_turn_to_stop, dispatch_now) = {
+            let mut s = self.0.state.lock().unwrap();
+            s.dev_held = false;
+            // Nothing running and nothing ahead: the drain kicked below pops
+            // this turn at once, so it must not be broadcast as queued.
+            let dispatch_now = !s.running && s.queue.is_empty();
+            let order = s.enqueue_counter;
+            s.enqueue_counter += 1;
+            s.last_busy_at = std::time::Instant::now();
+            s.queue.push_front(QueuedTurn {
+                turn_id: turn_id.clone(),
+                enqueue_order: order,
+                raw_message: message,
+                attachments,
+                fork_from_chat_id,
+                mentions,
+                silent: false,
+                review: None,
+                client_message_id,
+            });
+            // With a turn active this is next in line (position 1); otherwise
+            // the drain started below picks it up immediately (position 0).
+            let queue_position = usize::from(s.running);
+            let active_turn_to_stop = s.active_turn.as_ref().map(|t| t.turn_id.clone());
+            (queue_position, active_turn_to_stop, dispatch_now)
+        };
+        if dispatch_now && active_turn_to_stop.is_none() {
+            // No meta for a turn that is dispatched immediately (same contract
+            // as `enqueue_full`): emitting here would list it in
+            // `queued_turn_ids` (idle, position 0) until the drain popped it,
+            // drawing a transient "Queued" row. Emit only if no drain took it.
+            self.kick_drain();
+            if !self.0.state.lock().unwrap().running {
+                self.emit_meta();
+            }
+        } else {
+            self.emit_meta();
+            if let Some(target) = active_turn_to_stop {
+                self.stop_active_turn(Some(&target));
+            }
+            self.kick_drain();
+        }
+        SubmitResult {
+            turn_id,
+            queue_position,
             delivery: SubmitDelivery::Queued,
         }
     }

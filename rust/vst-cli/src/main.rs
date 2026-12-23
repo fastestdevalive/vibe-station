@@ -255,6 +255,15 @@ async fn main() {
                         die(&err, Some(code));
                     }
                 }
+                AgentCommand::Wait { args } => {
+                    let opts = match commands::agent::wait::parse_agent_wait_options(&args) {
+                        Ok(o) => o,
+                        Err(err) => die(&err, Some(1)),
+                    };
+                    if let Err((err, code)) = commands::agent::wait::run_session_wait(opts).await {
+                        die(&err, Some(code));
+                    }
+                }
                 AgentCommand::Unknown(args) => {
                     die(
                         &format!("Unknown agent command: {}", args.join(" ")),

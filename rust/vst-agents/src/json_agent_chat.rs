@@ -353,6 +353,10 @@ pub struct EnqueueChatTurnOpts {
     pub daemon_port: u16,
     /// `Some(false)` skips steering and always enqueues FIFO.
     pub steer: Option<bool>,
+    /// "Enter is send now": steer when eligible, else interrupt the active turn
+    /// and run this turn immediately. Ignored (forced FIFO) when `steer` is
+    /// `Some(false)`, `silent` is true, or `review` is present.
+    pub send_now: bool,
     /// Persist the turn's `user` row silent (the agent still gets it).
     pub silent: bool,
     /// Pre-minted turn id (a review hold records it before the turn exists).
@@ -411,16 +415,19 @@ pub async fn enqueue_chat_turn(
             delivery: Some(EnqueueDelivery::Queued),
         }
     } else {
-        let r = agent
-            .submit_full(json_agent_session::queue::SubmitSpec {
-                message,
-                attachments: opts.attachments,
-                mentions: opts.mentions,
-                system_prompt,
-                fork_from_chat_id: None,
-                client_message_id: opts.client_message_id,
-            })
-            .await;
+        let spec = json_agent_session::queue::SubmitSpec {
+            message,
+            attachments: opts.attachments,
+            mentions: opts.mentions,
+            system_prompt,
+            fork_from_chat_id: None,
+            client_message_id: opts.client_message_id,
+        };
+        let r = if opts.send_now {
+            agent.submit_send_now(spec).await
+        } else {
+            agent.submit_full(spec).await
+        };
         EnqueueChatResult {
             turn_id: r.turn_id,
             queue_position: r.queue_position,
@@ -559,6 +566,7 @@ pub async fn start_json_create_turn(
             daemon_port: opts.daemon_port,
             // A review turn never steers (R70); turn 1 has nothing to steer anyway.
             steer: opts.review.as_ref().map(|_| false),
+            send_now: false,
             silent: opts.silent,
             turn_id: opts.turn_id.clone(),
             review: opts.review.clone(),
@@ -1031,6 +1039,7 @@ async fn deliver_plain(
             mentions: vec![],
             daemon_port,
             steer: Some(true),
+            send_now: false,
             silent: false,
             turn_id,
             review,

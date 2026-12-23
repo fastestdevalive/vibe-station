@@ -46,10 +46,10 @@ use std::time::Duration;
 use vst_agents::chat_idempotency::{AcceptError, AcceptedSend};
 use vst_agents::context::{resolved_context_of, session_data_dir_for, system_prompt_path_for};
 use vst_agents::json_agent_chat::{
-    cli_id_to_provider, enqueue_chat_turn, find_json_session_context, read_session_page_before,
-    read_session_since, read_session_tail, read_session_transcript, resolve_json_agent,
-    start_json_create_turn, EnqueueChatTurnOpts, EnqueueDelivery, ResolveJsonAgentError,
-    StartJsonCreateTurnOpts,
+    cli_id_to_provider, enqueue_chat_turn, find_json_session_context, is_silent_state_reason,
+    read_session_page_before, read_session_since, read_session_tail, read_session_transcript,
+    resolve_json_agent, start_json_create_turn, EnqueueChatTurnOpts, EnqueueDelivery,
+    ResolveJsonAgentError, StartJsonCreateTurnOpts, APPROVAL_REASON,
 };
 use vst_agents::json_agent_registry::JsonAgentRegistry;
 use vst_agents::json_agent_session::{
@@ -91,7 +91,8 @@ use vst_types::rest::sessions::{
     InputBody, PatchChannelBody, PatchChannelResult, PatchDraftBody, PatchModelBody,
     PatchModelResult, PinResult, QueuedPolicy, RenameSessionResult, ReorderSessionResult,
     ResetBody, ResetResult, ResubmitBody, SessionOutput, SincePage, StartDraftBody,
-    StartDraftResult, StopTurnResult, TranscriptPage, TurnActionResult, WhenBusy,
+    StartDraftResult, StopTurnResult, TranscriptPage, TurnActionResult, WaitMatch, WaitResult,
+    WhenBusy,
 };
 use vst_types::rest::shared::{GlobalDraft, Mode, Session};
 use vst_types::{
@@ -445,6 +446,70 @@ pub const DEFAULT_HANDOFF_TIMEOUT: Duration = vst_lifecycle::handoff::HANDOFF_TI
 
 /// Upper bound (in characters) of a `clientMessageId`.
 pub const MAX_CLIENT_MESSAGE_ID_CHARS: usize = 64;
+
+/// Parameters of `GET /sessions/wait`.
+#[derive(Clone, Debug, Default)]
+pub struct WaitSessionsParams {
+    pub ids: Vec<String>,
+    pub parent_id: Option<String>,
+    /// `false` (default): return as soon as any target matches.
+    /// `true`: wait until every target has matched (or timeout).
+    pub all: bool,
+    /// Clamped to `1..=3600`; `None` = `300`.
+    pub timeout_secs: Option<u64>,
+}
+
+/// Errors returned by [`SessionRoutes::wait_sessions`].
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum WaitRouteError {
+    #[error("{0}")]
+    BadRequest(String),
+    #[error("{0}")]
+    NotFound(String),
+}
+
+impl WaitRouteError {
+    pub fn error_code(&self) -> &'static str {
+        match self {
+            Self::BadRequest(_) => "VALIDATION_ERROR",
+            Self::NotFound(_) => "NOT_FOUND",
+        }
+    }
+}
+
+const WAIT_DEFAULT_TIMEOUT_SECS: u64 = 300;
+const WAIT_MIN_TIMEOUT_SECS: u64 = 1;
+const WAIT_MAX_TIMEOUT_SECS: u64 = 3600;
+
+/// Keep only the last 50 lines of a wait output tail, regardless of how many
+/// turns/bytes the session output call returned.
+fn clamp_output_tail(output: &str) -> String {
+    let lines: Vec<&str> = output.lines().collect();
+    if lines.len() <= 50 {
+        return output.to_string();
+    }
+    lines[lines.len() - 50..].join("\n")
+}
+
+fn wait_state_str(state: LifecycleState) -> String {
+    serde_json::to_value(state)
+        .ok()
+        .and_then(|v| v.as_str().map(ToString::to_string))
+        .unwrap_or_default()
+}
+
+/// A `session:state` reason is invisible to the subagent-notify listener when
+/// it is one of the silent reasons — except `approval`, which IS a real pause.
+fn wait_reason_visible(reason: Option<&str>) -> bool {
+    !reason.is_some_and(|r| is_silent_state_reason(r) && r != APPROVAL_REASON)
+}
+
+fn wait_lifecycle_matches(state: LifecycleState, reason: Option<&str>) -> bool {
+    matches!(
+        state,
+        LifecycleState::WaitingForHuman | LifecycleState::Done | LifecycleState::Exited
+    ) && wait_reason_visible(reason)
+}
 
 /// Result of `POST /sessions/:id/chat`: the wire body plus whether it was a
 /// duplicate of an already accepted `clientMessageId` (HTTP 200, not 202).
@@ -909,6 +974,227 @@ impl SessionRoutes {
             id: id.to_string(),
             output,
         })
+    }
+
+    async fn build_wait_match(&self, id: &str, name: Option<String>, state: String) -> WaitMatch {
+        let output_tail = if state == "deleted" {
+            String::new()
+        } else {
+            self.session_output(id, Some("50"))
+                .await
+                .map(|o| clamp_output_tail(&o.output))
+                .unwrap_or_default()
+        };
+        WaitMatch {
+            id: id.to_string(),
+            name,
+            state,
+            output_tail,
+        }
+    }
+
+    /// `GET /sessions/wait` — block until target sessions pause/finish/exit
+    /// (or are deleted), or the timeout expires.
+    pub async fn wait_sessions(
+        &self,
+        params: WaitSessionsParams,
+    ) -> Result<WaitResult, WaitRouteError> {
+        let ids: Vec<String> = params
+            .ids
+            .iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let parent_id = params
+            .parent_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        if ids.is_empty() && parent_id.is_none() {
+            return Err(WaitRouteError::BadRequest(
+                "ids or parent_id is required".to_string(),
+            ));
+        }
+
+        // Subscribe BEFORE the initial store check so a transition landing
+        // between the snapshot and the wait loop cannot be missed.
+        let mut rx = self.broadcaster.subscribe();
+
+        // Resolve targets: explicit ids (existing sessions) plus, for
+        // parent_id, every non-archived child (even if already terminal).
+        let mut targets: Vec<(String, Option<String>, LifecycleState, Option<String>)> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        for id in &ids {
+            if let Some((_, session)) = self.store.find_session(id).await {
+                if seen.insert(session.id.clone()) {
+                    targets.push((
+                        session.id.clone(),
+                        session.name.clone(),
+                        session.lifecycle.state,
+                        session.lifecycle.reason.clone(),
+                    ));
+                }
+            }
+        }
+        if let Some(parent_id) = &parent_id {
+            for project in self.store.get_all_projects().await {
+                let mut consider = |session: &SessionRecord| {
+                    if session.parent_session_id.as_deref() == Some(parent_id.as_str())
+                        && session.archived_at.is_none()
+                        && seen.insert(session.id.clone())
+                    {
+                        targets.push((
+                            session.id.clone(),
+                            session.name.clone(),
+                            session.lifecycle.state,
+                            session.lifecycle.reason.clone(),
+                        ));
+                    }
+                };
+                for worktree in &project.worktrees {
+                    for session in &worktree.sessions {
+                        consider(session);
+                    }
+                }
+                for session in &project.direct_sessions {
+                    consider(session);
+                }
+            }
+        }
+        if targets.is_empty() {
+            return Err(WaitRouteError::NotFound("No matching sessions".to_string()));
+        }
+
+        let timeout_secs = params
+            .timeout_secs
+            .unwrap_or(WAIT_DEFAULT_TIMEOUT_SECS)
+            .clamp(WAIT_MIN_TIMEOUT_SECS, WAIT_MAX_TIMEOUT_SECS);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_secs);
+
+        let mut matched: Vec<WaitMatch> = Vec::new();
+        let mut matched_ids: HashSet<String> = HashSet::new();
+        for (id, name, state, reason) in &targets {
+            if wait_lifecycle_matches(*state, reason.as_deref()) {
+                matched.push(
+                    self.build_wait_match(id, name.clone(), wait_state_str(*state))
+                        .await,
+                );
+                matched_ids.insert(id.clone());
+            }
+        }
+
+        let target_names: HashMap<String, Option<String>> = targets
+            .iter()
+            .map(|(id, name, _, _)| (id.clone(), name.clone()))
+            .collect();
+
+        loop {
+            if (!params.all && !matched.is_empty())
+                || (params.all && matched.len() == targets.len())
+            {
+                return Ok(WaitResult {
+                    matched,
+                    timed_out: false,
+                });
+            }
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                return Ok(WaitResult {
+                    matched,
+                    timed_out: true,
+                });
+            }
+            use tokio::sync::broadcast::error::RecvError;
+            match tokio::time::timeout(remaining, rx.recv()).await {
+                Err(_) => {
+                    return Ok(WaitResult {
+                        matched,
+                        timed_out: true,
+                    });
+                }
+                Ok(Err(RecvError::Closed)) => {
+                    return Ok(WaitResult {
+                        matched,
+                        timed_out: true,
+                    });
+                }
+                Ok(Err(RecvError::Lagged(_))) => {
+                    // Dropped events: re-read the store for every unmatched target.
+                    let targets_snapshot: Vec<(String, Option<String>)> = targets
+                        .iter()
+                        .map(|(id, name, _, _)| (id.clone(), name.clone()))
+                        .collect();
+                    for (id, name) in targets_snapshot {
+                        if matched_ids.contains(&id) {
+                            continue;
+                        }
+                        match self.store.find_session(&id).await {
+                            None => {
+                                matched.push(WaitMatch {
+                                    id: id.clone(),
+                                    name,
+                                    state: "deleted".to_string(),
+                                    output_tail: String::new(),
+                                });
+                                matched_ids.insert(id);
+                            }
+                            Some((_, session)) => {
+                                if wait_lifecycle_matches(
+                                    session.lifecycle.state,
+                                    session.lifecycle.reason.as_deref(),
+                                ) {
+                                    matched.push(
+                                        self.build_wait_match(
+                                            &id,
+                                            name,
+                                            wait_state_str(session.lifecycle.state),
+                                        )
+                                        .await,
+                                    );
+                                    matched_ids.insert(id);
+                                }
+                            }
+                        }
+                    }
+                }
+                Ok(Ok(ServerEvent::SessionState {
+                    session_id,
+                    state,
+                    reason,
+                })) => {
+                    if matched_ids.contains(&session_id) {
+                        continue;
+                    }
+                    let Some(name) = target_names.get(&session_id) else {
+                        continue;
+                    };
+                    if wait_lifecycle_matches(state, reason.as_deref()) {
+                        matched.push(
+                            self.build_wait_match(&session_id, name.clone(), wait_state_str(state))
+                                .await,
+                        );
+                        matched_ids.insert(session_id);
+                    }
+                }
+                Ok(Ok(ServerEvent::SessionDeleted { session_id })) => {
+                    if matched_ids.contains(&session_id) {
+                        continue;
+                    }
+                    let Some(name) = target_names.get(&session_id) else {
+                        continue;
+                    };
+                    matched.push(WaitMatch {
+                        id: session_id.clone(),
+                        name: name.clone(),
+                        state: "deleted".to_string(),
+                        output_tail: String::new(),
+                    });
+                    matched_ids.insert(session_id);
+                }
+                Ok(Ok(_)) => {}
+            }
+        }
     }
 
     /// `POST /sessions` — draft branch and normal create. Returns the created
@@ -5246,6 +5532,7 @@ impl SessionRoutes {
             // (A UI reset on a busy agent therefore waits for that turn, bounded
             // separately by HANDOFF_QUEUE_WAIT.)
             steer: Some(false),
+            send_now: false,
             turn_id: None,
             review: None,
             store: self.store.clone(),
@@ -5559,6 +5846,7 @@ impl SessionRoutes {
                     daemon_port: self.daemon_port,
                     // D8 — steer a running turn by default; `queue: true` opts out.
                     steer: Some(!body.queue.unwrap_or(false)),
+                    send_now: false,
                     turn_id: None,
                     review: None,
                     store: self.store.clone(),
@@ -5831,6 +6119,7 @@ impl SessionRoutes {
                 mentions: body.mentions.clone().unwrap_or_default(),
                 daemon_port: self.daemon_port,
                 steer: Some(!body.queue.unwrap_or(false)),
+                send_now: body.send_now.unwrap_or(false),
                 turn_id,
                 review,
                 client_message_id: body.client_message_id.clone(),
@@ -9101,8 +9390,27 @@ fn reset_stale_acp_session_id(
 
 #[cfg(test)]
 mod tests {
-    use super::{pick_resume_model, reset_stale_acp_session_id, shell_command_parts, ReadySignal};
+    use super::{
+        clamp_output_tail, pick_resume_model, reset_stale_acp_session_id, shell_command_parts,
+        ReadySignal,
+    };
     use vst_proc::tmux::NewSessionOptions;
+
+    #[test]
+    fn clamp_output_tail_keeps_only_the_last_50_lines() {
+        let input = (0..120)
+            .map(|i| format!("line-{i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let clamped = clamp_output_tail(&input);
+        let lines: Vec<&str> = clamped.lines().collect();
+        assert_eq!(lines.len(), 50);
+        assert_eq!(lines.first().copied(), Some("line-70"));
+        assert_eq!(lines.last().copied(), Some("line-119"));
+
+        let short = "one\ntwo";
+        assert_eq!(clamp_output_tail(short), short);
+    }
 
     #[test]
     fn resume_prefers_the_rich_chat_model_override_over_the_mode_model() {
