@@ -7,6 +7,7 @@ import { ApiError } from "@/api/errors";
 import { ensureDraftTextSync } from "@/components/draftsync";
 import { engineFor } from "@/components/draftsync/engine";
 import { appendComposerDraft } from "@/hooks/useComposerDraft";
+import { __resetEnterIsSendNowForTests } from "@/hooks/useEnterIsSendNow";
 import { Composer } from "./Composer";
 import type { SkillEditorHandle } from "./SkillEditor";
 
@@ -28,6 +29,7 @@ import type { SkillEditorHandle } from "./SkillEditor";
 
 beforeEach(() => {
   localStorage.clear();
+  __resetEnterIsSendNowForTests();
 });
 
 afterEach(() => {
@@ -689,6 +691,83 @@ describe("Composer toolbar — long model / mode names", () => {
 });
 
 describe("Composer mentions (2.T7)", () => {
+  it("Enter is send now: Send button passes sendNow when busy", async () => {
+    const api = createMockApi();
+    api.__test.setSettings({ enterIsSendNow: true });
+    const onSend = vi.fn<(m: string, ids: string[], q?: boolean, review?: string[], sendNow?: boolean) => Promise<void>>(
+      () => Promise.resolve(),
+    );
+    render(
+      <Composer api={api} sessionId="s-send-now" onSend={onSend} busy onStop={vi.fn()} initialText="now please" />,
+    );
+    const sendBtn = await screen.findByLabelText("Interrupts the running turn and sends now");
+    expect(sendBtn.title).toContain("Cmd/Ctrl+Enter queues instead");
+    fireEvent.click(sendBtn);
+    await waitFor(() => expect(onSend).toHaveBeenCalledWith("now please", [], false, undefined, true));
+  });
+
+  it("Enter is send now: Enter passes sendNow when busy; Ctrl+Enter still queues", async () => {
+    const api = createMockApi();
+    api.__test.setSettings({ enterIsSendNow: true });
+    const onSend = vi.fn<(m: string, ids: string[], q?: boolean, review?: string[], sendNow?: boolean) => Promise<void>>(
+      () => Promise.resolve(),
+    );
+    const first = render(
+      <Composer api={api} sessionId="s-send-now-enter" onSend={onSend} busy onStop={vi.fn()} initialText="enter now" />,
+    );
+    await screen.findByLabelText("Interrupts the running turn and sends now");
+    fireEvent.keyDown(screen.getByLabelText("Message"), { key: "Enter" });
+    await waitFor(() => expect(onSend).toHaveBeenCalledWith("enter now", [], false, undefined, true));
+    first.unmount();
+
+    onSend.mockClear();
+    render(
+      <Composer api={api} sessionId="s-send-now-ctrl" onSend={onSend} busy onStop={vi.fn()} initialText="queue me" />,
+    );
+    await screen.findByLabelText("Interrupts the running turn and sends now");
+    fireEvent.keyDown(screen.getByLabelText("Message"), { key: "Enter", ctrlKey: true });
+    await waitFor(() => expect(onSend).toHaveBeenCalledWith("queue me", [], true));
+    expect(onSend).not.toHaveBeenCalledWith("queue me", [], false, undefined, true);
+  });
+
+  it("Enter is send now: busy with steer support keeps the steer label but still passes sendNow", async () => {
+    const api = createMockApi();
+    api.__test.setSettings({ enterIsSendNow: true });
+    const onSend = vi.fn<(m: string, ids: string[], q?: boolean, review?: string[], sendNow?: boolean) => Promise<void>>(
+      () => Promise.resolve(),
+    );
+    render(
+      <Composer api={api} sessionId="s-send-now-steer" onSend={onSend} busy canSteer initialText="steer now" />,
+    );
+    const sendBtn = await screen.findByLabelText("Interrupts and steers the running turn");
+    fireEvent.click(sendBtn);
+    await waitFor(() => expect(onSend).toHaveBeenCalledWith("steer now", [], false, undefined, true));
+  });
+
+  it("Enter is send now: idle sends normally without sendNow", async () => {
+    const api = createMockApi();
+    api.__test.setSettings({ enterIsSendNow: true });
+    const onSend = vi.fn();
+    render(<Composer api={api} sessionId="s-send-now-idle" onSend={onSend} initialText="idle" />);
+    await screen.findByLabelText("Send message");
+    fireEvent.click(screen.getByLabelText("Send message"));
+    await waitFor(() => expect(onSend).toHaveBeenCalledWith("idle", []));
+  });
+
+  it("Enter is send now: stopPending forces queue and never passes sendNow", async () => {
+    const api = createMockApi();
+    api.__test.setSettings({ enterIsSendNow: true });
+    const onSend = vi.fn<(m: string, ids: string[], q?: boolean, review?: string[], sendNow?: boolean) => Promise<void>>(
+      () => Promise.resolve(),
+    );
+    render(
+      <Composer api={api} sessionId="s-send-now-stop" onSend={onSend} busy stopPending canSteer initialText="after stop" />,
+    );
+    await screen.findByLabelText("Send message (queues after current turn)");
+    fireEvent.click(screen.getByLabelText("Send message (queues after current turn)"));
+    await waitFor(() => expect(onSend).toHaveBeenCalledWith("after stop", [], true));
+  });
+
   it("composer seeded with a mention token and Send -> onSend receives the DRAFT-form string", async () => {
     const onSend = vi.fn();
     const token = 'hello {@file ["src/a.ts","a.ts"]} world';

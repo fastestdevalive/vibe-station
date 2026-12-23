@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useTheme } from "@/hooks/useTheme";
 import { useFileScrollMap } from "@/hooks/useFileScrollMap";
 import { useCompactToolBlocks } from "@/hooks/useCompactToolBlocks";
+import { useEnterIsSendNow } from "@/hooks/useEnterIsSendNow";
 import { useWorkspaceStore } from "@/hooks/useStore";
 import { themes, type ThemeRegistryEntry } from "@/theme/registry";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
@@ -226,6 +227,7 @@ export function AppearanceSetting() {
   const { themeId, font, setTheme, toggleFont } = useTheme();
   const [fileScrollMap, setFileScrollMap] = useFileScrollMap();
   const [compactToolBlocks, setCompactToolBlocks] = useCompactToolBlocks();
+  const [enterIsSendNow, setEnterIsSendNow] = useEnterIsSendNow();
   const showAgentStatusBorders = useWorkspaceStore((s) => s.showAgentStatusBorders);
   const toggleAgentStatusBorders = useWorkspaceStore((s) => s.toggleAgentStatusBorders);
   const terminalLineHeight = useWorkspaceStore((s) => s.terminalLineHeight);
@@ -245,7 +247,37 @@ export function AppearanceSetting() {
 
   return (
     <div>
-      <SectionHeader description="Customize how vibe-station looks on your device." />
+      <SectionHeader description="Customize Rich Chat behavior and how vibe-station looks on your device." />
+
+      <Row
+        label="Send skips queue in Rich Chat"
+        description="Send (Enter, Send button, or subagent updates) skips the queue and cancels the current turn in Rich Chat (steers first when supported). Ctrl/Cmd+Enter still queues."
+        control={
+          <SegmentedControl
+            options={[
+              { value: "off", label: "Off" },
+              { value: "on", label: "On" },
+            ]}
+            value={enterIsSendNow ? "on" : "off"}
+            onChange={(v) => setEnterIsSendNow(v === "on")}
+          />
+        }
+      />
+
+      <Row
+        label="Minimize code changes"
+        description="Collapse file-edit blocks in Rich Chat by default so long turns are easier to scan, especially on mobile."
+        control={
+          <SegmentedControl
+            options={[
+              { value: "off", label: "Off" },
+              { value: "on", label: "On" },
+            ]}
+            value={compactToolBlocks ? "on" : "off"}
+            onChange={(v) => setCompactToolBlocks(v === "on")}
+          />
+        }
+      />
 
       <Row
         label="Interface font"
@@ -324,21 +356,6 @@ export function AppearanceSetting() {
             ]}
             value={fileScrollMap}
             onChange={(v) => setFileScrollMap(v as "marks" | "minimap")}
-          />
-        }
-      />
-
-      <Row
-        label="Minimize code changes"
-        description="Collapse file-edit blocks in Rich Chat by default so long turns are easier to scan, especially on mobile."
-        control={
-          <SegmentedControl
-            options={[
-              { value: "off", label: "Off" },
-              { value: "on", label: "On" },
-            ]}
-            value={compactToolBlocks ? "on" : "off"}
-            onChange={(v) => setCompactToolBlocks(v === "on")}
           />
         }
       />

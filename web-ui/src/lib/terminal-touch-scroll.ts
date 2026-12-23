@@ -65,9 +65,18 @@ export interface TouchScrollConfig {
    * Default: true (preserves existing tmux copy-mode behavior).
    */
   enableCopyModeScroll?: boolean;
+  /**
+   * Called after a stationary touch long-press (450 ms). Cancelled by moving
+   * past `deadZone`, lifting/cancelling the pointer, a second active pointer
+   * (pinch-zoom safety), or cleanup.
+   */
+  onLongPress?: () => void;
 }
 
-const DEFAULT_CONFIG: Required<Omit<TouchScrollConfig, "onScrollAway" | "onScrollTowardLatest" | "enableCopyModeScroll">> = {
+/** Duration a stationary touch must hold before `onLongPress` fires. */
+export const LONG_PRESS_MS = 450;
+
+const DEFAULT_CONFIG: Required<Omit<TouchScrollConfig, "onScrollAway" | "onScrollTowardLatest" | "enableCopyModeScroll" | "onLongPress">> = {
   deadZone: 8,
   verticalDominance: 1.5,
   maxLinesPerEvent: 6,
@@ -133,16 +142,42 @@ export function attachTouchScroll(
   let lastY = 0;
   let scrollMode: boolean | null = null; // null = undecided, true = scroll, false = not scroll
   let enteredCopyMode = false;
+  const activePointers = new Set<number>();
+  let longPressTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const clearLongPress = () => {
+    if (longPressTimer !== null) {
+      clearTimeout(longPressTimer);
+      longPressTimer = null;
+    }
+  };
 
   const lineHeight = () => (terminal.options.fontSize ?? 13) * 1.2;
 
   const onPointerDown = (e: PointerEvent) => {
     if (e.pointerType !== "touch") return;
+    activePointers.add(e.pointerId);
+    // A second finger (pinch-zoom) cancels any pending long-press for safety.
+    if (activePointers.size > 1) {
+      clearLongPress();
+      scrollMode = false;
+      return;
+    }
     startX = e.clientX;
     startY = e.clientY;
     lastY = e.clientY;
     scrollMode = null;
     enteredCopyMode = false;
+    clearLongPress();
+    if (config.onLongPress) {
+      longPressTimer = setTimeout(() => {
+        longPressTimer = null;
+        if (activePointers.size !== 1 || scrollMode !== null) return;
+        scrollMode = false; // the gesture becomes a selection request, never a scroll
+        activePointers.clear();
+        config.onLongPress?.();
+      }, LONG_PRESS_MS);
+    }
   };
 
   const onPointerMove = (e: PointerEvent) => {
@@ -152,6 +187,7 @@ export function attachTouchScroll(
     const dy = e.clientY - startY;
     const absDx = Math.abs(dx);
     const absDy = Math.abs(dy);
+    if (Math.max(absDx, absDy) >= opts.deadZone) clearLongPress();
 
     // Decide gesture direction once movement exceeds dead zone
     if (scrollMode === null) {
@@ -234,6 +270,8 @@ export function attachTouchScroll(
 
   const onPointerEnd = (e: PointerEvent) => {
     if (e.pointerType !== "touch") return;
+    activePointers.delete(e.pointerId);
+    clearLongPress();
     try {
       if (touchRoot.hasPointerCapture(e.pointerId)) {
         touchRoot.releasePointerCapture(e.pointerId);
@@ -241,7 +279,9 @@ export function attachTouchScroll(
     } catch {
       // Ignore
     }
-    scrollMode = null;
+    if (activePointers.size === 0) {
+      scrollMode = null;
+    }
   };
 
   const captureOpts: AddEventListenerOptions = { capture: true };
@@ -253,6 +293,8 @@ export function attachTouchScroll(
   touchRoot.addEventListener("pointercancel", onPointerEnd, captureOpts);
 
   return () => {
+    clearLongPress();
+    activePointers.clear();
     touchRoot.removeEventListener("pointerdown", onPointerDown, captureOpts);
     touchRoot.removeEventListener("pointermove", onPointerMove, moveCaptureOpts);
     touchRoot.removeEventListener("pointerup", onPointerEnd, captureOpts);

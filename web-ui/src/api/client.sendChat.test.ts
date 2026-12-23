@@ -64,6 +64,15 @@ describe("sendChat clientMessageId", () => {
     await expect(createClientApi().sendChat("s", "a")).rejects.toBeDefined();
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
+
+  it("carries sendNow: true in the body only when requested", async () => {
+    fetchMock.mockResolvedValue(res(202, { turnId: "t", queuePosition: 0 }));
+    const api = createClientApi();
+    await api.sendChat("s", "a");
+    await api.sendChat("s", "b", undefined, false, undefined, undefined, "id-1", true);
+    expect(sentBody(0).sendNow).toBeUndefined();
+    expect(sentBody(1).sendNow).toBe(true);
+  });
 });
 
 describe("mock sendChat idempotency (mirrors the daemon)", () => {
@@ -81,5 +90,28 @@ describe("mock sendChat idempotency (mirrors the daemon)", () => {
     const users = events.filter((e) => e.kind === "user");
     expect(users).toHaveLength(2);
     expect(users[0]?.clientMessageId).toBe("cm-1");
+  });
+
+  it("mock sendChat accepts the trailing sendNow flag", async () => {
+    const api = createMockApi();
+    const res = await api.sendChat("s1", "now", undefined, false, undefined, undefined, undefined, true);
+    expect(res.turnId).toBeDefined();
+  });
+
+  it("mock settings mirror and broadcast enterIsSendNow", async () => {
+    const api = createMockApi();
+    expect((await api.getSettings()).enterIsSendNow).toBeUndefined();
+    const events: boolean[] = [];
+    const off = api.on("settings:updated", (ev) => {
+      if (ev.type === "settings:updated" && ev.enterIsSendNow !== undefined) events.push(ev.enterIsSendNow);
+    });
+    await api.updateSettings({ enterIsSendNow: true });
+    expect((await api.getSettings()).enterIsSendNow).toBe(true);
+    expect(events).toEqual([true]);
+    api.__test.setSettings({ enterIsSendNow: false });
+    expect((await api.getSettings()).enterIsSendNow).toBe(false);
+    await api.updateSettings({ enterIsSendNow: false });
+    expect(events).toEqual([true, false]);
+    off();
   });
 });

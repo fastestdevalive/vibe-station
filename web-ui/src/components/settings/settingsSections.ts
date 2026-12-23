@@ -6,7 +6,7 @@
 export const SETTINGS_SECTION_LABELS: Record<string, string> = {
   modes: "Harnesses and modes",
   permissions: "Permissions",
-  appearance: "Appearance",
+  appearance: "Chat & Appearance",
   background: "Background",
   markdown: "Markdown",
   projects: "Projects",

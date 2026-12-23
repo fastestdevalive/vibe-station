@@ -27,9 +27,12 @@ export interface SendStopInput {
   accountLimited: boolean;
   /** At least one permission approval card is pending; Enter queues instead of steering. */
   hasPendingApproval?: boolean;
+  /** "Enter is send now": while busy, Enter/send never queues — steer when
+   *  eligible, otherwise interrupt the active turn and run this turn now. */
+  enterIsSendNow?: boolean;
 }
 
-export type SendMode = "send" | "steer" | "queue";
+export type SendMode = "send" | "steer" | "queue" | "sendNow";
 
 export interface SendStopState {
   stop: {
@@ -52,6 +55,7 @@ export interface SendStopState {
 const TIP_SEND = "Send message";
 const TIP_EMPTY_WORKING = "Type a message to queue or steer";
 const TIP_STEER = "Interrupts and steers the running turn. Cmd/Ctrl+Enter queues instead";
+const TIP_SEND_NOW = "Interrupts the running turn and sends now. Cmd/Ctrl+Enter queues instead";
 const TIP_QUEUE = "Sends after the current turn finishes";
 const TIP_STOPPING = "Queues until the turn has stopped";
 const TIP_RESET = "Reset in progress";
@@ -88,11 +92,14 @@ export function sendStopState(i: SendStopInput): SendStopState {
     pending: stopping,
   };
 
-  // What a send would do. While stopping, steering is gone: always queue.
+  // What a send would do. While stopping, steering/send-now is gone: always queue.
   let mode: SendMode = "send";
   if (stopping) mode = "queue";
   else if (i.busy) {
-    mode = wouldSteer(i) ? "steer" : "queue";
+    if (wouldSteer(i)) mode = "steer";
+    // Review turns always force a FIFO queue (the daemon ignores send_now).
+    else if (i.enterIsSendNow && !i.hasReview) mode = "sendNow";
+    else mode = "queue";
   }
 
   const enabled = !i.disabled && !i.sending && !i.sendBlockedReason && i.hasContent;
@@ -103,6 +110,7 @@ export function sendStopState(i: SendStopInput): SendStopState {
   else if (stopping) tooltip = TIP_STOPPING;
   else if (i.busy && !i.hasContent) tooltip = TIP_EMPTY_WORKING;
   else if (mode === "steer") tooltip = TIP_STEER;
+  else if (mode === "sendNow") tooltip = TIP_SEND_NOW;
   else if (mode === "queue") tooltip = TIP_QUEUE;
   else tooltip = TIP_SEND;
   if (i.accountLimited && !i.disabled && !i.sendBlockedReason) tooltip += LIMITED_SUFFIX;
@@ -110,9 +118,11 @@ export function sendStopState(i: SendStopInput): SendStopState {
   const ariaLabel =
     mode === "steer"
       ? "Interrupts and steers the running turn"
-      : mode === "queue"
-        ? "Send message (queues after current turn)"
-        : TIP_SEND;
+      : mode === "sendNow"
+        ? "Interrupts the running turn and sends now"
+        : mode === "queue"
+          ? "Send message (queues after current turn)"
+          : TIP_SEND;
 
   return { stop, send: { enabled, mode, tooltip, ariaLabel } };
 }
