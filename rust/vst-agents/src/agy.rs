@@ -156,15 +156,13 @@ pub async fn poll_log_for_conversation_id(
     }
 }
 
-// No `native_history_importer` (default `None`): agy's conversation store is
-// not parsed yet; see the module header.
 /// Per-launch JSON settings overlay for Ask mode (agy Terminal and Rich Chat `agy acp`).
 ///
 /// Pins `agentMode` to Default (`""`, overriding agy 1.6+'s Auto default and
 /// any saved `agentMode: "auto"`) and `toolPermission` to `"strict"` (which
 /// takes precedence over Auto/accept-edits and permissive saved modes without
 /// overwriting the user's `settings.json` or clearing `permissions.deny`).
-const AGY_ASK_SETTINGS: &str = r#"{"agentMode":"","toolPermission":"strict"}"#;
+pub(crate) const AGY_ASK_SETTINGS: &str = r#"{"agentMode":"","toolPermission":"strict"}"#;
 
 fn permission_args(permission: PermissionLevel) -> &'static [&'static str] {
     match permission {
@@ -245,7 +243,9 @@ impl AgentPlugin for AgyPlugin {
     fn compose_launch_prompt(&self, input: ComposePromptInput) -> ComposePromptResult {
         if let Some(task) = &input.task_prompt {
             let combined = match &input.system_prompt {
-                s if !s.is_empty() => format!("{s}\n\n{task}"),
+                s if !s.is_empty() => {
+                    format!("{s}\n\n{}\n{task}", crate::agy_import::USER_TASK_MARKER)
+                }
                 _ => task.clone(),
             };
             let combined_file = PathBuf::from(&input.system_prompt_file)

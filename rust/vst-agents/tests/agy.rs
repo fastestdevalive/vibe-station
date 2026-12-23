@@ -367,7 +367,10 @@ async fn compose_launch_prompt_writes_combined_prompt_file() {
     assert!(shell_line.contains("--model 'Gemini 3.5 Flash (Medium)'"));
     assert!(shell_line.contains("-i \"$(cat '"));
     let written = std::fs::read_to_string(home.path().join("combined_prompt.txt")).unwrap();
-    assert_eq!(written, "System Rules\n\nDo the task");
+    assert_eq!(
+        written,
+        "System Rules\n\n<!-- vst:user-task -->\nDo the task"
+    );
 
     let mut ask_cfg = vst_agents::LaunchConfig {
         project: make_project("p1"),
