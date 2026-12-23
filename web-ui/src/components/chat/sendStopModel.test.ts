@@ -14,6 +14,7 @@ const base: SendStopInput = {
   disabled: false,
   sendBlockedReason: undefined,
   accountLimited: false,
+  enterIsSendNow: false,
 };
 const st = (o: Partial<SendStopInput>) => sendStopState({ ...base, ...o });
 
@@ -68,6 +69,50 @@ describe("sendStopState — one test per table row", () => {
     const s = st({ busy: true, stopPending: true, hasContent: true, canSteer: true });
     expect(s.stop).toMatchObject({ visible: true, enabled: false, label: "Stopping…", ariaBusy: true });
     expect(s.send).toMatchObject({ enabled: true, mode: "queue", tooltip: "Queues until the turn has stopped" });
+  });
+
+  it("enter is send now, steerable: still steer", () => {
+    const s = st({ busy: true, hasContent: true, canSteer: true, enterIsSendNow: true });
+    expect(s.send).toMatchObject({
+      enabled: true,
+      mode: "steer",
+      tooltip: "Interrupts and steers the running turn. Cmd/Ctrl+Enter queues instead",
+    });
+  });
+
+  it.each([
+    ["no steer support", { canSteer: false }],
+    ["attachments", { canSteer: true, hasAttachments: true }],
+    ["mentions", { canSteer: true, hasMentions: true }],
+    ["a queued turn", { canSteer: true, queuedCount: 1 }],
+    ["a pending approval", { canSteer: true, hasPendingApproval: true }],
+  ] as const)("enter is send now, but %s: sendNow (interrupt + send now)", (_n, o) => {
+    const s = st({ busy: true, hasContent: true, enterIsSendNow: true, ...o, canSteer: o.canSteer ?? true });
+    expect(s.send).toMatchObject({
+      enabled: true,
+      mode: "sendNow",
+      tooltip: "Interrupts the running turn and sends now. Cmd/Ctrl+Enter queues instead",
+      ariaLabel: "Interrupts the running turn and sends now",
+    });
+  });
+
+  it("enter is send now with a review chip still queues (review always forces FIFO)", () => {
+    const s = st({ busy: true, hasContent: true, canSteer: true, enterIsSendNow: true, hasReview: true });
+    expect(s.send).toMatchObject({
+      enabled: true,
+      mode: "queue",
+      tooltip: "Sends after the current turn finishes",
+    });
+  });
+
+  it("enter is send now while stopping still queues", () => {
+    const s = st({ busy: true, stopPending: true, hasContent: true, canSteer: false, enterIsSendNow: true });
+    expect(s.send).toMatchObject({ mode: "queue", tooltip: "Queues until the turn has stopped" });
+  });
+
+  it("enter is send now idle: plain send", () => {
+    const s = st({ hasContent: true, enterIsSendNow: true });
+    expect(s.send).toMatchObject({ enabled: true, mode: "send", tooltip: "Send message" });
   });
 
   it("stopping stays visible even if busy has already dropped", () => {

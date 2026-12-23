@@ -1,4 +1,4 @@
-import { render, screen, waitFor, act } from "@testing-library/react";
+import { render, screen, waitFor, act, fireEvent } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { createMockApi } from "@/api/mock";
@@ -9,10 +9,22 @@ import { useWorkspaceStore } from "@/hooks/useStore";
 import { useThemeStore } from "@/hooks/useThemeStore";
 import { themeById } from "@/theme/registry";
 
+const copyTextMock = vi.hoisted(() => vi.fn(async (_text: string) => true));
+vi.mock("@/lib/copyText", () => ({ copyText: copyTextMock }));
+
 const writeSpy = vi.fn();
 const termCtorOptions: Array<Record<string, unknown>> = [];
 let mockCols = 80;
 let mockRows = 24;
+let mockHasSelection = false;
+let mockSelection = "";
+let mockClearSelection = vi.fn();
+let lastKeyHandler: ((e: KeyboardEvent) => boolean) | null = null;
+let lastOsc52Handler: ((data: string) => boolean) | null = null;
+const osc52DisposeSpy = vi.fn();
+type MockBufferRow = { text: string; isWrapped?: boolean };
+let mockBufferLines: MockBufferRow[] = [];
+let mockViewportY = 0;
 
 vi.mock("@xterm/xterm", () => ({
   Terminal: class {
@@ -20,18 +32,57 @@ vi.mock("@xterm/xterm", () => ({
     constructor(opts: Record<string, unknown> = {}) {
       termCtorOptions.push(opts);
     }
-    buffer = { active: { viewportY: 0, length: 100 } };
+    buffer = {
+      active: {
+        type: "normal",
+        get viewportY() {
+          return mockViewportY;
+        },
+        get length() {
+          return mockBufferLines.length;
+        },
+        getLine(i: number) {
+          const row = mockBufferLines[i];
+          if (!row) return undefined;
+          return {
+            isWrapped: row.isWrapped ?? false,
+            translateToString(trimRight?: boolean) {
+              return trimRight ? row.text.replace(/\s+$/, "") : row.text;
+            },
+          };
+        },
+      },
+    };
     get cols() { return mockCols; }
     get rows() { return mockRows; }
-    element = null;
-    open() {}
+    element: HTMLElement | undefined;
+    parser = {
+      registerOscHandler(id: number, cb: (data: string) => boolean) {
+        if (id === 52) lastOsc52Handler = cb;
+        return { dispose: () => osc52DisposeSpy(id) };
+      },
+    };
+    open(host?: HTMLElement) {
+      this.element = host;
+    }
     focus() {}
     write = writeSpy;
     writeln() {}
     reset() {}
     refresh() {}
     loadAddon() {}
-    attachCustomKeyEventHandler() {}
+    attachCustomKeyEventHandler(cb: (e: KeyboardEvent) => boolean) {
+      lastKeyHandler = cb;
+    }
+    hasSelection() {
+      return mockHasSelection;
+    }
+    getSelection() {
+      return mockSelection;
+    }
+    clearSelection() {
+      mockClearSelection();
+    }
     clearTextureAtlas = vi.fn();
     onData(_cb: (d: string) => void) {
       return { dispose: () => {} };
@@ -68,8 +119,17 @@ describe("TerminalPane", () => {
 
   beforeEach(() => {
     writeSpy.mockClear();
+    copyTextMock.mockClear();
     mockCols = 80;
     mockRows = 24;
+    mockHasSelection = false;
+    mockSelection = "";
+    mockClearSelection = vi.fn();
+    lastKeyHandler = null;
+    lastOsc52Handler = null;
+    osc52DisposeSpy.mockClear();
+    mockBufferLines = Array.from({ length: 100 }, () => ({ text: "" }));
+    mockViewportY = 0;
     useWorkspaceStore.setState({
       activeSessionId: "sess-main",
       sessionStates: { "sess-main": "working" },
@@ -653,6 +713,256 @@ describe("TerminalPane", () => {
     );
     dispatchSpy.mockRestore();
     openSpy.mockRestore();
+  });
+
+  // --- Desktop clipboard copy (key handler + OSC 52) ---
+  async function mountWithKeyHandler() {
+    render(<TerminalPane api={api} sessionId="sess-main" />);
+    await waitFor(() => expect(lastKeyHandler).not.toBeNull());
+  }
+  const keyEvent = (type: "keydown" | "keyup", init: KeyboardEventInit) =>
+    new KeyboardEvent(type, { key: "c", cancelable: true, ...init });
+
+  it("desktop copy: Cmd+C with a selection copies and returns false without clearing", async () => {
+    mockHasSelection = true;
+    mockSelection = "copied text";
+    await mountWithKeyHandler();
+    const ev = keyEvent("keydown", { key: "c", metaKey: true });
+    act(() => {
+      expect(lastKeyHandler!(ev)).toBe(false);
+    });
+    expect(ev.defaultPrevented).toBe(true);
+    expect(copyTextMock).toHaveBeenCalledWith("copied text");
+    expect(mockClearSelection).not.toHaveBeenCalled();
+  });
+
+  it("desktop copy: Ctrl+Shift+C with a selection copies and returns false", async () => {
+    mockHasSelection = true;
+    mockSelection = "shift copy";
+    await mountWithKeyHandler();
+    const ev = keyEvent("keydown", { key: "c", ctrlKey: true, shiftKey: true });
+    act(() => {
+      expect(lastKeyHandler!(ev)).toBe(false);
+    });
+    expect(ev.defaultPrevented).toBe(true);
+    expect(copyTextMock).toHaveBeenCalledWith("shift copy");
+    expect(mockClearSelection).not.toHaveBeenCalled();
+  });
+
+  it("desktop copy: Ctrl+Shift+C without a selection is swallowed and never sends \\x03", async () => {
+    mockHasSelection = false;
+    await mountWithKeyHandler();
+    const ev = keyEvent("keydown", { key: "c", ctrlKey: true, shiftKey: true });
+    act(() => {
+      expect(lastKeyHandler!(ev)).toBe(false);
+    });
+    expect(ev.defaultPrevented).toBe(true);
+    expect(copyTextMock).not.toHaveBeenCalled();
+    expect(mockClearSelection).not.toHaveBeenCalled();
+  });
+
+  it("desktop copy: Alt+C is not treated as a copy chord", async () => {
+    mockHasSelection = true;
+    mockSelection = "alt copy";
+    await mountWithKeyHandler();
+    act(() => {
+      expect(
+        lastKeyHandler!(keyEvent("keydown", { key: "c", ctrlKey: true, altKey: true })),
+      ).toBe(true);
+    });
+    expect(copyTextMock).not.toHaveBeenCalled();
+  });
+
+  it("desktop copy: Ctrl+C with a selection copies + clears and returns false (second Ctrl+C sends ^C)", async () => {
+    mockHasSelection = true;
+    mockSelection = "ctrl copy";
+    await mountWithKeyHandler();
+    act(() => {
+      expect(lastKeyHandler!(keyEvent("keydown", { key: "c", ctrlKey: true }))).toBe(false);
+    });
+    expect(copyTextMock).toHaveBeenCalledWith("ctrl copy");
+    expect(mockClearSelection).toHaveBeenCalledTimes(1);
+  });
+
+  it("desktop copy: Ctrl+C without a selection returns true so \\x03 reaches the PTY", async () => {
+    await mountWithKeyHandler();
+    act(() => {
+      expect(lastKeyHandler!(keyEvent("keydown", { key: "c", ctrlKey: true }))).toBe(true);
+    });
+    expect(copyTextMock).not.toHaveBeenCalled();
+    expect(mockClearSelection).not.toHaveBeenCalled();
+  });
+
+  it("desktop copy: ignores non-keydown events and missing selections", async () => {
+    mockHasSelection = true;
+    mockSelection = "x";
+    await mountWithKeyHandler();
+    act(() => {
+      expect(lastKeyHandler!(keyEvent("keyup", { key: "c", metaKey: true }))).toBe(true);
+    });
+    expect(copyTextMock).not.toHaveBeenCalled();
+    mockHasSelection = false;
+    act(() => {
+      expect(lastKeyHandler!(keyEvent("keydown", { key: "c", metaKey: true }))).toBe(true);
+    });
+    expect(copyTextMock).not.toHaveBeenCalled();
+  });
+
+  it("OSC 52: decodes UTF-8 base64 payloads, ignores queries and oversized payloads, disposes on unmount", async () => {
+    const open = vi.spyOn(api, "openSession");
+    const { unmount } = render(<TerminalPane api={api} sessionId="sess-main" />);
+    await waitFor(() => expect(open).toHaveBeenCalledWith("sess-main", 80, 24));
+    await waitFor(() => expect(lastOsc52Handler).not.toBeNull());
+    const payload = Buffer.from("hello 🌍", "utf8").toString("base64");
+    act(() => {
+      lastOsc52Handler!(`c;${payload}`);
+    });
+    await waitFor(() => expect(copyTextMock).toHaveBeenCalledWith("hello 🌍"));
+    copyTextMock.mockClear();
+    act(() => {
+      lastOsc52Handler!("c;?");
+      lastOsc52Handler!(`c;${"A".repeat(1024 * 1024 + 1)}`);
+      lastOsc52Handler!("c;!!!");
+    });
+    expect(copyTextMock).not.toHaveBeenCalled();
+    unmount();
+    expect(osc52DisposeSpy).toHaveBeenCalledWith(52);
+    open.mockRestore();
+  });
+
+  // --- Mobile selection & copy ---
+  it("mobile Select opens a native-selectable overlay with wrapped viewport text, keeps terminal mounted, Copy/Done work", async () => {
+    const restore = setTouch(true);
+    try {
+      mockBufferLines = [
+        { text: "hello" },
+        { text: " world", isWrapped: true },
+        { text: "next line" },
+      ];
+      mockViewportY = 0;
+      const { container } = render(<TerminalPane api={api} sessionId="sess-main" />);
+      fireEvent.click(await screen.findByRole("button", { name: "Select" }));
+      const pre = await screen.findByTestId("terminal-select-text");
+      expect(pre.textContent).toBe("hello world\nnext line");
+      expect(pre.style.userSelect).toBe("text");
+      expect(container.querySelector(".terminal-wrap")).not.toBeNull();
+      expect(container.querySelector(".terminal-host")).not.toBeNull();
+
+      fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+      await waitFor(() => expect(copyTextMock).toHaveBeenCalledWith("hello world\nnext line"));
+      fireEvent.click(screen.getByRole("button", { name: "Done" }));
+      expect(screen.queryByTestId("terminal-select-text")).toBeNull();
+      expect(screen.getByRole("button", { name: "Select" })).toBeInTheDocument();
+    } finally {
+      restore();
+    }
+  });
+
+  it("mobile Copy prefers the native selection when the user selected part of the overlay", async () => {
+    const restore = setTouch(true);
+    const originalGetSelection = window.getSelection;
+    try {
+      mockBufferLines = [{ text: "alpha" }, { text: "beta" }];
+      render(<TerminalPane api={api} sessionId="sess-main" />);
+      fireEvent.click(await screen.findByRole("button", { name: "Select" }));
+      const pre = await screen.findByTestId("terminal-select-text");
+      window.getSelection = (() => ({
+        toString: () => "beta",
+        anchorNode: pre,
+      })) as unknown as typeof window.getSelection;
+      fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+      await waitFor(() => expect(copyTextMock).toHaveBeenCalledWith("beta"));
+    } finally {
+      window.getSelection = originalGetSelection;
+      restore();
+    }
+  });
+
+  it("mobile Copy ignores a selection outside the overlay pre and falls back to the viewport text", async () => {
+    const restore = setTouch(true);
+    const originalGetSelection = window.getSelection;
+    try {
+      mockBufferLines = [{ text: "alpha" }, { text: "beta" }];
+      render(<TerminalPane api={api} sessionId="sess-main" />);
+      fireEvent.click(await screen.findByRole("button", { name: "Select" }));
+      await screen.findByTestId("terminal-select-text");
+      // Selection anchored on document.body (outside the <pre>) must not leak.
+      window.getSelection = (() => ({
+        toString: () => "unrelated page text",
+        anchorNode: document.body,
+      })) as unknown as typeof window.getSelection;
+      fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+      await waitFor(() => expect(copyTextMock).toHaveBeenCalledWith("alpha\nbeta"));
+    } finally {
+      window.getSelection = originalGetSelection;
+      restore();
+    }
+  });
+
+  it("mobile Copy button prevents mousedown default so clicking does not collapse the selection", async () => {
+    const restore = setTouch(true);
+    try {
+      mockBufferLines = [{ text: "keep me selected" }];
+      render(<TerminalPane api={api} sessionId="sess-main" />);
+      fireEvent.click(await screen.findByRole("button", { name: "Select" }));
+      await screen.findByTestId("terminal-select-text");
+      const copyBtn = screen.getByRole("button", { name: "Copy" });
+      const ev = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+      fireEvent(copyBtn, ev);
+      expect(ev.defaultPrevented).toBe(true);
+    } finally {
+      restore();
+    }
+  });
+
+  it("mobile overlay preserves a trailing space on a line continued by a wrapped row", async () => {
+    const restore = setTouch(true);
+    try {
+      mockBufferLines = [
+        { text: "hello " },
+        { text: "world", isWrapped: true },
+      ];
+      render(<TerminalPane api={api} sessionId="sess-main" />);
+      fireEvent.click(await screen.findByRole("button", { name: "Select" }));
+      const pre = await screen.findByTestId("terminal-select-text");
+      expect(pre.textContent).toBe("hello world");
+    } finally {
+      restore();
+    }
+  });
+
+  it("mobile Select button is absent on desktop", () => {
+    render(<TerminalPane api={api} sessionId="sess-main" />);
+    expect(screen.queryByRole("button", { name: "Select" })).toBeNull();
+  });
+
+  it("mobile long-press opens the selection overlay", async () => {
+    const restore = setTouch(true);
+    try {
+      mockBufferLines = [{ text: "long press text" }];
+      const { container } = render(<TerminalPane api={api} sessionId="sess-main" />);
+      const host = container.querySelector(".terminal-host") as HTMLElement;
+      expect(host).not.toBeNull();
+      vi.useFakeTimers();
+      act(() => {
+        host.dispatchEvent(
+          new PointerEvent("pointerdown", {
+            pointerType: "touch",
+            pointerId: 1,
+            clientX: 10,
+            clientY: 10,
+            bubbles: true,
+          }),
+        );
+      });
+      act(() => {
+        vi.advanceTimersByTime(450);
+      });
+      expect(screen.getByTestId("terminal-select-text")).toHaveTextContent("long press text");
+    } finally {
+      vi.useRealTimers();
+      restore();
+    }
   });
 });
 

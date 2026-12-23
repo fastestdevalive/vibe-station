@@ -1939,7 +1939,11 @@ export function createClientApi() {
      *  answers a repeat with 200 + the original turn and enqueues nothing); a
      *  caller that may re-send the same payload passes its own, otherwise one is
      *  minted per call. A request that never got an HTTP response (`TypeError`)
-     *  is retried once, after a short pause, with the SAME id. */
+     *  is retried once, after a short pause, with the SAME id.
+     *
+     *  `sendNow` ("Enter is send now"): steer when eligible, otherwise interrupt
+     *  the active turn and run this turn immediately. Ignored by the daemon when
+     *  `queue`/review/silent force FIFO queueing. */
     async sendChat(
       sessionId: string,
       message: string,
@@ -1950,6 +1954,7 @@ export function createClientApi() {
        *  `ReviewApiError` (`comments_changed {remaining}`, `review_too_large {limit}`, `not_attached`). */
       reviewCommentIds?: string[],
       clientMessageId?: string,
+      sendNow?: boolean,
     ): Promise<SendChatResponse> {
       const root = baseUrl();
       const init: RequestInit = {
@@ -1962,6 +1967,7 @@ export function createClientApi() {
           ...(mentions?.length ? { mentions } : {}),
           ...(reviewCommentIds?.length ? { reviewCommentIds } : {}),
           clientMessageId: clientMessageId ?? randomId(),
+          ...(sendNow ? { sendNow: true } : {}),
         }),
       };
       const url = `${root}/sessions/${encodeURIComponent(sessionId)}/chat`;

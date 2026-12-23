@@ -8,6 +8,7 @@ import { useThemeStore } from "@/hooks/useThemeStore";
 import { useWorkspaceStore } from "@/hooks/useStore";
 import { __resetThemeSyncForTests } from "@/hooks/useTheme";
 import { __resetCompactToolBlocksForTests } from "@/hooks/useCompactToolBlocks";
+import { __resetEnterIsSendNowForTests } from "@/hooks/useEnterIsSendNow";
 import { loadShikiBeforeAll } from "@/test/shikiReady";
 
 loadShikiBeforeAll();
@@ -24,6 +25,7 @@ vi.mock("@/api", () => ({
 beforeEach(() => {
   __resetThemeSyncForTests();
   __resetCompactToolBlocksForTests();
+  __resetEnterIsSendNowForTests();
   testApi = createMockApi();
 });
 
@@ -179,5 +181,19 @@ describe("AppearanceSetting compact tool blocks", () => {
     const on = Array.from(group.querySelectorAll('[role="radio"]')).find((r) => r.textContent === "On")!;
     fireEvent.click(on);
     await waitFor(() => expect(patchSpy).toHaveBeenCalledWith({ compactToolBlocks: true }));
+  });
+});
+
+describe("AppearanceSetting send skips queue in Rich Chat", () => {
+  it("turning Send skips queue in Rich Chat on PATCHes enterIsSendNow: true", async () => {
+    const patchSpy = vi.spyOn(testApi, "updateSettings");
+    render(<AppearanceSetting />);
+    let group: HTMLElement = screen.getByText("Send skips queue in Rich Chat");
+    while (!group.querySelector('[role="radio"]')) group = group.parentElement!;
+    const on = Array.from(group.querySelectorAll('[role="radio"]')).find((r) => r.textContent === "On")!;
+    expect(on.getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(on);
+    expect(on.getAttribute("aria-checked")).toBe("true");
+    await waitFor(() => expect(patchSpy).toHaveBeenCalledWith({ enterIsSendNow: true }));
   });
 });

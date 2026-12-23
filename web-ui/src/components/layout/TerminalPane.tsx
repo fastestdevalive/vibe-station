@@ -3,10 +3,11 @@ import { FitAddon } from "@xterm/addon-fit";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { Terminal, type ITheme } from "@xterm/xterm";
-import { useEffect, useRef, useState, type MutableRefObject, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type MutableRefObject, type ReactNode } from "react";
 import type { ApiInstance } from "@/api";
 import { ApiError } from "@/api/errors";
 import { apiErrorText } from "@/lib/apiErrorText";
+import { copyText } from "@/lib/copyText";
 import type { Session } from "@/api/types";
 import { useWorkspaceStore } from "@/hooks/useStore";
 import { useIsTouch } from "@/hooks/useIsTouch";
@@ -131,6 +132,56 @@ function resolveTerminalTheme(themed: boolean): ITheme {
   return terminalThemeFromCssVars(useThemeStore.getState().themeId);
 }
 
+/** Cap OSC 52 clipboard payloads (raw base64 bytes) at 1 MiB. */
+const MAX_OSC52_PAYLOAD_CHARS = 1024 * 1024;
+
+/**
+ * Handle an OSC 52 clipboard sequence payload (`<selection>;<base64>`).
+ * Ignore clipboard-read queries (`?`) and oversized payloads; decode base64 as
+ * UTF-8 and copy via the shared clipboard helper.
+ */
+function handleOsc52(data: string): boolean {
+  const sep = data.indexOf(";");
+  const payload = sep >= 0 ? data.slice(sep + 1) : "";
+  if (!payload || payload.startsWith("?")) return true;
+  if (payload.length > MAX_OSC52_PAYLOAD_CHARS) return true;
+  try {
+    const binary = atob(payload);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    const decoded = new TextDecoder().decode(bytes);
+    if (decoded) void copyText(decoded);
+  } catch {
+    // Ignore malformed base64 / unsupported clipboard payloads.
+  }
+  return true;
+}
+
+/**
+ * Extract the visible terminal viewport as native-selectable text. Wrapped
+ * continuation rows join onto the previous row without a hard newline.
+ */
+function extractTerminalViewportText(term: Terminal): string {
+  const buffer = term.buffer.active;
+  const start = Math.max(0, buffer.viewportY);
+  const end = Math.min(buffer.length, start + term.rows);
+  const lines: string[] = [];
+  for (let y = start; y < end; y++) {
+    const line = buffer.getLine(y);
+    if (!line) continue;
+    const nextWrapped = y + 1 < end && Boolean(buffer.getLine(y + 1)?.isWrapped);
+    const text = line.translateToString(!nextWrapped);
+    if (line.isWrapped && lines.length > 0) {
+      lines[lines.length - 1] += text;
+    } else {
+      lines.push(text);
+    }
+  }
+  return lines.join("\n");
+}
+
 /** Daemon recovery slugs (vst-git recover.rs) are internal codes; show words. */
 const RECOVERY_REASON_TEXT: Record<string, string> = {
   "daemon-restart-during-spawn": "the daemon restarted while it was starting",
@@ -168,6 +219,11 @@ export function TerminalPane({ api, sessionId, session, channelToggle, focusOnMo
   // Why the last Resume failed (daemon `{ error }` text), shown in the banner.
   // A rethrow from the click handler went nowhere: the button just came back.
   const [resumeError, setResumeError] = useState<string | null>(null);
+  // Mobile selection overlay (native-selectable viewport snapshot), opened by
+  // the touch-only Select button or a stationary long-press.
+  const [selectOpen, setSelectOpen] = useState(false);
+  const [selectText, setSelectText] = useState("");
+  const selectPreRef = useRef<HTMLPreElement>(null);
 
 
   // `sessionStates` is the LIVE map (WS `session:state`/`session:exited`/
@@ -233,6 +289,24 @@ export function TerminalPane({ api, sessionId, session, channelToggle, focusOnMo
   const { sessionState } = useSessionOutput(api, activeSessionId);
 
   const enableCopyModeScroll = session?.useTmux !== false;
+
+  const openSelectionOverlay = useCallback(() => {
+    const term = termRef.current;
+    if (!term) return;
+    setSelectText(extractTerminalViewportText(term));
+    setSelectOpen(true);
+  }, []);
+
+  async function copySelectionOverlay() {
+    const pre = selectPreRef.current;
+    const sel = window.getSelection?.();
+    const anchor = sel?.anchorNode ?? null;
+    const insidePre = Boolean(pre && anchor && (anchor === pre || pre.contains(anchor)));
+    const selected = insidePre ? (sel?.toString() ?? "") : "";
+    const text = selected.trim().length > 0 ? selected : selectText;
+    if (!text) return;
+    await copyText(text);
+  }
 
   useEffect(() => {
     const cur = activeSessionId;
@@ -377,9 +451,41 @@ export function TerminalPane({ api, sessionId, session, channelToggle, focusOnMo
       term.focus();
     }
     term.attachCustomKeyEventHandler((domEvent) => {
+      if (domEvent.type !== "keydown") return true;
+      const key = domEvent.key.toLowerCase();
+      // Desktop clipboard copy: the selection lives in xterm, not the DOM, so
+      // handle the standard terminal copy chords ourselves. Returning false
+      // keeps the keystroke out of the PTY (and prevents the browser's default
+      // DOM copy from clobbering the clipboard).
+      if (key === "c" && !domEvent.altKey) {
+        if (domEvent.metaKey && !domEvent.ctrlKey && !domEvent.shiftKey) {
+          if (term.hasSelection()) {
+            domEvent.preventDefault();
+            void copyText(term.getSelection());
+            return false;
+          }
+        } else if (domEvent.ctrlKey && domEvent.shiftKey && !domEvent.metaKey) {
+          // Ctrl+Shift+C is always a copy chord: swallow it even without a
+          // selection so it never falls through to sending \x03.
+          domEvent.preventDefault();
+          if (term.hasSelection()) {
+            void copyText(term.getSelection());
+          }
+          return false;
+        } else if (domEvent.ctrlKey && !domEvent.metaKey && !domEvent.shiftKey) {
+          if (term.hasSelection()) {
+            domEvent.preventDefault();
+            void copyText(term.getSelection());
+            term.clearSelection();
+            return false;
+          }
+          // No selection: let Ctrl+C send the interrupt byte (\x03) to the PTY.
+          return true;
+        }
+      }
       const mod = domEvent.ctrlKey || domEvent.metaKey;
       if (mod && !domEvent.shiftKey) {
-        const k = domEvent.key.toLowerCase();
+        const k = key;
         // Let app-level shortcuts (useWorkspaceKeyboardShortcuts) handle these
         // instead of forwarding them to the PTY.
         if (k === "p" || k === "b" || k === "e" || domEvent.key === "\\" || domEvent.key === "/") {
@@ -394,6 +500,10 @@ export function TerminalPane({ api, sessionId, session, channelToggle, focusOnMo
       }
       return true;
     });
+
+    // OSC 52: programs like tmux copy-mode / vim yanks ask the terminal to set
+    // the system clipboard. Register a UTF-8-aware handler; dispose on teardown.
+    const osc52Disposable = term.parser?.registerOscHandler?.(52, handleOsc52);
 
     setAtBottom(true);
 
@@ -464,6 +574,7 @@ export function TerminalPane({ api, sessionId, session, channelToggle, focusOnMo
     }, {
       onScrollAway: () => setAtBottom(false),
       enableCopyModeScroll,
+      onLongPress: openSelectionOverlay,
     });
 
     // Two-finger pinch (touch) / trackpad pinch (ctrl+wheel) zoom, on the same
@@ -618,6 +729,7 @@ export function TerminalPane({ api, sessionId, session, channelToggle, focusOnMo
       d.dispose();
       r.dispose();
       scrollSub.dispose();
+      osc52Disposable?.dispose();
       ro.disconnect();
       window.removeEventListener("resize", handleWindowResize);
       cleanupTouchScroll();
@@ -636,7 +748,7 @@ export function TerminalPane({ api, sessionId, session, channelToggle, focusOnMo
     // rebuild the whole xterm the moment it flips — exactly the remount churn
     // the stable-tree-position rule forbids.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeSessionId, enableCopyModeScroll, api, mountTerminal, markSessionAttachPending]);
+  }, [activeSessionId, enableCopyModeScroll, api, mountTerminal, markSessionAttachPending, openSelectionOverlay]);
 
   useEffect(() => {
     if (activeSessionId && sessionState) {
@@ -699,6 +811,8 @@ export function TerminalPane({ api, sessionId, session, channelToggle, focusOnMo
   useEffect(() => {
     setResumePending(false);
     setResumeError(null);
+    setSelectOpen(false);
+    setSelectText("");
   }, [activeSessionId]);
 
   function reattach() {
@@ -842,6 +956,46 @@ export function TerminalPane({ api, sessionId, session, channelToggle, focusOnMo
             }}
           >
             <div ref={hostRef} className="terminal-host" />
+          </div>
+        ) : null}
+
+        {isTouch && mountTerminal && !selectOpen && !showSpawningOverlay && !showBanner ? (
+          <button
+            type="button"
+            className="terminal-select-btn"
+            onClick={openSelectionOverlay}
+          >
+            Select
+          </button>
+        ) : null}
+
+        {selectOpen && mountTerminal ? (
+          <div className="terminal-select-layer">
+            <pre
+              ref={selectPreRef}
+              className="terminal-select-text"
+              data-testid="terminal-select-text"
+              style={{ userSelect: "text", WebkitUserSelect: "text" }}
+            >
+              {selectText}
+            </pre>
+            <div className="terminal-select-actions">
+              <button
+                type="button"
+                className="terminal-select-action"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => void copySelectionOverlay()}
+              >
+                Copy
+              </button>
+              <button
+                type="button"
+                className="terminal-select-action"
+                onClick={() => setSelectOpen(false)}
+              >
+                Done
+              </button>
+            </div>
           </div>
         ) : null}
       </div>

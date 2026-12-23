@@ -27,6 +27,7 @@ import { ReviewAttachButton, ReviewChip } from "@/components/comments/ReviewAtta
 import { reviewErrorText } from "@/components/comments/reviewActions";
 import { useCommentStore } from "@/components/comments/useCommentStore";
 import { useComposerReview } from "@/components/comments/useComposerReview";
+import { useEnterIsSendNow } from "@/hooks/useEnterIsSendNow";
 
 interface ComposerProps {
   api: ApiInstance;
@@ -34,12 +35,14 @@ interface ComposerProps {
   /** Enqueue a turn (message + resolved attachment ids). `queue: true` forces
    *  a FIFO enqueue (never steers) — the Ctrl/Cmd+Enter path. `reviewCommentIds`
    *  is passed (4th argument) ONLY while a comments chip is attached; such a turn
-   *  always queues. Typing alone never includes comments (R127). */
+   *  always queues. Typing alone never includes comments (R127). `sendNow` (5th)
+   *  is true only for the "Enter is send now" immediate steer/interrupt path. */
   onSend: (
     message: string,
     attachmentIds: string[],
     queue?: boolean,
     reviewCommentIds?: string[],
+    sendNow?: boolean,
   ) => Promise<"queued" | "steered" | undefined | void> | void;
   /** A turn is active — show Stop instead of disabling. */
   busy?: boolean;
@@ -135,6 +138,7 @@ export function Composer({
   onScheduleSend,
 }: ComposerProps) {
   const mentions = useMentionConfig(api, sessionId);
+  const [enterIsSendNow] = useEnterIsSendNow(api);
   const commandNames = (commands ?? []).map((c) => c.name);
   // Injected ONLY once the catalog has loaded: `undefined` must keep the
   // no-popover "skills loading" state (requirement 11), and the injected names
@@ -221,6 +225,7 @@ export function Composer({
     sendBlockedReason,
     accountLimited,
     hasPendingApproval,
+    enterIsSendNow,
   });
   const canSend = sendStop.send.enabled;
 
@@ -262,12 +267,16 @@ export function Composer({
     }
     const ids = readyAttachments.map((a) => a.id);
     const reviewIds = review.attachedIds;
+    // "Enter is send now": only for the plain Enter/Send path while busy, never
+    // for Ctrl/Cmd+Enter, stop-pending queueing, or a review turn (always FIFO).
+    const sendNow = enterIsSendNow && !!busy && !queue && reviewIds.length === 0;
     setSending(true);
     try {
       // `queue` is passed only for the Ctrl/Cmd+Enter path, keeping the plain
       // Enter/button call identical (2 args) for existing callers/tests; the
       // review ids ride as the 4th argument only while a chip is attached.
       if (reviewIds.length > 0) await onSend(message, ids, queue || undefined, reviewIds);
+      else if (sendNow) await onSend(message, ids, false, undefined, true);
       else if (queue) await onSend(message, ids, true);
       else await onSend(message, ids);
       if (reviewIds.length > 0 && review.scope) useCommentStore.getState().removeLocal(review.scope.scopeId, reviewIds);

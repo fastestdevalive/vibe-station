@@ -1129,6 +1129,38 @@ describe("useChat mentions (1.T8)", () => {
     expect(api.sendChat.mock.calls[0]?.length).toBe(7);
   });
 
+  it("send with sendNow forwards true as the 8th sendChat argument and includes it in the attemptKey", async () => {
+    const api = makeApi();
+    const { result } = renderHook(() => useChat(api as unknown as ApiInstance, "s1", true));
+
+    await act(async () => {
+      await result.current.send("interrupt now", [], false, undefined, true);
+    });
+    expect(api.sendChat).toHaveBeenCalledWith(
+      "s1",
+      "interrupt now",
+      [],
+      false,
+      undefined,
+      undefined,
+      expect.any(String),
+      true,
+    );
+
+    // Same payload, failed attempt re-sent with the same sendNow flag reuses
+    // the id; flipping sendNow is a different attempt (new id).
+    const ids = () => (api.sendChat.mock.calls as unknown[][]).map((c) => c[6] as string);
+    api.sendChat.mockClear();
+    api.sendChat.mockRejectedValueOnce(new Error("offline"));
+    await act(async () => {
+      await result.current.send("hello", [], false, undefined, true).catch(() => undefined);
+    });
+    await act(async () => {
+      await result.current.send("hello", [], false, undefined, false);
+    });
+    expect(ids()[1]).not.toBe(ids()[0]);
+  });
+
   it("saveEdit puts mentions in the resubmit body", async () => {
     const api = makeApi();
     const { result } = renderHook(() => useChat(api as unknown as ApiInstance, "s1", true));

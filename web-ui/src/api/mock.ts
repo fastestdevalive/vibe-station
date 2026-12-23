@@ -262,7 +262,7 @@ export interface MockSeed {
   chat?: Record<string, NormalizedEvent[]>;
   tree?: Record<string, Record<string, TreeEntry[]>>;
   tunnel?: TunnelState;
-  settings?: { themeId?: string; fileScrollMap?: FileScrollMap };
+  settings?: { themeId?: string; fileScrollMap?: FileScrollMap; enterIsSendNow?: boolean };
   /** Simulate an OLD daemon: only `pinned-all` is an ordered-list scope (any
    *  other scope answers 400 `invalid scope key`) and pin/unpin never touch
    *  the list. */
@@ -351,6 +351,7 @@ export function createMockApi(seed: MockSeed = {}) {
     defaultChannelByCli?: Record<string, "tmux" | "json">;
     fileScrollMap?: FileScrollMap;
     compactToolBlocks?: boolean;
+    enterIsSendNow?: boolean;
     permissions?: SettingsPermissions;
   } = {};
   const sessionPermissionsMap = new Map<string, { choice: PermissionChoice; allowedKinds: ToolKind[]; rev: number }>();
@@ -361,6 +362,9 @@ export function createMockApi(seed: MockSeed = {}) {
   }
   if (seed.settings?.fileScrollMap !== undefined) {
     mockSettings.fileScrollMap = seed.settings.fileScrollMap;
+  }
+  if (seed.settings?.enterIsSendNow !== undefined) {
+    mockSettings.enterIsSendNow = seed.settings.enterIsSendNow;
   }
   /** In-memory tunnel status (seedable; default disabled, mirroring the daemon stub). */
   const tunnelState: TunnelState = seed.tunnel ?? { enabled: false, tunnelUrl: null };
@@ -699,6 +703,7 @@ export function createMockApi(seed: MockSeed = {}) {
         if (patch.markdownStyle !== undefined) mockSettings.markdownStyle = patch.markdownStyle;
         if (patch.fileScrollMap !== undefined) mockSettings.fileScrollMap = patch.fileScrollMap;
         if (patch.compactToolBlocks !== undefined) mockSettings.compactToolBlocks = patch.compactToolBlocks;
+        if (patch.enterIsSendNow !== undefined) mockSettings.enterIsSendNow = patch.enterIsSendNow;
       },
       /** Push an event into a mock transcript (for chat:replay in tests). */
       pushChatEvent(sessionId: string, event: NormalizedEvent) {
@@ -2463,6 +2468,9 @@ export function createMockApi(seed: MockSeed = {}) {
         ...(mockSettings.compactToolBlocks !== undefined
           ? { compactToolBlocks: mockSettings.compactToolBlocks }
           : {}),
+        ...(mockSettings.enterIsSendNow !== undefined
+          ? { enterIsSendNow: mockSettings.enterIsSendNow }
+          : {}),
         permissions: mockSettings.permissions ?? { default: "auto_approve" },
       };
     },
@@ -2479,6 +2487,7 @@ export function createMockApi(seed: MockSeed = {}) {
       if (body.markdownStyle !== undefined) mockSettings.markdownStyle = body.markdownStyle;
       if (body.fileScrollMap !== undefined) mockSettings.fileScrollMap = body.fileScrollMap;
       if (body.compactToolBlocks !== undefined) mockSettings.compactToolBlocks = body.compactToolBlocks;
+      if (body.enterIsSendNow !== undefined) mockSettings.enterIsSendNow = body.enterIsSendNow;
       let permissionsResult: PermissionChangeResult | undefined;
       if (body.permissions !== undefined) {
         mockSettings.permissions = body.permissions;
@@ -2510,6 +2519,7 @@ export function createMockApi(seed: MockSeed = {}) {
         || body.markdownStyle !== undefined
         || body.fileScrollMap !== undefined
         || body.compactToolBlocks !== undefined
+        || body.enterIsSendNow !== undefined
       ) {
         emit({
           type: "settings:updated",
@@ -2517,6 +2527,7 @@ export function createMockApi(seed: MockSeed = {}) {
           ...(body.markdownStyle !== undefined ? { markdownStyle: body.markdownStyle } : {}),
           ...(body.fileScrollMap !== undefined ? { fileScrollMap: body.fileScrollMap } : {}),
           ...(body.compactToolBlocks !== undefined ? { compactToolBlocks: body.compactToolBlocks } : {}),
+          ...(body.enterIsSendNow !== undefined ? { enterIsSendNow: body.enterIsSendNow } : {}),
         });
       }
       return permissionsResult ? { ok: true, permissions: permissionsResult } : { ok: true };
@@ -2748,6 +2759,7 @@ export function createMockApi(seed: MockSeed = {}) {
       mentions?: Mention[],
       reviewCommentIds?: string[],
       clientMessageId?: string,
+      _sendNow?: boolean,
     ): Promise<SendChatResponse> {
       // Mirrors the daemon: a repeat of (session, clientMessageId) returns the
       // original result and emits nothing.

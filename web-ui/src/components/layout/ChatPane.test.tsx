@@ -10,6 +10,7 @@ import { useServerStore } from "@/hooks/useServerStore";
 import { useResetProgress } from "@/hooks/useResetProgress";
 import { useModesStore } from "@/store/modesStore";
 import { MessageList } from "@/components/chat/MessageList";
+import { __resetEnterIsSendNowForTests } from "@/hooks/useEnterIsSendNow";
 import { ChatPane } from "./ChatPane";
 
 if (typeof Range !== "undefined" && !Range.prototype.getBoundingClientRect) {
@@ -33,7 +34,9 @@ vi.mock("@/components/chat/MessageList", async (importOriginal) => {
 });
 
 let latestComposerScheduleSend: ((message: string, ids: string[], fireAt: string) => Promise<void>) | null = null;
-let latestComposerSend: ((message: string, ids: string[], queue: boolean, reviewIds?: string[]) => Promise<void>) | null = null;
+let latestComposerSend:
+  | ((message: string, ids: string[], queue: boolean, reviewIds?: string[], sendNow?: boolean) => Promise<void>)
+  | null = null;
 let latestComposerRef: { current: { focus: () => void } | null } | null = null;
 vi.mock("@/components/chat/Composer", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/components/chat/Composer")>();
@@ -46,6 +49,10 @@ vi.mock("@/components/chat/Composer", async (importOriginal) => {
       return <actual.Composer {...props} />;
     },
   };
+});
+
+beforeEach(() => {
+  __resetEnterIsSendNowForTests();
 });
 
 function meta(sessionId: string, extra: Partial<SessionMeta> = {}): SessionMeta {
@@ -571,6 +578,79 @@ describe("V3g — silent events excluded from lastUserText and edit-prefill (Cha
     await userEvent.setup().click(sendBtn);
 
     await waitFor(() => expect(api.sendChat).toHaveBeenCalled());
+    expect(screen.queryByText("Couldn't steer this turn — queued instead")).toBeNull();
+  });
+
+  it("Enter is send now: busy unsteerable send passes sendNow: true to sendChat", async () => {
+    localStorage.setItem("vst-chat-draft-js-sendnow", "interrupt now");
+    const api = createMockApi();
+    api.__test.setSettings({ enterIsSendNow: true });
+    const sendSpy = vi.spyOn(api, "sendChat").mockResolvedValue({
+      turnId: "t-sendnow",
+      queuePosition: 1,
+      delivery: "queued" as const,
+    });
+    api.__test.pushChatEvent("js-sendnow", ev("u1", { kind: "user", role: "user", text: "initial", turnId: "t0" }));
+
+    render(<ChatPane api={api} session={jsonSession("js-sendnow")} visible />);
+    await screen.findByText("initial");
+    act(() => {
+      api.__test.emit({
+        type: "session:meta",
+        sessionId: "js-sendnow",
+        meta: meta("js-sendnow", { turnState: "responding", canSteer: false }),
+      });
+    });
+
+    const sendBtn = await screen.findByRole("button", { name: /Interrupts the running turn and sends now/i });
+    await userEvent.setup().click(sendBtn);
+    await waitFor(() =>
+      expect(sendSpy).toHaveBeenCalledWith(
+        "js-sendnow",
+        "interrupt now",
+        [],
+        false,
+        undefined,
+        undefined,
+        expect.any(String),
+        true,
+      ),
+    );
+    // Intentional sendNow interrupt must not show the failed-steer notice.
+    expect(screen.queryByText("Couldn't steer this turn — queued instead")).toBeNull();
+  });
+
+  it("suppresses the 'Couldn't steer' notice when sendNow intentionally interrupts and queues", async () => {
+    const api = createMockApi();
+    const sendSpy = vi.spyOn(api, "sendChat").mockResolvedValue({
+      turnId: "t-sendnow-intent",
+      queuePosition: 1,
+      delivery: "queued" as const,
+    });
+    api.__test.pushChatEvent("js-sendnow-intent", ev("u1", { kind: "user", role: "user", text: "initial", turnId: "t0" }));
+    render(<ChatPane api={api} session={jsonSession("js-sendnow-intent")} visible />);
+    await screen.findByText("initial");
+    act(() => {
+      api.__test.emit({
+        type: "session:meta",
+        sessionId: "js-sendnow-intent",
+        meta: meta("js-sendnow-intent", { turnState: "responding", canSteer: true }),
+      });
+    });
+    await screen.findByRole("button", { name: /steers the running turn/i });
+    await act(async () => {
+      await latestComposerSend?.("follow up", [], false, undefined, true);
+    });
+    expect(sendSpy).toHaveBeenCalledWith(
+      "js-sendnow-intent",
+      "follow up",
+      [],
+      false,
+      undefined,
+      undefined,
+      expect.any(String),
+      true,
+    );
     expect(screen.queryByText("Couldn't steer this turn — queued instead")).toBeNull();
   });
 

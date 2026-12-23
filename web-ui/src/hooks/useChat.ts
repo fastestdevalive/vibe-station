@@ -94,12 +94,14 @@ export interface UseChatResult {
   /** Prefill content for turns THIS tab is editing (keyed by turnId). */
   editingDrafts: Record<string, EditingDraft>;
   /** Enqueue a user turn. Returns the delivery mode ("queued" | "steered" | undefined).
-   *  `queue: true` forces a FIFO enqueue (never steers) — the Ctrl/Cmd+Enter path. */
+   *  `queue: true` forces a FIFO enqueue (never steers) — the Ctrl/Cmd+Enter path.
+   *  `sendNow: true` steers when eligible, otherwise interrupts and runs now. */
   send: (
     message: string,
     attachmentIds?: string[],
     queue?: boolean,
     review?: SendReview,
+    sendNow?: boolean,
   ) => Promise<"queued" | "steered" | undefined>;
   /** Abort the active turn (keeps queued turns). */
   stop: () => Promise<void>;
@@ -833,6 +835,7 @@ export function useChat(
       attachmentIds?: string[],
       queue?: boolean,
       review?: SendReview,
+      sendNow?: boolean,
     ): Promise<"queued" | "steered" | undefined> => {
       if (!sessionId) return;
       if (detachedRef.current) {
@@ -841,22 +844,33 @@ export function useChat(
       const w = toWire(message);
       // One id per send ATTEMPT: re-sending the same payload after a failure (or a double
       // click while it is in flight) reuses it, so the daemon dedupes instead of double-sending.
-      const attemptKey = JSON.stringify([sessionId, w.text, w.mentions, attachmentIds ?? null, !!queue, review?.ids ?? null]);
+      const attemptKey = JSON.stringify([sessionId, w.text, w.mentions, attachmentIds ?? null, !!queue, review?.ids ?? null, !!sendNow]);
       const clientMessageId =
         attemptRef.current?.key === attemptKey ? attemptRef.current.id : randomId();
       attemptRef.current = { key: attemptKey, id: clientMessageId };
       // A turn carrying comments always queues (the daemon never steers it); the ids ride as the 6th argument.
       const res = review
         ? await chatRepo.sendChat(sessionId, w.text, attachmentIds, true, w.mentions.length ? w.mentions : undefined, review.ids, clientMessageId)
-        : await chatRepo.sendChat(
-            sessionId,
-            w.text,
-            attachmentIds,
-            queue,
-            w.mentions.length === 0 ? undefined : w.mentions,
-            undefined,
-            clientMessageId,
-          );
+        : sendNow
+          ? await chatRepo.sendChat(
+              sessionId,
+              w.text,
+              attachmentIds,
+              queue,
+              w.mentions.length === 0 ? undefined : w.mentions,
+              undefined,
+              clientMessageId,
+              true,
+            )
+          : await chatRepo.sendChat(
+              sessionId,
+              w.text,
+              attachmentIds,
+              queue,
+              w.mentions.length === 0 ? undefined : w.mentions,
+              undefined,
+              clientMessageId,
+            );
       attemptRef.current = null;
       // Dedupe: only add the optimistic bubble if the authoritative `user` event
       // for this turnId hasn't already landed (Decision 12).

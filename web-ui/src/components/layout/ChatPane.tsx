@@ -1054,7 +1054,7 @@ export function ChatPane({ api, session, visible, focusOnMount = true }: ChatPan
               if (reviewIds?.length) await api.scheduleMessage(sessionId, toPlainText(message), fireAt, ids, reviewIds);
               else await api.scheduleMessage(sessionId, toPlainText(message), fireAt, ids);
             }}
-            onSend={async (message, ids, queue, reviewIds) => {
+            onSend={async (message, ids, queue, reviewIds, sendNow) => {
               // Composer motion (item 7): mark the own send so MessageList anchors the new bubble and rises it in
               // place. A queued turn never becomes an in-log bubble, so it is not armed.
               if (sessionId && !queue && !turnActive) armSend(sessionId);
@@ -1090,13 +1090,15 @@ export function ChatPane({ api, session, visible, focusOnMount = true }: ChatPan
                 : undefined;
               let delivery: Awaited<ReturnType<typeof send>>;
               try {
-                delivery = review ? await send(message, ids, queue, review) : await send(message, ids, queue);
+                delivery = review
+                  ? await send(message, ids, queue, review)
+                  : await send(message, ids, queue, undefined, sendNow);
               } catch (err) {
                 if (sessionId) disarmSend(sessionId);
                 throw err;
               }
               if (requestSessionId !== sessionId) return; // switched sessions mid-send
-              if (expectedSteer && delivery === "queued") {
+              if (expectedSteer && delivery === "queued" && !sendNow) {
                 setSteerNotice("Couldn't steer this turn — queued instead");
               }
             }}
