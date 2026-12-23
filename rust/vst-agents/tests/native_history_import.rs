@@ -723,7 +723,10 @@ fn importer_registry_gate() {
         resolved_cli(&vst_agents::cursor::create_cursor_plugin()),
         None
     );
-    assert_eq!(resolved_cli(&vst_agents::agy::create_agy_plugin()), None);
+    assert_eq!(
+        resolved_cli(&vst_agents::agy::create_agy_plugin()),
+        Some("agy")
+    );
     // Blanket default: a plugin with no store reader reports no importer.
     assert_eq!(resolved_cli(&MinimalPlugin), None);
 }

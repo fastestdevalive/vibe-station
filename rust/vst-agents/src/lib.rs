@@ -58,6 +58,7 @@ pub mod acp_terminal_manager;
 pub mod acp_transport;
 pub mod agy;
 pub mod agy_accounts;
+pub mod agy_import;
 pub mod agy_limits;
 pub mod chat_idempotency;
 pub mod claude;

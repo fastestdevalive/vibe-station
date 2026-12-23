@@ -333,7 +333,7 @@ fn tool_diffs_from_input(
 
 /// Extract text blocks from a `tool_call`/`tool_call_update.content` array
 /// (existing behavior).
-fn text_from_tool_call_content(content: &[ToolCallContent]) -> Option<String> {
+pub(crate) fn text_from_tool_call_content(content: &[ToolCallContent]) -> Option<String> {
     let parts: Vec<String> = content
         .iter()
         .filter_map(unwrap_tool_call_content)
@@ -379,7 +379,7 @@ fn tool_kind_from(kind: &ToolKind) -> Option<AcpToolKind> {
 }
 
 /// ACP `ToolCallStatus` → `ToolStatus`, or `None` when not one of the four.
-fn tool_status_from(status: &ToolCallStatus) -> Option<ToolStatus> {
+pub(crate) fn tool_status_from(status: &ToolCallStatus) -> Option<ToolStatus> {
     match status {
         ToolCallStatus::Pending => Some(ToolStatus::Pending),
         ToolCallStatus::InProgress => Some(ToolStatus::InProgress),

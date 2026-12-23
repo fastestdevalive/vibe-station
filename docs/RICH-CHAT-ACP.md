@@ -135,7 +135,7 @@ sequenceDiagram
 ### 3.1 History across the toggle (native import)
 
 On terminal → json the daemon imports native-transcript turns Rich Chat does
-not have yet (claude/opencode/codex/omp/grok importers; cursor/agy have none;
+not have yet (claude/opencode/codex/omp/grok/agy importers; cursor has none;
 grok's rewind-aware rules are in §5). Rules:
 
 - User text is the first text block that is not the vst system-prompt marker
