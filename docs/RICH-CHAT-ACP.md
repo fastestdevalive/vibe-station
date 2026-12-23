@@ -129,7 +129,7 @@ sequenceDiagram
     D->>T: kill session (not a graceful CLI exit)
     D->>D: refresh_chat_id_on_toggle (agy only, unconditional overwrite)
     D->>J: create session from agentChatId
-    J->>J: backfill via native-history importer (claude/opencode)
+    J->>J: backfill via native-history importer (claude/opencode/codex/omp/grok/agy)
 ```
 
 ### 3.1 History across the toggle (native import)

@@ -23,8 +23,8 @@
 //!        * resets tmuxName to `__direct__-<id>`
 //!        * refreshes chat ID on toggle if plugin supports it
 //!        * creates fresh JSON agent in registry
-//!        * backfills native history if CLI has importer (claude/opencode -> history_imported: true)
-//!        * returns lossily (history_imported: false) for cursor/agy
+//!        * backfills native history if CLI has importer (claude/opencode/codex/omp/grok/agy -> history_imported: true)
+//!        * returns lossily (history_imported: false) for cursor
 //!        * emits `session:updated` and `session:meta`
 //!        * returns ok: true, channel, history_imported
 //! 2. `get_session_transcript`:

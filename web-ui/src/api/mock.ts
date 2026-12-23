@@ -2184,7 +2184,7 @@ export function createMockApi(seed: MockSeed = {}) {
           supportsJson: true,
           supportsTerminalDelivery: false,
           supportsTerminalComments: false,
-          importsNativeHistory: false,
+          importsNativeHistory: true,
           supportsJsonToTerminalResume: true,
           detected: false,
           starterBundleNames: ["Generic"],

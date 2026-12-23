@@ -5,7 +5,7 @@
 //! The importer itself is reached as an [`crate::plugin::AgentPlugin`] method
 //! (`native_history_importer()`, default `None`) — NOT a `match cli` registry
 //! (docs/PLUGINS.md § Agent plugin). claude + opencode + codex + omp return their
-//! singletons; cursor + agy (+ pi, terminal-only) are DEFERRED and absent.
+//! singletons; cursor (+ pi, terminal-only) is DEFERRED and absent.
 
 use std::path::PathBuf;
 

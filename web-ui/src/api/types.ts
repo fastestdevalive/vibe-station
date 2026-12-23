@@ -1100,7 +1100,7 @@ export interface SupportedCli {
   /**
    * Whether this CLI ships a native-history importer — i.e. a terminal→JSON
    * switch can backfill the terminal-phase turns into the JSON view. When
-   * false (cursor/agy), the toggle still works but returns lossily: those turns
+   * false (cursor), the toggle still works but returns lossily: those turns
    * won't appear in JSON chat, though the agent still has them via --resume.
    */
   importsNativeHistory: boolean;
