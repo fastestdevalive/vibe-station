@@ -560,6 +560,147 @@ async fn test_promote_stops_active_and_runs_promoted_to_completion() {
     assert!(x_result, "X should run to completion and emit Result");
 }
 
+/// "Enter is send now" on a non-steering plugin: pushes to the FRONT of the
+/// queue (ahead of existing queued turns) and interrupts the active turn.
+#[tokio::test]
+async fn submit_send_now_interrupts_active_and_fronts_queue() {
+    use vst_agents::json_agent_session::queue::{SubmitDelivery, SubmitSpec};
+
+    let (_dir, _home, session, emitted) = make_hanging_session();
+    let res_a = session.enqueue("hanging A".into(), vec![], None, None);
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            if session.get_meta().active_turn_id.as_deref() == Some(&res_a.turn_id) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("turn A should become active");
+
+    // An older queued turn that must stay behind the send-now turn.
+    let res_c = session.enqueue("complete C".into(), vec![], None, None);
+    assert_eq!(
+        session.get_meta().queued_turn_ids,
+        vec![res_c.turn_id.clone()]
+    );
+
+    let res_b = session
+        .submit_send_now(SubmitSpec {
+            message: "complete B".into(),
+            ..Default::default()
+        })
+        .await;
+    assert_eq!(res_b.delivery, SubmitDelivery::Queued);
+    assert_eq!(res_b.queue_position, 1);
+    let meta = session.get_meta();
+    assert_eq!(
+        meta.queued_turn_ids,
+        vec![res_b.turn_id.clone(), res_c.turn_id.clone()],
+        "send-now turn must be pushed to the front, ahead of older queued turns"
+    );
+
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            session.settled().await;
+            let meta = session.get_meta();
+            if meta.queue_depth == 0
+                && meta.active_turn_id.is_none()
+                && meta.turn_state == TurnState::Idle
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("session should settle after send-now");
+
+    let events = emitted.lock().unwrap().clone();
+    assert!(
+        events.iter().any(|e| {
+            e.text.as_deref() == Some("Turn stopped")
+                && e.turn_id.as_deref() == Some(&res_a.turn_id)
+        }),
+        "the active turn should have been interrupted"
+    );
+    let transcript = session.read_transcript();
+    for tid in [&res_b.turn_id, &res_c.turn_id] {
+        assert!(
+            transcript
+                .iter()
+                .any(|e| e.kind == NormalizedEventKind::User && e.turn_id.as_deref() == Some(tid)),
+            "turn {tid} should have run"
+        );
+    }
+}
+
+/// "Enter is send now" on a steering-capable plugin steers when eligible.
+#[tokio::test]
+async fn submit_send_now_steers_when_eligible() {
+    use vst_agents::json_agent_session::queue::{SubmitDelivery, SubmitSpec};
+
+    let h = SteerHarness::new(&[("STEER_PROMPT_MS", "1500")]);
+    h.finish_first_turn().await;
+    h.session.enqueue("two".into(), vec![], None, None);
+    h.wait_dispatched().await;
+
+    let r = h
+        .session
+        .submit_send_now(SubmitSpec {
+            message: "three".into(),
+            ..Default::default()
+        })
+        .await;
+    assert_eq!(r.delivery, SubmitDelivery::Steered);
+    assert_eq!(r.queue_position, 0);
+    assert_eq!(h.steered(), vec!["three".to_string()]);
+    assert_eq!(h.user_events(&r.turn_id).len(), 1);
+    h.session.abort_and_drain();
+}
+
+/// An unsteerable payload (non-file mention) is NOT steered raw even on a
+/// steering-capable plugin: it queues at the front for immediate interrupt.
+#[tokio::test]
+async fn submit_send_now_unsteerable_payload_queues_front() {
+    use vst_agents::json_agent_session::queue::{SubmitDelivery, SubmitSpec};
+
+    let h = SteerHarness::new(&[("STEER_PROMPT_MS", "1500")]);
+    h.finish_first_turn().await;
+    h.session.enqueue("two".into(), vec![], None, None);
+    h.wait_dispatched().await;
+
+    let mention = vst_types::Mention {
+        kind: vst_types::MentionKind::Agent,
+        id: "agent-1".into(),
+        label: "Agent 1".into(),
+    };
+    let r = h
+        .session
+        .submit_send_now(SubmitSpec {
+            message: "three".into(),
+            mentions: vec![mention],
+            ..Default::default()
+        })
+        .await;
+    assert_eq!(r.delivery, SubmitDelivery::Queued);
+    // The unsteerable send-now turn runs immediately after interrupting the
+    // active turn, and is never injected as a raw steer.
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            if !h.user_events(&r.turn_id).is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("send-now turn should run immediately");
+    assert!(h.steered().is_empty(), "agent mention must not steer");
+    h.session.abort_and_drain();
+}
+
 #[tokio::test]
 async fn test_active_turn_id_lifecycle_and_notice_turn() {
     let (_dir, _home, session, emitted) = make_hanging_session();
@@ -1833,6 +1974,7 @@ async fn enqueue_chat_turn_escapes_attachment_path_and_delivers_plain_text() {
             mentions: vec![],
             daemon_port: 0,
             steer: Some(false),
+            send_now: false,
             silent: false,
             turn_id: None,
             review: None,
@@ -1869,6 +2011,111 @@ async fn enqueue_chat_turn_escapes_attachment_path_and_delivers_plain_text() {
         "attachment path must not stay escaped: {}",
         got[0]
     );
+}
+
+/// `enqueue_chat_turn` wires `send_now`: with `steer: Some(false)` (`queue`
+/// flag / Ctrl+Enter) it still queues FIFO without interrupting; with normal
+/// steering enabled a send-now turn goes to the front.
+#[tokio::test]
+async fn enqueue_chat_turn_send_now_wiring_and_queue_flag() {
+    use vst_agents::json_agent_chat::{enqueue_chat_turn, EnqueueChatTurnOpts, EnqueueDelivery};
+    use vst_agents::json_agent_registry::JsonAgentRegistry;
+
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join(".vibe-station")).unwrap();
+    std::fs::write(
+        dir.path().join(".vibe-station/modes.json"),
+        serde_json::json!([{
+            "id": "my-mode", "name": "My Mode", "cli": "claude", "context": "",
+            "createdAt": "2026-01-01T00:00:00.000Z", "model": null
+        }])
+        .to_string(),
+    )
+    .unwrap();
+    let _home = vst_agents::home::with_home(dir.path().to_path_buf());
+    let store = vst_store::StoreHandle::open(dir.path().join("test.db")).unwrap();
+    let mut session_rec = common::make_session("s1");
+    session_rec.channel = Some(Channel::Json);
+    session_rec.use_tmux = false;
+    session_rec.mode_id = Some("my-mode".into());
+    let mut project = common::make_project("p1");
+    project.direct_sessions.push(session_rec.clone());
+    store.add_project(project.clone()).await.unwrap();
+
+    let (tx, _rx) = tokio::sync::broadcast::channel(64);
+    let broadcaster = vst_types::Broadcaster(tx);
+    let registry = JsonAgentRegistry::new();
+    registry.set(
+        "s1".into(),
+        Arc::new(JsonAgentSession::new(JsonAgentSessionOptions {
+            project,
+            worktree: None,
+            session: session_rec,
+            plugin: Arc::new(HangingTurnPlugin),
+            daemon_port: 0,
+            cli: vst_types::NormalizedEventProvider::Claude,
+            model: None,
+            mode_id: None,
+            mode_name: None,
+            store_handle: store.clone(),
+            broadcaster: broadcaster.clone(),
+        })),
+    );
+
+    let opts = |message: &str, steer: Option<bool>, send_now: bool| EnqueueChatTurnOpts {
+        client_message_id: None,
+        session_id: "s1".into(),
+        message: message.into(),
+        attachments: vec![],
+        mentions: vec![],
+        daemon_port: 0,
+        steer,
+        send_now,
+        silent: false,
+        turn_id: None,
+        review: None,
+        store: store.clone(),
+        broadcaster: broadcaster.clone(),
+    };
+
+    let a = enqueue_chat_turn(opts("hanging A", Some(true), false), &registry)
+        .await
+        .unwrap();
+    let agent = registry.get("s1").unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            if agent.get_meta().active_turn_id.as_deref() == Some(a.turn_id.as_str()) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("turn A should become active");
+
+    // queue:true (steer: Some(false)) forces FIFO even with send_now: true.
+    let b = enqueue_chat_turn(opts("complete B", Some(false), true), &registry)
+        .await
+        .unwrap();
+    assert!(matches!(b.delivery, Some(EnqueueDelivery::Queued)));
+    assert_eq!(
+        agent.get_meta().active_turn_id.as_deref(),
+        Some(a.turn_id.as_str()),
+        "queue flag must not interrupt the active turn"
+    );
+    assert_eq!(agent.get_meta().queued_turn_ids, vec![b.turn_id.clone()]);
+
+    // Normal send_now goes to the FRONT of the queue (ahead of B).
+    let c = enqueue_chat_turn(opts("hanging C", Some(true), true), &registry)
+        .await
+        .unwrap();
+    assert!(matches!(c.delivery, Some(EnqueueDelivery::Queued)));
+    assert_eq!(
+        agent.get_meta().queued_turn_ids,
+        vec![c.turn_id.clone(), b.turn_id.clone()]
+    );
+
+    agent.abort_and_drain();
 }
 
 /// Records every `TurnInput.message` the agent would receive.
@@ -2386,5 +2633,51 @@ async fn stop_spares_a_command_the_plugin_reads_as_backgrounded() {
     wait_for("waiting").await;
     assert!(session.stop_active_turn(None));
     assert_eq!(wait_for("background ").await, "background running");
+    wait_idle(&session).await;
+}
+
+#[tokio::test]
+async fn submit_send_now_on_idle_session_never_broadcasts_the_turn_as_queued() {
+    let dir = tempfile::tempdir().unwrap();
+    let _home = vst_agents::home::with_home(dir.path().to_path_buf());
+    let (tx, _rx) = tokio::sync::broadcast::channel(16);
+    let session = JsonAgentSession::new(JsonAgentSessionOptions {
+        project: common::make_project("p1"),
+        worktree: None,
+        session: common::make_session("s-idle-send-now"),
+        plugin: Arc::new(SteerPlugin {
+            env: Default::default(),
+        }),
+        daemon_port: 0,
+        cli: vst_types::NormalizedEventProvider::Claude,
+        model: None,
+        mode_id: None,
+        mode_name: None,
+        store_handle: vst_store::StoreHandle::open(dir.path().join("s.db")).unwrap(),
+        broadcaster: vst_types::Broadcaster(tx),
+    });
+    let seen: Arc<std::sync::Mutex<Vec<vst_types::SessionMeta>>> = Arc::default();
+    let sink = seen.clone();
+    let _guard = session
+        .stream()
+        .subscribe_meta(Box::new(move |m| sink.lock().unwrap().push(m.clone())));
+
+    let res = session
+        .submit_send_now(vst_agents::json_agent_session::queue::SubmitSpec {
+            message: "hello".into(),
+            ..Default::default()
+        })
+        .await;
+
+    assert_eq!(res.queue_position, 0);
+    {
+        let seen = seen.lock().unwrap();
+        assert!(
+            seen.iter()
+                .all(|m| !m.queued_turn_ids.contains(&res.turn_id)),
+            "an immediately dispatched turn must not be broadcast as queued: {:?}",
+            seen.iter().map(|m| &m.queued_turn_ids).collect::<Vec<_>>()
+        );
+    }
     wait_idle(&session).await;
 }

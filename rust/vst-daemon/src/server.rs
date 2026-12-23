@@ -7,7 +7,7 @@ use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -57,6 +57,7 @@ use vst_routes::sessions::{
     find_session_context, ChannelError, ChatRouteError, CreateError, DeleteError, DoneError,
     DraftError, HandoffRouteError, MutateError, ResetError, ResumeError, SessionContext,
     SessionRoutes, StartError, TranscriptError, TranscriptQuery, TranscriptResponse,
+    WaitRouteError, WaitSessionsParams,
 };
 use vst_routes::settings::{SettingsRouteError, SettingsRoutes};
 use vst_routes::skills::SkillsRoutes;
@@ -93,7 +94,7 @@ use vst_types::rest::sessions::{
     PatchChannelResult, PatchDraftBody, PatchModelBody, PatchModelResult, PinBody, PinResult,
     RenameSessionBody, RenameSessionResult, ReorderSessionBody, ReorderSessionResult, ResetBody,
     ResubmitBody, SessionListItem, SessionOrDraft, SessionOutput, StartDraftBody, StartDraftResult,
-    StopTurnResult, TurnActionResult,
+    StopTurnResult, TurnActionResult, WaitResult,
 };
 use vst_types::rest::settings::{PatchSettingsBody, PatchSettingsResult, Settings};
 use vst_types::rest::shared::{Mode, Project, Worktree};
@@ -334,6 +335,9 @@ mod notice_name_tests {
 struct ProductionNotifyDeps {
     store: StoreHandle,
     json_registry: Arc<JsonAgentRegistry<JsonAgentSession>>,
+    /// Live mirror of the global `enterIsSendNow` setting; promoted notices
+    /// interrupt the parent's active turn only when this is on.
+    enter_is_send_now: Arc<AtomicBool>,
 }
 
 impl NotifyDeps for ProductionNotifyDeps {
@@ -356,6 +360,15 @@ impl NotifyDeps for ProductionNotifyDeps {
             agent.populate_notice_slot(child_id.to_string(), child_name.to_string())
         } else {
             false
+        }
+    }
+
+    fn promote_notice_slot(&self, parent: &str) {
+        if !self.enter_is_send_now.load(Ordering::SeqCst) {
+            return;
+        }
+        if let Some(agent) = self.json_registry.get(parent) {
+            agent.promote_notice_slot();
         }
     }
 
@@ -397,6 +410,7 @@ fn spawn_subagent_notify_listener(
     handle: SubagentNotifyHandle,
     broadcaster: Broadcaster,
     deps: Arc<dyn NotifyDeps>,
+    enter_is_send_now: Arc<AtomicBool>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut rx = broadcaster.subscribe();
@@ -439,6 +453,12 @@ fn spawn_subagent_notify_listener(
                 vst_types::events::ServerEvent::SessionDeleted { session_id, .. } => {
                     last_states.remove(&session_id);
                     handle.forget_subagent_notify(&session_id);
+                }
+                vst_types::events::ServerEvent::SettingsThemeUpdated {
+                    enter_is_send_now: Some(v),
+                    ..
+                } => {
+                    enter_is_send_now.store(v, Ordering::SeqCst);
                 }
                 _ => {}
             }
@@ -635,15 +655,20 @@ pub fn build_state(opts: BuildServerOptions) -> AppState {
     project_routes = project_routes.with_file_search(worktree_routes.file_search.clone());
 
     let subagent_notify = vst_lifecycle::subagent_notify::SubagentNotifyHandle::new();
+    let enter_is_send_now = Arc::new(AtomicBool::new(
+        vst_routes::settings::load_enter_is_send_now(&opts.paths),
+    ));
     let notify_deps: Arc<dyn NotifyDeps> = Arc::new(ProductionNotifyDeps {
         store: opts.store.clone(),
         json_registry: opts.json_registry.clone(),
+        enter_is_send_now: enter_is_send_now.clone(),
     });
     subagent_notify.set_deps(notify_deps.clone());
     spawn_subagent_notify_listener(
         subagent_notify.clone(),
         opts.broadcaster.clone(),
         notify_deps,
+        enter_is_send_now,
     );
     let attachment_registry = vst_ws::state::attachment_registry::AttachmentRegistry::new();
     let model_catalog = vst_routes::model_catalog::ModelCatalog::default();
@@ -1095,6 +1120,7 @@ pub fn router_from_state(state: AppState) -> Router {
             "/sessions",
             get(handle_list_sessions).post(handle_create_session),
         )
+        .route("/sessions/wait", get(handle_wait_sessions))
         .route(
             "/sessions/:id",
             get(handle_get_session).delete(handle_delete_session),
@@ -4094,6 +4120,50 @@ async fn handle_send_session(
         .await
         .map(|res| Json(OkResult { ok: res.ok }))
         .map_err(chat_err_to_response)
+}
+
+#[derive(Deserialize)]
+struct WaitQuery {
+    ids: Option<String>,
+    parent_id: Option<String>,
+    all: Option<bool>,
+    timeout_secs: Option<u64>,
+}
+
+async fn handle_wait_sessions(
+    State(state): State<AppState>,
+    Query(q): Query<WaitQuery>,
+) -> Result<Json<WaitResult>, (StatusCode, Json<serde_json::Value>)> {
+    let ids: Vec<String> = q
+        .ids
+        .as_deref()
+        .unwrap_or("")
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    let params = WaitSessionsParams {
+        ids,
+        parent_id: q.parent_id,
+        all: q.all.unwrap_or(false),
+        timeout_secs: q.timeout_secs,
+    };
+    state
+        .session_routes
+        .wait_sessions(params)
+        .await
+        .map(Json)
+        .map_err(|e| match e {
+            WaitRouteError::BadRequest(m) => (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": m, "code": "VALIDATION_ERROR" })),
+            ),
+            WaitRouteError::NotFound(m) => (
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({ "error": m, "code": "NOT_FOUND" })),
+            ),
+        })
 }
 
 async fn handle_chat_session(

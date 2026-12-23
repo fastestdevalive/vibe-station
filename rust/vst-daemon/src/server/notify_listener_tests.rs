@@ -3,7 +3,7 @@
 
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -19,6 +19,7 @@ use super::spawn_subagent_notify_listener;
 #[derive(Default)]
 struct FakeDeps {
     populated: AtomicUsize,
+    promoted: AtomicUsize,
     pruned: AtomicUsize,
 }
 
@@ -27,7 +28,7 @@ impl NotifyDeps for FakeDeps {
         Some(SessionLookup {
             id: id.to_string(),
             channel: Channel::Json,
-            parent_session_id: (id == "child").then(|| "parent".to_string()),
+            parent_session_id: id.starts_with("child").then(|| "parent".to_string()),
             name: Some(id.to_string()),
             archived_at: None,
             superseded_by: None,
@@ -37,6 +38,9 @@ impl NotifyDeps for FakeDeps {
     fn populate_notice_slot(&self, _parent: &str, _child_id: &str, _child_name: &str) -> bool {
         self.populated.fetch_add(1, Ordering::SeqCst);
         true
+    }
+    fn promote_notice_slot(&self, _parent: &str) {
+        self.promoted.fetch_add(1, Ordering::SeqCst);
     }
     fn emit_pill(
         &self,
@@ -69,19 +73,25 @@ async fn flush() {
     }
 }
 
-fn start() -> (Broadcaster, Arc<FakeDeps>) {
+fn start() -> (Broadcaster, Arc<FakeDeps>, Arc<AtomicBool>) {
     let (tx, _rx) = tokio::sync::broadcast::channel(64);
     let broadcaster = Broadcaster(tx);
     let deps = Arc::new(FakeDeps::default());
+    let enter_is_send_now = Arc::new(AtomicBool::new(false));
     let handle = SubagentNotifyHandle::new();
     handle.set_deps(deps.clone());
-    spawn_subagent_notify_listener(handle, broadcaster.clone(), deps.clone());
-    (broadcaster, deps)
+    spawn_subagent_notify_listener(
+        handle,
+        broadcaster.clone(),
+        deps.clone(),
+        enter_is_send_now.clone(),
+    );
+    (broadcaster, deps, enter_is_send_now)
 }
 
 #[tokio::test(start_paused = true)]
 async fn background_working_and_settle_yield_exactly_one_parent_notice() {
-    let (b, deps) = start();
+    let (b, deps, _flag) = start();
     tokio::task::yield_now().await;
     b.send(state(LifecycleState::WaitingForHuman, None));
     flush().await;
@@ -107,7 +117,7 @@ async fn background_working_and_settle_yield_exactly_one_parent_notice() {
 
 #[tokio::test(start_paused = true)]
 async fn subagent_notice_working_is_visible_and_next_waiting_notifies_again() {
-    let (b, deps) = start();
+    let (b, deps, _flag) = start();
     tokio::task::yield_now().await;
     b.send(state(LifecycleState::WaitingForHuman, None));
     flush().await;
@@ -127,7 +137,7 @@ async fn subagent_notice_working_is_visible_and_next_waiting_notifies_again() {
 /// sequence yields exactly ONE parent notice.
 #[tokio::test(start_paused = true)]
 async fn turn_end_then_background_window_yields_exactly_one_parent_notice() {
-    let (b, deps) = start();
+    let (b, deps, _flag) = start();
     tokio::task::yield_now().await;
     b.send(state(LifecycleState::Working, None));
     b.send(state(LifecycleState::WaitingForHuman, None));
@@ -146,7 +156,7 @@ async fn turn_end_then_background_window_yields_exactly_one_parent_notice() {
 /// sweep writes for that reason) is the single parent notice.
 #[tokio::test(start_paused = true)]
 async fn background_turn_ended_working_is_silent_and_settle_notifies_once() {
-    let (b, deps) = start();
+    let (b, deps, _flag) = start();
     tokio::task::yield_now().await;
     b.send(state(
         LifecycleState::Working,
@@ -158,4 +168,74 @@ async fn background_turn_ended_working_is_silent_and_settle_notifies_once() {
     b.send(state(LifecycleState::WaitingForHuman, None));
     flush().await;
     assert_eq!(deps.populated.load(Ordering::SeqCst), 1);
+}
+
+/// The listener mirrors `settings:updated.enterIsSendNow` into the shared
+/// atomic that `ProductionNotifyDeps::promote_notice_slot` reads.
+#[tokio::test(start_paused = true)]
+async fn enter_is_send_now_setting_is_tracked_from_settings_updated_events() {
+    let (b, _deps, flag) = start();
+    tokio::task::yield_now().await;
+    assert!(!flag.load(Ordering::SeqCst));
+    b.send(ServerEvent::SettingsThemeUpdated {
+        theme_id: None,
+        markdown_style: None,
+        file_scroll_map: None,
+        compact_tool_blocks: None,
+        enter_is_send_now: Some(true),
+    });
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+    assert!(flag.load(Ordering::SeqCst));
+    b.send(ServerEvent::SettingsThemeUpdated {
+        theme_id: None,
+        markdown_style: None,
+        file_scroll_map: None,
+        compact_tool_blocks: None,
+        enter_is_send_now: Some(false),
+    });
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+    assert!(!flag.load(Ordering::SeqCst));
+    // A theme-only update (field absent/None) leaves the flag untouched.
+    b.send(ServerEvent::SettingsThemeUpdated {
+        theme_id: Some("dark".into()),
+        markdown_style: None,
+        file_scroll_map: None,
+        compact_tool_blocks: None,
+        enter_is_send_now: None,
+    });
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+    assert!(!flag.load(Ordering::SeqCst));
+}
+
+/// A coalesced batch of several children promotes the notice slot ONCE (not
+/// once per child).
+#[tokio::test(start_paused = true)]
+async fn coalesced_batch_promotes_notice_slot_once() {
+    let (b, deps, _flag) = start();
+    tokio::task::yield_now().await;
+    for child in ["child-1", "child-2", "child-3"] {
+        b.send(ServerEvent::SessionState {
+            session_id: child.into(),
+            state: LifecycleState::WaitingForHuman,
+            reason: None,
+        });
+    }
+    flush().await;
+    assert_eq!(deps.populated.load(Ordering::SeqCst), 3);
+    assert_eq!(
+        deps.promoted.load(Ordering::SeqCst),
+        1,
+        "one promotion for the whole coalesced batch"
+    );
+
+    // A later batch promotes once more.
+    b.send(state(LifecycleState::WaitingForHuman, None));
+    flush().await;
+    assert_eq!(deps.promoted.load(Ordering::SeqCst), 2);
 }

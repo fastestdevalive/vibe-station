@@ -15,7 +15,7 @@ Commands:
   project    add | create | rm | ls | info
   worktree   create | rm | done | ls | info | rename | name
   agent      create | ls | info | terminate | attach | restore | output |
-             transcript | reset | handoff | rename | name | send | stop
+             transcript | reset | handoff | rename | name | send | stop | wait
   terminal   create | ls | info | terminate | attach | output | rename
   mode       ls | add | rm
   file       open
@@ -226,6 +226,10 @@ pub enum AgentCommand {
     Stop {
         args: Vec<String>,
     },
+    /// `vst agent wait [<id>...] [--children] [--all] [--timeout=<s>] [--json]`.
+    Wait {
+        args: Vec<String>,
+    },
     Unknown(Vec<String>),
 }
 
@@ -407,6 +411,7 @@ where
                 Some("name") => Command::Agent(AgentCommand::Name { args: rest }),
                 Some("send") => Command::Agent(AgentCommand::Send { args: rest }),
                 Some("stop") => Command::Agent(AgentCommand::Stop { args: rest }),
+                Some("wait") => Command::Agent(AgentCommand::Wait { args: rest }),
                 Some(other) => {
                     let mut r = vec![other.to_string()];
                     r.extend(rest);
@@ -591,6 +596,17 @@ mod tests {
             })
         );
         assert!(USAGE.contains("rename | name"));
+    }
+
+    #[test]
+    fn agent_wait_dispatches() {
+        assert_eq!(
+            parse_args(["vst", "agent", "wait", "--children", "--json"]),
+            Command::Agent(AgentCommand::Wait {
+                args: vec!["--children".into(), "--json".into()]
+            })
+        );
+        assert!(USAGE.contains("wait"));
     }
 
     #[test]

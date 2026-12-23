@@ -364,6 +364,7 @@ impl Env {
                     queue: None,
                     mentions: None,
                     review_comment_ids: Some(ids.iter().map(|s| s.to_string()).collect()),
+                    send_now: None,
                 },
             )
             .await
@@ -667,6 +668,7 @@ async fn a_non_json_session_is_refused_before_any_comment_moves() {
                 queue: None,
                 mentions: None,
                 review_comment_ids: Some(vec!["c1".into()]),
+                send_now: None,
             },
         )
         .await

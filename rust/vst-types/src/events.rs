@@ -214,6 +214,8 @@ pub enum ServerEvent {
         file_scroll_map: Option<FileScrollMap>,
         #[serde(skip_serializing_if = "Option::is_none")]
         compact_tool_blocks: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        enter_is_send_now: Option<bool>,
     },
     /// OOBE onboarding state changed.
     #[serde(rename = "oobe:state-updated", rename_all = "camelCase")]

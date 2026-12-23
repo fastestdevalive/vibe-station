@@ -22,12 +22,14 @@ use vst_types::{
 // The agent prompt asset files, embedded once at compile time.
 const SKILL_MD: &str = include_str!("../assets/agent-system-prompt.md");
 const SUBAGENT_MD: &str = include_str!("../assets/agent-subagent-richchat.md");
+const SUBAGENT_TERMINAL_MD: &str = include_str!("../assets/agent-subagent-terminal.md");
 const SELF_NAME_MD: &str = include_str!("../assets/agent-self-name.md");
 const SELF_NAME_WORKTREE_MD: &str = include_str!("../assets/agent-self-name-worktree.md");
 const SELF_NAME_MAIN_MD: &str = include_str!("../assets/agent-self-name-main.md");
 
 static CACHED_SKILL_MD: Mutex<Option<String>> = Mutex::new(None);
 static CACHED_SUBAGENT_MD: Mutex<Option<String>> = Mutex::new(None);
+static CACHED_SUBAGENT_TERMINAL_MD: Mutex<Option<String>> = Mutex::new(None);
 
 fn load_skill_md() -> String {
     let mut cache = CACHED_SKILL_MD.lock().unwrap();
@@ -49,10 +51,21 @@ fn load_subagent_md() -> String {
     content
 }
 
+fn load_subagent_terminal_md() -> String {
+    let mut cache = CACHED_SUBAGENT_TERMINAL_MD.lock().unwrap();
+    if let Some(c) = cache.as_ref() {
+        return c.clone();
+    }
+    let content = SUBAGENT_TERMINAL_MD.to_string();
+    *cache = Some(content.clone());
+    content
+}
+
 /// Force-reload the skill cache (useful for tests).
 pub fn reset_skill_cache_for_test() {
     *CACHED_SKILL_MD.lock().unwrap() = None;
     *CACHED_SUBAGENT_MD.lock().unwrap() = None;
+    *CACHED_SUBAGENT_TERMINAL_MD.lock().unwrap() = None;
 }
 
 /// Input to `build_prompt` (worktree context).
@@ -149,7 +162,7 @@ pub fn build_prompt(input: &BuildPromptInput) -> BuiltPrompt {
     let l1 = if input.rich_chat {
         format!("{}\n{}", load_skill_md(), load_subagent_md())
     } else {
-        load_skill_md()
+        format!("{}\n{}", load_skill_md(), load_subagent_terminal_md())
     };
 
     let wt_path = format!(
@@ -219,7 +232,7 @@ pub fn build_direct_prompt(input: &BuildDirectPromptInput) -> BuiltPrompt {
     let l1 = if input.rich_chat {
         format!("{}\n{}", load_skill_md(), load_subagent_md())
     } else {
-        load_skill_md()
+        format!("{}\n{}", load_skill_md(), load_subagent_terminal_md())
     };
 
     let mut l2_lines: Vec<String> = vec![

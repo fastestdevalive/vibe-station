@@ -867,11 +867,40 @@ export type ComposerCommand = Omit<Command, "group"> & {
 
 export type TurnState = "idle" | "queued" | "thinking" | "responding" | "tool" | "error";
 
+/** Body for POST /sessions/:id/chat (mirror of Rust `ChatBody`). */
+export interface ChatBody {
+  message: string;
+  attachmentIds?: string[];
+  queue?: boolean;
+  mentions?: Mention[];
+  reviewCommentIds?: string[];
+  clientMessageId?: string;
+  /** "Enter is send now": steer when eligible, otherwise interrupt the active
+   *  turn and run this turn immediately (mirrors `ChatBody::send_now`). */
+  sendNow?: boolean;
+}
+
 /** Response from POST /sessions/:id/chat (202). */
 export interface SendChatResponse {
   turnId: string;
   queuePosition: number;
   delivery?: "queued" | "steered";
+}
+
+/** One session that satisfied GET /sessions/wait (mirror of Rust `WaitMatch`). */
+export interface WaitMatch {
+  id: string;
+  name: string | null;
+  /** Lifecycle state snake_case, or "deleted" for a `session:deleted`. */
+  state: string;
+  /** Tail of the session's output (up to 50 lines); empty when unavailable. */
+  outputTail: string;
+}
+
+/** Response from GET /sessions/wait (mirror of Rust `WaitResult`). */
+export interface WaitResult {
+  matched: WaitMatch[];
+  timedOut: boolean;
 }
 
 /** Response from POST /sessions/:id/chat/queue/:turnId/edit (queue-controls). */
@@ -1877,6 +1906,8 @@ export type WSEvent =
       fileScrollMap?: FileScrollMap;
       /** Rich Chat: file/code-change tool entry rows default collapsed when true. */
       compactToolBlocks?: boolean;
+      /** Rich Chat: pressing Enter sends immediately (steer or interrupt). */
+      enterIsSendNow?: boolean;
     }
   | {
       /** Broadcast after `POST /api/oobe/complete` succeeds. */
@@ -2696,6 +2727,9 @@ export interface Settings {
   fileScrollMap?: FileScrollMap;
   /** When true, file/code-change Rich Chat tool entry rows default collapsed. */
   compactToolBlocks?: boolean;
+  /** When true, pressing Enter in Rich Chat sends immediately: steer when
+   *  eligible, otherwise interrupt the active turn and run the new prompt. */
+  enterIsSendNow?: boolean;
   /** Global default permission settings. */
   permissions?: SettingsPermissions;
 }

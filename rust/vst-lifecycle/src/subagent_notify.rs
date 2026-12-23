@@ -51,6 +51,10 @@ pub struct SessionLookup {
 pub trait NotifyDeps: Send + Sync {
     fn lookup(&self, id: &str) -> Option<SessionLookup>;
     fn populate_notice_slot(&self, parent: &str, child_id: &str, child_name: &str) -> bool;
+    /// Called once per flushed batch after the notice slot is populated, so a
+    /// parent with `enterIsSendNow` runs the wake-up immediately (the default
+    /// is a no-op and leaves the slot for the normal notice flow).
+    fn promote_notice_slot(&self, _parent: &str) {}
     fn emit_pill(
         &self,
         parent: &str,
@@ -263,6 +267,9 @@ impl SubagentNotifyHandle {
             if let Some(state) = inner.parents.get_mut(parent_id) {
                 state.budget += 1;
             }
+            drop(inner);
+            // Promote ONCE for the whole coalesced batch (never per child).
+            deps.promote_notice_slot(parent_id);
         }
     }
 

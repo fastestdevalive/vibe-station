@@ -15,6 +15,7 @@ pub mod stop;
 pub mod switch;
 pub mod terminate;
 pub mod transcript;
+pub mod wait;
 
 // Re-export agent function names for convenience
 pub use create::{parse_agent_create_options, run_agent_create, AgentCreateOptions};

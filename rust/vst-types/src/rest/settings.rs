@@ -48,6 +48,10 @@ pub struct Settings {
     pub file_scroll_map: Option<FileScrollMap>,
     /// When `true`, file/code-change Rich Chat tool entry rows default collapsed.
     pub compact_tool_blocks: Option<bool>,
+    /// When `true`, pressing Enter in Rich Chat sends immediately (steer when
+    /// eligible, otherwise interrupt the active turn and run the new prompt).
+    #[serde(default)]
+    pub enter_is_send_now: Option<bool>,
     #[serde(default)]
     pub permissions: Option<SettingsPermissions>,
 }
@@ -76,6 +80,8 @@ pub struct PatchSettingsBody {
     pub last_mode_id: Option<String>,
     pub file_scroll_map: Option<FileScrollMap>,
     pub compact_tool_blocks: Option<bool>,
+    #[serde(default)]
+    pub enter_is_send_now: Option<bool>,
     pub permissions: Option<SettingsPermissions>,
 }
 

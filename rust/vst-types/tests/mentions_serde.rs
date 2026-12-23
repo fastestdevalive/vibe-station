@@ -26,6 +26,7 @@ fn chat_body_with_mentions_round_trips() {
         queue: None,
         mentions: Some(vec![mention.clone()]),
         review_comment_ids: None,
+        send_now: None,
     };
     let json_str = serde_json::to_string(&body).expect("serialize ChatBody");
     let back: ChatBody = serde_json::from_str(&json_str).expect("deserialize ChatBody");
@@ -45,6 +46,27 @@ fn chat_body_with_mentions_round_trips() {
             ]
         })
     );
+}
+
+#[test]
+fn chat_body_send_now_round_trips_and_omits_when_absent() {
+    let body: ChatBody = serde_json::from_value(json!({
+        "message": "hello",
+        "sendNow": true
+    }))
+    .expect("deserialize ChatBody sendNow");
+    assert_eq!(body.send_now, Some(true));
+    assert_eq!(
+        serde_json::to_value(&body).unwrap(),
+        json!({ "message": "hello", "sendNow": true })
+    );
+
+    let body: ChatBody = serde_json::from_value(json!({ "message": "hello" })).unwrap();
+    assert_eq!(body.send_now, None);
+    assert!(serde_json::to_value(&body)
+        .unwrap()
+        .get("sendNow")
+        .is_none());
 }
 
 #[test]

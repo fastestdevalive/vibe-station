@@ -285,6 +285,7 @@ impl Env {
                     queue: Some(true),
                     mentions: None,
                     review_comment_ids: None,
+                    send_now: None,
                     client_message_id: cmid.map(str::to_string),
                 },
             )
@@ -433,6 +434,7 @@ async fn failed_send_is_not_recorded() {
                 queue: None,
                 mentions: None,
                 review_comment_ids: None,
+                send_now: None,
                 client_message_id: Some("cm-1".into()),
             },
         )
@@ -446,6 +448,7 @@ async fn failed_send_is_not_recorded() {
         queue: None,
         mentions: None,
         review_comment_ids: None,
+        send_now: None,
         client_message_id: Some("cm-1".into()),
     };
     assert!(env
