@@ -79,7 +79,7 @@ impl JsonAgentSession {
                     s.promoted_notice = false;
                     s.aborted_since_last_drain = false;
                 }
-                self.run_notice_slot_turn().await;
+                self.run_notice_slot_turn(true).await;
                 continue;
             }
 
@@ -130,7 +130,7 @@ impl JsonAgentSession {
                     s.promoted_notice = false;
                     s.aborted_since_last_drain = false;
                 }
-                self.run_notice_slot_turn().await;
+                self.run_notice_slot_turn(true).await;
                 continue;
             }
 
@@ -155,7 +155,7 @@ impl JsonAgentSession {
             // Consume the notice slot if still present.
             let still_has_notice = self.0.state.lock().unwrap().notice_slot.is_some();
             if still_has_notice {
-                self.run_notice_slot_turn().await;
+                self.run_notice_slot_turn(false).await;
             }
         }
 
@@ -452,7 +452,7 @@ impl JsonAgentSession {
     }
 
     /// Run the notice slot turn (subagent-ux-v2 aggregated message).
-    async fn run_notice_slot_turn(&self) {
+    async fn run_notice_slot_turn(&self, promoted: bool) {
         let slot = {
             let mut s = self.0.state.lock().unwrap();
             s.notice_slot.take()
@@ -495,11 +495,16 @@ impl JsonAgentSession {
 
         let child_names: Vec<&str> = pruned.children.iter().map(|(_, n)| n.as_str()).collect();
         let child_list = child_names.join(", ");
-        let notice_text = if child_names.len() == 1 {
+        let mut notice_text = if child_names.len() == 1 {
             format!("{child_list} is waiting for your reply")
         } else {
             format!("{child_list} are waiting for your reply")
         };
+        if promoted {
+            notice_text.push_str(
+                " (If this interrupted your active work, handle this update and continue your previous work as needed.)",
+            );
+        }
 
         // Wire form (skill grammar) for BOTH the transcript row and the turn:
         // `run_one_turn` un-escapes it, so the agent sees `notice_text`

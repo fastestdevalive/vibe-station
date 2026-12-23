@@ -324,6 +324,12 @@ fn terminal_and_direct_prompts_include_wait_instructions() {
         .system_prompt
         .contains("Subagents (Rich Chat only)"));
     assert!(!rich.system_prompt.contains("vst agent wait --children"));
+    assert!(terminal
+        .system_prompt
+        .contains("Only message a parent session if the user explicitly asks you to."));
+    assert!(rich
+        .system_prompt
+        .contains("Only message a parent session if the user explicitly asks you to."));
 }
 
 #[test]
