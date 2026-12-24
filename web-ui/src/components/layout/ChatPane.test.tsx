@@ -35,7 +35,7 @@ vi.mock("@/components/chat/MessageList", async (importOriginal) => {
 
 let latestComposerScheduleSend: ((message: string, ids: string[], fireAt: string) => Promise<void>) | null = null;
 let latestComposerSend:
-  | ((message: string, ids: string[], queue: boolean, reviewIds?: string[], sendNow?: boolean) => Promise<void>)
+  | ((message: string, ids: string[], queue: boolean, threadIds?: string[], sendNow?: boolean) => Promise<void>)
   | null = null;
 let latestComposerRef: { current: { focus: () => void } | null } | null = null;
 vi.mock("@/components/chat/Composer", async (importOriginal) => {

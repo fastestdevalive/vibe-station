@@ -1,0 +1,124 @@
+/* Drawn over content we do not control: --ov-* tokens only, so the theme never changes it. */
+.cm-layer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+  z-index: 1;
+}
+.cm-layer__catch {
+  position: absolute;
+  inset: 0;
+}
+.cm-layer__catch:focus-visible {
+  outline: 2px solid var(--fg-secondary);
+  outline-offset: -2px;
+}
+.cm-layer--on .cm-layer__catch {
+  pointer-events: auto;
+  touch-action: none;
+  cursor: crosshair;
+}
+/* One white line between two near-black lines, no tint. */
+.cm-ob {
+  position: absolute;
+  box-sizing: border-box;
+  border: calc(var(--ov-line) + 2 * var(--ov-edge)) solid var(--ov-ink);
+  border-radius: 4px;
+  pointer-events: none;
+}
+.cm-ob::before {
+  content: "";
+  position: absolute;
+  inset: calc(-1 * (var(--ov-line) + var(--ov-edge)));
+  border: var(--ov-line) solid var(--ov-paper);
+  border-radius: 3px;
+}
+.cm-lab {
+  position: absolute;
+  z-index: 3;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  height: 22px;
+  max-width: min(260px, 100%);
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-xs);
+  background: var(--ov-ink);
+  color: var(--ov-paper);
+  box-shadow: 0 0 0 1px var(--ov-paper);
+  font-size: var(--fs-micro);
+  font-weight: 500;
+  white-space: nowrap;
+}
+.cm-lab span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cm-dot {
+  position: absolute;
+  box-sizing: border-box;
+  width: 10px;
+  height: 10px;
+  margin: -5px 0 0 -5px;
+  border: 2px solid var(--ov-paper);
+  border-radius: 50%;
+  background: var(--ov-ink);
+  box-shadow: 0 0 0 1px var(--ov-ink);
+}
+/* The pin is the button; its badge fills it. */
+.cm-pin {
+  position: absolute;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-width: var(--ov-pin);
+  height: var(--ov-pin);
+  margin: calc(var(--ov-pin) / -2);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  pointer-events: auto;
+  cursor: pointer;
+}
+.cm-pin:hover {
+  background: transparent;
+}
+.cm-pin .cm-pn {
+  width: var(--ov-pin);
+  height: var(--ov-pin);
+  border-width: 2px;
+}
+.cm-pin.cm-pn--resolved .cm-pn {
+  width: 20px;
+  height: 20px;
+}
+.cm-pin--many {
+  padding-right: 6px;
+  border-radius: calc(var(--ov-pin) / 2);
+  background: var(--ov-ink);
+  color: var(--ov-paper);
+  box-shadow: 0 0 0 1px var(--ov-paper);
+}
+.cm-pin--many:hover {
+  background: var(--ov-ink);
+}
+.cm-pin--many em {
+  font-style: normal;
+  font-size: var(--fs-micro);
+  font-weight: 500;
+}
+.cm-pin--cur {
+  z-index: 4;
+}
+.cm-pin--new {
+  pointer-events: none;
+}
+.cm-pin:focus-visible {
+  outline: 2px solid var(--ov-paper);
+  outline-offset: 2px;
+  border-radius: var(--radius-full);
+}

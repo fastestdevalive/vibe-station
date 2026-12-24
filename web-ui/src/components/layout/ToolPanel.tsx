@@ -19,7 +19,6 @@ import { useToolsFit } from "@/context/ToolsFitContext";
 import { useActionsHost } from "@/context/TopActionsContext";
 import { ToolActionsHost } from "@/components/layout/TopActionsSlot";
 import { handleToolsEsc } from "@/lib/toolsEsc";
-import { CommentsTray } from "@/components/comments/CommentsTray";
 import { FileDetailsHost } from "@/components/details/FileDetailsHost";
 import { useIsMobile } from "@/hooks/useIsMobile";
 
@@ -342,10 +341,6 @@ export function ToolPanel({
           )}
         </div>
 
-        {/* Comments tray (R56): a sibling AFTER the body, so it never changes the agent panel's tree path. */}
-        {worktreeId != null ? (
-          <CommentsTray api={api} scopeId={worktreeId} scopeKind={scope === "project" ? "project" : "worktree"} />
-        ) : null}
         {/* One Details popup for the whole tools pane: a sibling of the content, so the agent panel never moves. */}
         <FileDetailsHost api={api} />
         </div>

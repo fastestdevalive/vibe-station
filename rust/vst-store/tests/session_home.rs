@@ -157,7 +157,7 @@ async fn boot_purges_with_zero_projects_keep_vibe_sessions_and_artifacts() {
             "2099-01-01T00:00:00.000Z",
             "2026-01-01T00:00:00.000Z",
             None,
-            None,
+            false,
             None,
         )
         .await

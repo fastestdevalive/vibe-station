@@ -21,14 +21,8 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use crate::chat_idempotency::ChatIdempotency;
 use vst_types::activity::ActivitySink;
 use vst_types::artifacts::ArtifactSink;
-use vst_types::review::{ReviewPort, TurnObserver};
 use vst_types::AccountPort;
-
-/// The review-comments seams installed together (one setter).
-struct ReviewHooks {
-    port: Arc<dyn ReviewPort>,
-    observer: Arc<dyn TurnObserver>,
-}
+use vst_types::CommentSends;
 
 /// Lock `m`, recovering from poison.
 ///
@@ -55,10 +49,9 @@ pub struct JsonAgentRegistry<T> {
     /// Daemon-wide artifact sink (file effects of finished tool calls), set once
     /// from `run.rs`. Optional: with none installed capture is a no-op.
     artifact: OnceLock<Arc<dyn ArtifactSink>>,
-    /// Review-comments owner, as the two `vst-types` seams (`ReviewPort` for
-    /// routes and the scheduled-fire path, `TurnObserver` for sessions), set once
-    /// from `run.rs`. With none installed review turns are never created.
-    review: OnceLock<ReviewHooks>,
+    /// The comments owner (`vst-types` seam), installed once from `run.rs`.
+    /// With none installed no turn carries comments.
+    comment_sends: OnceLock<Arc<dyn CommentSends>>,
     /// The accounts registry, as the `vst-types` `AccountPort` seam, set once
     /// from `run.rs`. Sessions capture it when they are BUILT (the ACP connection
     /// has no registry access); with none installed every session is the System
@@ -77,7 +70,7 @@ impl<T> Default for JsonAgentRegistry<T> {
             creating: Mutex::new(HashMap::new()),
             activity: OnceLock::new(),
             artifact: OnceLock::new(),
-            review: OnceLock::new(),
+            comment_sends: OnceLock::new(),
             account: OnceLock::new(),
             chat_idempotency: ChatIdempotency::default(),
         }
@@ -115,19 +108,14 @@ impl<T> JsonAgentRegistry<T> {
         self.artifact.get().cloned()
     }
 
-    /// Install the review-comments seams (first call wins; later calls are ignored).
-    pub fn set_review_hooks(&self, port: Arc<dyn ReviewPort>, observer: Arc<dyn TurnObserver>) {
-        let _ = self.review.set(ReviewHooks { port, observer });
+    /// Install the comments owner (first call wins).
+    pub fn set_comment_sends(&self, sends: Arc<dyn CommentSends>) {
+        let _ = self.comment_sends.set(sends);
     }
 
-    /// The review port, if installed.
-    pub fn review_port(&self) -> Option<Arc<dyn ReviewPort>> {
-        self.review.get().map(|h| h.port.clone())
-    }
-
-    /// The turn observer sessions report to, if installed.
-    pub fn review_observer(&self) -> Option<Arc<dyn TurnObserver>> {
-        self.review.get().map(|h| h.observer.clone())
+    /// The comments owner, if installed.
+    pub fn comment_sends(&self) -> Option<Arc<dyn CommentSends>> {
+        self.comment_sends.get().cloned()
     }
 
     /// Install the accounts registry (first call wins; later calls are ignored).

@@ -431,9 +431,9 @@ pub struct QueuedTurnMeta {
     pub message: String,
     pub attachments: Option<Vec<Attachment>>,
     pub mentions: Option<Vec<Mention>>,
-    /// Summary of the review comments this turn carries (count + files).
+    /// The comments this turn carries.
     #[serde(default)]
-    pub review: Option<crate::review::ReviewSummary>,
+    pub comments: Option<crate::comment_threads::SentComments>,
     /// The sender's `clientMessageId` for this turn, when it supplied one.
     #[serde(default)]
     pub client_message_id: Option<String>,
@@ -642,10 +642,12 @@ pub struct NormalizedEvent {
     /// `Plan updated · {done} of {total}`; `parent_tool_use_id` marks a subagent plan.
     #[serde(default)]
     pub plan_entries: Option<Vec<crate::plan::PlanEntryRecord>>,
-    /// user only: the review comments this turn carried (snapshot; `None` on
-    /// cancelled rows). Rendered into the message at run time, restorable from here.
+    /// user only, read-only: the comments of a turn from before comment threads.
     #[serde(default)]
-    pub review: Option<crate::review::ReviewRecord>,
+    pub review: Option<crate::review_legacy::ReviewRecord>,
+    /// user only: the comments this turn carried (`None` on cancelled rows).
+    #[serde(default)]
+    pub comments: Option<crate::comment_threads::SentComments>,
     /// user only: the sender's `clientMessageId` for this turn (echo; absent
     /// when the sender supplied none).
     #[serde(default)]
@@ -705,6 +707,7 @@ impl Default for NormalizedEvent {
             task_signal: None,
             plan_entries: None,
             review: None,
+            comments: None,
             client_message_id: None,
             permission: None,
         }
@@ -831,7 +834,7 @@ pub struct ScheduledMessageMeta {
     /// Where the row is in its life; absent from older daemons (= `scheduled`).
     #[serde(default)]
     pub phase: Option<ScheduledPhase>,
-    /// Number of review comments attached to the row, when there are any.
+    /// Number of comments the row's send holds, when there are any.
     #[serde(default)]
     pub comment_count: Option<u32>,
     /// `"schedule"` | `"immediate"`; absent = `"schedule"`.
@@ -867,7 +870,7 @@ pub struct ScheduledFailedMeta {
     pub failure_kind: Option<String>,
     #[serde(default)]
     pub origin: Option<String>,
-    /// Review comments the row carried (all restored to the panel on failure).
+    /// Number of comments the row's send holds (a failed row keeps them).
     #[serde(default)]
     pub comment_count: Option<u32>,
 }

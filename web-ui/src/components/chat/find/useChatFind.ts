@@ -3,7 +3,7 @@ import type { ApiInstance } from "@/api";
 import type { NormalizedEvent, TranscriptSearchMatch, TranscriptSearchScope } from "@/api/types";
 import { findTerms, countLocal } from "@/lib/findTerms";
 import type { MessageNav } from "../messageNav";
-import { useApiOnline } from "@/components/comments/useApiOnline";
+import { useApiOnline } from "@/components/comments/data/useApiOnline";
 import { anchorOccurrence } from "./anchorOccurrence";
 import { groupAnchorMarks } from "./anchorMarks";
 

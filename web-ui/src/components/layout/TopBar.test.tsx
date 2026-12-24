@@ -189,7 +189,7 @@ describe("TopBar - canvas mode pane toggles", () => {
     expect(toggle).toHaveAttribute("aria-pressed", "false");
     expect(container.querySelector(".top-bar-floating-actions")).toContainElement(toggle);
     expect(container.querySelector(".actions-host")).not.toContainElement(toggle);
-    expect(toggle).toHaveAccessibleName("Toggle tool panel, 3 unsent comments");
+    expect(toggle).toHaveAccessibleName("Toggle tool panel, 3 comments");
     expect(container.querySelectorAll(".top-bar-floating-actions")).toHaveLength(1);
   });
 
@@ -228,7 +228,7 @@ describe("TopBar - canvas mode pane toggles", () => {
     setClassicMode();
     act(() => useWorkspaceStore.setState({ layoutByWorktree: { [W1]: { ...DEFAULT_WORKTREE_LAYOUT, layoutMode: "classic", toolPanelVisible: false } } }));
     const { container, unmount } = renderVariant({ variant: "floating", toolsToggleCount: 3 });
-    expect(screen.getByRole("button", { name: "Toggle tool panel, 3 unsent comments" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Toggle tool panel, 3 comments" })).toBeInTheDocument();
     expect(container.querySelector(".top-bar__pane-badge")).toHaveTextContent("3");
     unmount();
 

@@ -179,7 +179,7 @@ describe("ScheduleStrip rows", () => {
     renderStrip([pending({ message: "", commentCount: 3 })]);
     expect(screen.queryByText("(attachments only)")).toBeNull();
     expect(screen.getByText("3 comments")).toBeTruthy();
-    expect(screen.getByRole("listitem").getAttribute("aria-label")).toBe("Scheduled message: 3 review comments");
+    expect(screen.getByRole("listitem").getAttribute("aria-label")).toBe("Scheduled message: 3 comments");
   });
 
   it("a comments-only row orders icon, chip, then text (R1F-17)", () => {
@@ -191,13 +191,13 @@ describe("ScheduleStrip rows", () => {
     expect(text).toBe(2);
   });
 
-  it("a failed row with comments says comments restored and shows the chip (R1F-08)", () => {
+  it("a failed row with comments says comments kept and shows the chip (R1F-08)", () => {
     renderStrip([
       { kind: "failed", id: "a", message: "Summarise", fireAt: inHours(-1), failureReason: "Agent exited, not delivered", failureKind: "agent_exited", commentCount: 2 },
       { kind: "failed", id: "b", message: "Plain", fireAt: inHours(-1), failureReason: "boom", failureKind: "error" },
     ]);
     const [a, b] = screen.getAllByRole("listitem");
-    expect(within(a!).getByText("Agent exited, not delivered · comments restored")).toBeTruthy();
+    expect(within(a!).getByText("Agent exited, not delivered · comments kept")).toBeTruthy();
     expect(within(a!).getByText("2 comments")).toBeTruthy();
     expect(within(b!).getByText("boom")).toBeTruthy();
     expect(within(b!).queryByText(/comments/)).toBeNull();

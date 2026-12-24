@@ -27,8 +27,7 @@ export function useComposerDraft(
 export const COMPOSER_DRAFT_EXTERNAL_EVENT = "vst:composer-draft-external";
 
 /**
- * Append text (draft grammar, unconverted) to a session's composer: on a new line when it is not empty. Used by
- * the review picker's row Attach, which hands its message to that agent's composer. A mounted composer for the
+ * Append text (draft grammar, unconverted) to a session's composer: on a new line when it is not empty. Used to hand a prompt to that agent's composer. A mounted composer for the
  * session claims the event (`preventDefault`) and inserts into its live editor, so file attachments and the
  * newest keystrokes survive (no remount, no stale read). With no composer mounted the engine appends to the
  * server-owned draft; only before the engine exists (tests / first paint) is the legacy key written.

@@ -8,7 +8,6 @@ const base: SendStopInput = {
   canSteer: false,
   hasAttachments: false,
   hasMentions: false,
-  hasReview: false,
   queuedCount: 0,
   sending: false,
   disabled: false,
@@ -53,7 +52,6 @@ describe("sendStopState — one test per table row", () => {
   it.each([
     ["attachments", { hasAttachments: true }],
     ["mentions", { hasMentions: true }],
-    ["a review chip", { hasReview: true }],
     ["a queued turn", { queuedCount: 1 }],
     ["no steer support", { canSteer: false }],
   ] as const)("working, text, but %s: queue", (_n, o) => {
@@ -93,15 +91,6 @@ describe("sendStopState — one test per table row", () => {
       mode: "sendNow",
       tooltip: "Interrupts the running turn and sends now. Cmd/Ctrl+Enter queues instead",
       ariaLabel: "Interrupts the running turn and sends now",
-    });
-  });
-
-  it("enter is send now with a review chip still queues (review always forces FIFO)", () => {
-    const s = st({ busy: true, hasContent: true, canSteer: true, enterIsSendNow: true, hasReview: true });
-    expect(s.send).toMatchObject({
-      enabled: true,
-      mode: "queue",
-      tooltip: "Sends after the current turn finishes",
     });
   });
 

@@ -27,6 +27,7 @@ fn rec(id: &str, hash: Option<&str>) -> ArtifactRecord {
         created_at: "t".into(),
         last_written_at: "t".into(),
         checked_at: None,
+        created_by: None,
     }
 }
 

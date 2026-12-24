@@ -1,6 +1,6 @@
 import { memo } from "react";
 import { Clock } from "lucide-react";
-import type { Attachment, ReviewRecord } from "@/api/types";
+import type { Attachment, ReviewRecord, SentComments } from "@/api/types";
 import type { ApiInstance } from "@/api";
 import type { FileScope } from "@/api/types";
 import { parseDraftSegments } from "@/lib/mentions";
@@ -10,7 +10,8 @@ import { StreamingMarkdown } from "./StreamingMarkdown";
 import { useStreamRevealFresh } from "./motion/useStreamReveal";
 import { AttachmentChip } from "./AttachmentChip";
 import { MessageActions } from "./MessageActions";
-import { ReviewFooter } from "@/components/comments/ReviewFooter";
+import { ReviewFooter } from "@/components/comments/legacy/ReviewFooter";
+import { TurnComments } from "@/components/comments/chat/TurnComments";
 
 interface TextMessageProps {
   role: "user" | "assistant";
@@ -35,7 +36,9 @@ interface TextMessageProps {
   queued?: boolean;
   /** User: hide the copy/time row (cancelled rows). */
   noActions?: boolean;
-  /** User bubbles: the review comments this turn carried (footer `N review comments · M files`). */
+  /** User bubbles: the comments this turn carried. */
+  comments?: SentComments;
+  /** User bubbles of old transcript rows: the review comments this turn carried (footer `N review comments · M files`). */
   review?: ReviewRecord;
   /** The footer's record came from parsing imported history: no stored snapshot, nothing to restore. */
   reviewParsed?: boolean;
@@ -53,7 +56,7 @@ interface TextMessageProps {
  * plain-text bubble; assistant messages render GFM markdown (streaming-tolerant,
  * raw-HTML off — Decision 9).
  */
-export const TextMessage = memo(function TextMessage({ role, text, attachments, pending, api, worktreeId, scope, scheduled, rowKey, findKeyPrefix, ts, queued, noActions, review, reviewParsed, sessionId, turnId, live = false, cwd }: TextMessageProps) {
+export const TextMessage = memo(function TextMessage({ role, text, attachments, pending, api, worktreeId, scope, scheduled, rowKey, findKeyPrefix, ts, queued, noActions, review, comments, reviewParsed, sessionId, turnId, live = false, cwd }: TextMessageProps) {
   const isUser = role === "user";
   const streaming = live && !isUser;
   const { text: shownText, fresh } = useStreamRevealFresh(text, streaming, rowKey != null ? `a:${rowKey}` : undefined);
@@ -70,7 +73,7 @@ export const TextMessage = memo(function TextMessage({ role, text, attachments, 
       data-role={role}
     >
       <div className={`chat-bubble chat-bubble--${role}`}>
-        {isUser && (text.length > 0 || !review) ? (
+        {isUser && (text.length > 0 || !(review || comments)) ? (
           // Phase 7B.10: a sent user message still carries the internal
           // `{/name args}` wire encoding (Decision 2) — never surface it.
           // Tokens render as a styled inline chip so the skill name and its
@@ -110,6 +113,9 @@ export const TextMessage = memo(function TextMessage({ role, text, attachments, 
               <AttachmentChip key={a.id} attachment={a} />
             ))}
           </div>
+        ) : null}
+        {isUser && comments && api && sessionId ? (
+          <TurnComments api={api} sessionId={sessionId} comments={comments} {...(turnId ? { turnId } : {})} />
         ) : null}
         {isUser && review ? (
           <ReviewFooter

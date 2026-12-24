@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createClientApi } from "./client";
 import { createMockApi } from "./mock";
@@ -113,5 +116,28 @@ describe("mock sendChat idempotency (mirrors the daemon)", () => {
     await api.updateSettings({ enterIsSendNow: false });
     expect(events).toEqual([true, false]);
     off();
+  });
+});
+
+// The daemon ignores unknown fields, so a misnamed one would drop comments silently. Rust asserts the same fixture
+// (`rust/vst-types/tests/wire.rs`).
+describe("comment thread ids on the wire", () => {
+  const fixture = JSON.parse(
+    readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "../../../rust/vst-types/tests/fixtures/wire/comment-send-bodies.json"), "utf8"),
+  );
+
+  it("sends chat, schedule, draft start and terminal delivery bodies as the daemon reads them", async () => {
+    fetchMock.mockResolvedValue(res(202, { turnId: "t", queuePosition: 0 }));
+    const api = createClientApi();
+    const { chat, schedule, start, terminalDelivery } = fixture;
+    await api.sendChat("s", chat.message, undefined, undefined, undefined, chat.threadIds, chat.clientMessageId);
+    await api.scheduleMessage("s", schedule.message, schedule.fireAt, undefined, schedule.threadIds);
+    await api.startDraft("s", start);
+    await api.createTerminalDelivery("w", "worktree", terminalDelivery);
+    expect([0, 1, 2, 3].map(sentBody)).toEqual([chat, schedule, start, terminalDelivery]);
+
+    // Account refusals on these routes keep their code and account.
+    fetchMock.mockResolvedValue(res(409, { error: "Sign in", code: "account_signed_out", accountId: "a1" }));
+    await expect(api.startDraft("s", start)).rejects.toMatchObject({ code: "account_signed_out", accountId: "a1" });
   });
 });

@@ -11,7 +11,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use tokio::process::Command;
-use vst_types::review::DiffScope;
+use vst_types::comment_anchor::DiffScope;
 
 /// Upper bound for one git invocation.
 pub const GIT_TIMEOUT: Duration = Duration::from_secs(15);

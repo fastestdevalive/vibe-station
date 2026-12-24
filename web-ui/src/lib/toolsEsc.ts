@@ -17,7 +17,7 @@ import { dismissTop } from "@/lib/escapeLayers";
  */
 export function handleToolsEsc(e: KeyboardEvent, wt: string, focusFallback?: HTMLElement | null): void {
   if (e.key !== "Escape") return;
-  // Review-comment layers (picker, comment box, expanded tray) take the key before anything else (Decision 15).
+  // Review-comment layers (Send menu, comment box) take the key before anything else (Decision 15).
   if (dismissTop(e.target)) {
     e.stopPropagation();
     return;

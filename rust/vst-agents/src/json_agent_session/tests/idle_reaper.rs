@@ -130,11 +130,11 @@ async fn an_idle_session_is_reaped_but_each_busy_signal_keeps_it() {
                 fork_from_chat_id: None,
                 silent: false,
                 mentions: vec![],
-                review: None,
+                comments: None,
             };
             s.0.state.lock().unwrap().queue.push_back(turn);
         }),
-        ("held review turn", |s| {
+        ("held turn", |s| {
             let held = HeldTurn {
                 turn: QueuedTurn {
                     client_message_id: None,
@@ -145,7 +145,7 @@ async fn an_idle_session_is_reaped_but_each_busy_signal_keeps_it() {
                     fork_from_chat_id: None,
                     silent: false,
                     mentions: vec![],
-                    review: None,
+                    comments: None,
                 },
                 ahead_ids: vec![],
             };
@@ -242,7 +242,7 @@ async fn a_pending_scheduled_message_keeps_the_agent_until_it_is_cancelled() {
             "2999-01-01T00:00:00Z",
             "2026-01-01T00:00:00Z",
             None,
-            None,
+            false,
             None,
         )
         .await

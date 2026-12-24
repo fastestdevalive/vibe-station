@@ -76,8 +76,10 @@ A session is always one of two kinds — an **agent** (`vst agent ...`) or a pla
 
 | Command | Args / Flags | Description |
 |---|---|---|
-| `vst comment list` (alias `ls`) | `[--unsent] [--worktree=<id> \| --project=<id>] [--json]` | Lists the user's review comments (line / selection notes on a diff or file) of a scope; scope defaults to `$VST_WORKTREE`, then `$VST_PROJECT`. `--unsent` = not attached to a composer (`GET ...?delivery=unsent`). `--json` prints the bare array. |
-| `vst comment show` | `<id> [--json]` | One comment (`GET /comments/:id`); exit `2` when it does not exist. Read-only: agents never create or resolve comments. |
+| `vst comment list` (alias `ls`) | `[--all] [--worktree=<id> \| --project=<id>] [--json]` | Lists the comment threads of a scope (open; `--all` adds resolved); scope defaults to `$VST_WORKTREE`, then `$VST_PROJECT`. |
+| `vst comment show` | `<id> [--json]` | One thread (an id prefix works); exit `2` when it does not exist. |
+| `vst comment reply` | `<id> "<text>"` | Adds the agent's reply (author from `x-vst-session`). |
+| `vst comment resolve` | `<id> [--note "<text>"]` | Resolves the thread, with an optional note. |
 
 ### Daemon
 
@@ -214,7 +216,7 @@ Project and worktree file/tree/diff/changed-paths/commits routes (and worktree `
 | GET / POST / PATCH / DELETE | `/vibes/:id/memory` · `.../memory/:entryId` | `{ text }` | `MemoryEntry[]` / `MemoryEntry` | `409 memory_entry_gone`. API writes check hash first, emit `vibe:external` if changed outside (reapplying the op to `.shadow/` while flagged), and emit `vibe:upserted`. |
 | GET / PUT / DELETE | `/vibes/:id/topics/:name` | `{ text }` | `VibeTopicSummary[]` / `VibeTopicResponse` | `VibeTopicResponse` includes `externalPending?`. `PUT`/`DELETE` emit `vibe:upserted`; `PUT` supersedes external edits and clears `externalPending`. |
 | POST | `/vibes/:id/external/keep` · `/revert` | `{ file }` | `{ ok }` | Clears `externalPending` and resolves `vibe:external` using `.shadow/` copies (revert restores the last version saved via the API), then emits `vibe:upserted`. |
-| GET | `/vibes/:id/artifacts` | — | `{ rev, cap, total, items }` | `/vibes/:id/comments*` returns `400 comments_unsupported_for_vibe`. |
+| GET | `/vibes/:id/artifacts` | — | `{ rev, cap, total, items }` | `/vibes/:id/comment-threads*` returns `400 comments_unsupported_for_vibe`. |
 | GET / PUT | `/user/ordered-lists/:scopeKey` | `{ itemIds: string[] }` | `OrderedList` | `scopeKey` in `pinned-all`, `projects`, `spaces`, `vibes`. |
 
 ### Artifacts
@@ -230,26 +232,28 @@ Project and worktree file/tree/diff/changed-paths/commits routes (and worktree `
 
 ### Review comments
 
-Scope twins: `/worktrees/:id/...` and `/projects/:id/...` (direct sessions). All under `/api`; bodies are camelCase. Errors are `{ error: <code>, message, ...detail }`.
+A **thread** is one pin (where it is, its number, open or resolved); a **message** is one text in it. Sending moves a message `draft -> sending -> sent`; rows never leave. A **send** is one id shared by a queued turn, a scheduled message or a Terminal delivery. Scope twins: `/worktrees/:id/...` and `/projects/:id/...` (direct sessions); a Vibe answers `comments_unsupported_for_vibe`. All under `/api`; bodies are camelCase; wire types in `vst-types/src/comment_threads.rs`. Errors are `{ error: <code>, message, ...detail }`. A turn that carried comments keeps `comments: SentComments { sendId, scopeName, items }` (`scopeName` = branch or project name). Model and state rules: [Comment threads](COMMENTS.md).
 
 | Method | Path | Query / Body | Returns | Notes |
 |---|---|---|---|---|
-| GET | `/worktrees/:id/comments` | `?path=&delivery=unsent\|all` | `{ comments, nextPin, terminalDeliveries }` | `terminalDeliveries` = in-flight Terminal sends of the scope. 404 `not_found`, 400 `invalid_delivery`. |
-| POST | `/worktrees/:id/comments` | `{ id, path, pathKind, surface, diffScope?, baseSha?, side?, lineStart?, lineEnd?, oldStart?.., quote, prefix, suffix, occurrence, text, restorePin? }` | `201 { comment }` (200 when the id exists) | 400 `invalid_anchor`, 409 `cap_reached` (500 live rows), 409 `id_taken` (the id belongs to another scope or is held by a queued send), 413 `text_too_long`/`quote_too_long`, 422 `invalid_path`. |
-| GET / PATCH / DELETE | `/comments/:id` | PATCH `{ text, version? }` | `{ comment }` / `{ ok }` | 404 `not_found`. |
-| POST | `/worktrees/:id/comments/attach` · `/detach` | `{ composerKey, commentIds?, refreshOnly? }` | `{ attached }` / `{ detached }` | Composer lease (30 min); 400 `invalid_composer`. |
-| POST | `/worktrees/:id/comments/render` | `{ commentIds?, message? }` | `{ text, bytes, count }` | Copy as text; never 413. |
-| POST | `/worktrees/:id/comments/dismiss-restored` | — | `{ cleared }` | Clears the "restored" notices. |
-| POST | `/sessions/:id/chat` | `+ reviewCommentIds` | existing | Review turns always queue (never steer); message may be empty with ids. 409 `comments_changed {remaining}`, 413 `review_too_large {limit, unit}`, 403 `not_attached`. |
+| GET | `/worktrees/:id/comment-threads` | `?status=open\|all&key=` | `{ threads, nextNumber, resolvedCount, attachedTo, terminalDeliveries }` | Default `open`. |
+| POST | `/worktrees/:id/comment-threads` | `{ id, target, text, pictureId?, openedBy?, attach?, number? }` | `201 { thread }` (200 on a repeat, with the first text) | 400 `invalid_target`/`unknown_picture`, 422 `invalid_path`, 409 `id_taken`/`cap_reached`, 413 `text_too_long`/`quote_too_long`. |
+| GET | `/comment-threads/:id` | — | `{ thread }` | |
+| PUT / DELETE | `/comment-threads/:id/draft` | PUT `{ text }` | `{ thread }` / `{ threadDeleted }` | 409 `sending`, `thread_full`. |
+| POST | `/comment-threads/:id/replies` | `{ text }` (agent only, `x-vst-session`) | `201 { thread }` | 403 `agent_only`/`wrong_scope`, 404, 409 `not_sent`/`thread_full`, 413 `text_too_long`, 400 `empty_text`. |
+| POST | `/comment-threads/:id/resolve` | `{ note? }` (`note` is for agents) | `{ thread }` | 404, 409 `has_draft`/`not_sent`, 403 `wrong_scope` (agent). |
+| POST | `/comment-threads/:id/reopen` | — (user only) | `{ thread }` | 404, 403 `user_only`. |
+| POST | `/worktrees/:id/comment-threads/attach` | `{ sessionId \| null }` | `{ attachedTo, threadIds }` | Every draft in the scope; 409 `cannot_attach`. |
+| POST | `/worktrees/:id/comment-threads/render` | `{ threadIds?, message? }` | `{ text, bytes, count }` | Copy as text. |
+| POST / GET | `/worktrees/:id/comment-pictures[/:pictureId]` | png, jpeg or webp, ≤ 10 MB | `{ pictureId, width, height }` / bytes | 400 `invalid_picture`, 413 `picture_too_large`. |
+| POST | `/sessions/:id/chat` | `+ threadIds` | existing | Comments don't change delivery (the turn may steer or send now; the steered text carries the block); the message may be empty. 409 `comments_changed {remaining}`, 413 `comments_too_large {limit, unit}`, 403 `not_attached`. |
 | POST | `/sessions/:id/chat` | `+ clientMessageId?: string` (1..=64 chars, opaque) | `202` first send, `200` duplicate; same body `{ turnId, queuePosition, delivery? }` | **Idempotent send.** A repeat of the same (session, `clientMessageId`) enqueues/steers nothing and returns the ORIGINAL `turnId` and `delivery` with the turn's CURRENT `queuePosition` (`0` once it runs or is held for editing); the repeat's `message` is ignored (mention and archived checks still run first, so a retry of an accepted send can still get 400/409 for those). A failed first send records nothing. 400 `BAD_REQUEST` on an empty or >64-char id (counted in characters). Echoed as `clientMessageId` on the turn's `user` NormalizedEvent (live `session:message`, `chat:replay`, persisted history, and its `cancelled` row) and on `SessionMeta.queuedTurns[].clientMessageId`; omitted everywhere when the sender sent none. Seen ids live in daemon memory only: ≤256 per session, oldest evicted, lost on restart; a single-session delete forgets that session's ids (a worktree/project delete leaves them to the size bounds). Turns re-created by reset-carry or fork are new turns and carry no id. |
-| POST | `/sessions/:id/chat/turns/:turnId/restore-review` | — | `{ restored, skipped }` | Puts a sent card's persisted snapshot back; 409 `turn_not_restorable`. |
-| POST | `/sessions/:id/schedule` | `+ reviewCommentIds` | existing | Rows leave the panel into the scheduled row's snapshot; message may be empty. Terminal target over 32 KB: 413 `review_too_large {limit: 32768}`. Cancel / failure restores (`schedule_cancelled` / `schedule_failed`). |
-| POST | `/sessions/:id/start` | `+ reviewCommentIds` | existing | `draftPrompt` may be empty with ids. 409 `scope_changed` when the promotion would leave the comments' scope (new worktree, another worktree). |
-| POST | `/worktrees/:id/terminal-deliveries` | `{ terminalDeliveryId, sessionId, commentIds, message?, composerKey? }` | `202 { delivery }` | Idempotent by `terminalDeliveryId`. 400 `TERMINAL_DELIVERY_UNSUPPORTED` (not a Terminal agent whose CLI takes multi-line pastes), 400 `no_comments` (nothing to send), 409 `delivery_in_flight` (one pending send per session), 409 `duplicate` (the delivery row already exists), 413 `review_too_large`, 409 `comments_changed`, 409 `scope_mismatch`. |
-| DELETE | `/terminal-deliveries/:id` | — | `{ ok }` | Stops the job; the comments return (`send_cancelled`). 409 `delivery_pasting` once pasting started, 404 `not_found`. |
+| POST | `/sessions/:id/chat/turns/:turnId/restore-comments` | — | `{ restored, skipped }` | Unanswered messages of that turn's send become drafts again (an older `review` card makes new threads). 404 `no_such_turn`/`no_comments`. |
+| POST | `/sessions/:id/schedule` | `+ threadIds` | existing | Comments stay `sending` until the fire; cancel or dismiss makes them drafts. A failed row keeps them for Retry. Terminal target over 32 KB: 413 `comments_too_large`. |
+| POST | `/sessions/:id/start` | `+ threadIds` | existing | `draftPrompt` may be empty with `threadIds`. 409 `scope_changed` when the promotion would leave the comments' scope (new worktree, another worktree). |
+| POST | `/worktrees/:id/terminal-deliveries` | `{ terminalDeliveryId, sessionId, threadIds, message? }` | `202 { delivery }` | Idempotent by `terminalDeliveryId`. 400 `TERMINAL_DELIVERY_UNSUPPORTED` (not a Terminal agent whose CLI takes multi-line pastes), 400 `no_comments`, 409 `delivery_in_flight` (one pending send per session), 409 `comments_changed`/`id_taken`, 413 `comments_too_large`. |
+| DELETE | `/terminal-deliveries/:id` | — | `{ ok }` | Stops the job; the comments become drafts. 409 `delivery_pasting` once pasting started, 404 `not_found`. |
 | GET | `/sessions/:id/terminal-readiness` | — | `{ readiness: "ready" \| "awaiting_approval" \| "unknown" }` | One bounded (2 s) pane probe; nothing is pasted. |
-
-`restoredReason` (set on comments that came back): `turn_cancelled`, `send_failed`, `timed_out`, `agent_exited`, `restart`, `session_removed`, `channel_changed`, `schedule_cancelled`, `schedule_failed`, `send_cancelled`.
 
 ### Sessions (= Tabs)
 
@@ -272,7 +276,7 @@ Scope twins: `/worktrees/:id/...` and `/projects/:id/...` (direct sessions). All
 |---|---|---|---|---|
 | POST | `/sessions/:id/chat` | `{ message, attachmentIds?, queue?, mentions?: Mention[] }` | `202 { turnId, queuePosition, delivery? }` | **Always accepted** — never 409. Queued FIFO behind a running turn. 400 on empty message / unknown attachment / invalid mentions (cap 50, ≤1024 B, no control chars); 400 on unknown mention kind; 404 unknown session. **Note:** a request with non-file `mentions` (agent, worktree, project, unknown) never steers; it enqueues (delivery `"queued"`). File-only mentions may steer. |
 | POST | `/sessions/:id/chat/queue/:turnId/edit` | — | `EditQueuedResult { turnId, message, attachments, queueIndex, mentions?: Mention[] }` | Withdraws a queued turn into the editing hold (queue-controls). Returns its raw content, attachments, mentions, and queue index. |
-| POST | `/sessions/:id/chat/queue/:turnId/resubmit` | `{ edited: boolean, message?, attachmentIds?, mentions?: Mention[] }` | `TurnActionResult { ok, turnId }` | Re-enqueues a held turn after editing. When `edited: true`, validates mentions (cap 50, ≤1024 B, no control chars) and updates turn message, attachments, and mentions. |
+| POST | `/sessions/:id/chat/queue/:turnId/resubmit` | `{ edited: boolean, message?, attachmentIds?, mentions?: Mention[], keepComments?: boolean }` | `TurnActionResult { ok, turnId }` | Re-enqueues a held turn after editing. `keepComments: false` drops the turn's comments, which become drafts again (default `true`). When `edited: true`, validates mentions (cap 50, ≤1024 B, no control chars) and updates turn message, attachments, and mentions. |
 | POST | `/sessions/:id/chat/stop`<br>`/sessions/:id/chat/stop/:turnId` | — | `StopTurnResult { ok, stopped }` | Aborts the **active** turn (queued turns kept). When `:turnId` is provided, stops only if that turn is currently running (stale turn returns `stopped: false` without aborting newly promoted queued turns). 409 if no JSON agent has run; no-op 200 `{ ok: true, stopped: false }` when only queued turns exist or session is idle. |
 | DELETE | `/sessions/:id/chat/queue/:turnId` | — | `{ ok }` | Cancels one not-yet-started queued turn. 404 if not queued. |
 | POST | `/sessions/:id/attachments` | `multipart/form-data` `files[]` | `201 { attachments: Attachment[] }` | Saved under `sessionDataDir/uploads/` (outside the checkout). 413 too big; 400 no files. |
@@ -300,7 +304,7 @@ Scope twins: `/worktrees/:id/...` and `/projects/:id/...` (direct sessions). All
 
 `oldestSeq` is the first included row, `hasMore` says live rows exist before it, and `turnsBefore` counts the user turns whose first `user` row is before it (including a cut turn).
 
-Errors on every schedule route are `{ error, code }`: `BAD_REQUEST`, `ARCHIVED`, `AGENT_EXITED`, `DONE` (409), `TERMINAL_DELIVERY_UNSUPPORTED`, `NOT_SCHEDULABLE`, `NOT_FOUND`, `TURN_NOT_FOUND`, `ALREADY_DELIVERING`. Review refusals on `/schedule` and `/chat` (and `/start`, `/reset`) instead keep the comments-route shape `{ error: <lower-case code>, message, code, ...detail }` (e.g. `comments_changed` + `remaining`, `review_too_large` + `limit`/`unit`); a store failure is logged and answered as `internal` / `store error`.
+Errors on every schedule route are `{ error, code }`: `BAD_REQUEST`, `ARCHIVED`, `AGENT_EXITED`, `DONE` (409), `TERMINAL_DELIVERY_UNSUPPORTED`, `NOT_SCHEDULABLE`, `NOT_FOUND`, `TURN_NOT_FOUND`, `ALREADY_DELIVERING`. Review refusals on `/schedule` and `/chat` (and `/start`, `/reset`) instead keep the comments-route shape `{ error: <lower-case code>, message, code, ...detail }` (e.g. `comments_changed` + `remaining`, `comments_too_large` + `limit`/`unit`); a store failure is logged and answered as `internal` / `store error`.
 
 WS `session:scheduled` (sent to subscribed connections) carries `scheduledSends`, `scheduledFailed`, `scheduledTurnIds` and `scheduledSent?`; an absent `scheduledSent` means "keep what you have", an empty array clears it.
 
@@ -462,7 +466,7 @@ Coalescing: server debounces rapid changes (~200ms) so 5 saves in a burst → 1 
 | `limits:updated` | `{ limits: LimitsSnapshot }` |
 | `artifact:upserted` | `{ scopeKind, scopeId, rev, rows: (ArtifactRow & { created })[] }` (batched) |
 | `artifact:removed` | `{ scopeKind, scopeId, rev, ids, reason: "cap" \| "removed" \| "merged" }` |
-| `comments:changed` | `{ scopeKind, scopeId, upserted: ReviewComment[], deleted: { id, reason: "deleted" \| "sent" \| "scheduled" }[] }` (coalesced ~250 ms per scope; refetch on `ws:open` / `ws:resync`) |
+| `comment-threads:changed` | `{ scopeKind, scopeId, upserted: CommentThread[], deleted: string[] }` (whole threads, coalesced ~250 ms per scope; refetch on `ws:open` / `ws:resync`) |
 | `terminal-delivery:updated` | `{ delivery: TerminalDelivery }` (`state`: `waiting` \| `pasting` \| `sent` \| `timed_out` \| `failed` \| `cancelled`; global, not subscription-gated) |
 | `dashboard-grouping:changed` | `{ grouping, revision, updatedAt, clientId }` (all connections, only on a real change; clients keep the highest `revision` and ignore their own `clientId` echo) |
 | `dashboard-layout:changed` | `{ expandedWorktrees, hiddenDirectAgentProjects, hideDirectAgentsOnHome, revision, updatedAt, clientId }` (all connections, only on a real change; GC writes carry `clientId: null`; clients keep the highest `revision` and ignore their own `clientId` echo) |

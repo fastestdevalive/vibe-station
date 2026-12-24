@@ -771,6 +771,20 @@ async fn main() {
                 };
                 finish_artifact(commands::comment::show::run_comment_show(opts).await);
             }
+            CommentCommand::Reply { args } => {
+                let answer = match commands::comment::answer::parse_comment_reply(&args) {
+                    Ok(a) => a,
+                    Err(err) => die(&err, Some(1)),
+                };
+                finish_artifact(commands::comment::answer::run_comment_answer(answer).await);
+            }
+            CommentCommand::Resolve { args } => {
+                let answer = match commands::comment::answer::parse_comment_resolve(&args) {
+                    Ok(a) => a,
+                    Err(err) => die(&err, Some(1)),
+                };
+                finish_artifact(commands::comment::answer::run_comment_answer(answer).await);
+            }
             CommentCommand::Unknown(args) => {
                 die(
                     &format!("Unknown comment command: {}", args.join(" ")),

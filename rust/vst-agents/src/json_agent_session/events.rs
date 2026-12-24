@@ -220,9 +220,9 @@ impl JsonAgentSession {
             ev.silent = Some(true);
         }
         ev.client_message_id = opts.client_message_id;
-        // Never set on a cancelled row: the comments went back to the panel.
+        // Never set on a cancelled row: the comments went back to drafts.
         if !opts.cancelled {
-            ev.review = opts.review;
+            ev.comments = opts.comments;
         }
         let mut ev = self.new_event(NormalizedEventKind::User, &mut ev);
         let persisted = self.persist_event_checked(&mut ev);
@@ -255,8 +255,8 @@ pub(super) struct EmitUserEventOpts {
     pub cancelled: bool,
     pub silent: bool,
     pub mentions: Vec<Mention>,
-    /// The comments this turn carries (snapshot persisted on the row).
-    pub review: Option<vst_types::review::ReviewRecord>,
+    /// The comments this turn carries (kept on the row).
+    pub comments: Option<vst_types::SentComments>,
     /// Echo of the sender's `clientMessageId`.
     pub client_message_id: Option<String>,
 }

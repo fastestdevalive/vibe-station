@@ -1767,7 +1767,7 @@ async fn start_draft_agy_no_channel_defaults_to_tmux() {
             space_id: None,
         },
         skip_auto_turn: Some(true),
-        review_comment_ids: None,
+        thread_ids: None,
     };
     let res = r.start_session("s-draft", &body).await.unwrap();
     assert!(res.ok);

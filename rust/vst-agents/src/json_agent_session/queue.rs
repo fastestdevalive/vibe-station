@@ -6,10 +6,10 @@
 //! **Invariant:** turn ordering must survive cancel/promote/edit races — always
 //! re-derive insert position from `ahead_ids`, never trust a cached index.
 
-use vst_types::review::RestoreReason;
+use vst_types::SentComments;
 use vst_types::{Attachment, Mention, MentionKind, TurnState};
 
-use super::{events::EmitUserEventOpts, JsonAgentSession, QueuedTurn, ReviewTurn, State};
+use super::{events::EmitUserEventOpts, JsonAgentSession, QueuedTurn, State};
 use crate::{acp_transport::AcpTransport, util::new_uuid_v4};
 
 /// Return value of `enqueue()`.
@@ -28,11 +28,8 @@ pub struct EnqueueSpec {
     pub system_prompt: Option<String>,
     pub fork_from_chat_id: Option<String>,
     pub silent: bool,
-    /// Pre-minted turn id (the route mints it so the review hold can record it
-    /// before the turn exists); `None` mints one here.
-    pub turn_id: Option<String>,
-    /// Review comments riding this turn. A turn with a review is never steered.
-    pub review: Option<ReviewTurn>,
+    /// Comments riding this turn (steered or queued with its message).
+    pub comments: Option<SentComments>,
     /// The sender's `clientMessageId` (echo only; dedupe lives in the route).
     pub client_message_id: Option<String>,
 }
@@ -45,9 +42,9 @@ pub struct BeginEdit {
     pub mentions: Vec<Mention>,
     /// The turn's original queue index.
     pub queue_index: usize,
-    /// A copy of the turn's review (it stays on the held turn; use
-    /// `take_review` to move it out).
-    pub review: Option<ReviewTurn>,
+    /// A copy of the turn's comments (they stay on the held turn; use
+    /// `take_comments` to move them out).
+    pub comments: Option<SentComments>,
 }
 
 /// Return value of `submit()`.
@@ -66,6 +63,8 @@ pub struct SubmitSpec {
     pub system_prompt: Option<String>,
     pub fork_from_chat_id: Option<String>,
     pub client_message_id: Option<String>,
+    /// Comments of a send already begun.
+    pub comments: Option<SentComments>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,6 +84,8 @@ pub enum ForkResult {
 
 /// Upper bound on one steer RPC; past it the head stays queued.
 const STEER_RPC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+/// How long an instant steer waits for its send to be marked before answering.
+const STEER_FINISH_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 /// Attempts when the agent answers `PromptRequired` (prompt not yet written).
 const STEER_PROMPT_REQUIRED_TRIES: u32 = 3;
 const STEER_RETRY_BACKOFF: std::time::Duration = std::time::Duration::from_millis(100);
@@ -164,8 +165,7 @@ impl JsonAgentSession {
             system_prompt,
             fork_from_chat_id,
             silent,
-            turn_id,
-            mut review,
+            mut comments,
             client_message_id,
         } = spec;
         // Optionally write the system prompt file now (idempotent for later turns).
@@ -174,7 +174,7 @@ impl JsonAgentSession {
             let _ = std::fs::write(&self.0.system_prompt_file, sp);
         }
 
-        let turn_id = turn_id.unwrap_or_else(new_uuid_v4);
+        let turn_id = new_uuid_v4();
         let queue_position = {
             let s = self.0.state.lock().unwrap();
             s.queue.len() + if s.running { 1 } else { 0 }
@@ -182,19 +182,17 @@ impl JsonAgentSession {
 
         // Re-check INSIDE the push lock (the check above can lose to a
         // `release()` that latches and drains between it and the push, which
-        // would strand the review in a queue nothing drains: `release()` latches
+        // would strand the comments in a queue nothing drains: `release()` latches
         // before it takes `state`, so a push that wins `state` after it sees the
         // latch). Same pattern as `kick_drain`.
-        let mut stranded: Option<(String, RestoreReason)> = None;
+        let mut stranded = None;
         let dispatch_now;
         {
             let mut s = self.0.state.lock().unwrap();
             // Nothing running and nothing ahead: the drain kicked below pops this turn at once.
             dispatch_now = !s.running && s.queue.is_empty();
             if self.is_released() {
-                if let Some(r) = review.take() {
-                    stranded = Some((r.hold_id, *self.0.release_reason.lock().unwrap()));
-                }
+                stranded = comments.take().map(|c| c.send_id);
             }
             s.dev_held = false; // a real send replaces the dev-held state
             let order = s.enqueue_counter;
@@ -208,7 +206,7 @@ impl JsonAgentSession {
                 fork_from_chat_id,
                 mentions,
                 silent,
-                review,
+                comments,
                 client_message_id,
             });
             // Only flip to Queued when nothing is running. While a turn is
@@ -223,9 +221,7 @@ impl JsonAgentSession {
                 s.turn_state = TurnState::Queued;
             }
         }
-        if let Some(c) = stranded {
-            self.spawn_turn_cancelled(vec![c]);
-        }
+        self.cancel_sends(stranded);
         if dispatch_now {
             // No meta for a turn that is dispatched immediately. Emitting here listed it in
             // `queued_turn_ids` (idle, position 0) until the drain popped it, and the web UI drew a
@@ -243,6 +239,12 @@ impl JsonAgentSession {
             turn_id,
             queue_position,
         }
+    }
+
+    /// The turn running right now, if any.
+    pub fn active_turn_id(&self) -> Option<String> {
+        let s = self.0.state.lock().unwrap();
+        s.active_turn.as_ref().map(|t| t.turn_id.clone())
     }
 
     /// Where `turn_id` sits right now, in `queue_position` terms (turns ahead of
@@ -312,6 +314,7 @@ impl JsonAgentSession {
             system_prompt,
             fork_from_chat_id,
             client_message_id: None,
+            comments: None,
         })
         .await
     }
@@ -325,6 +328,7 @@ impl JsonAgentSession {
         attachments: &[Attachment],
         mentions: &[Mention],
         client_message_id: &Option<String>,
+        comments: Option<&SentComments>,
     ) -> Option<SubmitResult> {
         let can_attempt_steer = {
             let s = self.0.state.lock().unwrap();
@@ -349,21 +353,37 @@ impl JsonAgentSession {
         let resolved = crate::skill_resolution::resolve_skill_invocations(message, &merged);
         let conn = conn.filter(|_| resolved.skill_invocations.is_empty())?;
         use agent_client_protocol::schema::v1::{ContentBlock, TextContent};
-        let blocks = vec![ContentBlock::Text(TextContent::new(resolved.message))];
+        let text = match comments {
+            Some(comments) => self.append_comment_block(resolved.message, comments).await,
+            None => resolved.message,
+        };
+        let blocks = vec![ContentBlock::Text(TextContent::new(text))];
         use crate::acp_transport::SteerOutcome;
-        let outcome = conn.steer(blocks).await;
+        // Same bound and expiry as the queued head: past it, queue instead.
+        let outcome = tokio::time::timeout(STEER_RPC_TIMEOUT, conn.steer(blocks))
+            .await
+            .unwrap_or(SteerOutcome::Unsupported);
         if matches!(outcome, SteerOutcome::Injected) {
             let turn_id = new_uuid_v4();
-            self.emit_user_event(
+            let persisted = self.emit_user_event(
                 &turn_id,
                 message,
                 &[],
                 EmitUserEventOpts {
                     mentions: mentions.to_vec(),
                     client_message_id: client_message_id.clone(),
+                    comments: comments.cloned(),
                     ..Default::default()
                 },
             );
+            // Its own task, waited for only briefly: the agent already has the
+            // text, so a timed (scheduled) delivery must not fail on the mark.
+            let (me, comments, id) = (self.clone(), comments.cloned(), turn_id.clone());
+            let settle =
+                tokio::spawn(
+                    async move { me.settle_steered(comments.as_ref(), &id, persisted).await },
+                );
+            let _ = tokio::time::timeout(STEER_FINISH_WAIT, settle).await;
             return Some(SubmitResult {
                 turn_id,
                 queue_position: 0,
@@ -382,9 +402,16 @@ impl JsonAgentSession {
             system_prompt,
             fork_from_chat_id,
             client_message_id,
+            comments,
         } = spec;
         if let Some(steered) = self
-            .try_steer(&message, &attachments, &mentions, &client_message_id)
+            .try_steer(
+                &message,
+                &attachments,
+                &mentions,
+                &client_message_id,
+                comments.as_ref(),
+            )
             .await
         {
             return steered;
@@ -397,6 +424,7 @@ impl JsonAgentSession {
             system_prompt,
             fork_from_chat_id,
             client_message_id,
+            comments,
             ..Default::default()
         });
         SubmitResult {
@@ -418,9 +446,16 @@ impl JsonAgentSession {
             system_prompt,
             fork_from_chat_id,
             client_message_id,
+            mut comments,
         } = spec;
         if let Some(steered) = self
-            .try_steer(&message, &attachments, &mentions, &client_message_id)
+            .try_steer(
+                &message,
+                &attachments,
+                &mentions,
+                &client_message_id,
+                comments.as_ref(),
+            )
             .await
         {
             return steered;
@@ -432,8 +467,13 @@ impl JsonAgentSession {
         }
 
         let turn_id = new_uuid_v4();
+        let mut stranded = None;
         let (queue_position, active_turn_to_stop, dispatch_now) = {
             let mut s = self.0.state.lock().unwrap();
+            // As in `enqueue_full`: a released session never drains this turn.
+            if self.is_released() {
+                stranded = comments.take().map(|c| c.send_id);
+            }
             s.dev_held = false;
             // Nothing running and nothing ahead: the drain kicked below pops
             // this turn at once, so it must not be broadcast as queued.
@@ -449,7 +489,7 @@ impl JsonAgentSession {
                 fork_from_chat_id,
                 mentions,
                 silent: false,
-                review: None,
+                comments,
                 client_message_id,
             });
             // With a turn active this is next in line (position 1); otherwise
@@ -458,6 +498,7 @@ impl JsonAgentSession {
             let active_turn_to_stop = s.active_turn.as_ref().map(|t| t.turn_id.clone());
             (queue_position, active_turn_to_stop, dispatch_now)
         };
+        self.cancel_sends(stranded);
         if dispatch_now && active_turn_to_stop.is_none() {
             // No meta for a turn that is dispatched immediately (same contract
             // as `enqueue_full`): emitting here would list it in
@@ -521,9 +562,6 @@ impl JsonAgentSession {
                         if self.can_steer_now(&s)
                             && h.attachments.is_empty()
                             && h.fork_from_chat_id.is_none()
-                            // A steer carries only the raw message: it would drop
-                            // the review block (never steer comments).
-                            && h.review.is_none()
                             && !mentions_block_steer(&h.mentions) =>
                     {
                         let cmds = s.commands.clone().unwrap_or_default();
@@ -536,18 +574,15 @@ impl JsonAgentSession {
                     _ => return,
                 }
             };
-            let clear_marker = |this: &Self| {
-                this.0.state.lock().unwrap().steering_turn_id = None;
-            };
             let Some(conn) = conn else {
-                clear_marker(self);
+                self.end_steer_attempt(&head);
                 return;
             };
             let merged = crate::skill_resolution::get_merged_skill_catalog(&catalog);
             let resolved =
                 crate::skill_resolution::resolve_skill_invocations(&head.raw_message, &merged);
             if !resolved.skill_invocations.is_empty() {
-                clear_marker(self);
+                self.end_steer_attempt(&head);
                 return;
             }
 
@@ -557,7 +592,11 @@ impl JsonAgentSession {
             // unescaped text (unresolved tokens degrade to `/name args`,
             // matching what a normal turn delivers). Stored/echoed text stays
             // wire-form.
-            let blocks = vec![ContentBlock::Text(TextContent::new(resolved.message))];
+            let text = match &head.comments {
+                Some(comments) => self.append_comment_block(resolved.message, comments).await,
+                None => resolved.message,
+            };
+            let blocks = vec![ContentBlock::Text(TextContent::new(text))];
             let outcome = tokio::time::timeout(STEER_RPC_TIMEOUT, conn.steer(blocks))
                 .await
                 .unwrap_or(SteerOutcome::Unsupported);
@@ -575,12 +614,15 @@ impl JsonAgentSession {
                         }
                         Self::sync_idle_state_inner(&mut s);
                     }
-                    let _ = self.persist_turn_row(&head).await;
+                    // Sent before anything else: the agent may answer at once.
+                    let persisted = self.emit_turn_row(&head);
+                    self.settle_steered(head.comments.as_ref(), &head.turn_id, persisted)
+                        .await;
                     self.emit_meta();
                     prompt_required_tries = 0;
                 }
                 SteerOutcome::PromptRequired => {
-                    clear_marker(self);
+                    self.end_steer_attempt(&head);
                     prompt_required_tries += 1;
                     if prompt_required_tries >= STEER_PROMPT_REQUIRED_TRIES {
                         return;
@@ -592,28 +634,42 @@ impl JsonAgentSession {
                     }
                 }
                 SteerOutcome::Unsupported => {
-                    clear_marker(self);
+                    self.end_steer_attempt(&head);
                     return;
                 }
             }
         }
     }
 
+    /// A steer that did not inject: the head is still queued and keeps its
+    /// send. If the queue was cleared meanwhile, the turn is dropped for good,
+    /// so its comments go back to drafts.
+    fn end_steer_attempt(&self, head: &QueuedTurn) {
+        let gone = {
+            let mut s = self.0.state.lock().unwrap();
+            s.steering_turn_id = None;
+            !s.queue.iter().any(|t| t.turn_id == head.turn_id)
+        };
+        if gone {
+            self.cancel_sends(head.comments.as_ref().map(|c| c.send_id.clone()));
+        }
+    }
+
     /// Abort the active turn AND clear the queue + holds (Decision 13/A5).
     /// Sets the FIX-G latch so the notice slot does not fire immediately.
     ///
-    /// Anything it clears that still carries a review (a turn enqueued after
-    /// `release()`'s cancel sweep) restores its comments too; the observer is
-    /// idempotent, so a turn the sweep already handled is a no-op here.
+    /// The comments of anything it clears go back to drafts (cancel is
+    /// idempotent, so a turn `release()`'s sweep already handled is a no-op).
     pub fn abort_and_drain(&self) {
-        let reason = *self.0.release_reason.lock().unwrap();
         let (cancel, dropped) = {
             let mut s = self.0.state.lock().unwrap();
-            let dropped: Vec<(String, RestoreReason)> = s
+            // A turn being steered right now is settled by its steer's outcome.
+            let dropped: Vec<String> = s
                 .queue
                 .iter()
+                .filter(|t| s.steering_turn_id.as_deref() != Some(t.turn_id.as_str()))
                 .chain(s.holds.values().map(|h| &h.turn))
-                .filter_map(|t| t.review.as_ref().map(|r| (r.hold_id.clone(), reason)))
+                .filter_map(|t| t.comments.as_ref().map(|c| c.send_id.clone()))
                 .collect();
             s.dev_held = false;
             s.queue.clear();
@@ -632,7 +688,7 @@ impl JsonAgentSession {
         if let Some(c) = cancel {
             c.cancel();
         }
-        self.spawn_turn_cancelled(dropped);
+        self.cancel_sends(dropped);
         self.emit_meta();
     }
 
@@ -723,9 +779,7 @@ impl JsonAgentSession {
                     ..Default::default()
                 },
             );
-            if let Some(r) = &turn.review {
-                self.spawn_turn_cancelled(vec![(r.hold_id.clone(), RestoreReason::TurnCancelled)]);
-            }
+            self.cancel_sends(turn.comments.map(|c| c.send_id));
             {
                 let mut s = self.0.state.lock().unwrap();
                 Self::sync_idle_state_inner(&mut s);
@@ -744,16 +798,17 @@ impl JsonAgentSession {
     /// the `released` latch goes up, or `persist_event` silently no-ops every
     /// emit here (mod.rs) and the text is lost with no error.
     ///
-    /// Each turn that still carries a review restores its comments with
-    /// `reason` (the observer is idempotent: this sweep can run twice).
-    pub fn cancel_all_pending_turns(&self, reason: RestoreReason) {
-        let dropped: Vec<QueuedTurn> = {
+    /// Their comments go back to drafts (this sweep can run twice).
+    pub fn cancel_all_pending_turns(&self) {
+        let (dropped, steering): (Vec<QueuedTurn>, Option<String>) = {
             let s = self.0.state.lock().unwrap();
-            s.queue
+            let turns = s
+                .queue
                 .iter()
                 .cloned()
                 .chain(s.holds.values().map(|h| h.turn.clone()))
-                .collect()
+                .collect();
+            (turns, s.steering_turn_id.clone())
         };
         for t in &dropped {
             self.emit_user_event(
@@ -768,11 +823,12 @@ impl JsonAgentSession {
                 },
             );
         }
-        self.spawn_turn_cancelled(
+        // As in `abort_and_drain`: a turn being steered is settled by its outcome.
+        self.cancel_sends(
             dropped
-                .iter()
-                .filter_map(|t| t.review.as_ref().map(|r| (r.hold_id.clone(), reason)))
-                .collect(),
+                .into_iter()
+                .filter(|t| steering.as_deref() != Some(t.turn_id.as_str()))
+                .filter_map(|t| t.comments.map(|c| c.send_id)),
         );
     }
 
@@ -791,7 +847,7 @@ impl JsonAgentSession {
                 attachments: held.turn.attachments.clone(),
                 mentions: held.turn.mentions.clone(),
                 queue_index: held.ahead_ids.len(),
-                review: held.turn.review.clone(),
+                comments: held.turn.comments.clone(),
             });
         }
         let idx = s.queue.iter().position(|t| t.turn_id == turn_id)?;
@@ -807,7 +863,7 @@ impl JsonAgentSession {
             attachments: turn.attachments.clone(),
             mentions: turn.mentions.clone(),
             queue_index: idx,
-            review: turn.review.clone(),
+            comments: turn.comments.clone(),
         };
         s.holds
             .insert(turn_id.to_string(), super::HeldTurn { turn, ahead_ids });
@@ -819,7 +875,7 @@ impl JsonAgentSession {
 
     /// Re-enqueue a held turn after editing. Re-derives insert position from
     /// `ahead_ids` (robust to cancels/promotes that happened during the edit).
-    /// A review the turn carries is kept.
+    /// Comments the turn carries are kept.
     pub fn resubmit_queued_turn(
         &self,
         turn_id: &str,
@@ -832,8 +888,8 @@ impl JsonAgentSession {
     }
 
     /// [`resubmit_queued_turn`](Self::resubmit_queued_turn) choosing what happens
-    /// to the turn's review: `keep_review == false` drops it from the turn and
-    /// restores the comments to the panel (`turn_cancelled`).
+    /// to the turn's comments: `keep_comments == false` drops them from the turn
+    /// and cancels the send.
     pub fn resubmit_queued_turn_with(
         &self,
         turn_id: &str,
@@ -841,7 +897,7 @@ impl JsonAgentSession {
         attachments: Vec<Attachment>,
         mentions: Vec<Mention>,
         edited: bool,
-        keep_review: bool,
+        keep_comments: bool,
     ) -> bool {
         let mut s = self.0.state.lock().unwrap();
         if s.steering_turn_id.as_deref() == Some(turn_id) {
@@ -857,10 +913,10 @@ impl JsonAgentSession {
             turn.attachments = attachments.clone();
             turn.mentions = mentions;
         }
-        let dropped_review = if keep_review {
+        let dropped = if keep_comments {
             None
         } else {
-            turn.review.take()
+            turn.comments.take()
         };
 
         let insert_at = Self::insert_position_after_ahead_ids(&s.queue, &held.ahead_ids);
@@ -868,9 +924,7 @@ impl JsonAgentSession {
         Self::sync_idle_state_inner(&mut s);
         drop(s);
 
-        if let Some(r) = dropped_review {
-            self.spawn_turn_cancelled(vec![(r.hold_id, RestoreReason::TurnCancelled)]);
-        }
+        self.cancel_sends(dropped.map(|c| c.send_id));
         self.emit_meta();
         self.wake_steer();
         self.kick_drain();
@@ -901,18 +955,17 @@ impl JsonAgentSession {
         message: String,
         attachments: Vec<Attachment>,
     ) -> ForkResult {
-        self.fork_turn_with_review(from_turn_id, message, attachments, None)
+        self.fork_turn_with_comments(from_turn_id, message, attachments, None)
     }
 
-    /// [`fork_turn`](Self::fork_turn) with an optional review (PRD R73). The fork
-    /// is a NEW turn: the answered source turn's hold was deleted at persist, so
-    /// the caller supplies a record it adopted itself. Never steered.
-    pub fn fork_turn_with_review(
+    /// [`fork_turn`](Self::fork_turn) with comments of its own send. Never
+    /// steered.
+    pub fn fork_turn_with_comments(
         &self,
         from_turn_id: &str,
         message: String,
         attachments: Vec<Attachment>,
-        review: Option<ReviewTurn>,
+        comments: Option<SentComments>,
     ) -> ForkResult {
         // One lease so both reads share a single open.
         let lease = self.lease_store().ok();
@@ -934,7 +987,7 @@ impl JsonAgentSession {
             message,
             attachments,
             fork_from_chat_id: agent_chat_id,
-            review,
+            comments,
             ..Default::default()
         });
         ForkResult::Ok {

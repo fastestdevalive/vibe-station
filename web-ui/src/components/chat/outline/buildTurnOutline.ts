@@ -219,7 +219,9 @@ export function buildTurnOutline(
                 name: it.review.name,
               },
             }
-          : {}),
+          : it.comments
+            ? { review: { count: it.comments.items.length, name: it.comments.scopeName } }
+            : {}),
         live: !!opts.activeTurnId && it.turnId === opts.activeTurnId,
         breakBefore: hadBreak,
         cancelled: it.cancelled ?? false,

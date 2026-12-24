@@ -119,7 +119,7 @@ export function ScheduleStrip({
         const comments = row.kind === "sent" ? 0 : (row.commentCount ?? 0);
         const commentsOnly = !text && comments > 0;
         const emptyShown =
-          row.kind === "sent" ? "(no message)" : comments > 0 ? `${comments} review comment${comments === 1 ? "" : "s"}` : "(attachments only)";
+          row.kind === "sent" ? "(no message)" : comments > 0 ? commentCountLabel(comments) : "(attachments only)";
         const shown = text || emptyShown;
         const attachmentCount = row.kind === "sent" ? 0 : (row.attachments?.length ?? 0);
         const textEl = (
@@ -258,7 +258,7 @@ function FailedRow({
 }) {
   const warn = row.failureKind === "timed_out";
   const hasComments = (row.commentCount ?? 0) > 0;
-  const reason = hasComments ? `${row.failureReason} · comments restored` : row.failureReason;
+  const reason = hasComments ? `${row.failureReason} · comments kept` : row.failureReason;
   return (
     <div
       className={`sched-strip__row sched-strip__row--failed ${rowClass(row)}`}

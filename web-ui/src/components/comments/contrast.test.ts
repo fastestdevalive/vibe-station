@@ -29,13 +29,13 @@ function mix(a: string, b: string, aShare: number): string {
 
 // `--comment` is `var(--fg-primary)` in both themes (tokens.css), so a pin icon is --fg-inverse on --fg-primary.
 const TEXT: Array<[string, string, string]> = [
-  ["primary text on a comment box / tray", "fg-primary", "bg-elevated"],
-  ["--comment-muted meta on the tray / box", "comment-muted", "bg-elevated"],
+  ["primary text on a comment box / composer rows", "fg-primary", "bg-elevated"],
+  ["--comment-muted meta on composer rows / box", "comment-muted", "bg-elevated"],
   ["--comment-muted meta on the list", "comment-muted", "bg-secondary"],
   ["--comment-muted meta on the chat footer body", "comment-muted", "bg-secondary"],
-  ["warning copy (restored, timed out, outdated note) on the tray", "fg-warning", "bg-elevated"],
+  ["warning copy (restored, timed out, outdated note) on composer rows", "fg-warning", "bg-elevated"],
   ["warning copy on the list", "fg-warning", "bg-secondary"],
-  ["danger copy (agent exited) on the tray", "fg-danger", "bg-elevated"],
+  ["danger copy (agent exited) on composer rows", "fg-danger", "bg-elevated"],
   ["secondary text on cards", "fg-secondary", "bg-card"],
 ];
 const PINS: Array<[string, string, string]> = [

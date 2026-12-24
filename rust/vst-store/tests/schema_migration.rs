@@ -160,7 +160,6 @@ fn legacy_db_migration_preserves_rows_and_indexes_and_is_idempotent() {
         "idx_sessions_projectId",
         "idx_sessions_vibeId",
         "idx_artifacts_scope_pathkey",
-        "idx_comments_scope_pin_live",
     ] {
         let found: i64 = conn
             .query_row(

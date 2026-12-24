@@ -1,0 +1,124 @@
+/* Comment kit: the Send button and its menu. */
+.cm-send__note,
+.cm-send__delivery--bad {
+  color: var(--fg-danger);
+  font-size: var(--fs-meta);
+}
+
+.cm-send {
+  position: relative;
+  /* Never wider than the list's footer, whatever the agent is called. */
+  width: 100%;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.cm-send__delivery {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: var(--fs-meta);
+  overflow-wrap: anywhere;
+}
+
+.cm-send__split {
+  display: flex;
+  gap: 1px;
+}
+
+.cm-send__go {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.cm-send__go span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cm-send__more {
+  flex: none;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+
+.cm-send__menu {
+  /* Portaled to `<body>` (or the fullscreen element); `CommentSendButton` places it from the split button and keeps it on screen. */
+  position: fixed;
+  width: max-content;
+  max-width: min(320px, calc(100vw - 16px));
+  box-sizing: border-box;
+  z-index: var(--z-popover);
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+  padding: var(--space-1);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md, var(--radius-sm));
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-md);
+}
+
+.cm-send__cap {
+  padding: var(--space-1) var(--space-2);
+  color: var(--comment-muted);
+  font-size: var(--fs-meta);
+}
+
+.cm-send__item {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 28px;
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--fg-primary);
+  font-size: var(--fs-ui);
+  text-align: left;
+  cursor: pointer;
+}
+
+.cm-send__item:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.cm-send__item:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.cm-send__name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cm-send__why {
+  color: var(--comment-muted);
+  font-size: var(--fs-meta);
+  white-space: nowrap;
+}
+
+.cm-send__sep {
+  margin: var(--space-1) 0;
+  border-top: 1px solid var(--border-default);
+}
+
+@media (max-width: 768px) {
+  .cm-send__item {
+    min-height: var(--h-touch);
+  }
+}

@@ -13,12 +13,12 @@ import { useMarkdownStyle } from "@/hooks/useMarkdownStyle";
 import { useWorkspaceStore } from "@/hooks/useStore";
 import { useArtifactsStore } from "@/components/artifacts/artifactsStore";
 import "@/components/artifacts/artifacts.css";
-import { useCommentSurface } from "@/components/comments/CommentSurfaceContext";
-import { rehypeCommentMarks, type MarkComment } from "@/components/comments/rehypeCommentMarks";
-import { PinGutter } from "@/components/comments/CommentPins";
-import type { PinTarget } from "@/components/comments/pinMeasurer";
-import { usePinHost } from "@/components/comments/usePinHost";
-import { asRehypePlugin, rehypeSourceLines } from "@/components/comments/rehypeSourceLines";
+import { useTextComments } from "@/components/comments/text/TextCommentsContext";
+import { rehypeCommentMarks, type MarkComment } from "@/components/comments/text/rehypeCommentMarks";
+import { PinGutter } from "@/components/comments/text/CommentPins";
+import type { PinTarget } from "@/components/comments/text/pinMeasurer";
+import { usePinHost } from "@/components/comments/text/usePinHost";
+import { asRehypePlugin, rehypeSourceLines } from "@/components/comments/text/rehypeSourceLines";
 import { rehypeFindMarks } from "@/lib/rehypeFindMarks";
 import { rehypeFreshWords, syncFreshAnimations, type FreshRange } from "@/lib/rehypeFreshWords";
 import { clipFresh, freshKey, parseFreshKey } from "@/components/chat/motion/streamReveal";
@@ -292,7 +292,7 @@ interface MarkdownViewProps {
 }
 
 export function MarkdownView({ source, blocks, fresh, api = null, worktreeId = null, scope = "worktree", filePath = null, external = false, commentSource, find, scroller: Scroller, renderImage, sessionId, cwd }: MarkdownViewProps) {
-  const cs = useCommentSurface();
+  const cs = useTextComments();
   const startLine = commentSource?.startLine;
   const commentsOn = startLine != null && !!cs && cs.enabled && (filePath === cs.path || filePath?.endsWith(`/${cs.path}`) === true);
   const markList = commentsOn ? cs.forSurface("markdown").list : null;
@@ -321,6 +321,7 @@ export function MarkdownView({ source, blocks, fresh, api = null, worktreeId = n
     const out: PinTarget[] = (markList ?? []).map((c) => ({
       id: c.id,
       pin: c.pin,
+      state: c.state,
       outdated: c.anchor === "outdated",
       active: c.id === activeId,
       label: pinLabel ? pinLabel(c) : `Comment ${c.pin}`,

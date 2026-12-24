@@ -2,7 +2,7 @@
 //! `turn_outline.rs`): a fixed-size bucketed summary and a window of turns by index.
 
 use rusqlite::params;
-use vst_types::review_format::sanitize_review_text;
+use vst_types::comment_format::sanitize_review_text;
 
 use crate::transcript::TranscriptStore;
 

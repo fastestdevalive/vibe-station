@@ -27,37 +27,28 @@ describe("escapeLayers scoping (W2-04)", () => {
     expect(calls).toEqual([]);
     expect(dismissTop(inB)).toBe(true);
     expect(calls).toEqual(["boxB"]);
-    // Unscoped layers (the portaled picker) and calls without a target keep applying everywhere.
-    offs.push(registerEscapeLayer("picker", () => void calls.push("picker")));
+    // Unscoped layers and calls without a target keep applying everywhere.
+    offs.push(registerEscapeLayer("comment-box", () => void calls.push("loose")));
     expect(dismissTop(inA)).toBe(true);
-    expect(calls).toEqual(["boxB", "picker"]);
+    expect(calls).toEqual(["boxB", "loose"]);
     a.remove();
     b.remove();
   });
 });
 
 describe("escapeLayers (4.T10)", () => {
-  it("dismisses picker first, then the comment box, then the tray, regardless of registration order", () => {
-    const calls: string[] = [];
-    reg("tray", () => void calls.push("tray"));
-    reg("comment-box", () => void calls.push("box"));
-    reg("picker", () => void calls.push("picker"));
-    expect(openEscapeLayers()).toEqual(["picker", "comment-box", "tray"]);
-    expect(dismissTop()).toBe(true);
-    expect(calls).toEqual(["picker"]);
-  });
-
   it("a layer returning false passes the key down; with no layers nothing is handled", () => {
     const calls: string[] = [];
+    reg("comment-box", () => void calls.push("under"));
     reg("comment-box", () => {
-      calls.push("box");
+      calls.push("top");
       return false;
     });
-    reg("tray", () => void calls.push("tray"));
     expect(dismissTop()).toBe(true);
-    expect(calls).toEqual(["box", "tray"]);
+    expect(calls).toEqual(["top", "under"]);
     offs.splice(0).forEach((o) => o());
     expect(dismissTop()).toBe(false);
+    expect(openEscapeLayers()).toEqual([]);
   });
 
   it("two boxes: the most recently opened is dismissed first; unregistering removes a layer", () => {

@@ -161,6 +161,9 @@ pub struct ArtifactRow {
     pub added_via: AddedVia,
     pub created_at: String,
     pub last_written_at: String,
+    /// The session that first wrote it; kept when it drops out of `writers`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_by: Option<String>,
 }
 
 /// An upserted row as carried by `artifact:upserted`: the row plus whether it

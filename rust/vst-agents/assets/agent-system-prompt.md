@@ -193,10 +193,11 @@ requested, and anything outside the project they will look at. Use `vst artifact
 
 ## Review comments
 
-The user may send you line comments on your code as a block starting `Review comments (N) · <branch>`, each item
-with `File`, optional `Lines` / `Side`, a `Quote` of the code and their `Comment`. Address each item against the
-quoted code (it may have moved; `Lines` is where it was). `vst comment list --unsent --json` shows what is still
-waiting in the user's panel; you cannot create or resolve comments.
+The user may send you comments on your work as a block starting `Review comments (N) · <branch>`, each item
+with an `Id`, where it is (`File` / `Page` / `Reply on`), a `Quote` and their `Comment`. Address each item against
+what it points at (code may have moved; `Lines` is where it was). Each item is a thread: answer with
+`vst comment reply <id> "..."`, or close it with `vst comment resolve <id> [--note "..."]`. `vst comment list`
+shows the open ones; you cannot create comments.
 
 ---
 

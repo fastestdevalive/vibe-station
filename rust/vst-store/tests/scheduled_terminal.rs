@@ -37,7 +37,7 @@ async fn add(
             fire,
             created,
             channel,
-            None,
+            false,
             origin,
         )
         .await
@@ -123,7 +123,7 @@ async fn migrates_and_keeps_new_columns(fk: bool, with_claimed_at: bool) {
     let r = &old[0];
     assert_eq!(r.message, "legacy text");
     assert!(r.channel.is_none() && r.delivery_phase.is_none() && r.failure_kind.is_none());
-    assert!(r.comments_snapshot.is_none() && r.origin.is_none() && r.claimed_at.is_none());
+    assert!(!r.with_comments && r.origin.is_none() && r.claimed_at.is_none());
 
     // Every new column round-trips on a fresh insert.
     store
@@ -135,7 +135,7 @@ async fn migrates_and_keeps_new_columns(fk: bool, with_claimed_at: bool) {
             FUTURE,
             T1,
             Some("tmux"),
-            Some(r#"{"comments":[{}]}"#),
+            true,
             Some("immediate"),
         )
         .await
@@ -147,7 +147,7 @@ async fn migrates_and_keeps_new_columns(fk: bool, with_claimed_at: bool) {
         .unwrap();
     let f = &store.list_failed_scheduled_messages(S).await.unwrap()[0];
     assert_eq!(f.channel.as_deref(), Some("tmux"));
-    assert_eq!(f.comments_snapshot.as_deref(), Some(r#"{"comments":[{}]}"#));
+    assert!(f.with_comments);
     assert_eq!(f.origin.as_deref(), Some("immediate"));
     assert_eq!(f.failure_kind.as_deref(), Some("timed_out"));
     assert!(

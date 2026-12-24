@@ -5,6 +5,7 @@ import type { Command, FileScope, NormalizedEvent, ReviewRecord } from "@/api/ty
 import { PermissionOutcomeLine } from "@/components/permissions/PermissionOutcomeLine";
 import type { PendingTurn } from "@/hooks/useChat";
 import type { RenderItem } from "./renderItem";
+import { TurnReplies } from "@/components/comments/chat/TurnReplies";
 import { TextMessage } from "./TextMessage";
 import { CopyAnnouncer, MessageActions } from "./MessageActions";
 import { createTurnSummaryCache, turnEndsByItemKey, type TurnSummary } from "@/lib/chatTurnSummary";
@@ -19,7 +20,7 @@ import type { LinkContext } from "@/lib/links/types";
 import { blocksToPlaceholder, isTaskName } from "./toolFormat";
 import { SessionBreakCard } from "./SessionBreakCard";
 import { fromWire } from "@/lib/mentions";
-import { looksLikeReviewText, parseReviewText } from "@/components/comments/parseReviewText";
+import { looksLikeReviewText, parseReviewText } from "@/components/comments/legacy/parseReviewText";
 import { itemAnchorKey, type MessageNav } from "./messageNav";
 import { useChatOutline } from "./useChatOutline";
 import { useLoadLater } from "./useLoadLater";
@@ -34,10 +35,10 @@ type UserReview = { text: string; review?: ReviewRecord; reviewParsed?: boolean 
 /** Parsed imported blocks per event object, so a streaming delta re-uses the same `review` (keeps `memo` rows still). */
 const parsedReviews = new WeakMap<object, { text: string; result: UserReview }>();
 
-function userReview(ev: Pick<NormalizedEvent, "review" | "cancelled">, text: string): UserReview {
+function userReview(ev: Pick<NormalizedEvent, "review" | "comments" | "cancelled">, text: string): UserReview {
   if (ev.cancelled) return { text };
   if (ev.review) return { text, review: ev.review };
-  if (!looksLikeReviewText(text)) return { text };
+  if (ev.comments || !looksLikeReviewText(text)) return { text };
   const hit = parsedReviews.get(ev);
   if (hit && hit.text === text) return hit.result;
   const parsed = parseReviewText(text);
@@ -188,6 +189,7 @@ export function groupEvents(events: NormalizedEvent[], seqIndex?: Map<number, st
               existing.text = u.text;
               existing.review = u.review;
               existing.reviewParsed = u.reviewParsed;
+              existing.comments = ev.comments;
               existing.attachments = ev.attachments;
               existing.id = ev.id;
               existing.cancelled = ev.cancelled;
@@ -203,6 +205,7 @@ export function groupEvents(events: NormalizedEvent[], seqIndex?: Map<number, st
           text: u.text,
           ...(u.review ? { review: u.review } : {}),
           ...(u.reviewParsed ? { reviewParsed: true } : {}),
+          ...(ev.comments ? { comments: ev.comments } : {}),
           attachments: ev.attachments,
           ts: ev.ts,
           ...(ev.turnId ? { turnId: ev.turnId } : {}),
@@ -755,6 +758,11 @@ export function MessageList({
     () => turnEndsByItemKey(items, summarize(events, grouped, activeTurnId, { detached, hasMore }), itemKey),
     [summarize, events, grouped, items, activeTurnId, detached, hasMore],
   );
+  const lastRowOfTurn = useMemo(() => {
+    const last = new Map<string, string>();
+    for (const it of items) if ("turnId" in it && it.turnId) last.set(it.turnId, itemKey(it));
+    return last;
+  }, [items]);
   const rowMeta = useMemo<RowMeta[]>(
     () => items.map((it, i) => ({ endsTurn: turnEnds.has(itemKey(it)), blockGap: hasBlockGap(items, i, turnEnds) })),
     [items, turnEnds],
@@ -1825,9 +1833,10 @@ export function MessageList({
   // range pins are computed against. The wrapper `.chat-vrow` (added by the
   // caller) carries the row's key, so `renderItem` returns keyless nodes.
   const reviewProps = (item: Extract<RenderItem, { type: "user" }>) =>
-    item.review
+    item.review || item.comments
       ? {
-          review: item.review,
+          ...(item.review ? { review: item.review } : {}),
+          ...(item.comments ? { comments: item.comments } : {}),
           ...(item.reviewParsed ? { reviewParsed: true } : {}),
           ...(sessionId ? { sessionId } : {}),
           ...(item.turnId ? { turnId: item.turnId } : {}),
@@ -1835,13 +1844,21 @@ export function MessageList({
       : {};
   const renderRow = (item: RenderItem, i: number): React.ReactNode => {
     const end: TurnSummary | undefined = turnEnds.get(itemKey(item));
-    return end ? (
+    // The card of the comments this turn answered sits under the turn's last row.
+    const turnId = "turnId" in item ? item.turnId : undefined;
+    const replies =
+      api && sessionId && turnId && lastRowOfTurn.get(turnId) === itemKey(item) ? (
+        <TurnReplies api={api} sessionId={sessionId} turnId={turnId} />
+      ) : null;
+    if (!end && !replies) return renderItem(item, i);
+    return (
       <>
         {renderItem(item, i)}
-        <MessageActions variant="agent" text={end.copyText} ts={end.endTs} {...(end.durationMs != null ? { durationMs: end.durationMs } : {})} {...(end.partial ? { partial: true } : {})} />
+        {replies}
+        {end ? (
+          <MessageActions variant="agent" text={end.copyText} ts={end.endTs} {...(end.durationMs != null ? { durationMs: end.durationMs } : {})} {...(end.partial ? { partial: true } : {})} />
+        ) : null}
       </>
-    ) : (
-      renderItem(item, i)
     );
   };
   const renderItem = (item: RenderItem, i: number): React.ReactNode => {

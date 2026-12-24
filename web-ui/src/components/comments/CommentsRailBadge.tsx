@@ -1,5 +1,5 @@
 import { Chip } from "@/components/ui/Chip";
-import { useCommentCount } from "./commentSelectors";
+import { useCommentCount } from "./data/commentSelectors";
 
 /** The count chip itself (nothing at 0). */
 export function CommentCountChip({ count: n }: { count: number }) {

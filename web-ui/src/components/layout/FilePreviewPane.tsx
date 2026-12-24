@@ -15,7 +15,8 @@ import {
   type ArtifactPanelState,
 } from "@/components/artifacts/ArtifactStatePanels";
 import { segmentMarkdownWithLines } from "@/preview/mdSegments";
-import { CommentSurfaceProvider } from "@/components/comments/CommentSurfaceProvider";
+import { CommentsSplit, CommentsToggleSlot } from "@/components/comments/text/CommentSlots";
+import { TextCommentsProvider } from "@/components/comments/text/TextCommentsProvider";
 import { Banner } from "@/components/ui/Banner";
 import { FileStrip, baseNameOf, type FileStripProps } from "@/components/layout/FileStrip";
 import { DiffLayoutSwitch } from "@/components/layout/DiffLayoutSwitch";
@@ -64,6 +65,8 @@ interface FilePreviewPaneProps {
   controlled?: FilePreviewControlled;
   /** A split's file / diff tab: shows this file whatever the global `activeFilePath` is. */
   target?: FilePreviewTarget;
+  /** A comment box opened on this file (a preview tab keeps itself). */
+  onCommentStart?: () => void;
 }
 
 /** Directory part of a path (`/` or `\\` separated); "" when there is none. */
@@ -72,7 +75,7 @@ function dirOfPath(p: string): string {
   return i > 0 ? p.slice(0, i) : "";
 }
 
-export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree", controlled, target }: FilePreviewPaneProps) {
+export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree", controlled, target, onCommentStart }: FilePreviewPaneProps) {
   const [scrollMapDisplay, setScrollMapDisplay] = useState<EffectiveScrollMap | null>(null);
   const pendingLineTarget = useWorkspaceStore((s) => s.pendingLineTarget);
   const peekFile = useWorkspaceStore((s) => s.peekFile);
@@ -965,6 +968,7 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
           : { canGoBack, canGoForward, onBack: () => navigateBack(layoutKey), onForward: () => navigateForward(layoutKey) }
       }
       view={artifactPanel ? null : isHtml ? htmlToggle : diffLayoutSwitch}
+      trailing={<CommentsToggleSlot />}
       menu={{
         api,
         target: detailsTarget,
@@ -1133,7 +1137,7 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
 
 
   return (
-    <CommentSurfaceProvider
+    <TextCommentsProvider
       api={api}
       scopeKind={fileScope}
       scopeId={worktreeId}
@@ -1145,6 +1149,7 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
       // The worktree's `baseSha` is not the old side of a default-branch diff, so none is recorded there.
       baseSha={viewScope === "branch" && compareBase === "default" ? undefined : baseSha}
       fileText={fileBody}
+      onCommentStart={onCommentStart}
     >
     <div
       className="pane pane-stack preview-pane"
@@ -1157,7 +1162,7 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
         <Banner
           tone="info"
           actions={
-            <button type="button" className="comment-btn" onClick={() => setHtmlMode("source")}>
+            <button type="button" className="cm-btn" onClick={() => setHtmlMode("source")}>
               Switch to source to comment
             </button>
           }
@@ -1166,39 +1171,41 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
         </Banner>
       ) : null}
       {truncatedTotal != null ? <TruncatedBanner total={truncatedTotal} onCopyPath={copyPath} /> : null}
-      <div className="preview-body-container">
-        <div
-          ref={setBodyRef}
-          onScroll={handleScroll}
-          data-comment-surface={commentDisabledReason || showHtmlRendered ? undefined : ""}
-          tabIndex={-1}
-          className={`preview-body${useCodeChrome ? " preview-body--code" : ""}${showHtmlRendered ? " preview-body--html" : ""}`}
-          style={previewScaleStyle}
-        >
-          {body}
+      <CommentsSplit>
+        <div className="preview-body-container">
+          <div
+            ref={setBodyRef}
+            onScroll={handleScroll}
+            data-comment-surface={commentDisabledReason || showHtmlRendered ? undefined : ""}
+            tabIndex={-1}
+            className={`preview-body${useCodeChrome ? " preview-body--code" : ""}${showHtmlRendered ? " preview-body--html" : ""}`}
+            style={previewScaleStyle}
+          >
+            {body}
+          </div>
+          <PreviewScrollMap
+            scrollEl={scrollEl}
+            path={path}
+            viewScope={viewScope}
+            diffBody={diffBody}
+            previewHunks={previewHunks}
+            fileBody={fileBody}
+            showHtmlRendered={showHtmlRendered}
+            isMd={isMd}
+            isImage={isImage}
+            gutterMarks={gutterMarks}
+            effectiveLine={effectiveLine}
+            codeViewRef={codeViewRef}
+            onDisplayChange={setScrollMapDisplay}
+          />
         </div>
-        <PreviewScrollMap
-          scrollEl={scrollEl}
-          path={path}
-          viewScope={viewScope}
-          diffBody={diffBody}
-          previewHunks={previewHunks}
-          fileBody={fileBody}
-          showHtmlRendered={showHtmlRendered}
-          isMd={isMd}
-          isImage={isImage}
-          gutterMarks={gutterMarks}
-          effectiveLine={effectiveLine}
-          codeViewRef={codeViewRef}
-          onDisplayChange={setScrollMapDisplay}
-        />
-      </div>
+      </CommentsSplit>
       <ImageZoomOverlay
         src={imageFullscreen ? imageBlobUrl : null}
         alt={path}
         onClose={() => setImageFullscreen(false)}
       />
     </div>
-    </CommentSurfaceProvider>
+    </TextCommentsProvider>
   );
 }

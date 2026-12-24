@@ -1,0 +1,10 @@
+{
+  "chat": { "message": "a", "threadIds": ["t1"], "clientMessageId": "c1" },
+  "schedule": { "message": "a", "fireAt": "2030-01-01T00:00:00Z", "threadIds": ["t2"] },
+  "start": {
+    "draftPrompt": "a",
+    "draftConfig": { "entryPoint": "tab", "channel": "json", "modeId": "m1" },
+    "threadIds": ["t3"]
+  },
+  "terminalDelivery": { "terminalDeliveryId": "d1", "sessionId": "s", "threadIds": ["t4"] }
+}

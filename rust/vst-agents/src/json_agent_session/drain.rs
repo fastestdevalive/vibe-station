@@ -103,18 +103,18 @@ impl JsonAgentSession {
                 // `run_one_turn`: the notice-slot path calls that directly and
                 // already emits its own (silent) user event before it.
                 //
-                // A turn popped just before `release()` latched was not persisted
-                // (its comments went back to the panel): it must not run, or the
-                // review block would reach the agent AND sit in the panel.
+                // A turn popped just before `release()` latched is not persisted
+                // (its comments went back to drafts): it must not run. No await
+                // between the pop and `run_one_turn` registering the turn, or a
+                // Stop in that window would be dropped.
                 let mut turn = turn;
-                if !self.persist_popped_turn_row(&turn).await {
+                if !self.persist_turn_row(&turn) {
                     if self.is_released() {
                         break;
                     }
-                    // The row write failed on a live session: `persist_turn_row`
-                    // already restored the comments to the panel, so the turn
-                    // runs without them (never both panel and agent).
-                    turn.review = None;
+                    // The row write failed on a live session: the send was
+                    // cancelled, so the turn runs without the comments.
+                    turn.comments = None;
                 }
                 self.run_one_turn(turn).await;
             }
@@ -212,6 +212,7 @@ impl JsonAgentSession {
     pub(super) async fn run_one_turn(&self, turn: QueuedTurn) {
         // Check whether the plugin supports run_turn.
         if !self.0.plugin.supports_acp() {
+            self.finish_comments(&turn).await;
             let mut ev = NormalizedEvent::default();
             ev.turn_id = Some(turn.turn_id.clone());
             ev.text = Some(format!(
@@ -244,6 +245,9 @@ impl JsonAgentSession {
             s.turn_state = TurnState::Thinking;
         }
         self.emit_meta();
+        // After the turn is registered, so a Stop during this await still finds
+        // it; checked again before the agent is started.
+        self.finish_comments(&turn).await;
 
         // Resolve skill invocations at RUN time (never enqueue time — A1).
         let (home, worktree, session, requested_model, first_turn_done, fork_from_chat_id) = {
@@ -288,10 +292,10 @@ impl JsonAgentSession {
             &self.0.paths,
         )
         .await;
-        // Review comments go last (after skill resolution, attachments and the
-        // mention block), so line 1 stays the user's own text.
-        let message = match &turn.review {
-            Some(review) => super::review::append_review_block(message, review),
+        // Comments go last (after skill resolution, attachments and the mention
+        // block), so line 1 stays the user's own text.
+        let message = match &turn.comments {
+            Some(comments) => self.append_comment_block(message, comments).await,
             None => message,
         };
         let attachment_paths: Vec<String> =
@@ -386,7 +390,11 @@ impl JsonAgentSession {
         self.mark_rich_chat_start();
 
         // Drive the turn.
-        let mut receiver = self.0.plugin.run_turn(input, ctx, cancel.clone());
+        let mut receiver = if cancel.is_cancelled() {
+            tokio::sync::mpsc::unbounded_channel().1 // stopped before the agent got it
+        } else {
+            self.0.plugin.run_turn(input, ctx, cancel.clone())
+        };
         let mut saw_result = false;
 
         loop {
@@ -547,7 +555,7 @@ impl JsonAgentSession {
             silent: true,
             fork_from_chat_id: None,
             mentions: vec![],
-            review: None,
+            comments: None,
         };
 
         // Run the notice turn. A dismiss while running aborts it via stop_active_turn.

@@ -26,6 +26,7 @@ fn row(id: &str, edits: u32) -> ArtifactRow {
         added_via: AddedVia::Capture,
         created_at: "t".into(),
         last_written_at: "t".into(),
+        created_by: None,
     }
 }
 

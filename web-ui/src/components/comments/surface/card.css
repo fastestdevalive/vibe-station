@@ -1,0 +1,181 @@
+.cm-card {
+  position: relative;
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) auto;
+  column-gap: var(--space-2);
+  align-items: start;
+  flex: none;
+  padding: var(--space-2) var(--space-2) var(--space-2) 10px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--bg-card);
+  color: var(--fg-primary);
+  text-align: left;
+  cursor: pointer;
+}
+.cm-card:hover {
+  border-color: var(--border-strong);
+}
+.cm-card--cur {
+  border-color: var(--border-strong);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--fg-primary) 14%, transparent);
+}
+.cm-card--sending {
+  opacity: 0.6;
+}
+.cm-card__body {
+  min-width: 0;
+  padding-top: 1px;
+}
+.cm-card__resume,
+.cm-card__resume:hover {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
+}
+.cm-card__eln {
+  display: flex;
+  gap: 6px;
+  overflow: hidden;
+  white-space: nowrap;
+  font-size: var(--fs-meta);
+  line-height: 18px;
+  color: var(--fg-muted);
+}
+.cm-card__eln b {
+  flex: none;
+  font-weight: 500;
+  color: var(--fg-secondary);
+}
+.cm-card__eln span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cm-card__place {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: var(--fs-micro);
+  line-height: var(--lh-meta);
+  color: var(--fg-muted);
+}
+.cm-card__text {
+  font-size: var(--fs-ui);
+  line-height: var(--lh-ui);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.cm-card--resolved .cm-card__text {
+  color: var(--fg-secondary);
+}
+/* The text takes the full width; age and actions sit in the corner. */
+div.cm-card__body {
+  grid-column: 2 / -1;
+}
+div.cm-card__body .cm-card__eln,
+div.cm-card__body .cm-card__place {
+  padding-right: 68px;
+}
+.cm-card__side {
+  position: absolute;
+  top: var(--space-2);
+  right: var(--space-2);
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  min-width: 26px;
+  min-height: 22px;
+}
+.cm-card__age {
+  padding-right: 2px;
+  font-size: var(--fs-meta);
+  color: var(--fg-muted);
+  white-space: nowrap;
+}
+.cm-card__ax {
+  display: none;
+  align-items: center;
+  font-size: var(--fs-meta);
+  color: var(--fg-muted);
+  white-space: nowrap;
+}
+.cm-card:hover .cm-card__ax,
+.cm-card:focus-within .cm-card__ax,
+.cm-card--cur .cm-card__ax {
+  display: flex;
+}
+.cm-card:hover .cm-card__age,
+.cm-card:focus-within .cm-card__age,
+.cm-card--cur .cm-card__age {
+  display: none;
+}
+/* Touch has no hover: the actions are always there. */
+@media (max-width: 768px) {
+  .cm-card__ax {
+    display: flex;
+  }
+  .cm-card__age {
+    display: none;
+  }
+  /* Room for the two touch-sized buttons in the corner. */
+  div.cm-card__body .cm-card__eln,
+  div.cm-card__body .cm-card__place {
+    padding-right: calc(2 * var(--h-touch) + var(--space-2));
+  }
+  /* A list too narrow to leave that room: the path gets full lines below the buttons. */
+  .cm-list div.cm-card__body {
+    container-type: inline-size;
+  }
+  @container (max-width: 200px) {
+    .cm-list div.cm-card__body .cm-card__eln,
+    .cm-list div.cm-card__body .cm-card__place {
+      padding-right: 0;
+    }
+    .cm-list div.cm-card__body .cm-card__eln {
+      margin-top: var(--h-touch);
+    }
+  }
+}
+.cm-card__more {
+  grid-column: 2 / -1;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.cm-card__more:not(:empty) {
+  margin-top: var(--space-2);
+}
+.cm-card__by,
+.cm-reply__who {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--fs-meta);
+  line-height: 18px;
+  color: var(--fg-secondary);
+}
+.cm-reply__age,
+.cm-reply__ax {
+  margin-left: auto;
+}
+.cm-reply__ax {
+  display: inline-flex;
+}
+.cm-reply--draft {
+  padding: 2px var(--space-1) 6px var(--space-2);
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-sm);
+}
+.cm-note {
+  display: flex;
+  gap: var(--space-2);
+  align-items: flex-start;
+  margin-top: 6px;
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  color: var(--fg-secondary);
+}

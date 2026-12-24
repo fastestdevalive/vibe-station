@@ -5480,8 +5480,9 @@
   transition: background-color 0.4s ease;
 }
 
-.workspace-code-line.workspace-line-highlight,
-.diff-line.workspace-line-highlight {
+/* A commented row keeps its own tint: stacked on it, the jump tint hides the text. */
+.workspace-code-line.workspace-line-highlight:not(.workspace-code-line--commented),
+.diff-line.workspace-line-highlight:not(.diff-line--commented) {
   background-color: color-mix(in srgb, var(--accent) 30%, transparent);
 }
 
@@ -9416,6 +9417,20 @@ textarea.input {
 @container preview-diffinfo (max-width: 160px) {
   .preview-diffinfo .file-strip__nav {
     display: none;
+  }
+}
+/* With the comment buttons in the strip, the counts give way so the name stays readable. */
+@container preview-diffinfo (max-width: 390px) {
+  .file-strip:has(.cm-toggle) .file-strip__stats {
+    display: none;
+  }
+}
+/* Too narrow for everything: the comment buttons stay in view while the rest of the strip scrolls. */
+@container preview-diffinfo (max-width: 260px) {
+  .file-strip > .cm-toggle {
+    position: sticky;
+    right: 0;
+    background: var(--bg-secondary);
   }
 }
 

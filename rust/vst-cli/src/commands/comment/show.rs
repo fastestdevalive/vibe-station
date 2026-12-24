@@ -1,21 +1,26 @@
 //! `vst comment show <id> [--json]`
 
-use vst_types::rest::review::CommentResponse;
-use vst_types::review::ReviewComment;
+use vst_types::rest::comment_threads::CommentThreadResponse;
+use vst_types::CommentThread;
 
-use super::{describe_error_with, exit_code_for, lines_label, parse_flags};
+use super::list::fetch_threads;
+use super::{
+    anchor_label, comments_path, describe_error_with, exit_code_for, parse_flags, place_label,
+    quote_of,
+};
 use crate::client::{daemon_get, DaemonResult};
 use crate::preflight::preflight;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct CommentShowOptions {
+    /// A thread id, or a prefix of one in the caller's scope.
     pub id: String,
     pub json: bool,
 }
 
 pub fn parse_comment_show_options(args: &[String]) -> Result<CommentShowOptions, String> {
     let f = parse_flags(args)?;
-    if f.positional.len() != 1 || f.unsent || f.worktree.is_some() || f.project.is_some() {
+    if f.positional.len() != 1 || f.all || f.worktree.is_some() || f.project.is_some() {
         return Err("Usage: vst comment show <id> [--json]".into());
     }
     Ok(CommentShowOptions {
@@ -25,36 +30,56 @@ pub fn parse_comment_show_options(args: &[String]) -> Result<CommentShowOptions,
 }
 
 /// Human-readable detail lines.
-pub fn render_detail(c: &ReviewComment) -> Vec<String> {
+pub fn render_detail(t: &CommentThread) -> Vec<String> {
     let mut out = vec![
-        format!("Comment {} ({})", c.pin, c.id),
-        format!("File:    {}", c.path),
+        format!("Comment {} ({})", t.number, t.id),
+        format!("Where:   {}", place_label(t)),
+        format!("Anchor:  {}", anchor_label(t)),
     ];
-    let lines = lines_label(c);
-    if !lines.is_empty() {
-        out.push(format!("Lines:   {lines}"));
+    if t.resolved_at.is_some() {
+        out.push("Status:  resolved".to_string());
     }
-    out.push(format!("Anchor:  {}", c.anchor.as_str()));
-    if let Some(to) = &c.attached_to {
-        out.push(format!("Attached to: {to}"));
-    }
-    if !c.quote.is_empty() {
+    if let Some(quote) = quote_of(&t.target).filter(|q| !q.is_empty()) {
         out.push("Quote:".to_string());
-        out.extend(c.quote.lines().map(|l| format!("  | {l}")));
+        out.extend(quote.lines().map(|l| format!("  | {l}")));
     }
-    out.push("Comment:".to_string());
-    out.extend(c.text.lines().map(|l| format!("  | {l}")));
+    for m in &t.messages {
+        out.push(format!("Comment from {}:", m.author));
+        out.extend(m.text.lines().map(|l| format!("  | {l}")));
+    }
     out
 }
 
-/// Fetch one comment, mapping failures to `(message, exit code)` (404 -> 2).
-pub async fn fetch_comment(id: &str) -> Result<ReviewComment, (String, i32)> {
+/// The one thread of the caller's scope whose id starts with `prefix`.
+async fn by_prefix(prefix: &str) -> Result<CommentThread, (String, i32)> {
+    let missing = || ("not found".to_string(), 2);
+    let Ok(path) = comments_path(None, None) else {
+        return Err(missing());
+    };
+    let mut matches: Vec<CommentThread> = fetch_threads(&format!("{path}?status=all"))
+        .await?
+        .into_iter()
+        .filter(|t| t.id.starts_with(prefix))
+        .collect();
+    match matches.len() {
+        0 => Err(missing()),
+        1 => Ok(matches.remove(0)),
+        n => Err((
+            format!("'{prefix}' matches {n} comments; use more of the id"),
+            1,
+        )),
+    }
+}
+
+/// Fetch one thread, mapping failures to `(message, exit code)` (404 -> 2).
+pub async fn fetch_thread(id: &str) -> Result<CommentThread, (String, i32)> {
     preflight().await;
-    let result = daemon_get::<CommentResponse>(&format!("/comments/{id}"))
+    let result = daemon_get::<CommentThreadResponse>(&format!("/comment-threads/{id}"))
         .await
         .map_err(|e| (e.to_string(), 1))?;
     match result {
-        DaemonResult::Ok { data, .. } => Ok(data.comment),
+        DaemonResult::Ok { data, .. } => Ok(data.thread),
+        DaemonResult::Err { status: 404, .. } if !id.is_empty() => by_prefix(id).await,
         DaemonResult::Err {
             status,
             error,
@@ -68,16 +93,16 @@ pub async fn fetch_comment(id: &str) -> Result<ReviewComment, (String, i32)> {
 }
 
 /// What `vst comment show` prints.
-pub fn render_output(json: bool, comment: &ReviewComment) -> Vec<String> {
+pub fn render_output(json: bool, thread: &CommentThread) -> Vec<String> {
     if json {
-        return vec![serde_json::to_string_pretty(comment).unwrap_or_else(|_| "{}".into())];
+        return vec![serde_json::to_string_pretty(thread).unwrap_or_else(|_| "{}".into())];
     }
-    render_detail(comment)
+    render_detail(thread)
 }
 
 pub async fn run_comment_show(opts: CommentShowOptions) -> Result<(), (String, i32)> {
-    let comment = fetch_comment(&opts.id).await?;
-    render_output(opts.json, &comment)
+    let thread = fetch_thread(&opts.id).await?;
+    render_output(opts.json, &thread)
         .iter()
         .for_each(|l| println!("{l}"));
     Ok(())

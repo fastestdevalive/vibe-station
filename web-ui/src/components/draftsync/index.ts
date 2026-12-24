@@ -3,7 +3,6 @@ export {
   MAX_DRAFT_TEXT_BYTES,
   KEEPALIVE_MAX_BYTES,
   GLOBAL_NEW_SCOPE,
-  pickerScope,
   scheduleScope,
   vibeDraftScope,
   subagentDraftScope,

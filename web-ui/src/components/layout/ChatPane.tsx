@@ -1,7 +1,7 @@
 import { Search } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { ApiInstance } from "@/api";
-import type { Attachment, FileScope, ReviewSummary, Session } from "@/api/types";
+import type { Attachment, FileScope, Session } from "@/api/types";
 import { useChat } from "@/hooks/useChat";
 import { useRetryLastMessage } from "@/hooks/useRetryLastMessage";
 import { useWorkspaceStore } from "@/hooks/useStore";
@@ -50,8 +50,6 @@ import { TaskTray } from "@/components/tasks/TaskTray";
 import { TaskView } from "@/components/tasks/TaskView";
 import { useTaskFocusReturn } from "@/components/tasks/useTaskFocusReturn";
 import { useDelayedUnmount } from "@/components/tasks/useDelayedUnmount";
-import { summarizeReview } from "@/components/comments/commentSelectors";
-import { useCommentStore } from "@/components/comments/useCommentStore";
 import { FindMarksProvider } from "@/components/chat/find/FindMarksContext";
 import { useChatFind } from "@/components/chat/find/useChatFind";
 import { ChatFindBar } from "@/components/chat/find/ChatFindBar";
@@ -548,12 +546,12 @@ export function ChatPane({ api, session, visible, focusOnMount = true, crumb }: 
   // Sourced from the daemon's live queue + edit-hold map — covers a turn that
   // hasn't run yet (no transcript user event) for a REMOTE tab or after reload.
   const queuedTurnsMeta = useMemo(() => {
-    const map = new Map<string, { text: string; attachments?: Attachment[]; review?: ReviewSummary }>();
+    const map = new Map<string, { text: string; attachments?: Attachment[]; commentCount?: number }>();
     for (const qt of meta?.queuedTurns ?? []) {
       map.set(qt.turnId, {
         text: fromWire(qt.message, qt.mentions),
         ...(qt.attachments ? { attachments: qt.attachments } : {}),
-        ...(qt.review ? { review: qt.review } : {}),
+        ...(qt.comments ? { commentCount: qt.comments.items.length } : {}),
       });
     }
     return map;
@@ -579,14 +577,14 @@ export function ChatPane({ api, session, visible, focusOnMount = true, crumb }: 
       const info = queuedTurnsMeta.get(turnId) ?? userEvents.map.get(turnId);
       const fallback = pending.find((p) => p.turnId === turnId);
       const attachments = info?.attachments ?? fallback?.attachments;
-      const review = queuedTurnsMeta.get(turnId)?.review ?? fallback?.review;
+      const commentCount = queuedTurnsMeta.get(turnId)?.commentCount ?? fallback?.commentCount;
       rows.push({
         turnId,
         text: info?.text ?? fallback?.message ?? "",
         status: "queued",
         ...(scheduledTurnSet?.has(turnId) ? { scheduled: true } : {}),
         ...(attachments && attachments.length ? { attachments } : {}),
-        ...(review ? { review } : {}),
+        ...(commentCount ? { commentCount } : {}),
       });
       seen.add(turnId);
     }
@@ -594,14 +592,14 @@ export function ChatPane({ api, session, visible, focusOnMount = true, crumb }: 
       if (seen.has(turnId)) continue;
       const info = queuedTurnsMeta.get(turnId) ?? userEvents.map.get(turnId);
       const draft = editingDrafts[turnId];
-      const review = draft?.review ?? queuedTurnsMeta.get(turnId)?.review;
+      const commentCount = draft?.commentCount ?? queuedTurnsMeta.get(turnId)?.commentCount;
       rows.push({
         turnId,
         text: info?.text ?? "",
         status: "editing",
         ...(info?.attachments && info.attachments.length ? { attachments: info.attachments } : {}),
         ...(draft ? { draft } : {}),
-        ...(review ? { review } : {}),
+        ...(commentCount ? { commentCount } : {}),
       });
       seen.add(turnId);
     }
@@ -612,7 +610,7 @@ export function ChatPane({ api, session, visible, focusOnMount = true, crumb }: 
         text: p.message,
         status: "pending",
         ...(p.attachments.length ? { attachments: p.attachments } : {}),
-        ...(p.review ? { review: p.review } : {}),
+        ...(p.commentCount ? { commentCount: p.commentCount } : {}),
       });
       seen.add(p.turnId);
     }
@@ -941,7 +939,7 @@ export function ChatPane({ api, session, visible, focusOnMount = true, crumb }: 
               onEdit={(turnId) => void editQueued(turnId)}
               onSendNow={(turnId) => void sendNow(turnId)}
               onCancel={(turnId) => void cancelQueued(turnId)}
-              onSave={(turnId, message, attachmentIds, keepReview) => saveEdit(turnId, message, attachmentIds, keepReview)}
+              onSave={(turnId, message, attachmentIds, keepComments) => saveEdit(turnId, message, attachmentIds, keepComments)}
               onDiscard={(turnId) => void discardEdit(turnId)}
               onSalvage={onSalvage}
               focusComposer={() => composerRef.current?.focus()}
@@ -1024,11 +1022,11 @@ export function ChatPane({ api, session, visible, focusOnMount = true, crumb }: 
               : {})}
             accountLimited={!!sessionAccount?.limited}
             usage={meta?.usage}
-            onScheduleSend={async (message, ids, fireAt, reviewIds) => {
-              if (reviewIds?.length) await api.scheduleMessage(sessionId, toPlainText(message), fireAt, ids, reviewIds);
+            onScheduleSend={async (message, ids, fireAt, threadIds) => {
+              if (threadIds?.length) await api.scheduleMessage(sessionId, toPlainText(message), fireAt, ids, threadIds);
               else await api.scheduleMessage(sessionId, toPlainText(message), fireAt, ids);
             }}
-            onSend={async (message, ids, queue, reviewIds, sendNow) => {
+            onSend={async (message, ids, queue, threadIds, sendNow) => {
               // Composer motion (item 7): mark the own send so MessageList anchors the new bubble and rises it in
               // place. A queued turn never becomes an in-log bubble, so it is not armed.
               if (sessionId && !queue && !turnActive) armSend(sessionId);
@@ -1047,26 +1045,13 @@ export function ChatPane({ api, session, visible, focusOnMount = true, crumb }: 
                   canSteer: meta?.canSteer ?? false,
                   hasAttachments: ids.length > 0,
                   hasMentions: toWire(message).mentions.length > 0,
-                  hasReview: !!reviewIds?.length,
                   queuedCount: meta?.queueDepth ?? 0,
                   hasPendingApproval,
                 });
               const requestSessionId = sessionId;
-              // A turn carrying comments always queues: the card shows "N review comments · M files · queued".
-              const review = reviewIds?.length
-                ? {
-                    ids: reviewIds,
-                    summary: summarizeReview(
-                      useCommentStore.getState().byScope[contextId ?? ""]?.comments ?? [],
-                      reviewIds,
-                    ),
-                  }
-                : undefined;
               let delivery: Awaited<ReturnType<typeof send>>;
               try {
-                delivery = review
-                  ? await send(message, ids, queue, review)
-                  : await send(message, ids, queue, undefined, sendNow);
+                delivery = await send(message, ids, queue, threadIds, sendNow);
               } catch (err) {
                 if (sessionId) disarmSend(sessionId);
                 throw err;

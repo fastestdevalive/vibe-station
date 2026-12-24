@@ -8,6 +8,13 @@ use rusqlite::{params, OptionalExtension};
 
 use crate::{StoreError, StoreHandle, StoreResult};
 
+/// Why [`StoreHandle::insert_terminal_send_row`] refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TerminalRowRefusal {
+    Duplicate,
+    InFlight,
+}
+
 impl StoreHandle {
     // ── Scheduled messages ─────────────────────────────────────────────────────
     //
@@ -26,8 +33,8 @@ impl StoreHandle {
 
     /// Insert a new `pending` scheduled message row. `channel` is the session's
     /// channel at create time (`'json'`/`'tmux'`, `None` = legacy), `origin` is
-    /// `'schedule'` or `'immediate'`, `comments_snapshot` is owned by the
-    /// review-comments feature (`None` here).
+    /// `'schedule'` or `'immediate'`, `with_comments` marks a row whose comments
+    /// are on their threads (`sendId` = `id`).
     // The plan fixes this positional signature (callers pass `None`s); a params
     // struct would only move the same nine fields.
     #[allow(clippy::too_many_arguments)]
@@ -40,7 +47,7 @@ impl StoreHandle {
         fire_at: &str,
         now: &str,
         channel: Option<&str>,
-        comments_snapshot: Option<&str>,
+        with_comments: bool,
         origin: Option<&str>,
     ) -> StoreResult<()> {
         let id = id.to_string();
@@ -50,19 +57,103 @@ impl StoreHandle {
         let fire_at = fire_at.to_string();
         let now = now.to_string();
         let channel = channel.map(|s| s.to_string());
-        let comments_snapshot = comments_snapshot.map(|s| s.to_string());
         let origin = origin.map(|s| s.to_string());
         let inner = self.0.clone();
         tokio::task::spawn_blocking(move || -> StoreResult<()> {
             let conn = inner.conn.lock().unwrap();
             conn.execute(
-                "INSERT INTO scheduled_messages (id, sessionId, message, attachments, fireAt, createdAt, updatedAt, status, channel, commentsSnapshot, origin) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', ?8, ?9, ?10)",
-                params![id, session_id, message, attachments_json, fire_at, now, now, channel, comments_snapshot, origin],
+                "INSERT INTO scheduled_messages (id, sessionId, message, attachments, fireAt, createdAt, updatedAt, status, channel, withComments, origin) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'pending', ?8, ?9, ?10)",
+                params![id, session_id, message, attachments_json, fire_at, now, now, channel, with_comments, origin],
             )?;
             Ok(())
         })
         .await
         .map_err(|e| StoreError::Mutation(e.to_string()))?
+    }
+
+    /// Insert the row of an immediate Terminal comment send: already claimed and
+    /// `waiting`, so the 1 s poller never sees it. Refused, in the same
+    /// transaction, when the id exists or another immediate send of the session
+    /// is pending. Returns how many of the session's scheduled messages are
+    /// waiting or pasting ahead of it.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn insert_terminal_send_row(
+        &self,
+        id: &str,
+        session_id: &str,
+        message: &str,
+        attachments_json: Option<&str>,
+        channel: Option<&str>,
+        with_comments: bool,
+        now: &str,
+    ) -> StoreResult<Result<u32, TerminalRowRefusal>> {
+        let (id, session_id) = (id.to_string(), session_id.to_string());
+        let (message, now) = (message.to_string(), now.to_string());
+        let attachments_json = attachments_json.map(str::to_string);
+        let channel = channel.map(str::to_string);
+        self.threads_db(move |conn| {
+            let tx = conn.transaction()?;
+            let exists: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM scheduled_messages WHERE id = ?1)",
+                params![id],
+                |r| r.get(0),
+            )?;
+            if exists {
+                return Ok(Err(TerminalRowRefusal::Duplicate));
+            }
+            let in_flight: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM scheduled_messages WHERE sessionId = ?1 \
+                 AND origin = 'immediate' AND status = 'pending')",
+                params![session_id],
+                |r| r.get(0),
+            )?;
+            if in_flight {
+                return Ok(Err(TerminalRowRefusal::InFlight));
+            }
+            tx.execute(
+                "INSERT INTO scheduled_messages (id, sessionId, message, attachments, fireAt, \
+                 createdAt, updatedAt, status, channel, origin, claimedAt, deliveryPhase, withComments) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?5, 'pending', ?6, 'immediate', ?5, 'waiting', ?7)",
+                params![id, session_id, message, attachments_json, now, channel, with_comments],
+            )?;
+            let waits_behind: u32 = tx.query_row(
+                "SELECT COUNT(*) FROM scheduled_messages WHERE sessionId = ?1 \
+                 AND status = 'pending' AND (origin IS NULL OR origin != 'immediate') \
+                 AND deliveryPhase IN ('waiting','pasting')",
+                params![session_id],
+                |r| r.get(0),
+            )?;
+            tx.commit()?;
+            Ok(Ok(waits_behind))
+        })
+        .await
+    }
+
+    /// Delete one row, whatever its state.
+    pub async fn delete_scheduled_message(&self, id: &str) -> StoreResult<bool> {
+        let id = id.to_string();
+        self.threads_db(move |conn| {
+            let n = conn.execute("DELETE FROM scheduled_messages WHERE id = ?1", params![id])?;
+            Ok(n > 0)
+        })
+        .await
+    }
+
+    /// Every immediate Terminal send that is still pending, any session.
+    pub async fn list_pending_immediate_rows(
+        &self,
+    ) -> StoreResult<Vec<vst_types::rest::sessions::ScheduledMessageRow>> {
+        self.threads_db(|conn| {
+            let mut stmt = conn.prepare(&format!(
+                "SELECT {SCHEDULED_COLS} FROM scheduled_messages \
+                 WHERE origin = 'immediate' AND status = 'pending'"
+            ))?;
+            let rows = stmt
+                .query_map([], scheduled_from_row)?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
+        .await
     }
 
     /// List a session's `pending` scheduled messages, ordered by fireAt
@@ -143,11 +234,8 @@ impl StoreHandle {
         &self,
         session_id: &str,
     ) -> StoreResult<Vec<vst_types::rest::sessions::ScheduledMessageRow>> {
-        self.query_scheduled(
-            format!("SELECT {SCHEDULED_COLS} FROM scheduled_messages WHERE sessionId = ?1 AND status = 'failed' ORDER BY updatedAt DESC LIMIT {MAX_FAILED_SCHEDULED_SHOWN}"),
-            session_id.to_string(),
-        )
-        .await
+        self.query_scheduled(failed_sql(), session_id.to_string())
+            .await
     }
 
     async fn query_scheduled(
@@ -233,7 +321,7 @@ impl StoreHandle {
             // Immediate rows are listed too (the cap excludes them), so leave
             // room for them past the cap.
             let pending = rows(format!("SELECT {SCHEDULED_COLS} FROM scheduled_messages WHERE sessionId = ?1 AND {PENDING_VISIBLE} ORDER BY fireAt ASC, createdAt ASC, id ASC LIMIT {SNAPSHOT_PENDING_LIMIT}"))?;
-            let failed = rows(format!("SELECT {SCHEDULED_COLS} FROM scheduled_messages WHERE sessionId = ?1 AND status = 'failed' ORDER BY updatedAt DESC LIMIT {MAX_FAILED_SCHEDULED_SHOWN}"))?;
+            let failed = rows(failed_sql())?;
             let sent_turn_ids = {
                 let mut stmt = tx.prepare(&format!("SELECT sentTurnId FROM scheduled_messages WHERE sessionId = ?1 AND status = 'sent' AND sentTurnId IS NOT NULL ORDER BY sentAt DESC LIMIT {MAX_SENT_TURN_IDS}"))?;
                 let v = stmt
@@ -740,7 +828,8 @@ impl StoreHandle {
 
 // --- SQL helpers (all invoked from within spawn_blocking) ---
 
-const SCHEDULED_COLS: &str = "id, sessionId, message, attachments, fireAt, createdAt, updatedAt, status, sentAt, sentTurnId, failureReason, claimedAt, channel, deliveryPhase, failureKind, commentsSnapshot, origin";
+const SCHEDULED_COLS: &str = "id, sessionId, message, attachments, fireAt, createdAt, updatedAt, status, sentAt, sentTurnId, failureReason, claimedAt, channel, deliveryPhase, failureKind, \
+    (withComments != 0 OR (commentsSnapshot IS NOT NULL AND status IN ('pending','failed'))), origin";
 
 /// A pending row the UI should see: unclaimed, or claimed terminal rows whose
 /// delivery job is still `waiting` / `pasting`.
@@ -774,6 +863,18 @@ const MAX_FAILED_SCHEDULED_SHOWN: u32 = 20;
 
 /// Cap on sent-scheduled turn ids shipped in `SessionMeta` per session.
 const MAX_SENT_TURN_IDS: u32 = 200;
+
+/// The failed rows shown for session `?1`: the newest few, plus every one that
+/// still holds comments (they must stay reachable).
+fn failed_sql() -> String {
+    format!(
+        "SELECT {SCHEDULED_COLS} FROM scheduled_messages WHERE sessionId = ?1 AND status = 'failed' \
+         AND (id IN (SELECT id FROM scheduled_messages WHERE sessionId = ?1 AND status = 'failed' \
+         ORDER BY updatedAt DESC LIMIT {MAX_FAILED_SCHEDULED_SHOWN}) \
+         OR EXISTS(SELECT 1 FROM comment_messages m WHERE m.sendId = scheduled_messages.id \
+         AND m.state = 'sending')) ORDER BY updatedAt DESC"
+    )
+}
 
 /// A session's scheduled-send state, read atomically (see `read_schedule_snapshot`).
 pub struct ScheduleSnapshot {
@@ -841,7 +942,7 @@ fn scheduled_from_row(
         channel: r.get(12)?,
         delivery_phase: r.get(13)?,
         failure_kind: r.get(14)?,
-        comments_snapshot: r.get(15)?,
+        with_comments: r.get::<_, i64>(15)? != 0,
         origin: r.get(16)?,
     })
 }

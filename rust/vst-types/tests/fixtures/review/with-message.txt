@@ -1,6 +1,7 @@
 Please fix these.
 
 Review comments (1) · main
+Reply: vst comment reply <id> "..."   Resolve: vst comment resolve <id>
 
 1) File: src/a.rs
    Lines: 1

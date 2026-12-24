@@ -25,6 +25,8 @@ export interface FileStripProps {
   nav?: FileStripNav | null;
   /** The view switch (HTML Rendered/Source, or diff Inline/Side-by-side). */
   view?: ReactNode;
+  /** After the view switch, before the menu (the Comment toggle). */
+  trailing?: ReactNode;
   menu: FileMenuProps;
 }
 
@@ -40,7 +42,7 @@ export function baseNameOf(path: string): string {
  * The file subheader (board 2): back / forward, file name (never truncated), line counts, the directory (muted,
  * truncated from the start, click copies), then the view switch and the ONE menu, pinned outside the scrolling row.
  */
-export function FileStrip({ variant, path, displayDir, copyValue, stats, statsTitle, nav, view, menu }: FileStripProps) {
+export function FileStrip({ variant, path, displayDir, copyValue, stats, statsTitle, nav, view, trailing, menu }: FileStripProps) {
   const name = baseNameOf(path);
   const [note, setNote] = useState<string | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -80,7 +82,7 @@ export function FileStrip({ variant, path, displayDir, copyValue, stats, statsTi
   };
 
   return (
-    <div className={`preview-diffinfo file-strip file-strip--${variant}`}>
+    <div className={`preview-diffinfo file-strip cm-bar file-strip--${variant}`}>
       <div className="file-strip__main">
         {nav ? (
           <div className="file-strip__nav" role="navigation" aria-label="Preview navigation">
@@ -129,6 +131,7 @@ export function FileStrip({ variant, path, displayDir, copyValue, stats, statsTi
         </span>
       ) : null}
       {view}
+      {trailing}
       <FileMenu {...menuProps} />
     </div>
   );

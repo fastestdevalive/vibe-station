@@ -30,7 +30,7 @@ A shared tag forms a reading set. Add it only when those references answer parts
 | `plan` | Scoping or planning a feature, including changes to crate ownership or wiring |
 | `preview` | Changing a workspace preview, HTML rendering, the file viewport or its scroll map |
 | `release` | Tracing a tagged release, writing release notes or generating tag-pinned screenshots |
-| `review-delivery` | Holding, restoring, scheduling or sending review comments |
+| `review-delivery` | Sending, scheduling or restoring review comments |
 | `session-start` | Starting a draft, initial send, session account selection or promotion response |
 | `status` | Changing lifecycle or PR status, indicators, terminal exit handling or dashboard buckets |
 | `terminal` | Mounting terminal panes, opening and closing terminal streams, or delivering terminal input |

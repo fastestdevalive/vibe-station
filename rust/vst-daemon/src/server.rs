@@ -190,7 +190,7 @@ pub struct AppState {
     /// Wallpaper catalog + image cache owner (`vst-wallpapers`); serves the
     /// bundled CC0 catalog and same-origin image bytes.
     pub wallpapers: vst_wallpapers::WallpaperHandle,
-    /// Review-comments owner (`vst-review`); `run.rs` starts its lease sweeper.
+    /// Comments owner (`vst-review`); `run.rs` starts its event loops.
     pub review: vst_review::ReviewHandle,
     /// Draft-text owner (server-owned composer draft text). Built here so the
     /// routes reach it; `run.rs` starts its `SessionDeleted` subscriber.
@@ -682,10 +682,9 @@ pub fn build_state(opts: BuildServerOptions) -> AppState {
         }
     }
     // Rich Chat sends, queued-turn cancels and scheduled fires reach the comments
-    // owner only through these two `vst-types` seams (no `vst-agents` edge).
-    let (review_port, review_observer) = vst_review::hooks(&review);
+    // owner only through this `vst-types` seam (no `vst-agents` edge).
     opts.json_registry
-        .set_review_hooks(review_port, review_observer);
+        .set_comment_sends(Arc::new(review.clone()));
     let worktree_routes = WorktreeRoutes::new(
         opts.store.clone(),
         opts.broadcaster.clone(),
@@ -724,18 +723,16 @@ pub fn build_state(opts: BuildServerOptions) -> AppState {
     let model_catalog = vst_routes::model_catalog::ModelCatalog::default();
     let json_unsupported = Arc::new(json_unsupported_cli);
 
-    // The single Terminal delivery owner. The review owner gets its outcomes
-    // (restoring comments on failure / cancel / removal), its paste body (the
-    // Appendix A block of a row's snapshot, built at fire time) and a copy of each
-    // row about to be deleted; the owner in turn gets the handle for sends.
+    // The single Terminal delivery owner. The comments owner gets its outcomes
+    // (finishing or cancelling a row's send) and its paste body (the comment
+    // block, read from the send at fire time); it gets the handle for sends.
     let terminal_delivery = vst_routes::terminal_delivery::build_terminal_delivery(
         opts.store.clone(),
         opts.broadcaster.clone(),
         Arc::new(opts.tmux.clone()),
         Some(review.terminal_observer()),
     )
-    .with_paste_body(vst_review::review_paste_body())
-    .with_row_capture(review.terminal_row_capture());
+    .with_paste_body(review.paste_body());
     // Worktree / project deletes purge schedule rows too: they go through the
     // handle so each removed session's jobs stop and its outcome is reported.
     project_routes = project_routes.with_terminal_delivery(terminal_delivery.clone());
@@ -1486,8 +1483,8 @@ pub fn router_from_state(state: AppState) -> Router {
         .route("/tailscale/qr", get(handle_tailscale_qr))
         // Artifacts (thin handlers in artifact_routes.rs)
         .merge(crate::artifact_routes::routes())
-        // Review comments (thin handlers in review_routes.rs)
-        .merge(crate::review_routes::routes())
+        // Comment threads (thin handlers in comment_routes.rs)
+        .merge(crate::comment_routes::routes())
         // Machine and device identity (thin handlers in identity_routes.rs)
         .merge(crate::identity_routes::routes())
         // Draft text (thin handlers in draft_text/routes.rs)
@@ -4231,8 +4228,8 @@ async fn handle_start_session(
                 StatusCode::CONFLICT,
                 Json(serde_json::json!({ "error": "scope_changed", "message": m })),
             ),
-            StartError::Review(e) => {
-                let p = vst_routes::review_http::review_error_parts(&e);
+            StartError::Comment(e) => {
+                let p = vst_routes::comment_http::comment_error_parts(&e);
                 (
                     StatusCode::from_u16(p.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
                     Json(p.body()),
@@ -4541,8 +4538,8 @@ async fn handle_reset_session(
             StatusCode::CONFLICT,
             Json(serde_json::json!({ "error": m, "code": "reset_in_progress" })),
         ),
-        ResetError::Review(e) => {
-            let p = vst_routes::review_http::review_error_parts(&e);
+        ResetError::Comment(e) => {
+            let p = vst_routes::comment_http::comment_error_parts(&e);
             (
                 StatusCode::from_u16(p.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
                 Json(p.body()),
@@ -5686,9 +5683,9 @@ async fn handle_schedule_send_now(
 /// SCREAMING_SNAKE name of the variant) so the UI never string-matches.
 pub(crate) fn chat_err_to_response(err: ChatRouteError) -> (StatusCode, Json<serde_json::Value>) {
     let code = err.code();
-    // Review refusals share the comments routes' mapping and body shape.
-    if let ChatRouteError::Review(e) = &err {
-        let p = vst_routes::review_http::review_error_parts(e);
+    // Comment refusals share the comment routes' mapping and body shape.
+    if let ChatRouteError::Comment(e) = &err {
+        let p = vst_routes::comment_http::comment_error_parts(e);
         return (
             StatusCode::from_u16(p.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
             Json(p.body()),
@@ -5716,7 +5713,7 @@ pub(crate) fn chat_err_to_response(err: ChatRouteError) -> (StatusCode, Json<ser
         | ChatRouteError::NotEditing(m)
         | ChatRouteError::TurnNotQueued(m) => (StatusCode::NOT_FOUND, m),
         ChatRouteError::ModelListUnavailable(m) => (StatusCode::BAD_GATEWAY, m),
-        ChatRouteError::Review(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        ChatRouteError::Comment(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
         ChatRouteError::Internal(m) => (StatusCode::INTERNAL_SERVER_ERROR, m),
     };
     (

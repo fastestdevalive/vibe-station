@@ -3,6 +3,48 @@
 //! Shared by `vst-agents` (the per-CLI plugin decides readiness and capabilities)
 //! and `vst-review` (the CLI-agnostic delivery owner). No I/O lives here.
 
+use serde::{Deserialize, Serialize};
+use serde_with::skip_serializing_none;
+
+use crate::artifacts::ScopeKind;
+use crate::comment_anchor::str_enum;
+
+/// Terminal send: largest rendered block, bytes (equals `vst-review`'s paste cap).
+pub const TERMINAL_SEND_MAX_BYTES: usize = 32_768;
+
+/// State of a Terminal delivery as the Send menu shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeliveryState {
+    Waiting,
+    Pasting,
+    Sent,
+    TimedOut,
+    Failed,
+    Cancelled,
+}
+str_enum!(DeliveryState { Waiting => "waiting", Pasting => "pasting", Sent => "sent", TimedOut => "timed_out", Failed => "failed", Cancelled => "cancelled" });
+
+/// A Terminal send in flight or just finished, as the Send menu shows it.
+#[skip_serializing_none]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalDelivery {
+    pub id: String,
+    pub scope_kind: ScopeKind,
+    pub scope_id: String,
+    pub session_id: String,
+    pub state: DeliveryState,
+    pub thread_ids: Vec<String>,
+    pub comment_count: u32,
+    /// UTF-8 bytes of the paste: message + comment block.
+    pub bytes: u32,
+    pub message: Option<String>,
+    pub reason: Option<String>,
+    pub waits_behind: Option<u32>,
+    pub updated_at: String,
+}
+
 /// What a CLI's input area looks like right now, as judged by its plugin from a
 /// [`PaneSnapshot`]. Only `Ready` ever lets a delivery paste.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,5 +155,13 @@ mod tests {
         );
         assert_eq!(FailureKind::parse("nope"), None);
         assert_eq!(FailureKind::parse(""), None);
+    }
+
+    #[test]
+    fn delivery_state_spellings_match_serde() {
+        for v in DeliveryState::ALL {
+            assert_eq!(serde_json::to_value(v).unwrap(), v.as_str());
+            assert_eq!(DeliveryState::parse(v.as_str()), Some(*v));
+        }
     }
 }

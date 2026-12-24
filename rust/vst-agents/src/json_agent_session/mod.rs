@@ -14,6 +14,7 @@ mod artifacts;
 mod backfill;
 pub mod background;
 pub mod boot_sweep;
+pub mod comments;
 pub mod connection;
 pub mod dev_hold;
 pub mod drain;
@@ -28,7 +29,6 @@ pub mod permissions;
 pub mod pids;
 mod plan;
 pub mod queue;
-pub mod review;
 pub mod stale;
 mod store_lease;
 pub mod task_signals;
@@ -50,11 +50,10 @@ use vst_store::transcript::{
     open_transcript_store, transcript_db_path, SincePage, TranscriptMeta, TranscriptPage,
     TranscriptStore,
 };
-use vst_types::review::{RestoreReason, TurnObserver};
 use vst_types::{
-    AccountPort, Attachment, Broadcaster, CarryOver, Command, LifecycleState, Mention,
-    NormalizedEvent, NormalizedEventKind, NormalizedEventProvider, SessionBreakKind, SessionMeta,
-    SessionRecord, TurnState, UsageInfo, WorktreeRecord,
+    AccountPort, Attachment, Broadcaster, CarryOver, Command, CommentSends, LifecycleState,
+    Mention, NormalizedEvent, NormalizedEventKind, NormalizedEventProvider, SentComments,
+    SessionBreakKind, SessionMeta, SessionRecord, TurnState, UsageInfo, WorktreeRecord,
 };
 
 use crate::acp_connection::AcpConnection;
@@ -98,21 +97,12 @@ pub struct QueuedTurn {
     /// carried summary / transcript instruction behind the break card.
     pub silent: bool,
     pub mentions: Vec<Mention>,
-    /// Review comments riding this turn (plan 04). Rendered into the message at
-    /// run time and persisted on the user row; the `hold_id` marks the held rows
-    /// that restore them if the turn never reaches the transcript.
-    pub review: Option<ReviewTurn>,
+    /// Comments riding this turn: appended to the message at run time and kept
+    /// on the user row. `send_id` gives them back if the turn never gets there.
+    pub comments: Option<SentComments>,
     /// The sender's `clientMessageId`, echoed on the turn's `user` row and in
     /// `queuedTurns[]`.
     pub client_message_id: Option<String>,
-}
-
-/// The review comments a queued turn carries: the hold (rows marked `heldBy`) that owns them
-/// until the turn's `user` row is persisted, and the snapshot to render.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ReviewTurn {
-    pub hold_id: String,
-    pub record: vst_types::review::ReviewRecord,
 }
 
 /// A turn withdrawn into the editing hold.
@@ -307,12 +297,8 @@ pub(super) struct Inner {
     /// by `get_or_create_json_agent_session`. The ACP connection and the chat
     /// limit-signal path read it from here, never from the registry (Decision 3).
     pub(super) account_port: std::sync::OnceLock<Arc<dyn AccountPort>>,
-    /// Review-comments observer (plan 04); attached by `get_or_create_json_agent_session`.
-    /// With none installed a review turn still runs, but nothing restores its hold.
-    pub(super) review_observer: std::sync::OnceLock<Arc<dyn TurnObserver>>,
-    /// Why this session is being released (set by `release_with`, read by the
-    /// cancel sweep and by a turn whose row could not be persisted).
-    pub(super) release_reason: Mutex<RestoreReason>,
+    /// The comments owner; attached by `get_or_create_json_agent_session`.
+    pub(super) comment_sends: std::sync::OnceLock<Arc<dyn CommentSends>>,
     /// Artifact capture: sink slot + tool-call merge state (see `artifacts.rs`).
     pub(super) artifacts: artifacts::ArtifactCapture,
     /// Plan capture gate, subagent memo and tool tracker (see `plan.rs`).
@@ -557,8 +543,7 @@ impl JsonAgentSession {
         let inner = Inner {
             activity: std::sync::OnceLock::new(),
             account_port: std::sync::OnceLock::new(),
-            review_observer: std::sync::OnceLock::new(),
-            release_reason: Mutex::new(RestoreReason::SessionRemoved),
+            comment_sends: std::sync::OnceLock::new(),
             artifacts: Default::default(),
             plan: Default::default(),
             state: Mutex::new(state),
@@ -678,7 +663,7 @@ impl JsonAgentSession {
                     } else {
                         Some(t.mentions.clone())
                     },
-                    review: t.review.as_ref().map(|r| r.record.summary()),
+                    comments: t.comments.clone(),
                     client_message_id: t.client_message_id.clone(),
                 })
                 .collect(),
@@ -859,19 +844,11 @@ impl JsonAgentSession {
     /// unwind (bounded), tear down ACP connection. The SQLite handle needs no
     /// step: it closes when the drain's lease (the last one) drops.
     pub async fn release(&self) {
-        self.release_with(RestoreReason::SessionRemoved).await;
-    }
-
-    /// [`release`](Self::release) saying why: queued review turns restore their
-    /// comments with `reason` (a deleted session: `session_removed`; a channel
-    /// flip: `channel_changed`).
-    pub async fn release_with(&self, reason: RestoreReason) {
-        *self.0.release_reason.lock().unwrap() = reason;
         // Persist a `cancelled` marker for every still-queued/held turn BEFORE
         // the `released` latch goes up (Decision 5) — `persist_event` no-ops
         // once the latch is set, and `release()` is not teardown-only: it's
         // also the ordinary Rich Chat -> terminal channel toggle.
-        self.cancel_all_pending_turns(reason);
+        self.cancel_all_pending_turns();
         // Latch WHILE HOLDING THE STORE LOCK. `persist_event` checks the latch
         // and appends under that same lock, so this keeps "is released, then
         // append" atomic across the state/store lock split: an in-flight
@@ -1126,8 +1103,8 @@ pub fn get_or_create_json_agent_session(
         if let Some(sink) = registry.artifact_sink() {
             s.attach_artifact_sink(sink);
         }
-        if let Some(obs) = registry.review_observer() {
-            s.attach_review_observer(obs);
+        if let Some(sends) = registry.comment_sends() {
+            s.attach_comment_sends(sends);
         }
         if let Some(port) = registry.account_port() {
             s.attach_account_port(port);
@@ -1750,7 +1727,7 @@ mod tests {
                 fork_from_chat_id: None,
                 silent: false,
                 mentions: vec![],
-                review: None,
+                comments: None,
             });
         }
 
@@ -1851,8 +1828,8 @@ mod tests {
 
     // Queued turns (cancel / get_meta).
     mod queued_turns;
-    // Review turns (plan 04): split out to keep this file under the line limit.
-    mod review_turns;
+    // Comment turns: split out to keep this file under the line limit.
+    mod comment_turns;
     // Accounts at the ACP spawn site (multi-account A2.T8).
     mod account_env_acp;
     // A native account hand-over keeps the first turn done (Decision 8).

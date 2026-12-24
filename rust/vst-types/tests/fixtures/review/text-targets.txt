@@ -1,0 +1,20 @@
+Review comments (3) · main
+Reply: vst comment reply <id> "..."   Resolve: vst comment resolve <id>
+
+1) File: src/lib.rs (outdated)
+   Lines: 10–12   Side: old   Scope: branch changes
+   Id: t1
+   Quote:
+   | fn a() {
+   | }
+   Comment: why?
+
+2) File: src/gone.rs (file no longer exists)
+   Id: t2
+   Quote: "q"
+   Comment: why?
+
+3) File: /Users/me/.claude/plans/a-very-long-folder-name/another/plan.md
+   Id: t3
+   Quote: "q"
+   Comment: why?

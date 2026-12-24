@@ -28,7 +28,7 @@
 Mentions inside the editor, drafts, and all UI components below `useChat` use **draft-form** strings containing `{@kind [id, label]}` tokens. Conversion to wire (plain text + `mentions[]` sidecar) happens strictly at send/promotion seams (`useChat.send`/`saveEdit`, `firstTurn.ts`, `ChatPane` schedule, and `DraftComposer` start calls via `toWire` or `toPlainText`).
 
 - **Hydrate with `fromWire` only at the 6 ingress points** (`MessageList.tsx` user items, `useChat` begin-edit, `QueuedTurnEditor`, `ChatPane` initial session load, history, retry).
-- **Convert with `toWire` (with sidecar) or `toPlainText` (sidecar-less)** only at the designated send/start sites (`ReviewPicker` is one). Never drop IDs where sidecars cannot travel; `toPlainText` appends `(id=...)` for non-file mentions.
+- **Convert with `toWire` (with sidecar) or `toPlainText` (sidecar-less)** only at the designated send/start sites. Never drop IDs where sidecars cannot travel; `toPlainText` appends `(id=...)` for non-file mentions.
 - **Plain text consumers use `renderDraftText`** (`lib/mentions.ts`, unescaped, files stay `@path`): stored comment text, the Terminal message, Copy message and a Terminal schedule's `text`. `toPlainText` is still `escapeSkillText`-escaped and would corrupt code in comments.
 - **Never resolve a mention by name.** Mention identity is `{kind, id}`; labels are untrusted hints.
 - **Key handlers register once and read refs.** `mentionStateRef` (`{ open, hasSelectable }`) is the single source of popover-open truth passed between plugins and handlers.
@@ -42,13 +42,18 @@ Mentions inside the editor, drafts, and all UI components below `useChat` use **
 
 ---
 
-## Review comments — rows leave on send, snapshots restore
+## Review comments — threads stay, a send moves their state
 
-**Files:** `rust/vst-review/src/{service,holds,terminal,schedule,boot}.rs` · `rust/vst-store/src/{comments,comment_consumers}.rs` · `rust/vst-types/src/{review,review_format}.rs` · `rust/vst-daemon/src/review_routes.rs`
+Model, state rules and file map: [Comment threads](../COMMENTS.md).
 
-- **A Rich Chat send marks the rows, a schedule/Terminal send moves them, in one transaction:** a Rich Chat turn's rows get `heldBy/heldSession/heldTurn/heldAt` on `comments` (deleted `WHERE heldBy=?` by `turn_persisted`, marker cleared by `turn_cancelled`; there is no hold table); a scheduled row keeps its `commentsSnapshot` (`ScheduledReviewPayload`, state `held`/`adopted`/`restored`; adopting inserts it as held rows), as does a Terminal send's `origin='immediate'` row. **A held row is "absent" for every reader** (`LIVE` = `heldBy IS NULL`; the guard test in `vst-store/tests/comment_holds.rs` fails on an unfiltered `comments` statement); only the purges, `list_comment_scopes` and the hold selects see it. The pin index is partial (`WHERE heldBy IS NULL`), so a restore renumbers a taken pin to max+1. Never a second copy: a failure path restores from the same marker/snapshot, once (the payload flip or the marker decides who wins).
-- **Single writer.** `vst-review` writes comments. `vst-agents` and `vst-routes` reach it only through `ReviewPort`/`TurnObserver` (`JsonAgentRegistry::set_review_hooks`). Every terminal transition of a `channel='tmux'` row, Terminal comment sends included, goes through `TerminalDeliveryHandle`; `vst-review` never writes a tmux row's state itself. Its `OutcomeObserver` tells `vst-review` the result. `Sent` consumes the comments, scheduled `Rearmed` keeps the snapshot, and other outcomes restore only if the scope exists. `RowCapture` copies the snapshot before cancel or session removal deletes the row.
-- **Immediate rows** are inserted claimed + `waiting` (the 1 s poller never sees them), one pending per session (409 `delivery_in_flight`), never re-armed (reset or channel flip fail them), and the paste body is the Appendix A block built at fire time (`review_paste_body`, then `sanitize_paste_text` and the 32 KB cap).
+**Files:** `rust/vst-review/src/comments/{threads,sends,sends_boot,attach,pictures,reanchor,terminal_sends}.rs` · `rust/vst-store/src/{comment_threads,comment_sends,comment_import}.rs` · `rust/vst-types/src/{comment_threads,comment_format}.rs` · `rust/vst-daemon/src/comment_routes.rs`
+
+- **Rows never leave.** A thread is one pin, a message one text in it; a message goes `draft -> sending -> sent`. A thread has at most one unsent message.
+- **A send is one id** (`sendId`), shared by a queued turn (minted by the route), a scheduled row (the row id), a Terminal delivery (the delivery id) or a new session's first turn. `begin_send` is all or nothing; `finish_send` is awaited before the agent gets the turn; `cancel_send` makes drafts again; `move_send` follows a reset.
+- **Single writer.** `vst-review` writes comments. `vst-agents` and `vst-routes` reach it only through `CommentSends`. Every terminal transition of a `channel='tmux'` row goes through `TerminalDeliveryHandle`, whose `OutcomeObserver` finishes the send when pasted and cancels it otherwise (a failed *scheduled* row keeps its comments).
+- **Never send bare.** A row made with comments (`withComments`) whose send holds none any more fails (`comments_changed`); the text is rendered from rows at fire time.
+- **No await after the enqueue** inside a timed scheduled delivery, or a timed-out fire could be retried and sent twice.
 - **Bodies are never logged** (ids and counts only), control/bidi characters are stripped or shown as `<U+202E>`, and a quote can never forge a `2) File:` line (body lines are indented).
-- **Boot:** `reconcile_boot()` runs before `recover_orphans` (holds with a matching non-cancelled persisted user row are deleted, others restored; claimed json schedule rows and rows of vanished sessions restored; claimed immediate rows noted so their `error` reads `restart`).
-- **Rich Chat never steers a review turn**, and the hold id travels in `EnqueueSpec`; a reset carry rehomes the hold to the carried turn's NEW id.
+- **Boot:** `settle_sends_at_boot` (after `recover_orphans`, before the poller fires) finishes, keeps or cancels every `sending` send.
+- **Agent replies are born `sent`** (`vst comment reply|resolve`, `vst-review/src/comments/agent_replies.rs`), carry the turn they were written in, and the chat card is built from the threads (no transcript event). The caller must be in the thread's scope.
+- **Comments don't change what Enter does.** A steered message carries the block and finishes its send on delivery; a failed steer leaves the send alone (the turn stays queued).

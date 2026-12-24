@@ -334,18 +334,18 @@ pub enum ServerEvent {
         ids: Vec<String>,
         reason: crate::artifacts::ArtifactRemoveReason,
     },
-    /// Review comments of a scope changed (coalesced ~250 ms by `vst-review`).
-    #[serde(rename = "comments:changed", rename_all = "camelCase")]
-    CommentsChanged {
+    /// Comment threads of a scope changed: whole threads (coalesced ~250 ms).
+    #[serde(rename = "comment-threads:changed", rename_all = "camelCase")]
+    CommentThreadsChanged {
         scope_kind: crate::artifacts::ScopeKind,
         scope_id: String,
-        upserted: Vec<crate::review::ReviewComment>,
-        deleted: Vec<crate::review::DeletedComment>,
+        upserted: Vec<crate::comment_threads::CommentThread>,
+        deleted: Vec<String>,
     },
     /// A Terminal comment delivery changed state (global, not subscription-gated).
     #[serde(rename = "terminal-delivery:updated", rename_all = "camelCase")]
     TerminalDeliveryUpdated {
-        delivery: crate::review::TerminalDelivery,
+        delivery: crate::terminal_delivery::TerminalDelivery,
     },
     /// A newer release was found (fires only when the actionable version
     /// differs from the previous one).

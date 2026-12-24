@@ -3,7 +3,7 @@
 //!
 //! Mirrors the `web-ui/src/api/types.ts` accounts block (camelCase on the wire,
 //! `snake_case` for enum values). The `AccountPort` trait lives here — like
-//! `ReviewPort` — so `vst-agents` can reach the accounts registry without
+//! `CommentSends` — so `vst-agents` can reach the accounts registry without
 //! depending on the `vst-accounts` crate (docs/PLUGINS.md "Agent plugin", R1/R2).
 //!
 //! `AccountPort` is spawn-only: it must NOT be used by sign-in, the identity

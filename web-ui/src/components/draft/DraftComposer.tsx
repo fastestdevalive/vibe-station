@@ -8,10 +8,8 @@ import { PermissionChip } from "@/components/permissions/PermissionChip";
 import { inheritOptionProps } from "@/components/permissions/permissionLabels";
 import { usePermissionsStore } from "@/store/permissionsStore";
 import { ApiError, ReviewApiError, isAccountError } from "@/api/errors";
-import { ReviewAttachButton, ReviewChip } from "@/components/comments/ReviewAttachButton";
-import { reviewErrorText } from "@/components/comments/reviewActions";
-import { useCommentStore } from "@/components/comments/useCommentStore";
-import { useComposerReview } from "@/components/comments/useComposerReview";
+import { commentErrorText } from "@/components/comments/data/threadActions";
+import { useComposerComments } from "@/components/comments/chat/useComposerComments";
 import { Input } from "../ui/Input";
 import { Select } from "../ui/Select";
 import { SkillEditor, useSoftKeyboardVisible, type SkillEditorHandle } from "../chat/SkillEditor";
@@ -117,6 +115,8 @@ type PendingNonGit =
       draftConfig: DraftConfig;
       prompt: string;
       skipAutoTurn: boolean;
+      /** The comments the refused start was carrying. */
+      threadIds?: string[];
     };
 
 /**
@@ -300,14 +300,13 @@ function DraftComposerInner({
   const { skillCommands, editorSeq, editorReady } = useSkillCommands(true, api);
   const softKeyboardVisible = useSoftKeyboardVisible();
 
-  // Review comments (R131-R134): the same Attach button as a Rich Chat composer, on a Tier-1 worktree-tab /
-  // direct-tab draft only (`/draft/new` has no worktree to hold comments, so it renders none). A draft's id is
-  // its future session id, so the lease key is `session:<draftId>` and survives a tab switch.
+  // Comments: the same rows as a Rich Chat composer, on a Tier-1 worktree-tab / direct-tab draft only
+  // (`/draft/new` has no worktree to hold comments). A draft's id is its future session id.
   const composerRootRef = useRef<HTMLDivElement | null>(null);
-  const review = useComposerReview(api, draftSessionId ?? "", composerRootRef);
-  const reviewOn = isTier1 && entryPoint === "tab" && !!draftSessionId;
-  const reviewIds = reviewOn ? review.attachedIds : [];
-  const hasReview = reviewIds.length > 0;
+  const comments = useComposerComments(api, draftSessionId ?? "");
+  const commentsOn = isTier1 && entryPoint === "tab" && !!draftSessionId;
+  const threadIds = commentsOn ? comments.attachedIds : [];
+  const hasComments = threadIds.length > 0;
 
   // ── Short-pane fold (Phase 2). ────────────────────────────────────────────
   const rootRef = useRef<HTMLDivElement>(null);
@@ -727,8 +726,12 @@ function DraftComposerInner({
 
   async function startTier1() {
     if (!draftSessionId) return;
-    if (!prompt.trim() && !hasReview) {
+    if (!prompt.trim() && !hasComments) {
       setError("Enter a prompt before starting.");
+      return;
+    }
+    if (hasComments && files.length > 0) {
+      setError("Remove the staged files first: comments and files can't start an agent together.");
       return;
     }
     setError(null);
@@ -742,15 +745,11 @@ function DraftComposerInner({
         // the client's own first-turn send is skipped; the empty message is allowed (R63).
         res = await api.startDraft(
           draftSessionId,
-          hasReview
-            ? { draftPrompt: toPlainText(prompt), draftConfig: currentConfig, reviewCommentIds: reviewIds }
+          hasComments
+            ? { draftPrompt: toPlainText(prompt), draftConfig: currentConfig, threadIds }
             : { draftPrompt: toPlainText(prompt), draftConfig: currentConfig, skipAutoTurn: isJson },
         );
       } catch (err) {
-        if (err instanceof ReviewApiError) {
-          review.setError(reviewErrorText(err, api, review.scope ?? undefined));
-          return;
-        }
         // The daemon ALSO gates Tier-1 startDraft on the project being git
         // (mirrors POST /worktrees's NOT_GIT). Route it to the same recovery
         // dialog (CUJ 3) instead of the generic error. `finally` below resets
@@ -762,8 +761,13 @@ function DraftComposerInner({
             sessionId: draftSessionId,
             draftConfig: currentConfig,
             prompt,
-            skipAutoTurn: isJson,
+            skipAutoTurn: !hasComments && isJson,
+            ...(hasComments ? { threadIds } : {}),
           });
+          return;
+        }
+        if (hasComments && err instanceof ReviewApiError) {
+          comments.setError(commentErrorText(err, "Couldn't start with the comments."));
           return;
         }
         throw err;
@@ -783,9 +787,7 @@ function DraftComposerInner({
         ...(currentConfig.modeId ? { modeId: currentConfig.modeId } : {}),
         accountId: res.accountId ?? null,
       });
-      if (hasReview) {
-        if (review.scope) useCommentStore.getState().removeLocal(review.scope.scopeId, reviewIds);
-      } else if (isJson) {
+      if (!hasComments && isJson) {
         await sendJsonFirstTurn(api, draftSessionId, prompt, files);
       }
       committedRef.current = true;
@@ -1047,7 +1049,7 @@ function DraftComposerInner({
       const res = await api.startDraft(pending.sessionId, {
         draftPrompt: toPlainText(pending.prompt),
         draftConfig: pending.draftConfig,
-        skipAutoTurn: pending.skipAutoTurn,
+        ...(pending.threadIds ? { threadIds: pending.threadIds } : { skipAutoTurn: pending.skipAutoTurn }),
       });
       setPendingNonGitPayload(null);
       // Same post-start handling `startTier1`/`startTier1ForProject` run:
@@ -1267,7 +1269,7 @@ function DraftComposerInner({
       onClick={() => void handleStart()}
       disabled={
         submitting ||
-        (!prompt.trim() && !hasReview) ||
+        (!prompt.trim() && !hasComments) ||
         accountBlocked ||
         newNameError !== null ||
         branchError !== null ||
@@ -1619,15 +1621,15 @@ function DraftComposerInner({
                 <ComposerShell
                   className="chat-composer--draft"
                   rootRef={composerRootRef}
-                  extraChips={hasReview ? <ReviewChip review={review} /> : undefined}
+                  tray={commentsOn ? comments.rows : undefined}
                   attachments={stagedChips}
                   onRemoveAttachment={(id) => setFiles((prev) => prev.filter((_, i) => stagedId(i) !== id))}
                   onFocusEditor={() => editorRef.current?.focus()}
                   error={
-                    attachmentNotice || review.error || draftPermissionInfo.hasAskConflict ? (
+                    attachmentNotice || comments.error || draftPermissionInfo.hasAskConflict ? (
                       <>
                         {attachmentNotice}
-                        {review.error ? <span role="alert">{review.error}</span> : null}
+                        {comments.error ? <span role="alert">{comments.error}</span> : null}
                         {draftPermissionInfo.hasAskConflict ? (
                           <div className="perm-conflict" role="alert">
                             <span style={{ display: "flex", gap: 8, alignItems: "flex-start" }}>
@@ -1666,9 +1668,9 @@ function DraftComposerInner({
                     ) : undefined
                   }
                   onFiles={(added) => setFiles((prev) => [...prev, ...added])}
-                  attachDisabled={submitting || !isJson || hasReview}
+                  attachDisabled={submitting || !isJson || hasComments}
                   attachTitle={
-                    hasReview
+                    hasComments
                       ? "Detach the comments to attach files"
                       : isJson
                         ? "Attach files"
@@ -1728,16 +1730,6 @@ function DraftComposerInner({
                     onChangeText={handlePromptChange}
                     onSubmit={() => void handleStart()}
                     disabled={submitting}
-                    {...(reviewOn
-                      ? {
-                          topRight: (
-                            <ReviewAttachButton
-                              review={review}
-                              {...(files.length > 0 ? { blockedReason: "Remove the staged files first: comments and files can't start an agent together" } : {})}
-                            />
-                          ),
-                        }
-                      : {})}
                   />
                 </ComposerShell>
               ) : null}

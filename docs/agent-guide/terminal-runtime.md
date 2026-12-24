@@ -43,7 +43,7 @@ The lock is scoped to one `WSConnection`. Two browser tabs legitimately hold two
 
 ## Terminal delivery safety — scheduled pastes into a tmux agent
 
-**Files:** `rust/vst-review/src/{delivery,probe,sanitize}.rs` · `rust/vst-proc/src/tmux.rs` · `rust/vst-agents/src/plugin.rs` (`terminal_delivery`, `terminal_readiness`)
+**Files:** `rust/vst-review/src/delivery/{mod,probe,sanitize}.rs` · `rust/vst-proc/src/tmux.rs` · `rust/vst-agents/src/plugin.rs` (`terminal_delivery`, `terminal_readiness`)
 
 - **Stdin buffer only.** Text reaches tmux through a named buffer fed on stdin (`paste_buffer`/`paste_buffer_with`); never write a `/tmp` buffer file.
 - **Exact targets.** Address tmux as `=name:`; a bare `-t name` prefix-matches another session.

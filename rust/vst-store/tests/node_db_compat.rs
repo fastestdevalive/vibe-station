@@ -132,6 +132,11 @@ fn rust_open_of_node_db_is_a_schema_noop() {
             "branchIsPlaceholder INTEGER NOT NULL DEFAULT 0\n    , lspEnabled INTEGER, openFiles TEXT)",
             "branchIsPlaceholder INTEGER NOT NULL DEFAULT 0\n    , lspEnabled INTEGER, openFiles TEXT, nameSource TEXT)",
         );
+    // ...and `scheduled_messages.withComments` (the row was sent with comments).
+    let expected = expected.replace(
+        "commentsSnapshot TEXT, origin TEXT)",
+        "commentsSnapshot TEXT, origin TEXT, withComments INTEGER NOT NULL DEFAULT 0)",
+    );
     let conn = Connection::open(&copy).unwrap();
     // The migration runner's open pass must be a no-op for the Node schema
     // apart from those additive columns/table: no error, no other drift.

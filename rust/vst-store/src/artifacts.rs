@@ -41,6 +41,8 @@ pub struct ArtifactRecord {
     pub created_at: String,
     pub last_written_at: String,
     pub checked_at: Option<String>,
+    /// The session that first wrote it (never updated afterwards).
+    pub created_by: Option<String>,
 }
 
 impl ArtifactRecord {
@@ -67,6 +69,7 @@ impl ArtifactRecord {
             added_via: self.added_via,
             created_at: self.created_at.clone(),
             last_written_at: self.last_written_at.clone(),
+            created_by: self.created_by.clone(),
         }
     }
 }
@@ -120,7 +123,7 @@ pub enum PinOutcome {
 
 const COLUMNS: &str = "id, scopeKind, scopeId, path, pathKey, inRepo, hash, size, mtimeMs, \
     pinned, pinnedAt, hidden, missing, editCount, writers, addedVia, createdAt, lastWrittenAt, \
-    checkedAt";
+    checkedAt, createdBy";
 
 fn row_to_record(r: &Row<'_>) -> rusqlite::Result<ArtifactRecord> {
     let kind: String = r.get(1)?;
@@ -154,6 +157,7 @@ fn row_to_record(r: &Row<'_>) -> rusqlite::Result<ArtifactRecord> {
         created_at: r.get(16)?,
         last_written_at: r.get(17)?,
         checked_at: r.get(18)?,
+        created_by: r.get(19)?,
     })
 }
 
@@ -260,12 +264,13 @@ fn upsert_in(conn: &Connection, w: &ArtifactWrite) -> StoreResult<UpsertOutcome>
             created_at: w.now.clone(),
             last_written_at: w.now.clone(),
             checked_at: Some(w.now.clone()),
+            created_by: w.writer.clone(),
         };
         conn.execute(
             "INSERT INTO artifacts (id, scopeKind, scopeId, path, pathKey, inRepo, hash, size, \
              mtimeMs, pinned, pinnedAt, hidden, missing, editCount, writers, addedVia, createdAt, \
-             lastWrittenAt, checkedAt) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, NULL, 0, 0, 1, ?10, ?11, ?12, ?12, ?12)",
+             lastWrittenAt, checkedAt, createdBy) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, NULL, 0, 0, 1, ?10, ?11, ?12, ?12, ?12, ?13)",
             params![
                 rec.id,
                 rec.scope.scope_kind.as_str(),
@@ -279,6 +284,7 @@ fn upsert_in(conn: &Connection, w: &ArtifactWrite) -> StoreResult<UpsertOutcome>
                 writers_json(&rec.writers),
                 rec.added_via.as_str(),
                 rec.created_at,
+                rec.created_by,
             ],
         )?;
         return Ok(UpsertOutcome {
@@ -336,6 +342,22 @@ fn upsert_in(conn: &Connection, w: &ArtifactWrite) -> StoreResult<UpsertOutcome>
 }
 
 impl StoreHandle {
+    /// The session that first wrote artifact `id` (never updated afterwards).
+    pub async fn artifact_created_by(&self, id: &str) -> StoreResult<Option<String>> {
+        let id = id.to_string();
+        self.artifacts_db(move |conn| {
+            Ok(conn
+                .query_row(
+                    "SELECT createdBy FROM artifacts WHERE id = ?1",
+                    params![id],
+                    |r| r.get::<_, Option<String>>(0),
+                )
+                .optional()?
+                .flatten())
+        })
+        .await
+    }
+
     /// Run `f` with the connection on the blocking pool.
     async fn artifacts_db<T, F>(&self, f: F) -> StoreResult<T>
     where

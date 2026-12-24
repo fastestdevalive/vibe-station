@@ -269,7 +269,7 @@ async fn start_draft_pi_explicit_json_rejected() {
             space_id: None,
         },
         skip_auto_turn: Some(true),
-        review_comment_ids: None,
+        thread_ids: None,
     };
     let err = r.start_session("s-draft", &body).await.unwrap_err();
     assert!(

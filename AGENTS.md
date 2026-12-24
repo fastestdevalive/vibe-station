@@ -10,7 +10,7 @@ When planning or implementing, read the relevant indexed references for each mat
 
 ## Rules
 
-- Never log message, draft or comment bodies. See [draft sync](docs/agent-guide/composing-messages.md#draft-text-sync--server-owned-composer-draft-text-one-owner-pushed-live) and [review comments](docs/agent-guide/composing-messages.md#review-comments--rows-leave-on-send-snapshots-restore).
+- Never log message, draft or comment bodies. See [draft sync](docs/agent-guide/composing-messages.md#draft-text-sync--server-owned-composer-draft-text-one-owner-pushed-live) and [review comments](docs/agent-guide/composing-messages.md#review-comments--threads-stay-a-send-moves-their-state).
 - Resolve pane status as `sessionStates[id] ?? session.state`, never `.lifecycleState`. See [pane status](docs/STATUS-INDICATORS.md#session-status-in-a-pane--always-sessionstatesid--sessionstate-never-sessionlifecyclestate).
 - Never remount `TerminalPane` during UI transitions. See [terminal invariant](docs/agent-guide/workspace-layout.md#terminal--never-unmount-terminalpane-during-ui-transitions).
 - Use “Rich Chat” in the UI and `json` in code. See [terminology](docs/RICH-CHAT-ACP.md#ui-terminology--rich-chat-in-the-ui-json-in-the-code).
@@ -43,6 +43,7 @@ When planning or implementing, read the relevant indexed references for each mat
 | Content previews | [File previews and content boundaries](docs/agent-guide/content-preview.md) | HTML sandbox, artifact reads, LSP peeks | content-access, preview |
 | Workspace state | [Workspace state and reconnect](docs/agent-guide/views/workspace-state.md) | session snapshots, shared drafts, dashboard persistence | workspace |
 | Composer and sends | [Composing and delivering messages](docs/agent-guide/composing-messages.md) | draft sync, mentions, review comments, sends | composer, session-start, review-delivery |
+| Comment threads | [Comment threads](docs/COMMENTS.md) | threads, send states, agent pick, data import, overlay kit | review-delivery, composer, api, preview |
 | Transcript navigation | [Transcript search and navigation](docs/agent-guide/transcript-navigation.md) | transcript search, find overlays, turn outline, indexing | chat-navigation |
 | Index maintenance | [Agent guide index rules](docs/agent-guide/index-rules.md) | records, tags, fallbacks, link check | agent-guide |
 

@@ -5,6 +5,8 @@
 
 use rusqlite::{Connection, OptionalExtension};
 
+use crate::comment_import::import_legacy_comments;
+
 /// Bumped whenever the schema shape changes in a way that needs a fresh
 /// migration pass. Mirrors `CURRENT_SCHEMA_VERSION` in dbSchema.ts.
 pub const CURRENT_SCHEMA_VERSION: i64 = 1;
@@ -205,11 +207,18 @@ pub fn ensure_schema(db: &Connection) -> rusqlite::Result<()> {
   ",
     )?;
 
-    // Review comments and their pin numbers (`MAX(pin)+1` per scope). A Rich Chat send marks
-    // rows `heldBy` (hidden from every reader) until the turn persists. NO
-    // foreign keys on purpose (same reason as above: a project save re-inserts
-    // worktrees/sessions); `scopeId` / `sessionId` are soft references, purged
-    // explicitly. Later columns MUST go through `add_column_if_missing`.
+    // `comments` is only read, once, by the import into comment threads (an old
+    // daemon still uses it after a downgrade). Later columns MUST go through
+    // `add_column_if_missing`.
+    //
+    // Dropping the old data (this table and `scheduled_messages.commentsSnapshot`),
+    // not before:
+    // - drop only if `comment_threads` exists AND `comment_import_retry` does not
+    //   (otherwise the old tables still hold the only copy);
+    // - keep the import code for several releases, for users who skip versions;
+    // - in the same change as the drop, remove the `commentsSnapshot` fallback in
+    //   `SCHEDULED_COLS` (`scheduled.rs`) and the creation of the old table and
+    //   column here.
     db.execute_batch(
         "
     CREATE TABLE IF NOT EXISTS comments (
@@ -380,6 +389,16 @@ pub fn ensure_schema(db: &Connection) -> rusqlite::Result<()> {
     add_column_if_missing(db, "projects", "icon", "TEXT")?;
     add_column_if_missing(db, "projects", "iconPlaceholder", "TEXT")?;
     add_column_if_missing(db, "projects", "pinnedAt", "TEXT")?;
+    // The session that first wrote the file (the comment agent pick); set on
+    // insert only.
+    add_column_if_missing(db, "artifacts", "createdBy", "TEXT")?;
+    // The row was created with comments (they live on their threads).
+    add_column_if_missing(
+        db,
+        "scheduled_messages",
+        "withComments",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
 
     // Must run AFTER every `add_column_if_missing` above so rebuilt tables
     // carry every current column.
@@ -414,7 +433,7 @@ pub fn ensure_schema(db: &Connection) -> rusqlite::Result<()> {
         "scopeKind IN ('worktree','project','vibe')",
     )?;
 
-    // Recreate all indexes for rebuilt tables (sessions, artifacts, comments)
+    // Recreate all indexes for rebuilt tables (sessions, artifacts)
     // and new tables in one trailing block after every rebuild.
     db.execute_batch(
         "
@@ -426,16 +445,12 @@ pub fn ensure_schema(db: &Connection) -> rusqlite::Result<()> {
     CREATE INDEX IF NOT EXISTS idx_artifacts_scope_written ON artifacts(scopeKind, scopeId, lastWrittenAt DESC);
     CREATE INDEX IF NOT EXISTS idx_artifacts_scope_hash ON artifacts(scopeKind, scopeId, hash);
 
-    CREATE INDEX IF NOT EXISTS idx_comments_scope_path ON comments(scopeKind, scopeId, path);
-    CREATE INDEX IF NOT EXISTS idx_comments_attachedTo ON comments(attachedTo);
-    DROP INDEX IF EXISTS idx_comments_scope_pin;
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_comments_scope_pin_live
-      ON comments(scopeKind, scopeId, pin) WHERE heldBy IS NULL;
-    CREATE INDEX IF NOT EXISTS idx_comments_heldBy ON comments(heldBy) WHERE heldBy IS NOT NULL;
-
     CREATE INDEX IF NOT EXISTS idx_space_members_spaceId ON space_members(spaceId);
   ",
     )?;
+
+    // Comment threads: create the tables and import the old comments, once.
+    import_legacy_comments(db)?;
 
     Ok(())
 }

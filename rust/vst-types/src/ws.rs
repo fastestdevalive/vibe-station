@@ -455,16 +455,17 @@ pub enum ServerMessage {
         ids: Vec<String>,
         reason: crate::artifacts::ArtifactRemoveReason,
     },
-    #[serde(rename = "comments:changed", rename_all = "camelCase")]
-    CommentsChanged {
+    /// Comment threads of a scope changed: whole threads (coalesced ~250 ms).
+    #[serde(rename = "comment-threads:changed", rename_all = "camelCase")]
+    CommentThreadsChanged {
         scope_kind: crate::artifacts::ScopeKind,
         scope_id: String,
-        upserted: Vec<crate::review::ReviewComment>,
-        deleted: Vec<crate::review::DeletedComment>,
+        upserted: Vec<crate::comment_threads::CommentThread>,
+        deleted: Vec<String>,
     },
     #[serde(rename = "terminal-delivery:updated", rename_all = "camelCase")]
     TerminalDeliveryUpdated {
-        delivery: crate::review::TerminalDelivery,
+        delivery: crate::terminal_delivery::TerminalDelivery,
     },
     /// An account was added or changed (upsert: add, rename, default flip,
     /// auth/limit change).

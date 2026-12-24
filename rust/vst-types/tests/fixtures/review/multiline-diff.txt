@@ -1,4 +1,5 @@
 Review comments (2) · main
+Reply: vst comment reply <id> "..."   Resolve: vst comment resolve <id>
 
 1) File: src/lib.rs
    Lines: 10–12   Side: old   Scope: branch changes

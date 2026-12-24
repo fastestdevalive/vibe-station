@@ -162,7 +162,7 @@ async fn a_due_scheduled_message_wakes_a_dormant_session() {
         channel: Some("json".into()),
         delivery_phase: None,
         failure_kind: None,
-        comments_snapshot: None,
+        with_comments: false,
         origin: None,
     };
     vst_agents::json_agent_chat::deliver_scheduled_message(

@@ -11,9 +11,9 @@ import { Workspace } from "./Workspace";
 import { useServerStore } from "@/hooks/useServerStore";
 import { DEFAULT_WORKTREE_LAYOUT, useWorkspaceStore } from "@/hooks/useStore";
 import { projectTabIds } from "@/lib/sessionVisibility";
-import { useCommentStore } from "@/components/comments/useCommentStore";
+import { useCommentStore } from "@/components/comments/data/useCommentStore";
 import { _resetBaseLayouts } from "@/store/baseLayoutStore";
-import { makeComment } from "@/components/comments/testFixtures";
+import { listResponse, makeThread } from "@/components/comments/testThreads";
 
 // Workspace mounts the full app shell (Layout, TopBar, LeftSidebar, the
 // terminal/chrome panes, ...). Stub out the libraries that need real DOM/canvas
@@ -279,11 +279,7 @@ describe("Workspace tools toggle (top bar)", () => {
     const user = userEvent.setup();
     act(() => {
       useWorkspaceStore.setState({ activeWorktreeId: "wt-1", activeSessionId: null });
-      useCommentStore.getState().replace("wt-1", "worktree", {
-        comments: [makeComment({ id: "a" }), makeComment({ id: "b", pin: 2 })],
-        nextPin: 3,
-        terminalDeliveries: [],
-      });
+      useCommentStore.getState().replace("wt-1", "worktree", listResponse([makeThread({ id: "a" }), makeThread({ id: "b", number: 2 })]));
     });
     render(
       <MemoryRouter initialEntries={["/worktree/wt-1/sess-agent2"]}>
@@ -296,7 +292,7 @@ describe("Workspace tools toggle (top bar)", () => {
     const hidden = screen.getByRole("button", { name: /^Toggle tool panel/ });
     expect(hidden).toHaveAttribute("aria-pressed", "false");
     expect(hidden.querySelector(".comment-rail-badge")).not.toBeNull();
-    expect(hidden).toHaveAccessibleName("Toggle tool panel, 2 unsent comments");
+    expect(hidden).toHaveAccessibleName("Toggle tool panel, 2 comments");
     expect(screen.queryByTestId("tools-rail-column")).not.toBeInTheDocument();
     await user.click(hidden);
     expect(screen.getByRole("button", { name: /^Toggle tool panel/ })).toHaveAttribute("aria-pressed", "true");

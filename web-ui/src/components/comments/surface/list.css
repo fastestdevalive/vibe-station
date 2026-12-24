@@ -1,0 +1,83 @@
+.cm-list {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  width: clamp(248px, 34%, 320px);
+  min-height: 0;
+  border-left: 1px solid var(--border-default);
+  background: var(--bg-sidebar);
+  color: var(--fg-primary);
+  font-size: var(--fs-ui);
+}
+/* Under the content when the tab (`.cm-split`) is narrow. */
+@container (max-width: 559.9px) {
+  .cm-list {
+    width: auto;
+    height: min(46%, 340px);
+    border-left: 0;
+    border-top: 1px solid var(--border-strong);
+  }
+}
+.cm-list__hd {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  min-height: 38px;
+  padding: var(--space-1) 6px var(--space-1) 14px;
+}
+.cm-list__hd b {
+  margin-right: auto;
+  font-weight: 600;
+}
+.cm-list__scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: 2px 10px var(--space-3);
+}
+.cm-list__section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.cm-list__group {
+  margin: 6px 0 -2px 2px;
+  font-size: var(--fs-meta);
+  font-weight: 500;
+  color: var(--fg-secondary);
+}
+.cm-list__empty {
+  padding: 28px var(--space-3);
+  text-align: center;
+  color: var(--fg-secondary);
+  line-height: var(--lh-ui);
+}
+.cm-list__empty b {
+  display: block;
+  font-weight: 500;
+  color: var(--fg-primary);
+}
+.cm-list__foot {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 6px;
+  padding: 10px var(--space-3);
+  border-top: 1px solid var(--border-default);
+}
+.cm-list__foot:empty {
+  display: none;
+}
+
+/* Phones: the list gets most of the pane, so rows stay readable above the send button. */
+@media (max-width: 768px) {
+  .cm-split__row > .cm-list {
+    height: 80%;
+  }
+}

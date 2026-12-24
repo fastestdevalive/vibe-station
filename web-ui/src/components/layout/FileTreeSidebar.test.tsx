@@ -6,8 +6,8 @@ import { FileTreeSidebar } from "./FileTreeSidebar";
 import { useWorkspaceStore } from "@/hooks/useStore";
 import { useServerStore } from "@/hooks/useServerStore";
 import type { Project, Worktree } from "@/api/types";
-import { makeComment } from "@/components/comments/testFixtures";
-import { useCommentStore } from "@/components/comments/useCommentStore";
+import { listResponse, makeThread } from "@/components/comments/testThreads";
+import { useCommentStore } from "@/components/comments/data/useCommentStore";
 import { useDetailsStore } from "@/components/details/detailsStore";
 
 describe("FileTreeSidebar", () => {
@@ -387,11 +387,11 @@ describe("FileTreeSidebar", () => {
   describe("Changes list comment counts follow the list's own context (L4-01)", () => {
     const changed = [{ path: "file.rs", status: "M" as const, insertions: 1, deletions: 0 }];
     const seed = (scopeId: string, kind: "worktree" | "project", n: number) =>
-      useCommentStore.getState().replace(scopeId, kind, {
-        comments: Array.from({ length: n }, (_, i) => makeComment({ id: `${scopeId}-${i}`, pin: i + 1, path: "file.rs" })),
-        nextPin: n + 1,
-        terminalDeliveries: [],
-      });
+      useCommentStore.getState().replace(
+        scopeId,
+        kind,
+        listResponse(Array.from({ length: n }, (_, i) => makeThread({ id: `${scopeId}-${i}`, number: i + 1, scopeKind: kind, scopeId, target: { path: "file.rs" } }))),
+      );
 
     beforeEach(() => useCommentStore.getState().reset());
 

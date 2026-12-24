@@ -43,9 +43,9 @@ interface ComposerShellProps {
   toolbarEnd?: ReactNode;
   /** Hint row under the shell (see `ComposerHint`). */
   hint?: ReactNode;
-  /** Extra chips beside the attachment chips (the review-comments chip). */
-  extraChips?: ReactNode;
-  /** The outer `.chat-composer` element (the review lease refresh listens on it). */
+  /** Above the chips and the editor (the attached comments). */
+  tray?: ReactNode;
+  /** The outer `.chat-composer` element. */
   rootRef?: RefObject<HTMLDivElement | null>;
 }
 
@@ -69,7 +69,7 @@ export function ComposerShell({
   toolbarStart,
   toolbarEnd,
   hint,
-  extraChips,
+  tray,
   rootRef,
 }: ComposerShellProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -150,9 +150,9 @@ export function ComposerShell({
             Drop files to attach
           </div>
         ) : null}
-        {attachments.length > 0 || extraChips ? (
+        {tray}
+        {attachments.length > 0 ? (
           <div className="chat-composer__chips">
-            {extraChips}
             {attachments.map((d) => (
               <AttachmentChip
                 key={d.attachment.id}

@@ -1,4 +1,4 @@
-//! Review comments to a Terminal agent (plan 04, Phase 3): the immediate send,
+//! Comments to a Terminal agent: the immediate send,
 //! the outcome observer, the `terminal-delivery:updated` stream, boot
 //! reconcile. The pane and resolver are scripted; the store, review owner and
 //! delivery handle are the real ones.
@@ -12,21 +12,20 @@ use std::time::Duration;
 use tokio::time::Instant;
 use vst_proc::tmux::PaneFlags;
 use vst_review::{
-    BoxFuture, NotifyScheduled, PaneIo, TargetResolver, TerminalDeliveryHandle, TerminalError,
-    TerminalTarget, TerminalWiring, JOB_TIMEOUT,
+    BoxFuture, NotifyScheduled, PaneIo, SentTurnReader, TargetResolver, TerminalDeliveryHandle,
+    TerminalError, TerminalTarget, TerminalWiring, JOB_TIMEOUT,
 };
 use vst_store::StoreHandle;
 use vst_types::artifacts::ScopeKey;
 use vst_types::domain::{ScheduledMessageMeta, ScheduledPhase};
-use vst_types::rest::review::CreateTerminalDeliveryBody;
+use vst_types::rest::comment_threads::CommentThreadListQuery;
 use vst_types::rest::sessions::ScheduledMessageRow;
-use vst_types::review::{
-    DeliveryState, PayloadState, ReviewComment, ReviewError, TerminalDelivery,
-};
+use vst_types::rest::terminal_deliveries::CreateTerminalDeliveryBody;
+use vst_types::terminal_delivery::{DeliveryState, TerminalDelivery};
 use vst_types::terminal_delivery::{
-    PaneSnapshot, TerminalDeliveryCaps, TerminalOutcome, TerminalReadiness,
+    FailureKind, PaneSnapshot, TerminalDeliveryCaps, TerminalOutcome, TerminalReadiness,
 };
-use vst_types::ServerEvent;
+use vst_types::{BeginSend, CommentError, CommentSends, CommentThread, MessageState, ServerEvent};
 
 use common::Env;
 
@@ -136,8 +135,7 @@ impl H {
             notify,
             Some(env.review.terminal_observer()),
         )
-        .with_paste_body(vst_review::review_paste_body())
-        .with_row_capture(env.review.terminal_row_capture());
+        .with_paste_body(env.review.paste_body());
         env.review.attach_terminal(TerminalWiring {
             delivery: delivery.clone(),
             resolver: res.clone(),
@@ -154,22 +152,20 @@ impl H {
         f(&mut self.res.0.lock().unwrap());
     }
 
-    async fn comment(&self, id: &str, line: u32) -> ReviewComment {
+    async fn comment(&self, id: &str, line: u32) {
         self.env
             .review
-            .create(&self.env.wt, common::body(id, "src/a.rs", line))
+            .create_comment_thread(&self.env.wt, common::body(id, "src/a.rs", line))
             .await
-            .unwrap()
-            .0
+            .unwrap();
     }
 
     fn req(&self, id: &str, ids: &[&str], message: Option<&str>) -> CreateTerminalDeliveryBody {
         CreateTerminalDeliveryBody {
             terminal_delivery_id: id.into(),
             session_id: S.into(),
-            comment_ids: ids.iter().map(|s| s.to_string()).collect(),
+            thread_ids: ids.iter().map(|s| s.to_string()).collect(),
             message: message.map(str::to_string),
-            composer_key: None,
         }
     }
 
@@ -185,13 +181,52 @@ impl H {
             .await
     }
 
-    async fn panel(&self) -> Vec<ReviewComment> {
-        self.env
+    /// The threads that hold an unsent draft, i.e. what is back with the user.
+    async fn panel(&self) -> Vec<CommentThread> {
+        let mut all = self
+            .env
             .review
-            .list(&self.env.wt, None, false)
+            .list_comment_threads(&self.env.wt, CommentThreadListQuery::default())
             .await
             .unwrap()
-            .comments
+            .threads;
+        all.retain(|t| t.messages.iter().any(|m| m.state == MessageState::Draft));
+        all
+    }
+
+    /// The state of a thread's (only) message.
+    async fn state(&self, id: &str) -> MessageState {
+        self.env.review.comment_thread(id).await.unwrap().messages[0].state
+    }
+
+    /// A scheduled Terminal row that carries the comment `id`.
+    async fn schedule(&self, row_id: &str, id: &str, fire_at: &str) {
+        self.env
+            .review
+            .begin_send(BeginSend {
+                send_id: row_id.into(),
+                scope: self.env.wt.clone(),
+                session_id: S.into(),
+                thread_ids: vec![id.into()],
+                max_bytes: 32_768,
+            })
+            .await
+            .unwrap();
+        self.env
+            .store
+            .insert_scheduled_message(
+                row_id,
+                S,
+                "later",
+                None,
+                fire_at,
+                "2026-01-01T00:00:00Z",
+                Some("tmux"),
+                true,
+                Some("schedule"),
+            )
+            .await
+            .unwrap();
     }
 
     async fn row(&self, id: &str) -> Option<ScheduledMessageRow> {
@@ -211,40 +246,16 @@ impl H {
         }
     }
 
-    /// Everything the bus carried since the last drain.
-    fn drain(&mut self) -> Drained {
-        self.env.review.flush_events();
-        let mut d = Drained::default();
+    /// Every delivery update since the last drain.
+    fn drain(&mut self) -> Vec<TerminalDelivery> {
+        let mut out = Vec::new();
         while let Ok(ev) = self.env.rx.try_recv() {
-            match ev {
-                ServerEvent::TerminalDeliveryUpdated { delivery } => d.deliveries.push(delivery),
-                ServerEvent::CommentsChanged {
-                    upserted, deleted, ..
-                } => d.comments.push((
-                    upserted,
-                    deleted
-                        .into_iter()
-                        .map(|x| (x.id, x.reason.as_str().to_string()))
-                        .collect(),
-                )),
-                _ => {}
+            if let ServerEvent::TerminalDeliveryUpdated { delivery } = ev {
+                out.push(delivery);
             }
         }
-        d
+        out
     }
-}
-
-#[derive(Default)]
-struct Drained {
-    deliveries: Vec<TerminalDelivery>,
-    comments: Vec<common::Changed>,
-}
-
-fn reasons(panel: &[ReviewComment]) -> Vec<Option<String>> {
-    panel
-        .iter()
-        .map(|c| c.restored_reason.map(|r| r.as_str().to_string()))
-        .collect()
 }
 
 async fn run_for(d: Duration) {
@@ -283,11 +294,16 @@ async fn send_inserts_a_claimed_waiting_immediate_row_then_pastes_the_block_and_
     assert_eq!(row.delivery_phase.as_deref(), Some("waiting"));
     assert!(row.claimed_at.is_some(), "inserted already claimed");
     assert_eq!(row.message, "please fix", "text is the message only");
-    let snap = vst_types::review::snapshot_meta(row.comments_snapshot.as_deref().unwrap());
-    assert_eq!(snap.unwrap().count, 2);
+    assert!(row.with_comments);
+    assert_eq!(h.state("c1").await, MessageState::Sending);
 
-    // The tray's source: the in-flight row is listed with its phase.
-    let listed = h.env.review.list(&h.env.wt, None, false).await.unwrap();
+    // The Send menu's source: the in-flight row is listed with its phase.
+    let listed = h
+        .env
+        .review
+        .list_comment_threads(&h.env.wt, CommentThreadListQuery::default())
+        .await
+        .unwrap();
     assert_eq!(listed.terminal_deliveries.len(), 1);
     assert_eq!(listed.terminal_deliveries[0].state, DeliveryState::Waiting);
     assert_eq!(
@@ -305,13 +321,11 @@ async fn send_inserts_a_claimed_waiting_immediate_row_then_pastes_the_block_and_
     assert_eq!(*h.io.enters.lock().unwrap(), 1);
     run_for(Duration::from_secs(1)).await;
     assert!(h.panel().await.is_empty(), "Sent keeps the comments gone");
+    assert_eq!(h.state("c1").await, MessageState::Sent);
 
-    let d = h.drain();
-    let states: Vec<_> = d.deliveries.iter().map(|x| x.state).collect();
+    let states: Vec<_> = h.drain().iter().map(|x| x.state).collect();
     assert_eq!(states.first(), Some(&DeliveryState::Waiting));
     assert_eq!(states.last(), Some(&DeliveryState::Sent));
-    let deleted: Vec<_> = d.comments.iter().flat_map(|c| c.1.clone()).collect();
-    assert!(deleted.contains(&("c1".to_string(), "sent".to_string())));
 }
 
 // ── 3.T2 ────────────────────────────────────────────────────────────────────
@@ -319,23 +333,23 @@ async fn send_inserts_a_claimed_waiting_immediate_row_then_pastes_the_block_and_
 #[tokio::test(start_paused = true)]
 async fn oversize_is_413_and_nothing_is_deleted() {
     let h = H::new().await;
-    let mut body = common::body("big", "src/a.rs", 1);
-    body.quote = "q".repeat(2048);
-    body.text = "t".repeat(8192);
     let mut ids = vec![];
     for i in 0..4 {
-        let mut b = body.clone();
-        b.id = format!("big-{i}");
-        b.line_start = Some(i + 1);
-        b.line_end = Some(i + 1);
-        h.env.review.create(&h.env.wt, b).await.unwrap();
-        ids.push(format!("big-{i}"));
+        let id = format!("big-{i}");
+        let mut b = common::body(&id, "src/a.rs", i + 1);
+        b.text = "t".repeat(8192);
+        h.env
+            .review
+            .create_comment_thread(&h.env.wt, b)
+            .await
+            .unwrap();
+        ids.push(id);
     }
     let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
     let err = h.send("td-big", &refs, None).await.unwrap_err();
     assert_eq!(
         err,
-        TerminalError::Review(ReviewError::TooLarge {
+        TerminalError::Comments(CommentError::TooLarge {
             limit: 32_768,
             unit: "bytes"
         })
@@ -362,7 +376,12 @@ async fn two_sends_to_one_session_give_one_accept_and_one_in_flight() {
     let ok = results.iter().filter(|r| r.is_ok()).count();
     let busy = results
         .iter()
-        .filter(|r| matches!(r, Err(TerminalError::Review(ReviewError::InFlight))))
+        .filter(|r| {
+            matches!(
+                r,
+                Err(TerminalError::Comments(CommentError::DeliveryInFlight))
+            )
+        })
         .count();
     assert_eq!((ok, busy), (1, 1), "{results:?}");
     assert_eq!(h.panel().await.len(), 1, "the refused send moved nothing");
@@ -375,7 +394,7 @@ async fn the_same_delivery_id_twice_is_one_job() {
     let first = h.send("td-1", &["c1"], Some("m")).await.unwrap();
     let again = h.send("td-1", &["c1"], Some("m")).await.unwrap();
     assert_eq!(first.id, again.id);
-    assert_eq!(first.comment_ids, again.comment_ids);
+    assert_eq!(first.thread_ids, again.thread_ids);
     h.spec(|s| s.readiness = TerminalReadiness::Ready);
     h.wait_row_gone_or("td-1", "sent").await;
     assert_eq!(h.io.pastes.lock().unwrap().len(), 1, "one job, one paste");
@@ -395,7 +414,7 @@ async fn a_waiting_schedule_row_never_blocks_and_waits_behind_counts_it() {
             "2026-01-01T00:00:10Z",
             "2026-01-01T00:00:00Z",
             Some("tmux"),
-            None,
+            false,
             Some("schedule"),
         )
         .await
@@ -445,7 +464,7 @@ async fn the_poller_never_claims_an_immediate_row_and_phase_events_push_once() {
         .review
         .on_scheduled_changed(S, &[meta(ScheduledPhase::Waiting)])
         .await;
-    assert!(h.drain().deliveries.is_empty());
+    assert!(h.drain().is_empty());
     // waiting -> pasting pushes once, then nothing more for the same phase.
     h.env
         .store
@@ -461,8 +480,8 @@ async fn the_poller_never_claims_an_immediate_row_and_phase_events_push_once() {
         .on_scheduled_changed(S, &[meta(ScheduledPhase::Pasting)])
         .await;
     let d = h.drain();
-    assert_eq!(d.deliveries.len(), 1, "{:?}", d.deliveries);
-    assert_eq!(d.deliveries[0].state, DeliveryState::Pasting);
+    assert_eq!(d.len(), 1, "{d:?}");
+    assert_eq!(d[0].state, DeliveryState::Pasting);
 }
 
 // ── 3.T3 ────────────────────────────────────────────────────────────────────
@@ -470,10 +489,19 @@ async fn the_poller_never_claims_an_immediate_row_and_phase_events_push_once() {
 #[tokio::test(start_paused = true)]
 async fn hostile_quotes_never_reach_the_pane_as_control_bytes() {
     let h = H::new().await;
-    let mut b = common::body("evil", "src/a.rs", 2);
-    b.quote = "x\u{1b}[201~y\u{202e}z\u{9b}".into();
+    let mut b = common::text_body(
+        "evil",
+        serde_json::json!({
+            "kind": "text", "surface": "file", "path": "src/a.rs", "pathKind": "repo",
+            "quote": "x\u{1b}[201~y\u{202e}z\u{9b}", "prefix": "", "suffix": "", "occurrence": 0
+        }),
+    );
     b.text = "bad\u{1b}[31m text".into();
-    h.env.review.create(&h.env.wt, b).await.unwrap();
+    h.env
+        .review
+        .create_comment_thread(&h.env.wt, b)
+        .await
+        .unwrap();
     h.send("td-1", &["evil"], None).await.unwrap();
     h.spec(|s| s.readiness = TerminalReadiness::Ready);
     h.wait_row_gone_or("td-1", "sent").await;
@@ -490,13 +518,13 @@ async fn hostile_quotes_never_reach_the_pane_as_control_bytes() {
 
 #[tokio::test(start_paused = true)]
 async fn failed_cancelled_and_gone_restore_exactly_once_with_the_mapped_reason() {
-    for (case, want) in [
-        ("exited", "agent_exited"),
-        ("timeout", "timed_out"),
-        ("archived", "session_removed"),
-        ("unsupported", "send_failed"),
-        ("cancel", "send_cancelled"),
-        ("gone", "session_removed"),
+    for case in [
+        "exited",
+        "timeout",
+        "archived",
+        "unsupported",
+        "cancel",
+        "gone",
     ] {
         let mut h = H::new().await;
         h.comment("c1", 3).await;
@@ -516,6 +544,8 @@ async fn failed_cancelled_and_gone_restore_exactly_once_with_the_mapped_reason()
             }),
             "cancel" => h.env.review.cancel_terminal(&d.id).await.unwrap(),
             "gone" => {
+                // The comments are cancelled before the job hears of it.
+                h.env.review.session_gone(S).await;
                 h.delivery.on_session_removed(S).await;
                 // The session's rows are purged right after the report.
                 h.env
@@ -534,15 +564,9 @@ async fn failed_cancelled_and_gone_restore_exactly_once_with_the_mapped_reason()
         run_for(Duration::from_secs(2)).await;
         let panel = h.panel().await;
         assert_eq!(panel.len(), 2, "{case}: restored exactly once");
-        assert_eq!(
-            reasons(&panel),
-            vec![Some(want.to_string()), Some(want.to_string())],
-            "{case}"
-        );
-        assert!(panel.iter().all(|c| c.attached_to.is_none()), "{case}");
         // The immediate row is gone (deleted terminal row), and the event said so.
         assert!(h.row("td-1").await.is_none(), "{case}: row deleted");
-        let last = h.drain().deliveries.pop().expect("an update event");
+        let last = h.drain().pop().expect("an update event");
         assert!(
             matches!(
                 last.state,
@@ -553,6 +577,30 @@ async fn failed_cancelled_and_gone_restore_exactly_once_with_the_mapped_reason()
         );
         assert!(h.io.pastes.lock().unwrap().is_empty(), "{case}");
     }
+}
+
+/// A cancel deletes the row and announces the shorter list before its outcome is
+/// handled: the client must still hear `Cancelled`, or "Waiting" never goes away.
+#[tokio::test(start_paused = true)]
+async fn a_cancel_is_reported_when_the_list_change_is_handled_first() {
+    let mut h = H::new().await;
+    h.comment("c1", 1).await;
+    h.send("td-1", &["c1"], None).await.unwrap();
+    h.env
+        .store
+        .cancel_scheduled_message("td-1", S)
+        .await
+        .unwrap();
+    let _ = h.drain();
+    h.env.review.on_scheduled_changed(S, &[]).await;
+    h.env
+        .review
+        .on_terminal_outcome("td-1", TerminalOutcome::Cancelled)
+        .await;
+    let d = h.drain();
+    assert_eq!(d.len(), 1, "{d:?}");
+    assert_eq!(d[0].state, DeliveryState::Cancelled);
+    assert_eq!(h.panel().await.len(), 1);
 }
 
 #[tokio::test(start_paused = true)]
@@ -573,7 +621,7 @@ async fn cancel_during_pasting_is_refused_and_retry_creates_a_new_job() {
     // Unknown id.
     assert_eq!(
         h.env.review.cancel_terminal("nope").await.unwrap_err(),
-        TerminalError::Review(ReviewError::NotFound)
+        TerminalError::Comments(CommentError::NotFound)
     );
     let _ = h.drain();
 
@@ -595,73 +643,30 @@ async fn sent_and_rearmed_restore_nothing_and_an_immediate_rearm_is_defensive() 
     let h = H::new().await;
     h.comment("c1", 1).await;
     h.send("td-1", &["c1"], None).await.unwrap();
-    // `Sent` keeps the hold.
-    h.env
-        .review
-        .on_terminal_outcome("td-1", TerminalOutcome::Sent)
-        .await;
-    assert!(h.panel().await.is_empty());
     // A (defensive) `Rearmed` for an immediate row restores and deletes it.
     h.env
         .review
         .on_terminal_outcome("td-1", TerminalOutcome::Rearmed)
         .await;
-    let panel = h.panel().await;
-    assert_eq!(panel.len(), 1);
-    assert_eq!(reasons(&panel), vec![Some("channel_changed".to_string())]);
+    assert_eq!(h.panel().await.len(), 1);
     assert!(h.row("td-1").await.is_none());
 
     // A schedule row's `Rearmed` keeps its snapshot (it fires as Rich Chat later).
     let p = H::new().await;
     p.comment("c9", 1).await;
-    p.env
-        .review
-        .take_for_schedule_impl(vst_types::review::ScheduleTake {
-            scope: p.env.wt.clone(),
-            comment_ids: vec!["c9".into()],
-            composer_key: None,
-            row_id: "sch-1".into(),
-            session_id: S.into(),
-            message: "later".into(),
-            fire_at: "2026-02-01T00:00:00Z".into(),
-            now: NOW.into(),
-            channel: "tmux".into(),
-            attachments: None,
-        })
-        .await
-        .unwrap();
+    p.schedule("sch-1", "c9", "2026-02-01T00:00:00Z").await;
     p.env
         .review
         .on_terminal_outcome("sch-1", TerminalOutcome::Rearmed)
         .await;
-    assert!(p.panel().await.is_empty());
-    let row = p.row("sch-1").await.unwrap();
-    let payload =
-        vst_types::review::ScheduledReviewPayload::parse(row.comments_snapshot.as_deref().unwrap())
-            .unwrap();
-    assert_eq!(payload.state, PayloadState::Held);
+    assert_eq!(p.state("c9").await, MessageState::Sending);
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_failed_schedule_row_keeps_its_row_and_flips_restored() {
     let h = H::new().await;
     h.comment("c1", 1).await;
-    h.env
-        .review
-        .take_for_schedule_impl(vst_types::review::ScheduleTake {
-            scope: h.env.wt.clone(),
-            comment_ids: vec!["c1".into()],
-            composer_key: None,
-            row_id: "sch-1".into(),
-            session_id: S.into(),
-            message: "later".into(),
-            fire_at: "2026-01-01T00:00:10Z".into(),
-            now: "2026-01-01T00:00:00Z".into(),
-            channel: "tmux".into(),
-            attachments: None,
-        })
-        .await
-        .unwrap();
+    h.schedule("sch-1", "c1", "2026-01-01T00:00:10Z").await;
     let row = h
         .env
         .store
@@ -673,23 +678,12 @@ async fn a_failed_schedule_row_keeps_its_row_and_flips_restored() {
     h.delivery.fire(row).await;
     h.wait_row_gone_or("sch-1", "failed").await;
     run_for(Duration::from_secs(2)).await;
-    let panel = h.panel().await;
-    assert_eq!(panel.len(), 1);
-    assert_eq!(reasons(&panel), vec![Some("agent_exited".to_string())]);
-    let row = h.row("sch-1").await.expect("a schedule row stays failed");
-    let payload =
-        vst_types::review::ScheduledReviewPayload::parse(row.comments_snapshot.as_deref().unwrap())
-            .unwrap();
-    assert_eq!(payload.state, PayloadState::Restored);
-
-    // Retry re-holds the comments that are still in the panel.
-    assert_eq!(h.env.review.rehold_schedule_impl("sch-1").await.unwrap(), 1);
-    assert!(h.panel().await.is_empty());
-    let row = h.row("sch-1").await.unwrap();
-    let payload =
-        vst_types::review::ScheduledReviewPayload::parse(row.comments_snapshot.as_deref().unwrap())
-            .unwrap();
-    assert_eq!(payload.state, PayloadState::Held);
+    assert!(
+        h.row("sch-1").await.is_some(),
+        "a schedule row stays failed"
+    );
+    // Its comments stay with it, so Retry delivers the same ones.
+    assert_eq!(h.state("c1").await, MessageState::Sending);
 }
 
 // ── eligibility ─────────────────────────────────────────────────────────────
@@ -726,7 +720,7 @@ async fn eligibility_needs_a_tmux_agent_with_multiline_caps_in_the_same_scope() 
             .send_terminal(&h.env.wt, req)
             .await
             .unwrap_err(),
-        TerminalError::Review(ReviewError::Scope)
+        TerminalError::Comments(CommentError::WrongScope)
     );
     assert_eq!(
         h.panel().await.len(),
@@ -738,46 +732,20 @@ async fn eligibility_needs_a_tmux_agent_with_multiline_caps_in_the_same_scope() 
 // ── 3.T12 ───────────────────────────────────────────────────────────────────
 
 #[tokio::test(start_paused = true)]
-async fn a_hidden_worktree_fails_pending_rows_archived_and_detaches_leases() {
+async fn a_hidden_session_gets_its_drafts_back_and_detached() {
     let h = H::new().await;
     h.comment("c1", 1).await;
-    h.comment("c2", 2).await;
-    // c2 is attached to the session's composer.
-    h.env
-        .review
-        .attach(
-            &h.env.wt,
-            vst_types::rest::review::AttachBody {
-                composer_key: format!("session:{S}"),
-                comment_ids: Some(vec!["c2".into()]),
-                refresh_only: None,
-            },
-        )
-        .await
-        .unwrap();
     h.send("td-1", &["c1"], None).await.unwrap();
+    h.comment("c2", 2).await;
     h.spec(|s| s.gone = true);
     let start = Instant::now();
     while h.panel().await.len() < 2 {
         assert!(start.elapsed() < JOB_TIMEOUT, "never restored");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    let by_id = |id: &str, p: &[ReviewComment]| p.iter().find(|c| c.id == id).cloned().unwrap();
+    h.env.review.session_detached(S).await;
     let panel = h.panel().await;
-    assert_eq!(
-        by_id("c1", &panel).restored_reason.map(|r| r.as_str()),
-        Some("session_removed")
-    );
-    // The hide event detaches the lease (the loop's intake, driven directly).
-    let mut wt = serde_json::Map::new();
-    wt.insert("id".into(), "wt-1".into());
-    wt.insert("hiddenAt".into(), "2026-01-01T00:00:00Z".into());
-    h.env
-        .review
-        .on_holds_event(ServerEvent::WorktreeUpdated { worktree: wt })
-        .await;
-    let panel = h.panel().await;
-    assert!(by_id("c2", &panel).attached_to.is_none(), "lease detached");
+    assert!(panel.iter().all(|t| t.messages[0].attached_to.is_none()));
 }
 
 // ── 3.T13 ───────────────────────────────────────────────────────────────────
@@ -801,46 +769,25 @@ async fn a_lagged_bus_reconciles_stale_immediate_rows_and_leases() {
     );
     let review = vst_review::ReviewHandle::new(store.clone(), broadcaster.clone(), artifacts);
     let wt = ScopeKey::worktree("wt-1");
-    for (id, line) in [("c1", 1), ("c2", 2)] {
-        review
-            .create(&wt, common::body(id, "src/a.rs", line))
-            .await
-            .unwrap();
-    }
-    // c1: an immediate row of a session that is gone; c2: a lease of a dead session.
+    review
+        .create_comment_thread(&wt, common::body("c1", "src/a.rs", 1))
+        .await
+        .unwrap();
+    // An immediate row of a session that is gone.
+    review
+        .begin_send(BeginSend {
+            send_id: "td-stale".into(),
+            scope: wt.clone(),
+            session_id: "ghost".into(),
+            thread_ids: vec!["c1".into()],
+            max_bytes: 32_768,
+        })
+        .await
+        .unwrap();
     store
-        .take_for_terminal_row(
-            &wt,
-            &["c1".to_string()],
-            None,
-            "feature/review",
-            vst_store::comment_consumers::TakeLimits {
-                max_comments: 200,
-                max_bytes: 32_768,
-            },
-            vst_store::comment_consumers::ScheduleSpec {
-                id: "td-stale".into(),
-                session_id: "ghost".into(),
-                message: String::new(),
-                fire_at: NOW.into(),
-                now: NOW.into(),
-                channel: Some("tmux".into()),
-                attachments: None,
-            },
-        )
+        .insert_terminal_send_row("td-stale", "ghost", "", None, Some("tmux"), true, NOW)
         .await
         .unwrap()
-        .unwrap();
-    review
-        .attach(
-            &wt,
-            vst_types::rest::review::AttachBody {
-                composer_key: "session:ghost".into(),
-                comment_ids: Some(vec!["c2".into()]),
-                refresh_only: None,
-            },
-        )
-        .await
         .unwrap();
 
     let _loop = Arc::new(review.clone()).start();
@@ -853,119 +800,26 @@ async fn a_lagged_bus_reconciles_stale_immediate_rows_and_leases() {
     }
     let start = std::time::Instant::now();
     loop {
-        let list = review.list(&wt, None, false).await.unwrap();
-        let restored = list.comments.iter().any(|c| c.id == "c1");
-        let detached = list
-            .comments
-            .iter()
-            .find(|c| c.id == "c2")
-            .is_some_and(|c| c.attached_to.is_none());
-        if restored && detached {
+        let t = review.comment_thread("c1").await.unwrap();
+        let row = store.get_scheduled_message("td-stale").await.unwrap();
+        if t.messages[0].state == MessageState::Draft && row.is_none() {
             break;
         }
         assert!(start.elapsed() < Duration::from_secs(5), "never reconciled");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    assert!(store
-        .get_scheduled_message("td-stale")
-        .await
-        .unwrap()
-        .is_none());
     _loop.abort();
 }
 
-// ── 3.T7 boot ───────────────────────────────────────────────────────────────
+// ── boot ────────────────────────────────────────────────────────────────────
 
+/// The boot settle cancels the send of a row recovery failed, possibly before
+/// the outcome observer runs: the drafts are back and the row still goes.
 #[tokio::test(start_paused = true)]
-async fn boot_reconcile_restores_what_a_restart_left_in_flight() {
-    use vst_review::TranscriptReader;
-    use vst_types::review::{HoldRequest, ReviewPort};
+async fn a_restart_gives_the_drafts_back_and_drops_the_immediate_row() {
     let h = H::new().await;
-    for (id, line) in [("p", 1), ("n", 2), ("j", 3), ("i", 4), ("a", 5)] {
-        h.comment(id, line).await;
-    }
-    // Two holds: one whose turn was persisted (crash before the delete), one not.
-    for (hold, turn, cid) in [("hold-p", "turn-p", "p"), ("hold-n", "turn-n", "n")] {
-        h.env
-            .review
-            .hold_for_turn(HoldRequest {
-                hold_id: hold.into(),
-                scope: h.env.wt.clone(),
-                session_id: S.into(),
-                turn_id: turn.into(),
-                comment_ids: vec![cid.into()],
-                composer_key: None,
-            })
-            .await
-            .unwrap();
-    }
-    // A claimed json schedule row (held) and an adopted one.
-    for (row, cid, adopted) in [("sch-j", "j", false), ("sch-a", "a", true)] {
-        h.env
-            .review
-            .take_for_schedule_impl(vst_types::review::ScheduleTake {
-                scope: h.env.wt.clone(),
-                comment_ids: vec![cid.into()],
-                composer_key: None,
-                row_id: row.into(),
-                session_id: S.into(),
-                message: "x".into(),
-                fire_at: "2026-01-01T00:00:10Z".into(),
-                now: "2026-01-01T00:00:00Z".into(),
-                channel: "json".into(),
-                attachments: None,
-            })
-            .await
-            .unwrap();
-        h.env
-            .store
-            .claim_scheduled_message(row, S, NOW)
-            .await
-            .unwrap()
-            .unwrap();
-        if adopted {
-            h.env
-                .store
-                .set_payload_state(row, PayloadState::Adopted, None)
-                .await
-                .unwrap();
-        }
-    }
-    // A claimed waiting immediate row.
-    h.send("td-1", &["i"], None).await.unwrap();
-    // The turn of `hold-p` has a persisted, non-cancelled user row.
-    let reader: TranscriptReader = Arc::new(|_| {
-        Box::pin(async {
-            let mut ev = vst_types::NormalizedEvent::default();
-            ev.kind = vst_types::NormalizedEventKind::User;
-            ev.turn_id = Some("turn-p".into());
-            Some(vec![ev])
-        })
-    });
-    let report = h.env.review.reconcile_boot(reader).await;
-    assert_eq!(report.holds_deleted, 1);
-    assert_eq!(report.holds_restored, 1);
-    assert_eq!(report.schedule_rows_restored, 1, "adopted is the hold's");
-    assert_eq!(report.immediate_rows_noted, 1);
-    let panel = h.panel().await;
-    let ids: Vec<_> = {
-        let mut v: Vec<_> = panel.iter().map(|c| c.id.as_str()).collect();
-        v.sort_unstable();
-        v
-    };
-    assert_eq!(
-        ids,
-        vec!["j", "n"],
-        "persisted + adopted + immediate stay gone"
-    );
-    assert!(panel
-        .iter()
-        .all(|c| c.restored_reason.map(|r| r.as_str()) == Some("restart")));
-    assert!(h.env.store.list_holds(None).await.unwrap().is_empty());
-
-    // 02's recovery fails the claimed immediate row `error`; the observer then
-    // restores it with the `restart` reason ("last send didn't finish") and
-    // deletes the row.
+    h.comment("c1", 1).await;
+    h.send("td-1", &["c1"], None).await.unwrap();
     let recovery = h
         .env
         .store
@@ -973,28 +827,39 @@ async fn boot_reconcile_restores_what_a_restart_left_in_flight() {
         .await
         .unwrap();
     assert_eq!(recovery.failed_other_tmux, vec!["td-1".to_string()]);
-    h.delivery.report_recovery(recovery).await;
-    let start = Instant::now();
-    while h.panel().await.len() < 3 {
-        assert!(start.elapsed() < Duration::from_secs(30), "never restored");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    let panel = h.panel().await;
-    let i = panel.iter().find(|c| c.id == "i").unwrap();
-    assert_eq!(i.restored_reason.map(|r| r.as_str()), Some("restart"));
+    let reader: SentTurnReader = Arc::new(|_, _| Box::pin(async { None }));
+    assert_eq!(h.env.review.settle_sends_at_boot(reader).await.cancelled, 1);
+    assert_eq!(h.state("c1").await, MessageState::Draft);
+    h.env
+        .review
+        .on_terminal_outcome("td-1", TerminalOutcome::Failed(FailureKind::Error))
+        .await;
     assert!(h.row("td-1").await.is_none());
 }
 
 // ── 3.T14 ───────────────────────────────────────────────────────────────────
 
 /// No `vst-review` path writes a tmux row's terminal state outside the delivery
-/// handle: the store's `mark_scheduled_*` writers appear in `delivery.rs` only.
+/// handle: the store's `mark_scheduled_*` writers appear in `delivery/mod.rs` only.
 #[test]
 fn only_the_delivery_handle_writes_terminal_row_state() {
     let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    for entry in std::fs::read_dir(&src).unwrap() {
-        let path = entry.unwrap().path();
-        if path.file_name().is_some_and(|n| n == "delivery.rs") {
+    let delivery = src.join("delivery/mod.rs");
+    assert!(delivery.is_file());
+    let mut dirs = vec![src];
+    let mut files = Vec::new();
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else {
+                files.push(path);
+            }
+        }
+    }
+    for path in files {
+        if path == delivery {
             continue;
         }
         let text = std::fs::read_to_string(&path).unwrap();
@@ -1008,16 +873,17 @@ fn only_the_delivery_handle_writes_terminal_row_state() {
             "cancel_scheduled_message",
             "delete_scheduled_message",
         ] {
-            // Two exemptions, both in `terminal.rs`: (1) `on_terminal_outcome`
+            // Two exemptions, both in `terminal_sends.rs`: (1) `on_terminal_outcome`
             // deletes a finished immediate row AFTER the handle reported its
             // outcome; (2) `reconcile_immediate_rows` (boot) deletes a stale
             // immediate row whose session vanished while the daemon was down. No
-            // delivery job exists for it, and its snapshot is restored right
-            // before the delete.
+            // delivery job exists for it, and its send is cancelled right
+            // before the delete. (The third call is (1) for a send that was
+            // already cancelled.)
             let allowed = if forbidden == "delete_scheduled_message"
-                && path.file_name().is_some_and(|n| n == "terminal.rs")
+                && path.file_name().is_some_and(|n| n == "terminal_sends.rs")
             {
-                2
+                3
             } else {
                 0
             };

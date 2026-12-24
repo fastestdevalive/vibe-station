@@ -147,7 +147,7 @@ async fn scheduled_and_subagent_notify_do_not_resume_done() {
                 message: "wake up".into(),
                 fire_at: "2099-01-01T00:00:00Z".into(),
                 attachment_ids: vec![],
-                review_comment_ids: vec![],
+                thread_ids: vec![],
             },
         )
         .await

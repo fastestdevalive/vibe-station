@@ -135,7 +135,7 @@ async fn pending_failed_and_sent_rows_all_reach_the_snapshot() {
                 fire,
                 NOW,
                 None,
-                None,
+                false,
                 None,
             )
             .await
@@ -179,7 +179,7 @@ async fn terminal_rows_carry_phase_comment_count_kind_origin_and_pasted() {
     let dir = tempfile::tempdir().unwrap();
     let store = StoreHandle::open(dir.path().join("vibe-station.db")).unwrap();
     store.add_project(project()).await.unwrap();
-    let ins = |id: &'static str, fire: &'static str, snap: Option<&'static str>, origin| {
+    let ins = |id: &'static str, fire: &'static str, with_comments: bool, origin| {
         let store = store.clone();
         async move {
             store
@@ -191,24 +191,18 @@ async fn terminal_rows_carry_phase_comment_count_kind_origin_and_pasted() {
                     fire,
                     NOW,
                     Some("tmux"),
-                    snap,
+                    with_comments,
                     origin,
                 )
                 .await
                 .unwrap();
         }
     };
-    ins(
-        "sched",
-        "2026-01-01T09:00:00Z",
-        Some(r#"{"comments":[{},{}]}"#),
-        Some("schedule"),
-    )
-    .await;
-    ins("wait", "2026-01-01T00:00:10Z", Some("not json"), None).await;
-    ins("paste", "2026-01-01T00:00:11Z", None, Some("immediate")).await;
-    ins("fail", "2026-01-01T00:00:12Z", None, None).await;
-    ins("done", "2026-01-01T00:00:13Z", None, None).await;
+    ins("sched", "2026-01-01T09:00:00Z", true, Some("schedule")).await;
+    ins("wait", "2026-01-01T00:00:10Z", false, None).await;
+    ins("paste", "2026-01-01T00:00:11Z", false, Some("immediate")).await;
+    ins("fail", "2026-01-01T00:00:12Z", false, None).await;
+    ins("done", "2026-01-01T00:00:13Z", false, None).await;
     for id in ["wait", "paste", "fail", "done"] {
         store
             .claim_scheduled_message(id, "sess-1", NOW)
@@ -239,15 +233,12 @@ async fn terminal_rows_carry_phase_comment_count_kind_origin_and_pasted() {
     let st = vst_agents::json_agent_chat::read_schedule_state(&store, "sess-1").await;
     let by = |id: &str| st.sends.iter().find(|m| m.id == id).unwrap();
     assert_eq!(by("sched").phase, Some(ScheduledPhase::Scheduled));
-    assert_eq!(by("sched").comment_count, Some(2));
+    // The count comes from the send, which holds nothing here (the route tests
+    // cover a live count).
+    assert_eq!(by("sched").comment_count, None);
     assert_eq!(by("sched").channel.as_deref(), Some("tmux"));
     assert_eq!(by("sched").origin.as_deref(), Some("schedule"));
     assert_eq!(by("wait").phase, Some(ScheduledPhase::Waiting));
-    assert_eq!(
-        by("wait").comment_count,
-        None,
-        "wrong-shape snapshot is None"
-    );
     assert_eq!(by("paste").phase, Some(ScheduledPhase::Pasting));
     assert_eq!(by("paste").origin.as_deref(), Some("immediate"));
     assert_eq!(st.sends.len(), 3);
@@ -262,43 +253,6 @@ async fn terminal_rows_carry_phase_comment_count_kind_origin_and_pasted() {
     // The wire shape: optional fields are omitted when absent.
     let j = serde_json::to_value(&st.sends[0]).unwrap();
     assert!(j.get("phase").is_some());
-}
-
-#[tokio::test]
-async fn failed_rows_report_the_comments_they_carried() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = StoreHandle::open(dir.path().join("vibe-station.db")).unwrap();
-    store.add_project(project()).await.unwrap();
-    for (id, snap) in [("with", Some(r#"{"comments":[{},{}]}"#)), ("without", None)] {
-        store
-            .insert_scheduled_message(
-                id,
-                "sess-1",
-                "m",
-                None,
-                "2026-01-01T00:00:10Z",
-                NOW,
-                Some("json"),
-                snap,
-                Some("schedule"),
-            )
-            .await
-            .unwrap();
-        store
-            .claim_scheduled_message(id, "sess-1", NOW)
-            .await
-            .unwrap();
-        store
-            .mark_scheduled_message_failed(id, "boom", Some("agent_exited"), NOW)
-            .await
-            .unwrap();
-    }
-    let st = vst_agents::json_agent_chat::read_schedule_state(&store, "sess-1").await;
-    let by = |id: &str| st.failed.iter().find(|m| m.id == id).unwrap();
-    assert_eq!(by("with").comment_count, Some(2));
-    assert_eq!(by("without").comment_count, None);
-    let j = serde_json::to_value(by("without")).unwrap();
-    assert!(j.get("commentCount").is_none());
 }
 
 /// Current time in the store's `...Z` second-precision format.

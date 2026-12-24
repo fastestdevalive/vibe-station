@@ -9,17 +9,16 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::{body, Env};
+use common::{body, text_body, Env};
+use serde_json::{json, Value};
 use tokio::sync::broadcast;
 use vst_artifacts::ArtifactChange;
 use vst_fswatch::path_watcher::{DirBackend, PathWatcher, WatchEvent};
 use vst_review::ReviewHandle;
 use vst_types::artifacts::ScopeKey;
-use vst_types::review::{
-    AnchorReason, AnchorState, CommentSurface, DiffScope, DiffSide, LineSpan, PathKind,
-    ReviewComment,
-};
-use vst_types::{Broadcaster, ServerEvent};
+use vst_types::comment_anchor::{AnchorReason, AnchorState, LineSpan};
+use vst_types::rest::comment_threads::CommentThreadListQuery;
+use vst_types::{Broadcaster, CommentTarget, CommentThread, ServerEvent};
 
 struct Null;
 impl DirBackend for Null {
@@ -42,29 +41,61 @@ fn changed(path: &Path, scope: &ScopeKey) -> WatchEvent {
 
 const FILE: &str = "alpha\nbeta quote here\ngamma\ndelta unique\n";
 
-/// A file comment quoting `quote` at `line`.
-fn file_comment(
-    id: &str,
-    path: &str,
-    quote: &str,
-    line: u32,
-) -> vst_types::rest::review::CreateCommentBody {
-    let mut b = body(id, path, line);
-    b.quote = quote.into();
-    b.prefix = String::new();
-    b.suffix = String::new();
-    b
+/// A File-view comment quoting `quote` at `line`, as the target JSON.
+fn file_comment(id: &str, path: &str, quote: &str, line: u32) -> Value {
+    json!({
+        "id": id, "kind": "text", "surface": "file", "path": path, "pathKind": "repo",
+        "lines": {"start": line, "end": line}, "quote": quote, "prefix": "", "suffix": "",
+        "occurrence": 0
+    })
 }
 
-async fn row(review: &ReviewHandle, scope: &ScopeKey, id: &str) -> ReviewComment {
+async fn create(review: &ReviewHandle, scope: &ScopeKey, mut spec: Value) {
+    let id = spec["id"].as_str().unwrap().to_string();
+    spec.as_object_mut().unwrap().remove("id");
     review
-        .list(scope, None, false)
+        .create_comment_thread(scope, text_body(&id, spec))
+        .await
+        .unwrap();
+}
+
+/// What the tests read of one thread.
+#[derive(Debug)]
+struct Row {
+    anchor: AnchorState,
+    anchor_reason: Option<String>,
+    current: Option<LineSpan>,
+    moved_from: Option<String>,
+    path: String,
+    quote: String,
+}
+
+fn row_of(t: &CommentThread) -> Row {
+    let a = t.anchor.as_ref();
+    Row {
+        anchor: a.map_or(AnchorState::Anchored, |a| a.state),
+        anchor_reason: a.and_then(|a| a.reason.clone()),
+        current: a.and_then(|a| a.lines),
+        moved_from: a.and_then(|a| a.moved_from.clone()),
+        path: t.key.clone(),
+        quote: match &t.target {
+            CommentTarget::Text(x) => x.quote.clone(),
+            _ => String::new(),
+        },
+    }
+}
+
+async fn threads(review: &ReviewHandle, scope: &ScopeKey) -> Vec<CommentThread> {
+    review
+        .list_comment_threads(scope, CommentThreadListQuery::default())
         .await
         .unwrap()
-        .comments
-        .into_iter()
-        .find(|c| c.id == id)
-        .expect("comment")
+        .threads
+}
+
+async fn row(review: &ReviewHandle, scope: &ScopeKey, id: &str) -> Row {
+    let all = threads(review, scope).await;
+    row_of(all.iter().find(|t| t.id == id).expect("thread"))
 }
 
 fn git(dir: &Path, args: &[&str]) {
@@ -87,13 +118,13 @@ fn git_init(dir: &Path) {
     git(dir, &["config", "user.name", "T"]);
 }
 
-async fn next_changed(rx: &mut broadcast::Receiver<ServerEvent>) -> (Vec<ReviewComment>, usize) {
+async fn next_changed(rx: &mut broadcast::Receiver<ServerEvent>) -> (Vec<CommentThread>, usize) {
     loop {
         let ev = tokio::time::timeout(Duration::from_secs(10), rx.recv())
             .await
-            .expect("a comments:changed within 10s")
+            .expect("a comment-threads:changed within 10s")
             .expect("bus open");
-        if let ServerEvent::CommentsChanged {
+        if let ServerEvent::CommentThreadsChanged {
             upserted, deleted, ..
         } = ev
         {
@@ -108,47 +139,48 @@ async fn delete_then_restore_flips_file_missing_and_anchored_with_one_batched_ev
     let review = env.review_with(null_watcher(200), vec![env.wt.clone()]);
     let file = env.root().join("a.rs");
     std::fs::write(&file, FILE).unwrap();
-    review
-        .create(&env.wt, file_comment("c1", "a.rs", "beta quote here", 2))
-        .await
-        .unwrap();
-    review
-        .create(&env.wt, file_comment("c2", "a.rs", "delta unique", 4))
-        .await
-        .unwrap();
-    review.flush_events();
+    create(
+        &review,
+        &env.wt,
+        file_comment("c1", "a.rs", "beta quote here", 2),
+    )
+    .await;
+    create(
+        &review,
+        &env.wt,
+        file_comment("c2", "a.rs", "delta unique", 4),
+    )
+    .await;
+    review.flush_thread_events().await;
     env.events();
 
     std::fs::remove_file(&file).unwrap();
     review.on_watch_event(changed(&file, &env.wt));
     review.on_watch_event(changed(&file, &env.wt));
     assert_eq!(review.flush_reanchor().await, 2);
-    review.flush_events();
+    review.flush_thread_events().await;
     let evs = env.events();
     assert_eq!(evs.len(), 1, "one batched event per scope per window");
     assert_eq!(evs[0].0.len(), 2);
     assert!(evs[0]
         .0
         .iter()
-        .all(|c| c.anchor == AnchorState::FileMissing));
-    assert_eq!(
-        row(&review, &env.wt, "c1").await.version,
-        1,
-        "anchor writes never bump version"
-    );
-
+        .all(|t| row_of(t).anchor == AnchorState::FileMissing));
     std::fs::write(&file, FILE).unwrap();
     review.on_watch_event(changed(&file, &env.wt));
     assert_eq!(review.flush_reanchor().await, 2);
-    review.flush_events();
+    review.flush_thread_events().await;
     let evs = env.events();
     assert_eq!(evs.len(), 1);
-    assert!(evs[0].0.iter().all(|c| c.anchor == AnchorState::Anchored));
+    assert!(evs[0]
+        .0
+        .iter()
+        .all(|t| row_of(t).anchor == AnchorState::Anchored));
 
     // Nothing changed: a re-check is silent.
     review.on_watch_event(changed(&file, &env.wt));
     assert_eq!(review.flush_reanchor().await, 0);
-    review.flush_events();
+    review.flush_thread_events().await;
     assert!(env.events().is_empty());
 }
 
@@ -158,11 +190,13 @@ async fn edits_move_the_span_and_a_removed_quote_goes_outdated() {
     let review = env.review_with(null_watcher(200), vec![env.wt.clone()]);
     let file = env.root().join("a.rs");
     std::fs::write(&file, FILE).unwrap();
-    review
-        .create(&env.wt, file_comment("c1", "a.rs", "beta quote here", 2))
-        .await
-        .unwrap();
-    review.flush_events();
+    create(
+        &review,
+        &env.wt,
+        file_comment("c1", "a.rs", "beta quote here", 2),
+    )
+    .await;
+    review.flush_thread_events().await;
     env.events();
 
     std::fs::write(&file, format!("new\nnew\n{FILE}")).unwrap();
@@ -188,21 +222,52 @@ async fn edits_move_the_span_and_a_removed_quote_goes_outdated() {
 }
 
 #[tokio::test]
+async fn a_restored_old_card_finds_where_its_text_is_now() {
+    let env = Env::new().await;
+    let review = env.review_with(null_watcher(200), vec![env.wt.clone()]);
+    // The file is already watched, so nothing else would re-check it.
+    std::fs::write(env.root().join("a.rs"), format!("new\nnew\n{FILE}")).unwrap();
+    create(&review, &env.wt, file_comment("c1", "a.rs", "gamma", 5)).await;
+    review.flush_thread_events().await;
+    review.sync_watches(&env.wt).await;
+    review.flush_reanchor().await;
+
+    let card = serde_json::from_value(json!({"name": "main", "comments": [{
+        "id": "old", "pin": 1, "path": "a.rs", "pathKind": "repo", "surface": "file",
+        "lineStart": 2, "lineEnd": 2, "lines": {"start": 2, "end": 2},
+        "quote": "beta quote here", "text": "why?", "anchor": "anchored"
+    }]}))
+    .unwrap();
+    assert_eq!(
+        review.restore_review_card(&env.wt, card).await.unwrap(),
+        (1, 0)
+    );
+    review.flush_reanchor().await;
+    let c = row(&review, &env.wt, "old").await;
+    assert_eq!(c.current, Some(LineSpan { start: 4, end: 4 }));
+}
+
+#[tokio::test]
 async fn a_file_over_2_mb_is_cant_check_and_recovers() {
     let env = Env::new().await;
     let review = env.review_with(null_watcher(200), vec![env.wt.clone()]);
     let file = env.root().join("big.txt");
     std::fs::write(&file, FILE).unwrap();
-    review
-        .create(&env.wt, file_comment("c1", "big.txt", "delta unique", 4))
-        .await
-        .unwrap();
+    create(
+        &review,
+        &env.wt,
+        file_comment("c1", "big.txt", "delta unique", 4),
+    )
+    .await;
     std::fs::write(&file, "x".repeat(2 * 1024 * 1024 + 1)).unwrap();
     review.on_watch_event(changed(&file, &env.wt));
     review.flush_reanchor().await;
     let c = row(&review, &env.wt, "c1").await;
     assert_eq!(c.anchor, AnchorState::CantCheck);
-    assert_eq!(c.anchor_reason, Some(AnchorReason::FileTooLarge));
+    assert_eq!(
+        c.anchor_reason,
+        Some(AnchorReason::FileTooLarge.as_str().to_string())
+    );
     std::fs::write(&file, FILE).unwrap();
     review.on_watch_event(changed(&file, &env.wt));
     review.flush_reanchor().await;
@@ -217,8 +282,8 @@ async fn markdown_comments_anchor_on_rendered_text() {
     let file = env.root().join("doc.md");
     std::fs::write(&file, "# T\n\nSome **bold** words.\n").unwrap();
     let mut b = file_comment("c1", "doc.md", "Some bold words.", 3);
-    b.surface = CommentSurface::Markdown;
-    review.create(&env.wt, b).await.unwrap();
+    b["surface"] = json!("markdown");
+    create(&review, &env.wt, b).await;
     std::fs::write(&file, "# T\n\nintro\n\nSome **bold** words.\n").unwrap();
     review.on_watch_event(changed(&file, &env.wt));
     review.flush_reanchor().await;
@@ -260,23 +325,18 @@ async fn in_repo_rename_follows_the_file_for_local_and_committed_moves() {
     .to_string();
 
     let review = env.review_with(null_watcher(200), vec![env.wt.clone()]);
-    review
-        .create(
-            &env.wt,
-            file_comment("c1", "src/old.rs", "unique line number 12", 12),
-        )
-        .await
-        .unwrap();
+    create(
+        &review,
+        &env.wt,
+        file_comment("c1", "src/old.rs", "unique line number 12", 12),
+    )
+    .await;
     let mut diff = file_comment("c2", "src/other.rs", "other line number 7", 7);
-    diff.surface = CommentSurface::Diff;
-    diff.diff_scope = Some(DiffScope::Branch);
-    diff.base_sha = Some(base);
-    diff.side = Some(DiffSide::New);
-    diff.new_start = Some(7);
-    diff.new_end = Some(7);
-    diff.line_start = None;
-    diff.line_end = None;
-    review.create(&env.wt, diff).await.unwrap();
+    diff["surface"] = json!("diff");
+    diff["lines"] = Value::Null;
+    diff["diff"] = json!({"scope": "branch", "side": "new", "baseSha": base,
+        "new": {"start": 7, "end": 7}});
+    create(&review, &env.wt, diff).await;
 
     // Local: a staged `git mv` is a rename against HEAD.
     git(&root, &["mv", "src/old.rs", "src/new.rs"]);
@@ -325,13 +385,12 @@ async fn moving_a_file_back_follows_it_back() {
     git(&root, &["commit", "-qm", "base"]);
 
     let review = env.review_with(null_watcher(200), vec![env.wt.clone()]);
-    review
-        .create(
-            &env.wt,
-            file_comment("c1", "src/old.rs", "unique line number 12", 12),
-        )
-        .await
-        .unwrap();
+    create(
+        &review,
+        &env.wt,
+        file_comment("c1", "src/old.rs", "unique line number 12", 12),
+    )
+    .await;
 
     git(&root, &["mv", "src/old.rs", "src/new.rs"]);
     review.on_watch_event(changed(&root.join("src/old.rs"), &env.wt));
@@ -367,14 +426,10 @@ async fn old_side_comments_anchor_against_the_diff_and_go_outdated_when_it_is_go
 
     let review = env.review_with(null_watcher(200), vec![env.wt.clone()]);
     let mut b = file_comment("c1", "f.txt", "row 10", 10);
-    b.surface = CommentSurface::Diff;
-    b.diff_scope = Some(DiffScope::Local);
-    b.side = Some(DiffSide::Old);
-    b.old_start = Some(10);
-    b.old_end = Some(10);
-    b.line_start = None;
-    b.line_end = None;
-    review.create(&env.wt, b).await.unwrap();
+    b["surface"] = json!("diff");
+    b["lines"] = Value::Null;
+    b["diff"] = json!({"scope": "local", "side": "old", "old": {"start": 10, "end": 10}});
+    create(&review, &env.wt, b).await;
     review.on_watch_event(WatchEvent::GitStateChanged {
         worktree_id: "wt-1".into(),
     });
@@ -400,10 +455,12 @@ async fn a_git_state_change_leaves_non_diff_comments_alone() {
     let review = env.review_with(null_watcher(200), vec![env.wt.clone()]);
     let file = env.root().join("a.rs");
     std::fs::write(&file, FILE).unwrap();
-    review
-        .create(&env.wt, file_comment("c1", "a.rs", "beta quote here", 2))
-        .await
-        .unwrap();
+    create(
+        &review,
+        &env.wt,
+        file_comment("c1", "a.rs", "beta quote here", 2),
+    )
+    .await;
     std::fs::write(&file, "gone\n").unwrap(); // not announced
     review.on_watch_event(WatchEvent::GitStateChanged {
         worktree_id: "wt-1".into(),
@@ -427,9 +484,9 @@ async fn artifact_moved_and_missing_follow_the_file() {
     std::fs::write(&from, "# Plan\n\nship it today\n").unwrap();
     env.register_artifact(&env.wt, &from).await;
     let mut b = file_comment("c1", from.to_str().unwrap(), "ship it today", 3);
-    b.path_kind = PathKind::Artifact;
-    b.surface = CommentSurface::Markdown;
-    review.create(&env.wt, b).await.unwrap();
+    b["pathKind"] = json!("artifact");
+    b["surface"] = json!("markdown");
+    create(&review, &env.wt, b).await;
 
     // 03 moved the row (hash-move) and says so.
     std::fs::rename(&from, &to).unwrap();
@@ -468,8 +525,8 @@ async fn a_commented_artifact_vanishing_revalidates_it_in_the_artifacts_list() {
     std::fs::write(&file, "# n\n\nkeep this\n").unwrap();
     env.register_artifact(&env.wt, &file).await;
     let mut b = file_comment("c1", file.to_str().unwrap(), "keep this", 3);
-    b.path_kind = PathKind::Artifact;
-    review.create(&env.wt, b).await.unwrap();
+    b["pathKind"] = json!("artifact");
+    create(&review, &env.wt, b).await;
     let missing = |env: &Env| {
         let (store, wt) = (env.store.clone(), env.wt.clone());
         async move {
@@ -506,8 +563,8 @@ async fn a_lagged_artifact_stream_resyncs_through_list() {
     std::fs::write(&file, "# l\n\nlagged quote\n").unwrap();
     env.register_artifact(&env.wt, &file).await;
     let mut b = file_comment("c1", file.to_str().unwrap(), "lagged quote", 3);
-    b.path_kind = PathKind::Artifact;
-    review.create(&env.wt, b).await.unwrap();
+    b["pathKind"] = json!("artifact");
+    create(&review, &env.wt, b).await;
 
     std::fs::remove_file(&file).unwrap(); // no event reached us
     assert!(!env
@@ -540,14 +597,18 @@ async fn a_lagged_watcher_rechecks_every_scope() {
     let review = env.review_with(null_watcher(200), vec![env.wt.clone(), env.proj.clone()]);
     let file = env.root().join("a.rs");
     std::fs::write(&file, FILE).unwrap();
-    review
-        .create(&env.wt, file_comment("c1", "a.rs", "beta quote here", 2))
-        .await
-        .unwrap();
-    review
-        .create(&env.proj, file_comment("c2", "a.rs", "delta unique", 4))
-        .await
-        .unwrap();
+    create(
+        &review,
+        &env.wt,
+        file_comment("c1", "a.rs", "beta quote here", 2),
+    )
+    .await;
+    create(
+        &review,
+        &env.proj,
+        file_comment("c2", "a.rs", "delta unique", 4),
+    )
+    .await;
     std::fs::write(&file, "nothing\nhere\n").unwrap(); // events lost
     review.on_watch_lagged().await;
     assert_eq!(review.flush_reanchor().await, 2);
@@ -572,21 +633,19 @@ async fn watch_limit_marks_cant_check_and_a_free_slot_restores_it() {
     std::fs::create_dir_all(root.join("d2")).unwrap();
     std::fs::write(root.join("d1/a.rs"), FILE).unwrap();
     std::fs::write(root.join("d2/b.rs"), FILE).unwrap();
-    review
-        .create(
-            &env.wt,
-            file_comment("old", "d1/a.rs", "beta quote here", 2),
-        )
-        .await
-        .unwrap();
+    create(
+        &review,
+        &env.wt,
+        file_comment("old", "d1/a.rs", "beta quote here", 2),
+    )
+    .await;
     env.advance(60);
-    review
-        .create(
-            &env.wt,
-            file_comment("new", "d2/b.rs", "beta quote here", 2),
-        )
-        .await
-        .unwrap();
+    create(
+        &review,
+        &env.wt,
+        file_comment("new", "d2/b.rs", "beta quote here", 2),
+    )
+    .await;
     review.sync_watches(&env.wt).await;
 
     let ev = rx.recv().await.unwrap();
@@ -599,7 +658,10 @@ async fn watch_limit_marks_cant_check_and_a_free_slot_restores_it() {
     let c = row(&review, &env.wt, "old").await;
     assert_eq!(
         (c.anchor, c.anchor_reason),
-        (AnchorState::CantCheck, Some(AnchorReason::WatchLimit))
+        (
+            AnchorState::CantCheck,
+            Some(AnchorReason::WatchLimit.as_str().to_string())
+        )
     );
     assert_eq!(
         row(&review, &env.wt, "new").await.anchor,
@@ -607,7 +669,7 @@ async fn watch_limit_marks_cant_check_and_a_free_slot_restores_it() {
     );
 
     // The newer comment goes away: the slot returns, the old one is checked again.
-    review.delete("new").await.unwrap();
+    review.delete_comment_draft("new").await.unwrap();
     review.sync_watches(&env.wt).await;
     let ev = rx.recv().await.unwrap();
     assert!(matches!(ev, WatchEvent::Restored { .. }), "{ev:?}");
@@ -624,10 +686,12 @@ async fn watch_registrations_follow_the_comments() {
     let review = env.review_with(watcher.clone(), vec![env.wt.clone()]);
     let file = env.root().join("a.rs");
     std::fs::write(&file, FILE).unwrap();
-    review
-        .create(&env.wt, file_comment("c1", "a.rs", "beta quote here", 2))
-        .await
-        .unwrap();
+    create(
+        &review,
+        &env.wt,
+        file_comment("c1", "a.rs", "beta quote here", 2),
+    )
+    .await;
     review.sync_watches(&env.wt).await;
     assert_eq!(watcher.registered(&env.wt).len(), 1);
     assert_eq!(watcher.watched_dir_count(), 1);
@@ -635,7 +699,7 @@ async fn watch_registrations_follow_the_comments() {
         !watcher.watches_git_state("wt-1"),
         "no diff comment, no git watch"
     );
-    review.delete("c1").await.unwrap();
+    review.delete_comment_draft("c1").await.unwrap();
     review.sync_watches(&env.wt).await;
     assert!(watcher.registered(&env.wt).is_empty());
     assert_eq!(watcher.watched_dir_count(), 0);
@@ -646,42 +710,15 @@ async fn purge_drops_a_scope_and_missing_scopes_only() {
     let env = Env::new().await;
     // The resolver knows the worktree but not the project.
     let review = env.review_with(null_watcher(200), vec![env.wt.clone()]);
-    review
-        .create(&env.wt, file_comment("w", "a.rs", "q", 1))
-        .await
-        .unwrap();
-    review
-        .create(&env.proj, file_comment("p", "a.rs", "q", 1))
-        .await
-        .unwrap();
+    create(&review, &env.wt, file_comment("w", "a.rs", "q", 1)).await;
+    create(&review, &env.proj, file_comment("p", "a.rs", "q", 1)).await;
     assert_eq!(review.purge_missing_scopes().await, 1);
-    assert!(review
-        .list(&env.proj, None, false)
-        .await
-        .unwrap()
-        .comments
-        .is_empty());
-    assert_eq!(
-        review
-            .list(&env.wt, None, false)
-            .await
-            .unwrap()
-            .comments
-            .len(),
-        1
-    );
+    assert!(threads(&review, &env.proj).await.is_empty());
+    assert_eq!(threads(&review, &env.wt).await.len(), 1);
     review.purge_scope(&env.wt).await;
-    assert!(review
-        .list(&env.wt, None, false)
-        .await
-        .unwrap()
-        .comments
-        .is_empty());
-    assert_eq!(
-        env.store.next_comment_pin(&env.wt).await.unwrap(),
-        1,
-        "pins restart with the scope"
-    );
+    assert!(threads(&review, &env.wt).await.is_empty());
+    let meta = env.store.comment_scope_meta(&env.wt).await.unwrap();
+    assert_eq!(meta.next_number, 1, "numbers restart with the scope");
 }
 
 #[tokio::test]
@@ -691,11 +728,13 @@ async fn the_loop_purges_on_worktree_deleted_and_boot_rechecks_existing_comments
     std::fs::write(&file, FILE).unwrap();
     // Comments made by an earlier daemon run, the file edited while it was down.
     let before = env.review_with(null_watcher(200), vec![env.wt.clone()]);
-    before
-        .create(&env.wt, file_comment("c1", "a.rs", "beta quote here", 2))
-        .await
-        .unwrap();
-    before.flush_events();
+    create(
+        &before,
+        &env.wt,
+        file_comment("c1", "a.rs", "beta quote here", 2),
+    )
+    .await;
+    before.flush_thread_events().await;
     env.events();
     std::fs::write(&file, "x\ny\nz\nbeta quote here\n").unwrap();
 
@@ -703,7 +742,7 @@ async fn the_loop_purges_on_worktree_deleted_and_boot_rechecks_existing_comments
     let task = Arc::new(review.clone()).start();
     let (upserted, _) = next_changed(&mut env.rx).await;
     assert_eq!(
-        upserted[0].current,
+        row_of(&upserted[0]).current,
         Some(LineSpan { start: 4, end: 4 }),
         "boot pass re-anchored it"
     );
@@ -712,13 +751,7 @@ async fn the_loop_purges_on_worktree_deleted_and_boot_rechecks_existing_comments
         worktree_id: "wt-1".into(),
     });
     for _ in 0..50 {
-        if review
-            .list(&env.wt, None, false)
-            .await
-            .unwrap()
-            .comments
-            .is_empty()
-        {
+        if threads(&review, &env.wt).await.is_empty() {
             task.abort();
             return;
         }
@@ -734,11 +767,11 @@ async fn the_loop_purges_a_project_scope_on_project_deleted() {
     let proj = ScopeKey::project("p1");
     let review = env.review_with(null_watcher(200), vec![env.wt.clone(), proj.clone()]);
     review
-        .create(&proj, body("pc1", "notes.md", 1))
+        .create_comment_thread(&proj, body("pc1", "notes.md", 1))
         .await
         .unwrap();
     review
-        .create(&env.wt, body("wc1", "a.rs", 1))
+        .create_comment_thread(&env.wt, body("wc1", "a.rs", 1))
         .await
         .unwrap();
     let task = Arc::new(review.clone()).start();
@@ -747,21 +780,10 @@ async fn the_loop_purges_a_project_scope_on_project_deleted() {
         env.broadcaster.send(ServerEvent::ProjectDeleted {
             project_id: "p1".into(),
         });
-        if review
-            .list(&proj, None, false)
-            .await
-            .unwrap()
-            .comments
-            .is_empty()
-        {
+        if threads(&review, &proj).await.is_empty() {
             task.abort();
             assert_eq!(
-                review
-                    .list(&env.wt, None, false)
-                    .await
-                    .unwrap()
-                    .comments
-                    .len(),
+                threads(&review, &env.wt).await.len(),
                 1,
                 "only the deleted project's scope is purged"
             );
@@ -781,14 +803,18 @@ async fn real_file_watch_drives_a_debounced_batched_reanchor() {
     let task = Arc::new(review.clone()).start();
     let file = env.root().join("live.rs");
     std::fs::write(&file, FILE).unwrap();
-    review
-        .create(&env.wt, file_comment("c1", "live.rs", "beta quote here", 2))
-        .await
-        .unwrap();
-    review
-        .create(&env.wt, file_comment("c2", "live.rs", "delta unique", 4))
-        .await
-        .unwrap();
+    create(
+        &review,
+        &env.wt,
+        file_comment("c1", "live.rs", "beta quote here", 2),
+    )
+    .await;
+    create(
+        &review,
+        &env.wt,
+        file_comment("c2", "live.rs", "delta unique", 4),
+    )
+    .await;
     // The create events (250 ms coalescer) also register the watch.
     let (first, _) = next_changed(&mut env.rx).await;
     assert_eq!(first.len(), 2);
@@ -813,12 +839,12 @@ async fn real_file_watch_drives_a_debounced_batched_reanchor() {
             .await
             .expect("c1 reached line 4 within the 20s deadline")
             .expect("bus open");
-        let ServerEvent::CommentsChanged { upserted, .. } = ev else {
+        let ServerEvent::CommentThreadsChanged { upserted, .. } = ev else {
             continue;
         };
         if upserted
             .iter()
-            .any(|c| c.id == "c1" && c.current == Some(LineSpan { start: 4, end: 4 }))
+            .any(|t| t.id == "c1" && row_of(t).current == Some(LineSpan { start: 4, end: 4 }))
         {
             break upserted;
         }
@@ -827,7 +853,7 @@ async fn real_file_watch_drives_a_debounced_batched_reanchor() {
     assert!(
         upserted
             .iter()
-            .any(|c| c.id == "c2" && c.current == Some(LineSpan { start: 6, end: 6 })),
+            .any(|t| t.id == "c2" && row_of(t).current == Some(LineSpan { start: 6, end: 6 })),
         "{upserted:?}"
     );
     task.abort();
@@ -835,3 +861,37 @@ async fn real_file_watch_drives_a_debounced_batched_reanchor() {
 
 #[allow(dead_code)]
 fn _types(_: Broadcaster) {}
+
+#[tokio::test]
+async fn a_repo_rename_carries_video_and_page_threads() {
+    let env = Env::new().await;
+    let review = env.review_with(null_watcher(200), vec![env.wt.clone()]);
+    let root = env.root();
+    git_init(&root);
+    std::fs::write(root.join("v.mp4"), "video bytes").unwrap();
+    std::fs::write(root.join("p.html"), "<p>page</p>\n").unwrap();
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-qm", "init"]);
+    for (id, kind, key) in [("v", "video", "v.mp4"), ("p", "page", "p.html")] {
+        let spec = json!({"kind": kind, "key": key, "pathKind": "repo"});
+        review
+            .create_comment_thread(&env.wt, text_body(id, spec))
+            .await
+            .unwrap();
+    }
+    review.sync_watches(&env.wt).await;
+    review.flush_reanchor().await;
+
+    for (from, to) in [("v.mp4", "v2.mp4"), ("p.html", "p2.html")] {
+        git(&root, &["mv", from, to]);
+        review.on_watch_event(changed(&root.join(from), &env.wt));
+    }
+    assert_eq!(review.flush_reanchor().await, 2);
+    for (id, from, to) in [("v", "v.mp4", "v2.mp4"), ("p", "p.html", "p2.html")] {
+        let r = row(&review, &env.wt, id).await;
+        assert_eq!(
+            (r.path.as_str(), r.moved_from.as_deref(), r.anchor),
+            (to, Some(from), AnchorState::Anchored)
+        );
+    }
+}
