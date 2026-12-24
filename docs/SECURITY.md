@@ -14,9 +14,20 @@ What vibe-station does and does not protect against when several agents share on
 
 | Case | Result |
 |---|---|
-| Agent uses `vst agent create/send` normally | Spawn is clamped to the caller's level, Ask to Auto sends are refused, agents cannot answer cards or loosen levels |
+| Agent uses `vst agent create/send` normally | Spawn is clamped to the caller's level (including Vibe chats via `vibe:<vibeId>`), Ask to Auto sends are refused, agents cannot answer cards or loosen levels |
 | Agent calls the API directly without the header (for example `curl`) | Treated as a human: no clamp, no Ask-to-Auto block, can answer its own cards and loosen its own level |
 | Prompt-injected or hostile agent | Not stopped. It only needs one allowed command to reach the API |
+
+## Machine and device identity
+
+| Statement | Detail |
+|---|---|
+| Client identity is a claim | `X-VST-Client`, `?client=` and `User-Agent` only label a device; never used for auth; never logged, except `User-Agent` in the debug line for a pairing request |
+| `machineId` is public | It is on unauthenticated `/health` and is not proof of identity: a match may group addresses but must not alone send a token to a new one |
+| Names stay private | A machine name often holds a person's name: it is not on `/health`, only behind auth and in the pairing QR shown to the owner |
+| Renames are deliberate | The phone's "Name this machine" Save stays local; `PATCH /api/machine` renames for every client and is for an explicit rename only |
+
+Formats: [Authentication](AUTH.md#client-identity).
 
 ## TODO: derive the caller from the process, not the header
 

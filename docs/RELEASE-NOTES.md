@@ -36,3 +36,7 @@ a tag does not exist, the workflow falls back to GitHub's auto-generated notes (
 3. Tag and push; `release.yml` picks the file up by tag name.
 
 Template: see `.github/release-notes/v0.0.1-beta.md`.
+
+## Downgrade notes
+
+Schema migrations that make `sessions.projectId` nullable and add `vibeId`, `folders`, `spaces`, `space_members`, `layouts`, and `vibes` are forward-only. Downgrading to an older daemon binary after migration requires restoring a pre-upgrade SQLite backup if the older binary assumes `sessions.projectId NOT NULL`.

@@ -334,7 +334,7 @@ flowchart LR
     L1["SessionStart hook writes<br/>.vibe-station/agent-chat-ids/&lt;session&gt;"] --> L2["captureChatId:<br/>single read, then delete"]
   end
   subgraph opencode["opencode — CLI reports"]
-    O1["plugin event hook<br/>type === session.created<br/>writes same token file"] --> O2["captureChatId:<br/>poll 30s / 500ms"]
+    O1["v2 plugin event stream<br/>type === session.created<br/>writes same token file"] --> O2["captureChatId:<br/>token file, else launch marker in opencode.db<br/>poll 30s / 500ms"]
   end
   subgraph agy["agy — daemon infers"]
     A1["launch with per-session<br/>--log-file"] --> A2["captureChatId: poll log for<br/>'Streaming/Created conversation id'"]
@@ -346,7 +346,7 @@ flowchart LR
 |---|---|---|---|---|
 | claude | No | `SessionStart` hook → session-scoped file, single read | Not needed | `capture_chat_id`, only if unset |
 | cursor | **Yes** (`create-chat`) | N/A — known before spawn | Not needed | Not needed |
-| opencode | No | plugin `session.created` hook → session-scoped file, polled | Not needed | `capture_chat_id`, only if unset |
+| opencode | No | plugin `session.created` event → session-scoped file; else the chat in `opencode.db` whose first user message carries this session's `VSTPRMT` marker (none chosen if several chats with content match); polled. A relaunch with no stored id resumes that chat instead of starting a new one | Not needed | `capture_chat_id`, only if unset |
 | agy | No | none (no hook exists); polls per-session `--log-file` | **`refresh_chat_id_on_toggle`**, unconditional overwrite, single read | `capture_chat_id`, only if unset |
 | codex | No | `SessionStart` hook (`.codex/vibe-recorder.sh`) writes the thread id to `.vibe-station/agent-chat-ids/<sessionId>`; `capture_chat_id` / `get_restore_command` read it (per session, so two agents in one worktree never share a thread) | Not needed (ACP session id IS the native thread_id) | `capture_chat_id`, only if unset |
 | pi | No | Pre-assigned: launched with `--session-id <vst session id>` (pi creates it if missing, resumes it otherwise); `capture_chat_id` returns that id | N/A — no Rich Chat | `capture_chat_id`, only if unset |

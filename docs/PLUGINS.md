@@ -169,10 +169,26 @@ every harness — see [Current plugin methods](#current-plugin-methods).
   rather than losing its tail forever.
 - **Seal on json→tty:** leaving Rich Chat seals the watermark at the current
   end of the file (before `release()`), so turns the agent itself wrote there
-  (ACP-written entries) are never re-imported.
+  (ACP-written entries) are never re-imported. An importer may opt in with
+  `retry_failed_import_before_seal()` (opencode does): after a failed import
+  the daemon retries it first and seals nothing unless it succeeds. The owed
+  retry is stored in the session's `messages.db` (`native_import_retry`), so it
+  survives a daemon restart and Done then resume. It also holds the spans Rich
+  Chat wrote meanwhile, marked with `position_now()`;
+  `read_history_skipping()` leaves them out so those turns are not duplicated.
+  A span still open at a Terminal → Rich Chat import is first closed at the last
+  agent-turn row (`position_of()`), so it cannot swallow terminal turns.
 - **Tolerant parse + fixture:** the harness store is a vendor surface — its
   format must be parsed tolerantly (skip non-JSON lines, unknown entry/block
   types, trailing partial lines) and pinned by a real-file fixture test.
+- **opencode specifics** (`opencode_import.rs`): reads the v2 layout
+  (`session_v2` + `session_message`) and the older `message` + `part` one. An
+  unknown layout or unreadable store returns `None` from `read_history()` and
+  `current_cursor()`, so the watermark does not move. The watermark is a message
+  `time_created`. Known limits: `/new` inside the OpenCode terminal is not
+  followed (the session keeps resuming its earlier chat), and terminal turns
+  whose import failed under a daemon that did not yet hold the seal back stay
+  out of Rich Chat (OpenCode still has them).
 - **omp specifics** (`omp_import.rs`): active-branch walk from the leaf entry
   via `parentId`, sealed watermark (`id` of the settled leaf), events in file
   order per the plan's mapping table.
@@ -193,8 +209,10 @@ plugin via `compose_launch_prompt`:
 | Layer | Content |
 |---|---|
 | **L1 — base** | vst's own system prompt: available `vst` CLI surface, pre-set `VST_*` env vars, git workflow rules. |
-| **L2 — context** | Project name/path/default branch; current worktree branch + base branch/SHA; sibling sessions in the same worktree; mode-specific context. |
-| **L3 — rules** | Project rules from `<project>/AGENTS.md` or `<project>/.vibe-station/rules.md`, read at spawn time. |
+| **L2 — context** | Project name/path/default branch; current worktree branch + base branch/SHA; working folder (`dir`) when inside a subfolder; sibling sessions in the same scope; mode-specific context. |
+| **L3 — rules** | Project rules from `<scope_root>/AGENTS.md` or `<scope_root>/.vibe-station/rules.md`, plus `<cwd>/AGENTS.md` when running in a subfolder, read at spawn time. When a project has neither `icon` nor `iconPlaceholder`, top-level agents also receive a gated first-prompt paragraph asking them to set the project icon. |
+
+Vibe chats use `build_vibe_prompt` instead of the project/worktree layers: no git rules or project-icon paragraph, and includes `VIBE.md`, capped `MEMORY.md`, and topic summaries from `~/.vibe-station/vibes/<id>/`.
 
 ## Onboarding checklist
 
@@ -259,7 +277,7 @@ Keep CLI-specific behavior in the plugin. See [the boundary and Rust example](#t
 | `compose_launch_prompt(input)` | yes | Build the shell line / post-launch input |
 | `default_channel()` | yes | Default execution channel for this CLI (`json` for claude/cursor/opencode/codex/omp/grok, `tmux` for agy/pi); used when no explicit/inherited channel and no user override resolve otherwise |
 | `supports_json()` | optional (default `false`) | Whether this CLI can run the JSON (Rich Chat) channel. `true` for agy (Rich Chat speaks ACP to agy's own `agy acp` server, agy ≥ 1.6.1), for omp (speaks ACP natively via `omp acp`) and for grok (`grok agent stdio`). When false, the daemon rejects `--channel=json` on session/worktree create and the tty→json toggle with a 4xx, and the web UI hides/disables the Rich Chat affordances |
-| `setup_workspace_hooks(path)` | optional | Write hook scripts into the worktree |
+| `setup_workspace_hooks(scope_root)` | optional | Write hook scripts into the scope root (`scope_root`, not subfolder `cwd`); skip `.gitignore` writes on non-git scopes |
 | `provide_chat_id(args)` | optional | Pre-spawn: mint a chat ID (cursor) |
 | `capture_chat_id(args)` | optional | Post-ready: capture the native chat ID |
 | `get_restore_command(args)` | optional | Return resume argv or `None` for a fresh spawn |
@@ -301,6 +319,10 @@ Keep CLI-specific behavior in the plugin. See [the boundary and Rust example](#t
 | `extract_file_effects(call)` | optional (default `default_acp_effects`) | Path-bearing file effects (`Write`/`Delete`/`Move`) of a finished tool call, for artifact capture; pure, no I/O, `[]` for anything else; the default also parses a finished (completed or failed) shell (`execute`) call's `command` via `vst-agents/src/shell_effects.rs` (redirects, `tee`, `cp`/`mv`/`install`, `touch`, `dd of=`, `curl -o`, `wget -O`, literal-variable paths only, never guessed; bounded: values >4096 B unresolved; stderr/`.log` ignored; `mv` -> `Move`); override only where a fixture proves the ACP-generic default wrong, and fall back to the default for non-edit calls |
 | `version_floor()` | optional (default `None`) | Oldest CLI version vibe-station is verified against (`VersionFloor`); below-floor installs produce a doctor `Warn` only, nothing is blocked or withheld |
 | `warm_up()` | optional (default no-op) | Start a slow one-time probe that `ask_support` reads (omp's `--version`) on a background thread and return at once. The daemon calls it for every plugin at boot (`registry::warm_up_plugins`); `ask_support` itself must never wait on a subprocess |
+
+### Working directory (`cwd`) vs scope root (`scope_root`)
+
+`ResolvedContext`, `LaunchContext`, `TurnContext`, `CaptureArgs`, and `RestoreArgs` separate `scope_root` (the worktree or project root, or Vibe folder) from `cwd` (`scope_root/dir`). Spawned processes receive `VST_SCOPE_ROOT=<scope_root>` and run in `cwd` so subfolder `AGENTS.md` files are picked up, while hooks and chat-id token files live at `scope_root` (Claude uses `--settings <scope_root>/.claude/vst-hooks.json` with absolute script paths; Codex uses `hook_config_overrides(scope_root)`; OpenCode writes tokens to `VST_SCOPE_ROOT`). Transcript stores and history importers continue to key on `cwd`.
 
 ### The two session identities (ACP)
 

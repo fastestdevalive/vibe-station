@@ -108,6 +108,25 @@ Desktop                                              Mobile
 
 ---
 
+## Client identity
+
+Clients say what they are so Settings → Remote access can label them. Every value is untrusted: capped, stripped of control and bidi characters, **never used for auth and never logged** (the one exception: `User-Agent` appears in the debug line for a pairing request).
+
+| Carrier | Format |
+|---------|--------|
+| Header, structured | `X-VST-Client: kind=ios_app; name=…; model=…; os=…; version=…; clientId=…` — each value percent-encoded |
+| Header, bare (shipped mobile apps) | `X-VST-Client: ios` or `android`, plus `X-VST-Client-Version` |
+| WebSocket query (browsers can't set WS headers) | `?client=<either form>` (the whole value URL-encoded, e.g. `client=kind%3Ddesktop`) and `&clientVersion=…`; a header, when present, wins |
+
+- `kind`: `web`, `desktop`, `ios`/`ios_app`, `android`/`android_app`, `cli`; a bad `kind` ignores the explicit form. Header cap: 512 bytes; each value 64 chars; unknown keys ignored
+- With nothing explicit, the daemon guesses from `User-Agent`; a guess never replaces an explicit value
+- Recorded at pairing redeem (`/mobile-auth`, `/continue`) and on each `Browser`/`Mobile` WebSocket upgrade (updates an existing session only). The desktop app sends `client=kind=desktop` on its WebSocket only
+- **Pairing QR URL:** `…/mobile-auth?code=…&mid=<machineId>&mname=<name>&mkind=<kind>`. `mid` is always present; `mname`/`mkind` are omitted until a detection is cached or an override exists
+- The phone's "Name this machine" Save stays local; `PATCH /api/machine` renames for every client and is for an explicit rename only
+- `machineId` (also on `/health`) is public and not proof of identity: a match may group addresses but must not alone send a token to a new one
+
+---
+
 ## Session model
 
 All sessions (local QR, tunnel QR, and password — legacy) share the same store.
@@ -144,6 +163,8 @@ Requests arriving via the Cloudflare tunnel (`CF-Connecting-IP` header present) 
 | `POST /auth/local-qr` | ✅ |
 | `GET /auth/sessions` | ✅ |
 | `DELETE /auth/sessions/:nonce` | ✅ |
+| `PATCH /auth/sessions/:id` | ❌ (remote sessions may rename their own only) |
+| `PATCH /machine` | ❌ (any authenticated caller) |
 | `GET /auth/tunnel/status` | ❌ (readable by any authenticated device; **not** auth-exempt — it returns the public tunnel URL) |
 | `GET /mobile-auth` | ❌ (exempt — the auth handshake itself) |
 

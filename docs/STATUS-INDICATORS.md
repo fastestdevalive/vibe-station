@@ -130,29 +130,49 @@ otherwise `waiting_for_human`. A running drain always owns the lifecycle (reconc
   `idle -> working -> waiting_for_human` with a fresh 7-day clock (same as today's flapping).
 - No new values, colours or glyphs: the matrix below is unchanged.
 
+## "Needs you" counts
+
+Every count, badge and ordering that says "needs you" (Space and Vibe rows and rail tiles, project tiles,
+Recent, the Space, Vibe, worktree and folder dashboards) asks `sessionNeedsYou()` / `needsYou()` in
+`web-ui/src/lib/worktreeStatus.ts`: the session's status is `needs_approval` or `waiting_for_human`. Never
+test `state === "waiting_for_human"` alone: a Rich Chat agent asking for approval stays `working` with
+`pendingApprovals > 0`. Archived sessions are not counted. The daemon's `Vibe.needsYou` / `Space.needsYou`
+fields still test the state alone and are not displayed.
+
 ## The matrix
 
-Dot colour resolved by `resolveStatusClass()` — `web-ui/src/lib/statusColor.ts`.
+Colour class resolved by `resolveStatusClass()` — `web-ui/src/lib/statusColor.ts`.
+Badge resolved by `badgeFor()` — `web-ui/src/lib/statusBadge.ts`.
 Bucket resolved by `bucketForRollup()` — `web-ui/src/lib/bucketForRollup.ts`.
 
-| Lifecycle | PR | Dot | Glyph | Home bucket |
+Two presentations of the same class. **Badge** (`StatusBadge`): bottom-right of a leading icon, 2px cutout
+in the surface behind it. **Dot** (`StatusDot`): surfaces with no leading icon.
+
+| Lifecycle | PR | Badge | Dot | Home bucket |
 |---|---|---|---|---|
-| `needs_approval` *(derived: `pendingApprovals > 0` or `waiting_for_human(approval)`)* | any (`open`/`merged`/`draft`/`closed`/`none`) | 🔴 red | `!` | **Needs you** |
-| `working` | any (`open`/`merged`/`draft`/`closed`/`none`) | 🟡 yellow | `●` | **Working** |
-| `not_started` | any | neutral, dashed | `◐` | **Working** |
-| `waiting_for_human` | `open` | 🟢 green | `●` | **PR** |
-| `waiting_for_human` | `merged` | 🟣 purple | `●` | **PR** |
-| `waiting_for_human` | `draft` / `closed` / `none` / unset | 🔴 red | `!` | **Needs you** |
-| `idle` | `open` | 🟢 green | `●` | **PR** |
-| `idle` | `merged` | 🟣 purple | `●` | **PR** |
-| `idle` | `draft` / `closed` / `none` / unset | neutral | `○` | **Idle** |
-| `done` | `open` | 🟢 green | `✓` | **Finished** |
-| `done` | `merged` | 🟣 purple | `✓` | **Finished** |
-| `done` | `draft` / `closed` / `none` / unset | neutral | `✓` | **Finished** |
-| `exited` | `open` | 🟢 green | `×` | **Finished** |
-| `exited` | `merged` | 🟣 purple | `×` | **Finished** |
-| `exited` | `draft` / `closed` / `none` / unset | neutral, dimmed | `×` | **Finished** |
+| `needs_approval` *(derived: `pendingApprovals > 0` or `waiting_for_human(approval)`)* | any (`open`/`merged`/`draft`/`closed`/`none`) | 🔴 red disc `!` | 🔴 `!` | **Needs you** |
+| `working` | `open` | 🟢 green hollow spinner | 🟢 spinner | **Working** |
+| `working` | `merged` | 🟣 purple hollow spinner | 🟣 spinner | **Working** |
+| `working` | `draft` / `closed` / `none` / unset | foreground hollow spinner | foreground spinner | **Working** |
+| `not_started` | any | muted `◐` | neutral, dashed `◐` | **Working** |
+| `waiting_for_human` | `open` | 🟢 green dot | 🟢 `●` | **PR** |
+| `waiting_for_human` | `merged` | 🟣 purple disc with check | 🟣 `●` | **PR** |
+| `waiting_for_human` | `draft` / `closed` / `none` / unset | 🔴 red disc `!` | 🔴 `!` | **Needs you** |
+| `idle` | `open` | 🟢 green dot | 🟢 `●` | **PR** |
+| `idle` | `merged` | 🟣 purple disc with check | 🟣 `●` | **PR** |
+| `idle` | `draft` / `closed` / `none` / unset | nothing | nothing | **Idle** |
+| `done` | `open` | `done` tag + 🟢 green dot | 🟢 `✓` | **Finished** |
+| `done` | `merged` | `done` tag + 🟣 purple dot | 🟣 `✓` | **Finished** |
+| `done` | `draft` / `closed` / `none` / unset | `done` tag only | neutral `✓` | **Finished** |
+| `exited` | `open` | 🟢 green `×` | 🟢 `×` | **Finished** |
+| `exited` | `merged` | 🟣 purple `×` | 🟣 `×` | **Finished** |
+| `exited` | `draft` / `closed` / `none` / unset | muted `×` | neutral, dimmed `×` | **Finished** |
 | `drafting` | any | none | — | *(not shown — configured in DraftComposer)* |
+
+- Rail and other tiles (icon >= 28px) draw a 14px badge, and `!N` when more than one place needs you. Smaller icons draw 9px and never a count.
+- The `done` tag is `<DoneTag />`, placed beside the name by the row; the badge on the icon only adds the PR dot.
+- A working badge's PR tint is colour only: the class stays `working`, so precedence and bucket are unchanged.
+- Reduced motion stops the spinner (both presentations).
 
 > **`drafting`** — the agent is being configured in the DraftComposer and has not
 > started yet (Instant Draft Agent). No dot, no active status, no PR colour. It is
@@ -209,6 +229,12 @@ done.
 - **Colour and bucket deliberately disagree for `done`/`exited`** (D21): the dot keeps the PR
   colour so you can see the branch landed, but the card stays in Finished, because `done` is an
   explicit manual user action meaning "I am finished with this". Do not "fix" this to agree.
+- **Reversible `done` (`undone` and send-to-done):** `POST /sessions/:id/undone` resumes a `done`
+  session with no message (`400 not_done` otherwise), bringing it back to a live state
+  (`working` for tmux/terminal, `waiting_for_human(ready)` for Rich Chat) that the lifecycle
+  poller agrees with. Human and CLI sends (`POST /sessions/:id/chat`, `POST /sessions/:id/send`)
+  to a `done` session auto-resume it first and then deliver; scheduled messages and
+  subagent-notify wakes never auto-resume a `done` session.
 - `idle` buckets to its own **Idle** column, not Finished — an idle session is open work, not
   done. Before Phase 6 this was merged with `waiting_for_human` into one "Waiting" column, which
   read as a bug (an idle session sitting under "Waiting" with a neutral dot and no red `!`).
@@ -269,6 +295,10 @@ covers every project's branches.
 | `--pr-merged` | `#a371f7` | `#6e40c9` |
 | `--pr-draft` | `#8a8a8a` | `#737373` |
 | `--pr-closed` | `#7f7f7f` | `#737373` |
+| `--on-status` (glyph on a badge disc) | `var(--fg-primary)` | `var(--fg-inverse)` |
+
+`--status-working` no longer colours the badge or the dot spinner (both use `--fg-primary` / PR colours); it
+still colours pane and tile borders and other working accents.
 
 - Light `--fg-warning` (text colour for warnings, not a status dot) is `#92600a`.
 - Per-theme is mandatory: a single hex fails light-mode contrast (dark-theme `#22c55e` on white ≈
@@ -281,11 +311,11 @@ covers every project's branches.
 | Surface | File | Notes |
 |---|---|---|
 | Sidebar rows | `LeftSidebar.tsx` (4 `<StatusDot>` sites) | worktree rows roll up per worktree; the sidebar's session rows are both direct-session sites, hardcoded to `pr={null}` — a direct session never has a worktree to show a PR for |
-| Dashboard cards | `DashboardPanel.tsx`, `ProjectHomeTab.tsx` → `WorktreeDashboardBody.tsx` | one list on Home and on the project dashboard (no Worktrees \| Agents switch): one card per worktree and one per live direct agent, mixed in the same buckets, drawn in the order Needs you, Working, PR created, Idle, Finished (`buckets.ts`). The "Show direct agents" filter (checked by default, daemon-owned in the shared dashboard layout) is one flag for all of Home (`hideDirectAgentsOnHome`) and a separate flag per project dashboard (`hiddenDirectAgentProjects`); neither screen reads or writes the other's, and unchecked it drops every direct card from that screen. Direct cards wait for the layout doc (no flash), the checkbox is disabled offline and hidden when the daemon has no layout pref |
-| Direct-agent card | `DirectAgentCard.tsx` → `DirectAgentCardView.tsx` (the `.acard` card: harness icon + stretched name link, then `direct` tag, account initials, status dot and time on the right, no chevron; project name on line two on Home only) | `StatusDot` before the time, state via `sessionStates[id] ?? session.state`, PR always `null`. Bucket = `bucketForRollup(worktreeRolledUpStatus([agent]), null)`. The footer band is its own last tool call (Rich Chat only) and is informational: it never affects colour or bucket. While the agent needs approval the band reads "Needs approval" (plus the first request's preview in Rich Chat) on any channel |
+| Dashboard cards | `DashboardPanel.tsx`, `ProjectDashboard.tsx` (phones: `ProjectHomeTab.tsx`) → `WorktreeDashboardBody.tsx` | one list on Home and on the project dashboard (no Worktrees \| Agents switch): one card per worktree and one per live direct agent, mixed in the same buckets, drawn in the order Needs you, Working, PR created, Idle, Finished (`buckets.ts`). The project dashboard's "By type" groups the same cards as Direct agents and Worktrees instead (`groupBy`), with the same "Show finished" filter. The "Show direct agents" filter (checked by default, daemon-owned in the shared dashboard layout) is one flag for all of Home (`hideDirectAgentsOnHome`) and a separate flag per project dashboard (`hiddenDirectAgentProjects`); neither screen reads or writes the other's, and unchecked it drops every direct card from that screen. Direct cards wait for the layout doc (no flash), the checkbox is disabled offline and hidden when the daemon has no layout pref |
+| Direct-agent card | `DirectAgentCard.tsx` → `DirectAgentCardView.tsx` (the `.acard` card: harness icon + stretched name link, then `direct` tag, `done` tag, account initials and time on the right, status badge on the harness icon, no chevron; project name on line two on Home only) | `StatusBadge` on the harness icon (`SessionHarnessIcon`, the session's harness, in a terminal frame unless it is Rich Chat), state via `sessionStates[id] ?? session.state`, PR always `null`. Bucket = `bucketForRollup(worktreeRolledUpStatus([agent]), null)`. The footer band is its own last tool call (Rich Chat only) and is informational: it never affects colour or bucket. While the agent needs approval the band reads "Needs approval" (plus the first request's preview in Rich Chat) on any channel |
 | Dashboard worktree cards | `WorktreeDashboardBody.tsx`, `WorktreeCard.tsx`, model in `lib/worktreeCards.ts` | One card per worktree; the project name line shows on Home only. Bucket = `bucketForRollup(worktreeRolledUpStatus(filtered agents), worktreePrStatus(...))`, so the same precedence as everywhere else (done/exited -> finished, needs approval -> needs-you, working/spawning -> working, open/merged PR -> pr, then waiting_for_human -> needs-you, idle). Agents are filtered in this order: archived -> superseded -> drafts -> terminals -> hidden projects (then the project filter); a worktree with no agent left produces no card. There are no project cards |
-| Worktree card agent rows | `WorktreeCard.tsx` | One row per agent (3 shown, then "N more agents"): `StatusDot` with `pr = null`, i.e. lifecycle only; the card's PR rides on the footer chip, never on a row dot. A row is status dot, harness icon, name, account initials (hidden for a healthy system login), time; no status or activity word is drawn. The word (Needs approval when the agent needs approval, else last tool for a working Rich Chat agent, else Needs you / Idle / Starting / Done / Exited) appears only in the row tooltip; a needs-approval row also draws a shield before the time. Rows are ordered needs-you, working, then newest; the order never affects colour or bucket |
-| Dashboard card head dot | `WorktreeCard.tsx` (`<StatusDot status={card.rolled} pr={card.pr} />`) | Always drawn on the right of the card's top line (before the time and chevron), collapsed or expanded. Same components on the Dashboard and the project screen. `card.rolled` = `worktreeRolledUpStatus(filtered agents, sessionStates)` (live state first) and `card.pr` = `worktreePrStatus(...)` (isMain, branch-guarded), resolved through `resolveStatusClass` with the usual precedence (needs approval beats `working`, `working` beats PR, PR beats `waiting_for_human`). An expanded card's agent rows still carry lifecycle only |
+| Worktree card agent rows | `WorktreeCard.tsx` | One row per agent (3 shown, then "N more agents"): `StatusDot` with `pr = null`, i.e. lifecycle only; the card's PR rides on the footer chip, never on a row dot. A row is harness icon with status badge, name, `done` tag, account initials (hidden for a healthy system login), time; no status or activity word is drawn. The word (Needs approval when the agent needs approval, else last tool for a working Rich Chat agent, else Needs you / Idle / Starting / Done / Exited) appears only in the row tooltip; a needs-approval row also draws a shield before the time. Rows are ordered needs-you, working, then newest; the order never affects colour or bucket |
+| Dashboard card head badge | `WorktreeCard.tsx` (`<StatusBadge status={card.rolled} pr={card.pr}>` on the worktree icon) | On the card's leading worktree icon (kept visible on narrow cards while it has a badge), `done` tag after the title, collapsed or expanded. Same components on the Dashboard and the project screen. `card.rolled` = `worktreeRolledUpStatus(filtered agents, sessionStates)` (live state first) and `card.pr` = `worktreePrStatus(...)` (isMain, branch-guarded), resolved through `resolveStatusClass` with the usual precedence (needs approval beats `working`, `working` beats PR, PR beats `waiting_for_human`). An expanded card's agent rows still carry lifecycle only |
 | Canvas tile border | `WorkspaceCanvas.tsx` | gated on the `showAgentStatusBorders` setting (default off; Settings > Appearance); per-session (`sessionStatus(session.state)` + a per-tile branch-guarded `session.pr`), not rolled up |
 | Agent pane border | `AgentPaneSlot.tsx` | single session, so no rollup |
 | VCS panel PR pill | `workspace.css` `.vcs-pr--*` | must use the same `--pr-*` tokens |
@@ -375,13 +405,14 @@ a pane that died before the option was set, plain terminals) is still `exited` w
     is appended to `title` and `aria-label` **only when the resolved class is `working`** (a PR
     colour can mask `waiting_for_human`, so waiting agents are never named on a PR dot). Sidebar
     worktree + pinned rows and the collapsed rail's flyout rows pass it. Desktop only (a `title`).
-  - **"N working below" badge** in `SubagentRow`, next to a direct child whose subtree has working
-    agents (`workingDescendants()`): same filter and scope as the dot (agents, `excludeSuperseded`
-    semantics, same worktree / same project for direct sessions, `sessionStates[id] ?? state`,
-    archived agents counted because the rollup counts them), reset chains followed like
-    `ancestorIds` (one shared `predecessorChain` walk), cycle-guarded, at any depth (no cap — the
-    dot has none either). It is a separate button that opens the most recently active working
-    descendant; the child's own dot still shows the child's own lifecycle. This is the phone
+  - **"N working below" text** in `SubagentRow`, on a direct child (its chip shows "· N working" with that
+    title; its row in the subagent list, `KidRow`, spells it out)
+    whose subtree has working agents (`workingDescendants()`): same filter and scope as the dot
+    (agents, `excludeSuperseded` semantics, same worktree / same project for direct sessions,
+    `sessionStates[id] ?? state`, archived agents counted because the rollup counts them), reset
+    chains followed like `ancestorIds` (one shared `predecessorChain` walk), cycle-guarded, at any
+    depth (no cap — the dot has none either). It is plain text, and the chip or row still opens the child
+    itself; the child's own dot still shows the child's own lifecycle. This is the phone
     affordance.
 
 ## Testing without a daemon
@@ -461,6 +492,15 @@ A PR that changes behaviour without changing the matrix should be sent back.
 - **`draft` and `closed` are informational only** — they never drive colour or bucket.
 - **No bare hexes.** Status colours are per-theme tokens in `tokens.css`; a single hex fails
   light-mode contrast. Non-colour cues (`spawning` dashed, `exited` dimmed) must survive recolours.
+
+### Unread indicator
+
+- **Rule:** `Boolean(lastTurnEndedAt && (!lastViewedAt || lastTurnEndedAt > lastViewedAt))`
+  (heavier title weight, same on phone and web — never a status colour or dot).
+- **Writers:** `lastTurnEndedAt` is written only by `vst-activity::ActivitySink::turn_ended` (bypasses the
+  5 s activity throttle). **Failed Rich Chat turns also stamp `lastTurnEndedAt`**, because a failed turn
+  needs a look and unread is the right signal. `lastViewedAt` is advanced monotonically only by
+  `POST /api/sessions/:id/viewed` (`session:viewed`).
 - **Testing:** Ctrl+Shift+D opens the dev state simulator, which drives both axes with no daemon.
   Prefer it over injecting SQLite rows — a container restart kills tmux, the lifecycle poller
   then marks every session `exited`, and `exited` is terminal, so injected states never recover.
