@@ -193,7 +193,7 @@ describe("mock api contract", () => {
     expect((await api.getOrderedList("pinned-all")).itemIds).toEqual(["wt-3", "wt-2", "wt-1"]);
   });
 
-  it("2.T5c session pin: direct agents enter the list (chain head id), worktree sessions do not", async () => {
+  it("2.T5c session pin: direct and worktree agents enter the list (chain head id)", async () => {
     const api = createMockApi();
     const direct = await api.createDirectSession({
       target: "direct",
@@ -204,9 +204,9 @@ describe("mock api contract", () => {
     await api.pinSession(direct.id, true);
     expect((await api.getOrderedList("pinned-all")).itemIds).toEqual([direct.id]);
     await api.pinSession("sess-main", true); // inside wt-1
-    expect((await api.getOrderedList("pinned-all")).itemIds).toEqual([direct.id]);
+    expect((await api.getOrderedList("pinned-all")).itemIds).toEqual(["sess-main", direct.id]);
     await api.pinSession(direct.id, false);
-    expect((await api.getOrderedList("pinned-all")).itemIds).toEqual([]);
+    expect((await api.getOrderedList("pinned-all")).itemIds).toEqual(["sess-main"]);
   });
 
   it("2.T5d legacy mode: 400 invalid scope key for projects, pin leaves the list untouched", async () => {

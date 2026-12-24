@@ -1,29 +1,21 @@
 import { useEffect } from "react";
 import { useEventTargets } from "@/context/DemoEnv";
 import { useWorkspaceStore } from "@/hooks/useStore";
+import { showFilesTool } from "@/lib/toolsPaneView";
 import { getActiveDiffView } from "@/preview/diffViewRegistry";
+import { registerFallbackCommand, runCommand, type CommandId } from "@/lib/commands";
+import { matchShortcut } from "@/lib/shortcuts";
+import { diffTab, type TabDescriptor } from "@/lib/baseLayout";
+import { focusedContentTab, openContent } from "@/lib/openContent";
 
 /**
- * ⌘/Ctrl+Shift+F → Search tool tab; ⌘/Ctrl+Shift+Z → terminal dock;
- * ⌘/Ctrl+P quick-open files; ⌘/Ctrl+\ or ⌘/Ctrl+B → toggle tool pane;
- * ⌘/Ctrl+Shift+G → new agent in current worktree;
- * ⌘/Ctrl+Shift+M → new worktree in the current project;
- * Alt+N → new agent in the current worktree;
- * Alt+Shift+N → new worktree in the current project;
- * ⌘/Ctrl+E → toggle file tree;
- * ⌘/Ctrl+/ → toggle tool split orientation;
+ * The app's one key handler. Chords come from `lib/shortcuts.ts` and run through `lib/commands.ts`; the
+ * behaviours defined here are fallbacks that a component's `registerCommand` replaces. A command nothing
+ * registered is a no-op and the key is left alone. The diff-view chords (Alt+D / Alt+Shift+D / Alt+H) stay
+ * local.
  *
- * The new-agent/new-worktree shortcuts deliberately use bare Alt (no ⌘/Ctrl)
- * combos, not Ctrl+N/Ctrl+Shift+N — those are reserved by the OS/browser
- * chrome (new window, new incognito window) and can't be `preventDefault()`-ed
- * from a page.
- *
- * `canvasMode`: in workspace-canvas mode the terminal dock's visibility flag
- * no longer means anything (every terminal is its own tile, forced-visible —
- * see Workspace.tsx's `<WorkspaceCanvas>` props) and its TopBar button is
- * disabled to match, so ⌘⇧Z is made a no-op there too — a disabled button
- * with a live shortcut behind it would silently flip a flag the UI shows as
- * inert, surprising the user when they later leave canvas mode.
+ * `canvasMode`: the terminal dock flag means nothing on the workspace canvas, and new-agent has its own
+ * entry there, so both fallbacks are off.
  */
 export function useWorkspaceKeyboardShortcuts(
   setQuickOpen: (v: boolean | ((p: boolean) => boolean)) => void,
@@ -36,11 +28,20 @@ export function useWorkspaceKeyboardShortcuts(
   useEffect(() => {
     if (!enabled) return;
 
-    const setToolPanelTab = useWorkspaceStore.getState().setToolPanelTab;
-    const toggleTerminalDock = useWorkspaceStore.getState().toggleTerminalDock;
-    const toggleToolPanel = useWorkspaceStore.getState().toggleToolPanel;
-    const toggleFileTree = useWorkspaceStore.getState().toggleFileTree;
-    const toggleToolSplitOrientation = useWorkspaceStore.getState().toggleToolSplitOrientation;
+    const store = useWorkspaceStore.getState;
+    const offs = [
+      registerFallbackCommand("quickOpen", { run: () => setQuickOpen((open) => !open) }),
+      registerFallbackCommand("searchInFiles", { run: openSearch }),
+      registerFallbackCommand("toggleTerminal", { run: () => store().toggleTerminalDock(), enabled: !canvasMode }),
+      registerFallbackCommand("hidePanel", { run: () => store().toggleLeftSidebarCollapsed() }),
+      registerFallbackCommand("toggleTools", { run: () => store().toggleToolPanel() }),
+      registerFallbackCommand("toggleFileTree", { run: toggleFiles }),
+      registerFallbackCommand("toggleToolSplit", { run: () => store().toggleToolSplitOrientation() }),
+      ...(onNewAgent
+        ? [registerFallbackCommand("newAgent", { run: onNewAgent, enabled: !canvasMode })]
+        : []),
+      ...(onNewWorktree ? [registerFallbackCommand("newWorktree", { run: onNewWorktree })] : []),
+    ];
 
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
@@ -48,173 +49,99 @@ export function useWorkspaceKeyboardShortcuts(
         t &&
         (t.tagName === "INPUT" ||
           // Exclude xterm's hidden helper textarea — it is the keyboard target
-          // whenever the terminal has focus, but UI shortcuts (Ctrl+B, Ctrl+Shift+Z,
-          // etc.) must still fire from the terminal. The xterm customKeyEventHandler
-          // in TerminalPane.tsx handles which keys xterm forwards to the PTY vs.
-          // lets through; this guard must not re-block them at the app level.
+          // whenever the terminal has focus, but UI shortcuts must still fire
+          // from the terminal. TerminalPane's customKeyEventHandler decides
+          // which keys reach the PTY (`isAppChord`).
           (t.tagName === "TEXTAREA" && !t.classList.contains("xterm-helper-textarea")) ||
           t.tagName === "SELECT" ||
           t.isContentEditable);
 
-      const mod = e.metaKey || e.ctrlKey;
-
-      // Alt+N / Alt+Shift+N — independent of ⌘/Ctrl, and of the `mod` gate
-      // below. `e.code` (physical key), not `e.key`: Option+N is a dead key
-      // on the US Mac layout ("Dead"/"˜" instead of "n") — `code` stays
-      // layout-independent so this still fires there.
-      if (e.altKey && !e.metaKey && !e.ctrlKey && e.code === "KeyN") {
-        if (inEditable) return;
-        if (e.shiftKey) {
-          if (onNewWorktree) {
-            e.preventDefault();
-            onNewWorktree();
-          }
-        } else if (onNewAgent && !canvasMode) {
-          // In canvas mode every worktree already exposes an equivalent "New
-          // agent" entry in the Add-tile picker, which also places the
-          // created session as a tile — this global shortcut has no canvas to
-          // place into, so defer to that instead of creating an orphaned session.
-          e.preventDefault();
-          onNewAgent();
-        }
-        return;
-      }
-
-      // Alt+D / Alt+Shift+D / Alt+H — diff-view-shortcuts: jump to the active
-      // file's diff, toggle inline/side-by-side layout, collapse/expand one
-      // hunk. Same placement/shape as the Alt+N block above (independent of
-      // ⌘/Ctrl and of the `mod` gate below, its own `inEditable` check,
-      // `e.code` for layout-independence) — bare-Alt combos are deliberately
-      // let through even from terminal focus (PRD Resolved Q3).
+      // Alt+D / Alt+Shift+D / Alt+H — jump to the active file's diff, toggle
+      // inline/side-by-side, collapse/expand one hunk. Let through from a
+      // terminal; `e.code` for layout-independence.
       if (e.altKey && !e.metaKey && !e.ctrlKey && (e.code === "KeyD" || e.code === "KeyH")) {
         if (inEditable) return;
-        if (e.code === "KeyH") {
-          e.preventDefault();
-          getActiveDiffView()?.toggleHunkAtFocus();
-        } else if (e.shiftKey) {
-          e.preventDefault();
-          getActiveDiffView()?.toggleLayout();
-        } else {
-          e.preventDefault();
-          const state = useWorkspaceStore.getState();
-          const { activeFilePath } = state;
-          // Resolved context id (worktree id or direct-session project id) —
-          // same `activeWorktreeId ?? activeDirectContextId` pattern as the
-          // Mod+Shift+F search shortcut below, so this also works for a
-          // direct/project-scoped session (a bare `activeWorktreeId` is null
-          // there). `diffScopeByWorktree` is keyed generically by whichever
-          // of the two `FilePreviewPane`'s own `worktreeId` prop resolves to.
-          const key = state.activeWorktreeId ?? state.activeDirectContextId;
-          if (key && activeFilePath) {
-            state.setDiffScopeForWorktree(key, "local");
-            setToolPanelTab("files");
-          }
-        }
-        return;
-      }
-
-      if (!mod) return;
-
-      if (!e.shiftKey && !e.altKey && e.key.toLowerCase() === "p") {
         e.preventDefault();
-        setQuickOpen((open) => !open);
+        if (e.code === "KeyH") getActiveDiffView()?.toggleHunkAtFocus();
+        else if (e.shiftKey) getActiveDiffView()?.toggleLayout();
+        else jumpToDiff();
         return;
       }
 
-      if (inEditable) return;
-
-      // ⌘/Ctrl+E — toggle file tree (VS Code-style). Same placement as Ctrl+P:
-      // handled before the `inEditable` guard so it fires even from the terminal
-      // (the xterm passthrough in TerminalPane.tsx lets Ctrl+E through to us).
-      // Context-aware: on the VCS tab it toggles the commit dock (its
-      // visibility is `vcsSidebarVisibleByWorktree`, NOT the Files
-      // `fileTreeVisible` flag) instead of silently flipping a hidden,
-      // irrelevant Files flag. The dock is always there on the VCS tab, so
-      // this works with no commit open as well.
-      if (!e.shiftKey && !e.altKey && e.key.toLowerCase() === "e") {
-        e.preventDefault();
-        const state = useWorkspaceStore.getState();
-        const key = state.activeWorktreeId ?? state.activeDirectContextId;
-        const tab = key ? (state.layoutByWorktree[key]?.toolPanelTab ?? "files") : "files";
-        if (tab === "vcs" && key) {
-          const visible = state.vcsSidebarVisibleByWorktree[key] ?? true;
-          state.setVcsSidebarVisible(key, !visible);
-        } else {
-          toggleFileTree();
-        }
+      const id = matchShortcut(e);
+      if (!id) return;
+      if (inEditable && !FROM_EDITABLE.has(id)) return;
+      // Behind an open dialog or menu there is no layout to act on.
+      if (
+        (SPACE_COMMANDS.has(id) || (inEditable && LAYOUT_COMMANDS.has(id))) &&
+        document.querySelector('[role="dialog"], [role="menu"]')
+      ) {
         return;
       }
-
-      // ⌘/Ctrl+\ — toggle tool pane (layout-agnostic: `e.key === "\\"` matches
-      // the backslash on US and similar layouts; Ctrl+Shift+\ produces
-      // `e.key === "|"` so this never conflicts).
-      if (!e.shiftKey && e.key === "\\") {
-        e.preventDefault();
-        toggleToolPanel();
-        return;
-      }
-
-      // ⌘/Ctrl+B — toggle tool pane (VS Code-style sidebar shortcut).
-      if (!e.shiftKey && e.key.toLowerCase() === "b") {
-        e.preventDefault();
-        toggleToolPanel();
-        return;
-      }
-
-      // ⌘/Ctrl+/ — toggle tool split orientation (no args; falls back to the
-      // current `toolSplitOrientation` from state). Guarded against the Shift
-      // modifier so Ctrl+Shift+/ (i.e. `?` with Ctrl) is not misread here.
-      if (!e.shiftKey && !e.altKey && e.key === "/") {
-        e.preventDefault();
-        toggleToolSplitOrientation();
-        return;
-      }
-
-      if (e.shiftKey) {
-        const k = e.key.length === 1 ? e.key.toUpperCase() : e.key;
-        if (k === "F") {
-          // ⌘/Ctrl+Shift+F — Files tab + rail search mode (Phase 3.7). Search is
-          // no longer a separate tool tab; repoint to the Files tab's rail.
-          // Keyed by the same resolved context id as FilesPanel's read
-          // (activeWorktreeId ?? activeDirectContextId, B5) so it works for
-          // direct sessions too; focuses the query input via a store request
-          // (B4c — always-mounting removed the remount+autoFocus combo the
-          // shortcut relied on today).
-          e.preventDefault();
-          const state = useWorkspaceStore.getState();
-          const key = state.activeWorktreeId ?? state.activeDirectContextId;
-          if (key) {
-            setToolPanelTab("files");
-            // B3: the search body lives inside the shell's left pane, which is
-            // unmounted when the file tree is collapsed — so switching to search
-            // mode must first make the tree pane visible, or the input we're about
-            // to focus won't be mounted.
-            if (!state.fileTreeVisible) state.toggleFileTree();
-            state.setFilesLeftPaneMode(key, "search");
-            state.requestSearchFocus(key);
-          }
-        } else if (k === "Z") {
-          e.preventDefault();
-          if (!canvasMode) toggleTerminalDock();
-        } else if (e.code === "KeyG") {
-          // ⌘/Ctrl+Shift+G — new agent in current worktree (replaces the
-          // original Ctrl+Shift+A which Chrome on Windows captures for its
-          // tab search UI before the page can preventDefault()).
-          if (onNewAgent && !canvasMode) {
-            e.preventDefault();
-            onNewAgent();
-          }
-        } else if (e.code === "KeyM") {
-          // ⌘/Ctrl+Shift+M — new worktree in the current project.
-          if (onNewWorktree) {
-            e.preventDefault();
-            onNewWorktree();
-          }
-        }
-      }
+      if (runCommand(id)) e.preventDefault();
     };
 
-    win.addEventListener("keydown", onKey);
-    return () => win.removeEventListener("keydown", onKey);
-  }, [setQuickOpen, enabled, canvasMode, onNewWorktree, onNewAgent]);
+    const target = win;
+    target.addEventListener("keydown", onKey);
+    return () => {
+      target.removeEventListener("keydown", onKey);
+      for (const off of offs) off();
+    };
+  }, [win, setQuickOpen, enabled, canvasMode, onNewWorktree, onNewAgent]);
+}
+
+/** Commands that also fire while typing (composer, inputs). */
+const LAYOUT_COMMANDS = new Set<CommandId>([
+  "splitRight",
+  "splitDown",
+  "toggleTerminal",
+  "toggleTools",
+  "searchInFiles",
+]);
+const FROM_EDITABLE = new Set<CommandId>(["quickOpen", "commandPalette", "saveSpace", "addToSpace", ...LAYOUT_COMMANDS]);
+const SPACE_COMMANDS = new Set<CommandId>(["saveSpace", "addToSpace"]);
+
+/** The context the tools pane follows: a worktree id, or a direct session's project id. */
+function toolContext(): string | null {
+  const s = useWorkspaceStore.getState();
+  return s.activeWorktreeId ?? s.activeDirectContextId;
+}
+
+/** Files tab in search mode, tree shown, query input focused. */
+function openSearch(): void {
+  const state = useWorkspaceStore.getState();
+  const key = toolContext();
+  if (!key) return;
+  state.setToolPanelTab("files");
+  // The search body lives in the tree pane, which is unmounted while collapsed.
+  if (!state.fileTreeVisible) state.toggleFileTree();
+  state.setFilesLeftPaneMode(key, "search");
+  state.requestSearchFocus(key);
+}
+
+/** On the VCS tab the chord toggles the commit dock; elsewhere the file tree. */
+function toggleFiles(): void {
+  const state = useWorkspaceStore.getState();
+  const key = toolContext();
+  if (key && state.layoutByWorktree[key]?.toolPanelTab === "vcs") {
+    state.setVcsSidebarVisible(key, !(state.vcsSidebarVisibleByWorktree[key] ?? true));
+  } else {
+    state.toggleFileTree();
+  }
+}
+
+function jumpToDiff(): void {
+  // Splits: the file is a tab, so its diff is one too.
+  const tab = focusedContentTab();
+  if (tab?.kind === "file") {
+    const { checkout, path } = tab as Extract<TabDescriptor, { kind: "file" }>;
+    openContent(diffTab(checkout, path), { pin: false });
+    return;
+  }
+  const state = useWorkspaceStore.getState();
+  const key = toolContext();
+  if (key && state.activeFilePath) {
+    state.setDiffScopeForWorktree(key, "local");
+    showFilesTool();
+  }
 }

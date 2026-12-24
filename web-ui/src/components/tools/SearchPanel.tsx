@@ -7,6 +7,7 @@ import { ApiError } from "@/api/errors";
 import { useWorkspaceStore } from "@/hooks/useStore";
 import { useRovingListNav, type RovingRow } from "@/hooks/useRovingListNav";
 import { ModeHeaderActionsHost } from "@/components/layout/TopActionsSlot";
+import { useFolderScope } from "@/components/tools/folderScope";
 
 interface SearchPanelProps {
   api: ApiInstance;
@@ -142,6 +143,9 @@ export function SearchPanel({ api, worktreeId, scope = "worktree" }: SearchPanel
     };
   }, []);
 
+  const folder = useFolderScope(worktreeId);
+  const searchDir = folder?.scoped ? folder.dir : "";
+
   const performSearch = useCallback(
     async (q: string) => {
       if (!worktreeId || !q.trim()) {
@@ -170,6 +174,7 @@ export function SearchPanel({ api, worktreeId, scope = "worktree" }: SearchPanel
             re: regexCheck || undefined,
             word: wordCheck || undefined,
             glob: globField || undefined,
+            ...(searchDir ? { dir: searchDir } : {}),
           },
           controller.signal,
           scope,
@@ -178,6 +183,8 @@ export function SearchPanel({ api, worktreeId, scope = "worktree" }: SearchPanel
         // newer keystroke, and not orphaned by an unmount) may touch state —
         // an aborted request's promise can still resolve/reject afterward.
         if (abortControllerRef.current !== controller || !isMountedRef.current) return;
+        // Scoped results come back relative to the folder; every open and peek below needs checkout paths.
+        if (searchDir) result.files = result.files.map((f) => ({ ...f, path: `${searchDir}/${f.path}` }));
         setResults(result);
         // Reset to all-expanded for this new result set (S3 — a fresh query
         // always resets to all-expanded; collapse is not preserved across
@@ -212,7 +219,7 @@ export function SearchPanel({ api, worktreeId, scope = "worktree" }: SearchPanel
         }
       }
     },
-    [api, worktreeId, scope, caseCheck, regexCheck, wordCheck, globField],
+    [api, worktreeId, scope, caseCheck, regexCheck, wordCheck, globField, searchDir],
   );
 
   useEffect(() => {
@@ -444,7 +451,7 @@ export function SearchPanel({ api, worktreeId, scope = "worktree" }: SearchPanel
         <input
           type="text"
           className="search-panel__input"
-          placeholder="Search content..."
+          placeholder={searchDir ? `Search /${searchDir}` : "Search content..."}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           aria-label="Search query"

@@ -6,14 +6,17 @@ import { LoginScreen } from "./components/auth/LoginScreen";
 import { DaemonUnreachable } from "./components/auth/DaemonUnreachable";
 import { TopBar } from "./components/layout/TopBar";
 import { useAuth } from "./hooks/useAuth";
+import { startThemeSync } from "./hooks/useTheme";
 import { DevStatePanel } from "./components/dev/DevStatePanel";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { api } from "./api";
+import { useWorkspaceStore } from "./hooks/useStore";
 import { useOpenFilesChanged } from "./hooks/usePendingFileOpens";
 import { useOobeGate } from "./hooks/useOobeGate";
 import { OobeFlow } from "./components/oobe/OobeFlow";
 import { setLinkNavigator } from "./lib/links/linkNavigator";
 import { LinkNoticeHost } from "./components/links/LinkNoticeHost";
+import { ToastHost } from "./components/ui/ToastHost";
 
 /**
  * Pure decision for the `navigate` WS handler — extracted so the cold-start
@@ -32,14 +35,38 @@ import { LinkNoticeHost } from "./components/links/LinkNoticeHost";
  */
 export type NavigateAction = "spawn" | "navigate" | "none";
 
+export function buildNavigatePath(target: {
+  projectId?: string;
+  worktreeId?: string;
+  dir?: string;
+  spaceId?: string;
+}): string | null {
+  if (target.spaceId) {
+    return `/spaces/${encodeURIComponent(target.spaceId)}`;
+  }
+  const dirSuffix = target.dir ? `?dir=${encodeURIComponent(target.dir)}` : "";
+  if (target.worktreeId) {
+    return `/worktree/${target.worktreeId}${dirSuffix}`;
+  }
+  if (target.projectId) {
+    return `/project/${target.projectId}${dirSuffix}`;
+  }
+  return null;
+}
+
 export function resolveNavigateAction(opts: {
-  projectId: string;
+  projectId?: string;
   newWindow: boolean;
   isTauri: boolean;
   label: string | undefined;
+  /** The user's "`vst <path>` opens in" setting. */
+  openTarget?: "new" | "this";
 }): NavigateAction {
   if (!opts.isTauri) return "navigate";
-  if (opts.label === "main") return opts.newWindow ? "spawn" : "navigate";
+  if (opts.label === "main") return opts.newWindow && opts.openTarget !== "this" ? "spawn" : "navigate";
+  if (opts.projectId && opts.label === `project-${opts.projectId}` && opts.newWindow) {
+    return "navigate";
+  }
   return "none";
 }
 
@@ -55,6 +82,12 @@ function AppShell() {
     return () => setLinkNavigator(null);
   }, [navigate]);
 
+  // The saved theme applies on every page, not only once a `useTheme` consumer mounts. After sign-in only: a
+  // pre-login `GET /settings` fails and the boot does not retry. Not the hook, so a theme change re-renders no shell.
+  useEffect(() => {
+    if (authed) startThemeSync();
+  }, [authed]);
+
   // Always-mounted durable open-files sync (Phase 7, Fix E): the
   // `openFiles:changed` WS subscription must run unconditionally (not only
   // while the Files tool panel is mounted), or a CLI-driven open/close made
@@ -69,16 +102,36 @@ function AppShell() {
     api.startConnection();
   }, []);
 
-  // `?openProject=<id>` entry point (Decision 6): a newly-spawned window
-  // (Phase 5) loads index.html?openProject=<id>; on mount this routes it to
-  // that project's own view without coupling window creation to the router's
-  // history API directly.
+  // `?openProject=<id>[&worktreeId=<wid>][&dir=<dir>]` or `?openSpace=<id>` entry
+  // point: a newly-spawned window loads with these query params and routes on
+  // mount without coupling window creation to the router's history API directly.
   useEffect(() => {
-    const openProject = new URLSearchParams(location.search).get("openProject");
-    if (openProject) {
-      navigate(`/project/${openProject}`, { replace: true });
+    const params = new URLSearchParams(location.search);
+    const openSpace = params.get("openSpace") ?? undefined;
+    const openProject = params.get("openProject") ?? undefined;
+    const worktreeId = params.get("worktreeId") ?? undefined;
+    const dir = params.get("dir") ?? undefined;
+    const path = buildNavigatePath({
+      projectId: openProject,
+      worktreeId,
+      dir,
+      spaceId: openSpace,
+    });
+    if (path) {
+      navigate(path, { replace: true });
     }
   }, []);
+
+  // "Open in new window" for a project whose window already exists: the desktop shell focuses that window and
+  // hands the target to it alone (`focus_or_spawn_window` in desktop/src-tauri/src/main.rs).
+  useEffect(() => {
+    const onOpenTarget = (e: Event) => {
+      const path = buildNavigatePath((e as CustomEvent<Parameters<typeof buildNavigatePath>[0]>).detail);
+      if (path && path !== window.location.pathname + window.location.search) navigate(path);
+    };
+    window.addEventListener("vst:open-target", onOpenTarget);
+    return () => window.removeEventListener("vst:open-target", onOpenTarget);
+  }, [navigate]);
 
   // Handle `navigate` WS events emitted by POST /open (vst open <path>).
   // Phase 1 (item 1.13): a plain browser tab (no __TAURI_INTERNALS__) lands on
@@ -102,6 +155,8 @@ function AppShell() {
   useEffect(() => {
     return api.on("navigate", (ev) => {
       if (ev.type !== "navigate") return;
+      const path = buildNavigatePath(ev);
+      if (!path) return;
       const tauri = (
         window as unknown as {
           __TAURI_INTERNALS__?: {
@@ -110,7 +165,7 @@ function AppShell() {
         }
       ).__TAURI_INTERNALS__;
       if (!tauri) {
-        navigate(`/project/${ev.projectId}`); // plain browser tab
+        navigate(path); // plain browser tab
         return;
       }
       const label = (window as unknown as Record<string, unknown>).__VST_WINDOW_LABEL__;
@@ -119,18 +174,33 @@ function AppShell() {
         newWindow: ev.newWindow,
         isTauri: !!tauri,
         label: label as string | undefined,
+        openTarget: useWorkspaceStore.getState().cliOpenTarget,
       });
       if (action === "navigate") {
-        navigate(`/project/${ev.projectId}`);
+        navigate(path);
       } else if (action === "spawn") {
-        tauri!.invoke("open_project_window", { projectId: ev.projectId }).catch(() => {
-          navigate(`/project/${ev.projectId}`); // spawn failed — fall back to same-window
-        });
+        if (ev.spaceId) {
+          tauri.invoke("open_space_window", { spaceId: ev.spaceId }).catch(() => {
+            navigate(path);
+          });
+        } else if (ev.projectId) {
+          tauri
+            .invoke("open_project_window", {
+              projectId: ev.projectId,
+              worktreeId: ev.worktreeId ?? null,
+              dir: ev.dir ?? null,
+            })
+            .catch(() => {
+              navigate(path); // spawn failed — fall back to same-window
+            });
+        } else {
+          navigate(path);
+        }
       }
       // "none" (non-"main" Tauri window): do nothing — it must not navigate
       // itself or spawn. This is loop-prevention guard 2: a secondary
-      // project-* window's own first connection (inside the replay window)
-      // ignores the event, so it never spawns yet another window.
+      // project-*/space-* window's own first connection (inside the replay
+      // window) ignores the event, so it never spawns yet another window.
     });
   }, [navigate]);
 
@@ -235,7 +305,13 @@ function AppShell() {
           <Route path="/worktree/:wtId" element={<Workspace />} />
           <Route path="/worktree/:wtId/:sessionId" element={<Workspace />} />
           <Route path="/session/:directSessionId" element={<Workspace />} />
+          <Route path="/spaces/:spaceId" element={<Workspace />} />
+          <Route path="/spaces/:spaceId/:sessionId" element={<Workspace />} />
+          <Route path="/vibes" element={<Workspace />} />
+          <Route path="/vibes/:vibeId" element={<Workspace />} />
+          <Route path="/vibes/:vibeId/:sessionId" element={<Workspace />} />
           <Route path="/draft/new" element={<Workspace />} />
+          <Route path="/draft/subagent/:parentSessionId" element={<Workspace />} />
           <Route path="/draft/:draftSessionId" element={<Workspace />} />
           {/* Detached-workspace view (agent-interaction-workspaces/04-workspaces
               Phase 3a, Decision 4) — a saved WorkspaceDoc's own route,
@@ -248,6 +324,7 @@ function AppShell() {
       </ErrorBoundary>
       <DevStatePanel />
       <LinkNoticeHost />
+      <ToastHost />
     </>
   );
 }

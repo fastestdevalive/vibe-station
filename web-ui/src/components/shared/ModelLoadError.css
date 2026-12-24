@@ -1,0 +1,69 @@
+.model-load-error {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  height: var(--h-md);
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--destructive-soft);
+  font-family: inherit;
+  font-size: var(--font-size-sm);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.model-load-error svg {
+  flex: none;
+}
+
+.model-load-error:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.model-load-error:disabled {
+  opacity: 0.55;
+}
+
+.model-load-error[aria-busy="true"] {
+  cursor: default;
+}
+
+.model-load-error__text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.model-load-error__retry {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--fg-primary);
+}
+
+/* In a mode dialog: the control lines up with the fields, with the reason and the outcome under it. */
+.model-picker-error .model-load-error {
+  margin-left: calc(-1 * var(--space-2));
+}
+
+.model-picker-error__note {
+  font-size: var(--font-size-sm);
+  color: var(--fg-muted);
+  overflow-wrap: anywhere;
+}
+
+.model-picker-error__reset {
+  margin-left: var(--space-1);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--fg-primary);
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}

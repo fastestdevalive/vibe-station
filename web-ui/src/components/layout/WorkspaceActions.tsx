@@ -10,13 +10,16 @@ import {
   Search,
   SquareTerminal,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { useMenuFocus } from "@/hooks/useMenuFocus";
 import { useLayout } from "@/hooks/useLayout";
 import { useDemoEnv, useEventTargets, usePortalRoot, useViewportWidth } from "@/context/DemoEnv";
 import { shortcutHints } from "@/lib/shortcutHints";
 import { CommentCountChip } from "@/components/comments/CommentsRailBadge";
 import { useActiveFindPane } from "@/components/chat/find/findRegistry";
+import type { BaseRef } from "@/lib/baseLayout";
+import { runCommand, useCommandState } from "@/lib/commands";
 
 /**
  * Last button of the actions group: classic = tools pane toggle; canvas = Add/Remove Tools tile.
@@ -59,13 +62,22 @@ interface WorkspaceActionsProps {
   canvasWorktreeId: string | null;
   /** Unsent comments count shown on (and announced by) the tools toggle while the pane is hidden. */
   toggleBadgeCount?: number;
+  /** The place on screen: a space words its menu entries differently. */
+  base?: BaseRef | null;
+  /** False where there is no tools pane to toggle. */
+  hasTools?: boolean;
 }
 
 /**
- * The workspace actions group: Search, the "…" menu, then the tools toggle (always last). The one markup shared by
- * every `TopBar` variant that carries it; add a button to the group HERE, and bump the count in `--top-actions-w` (workspace.css). The toggle is the last button, inline.
+ * The workspace actions group: the "…" menu, then the tools toggle (last, when there is a tools pane). Search and Save as space live in the menu.
+ * The one markup shared by every `TopBar` variant that carries it; add a button to the group HERE, and bump the count in `--top-actions-w` (workspace.css). The toggle is the last button, inline.
+ * The canvas entries are phone-only: desktop has no canvas.
  */
-export function WorkspaceActions({ isMobile, onOpenQuickOpen, canvasWorktreeId, toggleBadgeCount }: WorkspaceActionsProps) {
+export function WorkspaceActions({ isMobile, onOpenQuickOpen, canvasWorktreeId, toggleBadgeCount, base = null, hasTools = true }: WorkspaceActionsProps) {
+  const canTerminal = useCommandState("toggleTerminal").enabled;
+  const canSplitRight = useCommandState("splitRight").enabled;
+  const canSplitDown = useCommandState("splitDown").enabled;
+  const inSpace = base?.kind === "space";
   const {
     terminalDockVisible,
     toggleTerminalDock,
@@ -85,9 +97,9 @@ export function WorkspaceActions({ isMobile, onOpenQuickOpen, canvasWorktreeId, 
 
   const { doc } = useEventTargets();
   const [overflowOpen, setOverflowOpen] = useState(false);
-  const overflowMenuRef = useRef<HTMLDivElement | null>(null);
   const overflowTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [overflowPos, setOverflowPos] = useState<{ top: number; right: number } | null>(null);
+  const { ref: overflowMenuRef, onKeyDown: onMenuKeyDown } = useMenuFocus(overflowOpen);
   const demoEnv = useDemoEnv();
   const portalRoot = usePortalRoot();
   const viewportW = useViewportWidth();
@@ -135,19 +147,10 @@ export function WorkspaceActions({ isMobile, onOpenQuickOpen, canvasWorktreeId, 
       doc.removeEventListener("keydown", onKey as EventListener, true);
       cancelAnimationFrame(raf);
     };
-  }, [overflowOpen, doc]);
+  }, [overflowOpen, doc, overflowMenuRef]);
 
   return (
     <>
-      <button
-        type="button"
-        className="icon-btn"
-        aria-label="Search files"
-        title={`Search files (${hints.quickOpen})`}
-        onClick={onOpenQuickOpen}
-      >
-        <Search size={18} />
-      </button>
       <div className="top-bar__overflow-wrapper">
         <button
           type="button"
@@ -167,8 +170,88 @@ export function WorkspaceActions({ isMobile, onOpenQuickOpen, canvasWorktreeId, 
                 className="top-bar__overflow-menu"
                 role="menu"
                 ref={overflowMenuRef}
+                onKeyDown={onMenuKeyDown}
                 style={{ position: "fixed", top: overflowPos.top, right: overflowPos.right, zIndex: 4000 }}
               >
+                {!isMobile ? (
+                  <>
+                    {(
+                      [
+                        {
+                          label: "Search anything…",
+                          icon: <Search size={14} />,
+                          kbd: hints.quickOpen,
+                          run: onOpenQuickOpen,
+                        },
+                        {
+                          label: inSpace ? "Terminal…" : "Terminal",
+                          icon: <SquareTerminal size={14} />,
+                          kbd: hints.terminal,
+                          disabled: !canTerminal,
+                          run: () => runCommand("toggleTerminal"),
+                        },
+                        {
+                          label: inSpace ? "Save as a new space…" : "Save layout as space…",
+                          icon: <LayoutGrid size={14} />,
+                          kbd: hints.saveSpace,
+                          run: () => runCommand("saveSpace"),
+                        },
+                        {
+                          label: "Find in chat",
+                          icon: <Search size={14} />,
+                          kbd: hints.find,
+                          separated: true,
+                          disabled: !activeFindPane,
+                          run: () => activeFindPane?.open(),
+                        },
+                        {
+                          label: "Split right",
+                          icon: <Columns2 size={14} />,
+                          kbd: hints.splitRight,
+                          disabled: !canSplitRight,
+                          run: () => runCommand("splitRight"),
+                        },
+                        {
+                          label: "Split down",
+                          icon: <Rows2 size={14} />,
+                          kbd: hints.splitDown,
+                          disabled: !canSplitDown,
+                          run: () => runCommand("splitDown"),
+                        },
+                      ] as { label: string; icon: ReactNode; kbd: string; disabled?: boolean; separated?: boolean; run: () => void }[]
+                    ).map((item) => (
+                      <button
+                        key={item.label}
+                        type="button"
+                        className={`top-bar__overflow-item${item.separated ? " top-bar__overflow-item--separated" : ""}`}
+                        role="menuitem"
+                        disabled={item.disabled}
+                        onClick={() => {
+                          setOverflowOpen(false);
+                          item.run();
+                        }}
+                      >
+                        {item.icon}
+                        <span>{item.label}</span>
+                        <span className="top-bar__overflow-kbd">{item.kbd}</span>
+                      </button>
+                    ))}
+                  </>
+                ) : (
+                  <>
+                <button
+                  type="button"
+                  className="top-bar__overflow-item"
+                  role="menuitem"
+                  onClick={() => {
+                    setOverflowOpen(false);
+                    onOpenQuickOpen();
+                  }}
+                >
+                  <Search size={14} />
+                  <span>Search anything…</span>
+                  <span className="top-bar__overflow-kbd">{hints.quickOpen}</span>
+                </button>
                 {canvasWorktreeId ? (
                   <>
                     <button
@@ -249,16 +332,20 @@ export function WorkspaceActions({ isMobile, onOpenQuickOpen, canvasWorktreeId, 
                   <span>Terminal</span>
                   {paneLayoutMode !== "workspace" ? <span className="top-bar__overflow-kbd">{hints.terminal}</span> : null}
                 </button>
+                  </>
+                )}
               </div>,
               portalRoot,
             )
           : null}
       </div>
-      <ToolsToggleButton
-        canvas={inCanvasMode && canvasWorktreeId != null}
-        vertical={effectiveSplitOrientation === "vertical"}
-        badgeCount={toggleBadgeCount}
-      />
+      {hasTools ? (
+        <ToolsToggleButton
+          canvas={isMobile && inCanvasMode && canvasWorktreeId != null}
+          vertical={effectiveSplitOrientation === "vertical"}
+          badgeCount={toggleBadgeCount}
+        />
+      ) : null}
     </>
   );
 }

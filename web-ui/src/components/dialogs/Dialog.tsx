@@ -67,7 +67,8 @@ export function Dialog({
         return;
       }
 
-      if (e.key === "Escape") {
+      // `defaultPrevented`: something inside (mention or slash popover) already took this Escape.
+      if (e.key === "Escape" && !e.defaultPrevented) {
         e.stopPropagation();
         closeFn();
       }
@@ -123,7 +124,8 @@ export function Dialog({
     if (!open) return undefined;
     const t = window.setTimeout(() => {
       const card = cardRef.current;
-      if (!card) return;
+      // Content that focused itself first (a prompt editor) keeps the caret.
+      if (!card || card.contains(document.activeElement)) return;
       const target =
         card.querySelector<HTMLElement>("[data-autofocus]") ??
         card.querySelector<HTMLElement>("input, select, textarea") ??

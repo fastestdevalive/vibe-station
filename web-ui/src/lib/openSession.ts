@@ -1,5 +1,8 @@
 import type { Session } from "@/api/types";
 import { useWorkspaceStore, DEFAULT_WORKTREE_LAYOUT, type TileKind } from "@/hooks/useStore";
+import { agentTab, terminalTab } from "@/lib/baseLayout";
+import { baseOfSession, parseBasePath, pathForBase } from "@/lib/baseRoutes";
+import { getBaseView } from "@/store/baseLayoutStore";
 
 /**
  * Tap behavior (Decision 6): inside the same worktree (or the same project's direct agents) a
@@ -17,11 +20,11 @@ export type OpenSubagentStore = {
   setActiveTerminalSession: ReturnType<typeof useWorkspaceStore.getState>["setActiveTerminalSession"];
 };
 
-/** The route that shows `target` (worktree agent, project direct agent, or standalone direct session). */
+/** The route that shows `target` in its own place (Vibe, worktree or folder, project), else the standalone route. */
 export function routeForSession(target: Session): string {
-  if (target.worktreeId) return target.type === "terminal" ? `/worktree/${target.worktreeId}` : `/worktree/${target.worktreeId}/${target.id}`;
-  if (target.projectId) return target.type === "terminal" ? `/project/${target.projectId}` : `/project/${target.projectId}/${target.id}`;
-  return `/session/${target.id}`;
+  const base = baseOfSession(target);
+  if (!base) return `/session/${target.id}`;
+  return pathForBase(base, target.type === "terminal" ? undefined : target.id);
 }
 
 export function openSubagentSession(
@@ -30,8 +33,21 @@ export function openSubagentSession(
   store: OpenSubagentStore,
   navigate?: (to: string) => void,
 ): void {
+  // A space that already shows the target keeps the user there.
+  const here = parseBasePath(window.location.pathname);
+  if (here?.kind === "space" && navigate) {
+    const tabs = getBaseView(here)?.tabs;
+    const tab = target.type === "terminal" ? terminalTab(target.id) : agentTab(target.id);
+    if (tabs?.[tab.id]) {
+      navigate(pathForBase(here, target.id));
+      return;
+    }
+  }
   const sameContext =
-    target.worktreeId === from.worktreeId && (target.worktreeId != null || target.projectId === from.projectId);
+    target.worktreeId === from.worktreeId &&
+    (target.worktreeId != null || target.projectId === from.projectId) &&
+    (target.dir ?? "") === (from.dir ?? "") &&
+    (target.vibeId ?? "") === (from.vibeId ?? "");
   if (!sameContext) {
     if (!navigate) return;
     const activate: TileKind = target.type === "terminal" ? "terminal" : "agent";

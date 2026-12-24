@@ -1,9 +1,16 @@
 import type { ApiInstance } from "@/api";
 import type { DraftTextDoc, WSEvent } from "@/api/types";
-import { bufferedScopes, clearBuffer, readBuffer, writeBuffer } from "./buffer";
+import { bufferedScopes, clearBuffer, readBuffer, REPLACES_ANY, writeBuffer } from "./buffer";
 import { getClientId } from "./clientId";
+import { subagentDraftScope, vibeDraftScope } from "./constants";
 import { startGlobalDraftMirror } from "./globalDraftMirror";
-import { legacyTextFor, migrateLegacy, type LegacyImportTarget } from "./migrateLegacy";
+import {
+  legacyTextFor,
+  migrateLegacy,
+  migrateLocalDrafts,
+  removeLocalDraft,
+  type LegacyImportTarget,
+} from "./migrateLegacy";
 import { ScopeOutbox } from "./outbox";
 import {
   applyChangedEvent,
@@ -12,6 +19,7 @@ import {
   emptyDoc,
   foldDocArrival,
   resolveInitialText,
+  UNKNOWN_TEXT,
   type DocFoldDeps,
   type DraftBinding,
   type DraftTextApi,
@@ -71,6 +79,24 @@ export function setDraftText(api: ApiInstance, scope: string, text: string): voi
   engineFor(api)?.save(scope, text);
 }
 
+/** A scope's text with no editor bound (a tab's title, the "discard?" check). */
+export function readDraftText(api: ApiInstance, scope: string): string {
+  return engineFor(api)?.initialText(scope) ?? readBuffer(scope)?.text ?? legacyTextFor(scope);
+}
+
+/** Whether a discard could lose text: there is some, or the server's text for the scope is not known yet. */
+export function mayHaveDraftText(api: ApiInstance, scope: string): boolean {
+  return readDraftText(api, scope).trim() !== "" || engineFor(api)?.isUnknown(scope) === true;
+}
+
+/** Empty a scope's draft on every client (Start, Discard), with or without an editor bound. */
+export function clearDraftText(api: ApiInstance, scope: string): void {
+  const engine = engineFor(api);
+  if (engine) return engine.discard(scope);
+  removeLocalDraft(scope);
+  clearBuffer(scope);
+}
+
 /**
  * The client draft-sync owner: one per api instance. Holds every scope's shared
  * state, the server-doc cache and the one-time legacy import. The per-scope write
@@ -101,6 +127,8 @@ export class DraftTextEngine implements LegacyImportTarget {
   private migrated = false;
   /** The `global-new` mirror's teardown (Decision 10). */
   private mirrorStop: (() => void) | null = null;
+  /** Told when any scope's text may have changed. */
+  private readonly watchers = new Set<() => void>();
 
   constructor(
     private readonly api: DraftTextApi,
@@ -130,7 +158,18 @@ export class DraftTextEngine implements LegacyImportTarget {
     // buffer so a reconnect does not re-PUT it (F-04, CUJ5).
     this.offs.push(
       this.api.on("session:deleted", (ev) => {
-        if (ev.type === "session:deleted") this.onSessionDeleted(ev.sessionId);
+        if (ev.type !== "session:deleted") return;
+        this.dropScope(ev.sessionId);
+        this.dropScope(subagentDraftScope(ev.sessionId));
+      }),
+    );
+    this.offs.push(
+      this.api.on("vibe:deleted", (ev) => {
+        if (ev.type !== "vibe:deleted") return;
+        const own = vibeDraftScope(ev.vibeId);
+        for (const scope of new Set([...this.records.keys(), ...bufferedScopes()])) {
+          if (scope === own || scope.startsWith(`${own}:`)) this.dropScope(scope);
+        }
       }),
     );
     if (typeof window !== "undefined") {
@@ -151,6 +190,18 @@ export class DraftTextEngine implements LegacyImportTarget {
     this.mirrorStop = null;
     for (const off of this.offs.splice(0)) off();
     this.outbox.stop(this.records.values());
+  }
+
+  /** Watch every scope's text. */
+  watch(cb: () => void): () => void {
+    this.watchers.add(cb);
+    return () => {
+      this.watchers.delete(cb);
+    };
+  }
+
+  private changed(): void {
+    for (const cb of this.watchers) cb();
   }
 
   // ── Bindings ────────────────────────────────────────────────────────────────
@@ -192,10 +243,14 @@ export class DraftTextEngine implements LegacyImportTarget {
     rec.seed = null;
     for (const listener of rec.listeners) if (listener !== caller) listener(text);
     this.outbox.save(rec, text);
+    this.changed();
   }
 
-  /** Send path: clear everywhere and PUT "" (Decision 5). */
-  clear(scope: string): void {
+  /**
+   * Clear everywhere and PUT "" (Decision 5). `replaceUnseen` is for a Start or Discard, which throws the whole draft
+   * away; a send must not, or it would empty text another device holds that this page has not shown yet.
+   */
+  clear(scope: string, replaceUnseen = false): void {
     const rec = this.records.get(scope);
     if (!rec) return;
     this.outbox.cancel(rec);
@@ -204,8 +259,29 @@ export class DraftTextEngine implements LegacyImportTarget {
     rec.pendingRemote = null;
     rec.rejectedText = null;
     for (const listener of rec.listeners) listener("");
-    clearBuffer(scope);
+    // A send after an unacked discard keeps that discard's marker.
+    const replaces = rec.heldRevision === REPLACES_ANY || (replaceUnseen && !rec.docLoaded);
+    if (!replaces) clearBuffer(scope);
+    else {
+      // The server may hold text this page has not seen: keep the clear (across a reload too) until it is acked.
+      rec.heldRevision = REPLACES_ANY;
+      rec.lastSynced = UNKNOWN_TEXT;
+      writeBuffer(scope, "", REPLACES_ANY);
+    }
     this.outbox.put(rec, "");
+    this.changed();
+  }
+
+  /** Neither the list nor an event has said what the server holds for this scope. */
+  isUnknown(scope: string): boolean {
+    return this.knownDoc(scope) === null && !this.records.get(scope)?.docLoaded;
+  }
+
+  /** `clear`, for a scope that may have no editor (and so no record) yet. */
+  discard(scope: string): void {
+    removeLocalDraft(scope);
+    this.ensureRecord(scope);
+    this.clear(scope, true);
   }
 
   /** One-time legacy import (Decision 7): show the text on bound editors and PUT it. */
@@ -222,6 +298,7 @@ export class DraftTextEngine implements LegacyImportTarget {
     for (const listener of rec.listeners) listener(text);
     writeBuffer(scope, text, rec.heldRevision);
     this.outbox.put(rec, text);
+    this.changed();
   }
 
   /** Append to a scope's draft with no editor mounted (new line unless empty). */
@@ -248,24 +325,25 @@ export class DraftTextEngine implements LegacyImportTarget {
     };
     this.docs.set(ev.scope, doc);
     const rec = this.records.get(ev.scope);
-    if (!rec) return;
-    applyChangedEvent(rec, ev, (r) => this.outbox.discardUnsent(r));
+    if (rec) applyChangedEvent(rec, ev, (r) => this.outbox.discardUnsent(r));
+    this.changed();
   }
 
   /** Set the text everywhere BEFORE notifying, so an apply never re-PUTs (Decision 4). */
   private applyRemote(rec: ScopeRecord, text: string): void {
     applyRemoteText(rec, text, (r) => this.outbox.discardUnsent(r));
+    this.changed();
   }
 
-  /** `session:deleted`: its draft scope is gone for good (F-04, CUJ5). */
-  private onSessionDeleted(sessionId: string): void {
-    clearBuffer(sessionId);
-    const rec = this.records.get(sessionId);
+  /** Its session or Vibe was deleted: the draft scope is gone for good (F-04, CUJ5). */
+  private dropScope(scope: string): void {
+    clearBuffer(scope);
+    const rec = this.records.get(scope);
     if (!rec) return;
     rec.gone = true;
     rec.lastSynced = rec.localText; // a flush/pagehide then has nothing to send.
     this.outbox.discardUnsent(rec);
-    if (rec.listeners.size === 0) this.records.delete(sessionId);
+    if (rec.listeners.size === 0) this.records.delete(scope);
   }
 
   private fetch(): Promise<void> {
@@ -293,7 +371,9 @@ export class DraftTextEngine implements LegacyImportTarget {
         if (!this.migrated) {
           this.migrated = true;
           migrateLegacy(this);
+          migrateLocalDrafts(this);
         }
+        this.changed();
       } catch {
         // Offline: buffers stay; the next ws:open / ws:resync retries.
       } finally {
@@ -325,7 +405,8 @@ export class DraftTextEngine implements LegacyImportTarget {
     const rec = createRecord(scope, this.ownClientId, doc, buffer, legacyTextFor(scope));
     this.records.set(scope, rec);
     if (doc && buffer) {
-      if (buffer.baseRevision !== doc.revision || buffer.text === doc.text) clearBuffer(scope);
+      const stale = buffer.baseRevision !== doc.revision && buffer.baseRevision !== REPLACES_ANY;
+      if (stale || buffer.text === doc.text) clearBuffer(scope);
       else this.outbox.put(rec, buffer.text);
     }
     return rec;

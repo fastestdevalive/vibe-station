@@ -26,6 +26,16 @@ export function sessionModeId(s: Pick<Session, "modeId" | "draftConfig">): strin
 }
 
 /**
+ * Icon key of the harness a session runs: the daemon's snapshot, else derived from its CLI and model
+ * (or, for a draft, from what it will run), so an agent without a mode still has one.
+ */
+export function sessionHarnessKey(
+  s: Pick<Session, "modeIcon" | "cli" | "modelOverride" | "draftConfig">,
+): string | null {
+  return s.modeIcon ?? deriveModeIcon(s.cli ?? s.draftConfig?.cli ?? "", s.modelOverride ?? s.draftConfig?.model);
+}
+
+/**
  * True when an agent session has no mode (`modeId == null`) or its `modeId`
  * cannot be resolved in the provided modes lookup (e.g. Map<string, Mode>).
  * Uses `session.modeId` directly (not draftConfig fallback). Drafts never reach

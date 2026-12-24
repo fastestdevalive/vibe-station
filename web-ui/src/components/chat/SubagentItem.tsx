@@ -1,12 +1,15 @@
 import { useEffect, useRef, type ReactNode } from "react";
-import { Unlink } from "lucide-react";
+import { ChevronLeft, Unlink } from "lucide-react";
 import type { Session, SessionState } from "@/api/types";
 import type { ApiInstance } from "@/api";
-import { StatusDot } from "@/components/layout/StatusDot";
-import { SessionModeIcon } from "@/components/agent/SessionModeIcon";
+import { StatusBadge } from "@/components/layout/StatusBadge";
+import { SessionHarnessIcon } from "@/components/agent/SessionHarnessIcon";
 import { useServerStore } from "@/hooks/useServerStore";
+import { useVibesStore } from "@/store/vibesStore";
+import { useWorkspaceStore } from "@/hooks/useStore";
 import { sessionLabel } from "@/lib/sessionLabel";
-import { isNeedsApproval, sessionStatus } from "@/lib/worktreeStatus";
+import { useSessionStatus } from "@/lib/statusBadge";
+import { isNeedsApproval } from "@/lib/worktreeStatus";
 
 /**
  * Wording for a SUBAGENT's state. `waiting_for_human` is the daemon's name for "blocked, needs a
@@ -26,44 +29,29 @@ export function statusPhrase(
 }
 
 /**
- * - `header`: the original inline pill (AgentPaneSlot).
- * - `row`: an open dock list row: dot, icon, name, status word, Detach in its kept place.
- * - `chip`: the SAME element in the dock's one-line preview: dot, icon, name only.
- * One component, so a chip and a list row cannot drift apart (board 2c).
+ * - `chip`: one subagent in the agent bar: status-badged harness icon and name.
+ * - `crumb`: the parent, as the bar's back link: chevron, harness icon, name, folder (no status).
  */
-export type SubagentItemVariant = "header" | "row" | "chip";
+export type SubagentItemVariant = "chip" | "crumb";
 
 export interface SubagentItemProps {
   relation: "child" | "parent";
   target: Session;
-  /** The session whose subagent row this is (worktree boundary + parent-link wording). */
+  /** The session whose bar this is (worktree boundary + parent-link wording). */
   self: Session;
-  state: SessionState;
   variant: SubagentItemVariant;
   onOpen: (target: Session) => void;
   api?: ApiInstance | undefined;
-  /** Ask to detach `target` (opens the confirm popup, owned by `SubagentRow`). Rows show a button; chips use the context menu. */
+  /** Ask to detach `target` (opens the confirm popup, owned by `SubagentRow`). */
   onDetachRequest?: ((rect: DOMRect) => void) | undefined;
-  /** Ask to open the chip's action menu (long press, right click, the Menu key). Chips only. */
+  /** Ask to open the item's action menu (long press, right click, the Menu key). */
   onMenuRequest?: ((rect: DOMRect) => void) | undefined;
-  /** The confirm popup (chips / header pills), when it is open for this item. */
+  /** The confirm popup, when it is open for this item. */
   confirmNode?: ReactNode;
-  /** The question for a LIST ROW: it takes the place of the row's right end, in the row itself (board 2c). */
-  confirmInline?: InlineConfirm | undefined;
-  /** Chips: the key `useFitChips` measures. */
-  chipKey?: string;
-  /** Chips: measured but not shown (does not fit the line). */
-  overflow?: boolean;
-  /** Show the muted "Parent" word before the name (off for a parent-only line). */
-  parentWord?: boolean;
-}
-
-/** What the in-row "Detach X?" asks, and what its two buttons do. */
-export interface InlineConfirm {
-  label: string;
-  confirmText: string;
-  onConfirm: () => void;
-  onCancel: () => void;
+  /** Position in the chip order: the pane's width decides how many show (CSS). */
+  index?: number | undefined;
+  /** Working agents anywhere under this one (chips only). */
+  below?: number | undefined;
 }
 
 /** Hold this long (ms) on a touch chip to open its menu. */
@@ -71,49 +59,55 @@ export const LONG_PRESS_MS = 500;
 const LONG_PRESS_SLOP_PX = 10;
 
 /**
- * Where `target` lives, for rows only: the branch after the name for another worktree, "Direct
- * agent, <project>" for a direct agent of another project. Same context: nothing.
+ * Where `target` lives, when it is not the same place: the branch for another worktree, "Direct
+ * agent, <project>" for a direct agent of another project, the folder for another folder.
  */
 export function useLocationHint(target: Session, self: Session): string | null {
   const worktrees = useServerStore((s) => s.worktrees);
   const projects = useServerStore((s) => s.projects);
-  if (target.worktreeId === self.worktreeId && target.projectId === self.projectId) return null;
+  const vibes = useVibesStore((s) => s.vibes);
+  const sameVibe = (target.vibeId ?? null) === (self.vibeId ?? null);
+  if (sameVibe && target.worktreeId === self.worktreeId && target.projectId === self.projectId) {
+    return (target.dir ?? "") === (self.dir ?? "") ? null : target.dir || "root";
+  }
   if (target.worktreeId) {
     const w = worktrees.find((x) => x.id === target.worktreeId);
     return w ? w.branch || w.name || null : null;
+  }
+  if (target.vibeId) {
+    const vibe = vibes.find((v) => v.id === target.vibeId);
+    return vibe ? `Vibe, ${vibe.name}` : "Vibe";
   }
   const proj = projects.find((p) => p.id === target.projectId);
   return proj ? `Direct agent, ${proj.name}` : "Direct agent";
 }
 
 /**
- * One subagent (or the parent link), as a header pill, a list row or a preview chip. Every
- * variant is a cell: the item (opens the agent, any worktree or project) and, as its SIBLING
- * (never nested in the role=button), the Detach button. Chips and rows both open and detach.
+ * One subagent chip, or the parent's back link. A cell: the item (opens the agent, any worktree or
+ * project) and, as its SIBLING (never nested in the role=button), the Detach button shown on hover.
  */
 export function SubagentItem({
   relation,
   target,
   self,
-  state,
   variant,
   onOpen,
   api,
   onDetachRequest,
   onMenuRequest,
   confirmNode,
-  confirmInline,
-  chipKey,
-  overflow,
-  parentWord = true,
+  index,
+  below = 0,
 }: SubagentItemProps) {
   const isParent = relation === "parent";
   const label = sessionLabel(target);
   const hint = useLocationHint(target, self);
+  const { status, pr } = useSessionStatus(target);
+  const state = useWorkspaceStore((s) => s.sessionStates[target.id]) ?? target.state;
   const detachLabel = isParent ? `Leave parent ${label}` : `Detach ${label}`;
-  const showDetachButton = !!api && !!onDetachRequest && !confirmNode && !confirmInline;
-  // Chips ask through a small menu (Open / Detach); rows and header pills ask for the detach straight away.
-  const menuRect = variant === "chip" ? onMenuRequest : undefined;
+  const showDetachButton = !!api && !!onDetachRequest && !confirmNode;
+  // Right click / long press asks through a small menu (Open / Detach).
+  const menuRect = onMenuRequest;
   const askFromMenu = menuRect ?? onDetachRequest;
   const press = useRef<{ timer: number; x: number; y: number } | null>(null);
   const longPressed = useRef(false);
@@ -192,59 +186,32 @@ export function SubagentItem({
       }
       title={
         isParent
-          ? `Parent: ${label}${hint ? ` (${hint})` : ""}`
+          ? `Back to ${label}${hint ? ` (${hint})` : ""}. ${sessionLabel(self)} reports to it.`
           : target.type === "agent"
             ? `${label} — ${statusPhrase(state, target.pendingApprovals, target.stateReason)}${hint ? ` (${hint})` : ""}`
             : label
       }
     >
-      {isParent && variant === "header" ? (
-        <span className="chat-subagent-row__arrow" aria-hidden="true">
-          ↑
+      {variant === "crumb" ? <ChevronLeft size={14} className="agent-bar__chev" aria-hidden="true" /> : null}
+      {variant === "chip" && target.type === "agent" ? (
+        // Terminals have no idle/waiting lifecycle (docs/STATUS-INDICATORS.md): a badge would read "working" forever.
+        <StatusBadge status={status} pr={pr} size={12} surface="tab">
+          <SessionHarnessIcon session={target} size={12} />
+        </StatusBadge>
+      ) : (
+        <SessionHarnessIcon session={target} size={12} />
+      )}
+      <span className="chat-subagent-row__label">{label}</span>
+      {variant === "chip" && below > 0 ? (
+        <span className="chat-subagent-row__where" title={`${below} working below`}>
+          · {below} working
         </span>
       ) : null}
-      {isParent && variant !== "header" && parentWord ? (
-        <span className="chat-subagent-row__parent-word">
-          <span className="chat-subagent-row__parent-text">Parent</span>
-          <span className="chat-subagent-row__parent-arrow" aria-hidden="true">
-            ↑
-          </span>
-        </span>
-      ) : null}
-      {target.type === "agent" ? (
-        // Terminals have no idle/waiting lifecycle (docs/STATUS-INDICATORS.md): a dot would read "working" forever.
-        <StatusDot status={sessionStatus(state, target.pendingApprovals, target.stateReason)} pr={null} />
-      ) : null}
-      <SessionModeIcon session={target} api={api} />
-      <span className="chat-subagent-row__label" title={isParent ? label : undefined}>
-        {isParent && variant === "header" ? `Parent · ${label}` : label}
-      </span>
-      {variant === "row" && hint ? <span className="chat-subagent-row__where">{hint}</span> : null}
-      {variant === "row" && target.type === "agent" ? (
-        <span
-          className="chat-subagent-row__status"
-          data-state={state}
-          style={isNeedsApproval(state, target.pendingApprovals, target.stateReason) ? { color: "var(--status-waiting)" } : undefined}
-        >
-          {isNeedsApproval(state, target.pendingApprovals, target.stateReason) ? "Needs approval" : statusWord(state)}
-        </span>
-      ) : null}
+      {variant === "crumb" && hint ? <span className="chat-subagent-row__where">{hint}</span> : null}
     </div>
   );
-  if (confirmInline) {
-    return (
-      <span className="chat-subagent-row__cell" data-variant={variant} data-chip-key={chipKey} data-overflow={overflow ? "true" : undefined}>
-        <InlineDetachConfirm target={target} state={state} api={api} {...confirmInline} />
-      </span>
-    );
-  }
   return (
-    <span
-      className="chat-subagent-row__cell"
-      data-variant={variant}
-      data-chip-key={chipKey}
-      data-overflow={overflow ? "true" : undefined}
-    >
+    <span className="chat-subagent-row__cell" data-variant={variant} data-chip-key={target.id} data-i={index}>
       {itemEl}
       {showDetachButton ? (
         <button
@@ -269,44 +236,4 @@ export function SubagentItem({
 export function statusWord(state: SessionState): string {
   const p = statusPhrase(state);
   return p.charAt(0).toUpperCase() + p.slice(1);
-}
-
-/** The list row while it asks: the row's own dot and icon, the question, then Detach / Cancel in place of its right end. */
-function InlineDetachConfirm({
-  target,
-  state,
-  api,
-  label,
-  confirmText,
-  onConfirm,
-  onCancel,
-}: InlineConfirm & { target: Session; state: SessionState; api?: ApiInstance | undefined }) {
-  const cancelRef = useRef<HTMLButtonElement>(null);
-  // Cancel has focus: the safe answer is the default one.
-  useEffect(() => cancelRef.current?.focus(), []);
-  return (
-    <div
-      className="chat-subagent-row__item chat-subagent-row__asking"
-      data-variant="row"
-      role="alertdialog"
-      aria-label={label}
-      data-session-id={target.id}
-      onClick={(e) => e.stopPropagation()}
-      onKeyDown={(e) => {
-        if (e.key !== "Escape") return;
-        e.stopPropagation();
-        onCancel();
-      }}
-    >
-      {target.type === "agent" ? <StatusDot status={sessionStatus(state, target.pendingApprovals, target.stateReason)} pr={null} /> : null}
-      <SessionModeIcon session={target} api={api} />
-      <span className="chat-subagent-row__label">{label}</span>
-      <button type="button" className="chat-subagent-row__confirm-btn" onClick={onConfirm}>
-        {confirmText}
-      </button>
-      <button type="button" ref={cancelRef} className="chat-subagent-row__cancel-btn" onClick={onCancel}>
-        Cancel
-      </button>
-    </div>
-  );
 }

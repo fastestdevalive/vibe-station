@@ -60,12 +60,12 @@ describe("find.css", () => {
     expect(fpopBlocks.some((block) => /max-height:\s*[^;]*cqh/.test(block))).toBe(true);
   });
 
-  it("640px media query contains four-selector display: none rule with .fbar prefix", () => {
+  it("640px media query contains three-selector display: none rule with .fbar prefix", () => {
     const mediaMatch = cssContent.match(/@media\s*\(max-width:\s*640px\)\s*\{([\s\S]*?)\n\}/);
     expect(mediaMatch).not.toBeNull();
     const mediaBlock = mediaMatch![1]!;
     expect(mediaBlock).toMatch(
-      /\.fbar\s+\.fpill,\s*\.fbar\s+\.fbar__sep,\s*\.fbar\s+\.fbar__list-btn,\s*\.fbar\s+\.fbar__more-btn\s*\{\s*display:\s*none;?\s*\}/,
+      /\.fbar\s+\.fpill,\s*\.fbar\s+\.fbar__sep,\s*\.fbar\s+\.fbar__list-btn\s*\{\s*display:\s*none;?\s*\}/,
     );
   });
 
@@ -81,12 +81,5 @@ describe("find.css", () => {
     const ruleBody = fpopScrollRule![1]!;
     expect(ruleBody).toContain("cqh");
     expect(ruleBody).not.toMatch(/scroll-margin-top:[^;]*%/);
-  });
-
-  it("keeps Chat options reachable while find is open: the overlay stays, only Find hides, parked below the bar", () => {
-    const stripped = cssContent.replace(/\/\*[\s\S]*?\*\//g, "");
-    expect(stripped).not.toMatch(/\.chat-pane\[data-find-open\] \.chat-font-overlay \{\s*display: none/);
-    expect(stripped).toMatch(/\.chat-pane\[data-find-open\] \.chat-font-overlay \{\s*top: calc\(8px \+ 44px \+ 8px\)/);
-    expect(stripped).toMatch(/\.chat-find-trigger \{\s*display: none/);
   });
 });

@@ -286,7 +286,7 @@ describe("FolderField", () => {
       render(<Harness api={api} cli={cliWith()} />);
       fireEvent.focus(inputOf());
       fireEvent.change(inputOf(), { target: { value: "~/p" } });
-      expect(await screen.findByText("Failed to fetch directory suggestions")).toHaveClass("path-ghost-note");
+      expect(await screen.findByText("Failed to fetch folder suggestions")).toHaveClass("path-ghost-note");
       expect(document.querySelector(".path-ghost")).toBeNull();
     });
 
@@ -329,7 +329,7 @@ describe("FolderField", () => {
     render(<Harness api={api} cli={cliWith()} />);
     fireEvent.focus(inputOf());
     fireEvent.change(inputOf(), { target: { value: "foo" } });
-    expect(await screen.findByText("Failed to fetch directory suggestions")).toHaveClass("path-ghost-note");
+    expect(await screen.findByText("Failed to fetch folder suggestions")).toHaveClass("path-ghost-note");
     expect(await screen.findByRole("alert")).toHaveTextContent("Nope.");
     expect(document.querySelector(".path-ghost-note")).toBeNull();
   });

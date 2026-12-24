@@ -124,8 +124,7 @@
    head padding to the card edge. Its x never depends on the count, Dismiss, chips or `+N` (they all sit
    left of it; an empty slot is kept when a row has no list). Pinned by dockChevronCss.test.ts. */
 .chat-dock,
-.chat-dock-row,
-.agent-pane-header__subagents {
+.chat-dock-row {
   --dock-chevron-slot: 20px;
   --dock-chevron-pad: 6px;
   /* ONE vertical gap between every card stacked above the composer: dock rows, plan, subagents, queued,

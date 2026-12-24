@@ -1,56 +1,43 @@
-import { usePortalRoot } from "../../context/DemoEnv";
-import { useEventTargets } from "@/context/DemoEnv";
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { Bot } from "lucide-react";
+import { ChevronDown, Plus } from "lucide-react";
 import { Toast } from "@/components/ui/Toast";
-import type { Session, SessionState } from "@/api/types";
+import type { PrStatus, Session } from "@/api/types";
 import type { ApiInstance } from "@/api";
+import { useEventTargets, usePortalRoot } from "@/context/DemoEnv";
 import { useServerStore } from "@/hooks/useServerStore";
 import { useWorkspaceStore } from "@/hooks/useStore";
-import "./subagent.css";
-import { StatusDot } from "@/components/layout/StatusDot";
-import { DockRow } from "./dock/DockRow";
-import { useChatDock } from "./dock/dockContext";
-import { SubagentChips, freezeOrder, orderChips } from "./SubagentChips";
-import { SubagentItem, statusPhrase } from "./SubagentItem";
+import { useIsMobile } from "@/hooks/useIsMobile";
+import { DoneTag, StatusBadge } from "@/components/layout/StatusBadge";
+import { SessionHarnessIcon } from "@/components/agent/SessionHarnessIcon";
+import { freezeOrder, orderChips } from "./SubagentChips";
+import { SubagentItem, useLocationHint } from "./SubagentItem";
 import { SubagentSheet } from "./SubagentSheet";
-import { useMediaQuery } from "@/hooks/useMediaQuery";
-import { useFitChips } from "./useFitChips";
+import { liveSubagents } from "@/hooks/useAgentActions";
+import { openNewSubagent } from "@/lib/baseRoutes";
 import { sessionLabel } from "@/lib/sessionLabel";
-import { ancestorIds } from "@/lib/sessionVisibility";
+import { badgeFor } from "@/lib/statusBadge";
+import { worktreePrStatus } from "@/lib/statusColor";
 import {
   buildDescendantIndex,
   sessionStatus,
   workingDescendants,
+  type WorktreeRolledUpStatus,
 } from "@/lib/worktreeStatus";
+import "./subagent.css";
 
-const MAX_ROWS = 5;
+/** Chips a wide pane shows; CSS drops to 1 under 680px and 0 under 500px (subagent.css). */
+const MAX_CHIPS = 3;
 
-/**
- * Every id a live child might still carry as its `parentSessionId` — the
- * parent's own id plus every archived predecessor found by walking
- * `supersededBy` BACKWARDS (Decision 7). Without this, a parent reset mints
- * a new id and the child-row list goes empty even though the children never
- * moved.
- */
-/**
- * The "Detach?" confirm popup for a CHIP (board 2c): ABOVE the chip, kept inside the dock card (its
- * left edge is clamped to `bounds`, the card's box). Portaled to the portal root and positioned from
- * the chip's `rect` captured at click time, so nothing between it and the composer can clip or cover it
- * (a plain `position: absolute` child relied on `z-index` alone and broke when a stacking context appeared).
- * List rows do NOT use this: they ask in place (`SubagentItem`'s `confirmInline`).
- */
+/** The "Detach?" confirm, under the item that asked. Portaled so nothing in the bar clips it. */
 function DetachConfirmPopup({
   rect,
-  bounds,
   label,
   confirmText,
   onConfirm,
   onCancel,
 }: {
   rect: DOMRect;
-  bounds: DOMRect | null;
   label: string;
   confirmText: string;
   onConfirm: () => void;
@@ -64,17 +51,15 @@ function DetachConfirmPopup({
   useEffect(() => cancelRef.current?.focus(), []);
   useLayoutEffect(() => {
     const w = ref.current?.getBoundingClientRect().width ?? 0;
-    const min = (bounds?.left ?? 0) + 4;
-    const max = (bounds?.right ?? window.innerWidth) - w - 4;
-    setLeft(Math.max(min, Math.min(rect.left, max)));
-  }, [rect, bounds]);
+    setLeft(Math.max(4, Math.min(rect.left, window.innerWidth - w - 4)));
+  }, [rect]);
   return createPortal(
     <div
       ref={ref}
       className="chat-subagent-row__confirm-popup"
       role="alertdialog"
       aria-label={label}
-      style={{ position: "fixed", bottom: window.innerHeight - rect.top + 4, left }}
+      style={{ position: "fixed", top: rect.bottom + 4, left }}
       onClick={(e) => e.stopPropagation()}
     >
       <span className="chat-subagent-row__confirm-label">{label}</span>
@@ -123,89 +108,173 @@ function resolveForward(id: string, byId: Map<string, Session>): Session | null 
   return cur ?? null;
 }
 
+interface Kid {
+  status: WorktreeRolledUpStatus;
+  pr: PrStatus | null;
+  /** Working agents anywhere under this one. */
+  below: number;
+  /** 0 needs you (the resolved red badge only), 1 working, 2 the rest. */
+  rank: number;
+}
+
+/** One row of the overflow menu: status, harness, name, then "needs you" / "working" / where it lives. */
+function KidRow({ child, self, kid, onPick }: { child: Session; self: Session; kid: Kid; onPick: () => void }) {
+  const hint = useLocationHint(child, self);
+  const own = kid.rank === 0 ? "needs you" : kid.rank === 1 ? "working" : (hint ?? "");
+  const meta = [own, kid.below > 0 ? `${kid.below} working below` : ""].filter(Boolean).join(" · ");
+  return (
+    <button type="button" role="menuitem" className="agent-bar-menu__row" data-session-id={child.id} onClick={onPick}>
+      <StatusBadge status={child.type === "agent" ? kid.status : "none"} pr={kid.pr} size={14} surface="menu">
+        <SessionHarnessIcon session={child} size={14} />
+      </StatusBadge>
+      <span className="agent-bar-menu__name">{sessionLabel(child)}</span>
+      {kid.status === "done" ? <DoneTag /> : null}
+      <span className="agent-bar-menu__meta">{meta}</span>
+    </button>
+  );
+}
+
+/** The list behind the overflow button: every subagent, then "New subagent…". A bottom sheet on phones. */
+function KidsMenu({
+  anchor,
+  count,
+  children,
+  onClose,
+}: {
+  anchor: DOMRect;
+  count: number;
+  children: ReactNode;
+  onClose: (refocus: boolean) => void;
+}) {
+  const portalRoot = usePortalRoot();
+  const { doc } = useEventTargets();
+  const phone = useIsMobile();
+  const ref = useRef<HTMLDivElement>(null);
+  const items = () => Array.from(ref.current?.querySelectorAll<HTMLElement>("[role=menuitem]") ?? []);
+  useEffect(() => items()[0]?.focus(), []);
+  useEffect(() => {
+    const onDown = (e: Event) => {
+      const t = e.target as HTMLElement;
+      // The trigger toggles the menu itself.
+      if (!ref.current?.contains(t) && !t.closest?.(".agent-bar__more")) onClose(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.stopPropagation();
+      onClose(true);
+    };
+    doc.addEventListener("pointerdown", onDown, true);
+    doc.addEventListener("keydown", onKey, true);
+    return () => {
+      doc.removeEventListener("pointerdown", onDown, true);
+      doc.removeEventListener("keydown", onKey, true);
+    };
+  }, [doc, onClose]);
+  return createPortal(
+    <>
+      {phone ? <div className="agent-bar-menu__scrim" onClick={() => onClose(false)} /> : null}
+      <div
+        ref={ref}
+        className={`agent-bar-menu${phone ? " agent-bar-menu--sheet" : ""}`}
+        role="menu"
+        aria-label="Subagents"
+        style={phone ? undefined : { top: anchor.bottom + 4, right: Math.max(8, window.innerWidth - anchor.right) }}
+        onKeyDown={(e) => {
+          if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+          e.preventDefault();
+          const all = items();
+          const at = all.indexOf(e.target as HTMLElement);
+          all[(at + (e.key === "ArrowDown" ? 1 : -1) + all.length) % all.length]?.focus();
+        }}
+      >
+        <div className="agent-bar-menu__caption">Subagents · {count}</div>
+        {children}
+      </div>
+    </>,
+    portalRoot,
+  );
+}
+
 export interface SubagentRowProps {
-  /** The session this row-group is anchored on (the "self" side of the relationship). */
+  /** The session this bar is for (the "self" side of the relationship). */
   session: Session;
   onOpen: (target: Session) => void;
   api?: ApiInstance;
-  /** `"header"` (default) = the original inline DOM used by `AgentPaneSlot`;
-   *  `"dock"` = one `DockRow` (chips) whose open list holds the full rows. */
-  variant?: "dock" | "header";
+  /** The bar's own middle: this agent's icon and name (and the attach button). */
+  children?: ReactNode;
 }
 
 /**
- * Renders BOTH directions of the parent/child relationship for one session
- * (Decision 12): the parent's list of live children (subagent-ux-v2 CUJ 1),
- * and — when `session` itself has a parent — a single "↑ Parent" link above
- * them. Nothing renders when there is nothing to show.
+ * The agent bar's links (Decision 12): `‹ parent /`, then this agent, then its subagent chips,
+ * the overflow list and "+". Renders fragments, so it lives directly in the bar's flex row.
  */
-export function SubagentRow({ session, onOpen, api, variant = "header" }: SubagentRowProps) {
+export function SubagentRow({ session, onOpen, api, children: self }: SubagentRowProps) {
   const { win } = useEventTargets();
   const allSessions = useServerStore((s) => s.sessions);
+  const worktrees = useServerStore((s) => s.worktrees);
   const sessionStates = useWorkspaceStore((s) => s.sessionStates);
-  // `rect` is the chip's bounding box, captured at click time — anchors the
-  // portaled DetachConfirmPopup (see that component's comment).
-  const [confirmDelink, setConfirmDelink] = useState<{ id: string; focusId: string; rect: DOMRect; bounds: DOMRect | null; via: "row" | "chip" } | null>(null);
-  // A chip's actions (long press / right click / Menu key): Open and Detach, in a sheet or a small menu.
+  // `rect` is the item's box at click time — anchors the portaled DetachConfirmPopup.
+  const [confirmDelink, setConfirmDelink] = useState<{ id: string; focusId: string; rect: DOMRect } | null>(null);
+  // An item's actions (long press / right click / Menu key): Open and Detach, in a sheet or a small menu.
   const [menu, setMenu] = useState<{ relation: "child" | "parent"; target: Session; detachId: string; rect: DOMRect } | null>(null);
-  // After a detach lands, focus goes to the item that followed it (see `focusAfterDetach`).
+  const [kidsAnchor, setKidsAnchor] = useState<DOMRect | null>(null);
+  // After a detach lands, focus goes to the chip that followed it.
   const [focusTick, setFocusTick] = useState(0);
   const pendingFocus = useRef<{ goneId: string; nextId: string | null } | null>(null);
-  const touch = useMediaQuery("(pointer: coarse)");
   // A detach the daemon refused: the link is restored and this says so (with Try again).
   const [delinkFailed, setDelinkFailed] = useState<{ id: string; label: string } | null>(null);
   const portalRoot = usePortalRoot();
+  const lineRef = useRef<HTMLSpanElement>(null);
+  const moreRef = useRef<HTMLButtonElement>(null);
 
   const byId = useMemo(() => new Map(allSessions.map((s) => [s.id, s])), [allSessions]);
-  // Built once per session list; the per-render walk below only reads live
-  // states at the end, so a `sessionStates` tick never re-scans the list.
+  const parent = useMemo(
+    () => (session.parentSessionId ? resolveForward(session.parentSessionId, byId) : null),
+    [session.parentSessionId, byId],
+  );
+  // A reset predecessor is replaced by its successor (Decision 7), so superseded rows are dropped.
+  const children = useMemo(() => liveSubagents(session, allSessions), [session, allSessions]);
+
   const descendantIndex = useMemo(() => buildDescendantIndex(allSessions), [allSessions]);
 
-  const parent = useMemo(() => {
-    if (!session.parentSessionId) return null;
-    return resolveForward(session.parentSessionId, byId);
-  }, [session.parentSessionId, byId]);
+  const kids = new Map<string, Kid>(
+    children.map((c) => {
+      const branch = c.worktreeId ? worktrees.find((w) => w.id === c.worktreeId)?.branch : undefined;
+      const pr =
+        c.type === "agent" && c.worktreeId && branch
+          ? worktreePrStatus(allSessions.filter((x) => x.worktreeId === c.worktreeId), branch)
+          : null;
+      const status = sessionStatus(sessionStates[c.id] ?? c.state, c.pendingApprovals, c.stateReason);
+      const shape = c.type === "agent" ? badgeFor(status, pr)?.shape : undefined;
+      const below = workingDescendants(c, descendantIndex, sessionStates).length;
+      return [c.id, { status, pr, below, rank: shape === "alert" ? 0 : shape === "spinner" ? 1 : 2 }];
+    }),
+  );
 
-  const children = useMemo(() => {
-    const ancestors = ancestorIds(session, allSessions);
-    return allSessions.filter(
-      (s) =>
-        s.id !== session.id &&
-        s.parentSessionId &&
-        ancestors.has(s.parentSessionId) &&
-        // A reset predecessor is replaced by its successor (Decision 7) —
-        // the successor carries the SAME parentSessionId forward (1.4) and
-        // shows on its own merits, so a superseded row would be a duplicate.
-        !s.supersededBy,
-    );
-  }, [session, allSessions]);
+  // needs-you / working / rest, held still while the pointer or focus is in the chips or the list is open.
+  const [holding, setHolding] = useState(false);
+  const frozen = holding || kidsAnchor !== null;
+  const orderRef = useRef<string[] | null>(null);
+  const fresh = orderChips(children, (c) => kids.get(c.id)!.rank);
+  const ordered = frozen ? freezeOrder(fresh, orderRef.current) : fresh;
+  useEffect(() => {
+    if (!frozen) orderRef.current = fresh.map((c) => c.id);
+  });
 
-  // Cancel / Esc of a Detach confirm: focus goes back to the item that asked (chip or list row),
-  // so the next Esc still reaches the list instead of <body>.
-  const lineRef = useRef<HTMLSpanElement>(null);
   const cancelConfirm = useCallback(() => {
-    // Focus returns to the item that asked: for a Parent chip `id` is the CURRENT session (the one being
-    // detached), which has no chip/row of its own, so `focusId` names the parent target instead.
     const id = confirmDelink?.focusId;
     setConfirmDelink(null);
     if (!id) return;
     setTimeout(() => {
-      const doc = lineRef.current?.ownerDocument;
-      const el =
-        lineRef.current?.querySelector<HTMLElement>(`[data-chip-key="${id}"]:not([data-overflow]) [data-session-id]`) ??
-        doc?.querySelector<HTMLElement>(`[data-dock-list="subagents"] [data-session-id="${id}"]`) ??
-        lineRef.current?.querySelector<HTMLElement>(`[data-session-id="${id}"]`);
-      el?.focus();
+      lineRef.current?.ownerDocument.querySelector<HTMLElement>(`.agent-bar [data-session-id="${id}"]`)?.focus();
     }, 0);
-  }, [confirmDelink?.focusId, lineRef]);
+  }, [confirmDelink?.focusId]);
 
   useEffect(() => {
     if (!confirmDelink) return;
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as HTMLElement | null;
-      if (!target?.closest(".chat-subagent-row__confirm-popup, .chat-subagent-row__asking")) {
-        setConfirmDelink(null);
-      }
+      if (!target?.closest(".chat-subagent-row__confirm-popup")) setConfirmDelink(null);
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") cancelConfirm();
@@ -216,78 +285,27 @@ export function SubagentRow({ session, onOpen, api, variant = "header" }: Subage
       win.removeEventListener("pointerdown", onPointerDown);
       win.removeEventListener("keydown", onKeyDown);
     };
-  }, [confirmDelink, cancelConfirm]);
+  }, [confirmDelink, cancelConfirm, win]);
 
-  const statusFor = (s: Session): SessionState => sessionStates[s.id] ?? s.state;
-
-  // Dock variant: preview chips (parent first, then needs-you / working / rest). The order is held
-  // still while the pointer or focus is in the chips or the list is open, so nothing moves under a
-  // finger; the split between "fits" and "+N" follows the line's width.
-  const dock = useChatDock();
-  const listOpen = dock?.openId === "subagents";
-  const [holding, setHolding] = useState(false);
-  const frozen = holding || listOpen;
-  const orderRef = useRef<string[] | null>(null);
-  const fresh = orderChips(children, statusFor);
-  const orderedChildren = frozen ? freezeOrder(fresh, orderRef.current) : fresh;
-  useEffect(() => {
-    if (!frozen) orderRef.current = fresh.map((c) => c.id);
-  });
-  const lineEntries: Array<{ relation: "child" | "parent"; target: Session }> = [
-    ...(parent ? [{ relation: "parent" as const, target: parent }] : []),
-    ...orderedChildren.map((target) => ({ relation: "child" as const, target })),
-  ];
-  const fit = useFitChips(lineRef, variant === "dock" ? lineEntries.map((e) => e.target.id) : []);
-  const hiddenChildren = lineEntries.slice(fit).map((e) => e.target);
-  // On touch the icon and title open the FULL list even when every chip fits, so Detach is always
-  // reachable (a chip's hover Detach does not exist there). It lists the parent and every agent.
-  const listChildren = touch ? lineEntries.map((e) => e.target) : hiddenChildren;
-  const hasList = listChildren.length > 0;
-
-  // +N shrank to nothing (the pane got wider): the list it opened has nothing left to show.
-  const closeList = dock && dock.openId === "subagents" ? () => dock.setOpenId(null) : null;
-  useEffect(() => {
-    if (variant !== "dock" || !listOpen || hasList || !closeList) return;
-    closeList();
-    const chips = lineRef.current?.querySelectorAll<HTMLElement>("[data-chip-key]:not([data-overflow])");
-    chips?.[chips.length - 1]?.focus();
-  });
-
-  // Focus after a detach: the next chip / row, else `+N`, else the composer.
   useEffect(() => {
     const p = pendingFocus.current;
     if (!p) return;
-    const root = lineRef.current?.ownerDocument;
-    const stillThere = (id: string) => lineEntries.some((e) => e.target.id === id);
-    if (stillThere(p.goneId)) return; // not applied yet (or the daemon refused and the link came back)
+    // Not applied yet (or the daemon refused and the link came back).
+    if (parent?.id === p.goneId || children.some((c) => c.id === p.goneId)) return;
     pendingFocus.current = null;
-    const pick = (id: string | null): HTMLElement | null =>
-      id && root
-        ? (lineRef.current?.querySelector<HTMLElement>(`[data-chip-key="${id}"]:not([data-overflow]) [data-session-id]`) ??
-          root.querySelector<HTMLElement>(`[data-dock-list="subagents"] [data-session-id="${id}"]`))
-        : null;
-    const next =
-      pick(p.nextId) ??
-      lineRef.current?.querySelector<HTMLElement>(".chat-dock-row__plus") ??
-      null;
-    if (next) next.focus();
-    else dock?.focusComposer?.();
-  }, [focusTick, lineEntries, dock]);
-
-  if (!parent && children.length === 0) return null;
-
-  const visibleChildren = children.slice(0, MAX_ROWS);
-  const overflow = children.length - visibleChildren.length;
+    const next = p.nextId
+      ? lineRef.current?.querySelector<HTMLElement>(`[data-chip-key="${p.nextId}"] [data-session-id]`)
+      : null;
+    (next ?? moreRef.current)?.focus();
+  }, [focusTick, parent, children]);
 
   async function handleDelink(id: string) {
     if (!api) return;
     const target = allSessions.find((s) => s.id === id);
     const prevParent = target?.parentSessionId ?? null;
-    // The chip / row that goes, and the one after it (in the list when it is open, else on the line).
     const goneId = id === session.id ? (parent?.id ?? id) : id;
-    const order = (listOpen ? [...(parent ? [parent] : []), ...listChildren.filter((h) => h.id !== parent?.id)] : lineEntries.map((e) => e.target)).map((t) => t.id);
-    const at = order.indexOf(goneId);
-    const nextId = at >= 0 ? (order[at + 1] ?? null) : null;
+    const at = ordered.findIndex((c) => c.id === goneId);
+    const nextId = at >= 0 ? (ordered[at + 1]?.id ?? null) : null;
     useServerStore.getState().applySessionUpdated(id, { parentSessionId: null });
     try {
       await api.delinkSession(id);
@@ -302,144 +320,88 @@ export function SubagentRow({ session, onOpen, api, variant = "header" }: Subage
     }
   }
 
-  /** One item (parent link or child) in the given shape; the confirm popup rides with the item it is for. */
-  const renderItem = (
-    relation: "child" | "parent",
-    target: Session,
-    itemVariant: "header" | "row" | "chip",
-    extra?: { chipKey: string; overflow: boolean },
-  ) => {
+  const renderItem = (relation: "child" | "parent", target: Session, index?: number) => {
     const detachId = relation === "parent" ? session.id : target.id;
-    const confirming = confirmDelink?.id === detachId;
     const askLabel = relation === "parent" ? `Leave parent ${sessionLabel(target)}?` : `Detach ${sessionLabel(target)}?`;
-    const confirmText = relation === "parent" ? "Leave" : "Detach";
     return (
       <SubagentItem
-        key={target.id}
         relation={relation}
         target={target}
         self={session}
-        state={statusFor(target)}
-        variant={itemVariant}
+        variant={relation === "parent" ? "crumb" : "chip"}
+        index={index}
+        below={kids.get(target.id)?.below}
         onOpen={onOpen}
         api={api}
         onDetachRequest={(rect) => {
           setMenu(null);
-          setConfirmDelink({
-            id: detachId,
-            focusId: target.id,
-            rect,
-            via: itemVariant === "row" ? "row" : "chip",
-            bounds: lineRef.current?.closest(".chat-dock-row, .chat-dock")?.getBoundingClientRect() ?? null,
-          });
+          setConfirmDelink({ id: detachId, focusId: target.id, rect });
         }}
-        onMenuRequest={
-          itemVariant === "chip"
-            ? (rect) => {
-                setConfirmDelink(null);
-                setMenu({ relation, target, detachId, rect });
-              }
-            : undefined
-        }
-        confirmInline={
-          confirming && itemVariant === "row" && confirmDelink?.via === "row"
-            ? { label: askLabel, confirmText, onConfirm: () => void handleDelink(detachId), onCancel: cancelConfirm }
-            : undefined
-        }
+        onMenuRequest={(rect) => {
+          setConfirmDelink(null);
+          setMenu({ relation, target, detachId, rect });
+        }}
         confirmNode={
-          confirming && confirmDelink && confirmDelink.via !== "row" && itemVariant !== "row" && !extra?.overflow ? (
+          confirmDelink?.id === detachId ? (
             <DetachConfirmPopup
               rect={confirmDelink.rect}
-              bounds={confirmDelink.bounds}
               label={askLabel}
-              confirmText={confirmText}
+              confirmText={relation === "parent" ? "Leave" : "Detach"}
               onConfirm={() => void handleDelink(detachId)}
               onCancel={cancelConfirm}
             />
           ) : null
         }
-        parentWord={children.length > 0}
-        {...(extra ? { chipKey: extra.chipKey, overflow: extra.overflow } : {})}
       />
     );
   };
 
-  /** A child as a list row, with its "N working below" badge (never nested in the role=button row). */
-  const renderChildRow = (child: Session, itemVariant: "header" | "row", relation: "child" | "parent" = "child") => {
-    const sameWorktree = child.worktreeId === session.worktreeId;
-    // Working agents further down this child's subtree (grandchildren and below), with the same
-    // filter/scope as the worktree dot. A separate badge, so the child's OWN dot keeps its lifecycle.
-    const workingBelow =
-      relation === "child" && sameWorktree && child.type === "agent"
-        ? workingDescendants(child, descendantIndex, sessionStates as Record<string, SessionState>)
-        : [];
-    // Always wrapped, so the row keeps its tree position (and focus) when the badge comes and goes.
-    const target = workingBelow[0];
-    const badgeLabel = target
-      ? `${workingBelow.length} working below ${sessionLabel(child)}, open ${sessionLabel(target)}`
-      : "";
+  const n = ordered.length;
+  /** The most urgent status among the agents hidden once `shown` chips are on screen. */
+  const hiddenBadge = (shown: number, cls: string) => {
+    const hidden = ordered.slice(shown).map((c) => kids.get(c.id)!);
+    const top = [...hidden].sort((a, b) => a.rank - b.rank)[0];
+    if (!top || top.rank > 1) return null;
     return (
-      <span key={child.id} className="chat-subagent-row__group">
-        {renderItem(relation, child, itemVariant)}
-        {target ? (
-          <button
-            type="button"
-            className="chat-subagent-row__below"
-            aria-label={badgeLabel}
-            title={badgeLabel}
-            onClick={(e) => {
-              e.stopPropagation();
-              onOpen(target);
-            }}
-          >
-            {workingBelow.length} working below
-          </button>
-        ) : null}
+      <span className={cls} data-testid={top.rank === 0 ? "subagent-urgent" : undefined} aria-hidden="true">
+        <StatusBadge status={top.status} pr={top.pr} size={10} surface="tab">
+          <span className="agent-bar__kst" />
+        </StatusBadge>
       </span>
     );
   };
+  const closeKids = useCallback((refocus: boolean) => {
+    setKidsAnchor(null);
+    if (refocus) moreRef.current?.focus();
+  }, []);
+  const newSubagent = () => openNewSubagent(session.id);
 
-  const toast = delinkFailed
-    ? createPortal(
-        <Toast className="chat-subagent-row__toast" onDismiss={() => setDelinkFailed(null)}>
-          {`Couldn't detach ${delinkFailed.label}. It is still linked.`}{" "}
-          <button
-            type="button"
-            className="toast__action"
-            onClick={() => {
-              const id = delinkFailed.id;
-              setDelinkFailed(null);
-              void handleDelink(id);
-            }}
-          >
-            Try again
-          </button>
-        </Toast>,
-        portalRoot,
-      )
-    : null;
-
-  if (variant === "dock") {
-    const workingCount = children.filter((c) => statusFor(c) === "working").length;
-    const needsYou = children.filter((c) => statusFor(c) === "waiting_for_human").length;
-    const summary =
-      children.length === 0
-        ? "Parent link"
-        : `${children.length} ${children.length === 1 ? "subagent" : "subagents"}${
-            workingCount ? `, ${workingCount} working` : ""
-          }${needsYou ? `, ${needsYou} waiting` : ""}`;
-    const countLabel =
-      children.length === 0 && parent
-        ? `Parent ${sessionLabel(parent)}`
-        : `${summary}${parent ? `, parent ${sessionLabel(parent)}` : ""}`;
-    return (
-      <>
-      {toast}
+  return (
+    <>
+      {delinkFailed
+        ? createPortal(
+            <Toast className="chat-subagent-row__toast" onDismiss={() => setDelinkFailed(null)}>
+              {`Couldn't detach ${delinkFailed.label}. It is still linked.`}{" "}
+              <button
+                type="button"
+                className="toast__action"
+                onClick={() => {
+                  const id = delinkFailed.id;
+                  setDelinkFailed(null);
+                  void handleDelink(id);
+                }}
+              >
+                Try again
+              </button>
+            </Toast>,
+            portalRoot,
+          )
+        : null}
       {menu ? (
         <SubagentSheet
           relation={menu.relation}
           target={menu.target}
-          state={statusFor(menu.target)}
+          state={sessionStates[menu.target.id] ?? menu.target.state}
           rect={menu.rect}
           api={api}
           onOpen={onOpen}
@@ -451,64 +413,98 @@ export function SubagentRow({ session, onOpen, api, variant = "header" }: Subage
           onClose={() => {
             const id = menu.target.id;
             setMenu(null);
-            // Back to the chip the menu came from.
             queueMicrotask(() =>
-              lineRef.current?.querySelector<HTMLElement>(`[data-chip-key="${id}"] [data-session-id]`)?.focus(),
+              lineRef.current?.ownerDocument.querySelector<HTMLElement>(`.agent-bar [data-session-id="${id}"]`)?.focus(),
             );
           }}
         />
       ) : null}
-      <DockRow
-        id="subagents"
-        className="chat-subagent-row"
-        icon={<Bot size={14} aria-hidden="true" />}
-        title={children.length > 0 ? "Subagents" : "Parent"}
-        label={null}
-        // In the count form the +N button already carries the count (icon + title + count, board DockPhone).
-        count={children.length > 0 && fit !== 0 ? `${children.length}` : undefined}
-        ariaLabel={`Subagents: ${summary}`}
-        hasList={hasList}
-        interactive={hasList}
-        renderHead={({ open, toggle }) => (
-          <SubagentChips
-            lineRef={lineRef}
-            hidden={hiddenChildren}
-            urgent={(fit === 0 ? children : hiddenChildren).some((h) => statusFor(h) === "waiting_for_human")}
-            open={open}
-            countForm={fit === 0}
-            total={children.length}
-            parentState={parent ? statusFor(parent) : null}
-            countLabel={countLabel}
-            onToggle={toggle}
-            onHold={setHolding}
+      {parent ? (
+        <>
+          <span className="agent-bar__crumb">{renderItem("parent", parent)}</span>
+          <span className="agent-bar__slash" aria-hidden="true">/</span>
+        </>
+      ) : null}
+      {self}
+      <span className="agent-bar__grow" />
+      {n > 0 ? (
+        <span
+          ref={lineRef}
+          className="agent-bar__kids"
+          data-testid="subagent-chips"
+          onPointerEnter={() => setHolding(true)}
+          onPointerLeave={() => setHolding(false)}
+          onFocus={() => setHolding(true)}
+          onBlur={() => setHolding(false)}
+        >
+          <span className="agent-bar__kids-label">
+            {session.vibeId && ordered.every((c) => !c.vibeId && c.type === "agent") ? "Reports here" : "Subagents"}
+          </span>
+          {ordered.slice(0, MAX_CHIPS).map((c, i) => (
+            <Fragment key={c.id}>{renderItem("child", c, i)}</Fragment>
+          ))}
+          <button
+            type="button"
+            ref={moreRef}
+            className={`agent-bar__more${n <= MAX_CHIPS ? " agent-bar__more--mid" : ""}${n <= 1 ? " agent-bar__more--narrow" : ""}`}
+            title={`All ${n} subagent${n === 1 ? "" : "s"}`}
+            aria-label={`All ${n} subagent${n === 1 ? "" : "s"}`}
+            aria-haspopup="menu"
+            aria-expanded={kidsAnchor !== null}
+            onClick={(e) => setKidsAnchor(kidsAnchor ? null : e.currentTarget.getBoundingClientRect())}
           >
-            {lineEntries.map((e, i) => (
-              <Fragment key={e.target.id}>
-                {renderItem(e.relation, e.target, "chip", { chipKey: e.target.id, overflow: i >= fit })}
-                {e.relation === "parent" && i === 0 && fit > 1 && lineEntries.length > 1 ? (
-                  <span className="chat-subagent-row__sep" aria-hidden="true" />
-                ) : null}
-              </Fragment>
-            ))}
-          </SubagentChips>
-        )}
-      >
-        <div className="chat-subagent-row__list-body">
-          {parent ? renderChildRow(parent, "row", "parent") : null}
-          {listChildren.filter((h) => h.id !== parent?.id).map((h) => renderChildRow(h, "row"))}
-        </div>
-      </DockRow>
-      </>
-    );
-  }
-
-  return (
-    <div className="chat-subagent-row">
-      {toast}
-      {parent ? renderItem("parent", parent, "header") : null}
-      {visibleChildren.length > 0 ? <span className="chat-subagent-row__caption">Subagents:</span> : null}
-      {visibleChildren.map((child) => renderChildRow(child, "header"))}
-      {overflow > 0 ? <span className="chat-subagent-row__more">+{overflow} more</span> : null}
-    </div>
+            {hiddenBadge(MAX_CHIPS, "agent-bar__w3")}
+            {hiddenBadge(1, "agent-bar__w1")}
+            {hiddenBadge(0, "agent-bar__w0")}
+            <span className="agent-bar__w3">+{Math.max(0, n - MAX_CHIPS)}</span>
+            <span className="agent-bar__w1">+{Math.max(0, n - 1)}</span>
+            <span className="agent-bar__w0">
+              {n} subagent{n === 1 ? "" : "s"}
+            </span>
+            <ChevronDown size={10} aria-hidden="true" />
+          </button>
+        </span>
+      ) : null}
+      {n > 0 ? (
+        <button
+          type="button"
+          className="agent-bar__ib"
+          title={`New subagent under ${sessionLabel(session)}`}
+          aria-label="New subagent"
+          onClick={newSubagent}
+        >
+          <Plus size={14} aria-hidden="true" />
+        </button>
+      ) : null}
+      {kidsAnchor && n > 0 ? (
+        <KidsMenu anchor={kidsAnchor} count={n} onClose={closeKids}>
+          {ordered.map((c) => (
+            <KidRow
+              key={c.id}
+              child={c}
+              self={session}
+              kid={kids.get(c.id)!}
+              onPick={() => {
+                closeKids(false);
+                onOpen(c);
+              }}
+            />
+          ))}
+          <hr className="agent-bar-menu__sep" />
+          <button
+            type="button"
+            role="menuitem"
+            className="agent-bar-menu__row"
+            onClick={() => {
+              closeKids(false);
+              newSubagent();
+            }}
+          >
+            <Plus size={14} aria-hidden="true" />
+            <span className="agent-bar-menu__name">New subagent…</span>
+          </button>
+        </KidsMenu>
+      ) : null}
+    </>
   );
 }

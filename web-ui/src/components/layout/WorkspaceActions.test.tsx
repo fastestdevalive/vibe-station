@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import type { ReactNode } from "react";
 import { DemoEnvProvider } from "@/context/DemoEnv";
 import { useWorkspaceStore } from "@/hooks/useStore";
+import { registerCommand } from "@/lib/commands";
 import { Layout } from "./Layout";
 import { ActionsHost } from "./TopActionsSlot";
 import { WorkspaceActions } from "./WorkspaceActions";
@@ -68,35 +69,50 @@ function ui(onOpenQuickOpen: Mock = vi.fn()) {
   );
 }
 
-describe("WorkspaceActions: the shared Search / '...' / toggle group", () => {
+describe("WorkspaceActions: the shared '...' / toggle group", () => {
   beforeEach(() => setTools(true));
 
-  it("renders Search, the '...' trigger, then the toggle (toggle last), and Search calls onOpenQuickOpen", () => {
-    const open = vi.fn();
-    render(ui(open));
+  it("renders the '...' trigger, then the toggle (toggle last)", () => {
+    render(ui());
     // The rail also has a "Search files" mode button: scope to the chip that carries the group.
     const chip = document.querySelector(".top-actions-anchor") as HTMLElement;
     expect(
       within(chip).getAllByRole("button"),
-      "chip width is --top-actions-w (3 buttons): bump it in workspace.css and CHIP_W (anchorCss.test.ts)",
-    ).toHaveLength(3);
-    const search = within(chip).getByLabelText("Search files");
+      "chip width is --top-actions-w (2 buttons): bump it in workspace.css and CHIP_W (anchorCss.test.ts)",
+    ).toHaveLength(2);
     const more = screen.getByLabelText("More options");
     const toggle = screen.getByLabelText(TOGGLE);
-    expect(search.compareDocumentPosition(more) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(more.compareDocumentPosition(toggle) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     // The toggle is inline in the group (never portaled elsewhere) and its last child.
     expect(toggle.parentElement).toBe(chip);
     expect(chip.lastElementChild).toBe(toggle);
-    fireEvent.click(search);
+  });
+
+  it.each([false, true])("the '...' menu's Search anything opens Quick Open and closes the menu (phone: %s)", (isMobile) => {
+    const open = vi.fn();
+    render(<WorkspaceActions isMobile={isMobile} onOpenQuickOpen={open} canvasWorktreeId={null} />);
+    fireEvent.click(screen.getByLabelText("More options"));
+    fireEvent.click(screen.getByRole("menuitem", { name: /^Search anything/ }));
     expect(open).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  });
+
+  it("Terminal runs the toggleTerminal command (the dock flag means nothing on desktop base views)", () => {
+    const run = vi.fn();
+    const off = registerCommand("toggleTerminal", { run });
+    render(ui());
+    fireEvent.click(screen.getByLabelText("More options"));
+    fireEvent.click(screen.getByRole("menuitem", { name: /^Terminal/ }));
+    expect(run).toHaveBeenCalledTimes(1);
+    off();
   });
 
   it("the '...' menu opens with the split/terminal items and Esc closes only the menu", () => {
     render(ui());
     fireEvent.click(screen.getByLabelText("More options"));
-    expect(screen.getByRole("menuitemcheckbox", { name: /Terminal/ })).toBeInTheDocument();
-    expect(screen.getByRole("menuitem", { name: /toolbar/i })).toBeInTheDocument();
+    for (const name of [/^Terminal/, /Save layout as space/, /Find in chat/, /Split right/, /Split down/]) {
+      expect(screen.getByRole("menuitem", { name })).toBeInTheDocument();
+    }
     fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
     expect(screen.getByLabelText("More options")).toHaveFocus();

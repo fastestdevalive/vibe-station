@@ -117,8 +117,8 @@ describe("WorktreeCard", () => {
       cardOf([sess("m", { isMain: true, state: "idle", pr })]),
     );
     const row = container.querySelector("button.wcard__row")!;
-    // idle glyph, not the PR-coloured dot
-    expect(row.querySelector(".status-dot")?.textContent).toBe("○");
+    // idle draws nothing, not the PR-coloured dot
+    expect(row.querySelector(".bg2")).toBeNull();
     expect(container.querySelectorAll(".pr-chip")).toHaveLength(1);
     expect(screen.getByRole("link", { name: /pull request #12/i })).toBeInTheDocument();
   });
@@ -196,6 +196,17 @@ describe("WorktreeCard", () => {
     expect(onOpenWorktree).toHaveBeenCalledTimes(1);
   });
 
+  it("a card in Working with two waiting agents says 'need you'", () => {
+    renderCard(
+      cardOf([
+        sess("w", { state: "working" }),
+        sess("n", { state: "waiting_for_human" }),
+        sess("m", { state: "waiting_for_human" }),
+      ]),
+    );
+    expect(screen.getByText("2 need you")).toBeInTheDocument();
+  });
+
   it("a card in Working with a waiting agent shows 'N needs you'", () => {
     renderCard(cardOf([sess("w", { state: "working" }), sess("n", { state: "waiting_for_human" })]));
     expect(screen.getByText("1 needs you")).toBeInTheDocument();
@@ -249,7 +260,7 @@ describe("WorktreeCard", () => {
 
   it("draws the three-circle worktree icon (as on mobile), not the lucide branch", () => {
     const { container } = renderCard(cardOf([sess("a", { name: "Alpha" })]));
-    const icon = container.querySelector("svg.wcard__icon");
+    const icon = container.querySelector(".wcard__icon svg");
     expect(icon?.querySelectorAll("circle")).toHaveLength(3);
     expect(container.querySelector(".lucide-git-branch")).toBeNull();
   });
@@ -258,8 +269,7 @@ describe("WorktreeCard", () => {
     const { container } = renderCard(cardOf([sess("a")]), { collapsed, showChevron: true });
     const head = container.querySelector(".wcard__head") as HTMLElement;
     const line1 = Array.from(head.querySelector(".wcard__l1")!.children).map((c) => c.classList[c.classList.length - 1]);
-    expect(line1.filter((c) => c !== "wcard__time")).toEqual(["wcard__icon", "wcard__title", "wcard__status", "wcard__chev"]);
-    expect(head.querySelector(".wcard__status")?.childElementCount).toBe(1);
+    expect(line1.filter((c) => c !== "wcard__time")).toEqual(["wcard__icon", "wcard__title", "wcard__chev"]);
     expect(head.querySelector(".wcard__path")?.textContent).not.toContain("/");
     expect(head.querySelector(".diff-stat-badge, [class*='diff-stat']")).toBeNull();
   });
@@ -329,9 +339,12 @@ describe("WorktreeCard", () => {
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "Expand worktree feat/a" }));
   });
 
-  it("Terminal agent rows carry the framed terminal icon class", () => {
-    const { container } = renderCard(cardOf([sess("t", { channel: "tmux" })]));
-    expect(container.querySelector(".wcard__agent--tty")).not.toBeNull();
+  it("a done agent with a merged PR keeps the tag on the row and the PR dot on the worktree icon", () => {
+    const { container } = renderCard(cardOf([sess("d", { isMain: true, state: "done", pr: { ...pr, state: "merged" } })]));
+    expect(container.querySelector(".wcard__icon .bg2--done.bg2--purple")).not.toBeNull();
+    const row = container.querySelector("button.wcard__row")!;
+    expect(row.querySelector(".dtag--done")).not.toBeNull();
+    expect(row.querySelector(".bg2")).toBeNull();
   });
 
   it("E4 — a row waiting on approval: red dot, shield before the time, word in the tooltip; band says Needs approval", () => {

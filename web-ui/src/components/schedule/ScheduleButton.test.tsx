@@ -80,6 +80,12 @@ describe("ScheduleButton", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  it("shows for a no-mode agent, gated on the session's own CLI", async () => {
+    render(<ScheduleButton api={createMockApi()} session={session({ modeId: null, cli: "claude" })} rows={[]} />);
+    const btn = (await screen.findByRole("button", { name: "Schedule message" })) as HTMLButtonElement;
+    expect(btn.disabled).toBe(false);
+  });
+
   it("is disabled with a reason when the CLI has no terminal delivery", async () => {
     render(<ScheduleButton api={createMockApi()} session={session({ modeId: "mode-2" })} rows={[]} />);
     const btn = (await screen.findByRole("button", { name: "Schedule message" })) as HTMLButtonElement;

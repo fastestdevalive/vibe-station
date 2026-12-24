@@ -1,6 +1,30 @@
 import type { ApiInstance } from "@/api";
 import type { Session } from "@/api/types";
+import type { BaseRef } from "@/lib/baseLayout";
+import { apiErrorText } from "@/lib/apiErrorText";
+import { openBase, openSession } from "@/lib/baseRoutes";
+import { showToast } from "@/lib/toast";
 import { useServerStore } from "@/hooks/useServerStore";
+
+const anotherFolderDrafts = new Set<string>();
+
+/** Mark a draft so `WhereField` opens in "Another folder…" typing mode on mount. */
+export function markDraftAnotherFolder(sessionId: string): void {
+  anotherFolderDrafts.add(sessionId);
+}
+
+/** Consume the one-shot "Another folder…" flag for a draft. */
+export function consumeDraftAnotherFolder(sessionId: string | null): boolean {
+  if (!sessionId) return false;
+  return anotherFolderDrafts.delete(sessionId);
+}
+
+export interface NewAgentDraftRequest {
+  base: BaseRef;
+  anotherFolder?: boolean;
+  spaceId?: string;
+  useWorktree?: boolean;
+}
 
 /**
  * Create a direct-agent DRAFT (not a live agent) in a project's base
@@ -25,12 +49,12 @@ import { useServerStore } from "@/hooks/useServerStore";
  * The tab is derived from the session list (entryPoint "tab"), so nothing opens
  * it explicitly; this does NOT activate it (`setActiveSession`) — callers do.
  */
-export async function createProjectDirectDraft(api: ApiInstance, projectId: string): Promise<Session> {
+export async function createProjectDirectDraft(api: ApiInstance, projectId: string, dir = ""): Promise<Session> {
   const s = await api.createDraftSession({
     target: "direct",
     projectId,
     type: "agent",
-    draftConfig: { entryPoint: "tab", channel: "json" },
+    draftConfig: { entryPoint: "tab", channel: "json", ...(dir ? { dir } : {}) },
   });
   useServerStore.getState().applySessionCreated(s);
   return s;
@@ -57,4 +81,54 @@ export async function createProjectWorktreeDraft(api: ApiInstance, projectId: st
   });
   useServerStore.getState().applySessionCreated(s);
   return s;
+}
+
+/** A "new tab" in a project, worktree or folder: a draft agent in that place, shown as a composer. */
+export async function createTabDraft(
+  api: ApiInstance,
+  base: BaseRef & { kind: "project" | "worktree" },
+): Promise<Session> {
+  if (base.kind === "project") return createProjectDirectDraft(api, base.id, base.dir);
+  const s = await api.createDraftSession({
+    target: "worktree",
+    worktreeId: base.id,
+    type: "agent",
+    draftConfig: { entryPoint: "tab", ...(base.dir ? { dir: base.dir } : {}) },
+  });
+  useServerStore.getState().applySessionCreated(s);
+  return s;
+}
+
+/** Open the draft tab/screen for a new agent, pre-selecting the given base (or Vibe/space). */
+export async function openNewAgentDraft(api: ApiInstance, request: NewAgentDraftRequest): Promise<Session | null> {
+  const { base } = request;
+  if (base.kind === "vibe") {
+    openBase(base);
+    return null;
+  }
+  try {
+    const spaceId = request.spaceId ?? (base.kind === "space" ? base.id : undefined);
+    if (base.kind === "space" || !base.id) {
+      const s = await api.createDraftSession({
+        target: "global",
+        type: "agent",
+        draftConfig: { entryPoint: "global", ...(spaceId ? { spaceId } : {}) },
+      });
+      useServerStore.getState().applySessionCreated(s);
+      openSession(s.id);
+      return s;
+    }
+    if (base.kind === "project" && request.useWorktree) {
+      const s = await createProjectWorktreeDraft(api, base.id);
+      openSession(s.id);
+      return s;
+    }
+    const s = await createTabDraft(api, { ...base, kind: base.kind });
+    if (request.anotherFolder) markDraftAnotherFolder(s.id);
+    openSession(s.id);
+    return s;
+  } catch (err) {
+    showToast(apiErrorText(err, "Couldn't open a new agent."));
+    return null;
+  }
 }

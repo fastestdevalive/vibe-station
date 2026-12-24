@@ -173,11 +173,12 @@ export function alternativeAccount(
  * or the cache hasn't loaded yet.
  */
 export function sessionCli(
-  session: Pick<Session, "modeId" | "draftConfig">,
+  session: Pick<Session, "modeId" | "draftConfig" | "cli">,
   modes: ReadonlyMap<string, Pick<Mode, "cli">>,
 ): string | null {
   const modeId = sessionModeId(session);
-  return modeId ? (modes.get(modeId)?.cli ?? null) : null;
+  // An agent with "No mode" has only the session's own CLI.
+  return (modeId ? modes.get(modeId)?.cli : null) ?? session.cli ?? null;
 }
 
 /**

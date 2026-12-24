@@ -76,6 +76,65 @@ export interface HealthResponse {
   port: number;
   /** Per-boot id (changes on every daemon start). Empty from an old daemon. */
   bootId: string;
+  /** Stable machine id. Public, and not proof of identity. Absent from an old daemon. */
+  machineId?: string;
+}
+
+// ── Machine and client identity (mirrors rust/vst-types/src/machine.rs) ──
+
+export type MachineKind =
+  | "mini"
+  | "studio"
+  | "laptop"
+  | "imac"
+  | "tower"
+  | "server"
+  | "cloud"
+  | "pi"
+  | "unknown";
+
+export type ValueSource = "detected" | "user";
+
+/** The daemon's machine identity, with user overrides applied. */
+export interface Machine {
+  id: string;
+  name: string;
+  nameSource: ValueSource;
+  kind: MachineKind;
+  kindSource: ValueSource;
+  model?: string;
+  os: string;
+  osVersion: string;
+  arch: string;
+}
+
+/** `PATCH /machine` body. Absent keeps a value; `null` or `""` clears the override. */
+export interface PatchMachineBody {
+  name?: string | null;
+  kind?: MachineKind | null;
+}
+
+export type ClientKind = "web" | "desktop" | "ios_app" | "android_app" | "cli" | "unknown";
+
+/** What a client says about itself. Untrusted; never used for auth. */
+export interface ClientInfo {
+  kind: ClientKind;
+  name?: string;
+  model?: string;
+  os?: string;
+  appVersion?: string;
+  clientId?: string;
+}
+
+/** `GET /auth/check` success. `machine` is absent from an old daemon. */
+export interface AuthCheckResponse {
+  ok: boolean;
+  machine?: Machine;
+}
+
+/** `PATCH /auth/sessions/:id` body. Absent keeps the label; `null` or `""` clears it. */
+export interface PatchAuthSessionBody {
+  label?: string | null;
 }
 
 // Mirrors rust/vst-types/src/rest/update.rs — keep in sync
@@ -267,6 +326,42 @@ export interface Project {
   /** True when LSP features (code navigation, outline) are enabled for this project.
    *  Always emitted by the daemon (defaults to false). */
   lspEnabled: boolean;
+  /** Custom project icon (`file:<path>`, relative to project root). */
+  icon?: string | null;
+  /** Placeholder icon key when no `icon` is set. */
+  iconPlaceholder?: string | null;
+  /** ISO8601 — set when the project is pinned. */
+  pinnedAt?: string | null;
+}
+
+/** Allowed `Project.iconPlaceholder` glyph keys (mirrored from `vst-types`). */
+export const PROJECT_ICON_PLACEHOLDERS = [
+  "term",
+  "code",
+  "globe",
+  "phone",
+  "box",
+  "rocket",
+  "flask",
+  "book",
+  "pen",
+  "palette",
+  "film",
+  "terminal",
+] as const;
+
+export type ProjectIconPlaceholder = (typeof PROJECT_ICON_PLACEHOLDERS)[number];
+
+export interface PatchProjectBody {
+  hidden?: boolean;
+  icon?: string | null;
+  iconPlaceholder?: string | null;
+}
+
+export interface PostProjectIconBody {
+  path?: string;
+  placeholder?: string;
+  ifUnset?: boolean;
 }
 
 export interface Worktree {
@@ -345,8 +440,10 @@ export interface Session {
   id: string;
   /** Worktree this session belongs to; null for direct sessions. */
   worktreeId: string | null;
-  /** Project this session belongs to. null for global drafts (no project chosen yet). */
+  /** Project this session belongs to. null for global drafts and Vibe chats. */
   projectId: string | null;
+  /** Vibe this session belongs to; null/absent for project sessions and global drafts. */
+  vibeId?: string | null;
   modeId: string | null;
   /** Icon key of the mode, snapshotted by the daemon at session creation so it
    *  outlives the mode being edited or deleted. Absent on drafts and on sessions
@@ -420,6 +517,16 @@ export interface Session {
   pendingApprovals?: number;
   /** Set to true in POST /sessions when clamped by the calling agent. */
   permissionClamped?: boolean;
+  /** Scope-relative working directory (`""` = scope root; Vibe chats always `""`). */
+  dir?: string;
+  /** Harness identifier (`null` for terminals, blank drafts, or legacy rows). */
+  cli?: CliId | null;
+  /** Model override chosen for this session. */
+  modelOverride?: string | null;
+  /** ISO8601 — last time an agent turn ended. */
+  lastTurnEndedAt?: string | null;
+  /** ISO8601 — last time the user viewed this session. */
+  lastViewedAt?: string | null;
 }
 
 export interface ToolActivity {
@@ -433,8 +540,12 @@ export interface ToolActivity {
  * `worktreeId` are on the `SessionRecord`, not duplicated here.
  */
 export interface DraftConfig {
-  entryPoint: "worktree" | "direct" | "tab" | "global";
+  entryPoint: "worktree" | "direct" | "tab" | "global" | "vibe";
+  vibeId?: string | null;
   modeId?: string;
+  cli?: CliId;
+  model?: string;
+  dir?: string;
   channel?: "tmux" | "pty" | "json";
   /** True when `channel` reflects an explicit user choice (not a scaffold or
    *  autosave echo) — the mode-follow effect only overrides the channel when
@@ -454,6 +565,8 @@ export interface DraftConfig {
   accountId?: string;
   /** Permission choice captured on the draft. */
   permissionChoice?: PermissionChoice;
+  /** Optional space to auto-join when promoted. */
+  spaceId?: string;
 }
 
 /** `POST /sessions/:id/start` success (mirror of `StartDraftResult`). */
@@ -612,12 +725,77 @@ export interface AccountSwitchInfo {
   handover: "native" | "transcript" | "fresh";
 }
 
+/** `PATCH /sessions/:id/mode` request body. */
+export interface PatchSessionModeBody {
+  modeId: string | null;
+}
+
+/** `PATCH /sessions/:id/mode` response. */
+export interface PatchSessionModeResult {
+  ok: true;
+  session: Session;
+  appliesOnNextSpawn: boolean;
+}
+
+/** `PATCH /sessions/:id/parent` request body. */
+export interface PatchSessionParentBody {
+  parentSessionId: string | null;
+}
+
+/** `PATCH /sessions/:id/parent` response. */
+export interface PatchSessionParentResult {
+  ok: true;
+  session: Session;
+}
+
+/** `POST /sessions/:id/undone` response. */
+export interface SessionUndoneResponse {
+  ok: boolean;
+  session: Session;
+}
+
+/** `POST /sessions/:id/viewed` response. */
+export interface SessionViewedResponse {
+  ok: boolean;
+  lastViewedAt: string;
+}
+
+/** How `POST /open` should handle a path inside an existing project or worktree. */
+export type OpenAs = "auto" | "folder" | "project";
+
+/** `POST /open` request body. */
+export interface OpenBody {
+  path: string;
+  forceCreate?: boolean;
+  as?: OpenAs;
+}
+
+/** `POST /open` success response. */
+export interface OpenResult {
+  projectId: string;
+  isGit: boolean;
+  worktreeId?: string;
+  dir?: string;
+}
+
+/** `409 open_choice_needed` payload when `as = "auto"` matches a containing project or worktree. */
+export interface OpenChoiceNeeded {
+  error: string;
+  projectId: string;
+  projectName: string;
+  worktreeId?: string;
+  dir: string;
+  submodule: boolean;
+}
+
 /** Body for `POST /sessions/:id/reset` (mirror of `ResetBody`). */
 export interface ResetBody {
   handoff?: boolean;
   prompt?: string;
   handoffText?: string;
   modeId?: string;
+  cli?: CliId;
+  model?: string;
   channel?: "json" | "tmux";
   carryOver?: CarryOver;
   whenBusy?: WhenBusy;
@@ -1616,6 +1794,217 @@ export interface DraftTextDoc {
   clientId: string | null;
 }
 
+/** Canonical set of 72 Vibe icon keys (mirrored from `vst-types/src/rest/vibes.rs`). */
+export const VIBE_ICON_KEYS = [
+  "beep",
+  "bolt",
+  "cyclo",
+  "sprocket",
+  "pip",
+  "dozer",
+  "ziggy",
+  "nova",
+  "grumble",
+  "scholar",
+  "tinker",
+  "bucket",
+  "hexa",
+  "oval",
+  "telly",
+  "waver",
+  "rex",
+  "dj",
+  "sunny",
+  "blink",
+  "trio",
+  "mono",
+  "nibbles",
+  "tad",
+  "bloop",
+  "crank",
+  "king",
+  "sparky",
+  "wheely",
+  "lumen",
+  "chirp",
+  "scout",
+  "ledger",
+  "fizz",
+  "boxer",
+  "pebble",
+  "rusty",
+  "dot",
+  "hums",
+  "quill",
+  "orbit",
+  "clank",
+  "gus",
+  "mochi",
+  "tank",
+  "wiggle",
+  "nimbus",
+  "pico",
+  "cubit",
+  "echo",
+  "marvin",
+  "poppy",
+  "gizmo",
+  "sage",
+  "rocket",
+  "patch",
+  "bumble",
+  "rook",
+  "zippy",
+  "tock",
+  "wren",
+  "hal",
+  "jolly",
+  "fern",
+  "rivet",
+  "mote",
+  "pixel",
+  "brr",
+  "cosmo",
+  "ollie",
+  "plonk",
+  "remy",
+] as const;
+
+export type VibeIconKey = (typeof VIBE_ICON_KEYS)[number];
+
+export interface Vibe {
+  id: string;
+  name: string;
+  icon: string;
+  folder: string;
+  defaultCli: CliId;
+  defaultModeId?: string;
+  defaultModel?: string;
+  permissionChoice?: PermissionChoice;
+  pinnedAt?: string;
+  createdAt: string;
+  lastActivityAt?: string;
+  chatCount: number;
+  needsYou: number;
+  memoryCount: number;
+  folderFileCount: number;
+  externalPending?: boolean;
+}
+
+export type SpaceMemberKind = "session" | "worktree" | "folder";
+export type SpaceBaseKind = "project" | "worktree";
+
+export interface SpaceMember {
+  id: string;
+  kind: SpaceMemberKind;
+  sessionId?: string;
+  baseKind?: SpaceBaseKind;
+  baseId?: string;
+  dir?: string;
+  position: number;
+  addedAt: string;
+  viaRule?: boolean;
+  covered?: boolean;
+}
+
+export interface Space {
+  id: string;
+  name: string;
+  icon?: string;
+  pinnedAt?: string;
+  rev: number;
+  importKey?: string;
+  createdAt: string;
+  updatedAt: string;
+  members: SpaceMember[];
+  needsYou: number;
+}
+
+export interface NewSpaceMember {
+  kind: string;
+  sessionId?: string;
+  baseKind?: SpaceBaseKind;
+  baseId?: string;
+  dir?: string;
+}
+
+export interface CreateSpaceBody {
+  name: string;
+  icon?: string;
+  members?: NewSpaceMember[];
+  layout?: unknown;
+  importKey?: string;
+}
+
+export interface PatchSpaceBody {
+  name?: string;
+  icon?: string | null;
+}
+
+export interface AddSpaceMemberResponse {
+  member: SpaceMember;
+  already?: boolean;
+  absorbed: string[];
+}
+
+export interface ReorderSpaceMembersBody {
+  ids: string[];
+}
+
+export interface PinSpaceBody {
+  pinned: boolean;
+}
+
+export interface CreateVibeBody {
+  name: string;
+  icon?: string;
+  defaultCli: CliId;
+  defaultModeId?: string;
+  defaultModel?: string;
+}
+
+export interface PatchVibeBody {
+  name?: string;
+  icon?: string;
+  defaultCli?: CliId;
+  defaultModeId?: string | null;
+  defaultModel?: string | null;
+}
+
+export interface VibeDeletePreview {
+  chatCount: number;
+  runningCount: number;
+  memory: { entries: number; topics: number };
+  folder: { path: string; fileCount: number; isSymlink: boolean };
+}
+
+export interface VibeAboutResponse {
+  text: string;
+  hash: string;
+  externalPending?: boolean;
+}
+
+export interface MemoryEntry {
+  entryId: string;
+  text: string;
+}
+
+export interface VibeTopicSummary {
+  name: string;
+  firstLine: string;
+}
+
+export interface VibeTopicResponse {
+  name: string;
+  text: string;
+  hash: string;
+  externalPending?: boolean;
+}
+
+export interface VibeExternalActionBody {
+  file: string;
+}
+
 /** Machine-readable codes a failed `PUT /draft-texts/:scope` returns. */
 export type DraftTextErrorCode = "bad_scope" | "bad_client_id" | "scope_not_found" | "draft_too_large";
 
@@ -1625,8 +2014,10 @@ export type WSEvent =
       sessionId: string;
       /** Null for direct sessions (no worktree). */
       worktreeId: string | null;
-      /** Project ID (present for direct sessions); null for global drafts. */
+      /** Project ID (present for direct sessions); null for global drafts and Vibe chats. */
       projectId?: string | null;
+      /** Vibe ID when this session is a Vibe chat. */
+      vibeId?: string | null;
       sessionType: SessionType;
       /** Legacy: mode id string when agent; omitted for terminal */
       mode?: string;
@@ -1644,6 +2035,35 @@ export type WSEvent =
       reason?: string;
     }
   | {
+      type: "vibe:upserted";
+      vibe: Vibe;
+    }
+  | {
+      type: "vibe:deleted";
+      vibeId: string;
+    }
+  | {
+      type: "vibe:external";
+      vibeId: string;
+      file: string;
+      changedLines: number;
+      previous?: string;
+    }
+  | {
+      type: "space:upserted";
+      space: Space;
+    }
+  | {
+      type: "space:deleted";
+      spaceId: string;
+    }
+  | {
+      type: "space:members";
+      spaceId: string;
+      rev: number;
+      members: SpaceMember[];
+    }
+  | {
       type: "session:activity";
       sessionId: string;
       lastActivityAt: string;
@@ -1651,6 +2071,13 @@ export type WSEvent =
       lastLine?: string | null;
       /** Present only when the tool changed; absent = keep the last one. */
       lastTool?: ToolActivity;
+      /** Present when an agent turn just ended (bypasses the 5 s throttle). */
+      lastTurnEndedAt?: string;
+    }
+  | {
+      type: "session:viewed";
+      sessionId: string;
+      lastViewedAt: string;
     }
   | {
       type: "session:opened";
@@ -1692,7 +2119,7 @@ export type WSEvent =
       /** Set true when a main-session promotion (DELETE /sessions/:id on the
        *  old main) flips this session to the worktree's new main. */
       isMain?: boolean;
-      /** Cleared to null by PATCH /sessions/:id/delink; absent means unchanged. */
+      /** Updated by PATCH /sessions/:id/parent, cleared to null by PATCH /sessions/:id/delink or parent deletion; absent means unchanged. */
       parentSessionId?: string | null;
       /** Set on draft-promotion (draft→real worktree session, POST .../start):
        *  the worktree this drafting session was promoted into. */
@@ -1701,8 +2128,8 @@ export type WSEvent =
       draftPrompt?: string | null;
       /** Set on draft updates (PATCH .../draft): the draft config. */
       draftConfig?: DraftConfig | null;
-      /** Set when a channel switch (tty→json) replaced the session's mode. */
-      modeId?: string;
+      /** Updated when mode changes or is cleared (`null` clears it; absent means unchanged). */
+      modeId?: string | null;
       /** New modeIcon snapshot when the mode was replaced (null clears it). */
       modeIcon?: string | null;
     }
@@ -1812,6 +2239,8 @@ export type WSEvent =
       projectId?: string;
       /** Open file tabs: repo-relative, or ABSOLUTE for an out-of-repo artifact. */
       paths: string[];
+      /** The UI client that made the change; absent = the CLI. */
+      clientId?: string;
     }
   | {
       type: "file:changed";
@@ -1882,6 +2311,18 @@ export type WSEvent =
       scopeKey: string;
       itemIds: string[];
       updatedAt: string;
+    }
+  | {
+      type: "folder:changed";
+      folder: Folder;
+    }
+  | {
+      type: "base:layout";
+      baseKind: BaseKind;
+      baseId: string;
+      dir: string;
+      rev: number;
+      clientId: string;
     }
   | {
       type: "mode:created";
@@ -2010,7 +2451,7 @@ export type WSEvent =
     }
   | {
       type: "remote:connected";
-      session: { tokenId: string; scope: string; connections: number; issuedAt: number; lastSeenAt: number; expiresAt?: number; deviceName?: string };
+      session: AuthSession;
     }
   | {
       type: "remote:disconnected";
@@ -2018,17 +2459,34 @@ export type WSEvent =
       connections: number;
     }
   | {
-      /** Sent by POST /open — navigate the UI to this project. */
+      /** The daemon's machine identity changed. */
+      type: "machine:updated";
+      machine: Machine;
+    }
+  | {
+      /** A paired device's identity changed. Carries the full identity: an
+       *  omitted field means the row no longer has that value. */
+      type: "auth:session_updated";
+      tokenId: string;
+      client?: ClientInfo;
+      label?: string;
+      deviceName?: string;
+    }
+  | {
+      /** Sent by POST /open or POST /spaces/:id/open — navigate the UI to this target. */
       type: "navigate";
-      projectId: string;
-      /** Always true on fresh POST /open broadcasts; false on the daemon's
+      projectId?: string;
+      worktreeId?: string;
+      dir?: string;
+      spaceId?: string;
+      /** Always true on fresh broadcasts; false on the daemon's
        *  3-second replay (so a newly-spawned window doesn't re-spawn). */
       newWindow: boolean;
     };
 
 // ── Artifacts (mirrors rust/vst-types/src/artifacts.rs + rest/artifacts.rs) ──
 
-export type ArtifactScopeKind = "worktree" | "project";
+export type ArtifactScopeKind = "worktree" | "project" | "vibe";
 export type ArtifactKind = "doc" | "image" | "other";
 export type ArtifactState = "ok" | "missing";
 export type ArtifactAddedVia = "capture" | "cli";
@@ -2392,6 +2850,10 @@ export interface AuthSession {
   lastSeenAt: number;
   expiresAt?: number;
   deviceName?: string;
+  /** What is connected (identity only; never used for auth). */
+  client?: ClientInfo;
+  /** User-set name for this paired device. */
+  label?: string;
 }
 
 export type DiffScope = "local" | "branch" | "none" | "commit";
@@ -2565,7 +3027,10 @@ export interface CreateWorktreeBody {
    * there's no prompt either.
    */
   branch?: string;
-  modeId: string;
+  modeId?: string;
+  cli?: CliId;
+  model?: string;
+  dir?: string;
   baseBranch?: string;
   prompt?: string;
   useTmux?: boolean;
@@ -2586,11 +3051,16 @@ export interface CreateWorktreeBody {
   accountId?: string;
   /** Optional permission choice for the new agent (absent ≡ inherit). */
   permissionChoice?: PermissionChoice;
+  /** Optional space to auto-join when created. */
+  spaceId?: string;
 }
 
 export interface CreateSessionBody {
   worktreeId: string;
   modeId: string | null;
+  cli?: CliId;
+  model?: string;
+  dir?: string;
   type: SessionType;
   prompt?: string;
   useTmux?: boolean;
@@ -2611,6 +3081,28 @@ export interface CreateSessionBody {
   accountId?: string;
   /** Optional permission choice for the new agent (absent ≡ inherit). */
   permissionChoice?: PermissionChoice;
+  /** Optional space to auto-join when created. */
+  spaceId?: string;
+  /** Spawn as a subagent of this session: sets `parentSessionId`, inherits its
+   *  `dir`/setup and joins its spaces. */
+  sourceAgentId?: string;
+}
+
+/** `POST /sessions` with `target: "vibe"` (a new Vibe chat). `api.createVibeChat`
+ *  adds `target` and `type`. Setup defaults to the Vibe's harness/model/mode. */
+export interface CreateVibeChatBody {
+  vibeId: string;
+  modeId?: string;
+  cli?: CliId;
+  model?: string;
+  prompt?: string;
+  channel?: Channel;
+  useTmux?: boolean;
+  skipAutoTurn?: boolean;
+  accountId?: string;
+  permissionChoice?: PermissionChoice;
+  spaceId?: string;
+  sourceAgentId?: string;
 }
 
 /** Body for creating a direct session (no worktree). */
@@ -2619,6 +3111,9 @@ export interface CreateDirectSessionBody {
   projectId: string;
   type: SessionType;
   modeId?: string;
+  cli?: CliId;
+  model?: string;
+  dir?: string;
   prompt?: string;
   useTmux?: boolean;
   /** `"json"` selects the JSON agent-chat channel. */
@@ -2632,6 +3127,10 @@ export interface CreateDirectSessionBody {
   accountId?: string;
   /** Optional permission choice for the new agent (absent ≡ inherit). */
   permissionChoice?: PermissionChoice;
+  /** Optional space to auto-join when created. */
+  spaceId?: string;
+  /** See `CreateSessionBody.sourceAgentId`. */
+  sourceAgentId?: string;
 }
 
 /** Body for adding a new project. */
@@ -2668,7 +3167,7 @@ export interface UpdateModeBody {
 }
 
 export interface TerminalApi {
-  openSession: (sessionId: string, cols: number, rows: number) => Promise<void>;
+  openSession: (sessionId: string, cols: number, rows: number) => Promise<boolean>;
   closeSession: (sessionId: string) => Promise<void>;
   sendKeystroke: (sessionId: string, data: string) => Promise<void>;
   resizeSession: (sessionId: string, cols: number, rows: number) => Promise<void>;
@@ -2817,6 +3316,49 @@ export interface DeviceDiskInfo {
 /** `PUT /projects/:id/worktree-order` success. */
 export interface WorktreeOrderResult {
   ok: true;
+}
+
+export type FolderBaseKind = "project" | "worktree";
+
+export interface Folder {
+  baseKind: FolderBaseKind;
+  baseId: string;
+  dir: string;
+  hiddenAt: string | null;
+  pinnedAt: string | null;
+  sortOrder: number | null;
+  sessionCount: number;
+  submodule: boolean;
+  /** The folder is gone from disk. Computed by the daemon on each read, never stored. */
+  missing: boolean;
+}
+
+export interface PatchFolderFlagBody {
+  baseKind: FolderBaseKind;
+  baseId: string;
+  dir: string;
+  value: boolean;
+}
+
+export interface BaseOrderBody {
+  keys: string[];
+}
+
+export interface BaseOrderResult {
+  ok: boolean;
+}
+
+export type BaseKind = "space" | "project" | "worktree" | "vibe";
+
+export interface PutLayoutBody {
+  rev: number;
+  clientId: string;
+  json: unknown;
+}
+
+export interface LayoutResponse {
+  rev: number;
+  json: unknown;
 }
 
 export interface WorktreeDiskUsage {

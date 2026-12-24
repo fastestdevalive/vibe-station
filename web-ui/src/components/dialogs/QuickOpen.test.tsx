@@ -4,7 +4,9 @@ import { createMockApi } from "@/api/mock";
 import type { ApiInstance } from "@/api";
 import type { FileScope } from "@/api/types";
 import { QuickOpen } from "./QuickOpen";
+import { useServerStore } from "@/hooks/useServerStore";
 import { useWorkspaceStore } from "@/hooks/useStore";
+import { registerCommand } from "@/lib/commands";
 
 async function setup(
   api: ApiInstance,
@@ -27,8 +29,13 @@ function input() {
   return screen.getByRole("searchbox") as HTMLInputElement;
 }
 
+/** A file row by its name (the match is underlined, so the text is split across elements). */
+const findRow = (name: string) =>
+  screen.findByText((_, el) => el?.className === "quick-open-file-name" && el.textContent === name);
+
 describe("QuickOpen", () => {
   beforeEach(() => {
+    useServerStore.setState({ projects: [], worktrees: [], sessions: [], loaded: false });
     useWorkspaceStore.setState({
       activeFilePath: null,
       openFileTabsByWorktree: {},
@@ -52,7 +59,7 @@ describe("QuickOpen", () => {
     await waitFor(() => {
       expect(fileSearch).toHaveBeenCalledWith("wt-1", "main", 50, expect.any(AbortSignal), "worktree");
     });
-    expect(await screen.findByText("main.ts")).toBeInTheDocument();
+    expect(await findRow("main.ts")).toBeInTheDocument();
     expect(screen.getByText("helper.ts")).toBeInTheDocument();
   });
 
@@ -101,7 +108,7 @@ describe("QuickOpen", () => {
     const { onClose } = await setup(api);
 
     fireEvent.change(input(), { target: { value: ":" } });
-    expect(screen.getByText("Go to line")).toBeInTheDocument();
+    expect(screen.getAllByText("Go to line").length).toBeGreaterThan(0);
     expect(screen.getByText("long.ts")).toBeInTheDocument();
     expect(screen.getByText("short.ts")).toBeInTheDocument();
     expect(screen.getByText("tiny.ts")).toBeInTheDocument();
@@ -138,25 +145,21 @@ describe("QuickOpen", () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
-  it("5.T4: typing > shows the Commands chip, triggers no fetch, and Enter does nothing", async () => {
+  it("5.T4: > lists only commands, triggers no file search, and Enter runs the first", async () => {
     const api = createMockApi();
     const fileSearch = vi.spyOn(api, "fileSearch").mockResolvedValue({ files: [], truncated: false });
-    const fileList = vi
-      .spyOn(api, "fileList")
-      .mockResolvedValue({ files: [], truncated: false, source: "node" });
+    const run = vi.fn();
+    const off = registerCommand("splitRight", { run });
 
     const { onClose } = await setup(api);
 
-    fireEvent.change(input(), { target: { value: ">foo" } });
+    fireEvent.change(input(), { target: { value: ">split" } });
 
     expect(fileSearch).not.toHaveBeenCalled();
-    expect(fileList).not.toHaveBeenCalled();
-    expect(screen.getByText("Commands")).toBeInTheDocument();
-    expect(screen.getByText("No commands yet")).toBeInTheDocument();
-
     fireEvent.keyDown(input(), { key: "Enter" });
-
-    expect(onClose).not.toHaveBeenCalled();
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalled();
+    off();
   });
 
   it("5.T4b: default mode shows hints for line jump and commands; clicking a hint enters that mode", async () => {
@@ -171,7 +174,7 @@ describe("QuickOpen", () => {
 
     fireEvent.click(screen.getByText(/go to line in an open file/));
     expect(input().value).toBe(":");
-    expect(screen.getByText("Go to line")).toBeInTheDocument();
+    expect(screen.getAllByText("Go to line").length).toBeGreaterThan(0);
   });
 
   it("5.T7: with no query, git-changed files come first ordered by most recent mtime; deleted are skipped", async () => {
@@ -246,7 +249,7 @@ describe("QuickOpen", () => {
 
     fireEvent.change(input(), { target: { value: "app" } });
 
-    const item = await screen.findByText("App.tsx");
+    const item = await findRow("App.tsx");
     fireEvent.click(item);
 
     expect(openFileTabNew).toHaveBeenCalledWith("wt-1", "src/App.tsx");
@@ -268,7 +271,7 @@ describe("QuickOpen", () => {
 
     fireEvent.change(input(), { target: { value: "app" } });
 
-    const item = await screen.findByText("App.tsx");
+    const item = await findRow("App.tsx");
     fireEvent.click(item);
 
     expect(setActiveFileTabIdx).toHaveBeenCalledWith("wt-1", 0);
@@ -370,5 +373,50 @@ describe("QuickOpen", () => {
     expect(await screen.findByText("Indexing files…")).toBeInTheDocument();
     expect(screen.queryByText("No files found")).toBeNull();
     vi.restoreAllMocks();
+  });
+
+  it("omits Recent agents on empty query, omits Agents on plain query, and lists Agents on @ query", async () => {
+    const api = createMockApi();
+    vi.spyOn(api, "fileSearch").mockResolvedValue({ files: ["src/main.ts"], truncated: false });
+    useServerStore.setState({
+      sessions: [
+        {
+          id: "s-1",
+          type: "agent",
+          mode: "claude",
+          name: "helper-agent",
+          state: "idle",
+          worktreeId: "wt-1",
+          projectId: "proj-1",
+          createdAt: "2026-01-01T00:00:00Z",
+        } as never,
+      ],
+    });
+
+    await setup(api);
+
+    // (a) empty query omits "Recent agents"
+    expect(screen.queryByRole("group", { name: "Recent agents" })).toBeNull();
+    expect(screen.queryByText("helper-agent")).toBeNull();
+
+    // (b) plain query omits "Agents"
+    fireEvent.change(input(), { target: { value: "helper" } });
+    expect(screen.queryByRole("group", { name: "Agents" })).toBeNull();
+    expect(screen.queryByText("helper-agent")).toBeNull();
+
+    // (c) "@" query lists "Agents"
+    fireEvent.change(input(), { target: { value: "@helper" } });
+    expect(screen.getByRole("group", { name: "Agents" })).toBeInTheDocument();
+    expect(screen.getByText((_, el) => el?.className === "quick-open-file-name" && el.textContent === "helper-agent")).toBeInTheDocument();
+  });
+
+  it("hints what to type, not 'Nothing matches', on an empty query with no place on screen", () => {
+    render(<QuickOpen api={createMockApi()} worktreeId={null} open onClose={vi.fn()} />);
+
+    expect(screen.getByText("Type to find places and commands. For agents, type @.")).toBeInTheDocument();
+    expect(screen.queryByText(/Nothing matches/)).toBeNull();
+
+    fireEvent.change(input(), { target: { value: "zzz-no-such-thing" } });
+    expect(screen.getByText(/Nothing matches/)).toBeInTheDocument();
   });
 });

@@ -30,12 +30,12 @@ const chip = (
 );
 
 describe("DirectAgentCardView (direct-agent card)", () => {
-  it("draws the mode's harness icon before the name", () => {
-    const { container } = render(chip({}, { modeIconKey: "claude" }));
+  it("draws the harness icon before the name", () => {
+    const { container } = render(chip({ cli: "claude" }));
     expect(container.querySelector(".mode-icon")).not.toBeNull();
   });
 
-  it("is an <article>: icon + name, then direct / status / time; the project is line two; no chevron", () => {
+  it("is an <article>: icon + name, then direct / time; the project is line two; no chevron", () => {
     const twoDaysAgo = new Date(Date.now() - 2 * 24 * 3600_000).toISOString();
     const { container } = render(chip({ lastActivityAt: twoDaysAgo }));
     const card = container.firstElementChild as HTMLElement;
@@ -45,7 +45,7 @@ describe("DirectAgentCardView (direct-agent card)", () => {
     const head = card.querySelector(".acard__head")!;
     expect(Array.from(head.children).map((c) => c.className)).toEqual(["acard__l1", "acard__path acard__path--direct"]);
     expect(head.querySelector(".acard__agent .mode-icon")).not.toBeNull();
-    expect(Array.from(head.querySelector(".acard__trail")!.children).map((c) => c.className)).toEqual(["dtag", "acard__status", "acard__time"]);
+    expect(Array.from(head.querySelector(".acard__trail")!.children).map((c) => c.className)).toEqual(["dtag", "acard__time"]);
     expect(head.querySelector("time.acard__time")?.textContent).toBe("2d");
     expect(head.querySelector(".acard__path")?.textContent).toBe("Project Zero");
     expect(card.querySelector("[aria-expanded], .pr-chip")).toBeNull();
@@ -56,15 +56,15 @@ describe("DirectAgentCardView (direct-agent card)", () => {
     expect(container.querySelector(".acard__path")).toBeNull();
   });
 
-  it("puts the account initials between the direct tag and the status", () => {
+  it("puts the account initials between the direct tag and the time", () => {
     const { container } = render(chip({}, { accountMark: <span className="account-chip">WK</span> }));
     const trail = container.querySelector(".acard__trail")!;
-    expect(Array.from(trail.children).map((c) => c.className)).toEqual(["dtag", "account-chip", "acard__status", "acard__time"]);
+    expect(Array.from(trail.children).map((c) => c.className)).toEqual(["dtag", "account-chip", "acard__time"]);
   });
 
   it("shows the status of the session's state", () => {
     const { container } = render(chip({ state: "waiting_for_human" }));
-    const slot = container.querySelector(".acard__status") as HTMLElement;
+    const slot = container.querySelector(".acard__agent") as HTMLElement;
     expect(slot.getAttribute("data-status")).toBe("waiting for human");
     expect(within(slot).getByLabelText(/^status: waiting/)).toBeInTheDocument();
   });
@@ -119,13 +119,12 @@ describe("DirectAgentCardView (direct-agent card)", () => {
     expect(onClick).toHaveBeenCalledTimes(1);
   });
 
-  it("json channel renders the bare icon; terminal channels get the framed icon", () => {
-    const { container, rerender } = render(chip({}, { modeIconKey: "claude" }));
-    expect(container.querySelector(".mode-icon--terminal")).toBeNull();
-    expect(container.querySelector(".acard__agent--tty")).toBeNull();
-    rerender(chip({ channel: "tmux" }, { modeIconKey: "claude" }));
-    expect(container.querySelector(".mode-icon--terminal")).not.toBeNull();
-    expect(container.querySelector(".acard__agent--tty")).not.toBeNull();
+  it("frames the harness mark of a terminal agent, not of a Rich Chat one", () => {
+    const terminal = render(chip({ channel: "tmux", cli: "claude" })).container;
+    expect(terminal.querySelector(".mode-icon--terminal svg")).not.toBeNull();
+    const richChat = render(chip({ channel: "json", cli: "claude" })).container;
+    expect(richChat.querySelector(".mode-icon svg")).not.toBeNull();
+    expect(richChat.querySelector(".mode-icon--terminal")).toBeNull();
   });
 
   it("does not use lucide FolderGit2 anywhere in the card code", () => {

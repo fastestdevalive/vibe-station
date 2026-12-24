@@ -7,6 +7,7 @@ import {
   usePortalRoot,
   useViewportWidth,
 } from "@/context/DemoEnv";
+import { useMenuFocus } from "@/hooks/useMenuFocus";
 import { clampPopupPosition } from "@/lib/popupPosition";
 import { useBulkWorktrees } from "./useBulkWorktrees";
 
@@ -41,6 +42,7 @@ export function BulkMenu({ leadingItems }: BulkMenuProps = {}) {
   const [menuRect, setMenuRect] = useState<DOMRect | null>(null);
 
   const busy = job != null && !job.finished;
+  const { ref: panel, onKeyDown } = useMenuFocus(menuRect != null);
 
   useEffect(() => {
     if (!menuRect) return undefined;
@@ -103,7 +105,13 @@ export function BulkMenu({ leadingItems }: BulkMenuProps = {}) {
             );
             return createPortal(
               <div
+                onKeyDown={(e) => {
+                  e.stopPropagation();
+                  onKeyDown(e);
+                  if (e.key === "Escape") setMenuRect(null);
+                }}
                 ref={(node) => {
+                  (panel as { current: HTMLDivElement | null }).current = node;
                   if (!node) return;
                   const rect = node.getBoundingClientRect();
                   if (rect.width > 0 && rect.height > 0) {

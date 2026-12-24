@@ -78,6 +78,22 @@ export function sessionStatus(
   }
 }
 
+/** A status that waits on the user: idle after working, or an open approval. */
+export function needsYou(status: WorktreeRolledUpStatus): boolean {
+  return status === "needs_approval" || status === "waiting_for_human";
+}
+
+/**
+ * The one test behind every "needs you" count. Live state wins over the row's; a Rich Chat agent asking for
+ * approval stays `working` with `pendingApprovals > 0`, so the lifecycle state alone misses it.
+ */
+export function sessionNeedsYou(
+  session: Pick<Session, "id" | "state" | "pendingApprovals" | "stateReason">,
+  sessionStates: Record<string, SessionState | undefined> = {},
+): boolean {
+  return needsYou(sessionStatus(sessionStates[session.id] ?? session.state, session.pendingApprovals, session.stateReason));
+}
+
 /**
  * True when a worktree should be hidden by the sidebar's "Hide done" filter:
  * it has no agent sessions at all, or every agent session is explicitly `done`.
@@ -157,7 +173,8 @@ export function worktreeRolledUpStatusDetail(
  * names then "+N": `"a, b +2"`. `undefined` for any other status — only
  * `working` names its agents (a PR colour can mask `waiting_for_human`, so
  * naming waiting agents on a blue dot would mislead). Desktop-only affordance
- * (a `title`); phones get the SubagentRow "working below" badge instead.
+ * (a `title`); phones get the "N working below" text in SubagentRow's
+ * chips and list instead.
  */
 export function workingDriversDetail(detail: RolledUpStatusDetail): string | undefined {
   if (detail.status !== "working" || detail.drivers.length === 0) return undefined;
@@ -208,7 +225,9 @@ export function descendantAgents(root: Session, index: DescendantIndex): Session
   const out: Session[] = [];
   const seen = new Set<string>([root.id]);
   const inScope = (s: Session) =>
-    s.worktreeId === root.worktreeId && (root.worktreeId != null || s.projectId === root.projectId);
+    s.worktreeId === root.worktreeId &&
+    // Vibe chats have no project: without the Vibe check every Vibe's chats would be one place.
+    (root.worktreeId != null || (s.projectId === root.projectId && (s.vibeId ?? null) === (root.vibeId ?? null)));
   let frontier: Session[] = [root];
   while (frontier.length > 0) {
     const next: Session[] = [];

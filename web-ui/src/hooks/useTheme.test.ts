@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { renderHook, act, waitFor } from "@testing-library/react";
 import { createMockApi, type MockApi } from "@/api/mock";
-import { useTheme, __resetThemeSyncForTests } from "./useTheme";
+import { useTheme, startThemeSync, __resetThemeSyncForTests } from "./useTheme";
 import { useThemeStore } from "./useThemeStore";
 
 /**
@@ -55,6 +55,12 @@ describe("useTheme", () => {
 
     expect(document.documentElement.dataset.theme).toBe("github-light");
     expect(document.documentElement.dataset.appearance).toBe("light");
+  });
+
+  it("startThemeSync applies the server theme with no consumer mounted", async () => {
+    testApi.__test.setSettings({ themeId: "github-light" });
+    startThemeSync();
+    await waitFor(() => expect(document.documentElement.dataset.theme).toBe("github-light"));
   });
 
   it("setTheme optimistically updates the store, PATCHes, and writes localStorage on success", async () => {

@@ -1,0 +1,20 @@
+/* Narrow desktop windows: the opened sidebar panel floats over the main column (see Layout's `overlaySidebar`). */
+.pane-left[data-overlay] {
+  z-index: 40;
+  /* Opaque under the wallpaper tint, so the covered content never shows through. */
+  background: var(--bg-sidebar);
+  box-shadow: var(--shadow-md);
+}
+
+.sidebar-backdrop.sidebar-backdrop--narrow {
+  z-index: 35;
+  bottom: 0;
+  opacity: 0.45;
+  animation: sb-fade-in var(--transition-base);
+}
+
+.sidebar-backdrop.sidebar-backdrop--narrow:hover,
+.sidebar-backdrop.sidebar-backdrop--narrow:focus,
+.sidebar-backdrop.sidebar-backdrop--narrow:focus-visible {
+  opacity: 0.45;
+}

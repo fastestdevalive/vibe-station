@@ -35,10 +35,3 @@ describe("feature CSS custom properties", () => {
     });
   }
 });
-
-describe("phone transcript top reserve", () => {
-  it("the message list starts below the Chat options + Find pair on phones", () => {
-    const css = readFileSync(resolve(ROOT, "styles/chat.css"), "utf8");
-    expect(css).toMatch(/@media \(max-width: 640px\) \{[^@]*?\.chat-pane__body \.chat-message-list \{\s*padding-top: calc\(var\(--space-2\) \+ 40px \+ var\(--space-2\)\)/);
-  });
-});

@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { createMockApi, type MockApi } from "@/api/mock";
@@ -617,7 +617,7 @@ describe("Phase 4 — channel default follows the mode's CLI defaultChannel", ()
     await act(async () => {
       fireEvent.click(screen.getByLabelText("Mode"));
     });
-    fireEvent.click(await screen.findByRole("option", { name: /^Claude/ }));
+    fireEvent.click(await within(screen.getByRole("listbox", { name: "Modes" })).findByRole("option", { name: /^Claude/ }));
     await waitFor(() => expect(channelSwitch()).not.toBeChecked());
   });
 
@@ -634,7 +634,7 @@ describe("Phase 4 — channel default follows the mode's CLI defaultChannel", ()
     await act(async () => {
       fireEvent.click(screen.getByLabelText("Mode"));
     });
-    fireEvent.click(await screen.findByRole("option", { name: /Claude/ }));
+    fireEvent.click(await within(screen.getByRole("listbox", { name: "Modes" })).findByRole("option", { name: /Claude/ }));
     await waitFor(() => expect(channelSwitch()).toBeChecked());
   });
 
@@ -2022,5 +2022,73 @@ describe("Phase 7 — the draft's own wallpaper follows its Start", () => {
 
     await waitFor(() => expect(onStarted).toHaveBeenCalledTimes(1));
     expect(getBackgroundStore().getState().seeds["worktree:wt-retry"]).toBe("wp-009");
+  });
+
+  it("keeps saved mode, cli and model when listModes or getSupportedClis rejects", async () => {
+    vi.spyOn(api, "listModes").mockRejectedValueOnce(new Error("offline"));
+    const startDraft = vi.spyOn(api, "startDraft").mockResolvedValue({ ok: true });
+    const session = draftSession({
+      draftConfig: {
+        entryPoint: "worktree",
+        worktreeChoice: "existing",
+        existingWorktreeId: "w1",
+        modeId: "saved-mode",
+        cli: "claude",
+        model: "opus",
+      },
+    });
+    renderTier1(session);
+    await typePrompt("keep my mode");
+    await act(async () => {
+      screen.getByTestId("start-btn").click();
+    });
+
+    await waitFor(() => expect(startDraft).toHaveBeenCalledTimes(1));
+    expect(startDraft).toHaveBeenCalledWith(
+      "t1-draft",
+      expect.objectContaining({
+        draftConfig: expect.objectContaining({
+          modeId: "saved-mode",
+          model: "opus",
+        }),
+      }),
+    );
+  });
+
+  it("shows Join space checkbox when started from a space and preserves folder + space through start", async () => {
+    const startDraft = vi.spyOn(api, "startDraft").mockResolvedValue({ ok: true });
+    const session = draftSession({
+      draftConfig: {
+        entryPoint: "tab",
+        dir: "scenes/intro",
+        spaceId: "sp1",
+      },
+    });
+    renderTier1(session);
+
+    const joinBox = screen.getByRole("checkbox", { name: /Add it to .* the space you started it from/i });
+    expect(joinBox).toBeChecked();
+
+    // Unchecking clears spaceId; re-checking restores it.
+    fireEvent.click(joinBox);
+    expect(joinBox).not.toBeChecked();
+    fireEvent.click(joinBox);
+    expect(joinBox).toBeChecked();
+
+    await typePrompt("tighten the cold open");
+    await act(async () => {
+      screen.getByTestId("start-btn").click();
+    });
+
+    await waitFor(() => expect(startDraft).toHaveBeenCalledTimes(1));
+    expect(startDraft).toHaveBeenCalledWith(
+      "t1-draft",
+      expect.objectContaining({
+        draftConfig: expect.objectContaining({
+          dir: "scenes/intro",
+          spaceId: "sp1",
+        }),
+      }),
+    );
   });
 });

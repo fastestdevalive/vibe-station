@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
 import type { ApiInstance } from "@/api";
 import type { CliId } from "@/api/types";
-import { Input } from "@/components/ui/Input";
 import { Select } from "@/components/ui/Select";
+import { useCliModels } from "@/hooks/useCliModels";
+import { cliDisplayName } from "@/lib/cliNames";
+import { ModelLoadError, useFocusAfterRetry } from "./ModelLoadError";
 
 export interface ModelPickerProps {
   api: ApiInstance;
@@ -11,49 +12,21 @@ export interface ModelPickerProps {
   onChange: (model: string | undefined) => void;
 }
 
-export function ModelPicker({ api, cli, value, onChange }: ModelPickerProps) {
-  const [models, setModels] = useState<string[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [fetchError, setFetchError] = useState<string | null>(null);
+/** What the user last picked for a CLI: the mode dialogs start from it. */
+export function rememberModel(cli: string, model: string) {
+  try {
+    if (model) localStorage.setItem(`vst-last-model-${cli}`, model);
+  } catch { /* ignore */ }
+}
 
-  useEffect(() => {
-    if (!cli) {
-      setModels([]);
-      setFetchError(null);
-      setLoading(false);
-      return;
-    }
-    // Clear stale list immediately so old CLI's models don't flash during switch
-    setModels([]);
-    setFetchError(null);
-    let cancelled = false;
-    setLoading(true);
-    void api.listCliModels(cli).then((r) => {
-      if (cancelled) return;
-      setLoading(false);
-      if (r.error) {
-        setFetchError(r.error);
-        setModels([]);
-      } else {
-        setModels(r.models);
-      }
-    }).catch((e: unknown) => {
-      if (cancelled) return;
-      setLoading(false);
-      setFetchError(e instanceof Error ? e.message : "Could not fetch models");
-      setModels([]);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [api, cli]);
+export function ModelPicker({ api, cli, value, onChange }: ModelPickerProps) {
+  const { models, loading, error: fetchError, retry } = useCliModels(api, cli);
+  const { rowRef, onRetry } = useFocusAfterRetry(loading, fetchError, retry);
 
   function persistAndNotify(nextRaw: string) {
     if (!cli) return;
     const trimmed = nextRaw.trim();
-    try {
-      if (trimmed) localStorage.setItem(`vst-last-model-${cli}`, trimmed);
-    } catch { /* ignore */ }
+    rememberModel(cli, trimmed);
     onChange(trimmed ? trimmed : undefined);
   }
 
@@ -67,23 +40,21 @@ export function ModelPicker({ api, cli, value, onChange }: ModelPickerProps) {
 
   if (fetchError) {
     return (
-      <div>
-        <span
-          style={{
-            display: "block",
-            fontSize: "13px",
-            color: "var(--fg-danger, #ef4444)",
-            marginBottom: "var(--space-2)",
-          }}
-        >
-          {fetchError}
-        </span>
-        <Input
-          aria-label="Model name"
-          value={value ?? ""}
-          onChange={(e) => persistAndNotify(e.target.value)}
-          placeholder="Model id"
-        />
+      <div className="model-picker-error" ref={rowRef}>
+        <ModelLoadError reason={fetchError} loading={loading} onRetry={onRetry} />
+        <div className="model-picker-error__note">{fetchError}</div>
+        <div className="model-picker-error__note">
+          {value ? (
+            <>
+              This mode will use {value}.
+              <button type="button" className="model-picker-error__reset" onClick={() => persistAndNotify("")}>
+                Use default
+              </button>
+            </>
+          ) : (
+            `This mode will use ${cliDisplayName(cli)}'s default model.`
+          )}
+        </div>
       </div>
     );
   }
@@ -92,6 +63,7 @@ export function ModelPicker({ api, cli, value, onChange }: ModelPickerProps) {
   // If the saved value isn't in the fetched list, include it as an option so
   // the select doesn't silently fall back to "(default)" while state still
   // holds the old value — makes the mismatch visible to the user.
+  // While the list loads the value is shown as it is, not flagged as missing.
   const valueInList = !selectValue || models.includes(selectValue);
 
   return (
@@ -103,7 +75,7 @@ export function ModelPicker({ api, cli, value, onChange }: ModelPickerProps) {
     >
       <option value="">(default)</option>
       {!valueInList && (
-        <option value={selectValue}>{selectValue} (not in current list)</option>
+        <option value={selectValue}>{loading ? selectValue : `${selectValue} (not in current list)`}</option>
       )}
       {/* The CLI may list a literal "default" id; "(default)" above already means it. */}
       {models.filter((m) => m !== "default").map((m) => (

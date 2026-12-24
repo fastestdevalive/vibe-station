@@ -47,6 +47,11 @@ describe("TerminalAttachmentUpload (item 3, Decision 5 hard-gate)", () => {
     expect(await screen.findByRole("button", { name: /attach files/i })).toBeTruthy();
   });
 
+  it("renders for a no-mode agent from the session's own CLI", () => {
+    render(<TerminalAttachmentUpload api={createMockApi()} session={session({ modeId: null, cli: "claude" })} />);
+    expect(screen.getByRole("button", { name: /attach files/i })).toBeTruthy();
+  });
+
   it("hides for a plain (non-agent) terminal session", () => {
     render(
       <TerminalAttachmentUpload

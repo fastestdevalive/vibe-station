@@ -172,6 +172,13 @@
 :root[data-wallpaper="on"] button.wcard__chev:hover:not(:disabled) {
   background: color-mix(in srgb, var(--fg-primary) 10%, transparent);
 }
+/* The Vibe cards stay opaque (vibes.css), so only the start box needs telling: its
+   own translucent, blurred fill would leave a see-through hole in that card. */
+:root[data-wallpaper="on"] .vibe-page .vibe-start .draft-composer__box {
+  background: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
 :root[data-wallpaper="on"] .dashboard-panel,
 :root[data-wallpaper="on"] .project-home-scroll {
   background: transparent;

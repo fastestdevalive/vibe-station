@@ -4,6 +4,7 @@ import { ancestorIds } from "@/components/chat/SubagentRow";
 import { motion } from "framer-motion";
 import { createPortal } from "react-dom";
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useLocation } from "react-router-dom";
 import {
   DndContext,
   PointerSensor,
@@ -29,7 +30,6 @@ import { useModeIcon, useModesStore } from "@/store/modesStore";
 import { sessionModeId } from "@/lib/modeIcon";
 import { ACCOUNT_WORDS, accountOf, accountState, sessionAccountName, showsAccount } from "@/lib/accounts";
 import { cliDisplayName } from "@/lib/cliNames";
-import { AccountBanner } from "@/components/accounts/AccountBanner";
 import { computeNewSortOrder, useWorkspaceStore, type WorkspacePaneFullscreen } from "@/hooks/useStore";
 import { useServerStore } from "@/hooks/useServerStore";
 import { usePaneDialogs } from "@/hooks/usePaneDialogs";
@@ -38,7 +38,8 @@ import { NewTerminalDialog } from "@/components/dialogs/NewTerminalDialog";
 import { ConfirmDialog } from "@/components/dialogs/ConfirmDialog";
 import { StatusDot } from "@/components/layout/StatusDot";
 import { PaneTools } from "@/components/layout/PaneTools";
-import { createProjectDirectDraft } from "@/lib/projectDraft";
+import { createTabDraft } from "@/lib/projectDraft";
+import { parseBasePath } from "@/lib/baseRoutes";
 import { ActionsHost } from "@/components/layout/TopActionsSlot";
 
 type TabKind = "agent" | "terminal";
@@ -166,6 +167,7 @@ export function TabsStrip({ api, worktreeId, kind, scope = "worktree" }: TabsStr
   const dockVisible = useWorkspaceStore(
     (s) => (worktreeId ? s.layoutByWorktree[worktreeId]?.terminalDockVisible : false) ?? false,
   );
+  const location = useLocation();
   const scrollRef = useRef<HTMLDivElement>(null);
   /** Context key ("scope:id") this instance already tried to auto-create for.
    *  Keyed by context, not just "did it run": the strip is NOT remounted when
@@ -659,8 +661,6 @@ export function TabsStrip({ api, worktreeId, kind, scope = "worktree" }: TabsStr
       </button>
     ) : null;
 
-  const activeAgentSession = sessions.find((s) => s.id === activeSessionId) ?? null;
-
   return (
     <>
     <div className="tabs-strip" data-tauri-drag-region="deep">
@@ -733,6 +733,16 @@ export function TabsStrip({ api, worktreeId, kind, scope = "worktree" }: TabsStr
                       data-archived={archived ? "true" : undefined}
                       data-draft={isDraft ? "true" : undefined}
                       className="tab"
+                      onMouseDown={(e) => {
+                        if (e.button === 1 && closeable && !isRenaming) e.preventDefault();
+                      }}
+                      onAuxClick={(e) => {
+                        if (e.button === 1 && closeable && !isRenaming) {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setTerminateTarget(s);
+                        }
+                      }}
                       onClick={() => {
                         if (!isRenaming) setActiveSession(s.id);
                       }}
@@ -918,42 +928,11 @@ export function TabsStrip({ api, worktreeId, kind, scope = "worktree" }: TabsStr
           onClick={() => {
             if (isAgent) {
               if (!worktreeId) return;
-              if (isProject) {
-                // Item 3 — project-scope "+" opens a DRAFT direct agent tab,
-                // mirroring the worktree-scope "+" below, instead of creating
-                // a live agent immediately. `Workspace.tsx`'s drafting branch
-                // renders `DraftComposer` for it once the tab is active.
-                void (async () => {
-                  try {
-                    const s = await createProjectDirectDraft(api, worktreeId);
-                    setActiveSession(s.id);
-                  } catch {
-                    /* surface later */
-                  }
-                })();
-                return;
-              }
-              void api
-                .createDraftSession({
-                  target: "worktree",
-                  worktreeId,
-                  type: "agent",
-                  draftConfig: { entryPoint: "tab" },
-                })
-                .then((s) => {
-                  // Register the full HTTP response (includes `draftConfig`)
-                  // BEFORE the `session:created` WS broadcast's narrower
-                  // snapshot can arrive — every other draft-creation call
-                  // site does this (`LeftSidebar.tsx`, `DraftComposer.tsx`),
-                  // this one didn't. Without it, `DraftComposer`'s
-                  // `entryPoint = session?.draftConfig?.entryPoint ??
-                  // "direct"` fallback fired (the store had never learned
-                  // `draftConfig` at all), rendering the wrong composer UI
-                  // for a worktree-tab draft and breaking post-submit
-                  // navigation.
-                  useServerStore.getState().applySessionCreated(s);
-                  setActiveSession(s.id);
-                })
+              // A DRAFT tab (not a live agent) in the folder on screen (`?dir=`), else the root.
+              const onScreen = parseBasePath(location.pathname, location.search);
+              const dir = onScreen?.id === worktreeId ? onScreen.dir : "";
+              void createTabDraft(api, { kind: isProject ? "project" : "worktree", id: worktreeId, dir })
+                .then((d) => setActiveSession(d.id))
                 .catch(() => {
                   /* surface later */
                 });
@@ -1138,11 +1117,6 @@ export function TabsStrip({ api, worktreeId, kind, scope = "worktree" }: TabsStr
           )
         : null}
     </div>
-    {/* A Terminal (tmux) agent gets no break card and no ChatPane banner, so
-        its account state is announced as one line under the strip instead. */}
-    {isAgent && activeAgentSession && activeAgentSession.channel !== "json" ? (
-      <AccountBanner api={api} session={activeAgentSession} compact />
-    ) : null}
     </>
   );
 }

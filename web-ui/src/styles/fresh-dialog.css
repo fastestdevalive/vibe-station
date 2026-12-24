@@ -401,6 +401,3 @@
   align-self: flex-start;
   border-radius: var(--radius-lg);
 }
-.agent-pane-header .reset-pending-bar {
-  align-self: center;
-}

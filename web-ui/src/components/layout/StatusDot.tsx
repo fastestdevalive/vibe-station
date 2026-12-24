@@ -9,7 +9,7 @@ const GLYPH: Record<WorktreeRolledUpStatus, string> = {
   waiting_for_human: "!",
   working: "●",
   spawning: "◐",
-  idle: "○",
+  idle: "",
   done: "✓",
   exited: "×",
   none: "·",
@@ -28,6 +28,8 @@ interface StatusDotProps {
 }
 
 /**
+ * For surfaces with no leading icon; rows that have one use `StatusBadge`.
+ *
  * One indicator, not two (D17/D18/5.8-5.9) — `resolveStatusClass` folds
  * lifecycle + PR axes into a single resolved class. The `working` state
  * renders as a circular spinner; all other states use a glyph dot.

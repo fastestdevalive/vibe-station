@@ -22,11 +22,11 @@ describe("dock limit / polish rules (loop 5)", () => {
     expect(plan).toMatch(/\.plan-tray__dismiss \{[^}]*width: 24px;[^}]*height: 24px;/);
     expect(plan).toMatch(/max-width: 768px\) \{\s*\.plan-tray__dismiss \{[^}]*width: 44px;[^}]*height: 44px;/);
   });
-  it("Terminal header controls: 24 desktop, 36 phone in a 44 header", () => {
+  it("agent bar controls: 24 desktop, 36 phone in a 44 bar", () => {
     const chat = read("../../../styles/chat.css");
-    expect(chat).toMatch(/\.agent-pane-header__controls > button \{[^}]*width: 24px;[^}]*height: 24px;/);
-    expect(chat).toMatch(/\.agent-pane-header \{\s*min-height: 44px;/);
-    expect(chat).toMatch(/\.agent-pane-header__controls > button \{\s*width: 36px;\s*height: 36px;/);
+    expect(chat).toMatch(/\.agent-bar__ib,[^{]*\{[^}]*width: 24px;[^}]*height: 24px;/);
+    expect(chat).toMatch(/\.agent-bar \{\s*height: 44px;/);
+    expect(chat).toMatch(/\.agent-bar \.schedule-button \{\s*width: 36px;\s*height: 36px;/);
   });
   it("phone banner left padding is a literal 12px", () => {
     expect(read("../../accounts/accounts.css")).toMatch(/\.account-banner \{[^}]*padding: var\(--space-2\) 6px var\(--space-2\) 12px;/);

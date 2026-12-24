@@ -381,4 +381,103 @@ describe("useProjectWorkspaceUrlSync - Phase 2 (direct agents)", () => {
       expect(useWorkspaceStore.getState().activeSessionId).toBe("s-stale");
     });
   });
+
+  it("builds ?dir= from sessionDir when switching to a folder direct agent and clears it for a root agent", async () => {
+    const sessions = [
+      makeSession({ id: "s-root", dir: "" }),
+      makeSession({ id: "s-sub", dir: "vfya/sub" }),
+    ];
+
+    let loc: { pathname: string; search: string } = { pathname: "", search: "" };
+    function Harness() {
+      loc = useLocation();
+      useProjectWorkspaceUrlSync(true, true, sessions, [makeProject({})]);
+      return null;
+    }
+
+    render(
+      createElement(
+        MemoryRouter,
+        { initialEntries: ["/project/p1/s-root"] },
+        createElement(
+          Routes,
+          null,
+          createElement(Route, { path: "/project/:projectId/:sessionId", element: createElement(Harness) }),
+          createElement(Route, { path: "/project/:projectId", element: createElement(Harness) }),
+        ),
+      ),
+    );
+
+    await waitFor(() => {
+      expect(useWorkspaceStore.getState().activeSessionId).toBe("s-root");
+    });
+    expect(loc.search).toBe("");
+
+    act(() => {
+      useWorkspaceStore.getState().setActiveSession("s-sub");
+    });
+    await waitFor(() => {
+      expect(loc.pathname).toBe("/project/p1/s-sub");
+      expect(loc.search).toBe("?dir=vfya%2Fsub");
+    });
+
+    act(() => {
+      useWorkspaceStore.getState().setActiveSession("s-root");
+    });
+    await waitFor(() => {
+      expect(loc.pathname).toBe("/project/p1/s-root");
+      expect(loc.search).toBe("");
+    });
+  });
+
+  it("V2 — deep-linking to a folder direct agent without ?dir= appends ?dir= without stripping ?dir= on project home", async () => {
+    const sessions = [
+      makeSession({ id: "s-sub", dir: "vfya/sub" }),
+    ];
+    let loc = { pathname: "", search: "" };
+    function Harness() {
+      const l = useLocation();
+      loc = { pathname: l.pathname, search: l.search };
+      useProjectWorkspaceUrlSync(true, true, sessions, [makeProject({ id: "p1" })]);
+      return null;
+    }
+
+    const r1 = render(
+      createElement(
+        MemoryRouter,
+        { initialEntries: ["/project/p1/s-sub"] },
+        createElement(
+          Routes,
+          null,
+          createElement(Route, { path: "/project/:projectId/:sessionId", element: createElement(Harness) }),
+          createElement(Route, { path: "/project/:projectId", element: createElement(Harness) }),
+        ),
+      ),
+    );
+
+    await waitFor(() => {
+      expect(loc.pathname).toBe("/project/p1/s-sub");
+      expect(loc.search).toBe("?dir=vfya%2Fsub");
+    });
+    r1.unmount();
+
+    // Folder query on project home (/project/p1?dir=vfya%2Fsub) is preserved.
+    render(
+      createElement(
+        MemoryRouter,
+        { initialEntries: ["/project/p1?dir=vfya%2Fsub"] },
+        createElement(
+          Routes,
+          null,
+          createElement(Route, { path: "/project/:projectId/:sessionId", element: createElement(Harness) }),
+          createElement(Route, { path: "/project/:projectId", element: createElement(Harness) }),
+        ),
+      ),
+    );
+    await waitFor(() => {
+      expect(useWorkspaceStore.getState().activeDirectContextId).toBe("p1");
+    });
+    expect(loc.pathname).toBe("/project/p1");
+    expect(loc.search).toBe("?dir=vfya%2Fsub");
+  });
 });

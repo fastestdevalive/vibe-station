@@ -20,6 +20,9 @@ import type {
   FinishSignInBody,
   GutterResult,
   LocalQrResponse,
+  Machine,
+  PatchAuthSessionBody,
+  PatchMachineBody,
   LspLanguageSurveyResponse,
   MobileQrResponse,
   PrInfo,
@@ -50,6 +53,8 @@ import type {
   Mention,
   Mode,
   NetworkAccess,
+  PatchSessionModeBody,
+  PatchSessionModeResult,
   PermissionAnswerChoice,
   PermissionChangeResult,
   PermissionChoice,
@@ -92,7 +97,38 @@ import type {
   WSEvent,
   Worktree,
   WorktreeOrderResult,
+  AddSpaceMemberResponse,
+  CreateSpaceBody,
+  CreateVibeBody,
+  CreateVibeChatBody,
+  MemoryEntry,
+  PatchProjectBody,
+  PostProjectIconBody,
+  BaseKind,
+  BaseOrderBody,
+  BaseOrderResult,
+  Folder,
+  LayoutResponse,
+  NewSpaceMember,
+  PatchFolderFlagBody,
+  PatchSessionParentBody,
+  PatchSessionParentResult,
+  PatchSpaceBody,
+  PatchVibeBody,
+  PinSpaceBody,
+  PutLayoutBody,
+  ReorderSpaceMembersBody,
+  SessionUndoneResponse,
+  SessionViewedResponse,
+  Space,
+  Vibe,
+  VibeAboutResponse,
+  VibeDeletePreview,
+  VibeExternalActionBody,
+  VibeTopicResponse,
+  VibeTopicSummary,
 } from "./types";
+import { getClientId } from "@/components/draftsync/clientId";
 import { ApiError } from "./errors";
 import { createLatestOnly } from "./latestOnly";
 import { createArtifactsClient } from "./artifactsClient";
@@ -133,11 +169,12 @@ function wsUrl() {
     url = u.toString();
   }
   // Browsers can't set custom headers on WebSocket upgrades, so the Tauri app
-  // passes its identity token as a query param instead.
+  // passes its identity token (and says it is the desktop app) as query params.
   const token = tauriToken();
   if (token) {
     const u = new URL(url);
     u.searchParams.set("token", token);
+    u.searchParams.set("client", "kind=desktop");
     url = u.toString();
   }
   return url;
@@ -210,10 +247,9 @@ export type AuthEvent = { type: "auth:expired" };
 
 const INITIAL_BACKOFF_MS = 1000;
 const MAX_BACKOFF_MS = 15000;
-/** Reconnect give-up bound (Phase 3): after this many consecutive failed
+/** Reconnect backoff bound (Phase 3): after this many consecutive failed
  *  reconnect attempts, or this much elapsed time since the last successful
- *  connection, settle into the terminal `"disconnected"` state and wait for a
- *  manual Retry instead of retrying forever. */
+ *  connection, show `"disconnected"` and retry only every `SLOW_RETRY_MS`. */
 const MAX_RECONNECT_ATTEMPTS = 8;
 /** Close code used when the post-reconnect auth check is unreachable (not a logout). */
 const CLOSE_AUTH_UNVERIFIED = 4000;
@@ -221,6 +257,9 @@ const AUTH_CHECK_TIMEOUT_MS = 8000;
 
 export type AuthCheckResult = "authed" | "unauthenticated" | "unreachable";
 const MAX_RECONNECT_ELAPSED_MS = 90_000;
+const SLOW_RETRY_MS = 15_000;
+/** A socket still CONNECTING after this long is dropped (a hung dial never closes). */
+const DIAL_TIMEOUT_MS = 15_000;
 /** How long a connection must stay up (no reconnect) before the reconnect
  *  backoff is reset to `INITIAL_BACKOFF_MS` (socket-cycling fix). */
 const STABLE_BACKOFF_RESET_MS = 10_000;
@@ -288,25 +327,37 @@ export function createClientApi() {
 
   function scheduleReconnect() {
     if (reconnectTimer) return;
-    // Phase 3: bounded retry. Once the attempt count or elapsed time since the
-    // last successful connection exceeds the bound, stop retrying and settle
-    // into the terminal "disconnected" state (a manual Retry is required).
+    // Phase 3: bounded backoff. Past the attempt count or elapsed time, the
+    // state stays "disconnected" (also through later dials, so it doesn't
+    // flicker) while a slow retry keeps going.
     if (reconnectCycleStart == null) reconnectCycleStart = Date.now();
     reconnectAttempts += 1;
+    let delay = SLOW_RETRY_MS;
     if (
       reconnectAttempts > MAX_RECONNECT_ATTEMPTS ||
       Date.now() - reconnectCycleStart > MAX_RECONNECT_ELAPSED_MS
     ) {
       setConnState("disconnected");
-      return;
+    } else {
+      delay = backoffMs + Math.random() * 0.3 * backoffMs;
+      backoffMs = Math.min(MAX_BACKOFF_MS, Math.round(backoffMs * 1.7));
     }
-    const jitter = Math.random() * 0.3 * backoffMs;
-    const delay = backoffMs + jitter;
-    backoffMs = Math.min(MAX_BACKOFF_MS, Math.round(backoffMs * 1.7));
     reconnectTimer = setTimeout(() => {
       reconnectTimer = null;
       void ensureWs();
     }, delay);
+  }
+
+  /** The network or the tab came back: dial now instead of waiting out the timer. */
+  function retryIfScheduled() {
+    if (reconnectTimer && globalThis.document?.visibilityState !== "hidden") void ensureWs();
+  }
+  globalThis.window?.addEventListener?.("online", retryIfScheduled);
+  globalThis.document?.addEventListener?.("visibilitychange", retryIfScheduled);
+
+  /** "connecting"/"offline" never overwrite "disconnected"; only success or a manual Retry clears it. */
+  function setDownState(s: "connecting" | "offline") {
+    if (connState !== "disconnected") setConnState(s);
   }
 
   function emit(ev: WSEvent) {
@@ -395,27 +446,63 @@ export function createClientApi() {
     }
   }
 
+  /** The one teardown of the live socket. Also used when giving up on a socket
+   *  whose close event may be a minute away; that late event is then ignored. */
+  function dropSocket(socket: WebSocket, code: number) {
+    if (ws !== socket) return;
+    ws = null;
+    if (stableTimer) {
+      clearTimeout(stableTimer);
+      stableTimer = null;
+    }
+    wsReadyPromise = null;
+    // 4401/4403 end the retries, so they must not leave "disconnected" (= still retrying) up.
+    if (code === 4401 || code === 4403) setConnState("offline");
+    else setDownState("offline");
+    // Code 4401 = daemon rejected the WS connection due to expired/missing
+    // session. Do NOT reconnect — that would hammer the daemon in a tight loop.
+    // Instead emit an auth:expired event so the UI can show the LoginScreen.
+    if (code === 4401) {
+      emit({ type: "auth:expired" } as unknown as WSEvent);
+      return;
+    }
+    // Code 4403 = daemon closed the socket because network access was
+    // disabled (a remote/LAN peer). Stay offline and do NOT reconnect.
+    if (code === 4403) return;
+    scheduleReconnect();
+  }
+
   function ensureWs(): Promise<void> {
-    if (ws?.readyState === WebSocket.OPEN) return Promise.resolve();
+    // Before the OPEN shortcut: a socket is OPEN during the auth check, and
+    // sends must wait until the client is "online".
     if (wsReadyPromise) return wsReadyPromise;
+    if (ws?.readyState === WebSocket.OPEN) return Promise.resolve();
     if (reconnectTimer) {
       clearTimeout(reconnectTimer);
       reconnectTimer = null;
     }
-    setConnState("connecting");
+    setDownState("connecting");
     wsReadyPromise = new Promise<void>((resolve) => {
       let socket: WebSocket;
       try {
         socket = new WebSocket(wsUrl());
       } catch {
         wsReadyPromise = null;
-        setConnState("offline");
+        setDownState("offline");
         scheduleReconnect();
         resolve();
         return;
       }
       ws = socket;
+      const dialTimer = setTimeout(() => {
+        if (ws !== socket || socket.readyState !== WebSocket.CONNECTING) return;
+        dropSocket(socket, 1006);
+        socket.close();
+        resolve();
+      }, DIAL_TIMEOUT_MS);
+      // Every handler ignores a socket that is no longer the live one.
       socket.onmessage = (ev) => {
+        if (ws !== socket) return resolve();
         lastFrameAt = Date.now();
         try {
           const msg = JSON.parse(String(ev.data)) as WSEvent & { type?: string };
@@ -453,6 +540,8 @@ export function createClientApi() {
         }
       };
       socket.onopen = async () => {
+        if (ws !== socket) return resolve();
+        clearTimeout(dialTimer);
         lastFrameAt = Date.now();
         // Phase 4: on a reconnect (not the very first connection), re-verify
         // auth BEFORE flipping to "online" / emitting ws:open. A daemon restart
@@ -465,17 +554,23 @@ export function createClientApi() {
           const auth = await checkAuthNow();
           // Socket died or was replaced while awaiting auth — do not act on a
           // since-closed socket (the daemon's 4401 close can land during the await).
-          if (ws !== socket || socket.readyState !== WebSocket.OPEN) return;
+          if (ws !== socket) return resolve();
+          if (socket.readyState !== WebSocket.OPEN) return;
           if (auth === "unauthenticated") {
             // Reuse the existing 4401 -> auth:expired -> LoginScreen path rather
             // than inventing a second auth-failure mechanism.
+            dropSocket(socket, 4401);
             socket.close(4401);
+            resolve();
             return;
           }
           if (auth === "unreachable") {
             // Flaky /auth/check must not log the user out: close with a non-auth
             // code so onclose falls through to the normal backoff reconnect.
+            // Drop at once: on a dead network the close event is a minute away.
+            dropSocket(socket, CLOSE_AUTH_UNVERIFIED);
             socket.close(CLOSE_AUTH_UNVERIFIED);
+            resolve();
             return;
           }
         }
@@ -494,108 +589,102 @@ export function createClientApi() {
           // Only reset if this socket is still the live one (no reconnect since).
           if (ws === socket) backoffMs = INITIAL_BACKOFF_MS;
         }, STABLE_BACKOFF_RESET_MS);
-        setConnState("online");
-        if (subRefs.size > 0) {
-          socket.send(JSON.stringify({ type: "subscribe", sessionIds: [...subRefs.keys()] }));
+        // A pending retry would make `sendWs` drop what "online" listeners send.
+        if (reconnectTimer) {
+          clearTimeout(reconnectTimer);
+          reconnectTimer = null;
         }
-        // Replay file/tree watches — daemon's per-connection chokidar state
-        // is gone after a drop, so without this the FilePreviewPane silently
-        // stops receiving file:changed events until the user remounts it.
-        //
-        // Replay each key `count` times (not once), matching the number of
-        // local subscribers this client had before the drop. The daemon's
-        // `retain_file_watcher`/`retain_tree_watcher` only ever take ONE
-        // GLOBAL ref per (connection, key) — a repeat `*:watch` for a key
-        // this (new, post-reconnect) connection already holds locally just
-        // bumps its own local refcount, it never re-touches the shared
-        // registry — so this rebuilds the connection's local refcount to
-        // match reality without over-incrementing the global one. Without
-        // this, a key with 2 local subscribers (e.g. two open
-        // FilePreviewPanes on the same file) comes back from a reconnect
-        // with local refcount 1: the FIRST of those panes to unmount/unwatch
-        // then releases the connection's only global ref and closes the
-        // watcher out from under the still-mounted second one.
-        for (const [key, w] of fileWatches.entries()) {
-          const count = fileWatchCounts.get(key) ?? 1;
-          for (let i = 0; i < count; i++) {
+        try {
+          setConnState("online");
+          if (subRefs.size > 0) {
+            socket.send(JSON.stringify({ type: "subscribe", sessionIds: [...subRefs.keys()] }));
+          }
+          // Replay file/tree watches — daemon's per-connection chokidar state
+          // is gone after a drop, so without this the FilePreviewPane silently
+          // stops receiving file:changed events until the user remounts it.
+          //
+          // Replay each key `count` times (not once), matching the number of
+          // local subscribers this client had before the drop. The daemon's
+          // `retain_file_watcher`/`retain_tree_watcher` only ever take ONE
+          // GLOBAL ref per (connection, key) — a repeat `*:watch` for a key
+          // this (new, post-reconnect) connection already holds locally just
+          // bumps its own local refcount, it never re-touches the shared
+          // registry — so this rebuilds the connection's local refcount to
+          // match reality without over-incrementing the global one. Without
+          // this, a key with 2 local subscribers (e.g. two open
+          // FilePreviewPanes on the same file) comes back from a reconnect
+          // with local refcount 1: the FIRST of those panes to unmount/unwatch
+          // then releases the connection's only global ref and closes the
+          // watcher out from under the still-mounted second one.
+          for (const [key, w] of fileWatches.entries()) {
+            const count = fileWatchCounts.get(key) ?? 1;
+            for (let i = 0; i < count; i++) {
+              socket.send(
+                JSON.stringify({
+                  type: "file:watch",
+                  worktreeId: w.worktreeId,
+                  path: w.path,
+                  ...(w.scope ? { scope: w.scope } : {}),
+                }),
+              );
+            }
+          }
+          for (const [key, w] of treeWatches.entries()) {
+            const count = treeWatchCounts.get(key) ?? 1;
+            for (let i = 0; i < count; i++) {
+              socket.send(
+                JSON.stringify({
+                  type: "tree:watch",
+                  worktreeId: w.worktreeId,
+                  ...(w.scope ? { scope: w.scope } : {}),
+                }),
+              );
+            }
+          }
+          // Re-open JSON chats so the daemon re-subscribes this connection and
+          // replays the transcript (chat:replay) after a reconnect.  Use the
+          // stored `sinceSeq` so the reconnect only fetches the delta (R2.3).
+          for (const [sid, entry] of chatSubs.entries()) {
             socket.send(
               JSON.stringify({
-                type: "file:watch",
-                worktreeId: w.worktreeId,
-                path: w.path,
-                ...(w.scope ? { scope: w.scope } : {}),
+                type: "chat:open",
+                sessionId: sid,
+                ...(entry.sinceSeq != null ? { sinceSeq: entry.sinceSeq } : {}),
               }),
             );
           }
+          // Notify consumers that a fresh handshake landed so they can refetch
+          // any server state that might have drifted (persisted caches go stale
+          // when the client was offline and another client mutated state).
+          emit({ type: "ws:open" });
+        } finally {
+          // A listener that throws must not leave every later send waiting.
+          if (ws === socket) wsReadyPromise = null;
+          resolve();
         }
-        for (const [key, w] of treeWatches.entries()) {
-          const count = treeWatchCounts.get(key) ?? 1;
-          for (let i = 0; i < count; i++) {
-            socket.send(
-              JSON.stringify({
-                type: "tree:watch",
-                worktreeId: w.worktreeId,
-                ...(w.scope ? { scope: w.scope } : {}),
-              }),
-            );
-          }
-        }
-        // Re-open JSON chats so the daemon re-subscribes this connection and
-        // replays the transcript (chat:replay) after a reconnect.  Use the
-        // stored `sinceSeq` so the reconnect only fetches the delta (R2.3).
-        for (const [sid, entry] of chatSubs.entries()) {
-          socket.send(
-            JSON.stringify({
-              type: "chat:open",
-              sessionId: sid,
-              ...(entry.sinceSeq != null ? { sinceSeq: entry.sinceSeq } : {}),
-            }),
-          );
-        }
-        // Notify consumers that a fresh handshake landed so they can refetch
-        // any server state that might have drifted (persisted caches go stale
-        // when the client was offline and another client mutated state).
-        emit({ type: "ws:open" });
-        wsReadyPromise = null;
-        resolve();
       };
       socket.onerror = () => {
         // close handler will follow and own the reconnect
       };
       socket.onclose = (ev) => {
-        if (ws === socket) ws = null;
-        if (stableTimer) {
-          clearTimeout(stableTimer);
-          stableTimer = null;
-        }
-        wsReadyPromise = null;
-        setConnState("offline");
-        // Code 4401 = daemon rejected the WS connection due to expired/missing
-        // session. Do NOT reconnect — that would hammer the daemon in a tight loop.
-        // Instead emit an auth:expired event so the UI can show the LoginScreen.
-        if (ev.code === 4401) {
-          emit({ type: "auth:expired" } as unknown as WSEvent);
-          resolve();
-          return;
-        }
-        // Code 4403 = daemon closed the socket because network access was
-        // disabled (a remote/LAN peer). Stay offline and do NOT reconnect.
-        if (ev.code === 4403) {
-          resolve();
-          return;
-        }
-        scheduleReconnect();
+        if (ws !== socket) return resolve();
+        dropSocket(socket, ev.code);
         resolve();
       };
     });
     return wsReadyPromise;
   }
 
-  async function sendWs(payload: Record<string, unknown>) {
+  /** Returns false when the message was dropped. */
+  async function sendWs(payload: Record<string, unknown>): Promise<boolean> {
+    // Never dial ahead of a scheduled reconnect: a burst of keystrokes would use
+    // up every attempt. The message is dropped; onopen replays subscriptions.
+    if (reconnectTimer) return false;
     await ensureWs();
-    if (ws?.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify(payload));
-    }
+    // `wsReadyPromise` set here = a newer dial replaced the one we waited on.
+    if (wsReadyPromise || ws?.readyState !== WebSocket.OPEN) return false;
+    ws.send(JSON.stringify(payload));
+    return true;
   }
 
   const api = {
@@ -915,6 +1004,17 @@ export function createClientApi() {
       return parseJson<Session>(res);
     },
 
+    /** Start a new chat of a Vibe (`POST /sessions`, `target: "vibe"`). */
+    async createVibeChat(body: CreateVibeChatBody): Promise<Session> {
+      const root = baseUrl();
+      const res = await apiFetch(`${root}/sessions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...body, target: "vibe", type: "agent" }),
+      });
+      return parseJson<Session>(res);
+    },
+
     /**
      * Create a draft agent session (`state: "drafting"`) — no agent spawned.
      * Returns the created `Session`, or throws an `ApiError` with status 409
@@ -1007,6 +1107,20 @@ export function createClientApi() {
     /** Archive the current session and spawn a fresh one in its place. */
     async resetSession(id: string, body?: ResetBody): Promise<ResetResult> {
       return postReset(id, body ?? {});
+    },
+
+    /** Pick, change, or clear a session's mode in place (applies on next spawn). */
+    async patchSessionMode(
+      id: string,
+      body: PatchSessionModeBody,
+    ): Promise<PatchSessionModeResult> {
+      const root = baseUrl();
+      const res = await apiFetch(`${root}/sessions/${encodeURIComponent(id)}/mode`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      return parseJson<PatchSessionModeResult>(res);
     },
 
     /**
@@ -1193,12 +1307,15 @@ export function createClientApi() {
       fileScope: FileScope = "worktree",
       submodule?: string,
       compareBase?: CompareBase,
+      /** Folder base: `filePath` is relative to it. */
+      dir?: string,
     ): Promise<string> {
       const path = filePath.replace(/^\/+/, "");
       const q = new URLSearchParams({ scope });
       if (scope === "commit" && sha) q.set("sha", sha);
       if (submodule) q.set("submodule", submodule);
       if (scope === "branch" && compareBase === "default") q.set("base", "default");
+      if (dir) q.set("dir", dir);
       const url = `${fileBase(fileScope, worktreeId)}/diff/${path}?${q}`;
       return latestOnly(url, async () => {
         const res = await apiFetch(url);
@@ -1219,8 +1336,9 @@ export function createClientApi() {
       });
     },
 
-    async tree(worktreeId: string, path: string, scope: FileScope = "worktree"): Promise<TreeEntry[]> {
+    async tree(worktreeId: string, path: string, scope: FileScope = "worktree", dir?: string): Promise<TreeEntry[]> {
       const q = new URLSearchParams({ path: path.replace(/^\/+/, "") });
+      if (dir) q.set("dir", dir);
       const url = `${fileBase(scope, worktreeId)}/tree?${q}`;
       return latestOnly(url, async () => parseJson<TreeEntry[]>(await apiFetch(url)));
     },
@@ -1238,8 +1356,10 @@ export function createClientApi() {
       worktreeId: string,
       signal?: AbortSignal,
       scope: FileScope = "worktree",
+      dir?: string,
     ): Promise<{ files: string[]; truncated: boolean; source: "ripgrep" | "node" }> {
-      const res = await apiFetch(`${fileBase(scope, worktreeId)}/file-list`, { signal });
+      const q = dir ? `?${new URLSearchParams({ dir })}` : "";
+      const res = await apiFetch(`${fileBase(scope, worktreeId)}/file-list${q}`, { signal });
       return parseJson<{ files: string[]; truncated: boolean; source: "ripgrep" | "node" }>(res);
     },
 
@@ -1259,7 +1379,7 @@ export function createClientApi() {
       const res = await apiFetch(`${fileBase(scope, id)}/open-files`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(replaces ? { path, replaces } : { path }),
+        body: JSON.stringify({ path, ...(replaces ? { replaces } : {}), clientId: getClientId() }),
       });
       return parseJson<{ paths: string[] }>(res);
     },
@@ -1297,7 +1417,7 @@ export function createClientApi() {
       const res = await apiFetch(`${fileBase(scope, id)}/open-files`, {
         method: "DELETE",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path }),
+        body: JSON.stringify({ path, clientId: getClientId() }),
       });
       return parseJson<{ paths: string[] }>(res);
     },
@@ -1307,14 +1427,14 @@ export function createClientApi() {
       const res = await apiFetch(`${fileBase(scope, id)}/open-files`, {
         method: "DELETE",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ all: true }),
+        body: JSON.stringify({ all: true, clientId: getClientId() }),
       });
       return parseJson<{ paths: string[] }>(res);
     },
 
     async search(
       worktreeId: string,
-      opts: { q: string; re?: boolean; case?: boolean; word?: boolean; glob?: string; limit?: number },
+      opts: { q: string; re?: boolean; case?: boolean; word?: boolean; glob?: string; limit?: number; dir?: string },
       signal?: AbortSignal,
       scope: FileScope = "worktree",
     ): Promise<SearchResult> {
@@ -1324,6 +1444,7 @@ export function createClientApi() {
       if (opts.word) q.set("word", "true");
       if (opts.glob) q.set("glob", opts.glob);
       if (opts.limit != null) q.set("limit", String(opts.limit));
+      if (opts.dir) q.set("dir", opts.dir);
       const res = await apiFetch(`${fileBase(scope, worktreeId)}/search?${q}`, { signal });
       return parseJson<SearchResult>(res);
     },
@@ -1335,9 +1456,11 @@ export function createClientApi() {
       limit: number | undefined,
       signal?: AbortSignal,
       scope: FileScope = "worktree",
+      dir?: string,
     ): Promise<FileSearchResult> {
       const params = new URLSearchParams({ q });
       if (limit != null) params.set("limit", String(limit));
+      if (dir) params.set("dir", dir);
       const res = await apiFetch(`${fileBase(scope, id)}/file-search?${params}`, {
         signal,
       });
@@ -1370,11 +1493,13 @@ export function createClientApi() {
       fileScope: FileScope = "worktree",
       submodule?: string,
       compareBase?: CompareBase,
+      dir?: string,
     ): Promise<ChangedPathEntry[]> {
       const q = new URLSearchParams({ scope });
       if (scope === "commit" && sha) q.set("sha", sha);
       if (submodule) q.set("submodule", submodule);
       if (scope === "branch" && compareBase === "default") q.set("base", "default");
+      if (dir) q.set("dir", dir);
       const url = `${fileBase(fileScope, worktreeId)}/changed-paths?${q}`;
       return latestOnly(url, async () => parseJson<ChangedPathEntry[]>(await apiFetch(url)));
     },
@@ -1388,8 +1513,9 @@ export function createClientApi() {
 
     /** Aggregate `+insertions -deletions` against the worktree's base branch
      *  (Requirement 10, LeftSidebar's LOC indicator). */
-    async getDiffStat(worktreeId: string): Promise<DiffStat> {
+    async getDiffStat(worktreeId: string, dir?: string): Promise<DiffStat> {
       const q = new URLSearchParams({ scope: "branch" });
+      if (dir) q.set("dir", dir);
       const root = baseUrl();
       const res = await apiFetch(
         `${root}/worktrees/${encodeURIComponent(worktreeId)}/diffstat?${q}`,
@@ -1414,8 +1540,10 @@ export function createClientApi() {
       fileScope: FileScope = "worktree",
       submodule?: string,
       compareBase?: CompareBase,
+      dir?: string,
     ): Promise<CommitLogEntry[]> {
       const q = new URLSearchParams({ limit: String(limit) });
+      if (dir) q.set("dir", dir);
       if (submodule) q.set("submodule", submodule);
       if (compareBase === "default") q.set("base", "default");
       const res = await apiFetch(`${fileBase(fileScope, worktreeId)}/commits?${q}`);
@@ -1840,8 +1968,9 @@ export function createClientApi() {
       await sendWs(message);
     },
 
-    async openSession(sessionId: string, cols: number, rows: number): Promise<void> {
-      await sendWs({ type: "session:open", sessionId, cols, rows });
+    /** Resolves false when offline dropped it; the caller must re-attach. */
+    async openSession(sessionId: string, cols: number, rows: number): Promise<boolean> {
+      return sendWs({ type: "session:open", sessionId, cols, rows });
     },
 
     async closeSession(sessionId: string): Promise<void> {
@@ -2327,7 +2456,7 @@ export function createClientApi() {
         if (prev === 0) newlyAdded.push(id);
         subRefs.set(id, prev + 1);
       }
-      if (newlyAdded.length > 0) {
+      if (newlyAdded.length > 0 && !reconnectTimer) {
         void ensureWs().then(() => {
           if (ws?.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({ type: "subscribe", sessionIds: newlyAdded }));
@@ -2371,7 +2500,7 @@ export function createClientApi() {
       void ensureWs();
     },
 
-    /** Manually retry the connection after it settled into `"disconnected"`.
+    /** Manually retry the connection (e.g. from `"disconnected"`).
      *  Resets the reconnect-attempt bound and immediately (re)connects. */
     retryConnection(): void {
       reconnectAttempts = 0;
@@ -2381,6 +2510,7 @@ export function createClientApi() {
         clearTimeout(reconnectTimer);
         reconnectTimer = null;
       }
+      if (connState === "disconnected") setConnState("connecting");
       void ensureWs();
     },
 
@@ -2449,6 +2579,61 @@ export function createClientApi() {
       await apiFetch(`${baseUrl()}/auth/sessions/${encodeURIComponent(tokenId)}/revoke`, { method: "POST" });
     },
 
+    /** Set or clear a paired device's label (`null` clears). */
+    async renameAuthSession(tokenId: string, label: string | null): Promise<void> {
+      const body: PatchAuthSessionBody = { label };
+      const res = await apiFetch(`${baseUrl()}/auth/sessions/${encodeURIComponent(tokenId)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      await parseJson<{ ok: boolean }>(res);
+    },
+
+    /** This machine's identity; null from a daemon that predates it. */
+    async getMachine(): Promise<Machine | null> {
+      const res = await apiFetch(`${baseUrl()}/auth/check`);
+      const body = await parseJson<{ machine?: Machine }>(res);
+      return body.machine ?? null;
+    },
+
+    /** Set a project's icon from a file in the project, or a placeholder glyph. */
+    async setProjectIcon(id: string, body: PostProjectIconBody): Promise<{ ok: true; project: Project }> {
+      const res = await apiFetch(`${baseUrl()}/projects/${encodeURIComponent(id)}/icon`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      return parseJson<{ ok: true; project: Project }>(res);
+    },
+
+    /** `PATCH /projects/:id` (`icon: null` clears a file icon so a glyph shows). */
+    async patchProject(id: string, body: PatchProjectBody): Promise<{ ok: true; project: Project }> {
+      const res = await apiFetch(`${baseUrl()}/projects/${encodeURIComponent(id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      return parseJson<{ ok: true; project: Project }>(res);
+    },
+
+    /** The project's icon image (needs auth, so fetch it; render only in `<img>`). */
+    async getProjectIconBlob(id: string): Promise<Blob> {
+      const res = await apiFetch(`${baseUrl()}/projects/${encodeURIComponent(id)}/icon`);
+      if (!res.ok) throw new ApiError(res.statusText, res.status);
+      return res.blob();
+    },
+
+    /** Override (or clear) this machine's name/kind, for every client. */
+    async updateMachine(body: PatchMachineBody): Promise<Machine> {
+      const res = await apiFetch(`${baseUrl()}/machine`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      return parseJson<Machine>(res);
+    },
+
     async revokeAllBrowserSessions(): Promise<{ ok: boolean; browserEpoch: number }> {
       const res = await apiFetch(`${baseUrl()}/auth/revoke-browser`, { method: "POST" });
       if (!res.ok) throw new Error("Failed to revoke browser sessions");
@@ -2495,6 +2680,362 @@ export function createClientApi() {
         connListeners.delete(handler);
       };
     },
+
+    // --- Spaces ---
+
+    async listSpaces(): Promise<Space[]> {
+      const res = await apiFetch(`${baseUrl()}/spaces`);
+      return parseJson<Space[]>(res);
+    },
+
+    async getSpace(id: string): Promise<Space> {
+      const res = await apiFetch(`${baseUrl()}/spaces/${encodeURIComponent(id)}`);
+      return parseJson<Space>(res);
+    },
+
+    async createSpace(body: CreateSpaceBody): Promise<Space> {
+      const res = await apiFetch(`${baseUrl()}/spaces`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      return parseJson<Space>(res);
+    },
+
+    async patchSpace(id: string, body: PatchSpaceBody): Promise<Space> {
+      const res = await apiFetch(`${baseUrl()}/spaces/${encodeURIComponent(id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      return parseJson<Space>(res);
+    },
+
+    async deleteSpace(id: string): Promise<void> {
+      const res = await apiFetch(`${baseUrl()}/spaces/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+      });
+      if (!res.ok) await parseJson<unknown>(res);
+    },
+
+    async pinSpace(id: string, body: PinSpaceBody): Promise<{ ok: true; pinnedAt: string | null }> {
+      const res = await apiFetch(`${baseUrl()}/spaces/${encodeURIComponent(id)}/pin`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      return parseJson<{ ok: true; pinnedAt: string | null }>(res);
+    },
+
+    async addSpaceMember(id: string, body: NewSpaceMember): Promise<AddSpaceMemberResponse> {
+      const res = await apiFetch(`${baseUrl()}/spaces/${encodeURIComponent(id)}/members`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      return parseJson<AddSpaceMemberResponse>(res);
+    },
+
+    async removeSpaceMember(id: string, memberId: string): Promise<{ ok: true }> {
+      const res = await apiFetch(
+        `${baseUrl()}/spaces/${encodeURIComponent(id)}/members/${encodeURIComponent(memberId)}`,
+        { method: "DELETE" },
+      );
+      return parseJson<{ ok: true }>(res);
+    },
+
+    async reorderSpaceMembers(id: string, body: ReorderSpaceMembersBody): Promise<Space> {
+      const res = await apiFetch(`${baseUrl()}/spaces/${encodeURIComponent(id)}/members/order`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      return parseJson<Space>(res);
+    },
+
+    async openSpace(id: string): Promise<{ ok: true }> {
+      const res = await apiFetch(`${baseUrl()}/spaces/${encodeURIComponent(id)}/open`, {
+        method: "POST",
+      });
+      return parseJson<{ ok: true }>(res);
+    },
+
+    // --- Vibes ---
+
+    async listVibes(): Promise<Vibe[]> {
+      const res = await apiFetch(`${baseUrl()}/vibes`);
+      return parseJson<Vibe[]>(res);
+    },
+
+    async getVibe(id: string): Promise<Vibe> {
+      const res = await apiFetch(`${baseUrl()}/vibes/${encodeURIComponent(id)}`);
+      return parseJson<Vibe>(res);
+    },
+
+    async createVibe(body: CreateVibeBody): Promise<Vibe> {
+      const res = await apiFetch(`${baseUrl()}/vibes`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      return parseJson<Vibe>(res);
+    },
+
+    async patchVibe(id: string, body: PatchVibeBody): Promise<Vibe> {
+      const res = await apiFetch(`${baseUrl()}/vibes/${encodeURIComponent(id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      return parseJson<Vibe>(res);
+    },
+
+    async deleteVibe(id: string): Promise<{ ok: true }> {
+      const res = await apiFetch(`${baseUrl()}/vibes/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+      });
+      return parseJson<{ ok: true }>(res);
+    },
+
+    async getVibeDeletePreview(id: string): Promise<VibeDeletePreview> {
+      const res = await apiFetch(`${baseUrl()}/vibes/${encodeURIComponent(id)}/delete-preview`);
+      return parseJson<VibeDeletePreview>(res);
+    },
+
+    async pinVibe(id: string, pinned: boolean): Promise<{ ok: true; pinnedAt: string | null }> {
+      const res = await apiFetch(`${baseUrl()}/vibes/${encodeURIComponent(id)}/pin`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pinned }),
+      });
+      return parseJson<{ ok: true; pinnedAt: string | null }>(res);
+    },
+
+    async patchVibePermissions(
+      id: string,
+      choice: PermissionChoice,
+    ): Promise<PermissionChangeResult> {
+      const res = await apiFetch(`${baseUrl()}/vibes/${encodeURIComponent(id)}/permissions`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ permissionChoice: choice }),
+      });
+      return parseJson<PermissionChangeResult>(res);
+    },
+
+    async getVibeAbout(id: string): Promise<VibeAboutResponse> {
+      const res = await apiFetch(`${baseUrl()}/vibes/${encodeURIComponent(id)}/about`);
+      return parseJson<VibeAboutResponse>(res);
+    },
+
+    async putVibeAbout(id: string, text: string): Promise<VibeAboutResponse> {
+      const res = await apiFetch(`${baseUrl()}/vibes/${encodeURIComponent(id)}/about`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text }),
+      });
+      return parseJson<VibeAboutResponse>(res);
+    },
+
+    async listVibeMemory(id: string): Promise<MemoryEntry[]> {
+      const res = await apiFetch(`${baseUrl()}/vibes/${encodeURIComponent(id)}/memory`);
+      return parseJson<MemoryEntry[]>(res);
+    },
+
+    async addVibeMemory(id: string, text: string): Promise<MemoryEntry> {
+      const res = await apiFetch(`${baseUrl()}/vibes/${encodeURIComponent(id)}/memory`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text }),
+      });
+      return parseJson<MemoryEntry>(res);
+    },
+
+    async replaceVibeMemory(id: string, entryId: string, text: string): Promise<MemoryEntry> {
+      const res = await apiFetch(
+        `${baseUrl()}/vibes/${encodeURIComponent(id)}/memory/${encodeURIComponent(entryId)}`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text }),
+        },
+      );
+      return parseJson<MemoryEntry>(res);
+    },
+
+    async deleteVibeMemory(id: string, entryId: string): Promise<{ ok: true }> {
+      const res = await apiFetch(
+        `${baseUrl()}/vibes/${encodeURIComponent(id)}/memory/${encodeURIComponent(entryId)}`,
+        { method: "DELETE" },
+      );
+      return parseJson<{ ok: true }>(res);
+    },
+
+    async listVibeTopics(id: string): Promise<VibeTopicSummary[]> {
+      const res = await apiFetch(`${baseUrl()}/vibes/${encodeURIComponent(id)}/topics`);
+      return parseJson<VibeTopicSummary[]>(res);
+    },
+
+    async getVibeTopic(id: string, name: string): Promise<VibeTopicResponse> {
+      const res = await apiFetch(
+        `${baseUrl()}/vibes/${encodeURIComponent(id)}/topics/${encodeURIComponent(name)}`,
+      );
+      return parseJson<VibeTopicResponse>(res);
+    },
+
+    async putVibeTopic(id: string, name: string, text: string): Promise<VibeTopicResponse> {
+      const res = await apiFetch(
+        `${baseUrl()}/vibes/${encodeURIComponent(id)}/topics/${encodeURIComponent(name)}`,
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text }),
+        },
+      );
+      return parseJson<VibeTopicResponse>(res);
+    },
+
+    async deleteVibeTopic(id: string, name: string): Promise<{ ok: true }> {
+      const res = await apiFetch(
+        `${baseUrl()}/vibes/${encodeURIComponent(id)}/topics/${encodeURIComponent(name)}`,
+        { method: "DELETE" },
+      );
+      return parseJson<{ ok: true }>(res);
+    },
+
+    async keepVibeExternal(id: string, body: VibeExternalActionBody): Promise<{ ok: true }> {
+      const res = await apiFetch(`${baseUrl()}/vibes/${encodeURIComponent(id)}/external/keep`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      return parseJson<{ ok: true }>(res);
+    },
+
+    async revertVibeExternal(id: string, body: VibeExternalActionBody): Promise<{ ok: true }> {
+      const res = await apiFetch(`${baseUrl()}/vibes/${encodeURIComponent(id)}/external/revert`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      return parseJson<{ ok: true }>(res);
+    },
+
+    // --- Folders & Base Order ---
+
+    async listProjectFolders(projectId: string): Promise<Folder[]> {
+      const res = await apiFetch(`${baseUrl()}/projects/${encodeURIComponent(projectId)}/folders`);
+      return parseJson<Folder[]>(res);
+    },
+
+    async listWorktreeFolders(worktreeId: string): Promise<Folder[]> {
+      const res = await apiFetch(
+        `${baseUrl()}/worktrees/${encodeURIComponent(worktreeId)}/folders`,
+      );
+      return parseJson<Folder[]>(res);
+    },
+
+    async pinFolder(body: PatchFolderFlagBody): Promise<Folder> {
+      const res = await apiFetch(`${baseUrl()}/folders/pin`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      return parseJson<Folder>(res);
+    },
+
+    async hideFolder(body: PatchFolderFlagBody): Promise<Folder> {
+      const res = await apiFetch(`${baseUrl()}/folders/hide`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      return parseJson<Folder>(res);
+    },
+
+    async putProjectBaseOrder(projectId: string, body: BaseOrderBody): Promise<BaseOrderResult> {
+      const res = await apiFetch(
+        `${baseUrl()}/projects/${encodeURIComponent(projectId)}/base-order`,
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        },
+      );
+      return parseJson<BaseOrderResult>(res);
+    },
+
+    async putWorktreeBaseOrder(
+      worktreeId: string,
+      body: BaseOrderBody,
+    ): Promise<BaseOrderResult> {
+      const res = await apiFetch(
+        `${baseUrl()}/worktrees/${encodeURIComponent(worktreeId)}/base-order`,
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        },
+      );
+      return parseJson<BaseOrderResult>(res);
+    },
+
+    // --- Base Layouts ---
+
+    async getBaseLayout(
+      baseKind: BaseKind,
+      baseId: string,
+      dir = "",
+    ): Promise<LayoutResponse> {
+      const q = new URLSearchParams({ baseKind, baseId, dir });
+      const res = await apiFetch(`${baseUrl()}/bases/layout?${q}`);
+      return parseJson<LayoutResponse>(res);
+    },
+
+    async putBaseLayout(
+      baseKind: BaseKind,
+      baseId: string,
+      dir: string,
+      body: PutLayoutBody,
+      opts?: { keepalive?: boolean },
+    ): Promise<LayoutResponse> {
+      const q = new URLSearchParams({ baseKind, baseId, dir });
+      const res = await apiFetch(`${baseUrl()}/bases/layout?${q}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        keepalive: opts?.keepalive,
+      });
+      return parseJson<LayoutResponse>(res);
+    },
+
+    // --- Session viewed / undone / parent ---
+
+    async markSessionViewed(id: string): Promise<SessionViewedResponse> {
+      const res = await apiFetch(`${baseUrl()}/sessions/${encodeURIComponent(id)}/viewed`, {
+        method: "POST",
+      });
+      return parseJson<SessionViewedResponse>(res);
+    },
+
+    async undoneSession(id: string): Promise<SessionUndoneResponse> {
+      const res = await apiFetch(`${baseUrl()}/sessions/${encodeURIComponent(id)}/undone`, {
+        method: "POST",
+      });
+      return parseJson<SessionUndoneResponse>(res);
+    },
+
+    async patchSessionParent(
+      id: string,
+      body: PatchSessionParentBody,
+    ): Promise<PatchSessionParentResult> {
+      const res = await apiFetch(`${baseUrl()}/sessions/${encodeURIComponent(id)}/parent`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      return parseJson<PatchSessionParentResult>(res);
+    },
   };
 
   // Heartbeat (socket-cycling fix, Fix 5): send an app-level `{type:"ping"}`
@@ -2519,6 +3060,8 @@ export function createClientApi() {
       // doesn't false-positive a dead connection on wake.
       setTimeout(() => {
         if (ws === s && s.readyState === WebSocket.OPEN && lastFrameAt < sentAt) {
+          // Tear down now: close() on a half-open socket can sit in CLOSING for a minute.
+          dropSocket(s, 1006);
           s.close();
         }
       }, PING_INTERVAL_MS * 2);

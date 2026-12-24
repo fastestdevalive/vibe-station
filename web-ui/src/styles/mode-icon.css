@@ -60,3 +60,6 @@
   border-radius: 50%;
   background: var(--fg-muted);
 }
+
+/* Lists that mix terminal and Rich Chat agents: the frame overhangs its 14px slot (as in the sidebar), so names line up. */
+:is(.vibe-chat__open, .space-row__main) > :has(.mode-icon--terminal) { margin-inline: -4px; }

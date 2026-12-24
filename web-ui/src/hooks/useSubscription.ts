@@ -167,6 +167,15 @@ export function useTreeWatch(
   scope: FileScope = "worktree",
 ) {
   const { lastChanged, bump, cancel } = useCoalescedBump();
+  // The first connect needs no refetch; mounted while online, the next open is already a reconnect.
+  const seenFirstOpenRef = useRef(api.getConnectionState() === "online");
+  useEffect(() => {
+    // Changes made while the socket was down are never pushed.
+    return api.on("ws:open", () => {
+      if (seenFirstOpenRef.current) bump();
+      seenFirstOpenRef.current = true;
+    });
+  }, [api, bump]);
   useEffect(() => {
     if (!worktreeId) return undefined;
     void api.send({

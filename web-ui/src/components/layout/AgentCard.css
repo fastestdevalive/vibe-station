@@ -41,14 +41,6 @@
   min-width: 0;
   min-height: var(--lh-ui);
 }
-.acard__status {
-  flex: none;
-  width: 16px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  pointer-events: none;
-}
 .acard__trail {
   flex: none;
   margin-left: auto;
@@ -63,31 +55,6 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-}
-/* Terminal agents keep ModeIcon's framed 3-dot icon; the negative margin stops the taller frame
-   from changing the row height. */
-.acard__agent--tty {
-  width: auto;
-  height: auto;
-  margin-block: -4px;
-}
-/* Frame geometry from the design (.acard__agent--tty): 20x22 box, 3 faint dots, glyph kept at 14px. */
-.acard__agent--tty .mode-icon--terminal {
-  box-sizing: border-box;
-  width: 20px;
-  height: 22px;
-  padding: 6px 3px 2px;
-  align-items: flex-start;
-  justify-content: flex-start;
-}
-.acard__agent--tty .mode-icon--terminal .mode-icon__glyph {
-  margin-top: 0;
-}
-.acard__agent--tty .mode-icon__dots {
-  gap: 1px;
-}
-.acard__agent--tty .mode-icon__dot {
-  background: var(--fg-faint);
 }
 .acard__name {
   flex: 1 1 auto;
@@ -231,16 +198,14 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Narrow kanban columns: the trail would squeeze the name to nothing, so the name takes its own line. */
+/* Narrow kanban columns: the trail would squeeze the name to nothing, so icon and name
+   keep line one (20px = 14px icon + 6px gap) and the trail wraps below. */
 @container acard (max-width: 220px) {
   .acard .acard__l1 {
     flex-wrap: wrap;
     row-gap: 2px;
   }
   .acard .acard__name {
-    flex: 1 1 100%;
-  }
-  .acard .acard__agent {
-    display: none;
+    flex: 1 1 calc(100% - 20px);
   }
 }

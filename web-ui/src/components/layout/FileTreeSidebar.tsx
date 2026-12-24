@@ -13,6 +13,16 @@ import { ChangedFileList } from "@/components/layout/ChangedFileList";
 import { isTextLikeFile } from "@/lib/fileKind";
 import { isArtifactTabPath } from "@/lib/artifactTabPath";
 import { FileTreeHeader } from "@/components/layout/FileTreeHeader";
+import { splitByDir, useFolderScope } from "@/components/tools/folderScope";
+import { checkoutOf, pinNextOpen } from "@/hooks/contentBridge";
+import { useIsMobile } from "@/hooks/useIsMobile";
+import { useServerStore } from "@/hooks/useServerStore";
+import { openNewAgentDraft } from "@/lib/projectDraft";
+import { fileTab } from "@/lib/baseLayout";
+import { openBase } from "@/lib/baseRoutes";
+import { openContent } from "@/lib/openContent";
+import { isTabVisibleAgent } from "@/lib/sessionVisibility";
+import { isSplitContent, useToolsBaseStore } from "@/lib/toolsPaneView";
 
 /** Sort folders before files, then alphabetical (case-insensitive). */
 function sortEntries(entries: TreeEntry[]): TreeEntry[] {
@@ -129,7 +139,28 @@ export function FileTreeSidebar({ api, contextId, scope: fileScope = "worktree" 
   );
   const treeScope: "local" | "branch" = treeScopeRaw ?? "local";
 
+  const folder = useFolderScope(activeWorktreeId);
+  const rootDir = folder?.scoped ? folder.dir : "";
+  const isMobile = useIsMobile();
+  const splits = useToolsBaseStore((s) => s.base != null) && !isMobile;
+  const sessions = useServerStore((s) => s.sessions);
+  // Agents that start in each folder of this checkout (shown on its tree row).
+  const agentsByDir = useMemo(() => {
+    const m = new Map<string, number>();
+    if (!splits) return m;
+    for (const s of sessions) {
+      const here = isProject ? !s.worktreeId && s.projectId === activeWorktreeId : s.worktreeId === activeWorktreeId;
+      if (here && s.dir && s.archivedAt == null && isTabVisibleAgent(s)) m.set(s.dir, (m.get(s.dir) ?? 0) + 1);
+    }
+    return m;
+  }, [splits, sessions, isProject, activeWorktreeId]);
+
   const [root, setRoot] = useState<TreeEntry[]>([]);
+  // Which root `root` holds, and which root couldn't be read (folder gone from disk).
+  const rootKey = `${fileScope}:${activeWorktreeId}:${rootDir}`;
+  const shownRootRef = useRef<string | null>(null);
+  const [failedRoot, setFailedRoot] = useState<string | null>(null);
+  const rootFailed = failedRoot === rootKey;
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   // Hoisted from the old per-node TreeNode: one map of dir path -> its
   // (sorted) children, owned by FileTreeSidebar itself so a flat row list
@@ -185,8 +216,10 @@ export function FileTreeSidebar({ api, contextId, scope: fileScope = "worktree" 
     return m;
   }, [treeSourceEntries]);
 
-  const groupedEntries =
-    scope === "branch" ? branchChanged : scope === "local" ? localChanged : [];
+  const { inside: groupedEntries, outside: outsideCount } = splitByDir(
+    scope === "branch" ? branchChanged : scope === "local" ? localChanged : [],
+    rootDir,
+  );
   const scopedLoading = scope === "branch" ? branchLoading : localLoading;
   const groupedLoading = scopedLoading && groupedEntries.length === 0;
   const groupedError = scope === "branch" ? branchError : localError;
@@ -194,18 +227,30 @@ export function FileTreeSidebar({ api, contextId, scope: fileScope = "worktree" 
   useEffect(() => {
     if (!activeWorktreeId) {
       setRoot([]);
+      shownRootRef.current = null;
+      setFailedRoot(null);
       return;
     }
     let cancelled = false;
+    const key = `${fileScope}:${activeWorktreeId}:${rootDir}`;
     void (async () => {
-      // A failed refetch keeps the last known root (and was an unhandled rejection before).
-      const list = await api.tree(activeWorktreeId, "", fileScope).catch(() => null);
-      if (!cancelled && list) setRoot(sortEntries(list));
+      const list = await api.tree(activeWorktreeId, rootDir, fileScope).catch(() => null);
+      if (cancelled) return;
+      if (list) {
+        setRoot(sortEntries(list));
+        shownRootRef.current = key;
+        setFailedRoot(null);
+      } else if (shownRootRef.current !== key) {
+        // A failed refetch keeps the last known root; another folder's tree must not stay on screen.
+        setRoot([]);
+        shownRootRef.current = null;
+        setFailedRoot(key);
+      }
     })();
     return () => {
       cancelled = true;
     };
-  }, [api, activeWorktreeId, fileScope, lastChanged]);
+  }, [api, activeWorktreeId, fileScope, rootDir, lastChanged]);
 
   // Switching context (worktree/project or file scope) invalidates any
   // already-loaded children — reset so the "missing from childrenByPath"
@@ -409,6 +454,7 @@ export function FileTreeSidebar({ api, contextId, scope: fileScope = "worktree" 
   function openFile(path: string, inNewTab = false) {
     if (!activeWorktreeId) return;
     if (inNewTab) {
+      pinNextOpen();
       openFileTabNew(activeWorktreeId, path);
     } else {
       setActiveFile(path);
@@ -517,8 +563,38 @@ export function FileTreeSidebar({ api, contextId, scope: fileScope = "worktree" 
         },
       };
     },
-    items: (t, close) => <FileContextItems api={api} target={t} close={close} />,
-    itemCount: 3,
+    items: (t, close) => (
+      <>
+        {t.isDir && splits ? (
+          <>
+            <button
+              type="button"
+              role="menuitem"
+              className="rail-menu__item"
+              onClick={() => {
+                close(false);
+                void openNewAgentDraft(api, { base: { kind: isProject ? "project" : "worktree", id: t.scopeId, dir: t.path } });
+              }}
+            >
+              New agent in this folder…
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="rail-menu__item"
+              onClick={() => {
+                close(false);
+                openBase({ kind: isProject ? "project" : "worktree", id: t.scopeId, dir: t.path });
+              }}
+            >
+              Open /{t.path}
+            </button>
+          </>
+        ) : null}
+        <FileContextItems api={api} target={t} close={close} />
+      </>
+    ),
+    itemCount: splits ? 5 : 3,
     label: "File actions",
   });
 
@@ -584,20 +660,32 @@ export function FileTreeSidebar({ api, contextId, scope: fileScope = "worktree" 
             </div>
           ) : null}
           {diffMode ? (
-            <ChangedFileList
-              api={api}
-              scopeId={activeWorktreeId}
-              entries={groupedEntries}
-              loading={groupedLoading}
-              error={groupedError}
-              detailsScope={{
-                scope: fileScope,
-                scopeId: activeWorktreeId,
-                baseLabel: effectiveTreeScope === "branch" ? branchBaseLabel : "HEAD",
-              }}
-            />
+            <>
+              <ChangedFileList
+                api={api}
+                scopeId={activeWorktreeId}
+                entries={groupedEntries}
+                loading={groupedLoading}
+                error={groupedError}
+                detailsScope={{
+                  scope: fileScope,
+                  scopeId: activeWorktreeId,
+                  baseLabel: effectiveTreeScope === "branch" ? branchBaseLabel : "HEAD",
+                }}
+              />
+              {outsideCount > 0 ? (
+                <div className="tools-note">
+                  {outsideCount} more outside /{rootDir}
+                </div>
+              ) : null}
+            </>
+          ) : rootFailed ? (
+            <div className="empty-state">
+              {rootDir ? `Couldn't read /${rootDir}. It may be missing from disk.` : "Couldn't read the files."}
+            </div>
           ) : (
             visibleRows.map((row) => {
+              const agentCount = row.type === "dir" ? (agentsByDir.get(row.path) ?? 0) : 0;
               const isDir = row.type === "dir";
               const isOpen = expanded.has(row.path);
               const gitRowClass = rowGitModifier(row.path, isDir, gitStatusByPath);
@@ -626,6 +714,9 @@ export function FileTreeSidebar({ api, contextId, scope: fileScope = "worktree" 
                   style={{ paddingLeft: `calc(${row.level} * var(--space-4) + var(--space-2))` }}
                   onClick={(e) => (isDir ? toggle(row.path) : openFile(row.path, e.ctrlKey || e.metaKey))}
                   onFocus={() => setCursorPath(row.path)}
+                  onDoubleClick={() => {
+                    if (!isDir && isSplitContent()) openContent(fileTab(checkoutOf(activeWorktreeId), row.path), { pin: true });
+                  }}
                 >
                   <span className="tree-row__kind-icon" aria-hidden>
                     {isDir ? (
@@ -641,6 +732,28 @@ export function FileTreeSidebar({ api, contextId, scope: fileScope = "worktree" 
                     )}
                   </span>
                   <span className="tree-row__label">{row.name}</span>
+                  {agentCount ? (
+                    <span className="tree-row__agents" title={`${agentCount} agent${agentCount > 1 ? "s" : ""} start in this folder`}>
+                      {agentCount} agent{agentCount > 1 ? "s" : ""}
+                    </span>
+                  ) : null}
+                  {isDir && splits ? (
+                    <button
+                      type="button"
+                      className="tree-row__more"
+                      tabIndex={-1}
+                      aria-label={`More for ${row.name}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        // Same menu as right-click, at the button.
+                        e.currentTarget.dispatchEvent(
+                          new window.MouseEvent("contextmenu", { bubbles: true, clientX: e.clientX, clientY: e.clientY }),
+                        );
+                      }}
+                    >
+                      ⋯
+                    </button>
+                  ) : null}
                   {!isDir && rowLoc ? (
                     <span className="tree-row__loc" aria-hidden>
                       {rowLoc.insertions ? <span className="vcs-graph__add">+{rowLoc.insertions}</span> : null}

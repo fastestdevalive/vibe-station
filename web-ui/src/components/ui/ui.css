@@ -205,3 +205,13 @@
   line-height: 1;
   white-space: nowrap;
 }
+
+/* ── ToastHost: the one `showToast` slot ── */
+.toast-host {
+  position: fixed;
+  bottom: var(--space-6);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 9999;
+  max-width: calc(100vw - var(--space-6));
+}

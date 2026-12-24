@@ -213,6 +213,8 @@ export class ScopeOutbox {
 
   private applyOwnAck(rec: ScopeRecord, sent: string, doc: DraftTextDoc): void {
     const { applyPending } = onOwnAck(rec, sent, doc.revision);
+    // The server's text is now known, so a list fetched before this write is stale.
+    rec.docLoaded = true;
     const buffer = readBuffer(rec.scope);
     if (buffer && buffer.text === sent) clearBuffer(rec.scope);
     if (applyPending !== null) this.deps.applyRemote(rec, applyPending);

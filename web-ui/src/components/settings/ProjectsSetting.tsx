@@ -80,7 +80,7 @@ export function ProjectsSetting({ api }: ProjectsSettingProps) {
               marginBottom: 4,
             }}
           >
-            Default projects directory
+            Default projects folder
           </div>
           <div
             style={{
@@ -89,7 +89,7 @@ export function ProjectsSetting({ api }: ProjectsSettingProps) {
               marginBottom: isEditing ? "var(--space-2)" : 0,
             }}
           >
-            New projects will be created in this directory unless you specify another.
+            New projects will be created in this folder unless you specify another.
           </div>
 
           {isEditing ? (

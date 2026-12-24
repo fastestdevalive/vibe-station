@@ -24,23 +24,4 @@ describe("dock row hover", () => {
     expect(m?.[0] ?? "").toMatch(/__button:active/);
     expect(m?.[0] ?? "").toMatch(/plan-tray__dismiss:hover/);
   });
-  it("subagent Detach buttons restate a transparent background on hover/focus/active", () => {
-    const sub = readFileSync(resolve(__dirname, "../subagent.css"), "utf8");
-    const m = sub.match(/\.chat-subagent-row__cell \.chat-subagent-row__delink:hover,[^{]*\{\s*background:\s*transparent;/);
-    expect(m?.[0] ?? "").toMatch(/delink:focus/);
-    expect(m?.[0] ?? "").toMatch(/delink:active/);
-  });
-  it("the legacy footer chip hover in chat.css never reaches a dock chip or list row", () => {
-    const chat = readFileSync(resolve(__dirname, "../../../styles/chat.css"), "utf8");
-    const rules = [...chat.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({ sel: (m[1] ?? "").trim(), body: m[2] ?? "" }));
-    const hit = rules.filter(
-      ({ sel, body }) => /chat-subagent-row__item[^,]*:(hover|active)/.test(sel) && /background\s*:/.test(body),
-    );
-    expect(hit.length).toBeGreaterThan(0);
-    for (const { sel } of hit) expect(sel, sel).toMatch(/:not\(\[data-variant\]\)/);
-    const sub = readFileSync(resolve(__dirname, "../subagent.css"), "utf8");
-    // and the dock rules give hover --bg-hover, pressed --bg-active
-    expect(sub).toMatch(/chat-subagent-row__item:not\(\.chat-subagent-row__item--disabled\):hover[^{]*\{\s*background:\s*var\(--bg-hover\)/);
-    expect(sub).toMatch(/:active[^{]*\{\s*background:\s*var\(--bg-active\)/);
-  });
 });

@@ -93,7 +93,7 @@ describe("ProjectCombobox", () => {
     fireEvent.click(screen.getByRole("button", { name: /Choose a project/ }));
     const input = screen.getByRole("combobox");
     fireEvent.change(input, { target: { value: "/tmp/new-dir" } });
-    fireEvent.mouseDown(await screen.findByRole("option", { name: /Add existing directory "\/tmp\/new-dir"/ }));
+    fireEvent.mouseDown(await screen.findByRole("option", { name: /Add existing folder "\/tmp\/new-dir"/ }));
 
     await waitFor(() => expect(onAddPath).toHaveBeenCalledWith("/tmp/new-dir"));
     // After the git check resolves (isGit false), the hint mentions git init.
@@ -115,7 +115,7 @@ describe("ProjectCombobox", () => {
     fireEvent.click(screen.getByRole("button", { name: /Choose a project/ }));
     const input = screen.getByRole("combobox");
     fireEvent.change(input, { target: { value: "/tmp/git-dir" } });
-    fireEvent.mouseDown(await screen.findByRole("option", { name: /Add existing directory "\/tmp\/git-dir"/ }));
+    fireEvent.mouseDown(await screen.findByRole("option", { name: /Add existing folder "\/tmp\/git-dir"/ }));
 
     await waitFor(() => expect(onAddPath).toHaveBeenCalledWith("/tmp/git-dir"));
     await waitFor(() => {

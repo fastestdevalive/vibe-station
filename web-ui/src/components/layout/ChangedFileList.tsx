@@ -6,6 +6,7 @@ import { FileContextItems } from "@/components/details/FileContextMenu";
 import type { DetailsTarget } from "@/components/details/detailsStore";
 import { useRowContextMenu } from "@/components/details/useRowContextMenu";
 import { useWorkspaceStore } from "@/hooks/useStore";
+import { showFilesTool } from "@/lib/toolsPaneView";
 import { useRovingListNav } from "@/hooks/useRovingListNav";
 import { countsByPath } from "@/components/comments/commentSelectors";
 import { useCommentStore } from "@/components/comments/useCommentStore";
@@ -94,7 +95,7 @@ interface ChangedFileListProps {
   loading?: boolean;
   error?: string | null;
   /** When set, clicking/keying a row calls `onSelect` instead of
-   *  `setActiveFile`/`setToolPanelTab` (Decision 6). */
+   *  `setActiveFile`/`showFilesTool` (Decision 6). */
   controlled?: ChangedFileListControlled;
   /** The row menu's stat calls and Details target (rows open the menu only when both are set). */
   api?: Pick<ApiInstance, "statPath">;
@@ -104,7 +105,6 @@ interface ChangedFileListProps {
 export function ChangedFileList({ scopeId, entries, loading, error, controlled, api, detailsScope }: ChangedFileListProps) {
   const activePathFromStore = useWorkspaceStore((s) => s.activeFilePath);
   const setActiveFile = useWorkspaceStore((s) => s.setActiveFile);
-  const setToolPanelTab = useWorkspaceStore((s) => s.setToolPanelTab);
   const activePath = controlled ? controlled.activePath : activePathFromStore;
   // Comment count per file (review comments of this list's own scope); the commit view has none.
   const scopeComments = useCommentStore((s) => (!controlled && scopeId ? s.byScope[scopeId]?.comments : undefined));
@@ -134,7 +134,7 @@ export function ChangedFileList({ scopeId, entries, loading, error, controlled, 
       return;
     }
     setActiveFile(path);
-    setToolPanelTab("files");
+    showFilesTool();
   }
 
   // Shared roving-cursor keyboard nav (Decision 2) — every row here is a

@@ -1,5 +1,8 @@
 import { Fragment } from "react";
 import { Dialog } from "@/components/dialogs/Dialog";
+import { useWorkspaceStore } from "@/hooks/useStore";
+import type { CommandId } from "@/lib/commands";
+import { formatShortcut } from "@/lib/shortcuts";
 import "@/styles/keyboard-shortcuts-dialog.css";
 
 interface KeyboardShortcutsDialogProps {
@@ -11,6 +14,9 @@ interface ShortcutDef {
   keys: string[];
   action: string;
 }
+
+/** A row whose chord comes from the shortcut table (per platform, rebindable). */
+const cmd = (id: CommandId, action: string): ShortcutDef => ({ keys: [formatShortcut(id)], action });
 
 interface ShortcutGroup {
   title: string;
@@ -42,21 +48,26 @@ function KeyCombo({ combo }: { combo: string }) {
   );
 }
 
-const GROUPS: ShortcutGroup[] = [
+/** Built at render so rebinding shows up. */
+const shortcutGroups = (): ShortcutGroup[] => [
   {
     title: "Navigation",
     shortcuts: [
-      { keys: ["Ctrl+P"], action: "Quick-open files" },
-      { keys: ["Ctrl+Shift+F"], action: "Search tab" },
+      cmd("quickOpen", "Quick-open files"),
+      cmd("commandPalette", "Commands"),
+      cmd("searchInFiles", "Search tab"),
     ],
   },
   {
     title: "Layout",
     shortcuts: [
-      { keys: ["Ctrl+B", "Ctrl+\\"], action: "Toggle tool panel" },
-      { keys: ["Ctrl+E"], action: "Toggle file tree" },
-      { keys: ["Ctrl+/"], action: "Toggle split orientation" },
-      { keys: ["Ctrl+Shift+Z"], action: "Toggle terminal dock" },
+      cmd("hidePanel", "Toggle sidebar panel"),
+      cmd("toggleTools", "Toggle tool panel"),
+      cmd("toggleFileTree", "Toggle file tree"),
+      cmd("toggleToolSplit", "Toggle split orientation"),
+      cmd("toggleTerminal", "Toggle terminal"),
+      cmd("splitRight", "Split right"),
+      cmd("splitDown", "Split down"),
       { keys: ["Alt+D"], action: "Jump to file diff" },
       { keys: ["Alt+Shift+D"], action: "Toggle inline/side-by-side diff" },
       { keys: ["Alt+H"], action: "Expand/collapse diff hunk" },
@@ -67,9 +78,13 @@ const GROUPS: ShortcutGroup[] = [
     shortcuts: [
       { keys: ["Alt+N"], action: "New agent" },
       { keys: ["Alt+Shift+N"], action: "New worktree" },
-      { keys: ["Ctrl+Shift+G"], action: "New agent" },
-      { keys: ["Ctrl+Shift+M"], action: "New worktree" },
+      cmd("newAgent", "New agent"),
+      cmd("newWorktree", "New worktree"),
     ],
+  },
+  {
+    title: "Spaces",
+    shortcuts: [cmd("saveSpace", "Save layout as space"), cmd("addToSpace", "Add to space")],
   },
   {
     title: "Rich Chat",
@@ -102,9 +117,10 @@ const GROUPS: ShortcutGroup[] = [
 
 /** The shortcut reference itself, shared by the dialog and Settings › Keyboard shortcuts. */
 export function KeyboardShortcutsList() {
+  useWorkspaceStore((s) => s.shortcutOverrides); // re-render on rebind
   return (
     <div className="shortcut-dialog__groups">
-      {GROUPS.map((group) => (
+      {shortcutGroups().map((group) => (
         <Fragment key={group.title}>
           <div className="shortcut-dialog__group-title">{group.title}</div>
           <table className="shortcut-dialog__table">

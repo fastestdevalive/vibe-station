@@ -1,7 +1,7 @@
 /**
  * DEV-ONLY visual gallery for the JSON agent chat UI.
  *
- * Renders the REAL chat components (ChatPane, MessageList, StatusBar,
+ * Renders the REAL chat components (ChatPane, MessageList,
  * AttachmentPicker/Chip, TabsStrip, DraftComposer) against the in-repo mock
  * API, one scene per `?scene=` query param. Not referenced by index.html, so it
  * is excluded from `vite build`; used only by the screenshot harness.
@@ -16,7 +16,6 @@ import { MessageList } from "@/components/chat/MessageList";
 import { QueuedTray, type QueuedTrayRow } from "@/components/chat/QueuedTray";
 import { ScheduleStrip } from "@/components/schedule/ScheduleStrip";
 import type { ScheduleRowData } from "@/components/schedule/useScheduledSends";
-import { StatusBar } from "@/components/chat/StatusBar";
 import { AttachmentChip } from "@/components/chat/AttachmentChip";
 import { AttachmentPicker } from "@/components/chat/AttachmentPicker";
 import { TabsStrip } from "@/components/layout/TabsStrip";
@@ -245,25 +244,6 @@ function LoadingScene() {
   );
 }
 
-function StatusBarScene() {
-  return (
-    <div className="gallery-stack">
-      <div className="gallery-label">idle</div>
-      <div id="sb-idle" className="gallery-statusbar-wrap">
-        <StatusBar meta={meta("s1", "idle")} />
-      </div>
-      <div className="gallery-label">responding (spinner + Stop)</div>
-      <div id="sb-responding" className="gallery-statusbar-wrap">
-        <StatusBar meta={meta("s2", "responding")} />
-      </div>
-      <div className="gallery-label">queued</div>
-      <div id="sb-queued" className="gallery-statusbar-wrap">
-        <StatusBar meta={meta("s3", "queued", 2)} />
-      </div>
-    </div>
-  );
-}
-
 function QueuedScene() {
   const sid = "sess-queued";
   const events: NormalizedEvent[] = [
@@ -279,9 +259,6 @@ function QueuedScene() {
           turnActive
           hiddenTurnIds={new Set(["turn-9"])}
         />
-      </div>
-      <div className="chat-pane__footer">
-        <StatusBar meta={meta(sid, "queued", 1)} />
       </div>
     </Pane>
   );
@@ -525,18 +502,18 @@ function AgentCardsScene() {
       createdAt: ago(600),
       ...o,
     }) as Session;
-  const cases: Array<[string, Session, string, string]> = [
-    ["Working, long project", agent("a", { name: "Agent 7 · migrate-config-loader", lastTool: { name: "Edit", detail: "DashboardCardGroup.tsx" }, lastActivityAt: ago(1) }), "northstar-api-gateway-service", "claude"],
-    ["Idle, past activity", agent("b", { name: "Release checklist", state: "idle", lastTool: { name: "Bash", detail: "cargo test --workspace" }, lastActivityAt: ago(180) }), "forge-cli", "cursor"],
-    ["Terminal agent, no band", agent("c", { name: "Agent 3 · image pipeline rewrite", channel: "tmux", lastActivityAt: ago(60 * 24 * 21) }), "luminary-documentation-site", "codex"],
+  const cases: Array<[string, Session, string]> = [
+    ["Working, long project", agent("a", { name: "Agent 7 · migrate-config-loader", lastTool: { name: "Edit", detail: "DashboardCardGroup.tsx" }, lastActivityAt: ago(1) }), "northstar-api-gateway-service"],
+    ["Idle, past activity", agent("b", { name: "Release checklist", state: "idle", lastTool: { name: "Bash", detail: "cargo test --workspace" }, lastActivityAt: ago(180) }), "forge-cli"],
+    ["Terminal agent, no band", agent("c", { name: "Agent 3 · image pipeline rewrite", channel: "tmux", lastActivityAt: ago(60 * 24 * 21) }), "luminary-documentation-site"],
   ];
   const w = Number(new URLSearchParams(window.location.search).get("w") ?? 300);
   return (
     <div style={{ display: "flex", flexWrap: "wrap", gap: 16 }}>
-      {cases.map(([label, session, project, icon]) => (
+      {cases.map(([label, session, project]) => (
         <div key={label} style={{ width: w }} data-case={label}>
           <div className="gallery-label" style={{ marginBottom: 6 }}>{label}</div>
-          <DirectAgentCardView session={session} projectLabel={project} modeIconKey={icon} href="#x" onClick={() => {}} />
+          <DirectAgentCardView session={session} projectLabel={project} href="#x" onClick={() => {}} />
         </div>
       ))}
     </div>
@@ -568,8 +545,6 @@ const GALLERY_CSS = `
   .gallery-stack { display: flex; flex-direction: column; gap: 10px; }
   .gallery-label { font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase;
     color: var(--fg-muted); font-family: var(--font-mono); }
-  .gallery-statusbar-wrap { width: 460px; background: var(--bg-primary);
-    border: 1px solid var(--border, #2a2a2a); border-radius: 8px; overflow: hidden; }
   .gallery-tabstrip { width: 640px; background: var(--bg-secondary);
     border: 1px solid var(--border, #2a2a2a); border-radius: 8px; overflow: hidden; }
 `;
@@ -584,7 +559,6 @@ function App() {
     case "chat-running": body = <ChatScene running />; break;
     case "empty": body = <EmptyScene />; break;
     case "loading": body = <LoadingScene />; break;
-    case "statusbar": body = <StatusBarScene />; break;
     case "queued": body = <QueuedScene />; break;
     case "queue-controls": body = <QueueControlsScene />; break;
     case "queued-failed": body = <QueuedFailedScene />; break;

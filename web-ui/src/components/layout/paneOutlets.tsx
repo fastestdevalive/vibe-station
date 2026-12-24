@@ -311,3 +311,12 @@ export function usePaneOutletElement(paneKey: string): HTMLElement | null {
 
   return getOutlet(paneKey);
 }
+
+/**
+ * Raw registry access for `PaneHostLayer`: `subscribe` listeners run synchronously while React commits the outlet's
+ * ref, before a closing outlet leaves the document.
+ */
+export function usePaneOutletSource(): Pick<RegistryValue, "getOutlet" | "subscribe"> {
+  const { getOutlet, subscribe } = useRegistry();
+  return useMemo(() => ({ getOutlet, subscribe }), [getOutlet, subscribe]);
+}

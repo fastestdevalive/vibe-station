@@ -1,6 +1,6 @@
 import type { ApiInstance } from "@/api";
 import type { DraftTextDoc } from "@/api/types";
-import type { DraftBuffer } from "./buffer";
+import { REPLACES_ANY, type DraftBuffer } from "./buffer";
 import { decideRemote, type ScopeState } from "./reconcile";
 
 /** `ScopeState` is declared by the pure reconcile helpers (Phase 1); re-exported
@@ -49,6 +49,9 @@ export interface ScopeRecord extends ScopeState {
   gone: boolean;
 }
 
+/** `lastSynced` while the server's text must be replaced but is unknown: equal to no draft, so "" is still sent. */
+export const UNKNOWN_TEXT = "\u0000unknown";
+
 /** A scope's revision-0 empty doc (the server holds no row for it). */
 export function emptyDoc(scope: string): DraftTextDoc {
   return { scope, text: "", revision: 0, updatedAt: null, clientId: null };
@@ -63,6 +66,7 @@ export function resolveInitialText(
   buffer: DraftBuffer | null,
   legacy: string,
 ): { text: string; seed: "buffer" | "legacy" | null } {
+  if (buffer?.baseRevision === REPLACES_ANY) return { text: buffer.text, seed: "buffer" };
   if (doc) {
     if (buffer && buffer.baseRevision === doc.revision) return { text: buffer.text, seed: "buffer" };
     return { text: doc.text, seed: null };
@@ -85,11 +89,12 @@ export function createRecord(
   legacy: string,
 ): ScopeRecord {
   const { text, seed } = resolveInitialText(doc, buffer, legacy);
+  const replaces = !doc && buffer?.baseRevision === REPLACES_ANY;
   return {
     scope,
     localText: text,
-    lastSynced: doc ? doc.text : text,
-    heldRevision: doc ? doc.revision : 0,
+    lastSynced: doc ? doc.text : replaces ? UNKNOWN_TEXT : text,
+    heldRevision: doc ? doc.revision : replaces ? REPLACES_ANY : 0,
     pendingRemote: null,
     ownClientId,
     listeners: new Set(),
@@ -151,7 +156,7 @@ export function planDocArrival(
   doc: DraftTextDoc,
   buffer: DraftBuffer | null,
 ): DocArrival {
-  if (buffer && buffer.baseRevision === doc.revision) {
+  if (buffer && (buffer.baseRevision === doc.revision || buffer.baseRevision === REPLACES_ANY)) {
     return buffer.text === doc.text
       ? { kind: "clearBuffer", revision: doc.revision, lastSynced: doc.text }
       : { kind: "flushBuffer", text: buffer.text, serverText: doc.text, revision: doc.revision };

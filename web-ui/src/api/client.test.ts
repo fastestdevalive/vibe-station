@@ -682,20 +682,56 @@ describe("reconnect bounds and disconnected state (Phase 3)", () => {
     // After 8 failures, the 9th scheduleReconnect exceeds MAX_RECONNECT_ATTEMPTS
     expect(api.getConnectionState()).toBe("disconnected");
 
-    // Advancing timers further should NOT spawn any more sockets
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(sockets.length).toBe(9);
+    // A slow retry keeps going, without leaving "disconnected"
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(sockets.length).toBe(10);
+    expect(api.getConnectionState()).toBe("disconnected");
+    sockets[9]!.onclose!({ code: 1006 });
     expect(api.getConnectionState()).toBe("disconnected");
 
     // Manual Retry: resets bounds and calls ensureWs() immediately
     api.retryConnection();
-    expect(sockets.length).toBe(10);
+    expect(sockets.length).toBe(11);
     expect(api.getConnectionState()).toBe("connecting");
 
     // When new socket opens successfully, settles back to online
-    sockets[9]!.readyState = 1;
-    await sockets[9]!.onopen!();
+    sockets[10]!.readyState = 1;
+    await sockets[10]!.onopen!();
     expect(api.getConnectionState()).toBe("online");
+  });
+});
+
+describe("reconnect while something else wants the socket", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.stubGlobal("window", { location: { origin: "http://localhost:3000" } });
+  });
+
+  it("sends don't dial ahead of the backoff, and the `online` event does", async () => {
+    vi.useFakeTimers();
+    let online: () => void = () => {};
+    vi.stubGlobal("window", {
+      location: { origin: "http://localhost:3000" },
+      addEventListener: (type: string, fn: () => void) => {
+        if (type === "online") online = fn;
+      },
+    });
+    const { FakeWebSocket, sockets } = makeControllableWsFactory();
+    vi.stubGlobal("WebSocket", FakeWebSocket);
+    const api = createClientApi();
+
+    api.startConnection();
+    sockets[0]!.readyState = 1;
+    await sockets[0]!.onopen!();
+    sockets[0]!.onclose!({ code: 1006 });
+
+    for (let i = 0; i < 20; i++) await api.sendKeystroke("s1", "a");
+    expect(sockets.length).toBe(1);
+    expect(api.getConnectionState()).toBe("offline");
+
+    online();
+    expect(sockets.length).toBe(2);
   });
 });
 
@@ -804,7 +840,7 @@ describe("reconnect auth gate (Phase 4)", () => {
       expect(authExpiredSpy).not.toHaveBeenCalled();
       expect(wsOpenSpy).toHaveBeenCalledTimes(1);
       expect(api.getConnectionState()).not.toBe("online");
-      await vi.advanceTimersByTimeAsync(20_000);
+      await vi.advanceTimersByTimeAsync(10_000); // under the dial limit
       expect(sockets.length).toBe(idx + 2); // new socket after backoff
     }
   });
@@ -1331,5 +1367,92 @@ describe("compare base query", () => {
     }
     await api.listChangedPaths("wt-1", "local", undefined, "worktree", undefined, "default");
     expect(lastUrl()).not.toContain("base=");
+  });
+});
+
+describe("socket lifecycle: stale sockets, hung dials and the auth window", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  /** Like a half-open socket: close() stays in CLOSING and no close event arrives until the test fires it. */
+  function setup() {
+    vi.useFakeTimers();
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    const { FakeWebSocket, sockets, sent } = makeControllableWsFactory();
+    class HalfOpen extends FakeWebSocket {
+      override close() {
+        this.readyState = 2;
+      }
+    }
+    vi.stubGlobal("WebSocket", HalfOpen);
+    const api = createClientApi();
+    const open = async (i: number) => {
+      sockets[i]!.readyState = 1;
+      await sockets[i]!.onopen!();
+    };
+    const opens = () => sent.filter((s) => s.includes('"session:open"')).length;
+    return { api, sockets, open, opens };
+  }
+
+  /** Online, then silent until the heartbeat gives up and the retry dials. */
+  async function missHeartbeat(t: ReturnType<typeof setup>) {
+    t.api.startConnection();
+    await t.open(0);
+    await vi.advanceTimersByTimeAsync(75_000);
+    expect(t.api.getConnectionState()).toBe("offline");
+    await vi.advanceTimersByTimeAsync(1_100);
+    expect(t.sockets).toHaveLength(2);
+  }
+
+  it.each(["CONNECTING", "OPEN"])("ignores the old socket closing while the new one is %s", async (when) => {
+    const t = setup();
+    await missHeartbeat(t);
+    if (when === "OPEN") await t.open(1);
+    t.sockets[0]!.onclose!({ code: 1006 });
+    expect(t.api.getConnectionState()).toBe(when === "OPEN" ? "online" : "connecting");
+    const sending = t.api.openSession("s1", 80, 24);
+    if (when === "CONNECTING") await t.open(1);
+    await expect(sending).resolves.toBe(true);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(t.sockets).toHaveLength(2);
+    expect(t.opens()).toBe(1);
+  });
+
+  it("does not dial when an old socket closes after a 4401", async () => {
+    const t = setup();
+    await missHeartbeat(t);
+    t.sockets[1]!.onclose!({ code: 4401 });
+    t.sockets[0]!.onclose!({ code: 1006 });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(t.sockets).toHaveLength(2);
+    expect(t.api.getConnectionState()).toBe("offline");
+  });
+
+  it("drops a hung dial after the limit, then backs off and retries", async () => {
+    const t = setup();
+    const sending = t.api.openSession("s1", 80, 24);
+    await vi.advanceTimersByTimeAsync(15_000);
+    await expect(sending).resolves.toBe(false);
+    expect(t.api.getConnectionState()).toBe("offline");
+    expect(t.sockets).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1_100);
+    expect(t.sockets).toHaveLength(2);
+  });
+
+  it("holds sends until the reconnect auth check passes", async () => {
+    const t = setup();
+    await missHeartbeat(t);
+    let authed: (v: unknown) => void = () => {};
+    vi.stubGlobal("fetch", vi.fn(() => new Promise((r) => { authed = r; })));
+    const opening = t.open(1);
+    const sending = t.api.openSession("s1", 80, 24);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(t.opens()).toBe(0);
+    authed({ ok: true, status: 200, json: async () => ({ ok: true }) });
+    await opening;
+    await expect(sending).resolves.toBe(true);
+    expect(t.opens()).toBe(1);
   });
 });

@@ -3,7 +3,6 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { loadCascade } from "@/test/cssCascade";
 import {
-  FILES_LEFT_PANE_MIN_WIDTH,
   FILES_LEFT_PANE_MIN_WIDTH_DESKTOP,
   PANE_ROW_H,
   TOOLS_RAIL_COL_W,
@@ -19,11 +18,11 @@ const css = loadCascade([
 ]);
 
 const RAIL_COL = TOOLS_RAIL_COL_W;
-/** Room the open list's header keeps for its own items (mode label + a control) beside the chip's reserve. */
-const LIST_HEADER_ITEMS_MIN = 64;
-const CHIP_W = 105; // 1 (border) + 8 + 3 * 28 + 2 * 4 + 4
+/** Room the open list's header needs for its own items ("Files | Changes vs HEAD" + fullscreen) beside the chip's reserve. */
+const LIST_HEADER_ITEMS_MIN = 232;
+const CHIP_W = 92; // 1 (border) + 8 + 15 (dot) + 2 * 28 + 2 * 4 + 4
 
-// The top-right actions chip: Search / "..." / tools toggle are ONE box, anchored to #workspace-layout, whose width
+// The top-right actions chip: dot / "..." / tools toggle are ONE box, anchored to #workspace-layout, whose width
 // comes from tokens. jsdom has no layout engine, so these assert the RESOLVED values (var()/calc()/@media evaluated)
 // the geometry is built from; the rendered positions and frames are measured in a real browser under
 // `.vibekit/reports/ui-round3-shots/after/`.
@@ -72,42 +71,40 @@ describe("actions chip", () => {
     expect(css.decls("#workspace-layout[data-pane-fullscreen] > .top-actions-anchor").visibility).toBe("hidden");
   });
 
-  it("--top-actions-w resolves to 105 and the buttons are the shared toggle size", () => {
+  it("--top-actions-w resolves to 92 and the buttons are the shared toggle size", () => {
     expect(css.varPx(".app-shell", "--top-actions-w")).toBe(CHIP_W);
     for (const sel of [".top-bar-floating-actions .top-bar__pane-btn", ".top-bar-floating-actions .icon-btn"]) {
       expect(css.px(sel, "width"), sel).toBe(TOOLS_TOGGLE_SIZE);
       expect(css.px(sel, "height"), sel).toBe(TOOLS_TOGGLE_SIZE);
     }
-    // The chip box itself (border + padding + 3 buttons + 2 gaps + padding) is exactly --top-actions-w wide.
+    // The chip box itself (border + padding + dot + 2 buttons + 2 gaps + padding) is exactly --top-actions-w wide.
     const chipBox =
       (css.varPx(".app-shell", "--border-width") ?? 0) +
       (css.px(".top-bar-floating-actions", "padding-left") ?? 0) +
-      3 * TOOLS_TOGGLE_SIZE +
+      (css.varPx(".app-shell", "--conn-dot-w") ?? 0) +
+      2 * TOOLS_TOGGLE_SIZE +
       2 * (css.varPx(".app-shell", "--space-1") ?? 0) +
       (css.px(".top-bar-floating-actions", "padding-right") ?? 0);
     expect(chipBox).toBe(css.varPx(".app-shell", "--top-actions-w"));
   });
 
-  it("the active reserve is 105 wide, 69 under the rail (`[data-rail]`), and the offline pill adds --conn-pill-max + 4", () => {
+  it("the active reserve is 92 wide, 56 under the rail (`[data-rail]`), and the offline pill takes the dot's place", () => {
     expect(css.px(".actions-host__reserve[data-active]", "width")).toBe(CHIP_W);
     const under = css.varPx("#workspace-layout[data-rail]", "--top-actions-under");
     expect(under).toBe(RAIL_COL);
-    expect(CHIP_W - (under ?? 0)).toBe(69);
+    expect(CHIP_W - (under ?? 0)).toBe(56);
     const pill = css.varPx("#workspace-layout:has(> .top-actions-anchor .conn-pill)", "--top-actions-pill");
-    expect(pill).toBe((css.varPx(".app-shell", "--conn-pill-max") ?? 0) + 4);
+    expect(pill).toBe((css.varPx(".app-shell", "--conn-pill-max") ?? 0) - (css.varPx(".app-shell", "--conn-dot-w") ?? 0));
     expect(css.decls(".actions-host__reserve").display).toBe("none");
   });
 
-  it("the offline pill is capped (dot + Retry inside the chip) so chip + reserve fit the narrowest list", () => {
-    expect(css.px(".top-bar-floating-actions .conn-pill", "max-width")).toBe(72);
-    const pill = (css.varPx(".app-shell", "--conn-pill-max") ?? 0) + 4;
-    // Reserve in a list header (outside the rail column) must never exceed the minimum list width, or the chip
-    // would cover the Files bar's layout/fullscreen buttons.
-    expect(CHIP_W - RAIL_COL + pill + 4).toBeLessThanOrEqual(FILES_LEFT_PANE_MIN_WIDTH);
-    // The DESKTOP floor (224) must also leave the header its own items: a fourth chip button (CHIP_W + 28 + 4) fails
-    // here until FILES_LEFT_PANE_MIN_WIDTH_DESKTOP is raised.
-    expect(CHIP_W - RAIL_COL + pill + 4 + LIST_HEADER_ITEMS_MIN).toBeLessThanOrEqual(FILES_LEFT_PANE_MIN_WIDTH_DESKTOP);
-    expect(css.decls(".top-bar-floating-actions .conn-pill__label").position).toBe("absolute");
+  it("the chip's reserve fits the narrowest desktop list; the offline pill is capped and covered headers are behind the overlay", () => {
+    expect(css.px(".top-bar-floating-actions .conn-pill", "max-width")).toBe(120);
+    // Reserve in a list header (outside the rail column) plus the header's own items must fit the DESKTOP floor:
+    // one more chip button fails here once it stops fitting. While the pill shows, the reconnect overlay covers the
+    // headers anyway.
+    expect(CHIP_W - RAIL_COL + 4 + LIST_HEADER_ITEMS_MIN).toBeLessThanOrEqual(FILES_LEFT_PANE_MIN_WIDTH_DESKTOP);
+    expect(css.decls(".top-bar-floating-actions .conn-pill--disconnected .conn-pill__label").position).toBe("absolute");
   });
 
   it("every top row is the shared row height (rail head, tool-panel bar, artifacts head, the chip)", () => {

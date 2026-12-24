@@ -61,45 +61,48 @@ async function migrateLegacyTheme(): Promise<void> {
   localStorage.setItem(THEME_KEY, mapped);
 }
 
+/** Seed theme + font from the server and follow `settings:updated`. Runs once; call it after sign-in. */
+export function startThemeSync(): void {
+  if (booted) return;
+  booted = true;
+
+  // First-paint hint, applied synchronously before any server round-trip so
+  // the page never flashes the wrong theme.
+  const hint = readCachedThemeId();
+  if (hint) applyThemeId(hint);
+  const cachedFont = typeof window !== "undefined" ? localStorage.getItem(FONT_KEY) : null;
+  if (cachedFont === "mono" || cachedFont === "sans") applyFont(cachedFont);
+
+  void (async () => {
+    try {
+      const settings = await api.getSettings();
+      if (settings.themeId) {
+        // Server value wins once it resolves.
+        applyThemeId(settings.themeId);
+        if (typeof window !== "undefined") localStorage.setItem(THEME_KEY, settings.themeId);
+      } else {
+        await migrateLegacyTheme();
+      }
+    } catch {
+      // Server unreachable — keep the localStorage hint; a later
+      // `settings:updated` or reconnect will reconcile.
+    }
+  })();
+
+  // Live sync: every `settings:updated` (including the echo of this client's
+  // own PATCH, and another tab/device's change) fans out via the store to
+  // every consumer — no remount needed.
+  bootOff = api.on("settings:updated", (ev) => {
+    if (ev.type === "settings:updated" && ev.themeId) applyThemeId(ev.themeId);
+  });
+}
+
 export function useTheme() {
   const theme = useThemeStore((s) => s.appearance);
   const themeId = useThemeStore((s) => s.themeId);
   const font = useThemeStore((s) => s.font);
 
-  useEffect(() => {
-    if (booted) return;
-    booted = true;
-
-    // First-paint hint, applied synchronously before any server round-trip so
-    // the page never flashes the wrong theme.
-    const hint = readCachedThemeId();
-    if (hint) applyThemeId(hint);
-    const cachedFont = typeof window !== "undefined" ? localStorage.getItem(FONT_KEY) : null;
-    if (cachedFont === "mono" || cachedFont === "sans") applyFont(cachedFont);
-
-    void (async () => {
-      try {
-        const settings = await api.getSettings();
-        if (settings.themeId) {
-          // Server value wins once it resolves.
-          applyThemeId(settings.themeId);
-          if (typeof window !== "undefined") localStorage.setItem(THEME_KEY, settings.themeId);
-        } else {
-          await migrateLegacyTheme();
-        }
-      } catch {
-        // Server unreachable — keep the localStorage hint; a later
-        // `settings:updated` or reconnect will reconcile.
-      }
-    })();
-
-    // Live sync: every `settings:updated` (including the echo of this client's
-    // own PATCH, and another tab/device's change) fans out via the store to
-    // every consumer — no remount needed.
-    bootOff = api.on("settings:updated", (ev) => {
-      if (ev.type === "settings:updated" && ev.themeId) applyThemeId(ev.themeId);
-    });
-  }, []);
+  useEffect(() => startThemeSync(), []);
 
   const setTheme = useCallback((id: string) => {
     applyThemeId(id); // optimistic, instant for every consumer

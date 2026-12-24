@@ -844,6 +844,8 @@ export function RemoteAccessSetting({ api }: RemoteAccessSettingProps) {
   }, [fetchSessions]);
 
   // ── Live session presence via WS ────────────────────────────────────────────
+  const sessionsRef = useRef(sessions);
+  sessionsRef.current = sessions;
   useEffect(() => {
     const offConnected = api.on("remote:connected", (e) => {
       if (e.type !== "remote:connected") return;
@@ -866,8 +868,22 @@ export function RemoteAccessSetting({ api }: RemoteAccessSettingProps) {
         s.tokenId === e.tokenId ? { ...s, connections: e.connections } : s
       ));
     });
-    return () => { offConnected(); offDisconnected(); };
-  }, [api]);
+    // Identity change only: never touches the QR popup. The event omits empty
+    // fields, so an absent one means cleared, not unchanged.
+    const offUpdated = api.on("auth:session_updated", (e) => {
+      if (e.type !== "auth:session_updated") return;
+      if (!sessionsRef.current.some((s) => s.tokenId === e.tokenId)) {
+        void fetchSessions();
+        return;
+      }
+      setSessions((prev) => prev.map((s) =>
+        s.tokenId === e.tokenId
+          ? { ...s, client: e.client, label: e.label, deviceName: e.deviceName }
+          : s
+      ));
+    });
+    return () => { offConnected(); offDisconnected(); offUpdated(); };
+  }, [api, fetchSessions]);
 
   // ── QR countdown timer ──────────────────────────────────────────────────────
   useEffect(() => {

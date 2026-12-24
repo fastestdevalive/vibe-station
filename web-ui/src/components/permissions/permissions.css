@@ -405,7 +405,7 @@
   width: 100%;
 }
 
-.agent-pane-overlay-stack > .perm-term-waiting {
+.agent-pane-top > .perm-term-waiting {
   pointer-events: none;
   display: flex;
   align-items: center;

@@ -1,3 +1,4 @@
+import { sessionPath } from "@/components/sidebar/useSidebarData";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import type { ApiInstance } from "@/api";
@@ -23,6 +24,8 @@ export interface WorktreeDashboardBodyProps {
   api: ApiInstance;
   projectFilter?: string;
   view: "list" | "kanban";
+  /** "type" replaces the status sections with Direct agents and Worktrees, always as a list. Default "status". */
+  groupBy?: "status" | "type";
   showFinished: boolean;
   isMobile: boolean;
   /** The screen's "Show direct agents" filter: false leaves out every direct-agent card. Direct
@@ -40,6 +43,10 @@ const TOUCH_FREEZE_MS = 2000;
 const cardId = (c: WorktreeCardModel) => c.key;
 
 const DEFAULT_EMPTY_TEXT = "No agent sessions yet. Add a project with the CLI.";
+const TYPE_SECTIONS = [
+  { kind: "direct", label: "Direct agents", empty: "No direct agents" },
+  { kind: "worktree", label: "Worktrees", empty: "No worktree agents" },
+] as const;
 /** Empty-state copy when the "Show direct agents" filter is what left the list empty. */
 const DIRECT_HIDDEN_TEXT = "No worktree agents. Direct agents are hidden by the filter.";
 
@@ -51,6 +58,7 @@ export function WorktreeDashboardBody({
   api,
   projectFilter,
   view,
+  groupBy = "status",
   showFinished,
   isMobile,
   showDirectAgents = true,
@@ -150,11 +158,11 @@ export function WorktreeDashboardBody({
           sessions.filter((s) => s.worktreeId === wt.id),
         );
         setActiveSession(session.id);
-        navigate(`/worktree/${wt.id}`);
+        navigate(sessionPath(session));
         return;
       }
       setActiveSession(session.id);
-      navigate(`/project/${card.project.id}/${session.id}`);
+      navigate(sessionPath(session));
     },
     [navigate, sessions, setActiveSession, setActiveWorktree],
   );
@@ -262,6 +270,33 @@ export function WorktreeDashboardBody({
     );
   };
 
+  const typeSection = ({ kind, label, empty }: (typeof TYPE_SECTIONS)[number]) => {
+    // Agents running in a subfolder are listed under it, not as direct agents of the root.
+    const all = cards.filter((c) => c.kind === kind && !(kind === "direct" && c.agents[0]!.dir));
+    const items = showFinished ? all : all.filter((c) => c.bucket !== "finished");
+    return (
+      <DashboardCardGroup
+        key={kind}
+        as="section"
+        className="dashboard-section"
+        header={
+          <>
+            <div className="dashboard-section__label">
+              <span>{label}</span>
+            </div>
+            {items.length === 0 ? <p className="wbody__empty">{all.length > 0 ? "All finished" : empty}</p> : null}
+          </>
+        }
+        items={items}
+        idOf={cardId}
+        activityOf={activityOf}
+        renderItem={renderCard}
+        expanded={!!moreOpen[kind]}
+        onExpand={() => setMoreOpen((prev) => ({ ...prev, [kind]: true }))}
+      />
+    );
+  };
+
   const listKeys = BUCKETS.filter(
     (b) =>
       (b.key !== "finished" || showFinished) &&
@@ -292,7 +327,9 @@ export function WorktreeDashboardBody({
         touchTimer.current = setTimeout(thaw, TOUCH_FREEZE_MS);
       }}
     >
-      {isMobile || view === "list" ? (
+      {groupBy === "type" ? (
+        TYPE_SECTIONS.map(typeSection)
+      ) : isMobile || view === "list" ? (
         <>
           {listKeys.map((b) => group(b.key, b.label, "list"))}
           {listKeys.length === 0 && !waitingForDirect ? (

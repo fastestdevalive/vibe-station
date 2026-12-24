@@ -43,8 +43,8 @@ function projectScope(projectId: string | undefined): WallpaperScope {
 }
 
 function resolveScope(pathname: string, sessions: Session[], prefs: BackgroundPrefs): WallpaperScope {
-  // `/draft/new` first: `/draft/:draftSessionId` would otherwise match "new".
-  if (matchPath("/draft/new", pathname) !== null) {
+  // `/draft/new` and `/draft/subagent/:parentSessionId` first: `/draft/:draftSessionId` would otherwise match them.
+  if (matchPath("/draft/new", pathname) !== null || matchPath("/draft/subagent/:parentSessionId", pathname) !== null) {
     return {
       kind: { t: "draft", ownId: prefs.drafts[NEW_DRAFT_KEY] ?? null },
       view: "empty",

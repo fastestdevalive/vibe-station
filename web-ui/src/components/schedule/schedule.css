@@ -7,7 +7,7 @@
   border-top: var(--border-width) solid var(--border-subtle);
   min-width: 0;
 }
-/* Terminal: sits in `.agent-pane-overlay-stack` right under the header. */
+/* Terminal: sits in `.agent-pane-top` over the terminal. */
 .sched-strip--overlay {
   background: color-mix(in srgb, var(--bg-primary) 72%, transparent);
   border-top: none;

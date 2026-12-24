@@ -7,6 +7,13 @@ import { SearchPanel } from "@/components/tools/SearchPanel";
 import { ReferencesPanel } from "@/components/tools/ReferencesPanel";
 import { OutlinePanel } from "@/components/tools/OutlinePanel";
 import { ArtifactsList } from "@/components/artifacts/ArtifactsList";
+import { FolderScopeBar, useFolderScope } from "@/components/tools/folderScope";
+import { SpaceSearch } from "@/components/tools/SpaceSearch";
+import { checkoutOf } from "@/hooks/contentBridge";
+import { useIsMobile } from "@/hooks/useIsMobile";
+import { artifactTab } from "@/lib/baseLayout";
+import { openContent } from "@/lib/openContent";
+import { isSplitContent, useToolsBaseStore } from "@/lib/toolsPaneView";
 
 interface FilesLeftPaneProps {
   api: ApiInstance;
@@ -48,11 +55,20 @@ export const FilesLeftPane = forwardRef<FilesLeftPaneHandle, FilesLeftPaneProps>
     const openArtifact = useCallback(
       (row: ArtifactRow) => {
         if (!worktreeId) return;
+        if (isSplitContent()) {
+          openContent(artifactTab(checkoutOf(worktreeId), row.id), { pin: true });
+          return;
+        }
         openFileTabNew(worktreeId, row.inRepo ? row.displayPath : row.path);
         // Artifacts open as file tabs, same on every size (the list stays open, the tab bar stays).
       },
       [worktreeId, openFileTabNew],
     );
+
+    const folder = useFolderScope(worktreeId);
+    const isMobile = useIsMobile();
+    const base = useToolsBaseStore((s) => s.base);
+    const spaceId = !isMobile && base?.kind === "space" ? base.id : null;
 
     useImperativeHandle(
       ref,
@@ -77,6 +93,7 @@ export const FilesLeftPane = forwardRef<FilesLeftPaneHandle, FilesLeftPaneProps>
 
     return (
       <div className="files-left-pane">
+        {folder && (mode === "tree" || mode === "search") ? <FolderScopeBar scope={folder} /> : null}
         <div
           ref={treeContainerRef}
           className={mode === "tree" ? "files-left-pane__body" : "files-left-pane__body files-left-pane__hidden"}
@@ -87,7 +104,11 @@ export const FilesLeftPane = forwardRef<FilesLeftPaneHandle, FilesLeftPaneProps>
           ref={searchContainerRef}
           className={mode === "search" ? "files-left-pane__body" : "files-left-pane__body files-left-pane__hidden"}
         >
-          <SearchPanel api={api} worktreeId={worktreeId} scope={scope} />
+          {spaceId ? (
+            <SpaceSearch api={api} spaceId={spaceId} />
+          ) : (
+            <SearchPanel api={api} worktreeId={worktreeId} scope={scope} />
+          )}
         </div>
         <div
           ref={outlineContainerRef}

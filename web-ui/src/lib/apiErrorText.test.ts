@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { apiErrorText } from "./apiErrorText";
+import { apiErrorRaw, apiErrorText } from "./apiErrorText";
 
 describe("apiErrorText", () => {
   it("unwraps the daemon's { error } body", () => {
@@ -8,5 +8,10 @@ describe("apiErrorText", () => {
   it("passes plain messages through and falls back when empty", () => {
     expect(apiErrorText(new Error("Network down"))).toBe("Network down");
     expect(apiErrorText(undefined, "nope")).toBe("nope");
+  });
+  it("words a known code and still exposes it raw", () => {
+    const err = new Error('{"error":"dir_not_found"}');
+    expect(apiErrorText(err)).toBe("That folder is gone from disk.");
+    expect(apiErrorRaw(err)).toBe("dir_not_found");
   });
 });

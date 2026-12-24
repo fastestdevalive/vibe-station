@@ -141,14 +141,14 @@ export function FolderChooserDialog({
   // while a new request is in flight (no "Loading" replacement).
   let statusText = "";
   if (suggestions.length > 0) statusText = `${suggestions.length} ${suggestions.length === 1 ? "folder" : "folders"}`;
-  else if (loading && !settled) statusText = "Loading directories...";
+  else if (loading && !settled) statusText = "Loading folders…";
   else if (rawSuggestions.length > 0) statusText = "Only hidden folders here — type a dot to show them.";
   else if (settled) statusText = "No matching folders";
 
   return (
     <Dialog
       open={open}
-      title="Choose Directory"
+      title="Choose folder"
       onClose={onClose}
       overlayClassName="dialog-overlay--nested"
       cardClassName="dialog-card--folder-chooser"
@@ -175,7 +175,7 @@ export function FolderChooserDialog({
             className="btn btn--secondary btn--sm"
             onClick={navigateUp}
             disabled={isRoot(currentPath) || loading}
-            title="Go to parent directory"
+            title="Go to parent folder"
           >
             ↱ Up
           </button>

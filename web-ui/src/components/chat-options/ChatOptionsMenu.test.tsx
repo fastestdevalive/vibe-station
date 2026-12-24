@@ -91,7 +91,7 @@ describe("ChatOptionsButton", () => {
     fireEvent.click(btn);
     const menu = screen.getByRole("menu", { name: "Chat options" });
     expect(within(menu).getByRole("group", { name: "Text size" })).toBeInTheDocument();
-    expect(within(menu).getByRole("menuitem", { name: /Switch to Terminal/ })).toBeInTheDocument();
+    expect(within(menu).getByRole("menuitem", { name: /Switch to terminal/ })).toBeInTheDocument();
     expect(within(menu).getByRole("menuitem", { name: /Previous sessions/ })).toHaveTextContent("None");
     fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.queryByRole("menu")).toBeNull();
@@ -127,20 +127,20 @@ describe("ChatOptionsButton", () => {
     act(() => useWorkspaceStore.setState({ sessionStates: { s1: "working" } }));
     render(<Harness />);
     fireEvent.click(screen.getByRole("button", { name: "Chat options" }));
-    expect(screen.getByRole("menuitem", { name: /Switch to Terminal/ })).toHaveAttribute("aria-disabled", "true");
-    expect(screen.getByText("Wait for the turn and the queue to finish.")).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: /Switch to terminal/ })).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByText("after this turn")).toBeInTheDocument();
   });
 
   it("gates the switch on the pane's own queued / edited turns, not just the lifecycle state", () => {
     seed([makeSession({})]);
     const { rerender } = render(<Harness paneBusy={{ turn: false, queued: 0 }} />);
     fireEvent.click(screen.getByRole("button", { name: "Chat options" }));
-    expect(screen.getByRole("menuitem", { name: /Switch to Terminal/ })).toHaveAttribute("aria-disabled", "false");
+    expect(screen.getByRole("menuitem", { name: /Switch to terminal/ })).toHaveAttribute("aria-disabled", "false");
     rerender(<Harness paneBusy={{ turn: false, queued: 2 }} />);
-    expect(screen.getByRole("menuitem", { name: /Switch to Terminal/ })).toHaveAttribute("aria-disabled", "true");
-    expect(screen.getByText("Wait for the turn and the queue to finish.")).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: /Switch to terminal/ })).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByText("after this turn")).toBeInTheDocument();
     rerender(<Harness paneBusy={{ turn: true, queued: 0 }} />);
-    expect(screen.getByRole("menuitem", { name: /Switch to Terminal/ })).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByRole("menuitem", { name: /Switch to terminal/ })).toHaveAttribute("aria-disabled", "true");
   });
 
   it("scales its own text with the Text size control (it is portaled out of the pane)", () => {
@@ -189,9 +189,10 @@ describe("ChatOptionsButton", () => {
     const smaller = within(menu).getByRole("button", { name: "Smaller" });
     expect(smaller).toHaveFocus();
     fireEvent.keyDown(menu, { key: "End" });
-    expect(within(menu).getByRole("menuitem", { name: /Previous sessions/ })).toHaveFocus();
+    expect(within(menu).getByRole("menuitem", { name: "Terminate agent…" })).toHaveFocus();
+    within(menu).getByRole("menuitem", { name: /Previous sessions/ }).focus();
     fireEvent.keyDown(menu, { key: "ArrowUp" });
-    expect(within(menu).getByRole("menuitem", { name: /Switch to Terminal/ })).toHaveFocus();
+    expect(within(menu).getByRole("menuitem", { name: /Switch to terminal/ })).toHaveFocus();
   });
 
   it("renders as a bottom sheet on phones", () => {

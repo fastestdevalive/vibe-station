@@ -9,6 +9,8 @@ import {
 } from "lucide-react";
 import { effectiveToolTab, isFilesLeftPaneOpen, useWorkspaceStore, type FilesLeftPaneMode } from "@/hooks/useStore";
 import { useLayout } from "@/hooks/useLayout";
+import { useIsMobile } from "@/hooks/useIsMobile";
+import { useToolsBaseStore } from "@/lib/toolsPaneView";
 
 interface FilesLeftRailProps {
   /** Resolved context id: worktree id or direct-session project id. */
@@ -42,6 +44,9 @@ const ARTIFACT_MODES: FileModeItem[] = [{ mode: "artifacts", label: "Artifacts",
 export function FilesLeftRail({ worktreeId }: FilesLeftRailProps) {
   const { toolPanelTab, setToolPanelTab } = useLayout();
   const effectiveTab = effectiveToolTab(toolPanelTab);
+  const isMobile = useIsMobile();
+  // A Vibe's folder is not a checkout: Artifacts only.
+  const vibeOnly = useToolsBaseStore((s) => s.base?.kind === "vibe") && !isMobile;
 
   const mode = useWorkspaceStore((s) => s.filesLeftPaneMode[worktreeId] ?? "tree");
   const setFilesLeftPaneMode = useWorkspaceStore((s) => s.setFilesLeftPaneMode);
@@ -97,7 +102,7 @@ export function FilesLeftRail({ worktreeId }: FilesLeftRailProps) {
       aria-orientation="vertical"
     >
       {/* Top group: Tree, Search, Outline, References */}
-      <div
+      {vibeOnly ? null : <div
         className="files-left-rail__group"
         role="group"
         aria-label="Files modes"
@@ -123,9 +128,9 @@ export function FilesLeftRail({ worktreeId }: FilesLeftRailProps) {
             </button>
           );
         })}
-      </div>
+      </div>}
 
-      <div className="files-left-rail__divider" role="separator" />
+      {vibeOnly ? null : <div className="files-left-rail__divider" role="separator" />}
 
       {/* Bottom group: Devices (disabled), Artifacts (list mode), VCS (enabled) */}
       <div
@@ -133,7 +138,7 @@ export function FilesLeftRail({ worktreeId }: FilesLeftRailProps) {
         role="group"
         aria-label="Tool selection"
       >
-        <button
+        {vibeOnly ? null : <button
           type="button"
           aria-label="Devices (coming soon)"
           title="Devices (coming soon)"
@@ -141,7 +146,7 @@ export function FilesLeftRail({ worktreeId }: FilesLeftRailProps) {
           className="files-left-rail__btn files-left-rail__btn--disabled"
         >
           <MonitorSmartphone size={16} />
-        </button>
+        </button>}
 
         {ARTIFACT_MODES.map((fm) => {
           const Icon = fm.icon;
@@ -161,7 +166,7 @@ export function FilesLeftRail({ worktreeId }: FilesLeftRailProps) {
           );
         })}
 
-        <button
+        {vibeOnly ? null : <button
           type="button"
           aria-label="Version Control"
           aria-pressed={vcsPressed}
@@ -170,7 +175,7 @@ export function FilesLeftRail({ worktreeId }: FilesLeftRailProps) {
           onClick={handleVcsClick}
         >
           <GitGraph size={16} />
-        </button>
+        </button>}
       </div>
     </div>
   );

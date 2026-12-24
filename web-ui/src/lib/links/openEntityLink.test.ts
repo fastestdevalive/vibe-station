@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useServerStore } from "../../hooks/useServerStore";
 import { DEFAULT_WORKTREE_LAYOUT, useWorkspaceStore } from "../../hooks/useStore";
+import { commitTab } from "../baseLayout";
+import { registerContentOpener } from "../openContent";
+import { setToolsBase } from "../toolsPaneView";
 import { setLinkNavigator } from "./linkNavigator";
 import { openEntityLink } from "./openEntityLink";
 import type { LinkContext } from "./types";
@@ -33,6 +36,7 @@ describe("openEntityLink", () => {
   });
   afterEach(() => {
     setLinkNavigator(null);
+    setToolsBase(null);
     window.history.pushState({}, "", "/");
   });
 
@@ -90,5 +94,24 @@ describe("openEntityLink", () => {
       expect(useWorkspaceStore.getState().pendingTileFocus).toBeNull();
       expect(navigate).toHaveBeenCalledWith("/worktree/w1/s-same");
     });
+  });
+
+  it("commit link in desktop split layout opens commitTab via openContent without revealing the right side panel", () => {
+    const opened: { tab: unknown; pin: boolean }[] = [];
+    setToolsBase({ kind: "worktree", id: "w1", dir: "" });
+    const unregister = registerContentOpener({
+      openContent: (tab, opts) => opened.push({ tab, pin: opts.pin }),
+      focusedContentTab: () => null,
+    });
+    useWorkspaceStore.setState({
+      layoutByWorktree: { w1: { ...DEFAULT_WORKTREE_LAYOUT, toolPanelVisible: false } },
+    });
+    try {
+      openEntityLink({ kind: "commit", sha: "abc1234" }, ctx);
+    } finally {
+      unregister();
+    }
+    expect(opened).toEqual([{ tab: commitTab({ kind: "worktree", id: "w1" }, "abc1234"), pin: true }]);
+    expect(useWorkspaceStore.getState().layoutByWorktree["w1"]?.toolPanelVisible).toBe(false);
   });
 });

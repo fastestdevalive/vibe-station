@@ -20,6 +20,10 @@ import { TopActionsOwner } from "@/components/layout/TopActionsSlot";
 import type { GroupZone } from "@/context/TopActionsContext";
 import { ToolsFitContext, type ToolsFitValue } from "@/context/ToolsFitContext";
 import { BackgroundMount } from "@/components/background/BackgroundMount";
+import { ReconnectOverlay, useReconnecting } from "@/components/layout/OfflineOverlay";
+import { SIDEBAR_RAIL_W } from "@/lib/layoutSizes";
+import { useMediaQuery } from "@/hooks/useMediaQuery";
+import "@/styles/narrow.css";
 
 interface LayoutProps {
   topBar?: ReactNode;
@@ -51,6 +55,8 @@ interface LayoutProps {
   leftColumnPx: number;
   /** Whether the desktop sidebar is collapsed to its icon rail (hides the drag handle). */
   leftSidebarCollapsed?: boolean;
+  /** Closes the narrow-window overlaid sidebar when clicking outside it. */
+  onOverlaySidebarClose?: () => void;
   /** Commits a new desktop sidebar width (px) once a drag ends. Omit to disable dragging. */
   onLeftSidebarResize?: (px: number) => void;
   isMobile: boolean;
@@ -72,6 +78,7 @@ export function Layout({
   paneHostLayer,
   leftColumnPx,
   leftSidebarCollapsed,
+  onOverlaySidebarClose,
   onLeftSidebarResize,
   isMobile,
   mobileSidebarOpen,
@@ -121,7 +128,8 @@ export function Layout({
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
 
     function clamp(px: number) {
-      return Math.min(LEFT_SIDEBAR_MAX_WIDTH, Math.max(LEFT_SIDEBAR_MIN_WIDTH, px));
+      // Column widths: the panel's bounds plus the always-visible rail.
+      return Math.min(LEFT_SIDEBAR_MAX_WIDTH + SIDEBAR_RAIL_W, Math.max(LEFT_SIDEBAR_MIN_WIDTH + SIDEBAR_RAIL_W, px));
     }
     function onMove(ev: PointerEvent) {
       setDragWidth(clamp(startWidth + (ev.clientX - startX)));
@@ -146,6 +154,7 @@ export function Layout({
   // Tells the daemon which worktree just became the opened one (PR/diffstat
   // pollers refresh it sooner). Mount-only: no feature logic lives here.
   useWorktreeFocusHint();
+  const reconnecting = useReconnecting();
   const paneFullscreen = useWorkspaceStore((s) => s.workspacePaneFullscreen);
   const setPaneFullscreen = useWorkspaceStore((s) => s.setWorkspacePaneFullscreen);
   // Collapse/expand/re-orient animation is ONLY for an explicit toggle action
@@ -311,12 +320,20 @@ export function Layout({
     </div>
   );
 
+  // A narrow window draws the opened panel over the main column instead of squeezing the panes (styles/narrow.css).
+  const narrow = useMediaQuery("(max-width: 1099px)");
+  const overlaySidebar = narrow && !isMobile && !leftSidebarCollapsed;
+
   const sidebarDesktop = (
     <div
       className="pane-left"
       data-dragging={dragWidth !== null || undefined}
+      data-offline={reconnecting || undefined}
+      data-overlay={overlaySidebar || undefined}
       style={{
         width: dragWidth ?? leftColumnPx,
+        // Overlaid: the column still takes only the rail's width, so the main column does not resize.
+        ...(overlaySidebar ? { marginRight: SIDEBAR_RAIL_W - (dragWidth ?? leftColumnPx) } : {}),
         flexShrink: 0,
         borderRight: "var(--border-width) solid var(--border-default)",
         overflow: "hidden",
@@ -384,11 +401,21 @@ export function Layout({
           {mainWithStatusBar(
             <div
               className="pane pane-dashboard"
-              style={{ overflow: "hidden", background: "var(--wp-main-bg, var(--bg-primary))", flex: 1, minHeight: 0 }}
+              style={{ position: "relative", overflow: "hidden", background: "var(--wp-main-bg, var(--bg-primary))", flex: 1, minHeight: 0 }}
             >
               {dashboardPane}
+              {reconnecting && !isMobile ? <ReconnectOverlay /> : null}
             </div>,
           )}
+          {overlaySidebar ? (
+            <button
+              type="button"
+              className="sidebar-backdrop sidebar-backdrop--narrow"
+              aria-label="Close sidebar"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={onOverlaySidebarClose}
+            />
+          ) : null}
         </div>
         {/* Slot of the regions return's `fullscreenOverlay`: keeps `paneHostLayer` at the SAME child index (3)
             in both returns, so going dashboard <-> worktree never remounts live agent/terminal panes. */}
@@ -607,6 +634,7 @@ export function Layout({
       }}
     >
       {mainColumnInner}
+      {reconnecting && !isMobile ? <ReconnectOverlay /> : null}
     </div>
   );
 
@@ -644,6 +672,15 @@ export function Layout({
         {isMobile ? sidebarMobile : sidebarDesktop}
         {mainWithStatusBar(mainColumn)}
         {showRail ? <ToolsRailColumn contextId={wt} /> : null}
+        {overlaySidebar ? (
+          <button
+            type="button"
+            className="sidebar-backdrop sidebar-backdrop--narrow"
+            aria-label="Close sidebar"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={onOverlaySidebarClose}
+          />
+        ) : null}
         {/* LAST child: appending it changes no earlier sibling's tree position. One absolute top-right chip, never
             re-parented, so it never remounts, moves or hides while the tools pane / rail / list animate. */}
         {classic && actionsGroup ? (

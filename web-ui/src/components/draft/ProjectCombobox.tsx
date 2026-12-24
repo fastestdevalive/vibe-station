@@ -302,7 +302,7 @@ export function ProjectCombobox({
    * Safety net for the same rule: if we're sitting in add-path mode for a path
    * that turns out to be a registered project, correct to existing mode. This
    * catches the race where `listProjects()` hadn't resolved yet when the user
-   * clicked "Add existing directory" — without it, submitting 409s with
+   * clicked "Add existing folder" — without it, submitting 409s with
    * "already registered" and dead-ends the dialog.
    */
   useEffect(() => {
@@ -458,7 +458,7 @@ export function ProjectCombobox({
     ? `${dirListboxId}-${dirActiveIndex}`
     : undefined;
 
-  // Copy for the "Add existing directory" row's subtitle and the form hint
+  // Copy for the "Add existing folder" row's subtitle and the form hint
   // below the input. Must match what submitAddPath's setup:true actually runs
   // (project-setup.sh — see daemon/src/assets/project-setup.sh): it inits git
   // + writes a .gitignore (only if absent) when the dir isn't a repo, but ALSO
@@ -466,34 +466,34 @@ export function ProjectCombobox({
   // resolve — including for an already-git dir that just has no commits yet.
   const addPathGitCopy = (() => {
     if (checkingGit) {
-      return { subtitle: "Checking directory git status…", hint: "Checking directory git status…" };
+      return { subtitle: "Checking folder git status…", hint: "Checking folder git status…" };
     }
     if (isGitFolder === true) {
       if (hasCommits === false) {
         return {
           subtitle: "Git repository detected (no commits yet)",
           hint:
-            "Registers this directory as a project. It’s already a git repository with no commits " +
+            "Registers this folder as a project. It’s already a git repository with no commits " +
             "yet, so an initial commit of its current contents will be made.",
         };
       }
       return {
         subtitle: "Git repository detected",
-        hint: "Registers this directory as a project (git repository detected).",
+        hint: "Registers this folder as a project (git repository detected).",
       };
     }
     if (isGitFolder === false) {
       return {
         subtitle: "Not yet a vibe-station project (will initialize git)",
         hint:
-          "Registers this directory, runs git init, adds a .gitignore, and makes an initial " +
-          "commit of the directory's current contents.",
+          "Registers this folder, runs git init, adds a .gitignore, and makes an initial " +
+          "commit of the folder's current contents.",
       };
     }
     // null — not yet checked, or the check failed. Generic fallback copy.
     return {
       subtitle: "not yet a vibe-station project",
-      hint: "Registers this directory and sets up git (init + .gitignore) if not already present.",
+      hint: "Registers this folder and sets up git (init + .gitignore) if not already present.",
     };
   })();
 
@@ -592,7 +592,7 @@ export function ProjectCombobox({
                     <Fragment key={key}>
                       {showSuggestionsHeader && (
                         <div className="combobox-popup__group-label" role="presentation">
-                          SUGGESTED DIRECTORIES
+                          SUGGESTED FOLDERS
                         </div>
                       )}
                       {showExistingHeader && (
@@ -617,7 +617,7 @@ export function ProjectCombobox({
                         >
                           <span className="combobox-option__title">
                             <span aria-hidden>＋</span>
-                            {`Add existing directory "${trimmedQuery}"`}
+                            {`Add existing folder "${trimmedQuery}"`}
                           </span>
                           <span className="combobox-option__subtitle">
                             {addPathGitCopy.subtitle}

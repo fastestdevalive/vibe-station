@@ -30,7 +30,7 @@ export function useDirSuggestions(api: ApiInstance) {
       setSettled(true);
     } catch {
       if (reqId !== reqIdRef.current) return;
-      setError("Failed to fetch directory suggestions");
+      setError("Failed to fetch folder suggestions");
       setSuggestions([]);
       setListedFor(null);
       setTruncated(false);

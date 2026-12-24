@@ -6,6 +6,9 @@ import { createSessionRepository } from "@/api/repositories/sessionRepository";
 import { createWorktreeRepository } from "@/api/repositories/worktreeRepository";
 import { ensureDraftTextSync } from "@/components/draftsync";
 import { evict as evictChatSnapshot } from "./chatSnapshotCache";
+import { useServerSyncRevamp } from "@/hooks/useServerSyncRevamp";
+import { withTimeout } from "@/lib/withTimeout";
+import { _baseListTicket, _holdBaseSaves, _holdBaseSavesWhileOffline, _releaseBaseSaves } from "@/store/baseLayoutStore";
 import { useServerStore } from "./useServerStore";
 import { usePermissionsStore } from "@/store/permissionsStore";
 import {
@@ -28,6 +31,12 @@ import {
  * fires a fresh fetch as intended.
  */
 let inFlightRefresh: Promise<void> | null = null;
+/** `_baseListTicket` taken when `inFlightRefresh` started: an older one means its data predates a connection loss. */
+let inFlightTicket = 0;
+/** A hung request must fail, so that the retry can release held layout saves. */
+const REFRESH_TIMEOUT_MS = 20_000;
+/** Retry pause for a failed refetch; layout saves stay held until one succeeds. */
+export const REFRESH_RETRY_MS = 5000;
 
 /**
  * Sessions announced via `session:created` while `refresh()`'s fetch is in
@@ -38,8 +47,19 @@ let inFlightRefresh: Promise<void> | null = null;
  */
 let sessionsAnnouncedDuringRefresh = new Map<string, Session>();
 
+/** `kind:id` of everything deleted while a refresh is in flight: its response may still list them. */
+let deletedDuringRefresh = new Set<string>();
+type DeletableKind = "project" | "worktree" | "session" | "vibe";
+function noteDeleted(kind: DeletableKind, id: string): void {
+  if (inFlightRefresh) deletedDuringRefresh.add(`${kind}:${id}`);
+}
+const wasDeleted = (kind: DeletableKind, id: string | null | undefined) => deletedDuringRefresh.has(`${kind}:${id}`);
+
 /** Ordered-list scopes this client syncs with the daemon. */
-export type OrderedScope = "pinned-all" | "projects";
+export type OrderedScope = "pinned-all" | "projects" | "spaces" | "vibes";
+
+/** Scopes an older daemon may not know. */
+const OPTIONAL_SCOPES: OrderedScope[] = ["projects", "spaces", "vibes"];
 
 /** Per-scope dedup guard for `syncOrderedList`, mirroring `inFlightRefresh` above. */
 const inFlightOrderedSync = new Map<string, Promise<void>>();
@@ -66,6 +86,7 @@ const unsupportedOrderedScopes = new Set<string>();
 export function __resetForDemo(): void {
   inFlightRefresh = null;
   sessionsAnnouncedDuringRefresh = new Map<string, Session>();
+  deletedDuringRefresh = new Set();
   inFlightOrderedSync.clear();
   orderedListWritesInFlight.clear();
   unsupportedOrderedScopes.clear();
@@ -173,6 +194,7 @@ export function useServerSync(api: ApiInstance): void {
   const seedDiffStats = useServerStore((s) => s.seedDiffStats);
   const syncSessionsFromApi = useWorkspaceStore((s) => s.syncSessionsFromApi);
   const patchSessionState = useWorkspaceStore((s) => s.patchSessionState);
+  useServerSyncRevamp(api);
 
   // Refetch on initial mount AND on every WS handshake — dedup via the
   // module-level in-flight guard so the three near-simultaneous triggers on
@@ -180,20 +202,44 @@ export function useServerSync(api: ApiInstance): void {
   // one HTTP round-trip.
   useEffect(() => {
     function refresh(): Promise<void> {
-      if (inFlightRefresh) return inFlightRefresh;
+      const ticket = _baseListTicket("sessions");
+      if (inFlightRefresh) {
+        return inFlightTicket === ticket ? inFlightRefresh : inFlightRefresh.catch(() => {}).then(refresh);
+      }
+      inFlightTicket = ticket;
       inFlightRefresh = (async () => {
         try {
-          const [projects, worktrees, sessions, diffStatsSnapshot, accounts] = await Promise.all([
-            api.listProjects(),
-            worktreeRepo.listWorktrees(),
-            sessionRepo.listSessions(),
-            api.getDiffStats().catch(() => ({ stats: {} })),
+          const inTime = <T,>(request: Promise<T>) => withTimeout(request, REFRESH_TIMEOUT_MS, "refresh");
+          const [allProjects, allWorktrees, allSessions, diffStatsSnapshot, accounts] = await Promise.all([
+            inTime(api.listProjects()),
+            inTime(worktreeRepo.listWorktrees()),
+            inTime(sessionRepo.listSessions()),
+            inTime(api.getDiffStats()).catch(() => ({ stats: {} })),
             // Accounts ride the same load/reconnect fetch (plan B1.4). A failure
             // is non-fatal: `accountsLoaded` stays false and every account
             // surface stays hidden, instead of blocking sessions/projects.
-            api.getAccounts().catch(() => null),
+            inTime(api.getAccounts()).catch(() => null),
           ]);
-          replaceAll({ projects, worktrees, sessions });
+          const projects = allProjects.filter((p) => !wasDeleted("project", p.id));
+          const worktrees = allWorktrees.filter(
+            (w) => !wasDeleted("worktree", w.id) && !wasDeleted("project", w.projectId),
+          );
+          const sessions = allSessions.filter(
+            (s) =>
+              !wasDeleted("session", s.id) &&
+              !wasDeleted("worktree", s.worktreeId) &&
+              !wasDeleted("project", s.projectId) &&
+              !wasDeleted("vibe", s.vibeId),
+          );
+          // Keep sessions announced via `session:created` while this fetch was in flight: they are newer than it.
+          // The store's row also has the events that followed the announcement.
+          const mergedSessions = [...sessions];
+          const current = useServerStore.getState().sessions;
+          for (const [id, snapshot] of sessionsAnnouncedDuringRefresh) {
+            if (sessions.some((s) => s.id === id)) continue;
+            mergedSessions.push(current.find((s) => s.id === id) ?? snapshot);
+          }
+          replaceAll({ projects, worktrees, sessions: mergedSessions });
           if (accounts) replaceAccounts(accounts);
           seedDiffStats(diffStatsSnapshot.stats);
           // Overlay fresh REST state onto the persisted live map. Without
@@ -201,17 +247,10 @@ export function useServerSync(api: ApiInstance): void {
           // while we were offline never overrides our cached "working"/
           // "idle" entry, and the rollup keeps showing the worktree active.
           //
-          // Merge in any session announced via `session:created` while this
-          // fetch was in flight BEFORE pruning: a tile for a
-          // session created mid-fetch is not stale, and its `sessionStates`
-          // entry (still "not_started") must survive the wholesale prune
-          // below — a naive prune against the un-merged fetch response would
-          // wipe it, which the `known === "not_started"` spawn-race guards
-          // treat as "session gone".
-          const mergedSessions = [...sessions];
-          for (const [id, snapshot] of sessionsAnnouncedDuringRefresh) {
-            if (!sessions.some((s) => s.id === id)) mergedSessions.push(snapshot);
-          }
+          // The merged list matters here too: a tile for a session created
+          // mid-fetch is not stale, and its `sessionStates` entry (still
+          // "not_started") must survive the wholesale prune, which the
+          // `known === "not_started"` spawn-race guards rely on.
           syncSessionsFromApi(mergedSessions, { prune: true });
           // Prune ghost canvas/tab tiles: any tile whose sessionId is not in
           // the fresh (merged) list is a session deleted while offline. Scope
@@ -248,14 +287,16 @@ export function useServerSync(api: ApiInstance): void {
           }
           // Resolve any supersededBy chain this client missed the broadcast
           // for (offline during a reset, or the reset came from the CLI with
-          // no browser connected). Keeps using the ORIGINAL `sessions`, not
+          // no browser connected). Keeps using the fetched `sessions`, not
           // `mergedSessions`.
           for (const { oldId, finalId } of resolveSupersededChains(sessions)) {
             useWorkspaceStore.getState().relinkSessionTiles(oldId, finalId, { followSelection: false });
           }
+          _releaseBaseSaves("sessions", ticket);
         } finally {
           inFlightRefresh = null;
           sessionsAnnouncedDuringRefresh = new Map();
+          deletedDuringRefresh = new Set();
         }
       })();
       return inFlightRefresh;
@@ -271,7 +312,7 @@ export function useServerSync(api: ApiInstance): void {
     function syncOrderedList(scope: OrderedScope): Promise<void> {
       const running = inFlightOrderedSync.get(scope);
       if (running) return running;
-      const optional = scope === "projects";
+      const optional = scope !== "pinned-all";
       if (optional && isOrderedScopeUnsupported(scope)) return Promise.resolve();
       const p = (async () => {
         try {
@@ -288,7 +329,7 @@ export function useServerSync(api: ApiInstance): void {
           if (!optional) throw err;
           if (isScopeUnsupportedError(err)) markOrderedScopeUnsupported(scope);
           else warnOrderedSyncFailure(scope, err);
-          // Every other `projects` failure is swallowed too: local order stays.
+          // Every other optional-scope failure is swallowed too: local order stays.
         } finally {
           inFlightOrderedSync.delete(scope);
         }
@@ -312,21 +353,39 @@ export function useServerSync(api: ApiInstance): void {
 
     // One engine per api: it fetches now and on ws:open / ws:resync itself.
     ensureDraftTextSync(api);
-    void refresh();
+    // Before the first read, which must take its ticket after any hold this makes.
+    const offConnection = _holdBaseSavesWhileOffline(api, "sessions");
+    let live = true;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    const refetch = () => {
+      clearTimeout(retry);
+      refresh().catch(() => {
+        if (live) retry = setTimeout(refetch, REFRESH_RETRY_MS);
+      });
+    };
+    refetch();
     refetchPermissions();
     void syncOrderedList("pinned-all");
-    void syncOrderedList("projects");
+    for (const scope of OPTIONAL_SCOPES) void syncOrderedList(scope);
     const onReconnect = () => {
-      void refresh();
+      refetch();
       refetchPermissions();
       void syncOrderedList("pinned-all");
       // Re-probe: the daemon may have been upgraded since it was marked.
-      unsupportedOrderedScopes.delete("projects");
-      void syncOrderedList("projects");
+      for (const scope of OPTIONAL_SCOPES) {
+        unsupportedOrderedScopes.delete(scope);
+        void syncOrderedList(scope);
+      }
     };
     const offOpen = api.on("ws:open", onReconnect);
-    const offResync = api.on("ws:resync", onReconnect);
+    const offResync = api.on("ws:resync", () => {
+      _holdBaseSaves("sessions");
+      onReconnect();
+    });
     return () => {
+      live = false;
+      clearTimeout(retry);
+      offConnection();
       offOpen();
       offResync();
     };
@@ -341,7 +400,13 @@ export function useServerSync(api: ApiInstance): void {
       if (ev.type === "project:created") applyProjectCreated(ev.project);
     });
     const offProjDeleted = api.on("project:deleted", (ev) => {
-      if (ev.type === "project:deleted") applyProjectDeleted(ev.projectId);
+      if (ev.type !== "project:deleted") return;
+      noteDeleted("project", ev.projectId);
+      applyProjectDeleted(ev.projectId);
+    });
+    // `useServerSyncRevamp` removes the vibe and its chats from the stores.
+    const offVibeDeleted = api.on("vibe:deleted", (ev) => {
+      if (ev.type === "vibe:deleted") noteDeleted("vibe", ev.vibeId);
     });
     const offProjUpdated = api.on("project:updated", (ev) => {
       if (ev.type === "project:updated") applyProjectUpdated(ev.project);
@@ -351,6 +416,7 @@ export function useServerSync(api: ApiInstance): void {
     });
     const offWtDeleted = worktreeRepo.on("worktree:deleted", (ev) => {
       if (ev.type !== "worktree:deleted") return;
+      noteDeleted("worktree", ev.worktreeId);
       applyWorktreeDeleted(ev.worktreeId);
       // The worktree's SESSION tiles are cleaned up by the per-session
       // `session:deleted` events the daemon now cascades ahead of this one.
@@ -437,6 +503,7 @@ export function useServerSync(api: ApiInstance): void {
           lastActivityAt: ev.lastActivityAt,
           ...(ev.lastLine != null ? { lastLine: ev.lastLine } : {}),
           ...(ev.lastTool != null ? { lastTool: ev.lastTool } : {}),
+          ...(ev.lastTurnEndedAt ? { lastTurnEndedAt: ev.lastTurnEndedAt } : {}),
         });
       }
     });
@@ -482,6 +549,7 @@ export function useServerSync(api: ApiInstance): void {
         // not leave a stale sessionStates entry behind via the merge in
         // refresh() — see sessionsAnnouncedDuringRefresh above.
         sessionsAnnouncedDuringRefresh.delete(ev.sessionId);
+        noteDeleted("session", ev.sessionId);
         // Captured before `applySessionDeleted` removes it from the list —
         // needed below to scope the fallback-session lookup to the deleted
         // session's own worktree/project, and to pass the deleted `Session`
@@ -532,11 +600,11 @@ export function useServerSync(api: ApiInstance): void {
         // belt-and-braces for an older daemon / event ordering.
         if (ev.supersededBy) patch.pinnedAt = null;
         if (ev.isMain !== undefined) patch.isMain = ev.isMain;
-        if (ev.parentSessionId === null) patch.parentSessionId = null;
+        if (ev.parentSessionId !== undefined) patch.parentSessionId = ev.parentSessionId ?? null;
         if (ev.worktreeId !== undefined) patch.worktreeId = ev.worktreeId ?? null;
         if (ev.draftPrompt !== undefined) patch.draftPrompt = ev.draftPrompt ?? null;
         if (ev.draftConfig !== undefined) patch.draftConfig = ev.draftConfig ?? null;
-        if (ev.modeId !== undefined) patch.modeId = ev.modeId;
+        if (ev.modeId !== undefined) patch.modeId = ev.modeId ?? null;
         if (ev.modeIcon !== undefined) patch.modeIcon = ev.modeIcon ?? null;
         applySessionUpdated(ev.sessionId, patch);
         // A reset's replacement takes the archived session's place in every
@@ -553,10 +621,14 @@ export function useServerSync(api: ApiInstance): void {
       if (ev.type !== "orderedList:updated") return;
       if (ev.scopeKey === "pinned-all") {
         useWorkspaceStore.getState().setSortOrder("pinned-all", ev.itemIds);
-      } else if (ev.scopeKey === "projects") {
+      } else if (
+        ev.scopeKey === "projects" ||
+        ev.scopeKey === "spaces" ||
+        ev.scopeKey === "vibes"
+      ) {
         // An event proves the daemon supports the scope.
-        unsupportedOrderedScopes.delete("projects");
-        useWorkspaceStore.getState().setSortOrder("projects", ev.itemIds);
+        unsupportedOrderedScopes.delete(ev.scopeKey);
+        useWorkspaceStore.getState().setSortOrder(ev.scopeKey, ev.itemIds);
       }
     });
     // Accounts: upserts/removals/limited flags are stored centrally. The
@@ -586,6 +658,7 @@ export function useServerSync(api: ApiInstance): void {
     return () => {
       offProjCreated();
       offProjDeleted();
+      offVibeDeleted();
       offProjUpdated();
       offWtCreated();
       offWtDeleted();

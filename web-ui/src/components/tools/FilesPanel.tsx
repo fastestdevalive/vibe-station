@@ -17,6 +17,8 @@ interface FilesPanelProps {
   worktreeId: string | null;
   scope?: FileScope;
   onOpenQuickOpen?: () => void;
+  /** Files open as split tabs, so there is no preview here. */
+  listOnly?: boolean;
 }
 
 const NO_TABS: string[] = [];
@@ -57,6 +59,7 @@ export function FilesPanel({
   worktreeId,
   scope = "worktree",
   onOpenQuickOpen,
+  listOnly = false,
 }: FilesPanelProps) {
   const wt = worktreeId ?? "__none__";
 
@@ -254,7 +257,7 @@ export function FilesPanel({
       handleLabel="files"
       topbar={
         <>
-          {rightPaneTopbar}
+          {listOnly ? null : rightPaneTopbar}
           {/* Pane controls live here except under an open list that hosts them (stacked, or side-by-side on a
               phone: then the mode header does); the chip's reserve moves to the list header while the desktop
               side-by-side list is open (HOST_PRIORITY.filesBarFallback = fallback if that header has no host). */}
@@ -263,7 +266,7 @@ export function FilesPanel({
       }
       list={<FilesLeftPane ref={leftPaneFocusHandle} api={api} worktreeId={worktreeId} scope={scope} />}
     >
-      <FilePreviewPane api={api} worktreeId={worktreeId} scope={scope} />
+      {listOnly ? null : <FilePreviewPane api={api} worktreeId={worktreeId} scope={scope} />}
     </DockedListLayout>
   );
 }

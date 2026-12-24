@@ -11,6 +11,10 @@ import type {
   CommitLogEntry,
   FileStat,
   LocalQrResponse,
+  Machine,
+  PatchProjectBody,
+  PostProjectIconBody,
+  PatchMachineBody,
   LspLanguageSurveyResponse,
   MarkdownStyle,
   Mention,
@@ -46,6 +50,8 @@ import type {
   LimitsSnapshot,
   Mode,
   NetworkAccess,
+  PatchSessionModeBody,
+  PatchSessionModeResult,
   PermissionAnswerChoice,
   PermissionChangeResult,
   PermissionChoice,
@@ -90,7 +96,37 @@ import type {
   StartDraftResult,
   Worktree,
   WorktreeOrderResult,
+  AddSpaceMemberResponse,
+  CreateSpaceBody,
+  CreateVibeBody,
+  BaseKind,
+  BaseOrderBody,
+  BaseOrderResult,
+  Folder,
+  LayoutResponse,
+  NewSpaceMember,
+  PatchFolderFlagBody,
+  PatchSessionParentBody,
+  PatchSessionParentResult,
+  PatchSpaceBody,
+  PatchVibeBody,
+  PinSpaceBody,
+  PutLayoutBody,
+  ReorderSpaceMembersBody,
+  SessionUndoneResponse,
+  SessionViewedResponse,
+  Space,
+  Vibe,
+  VibeAboutResponse,
+  VibeDeletePreview,
+  VibeExternalActionBody,
+  VibeTopicResponse,
+  VibeTopicSummary,
 } from "./types";
+import { createFoldersMock } from "./mockFolders";
+import { createSpacesMock } from "./mockSpaces";
+import { createVibesMock } from "./mockVibes";
+import { seedRevampDemo } from "./mockRevampDemo";
 import { ApiError, ReviewApiError } from "./errors";
 import { createMockArtifacts } from "./mockArtifacts";
 import { createMockComments } from "./mockComments";
@@ -267,6 +303,8 @@ export interface MockSeed {
    *  other scope answers 400 `invalid scope key`) and pin/unpin never touch
    *  the list. */
   legacyOrderedLists?: boolean;
+  /** Add a space, a Vibe with a chat and memory, and a folder agent (dev-mock only). */
+  revampDemo?: boolean;
 }
 
 // Mirrors the daemon's per-CLI `supports_json()` capability for the mock's
@@ -469,6 +507,8 @@ export function createMockApi(seed: MockSeed = {}) {
       id: "sess-main",
       worktreeId: "wt-1",
       projectId: "proj-a",
+      dir: "",
+      cli: "claude",
       modeId: "mode-1",
       type: "agent",
       isMain: true,
@@ -476,12 +516,16 @@ export function createMockApi(seed: MockSeed = {}) {
       lifecycleState: "working",
       tmuxName: "sess-main",
       createdAt: nowIso(),
+      lastTurnEndedAt: null,
+      lastViewedAt: null,
       sortOrder: 1,
     },
     {
       id: "sess-agent2",
       worktreeId: "wt-1",
       projectId: "proj-a",
+      dir: "",
+      cli: "cursor",
       modeId: "mode-2",
       type: "agent",
       name: "agent-2",
@@ -490,12 +534,16 @@ export function createMockApi(seed: MockSeed = {}) {
       lifecycleState: "idle",
       tmuxName: "sess-agent2",
       createdAt: nowIso(),
+      lastTurnEndedAt: null,
+      lastViewedAt: null,
       sortOrder: 2,
     },
     {
       id: "sess-term1",
       worktreeId: "wt-1",
       projectId: "proj-a",
+      dir: "",
+      cli: null,
       modeId: null,
       type: "terminal",
       name: "term-1",
@@ -504,12 +552,16 @@ export function createMockApi(seed: MockSeed = {}) {
       lifecycleState: "working",
       tmuxName: "sess-term1",
       createdAt: nowIso(),
+      lastTurnEndedAt: null,
+      lastViewedAt: null,
       sortOrder: 3,
     },
     {
       id: "sess-wt2-main",
       worktreeId: "wt-2",
       projectId: "proj-a",
+      dir: "",
+      cli: "claude",
       modeId: "mode-1",
       type: "agent",
       isMain: true,
@@ -517,12 +569,16 @@ export function createMockApi(seed: MockSeed = {}) {
       lifecycleState: "done",
       tmuxName: "sess-wt2-main",
       createdAt: nowIso(),
+      lastTurnEndedAt: null,
+      lastViewedAt: null,
       sortOrder: 1,
     },
     {
       id: "sess-wt3-main",
       worktreeId: "wt-3",
       projectId: "proj-b",
+      dir: "",
+      cli: "claude",
       modeId: "mode-1",
       type: "agent",
       isMain: true,
@@ -530,6 +586,8 @@ export function createMockApi(seed: MockSeed = {}) {
       lifecycleState: "idle",
       tmuxName: "sess-wt3-main",
       createdAt: nowIso(),
+      lastTurnEndedAt: null,
+      lastViewedAt: null,
       sortOrder: 1,
     },
   ];
@@ -591,6 +649,17 @@ export function createMockApi(seed: MockSeed = {}) {
    *  daemon's `openFiles` column), used by listOpenFiles/openFileDurable/closeFileDurable. */
   const mockOpenFiles: Record<string, Set<string>> = {};
 
+  const detectedMachine: Machine = {
+    id: "mock-machine",
+    name: "Mock machine",
+    nameSource: "detected",
+    kind: "mini",
+    kindSource: "detected",
+    os: "macOS",
+    osVersion: "15.0",
+    arch: "aarch64",
+  };
+  let machine: Machine = { ...detectedMachine };
   const listeners = new Map<string, Set<(ev: WSEvent) => void>>();
   const outputTimers = new Map<string, ReturnType<typeof setInterval>>();
   const subscribed = new Set<string>();
@@ -599,6 +668,46 @@ export function createMockApi(seed: MockSeed = {}) {
     for (const l of listeners.get("*") ?? []) l(ev);
     for (const l of listeners.get(ev.type) ?? []) l(ev);
   }
+
+  const revampCtx = { emit, sessions, worktrees, nowIso };
+  const foldersMock = createFoldersMock(revampCtx);
+  const spacesMock = createSpacesMock(revampCtx, (id) => foldersMock.dropSpaceLayout(id));
+  /** Shared tail of every session create: folder, subagent parent, space joins, broadcasts. */
+  function registerSession(
+    sess: Session,
+    opts: { dir?: string; spaceId?: string; sourceAgentId?: string; mode?: string } = {},
+  ): void {
+    const parent = opts.sourceAgentId ? sessions.find((x) => x.id === opts.sourceAgentId) : undefined;
+    const dir = opts.dir ?? parent?.dir;
+    if (dir) sess.dir = dir;
+    if (parent) sess.parentSessionId = parent.id;
+    sessions.push(sess);
+    emit({
+      type: "session:created",
+      sessionId: sess.id,
+      worktreeId: sess.worktreeId,
+      projectId: sess.projectId,
+      ...(sess.vibeId ? { vibeId: sess.vibeId } : {}),
+      sessionType: sess.type,
+      mode: opts.mode,
+      snapshot: sess,
+      ...(parent ? { parentSessionId: parent.id } : {}),
+    });
+    for (const spaceId of parent ? spacesMock.spaceIdsOf(parent.id) : []) spacesMock.sessionsChanged(spaceId, sess.id);
+    spacesMock.sessionsChanged(opts.spaceId, sess.id);
+    foldersMock.sessionsChanged(sess);
+  }
+  const vibesMock = createVibesMock(revampCtx, {
+    addSession: (sess, spaceId) => registerSession(sess, { spaceId }),
+    removeSession: (id) => {
+      const i = sessions.findIndex((x) => x.id === id);
+      if (i < 0) return;
+      const [gone] = sessions.splice(i, 1);
+      emit({ type: "session:deleted", sessionId: id });
+      spacesMock.sessionsChanged();
+      foldersMock.sessionsChanged(gone!);
+    },
+  });
 
   /** Per-session scheduled-send state (mock of the daemon's `scheduled_messages`
    *  rows). Mutated by the schedule calls below and by `mockSetScheduleSnapshot`
@@ -736,7 +845,7 @@ export function createMockApi(seed: MockSeed = {}) {
       if (daemonDown) {
         throw new ApiError("unreachable", 0);
       }
-      return { ok: true, version: "0.0.0-mock", port: 7421, bootId: "mock-boot" };
+      return { ok: true, version: "0.0.0-mock", port: 7421, bootId: "mock-boot", machineId: machine.id };
     },
 
     async listProjects(): Promise<Project[]> {
@@ -835,7 +944,8 @@ export function createMockApi(seed: MockSeed = {}) {
         id: `sess-main-${Date.now()}`,
         worktreeId: wtId,
         projectId: body.projectId,
-        modeId: body.modeId,
+        modeId: body.modeId ?? null,
+        cli: body.cli ?? null,
         type: "agent",
         name: null,
         isMain: true,
@@ -1141,16 +1251,7 @@ export function createMockApi(seed: MockSeed = {}) {
         createdAt: nowIso(),
         sortOrder: Date.now(),
       };
-      sessions.push(sess);
-      emit({
-        type: "session:created",
-        sessionId: sess.id,
-        worktreeId: sess.worktreeId,
-        projectId: sess.projectId,
-        sessionType: sess.type,
-        mode: typeof body.modeId === "string" ? body.modeId : undefined,
-        snapshot: sess,
-      });
+      registerSession(sess, { ...body, mode: typeof body.modeId === "string" ? body.modeId : undefined });
       return structuredClone(sess);
     },
 
@@ -1172,16 +1273,7 @@ export function createMockApi(seed: MockSeed = {}) {
         createdAt: nowIso(),
         sortOrder: Date.now(),
       };
-      sessions.push(sess);
-      emit({
-        type: "session:created",
-        sessionId: sess.id,
-        worktreeId: sess.worktreeId,
-        projectId: sess.projectId,
-        sessionType: sess.type,
-        mode: typeof sess.modeId === "string" ? sess.modeId : undefined,
-        snapshot: sess,
-      });
+      registerSession(sess, { dir: body.draftConfig.dir, mode: sess.modeId ?? undefined });
       return structuredClone(sess);
     },
 
@@ -1219,6 +1311,9 @@ export function createMockApi(seed: MockSeed = {}) {
       if (cfg?.channel) s.channel = cfg.channel;
       // Same shape as createWorktree: an explicit "system" pick is no account id.
       if (cfg?.accountId) s.accountId = cfg.accountId === "system" ? null : cfg.accountId;
+      if (cfg?.dir) s.dir = cfg.dir;
+      spacesMock.sessionsChanged(cfg?.spaceId, id);
+      foldersMock.sessionsChanged(s);
       const accountId = s.accountId ?? null;
       // The daemon broadcasts the promoted record's name/channel/mode so every
       // client's tab (TabsStrip keeps its own copy) relabels + re-icons.
@@ -1261,16 +1356,7 @@ export function createMockApi(seed: MockSeed = {}) {
         createdAt: nowIso(),
         sortOrder: Date.now(),
       };
-      sessions.push(sess);
-      emit({
-        type: "session:created",
-        sessionId: sess.id,
-        worktreeId: null,
-        projectId: sess.projectId,
-        sessionType: sess.type,
-        mode: typeof body.modeId === "string" ? body.modeId : undefined,
-        snapshot: sess,
-      });
+      registerSession(sess, { ...body, mode: typeof body.modeId === "string" ? body.modeId : undefined });
       return structuredClone(sess);
     },
 
@@ -1323,10 +1409,9 @@ export function createMockApi(seed: MockSeed = {}) {
       if (pinned) {
         // Like the daemon, an already-pinned head keeps its stamp and position.
         head.pinnedAt ??= nextPinStamp();
-        // Only a direct agent enters `pinned-all` on pin.
+        // Any agent session (direct or worktree) enters `pinned-all` on pin.
         if (
           !wasPinned &&
-          head.worktreeId === null &&
           head.projectId != null &&
           head.type === "agent"
         ) {
@@ -1356,6 +1441,22 @@ export function createMockApi(seed: MockSeed = {}) {
       s.sortOrder = sortOrder;
       emit({ type: "session:updated", sessionId: id, sortOrder });
       return { ok: true, sortOrder };
+    },
+
+    async patchSessionMode(
+      id: string,
+      body: PatchSessionModeBody,
+    ): Promise<PatchSessionModeResult> {
+      const s = sessions.find((x) => x.id === id);
+      if (!s) throw new ApiError("not found", 404);
+      const mode = body.modeId ? modes.find((m) => m.id === body.modeId) : undefined;
+      if (body.modeId && !mode) throw new ApiError("Mode not found", 400);
+      if (mode && s.cli && mode.cli !== s.cli) {
+        throw new ApiError("mode_cli_mismatch", 400, "mode_cli_mismatch");
+      }
+      const next = { ...s, modeId: mode?.id ?? null, modeIcon: mode?.icon ?? null };
+      Object.assign(s, next);
+      return { ok: true, session: next, appliesOnNextSpawn: true };
     },
 
     async resetSession(
@@ -1685,13 +1786,14 @@ export function createMockApi(seed: MockSeed = {}) {
       }
     },
 
-    async openSession(sessionId: string, _cols?: number, _rows?: number): Promise<void> {
+    async openSession(sessionId: string, _cols?: number, _rows?: number): Promise<boolean> {
       subscribed.add(sessionId);
       emit({ type: "session:opened", sessionId });
       const s = sessions.find((x) => x.id === sessionId);
       if (s?.state === "working") {
         startOutputSimulation(sessionId);
       }
+      return true;
     },
 
     async closeSession(sessionId: string): Promise<void> {
@@ -1777,20 +1879,22 @@ export function createMockApi(seed: MockSeed = {}) {
       return { insertions: 0, deletions: 0 };
     },
 
-    async tree(worktreeId: string, path: string, scope: FileScope = "worktree"): Promise<TreeEntry[]> {
+    async tree(worktreeId: string, path: string, scope: FileScope = "worktree", dir?: string): Promise<TreeEntry[]> {
       // Project scope has no mock tree store — return empty (no crash).
       if (scope === "project") return [];
       if (!worktrees.find((w) => w.id === worktreeId)) throw new ApiError("not found", 404);
       const norm = path.replace(/^\/+/, "").replace(/\/$/, "");
-      const entries = treeStore[worktreeId]?.[norm];
+      // With `dir` (folder base) paths are relative to it, as on the daemon.
+      const entries = treeStore[worktreeId]?.[[dir, norm].filter(Boolean).join("/")];
       if (!entries) return [];
-      return structuredClone(entries);
+      return entries.map((e) => ({ ...e, path: dir ? e.path.slice(dir.length + 1) : e.path }));
     },
 
     async fileList(
       worktreeId: string,
       _signal?: AbortSignal,
       scope: FileScope = "worktree",
+      dir?: string,
     ): Promise<{ files: string[]; truncated: boolean; source: "ripgrep" | "node" }> {
       if (scope === "project") return { files: [], truncated: false, source: "node" };
       if (!worktrees.find((w) => w.id === worktreeId)) throw new ApiError("not found", 404);
@@ -1803,10 +1907,10 @@ export function createMockApi(seed: MockSeed = {}) {
         const entries = treeStore[worktreeId]?.[dir] ?? [];
         for (const e of entries) {
           if (e.type === "dir") walk(e.path);
-          else out.push(e.path);
+          else out.push(dir ? e.path.slice(dir.length + 1) : e.path);
         }
       };
-      walk("");
+      walk(dir ?? "");
       return { files: out, truncated: false, source: "node" };
     },
 
@@ -3289,6 +3393,18 @@ export function createMockApi(seed: MockSeed = {}) {
     async revokeAllBrowserSessions(): Promise<{ ok: boolean; browserEpoch: number }> { return { ok: true, browserEpoch: 0 }; },
     async listAuthSessions(): Promise<{ sessions: AuthSession[]; isDesktop: boolean; currentScope?: string; currentTokenId?: string }> { return { sessions: [], isDesktop: true, currentScope: "tauri", currentTokenId: undefined }; },
     async revokeAuthSession(_tokenId: string): Promise<void> {},
+    async renameAuthSession(tokenId: string, _label: string | null): Promise<void> { throw new ApiError(`Session '${tokenId}' not found`, 404); },
+    async updateMachine(body: PatchMachineBody): Promise<Machine> {
+      // `undefined` keeps, `null`/"" returns to the detected value.
+      if (body.name !== undefined) {
+        machine = { ...machine, name: body.name || detectedMachine.name, nameSource: body.name ? "user" : "detected" };
+      }
+      if (body.kind !== undefined) {
+        machine = { ...machine, kind: body.kind || detectedMachine.kind, kindSource: body.kind ? "user" : "detected" };
+      }
+      emit({ type: "machine:updated", machine: { ...machine } });
+      return { ...machine };
+    },
 
     // Tailscale serve — stubs for mock mode
     async getTailscaleStatus(): Promise<TailscaleStatus> { return { state: "connected_no_serve", httpsUrl: "https://machine.mock.ts.net", setupCommand: "tailscale serve --bg --yes --https=443 http://127.0.0.1:7421" }; },
@@ -3296,7 +3412,79 @@ export function createMockApi(seed: MockSeed = {}) {
     async disableTailscaleServe(): Promise<{ enabled: false }> { return { enabled: false }; },
     async getTailscaleQr(): Promise<TailscaleQrResponse> { return { qrUrl: "https://machine.mock.ts.net/mobile-auth?code=mock-tailscale", expiresAt: Date.now() + 30_000 }; },
     async runTailscaleUp(): Promise<TailscaleUpResponse> { return { stdout: "", stderr: "", exitCode: 0, timedOut: false, loginUrl: null }; },
+
+    // --- Spaces, Vibes, folders, base layouts (stateful; see mockSpaces / mockVibes / mockFolders) ---
+    ...spacesMock.api,
+    ...vibesMock.api,
+    ...foldersMock.api,
+    /** A new space also keeps the layout it was saved with. */
+    async createSpace(body: CreateSpaceBody): Promise<Space> {
+      const space = await spacesMock.api.createSpace(body);
+      if (body.layout !== undefined) foldersMock.setSpaceLayout(space.id, body.layout);
+      return space;
+    },
+
+    // --- Project icons and machine ---
+    async getMachine(): Promise<Machine | null> {
+      return { ...machine };
+    },
+    async patchProject(id: string, body: PatchProjectBody): Promise<{ ok: true; project: Project }> {
+      const project = projects.find((p) => p.id === id);
+      if (!project) throw new ApiError("not found", 404);
+      if (body.hidden !== undefined) project.hidden = body.hidden;
+      if (body.icon !== undefined) project.icon = body.icon;
+      if (body.iconPlaceholder !== undefined) project.iconPlaceholder = body.iconPlaceholder;
+      emit({ type: "project:updated", project: structuredClone(project) });
+      return { ok: true, project: structuredClone(project) };
+    },
+    async setProjectIcon(id: string, body: PostProjectIconBody): Promise<{ ok: true; project: Project }> {
+      const project = projects.find((p) => p.id === id);
+      if (!project) throw new ApiError("not found", 404);
+      if (body.ifUnset && (project.icon || project.iconPlaceholder)) return { ok: true, project: structuredClone(project) };
+      if (body.path) project.icon = body.path.startsWith("file:") ? body.path : `file:${body.path}`;
+      else if (body.placeholder) {
+        project.icon = null;
+        project.iconPlaceholder = body.placeholder;
+      }
+      emit({ type: "project:updated", project: structuredClone(project) });
+      return { ok: true, project: structuredClone(project) };
+    },
+    async getProjectIconBlob(id: string): Promise<Blob> {
+      if (!projects.find((p) => p.id === id)?.icon) throw new ApiError("not found", 404);
+      return new Blob(
+        ['<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="gray"/></svg>'],
+        { type: "image/svg+xml" },
+      );
+    },
+
+    // --- Session viewed / undone / parent (mock) ---
+    async markSessionViewed(id: string): Promise<SessionViewedResponse> {
+      const s = sessions.find((x) => x.id === id);
+      if (!s) throw new ApiError("not found", 404);
+      const now = nowIso();
+      s.lastViewedAt = now;
+      emit({ type: "session:viewed", sessionId: id, lastViewedAt: now });
+      return { ok: true, lastViewedAt: now };
+    },
+    async undoneSession(id: string): Promise<SessionUndoneResponse> {
+      const s = sessions.find((x) => x.id === id);
+      if (!s) throw new ApiError("not found", 404);
+      if (s.lifecycleState !== "done") throw new ApiError("not_done", 400, "not_done");
+      s.lifecycleState = "idle";
+      s.state = "idle";
+      emit({ type: "session:state", sessionId: id, state: "idle" });
+      return { ok: true, session: s };
+    },
+    async patchSessionParent(id: string, body: PatchSessionParentBody): Promise<PatchSessionParentResult> {
+      const s = sessions.find((x) => x.id === id);
+      if (!s) throw new ApiError("not found", 404);
+      s.parentSessionId = body.parentSessionId ?? null;
+      emit({ type: "session:updated", sessionId: id, parentSessionId: s.parentSessionId });
+      return { ok: true, session: s };
+    },
   };
+
+  if (seed.revampDemo) seedRevampDemo(api, sessions, (s) => registerSession(s, { dir: s.dir }));
 
   return api;
 }

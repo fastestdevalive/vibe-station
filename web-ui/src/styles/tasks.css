@@ -440,10 +440,6 @@
   background: var(--bg-primary);
   color: var(--fg-primary);
 }
-/* The chat font/channel overlay (z 10, positioned against .chat-pane) must not paint over the view. */
-.chat-pane__footer[inert] .chat-font-overlay {
-  visibility: hidden;
-}
 .task-view__header {
   flex: none;
   display: flex;

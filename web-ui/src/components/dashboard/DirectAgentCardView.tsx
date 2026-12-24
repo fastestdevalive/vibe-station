@@ -1,9 +1,9 @@
 import type { ReactNode } from "react";
 import type { Session } from "@/api/types";
-import { ModeIcon } from "@/components/agent/ModeIcon";
+import { SessionHarnessIcon } from "@/components/agent/SessionHarnessIcon";
 import { ActivityBand, agentActivity, approvalText, type BandApproval } from "@/components/layout/ActivityBand";
 import { RelativeTime } from "@/components/layout/RelativeTime";
-import { StatusDot } from "@/components/layout/StatusDot";
+import { DoneTag, StatusBadge } from "@/components/layout/StatusBadge";
 import { formatFullTimestamp } from "@/lib/timeAgo";
 import { sessionLabel } from "@/lib/sessionLabel";
 import { sessionActivityAt } from "@/lib/sessionActivity";
@@ -11,9 +11,9 @@ import { sessionStatus } from "@/lib/worktreeStatus";
 import "@/components/layout/AgentCard.css";
 
 /**
- * Dashboard card of one direct agent (no worktree). Line one: harness icon +
- * name, then on the right the "direct" tag, account initials, status dot and
- * time. Line two: the project, omitted where the page already names it. Then
+ * Dashboard card of one direct agent (no worktree). Line one: harness icon
+ * (carrying the status badge) + name, then on the right the "direct" tag, "done"
+ * tag, account initials and time. Line two: the project, omitted where the page already names it. Then
  * the activity band. Never a chevron or a PR chip.
  *
  * Plain data in, no store access. The card is an `<article>`, not an `<a>`: the
@@ -24,7 +24,6 @@ export interface DirectAgentCardViewProps {
   session: Session;
   /** Project name for line two; omit on the project's own dashboard. */
   projectLabel?: string | null;
-  modeIconKey?: string;
   /** The session's account mark (`AccountBadge`); renders nothing for a one-account CLI. */
   accountMark?: ReactNode;
   /** Set while the agent waits on a permission prompt (`useApprovalPreview`). */
@@ -33,7 +32,7 @@ export interface DirectAgentCardViewProps {
   onClick: () => void;
 }
 
-export function DirectAgentCardView({ session, projectLabel, modeIconKey, accountMark, approval, href, onClick }: DirectAgentCardViewProps) {
+export function DirectAgentCardView({ session, projectLabel, accountMark, approval, href, onClick }: DirectAgentCardViewProps) {
   const status = sessionStatus(session.state, session.pendingApprovals, session.stateReason);
   const statusText = status.replace(/_/g, " ");
   const label = sessionLabel(session);
@@ -54,8 +53,10 @@ export function DirectAgentCardView({ session, projectLabel, modeIconKey, accoun
     <article className="acard acard--direct">
       <div className="acard__head">
         <div className="acard__l1">
-          <span className={`acard__agent${session.channel !== "json" ? " acard__agent--tty" : ""}`}>
-            <ModeIcon iconKey={modeIconKey} channel={session.channel} size={14} />
+          <span className="acard__agent" data-status={statusText}>
+            <StatusBadge status={status} size={14} surface="card">
+              <SessionHarnessIcon session={session} />
+            </StatusBadge>
           </span>
           <a
             className="acard__name"
@@ -74,10 +75,8 @@ export function DirectAgentCardView({ session, projectLabel, modeIconKey, accoun
             <span className="dtag" title="Direct agent: runs in the project's own checkout, no worktree">
               direct
             </span>
+            {status === "done" ? <DoneTag /> : null}
             {accountMark}
-            <span className="acard__status" data-status={statusText}>
-              <StatusDot status={status} pr={null} />
-            </span>
             <RelativeTime at={activityAt} className="acard__time" />
           </span>
         </div>

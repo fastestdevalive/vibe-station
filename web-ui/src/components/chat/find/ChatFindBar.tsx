@@ -1,5 +1,5 @@
 import { useEffect, useRef, type ReactNode } from "react";
-import { Search, ChevronUp, ChevronDown, List, MoreHorizontal, X } from "lucide-react";
+import { Search, ChevronUp, ChevronDown, List, X } from "lucide-react";
 import type { TranscriptSearchMatch, TranscriptSearchScope } from "@/api/types";
 import { type FindStatus, TOTAL_CAPPED_LABEL } from "./useChatFind";
 
@@ -23,7 +23,6 @@ export interface ChatFindBarProps {
   detachedTurns?: [number, number];
   currentStyleKey: string | null;
   announcement: string;
-  moreOpen: boolean;
   closing?: boolean;
   results?: ReactNode;
   onSetQuery: (q: string) => void;
@@ -32,7 +31,6 @@ export interface ChatFindBarProps {
   onNext: () => void;
   onPrev: () => void;
   onClose: () => void;
-  onToggleMore: () => void;
   onRetry: () => void;
   /** True when loading the window for the current match failed. */
   jumpFailed?: boolean;
@@ -60,7 +58,6 @@ export function ChatFindBar({
   detachedTurns,
   currentStyleKey,
   announcement,
-  moreOpen,
   closing = false,
   results,
   onSetQuery,
@@ -69,7 +66,6 @@ export function ChatFindBar({
   onNext,
   onPrev,
   onClose,
-  onToggleMore,
   onRetry,
   jumpFailed = false,
   onRetryJump,
@@ -336,16 +332,6 @@ export function ChatFindBar({
           onClick={onToggleList}
         >
           <List size={16} aria-hidden="true" />
-        </button>
-
-        <button
-          type="button"
-          className="fbar__btn btn-icon fbar__more-btn"
-          aria-label="Chat controls: text size, Switch to terminal"
-          aria-expanded={moreOpen}
-          onClick={onToggleMore}
-        >
-          <MoreHorizontal size={16} aria-hidden="true" />
         </button>
 
         <button

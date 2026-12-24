@@ -72,6 +72,13 @@ describe("FileTreeSidebar", () => {
     expect(rejections).toEqual([]);
   });
 
+  it("says so when the root cannot be read on first load", async () => {
+    const treeSpy = vi.spyOn(api, "tree").mockRejectedValue(new Error("404"));
+    render(<FileTreeSidebar api={api} />);
+    expect(await screen.findByText("Couldn't read the files.")).toBeInTheDocument();
+    treeSpy.mockRestore();
+  });
+
   it("clicking file sets active file path", async () => {
     const user = userEvent.setup();
     render(<FileTreeSidebar api={api} />);

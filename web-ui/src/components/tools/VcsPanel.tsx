@@ -8,6 +8,10 @@ import { FilePreviewPane } from "@/components/layout/FilePreviewPane";
 import { ToolActionsHost } from "@/components/layout/TopActionsSlot";
 import { splitOwnCommits } from "@/components/tools/VcsCommitRow";
 import { VcsSubmodules } from "@/components/tools/VcsSubmodules";
+import { FolderScopeBar, useFolderScope } from "@/components/tools/folderScope";
+import { checkoutOf } from "@/hooks/contentBridge";
+import { commitTab } from "@/lib/baseLayout";
+import { focusedContentTab, openContent } from "@/lib/openContent";
 import type { VcsRange } from "@/components/vcs/VcsCommitList";
 import { VcsEmptyState } from "@/components/vcs/VcsEmptyState";
 import { VcsSidebar } from "@/components/vcs/VcsSidebar";
@@ -32,15 +36,17 @@ function VcsCommitNavSource({
   id,
   scope,
   submodule,
+  dir,
   compareBase,
 }: {
   api: ApiInstance;
   id: string;
   scope: FileScope;
   submodule?: string;
+  dir?: string;
   compareBase: CompareBase;
 }) {
-  useVcsCommits({ api, id, scope, submodule, compareBase });
+  useVcsCommits({ api, id, scope, submodule, dir, compareBase });
   return null;
 }
 
@@ -56,6 +62,8 @@ interface VcsPanelProps {
   scope?: FileScope;
   /** PR status from the session store (branch-guarded), for the PR slot's message row. */
   prStatus?: PrStatus | null;
+  /** Commits open as split tabs, so there is no detail level or diff here. */
+  listOnly?: boolean;
 }
 
 interface CommitFiles {
@@ -82,7 +90,7 @@ function baseName(path: string): string {
  * `vcsCacheStore`; per-sha file lists are cached there too. Submodules have ONE fetch owner (`useSubmodules`) and
  * their expansion state lives here (`useSubmoduleCommits`) so it survives open/Back.
  */
-export function VcsPanel({ api, worktreeId, baseBranch, branch, scope = "worktree", prStatus = null }: VcsPanelProps) {
+export function VcsPanel({ api, worktreeId, baseBranch, branch, scope = "worktree", prStatus = null, listOnly = false }: VcsPanelProps) {
   const isProject = scope === "project";
   const selected = useWorkspaceStore((s) => s.vcsSelectedCommitByWorktree[worktreeId] ?? null);
   const setSelectedCommitStore = useWorkspaceStore((s) => s.setVcsSelectedCommit);
@@ -91,8 +99,10 @@ export function VcsPanel({ api, worktreeId, baseBranch, branch, scope = "worktre
   const setSidebarVisible = useWorkspaceStore((s) => s.setVcsSidebarVisible);
   const { listHostsGlobal, listHostsPane } = useToolsInset();
 
-  const sha = selected?.sha ?? null;
-  const sub = selected?.submodule;
+  // A commit picked in the single-pane view must not reopen here.
+  const sha = listOnly ? null : (selected?.sha ?? null);
+  const sub = listOnly ? undefined : selected?.submodule;
+  const folder = useFolderScope(worktreeId);
 
   // "since <base>" / "since <default>" / "all history": the list's view option, owned here so the sidebar's older/newer
   // steps through the same list the user sees. Project scope never filters (see `VcsCommitList`).
@@ -224,7 +234,18 @@ export function VcsPanel({ api, worktreeId, baseBranch, branch, scope = "worktre
   const commitMeta = sha === null ? null : (pageCommits.find((c) => c.sha === sha) ?? null);
 
   const { openCommit: noteOpen, up: levelUp, clear: levelClear, noteStep } = sidebarLevel;
+  // Folder scoping: git resolves upward, so a folder is part of its checkout's repo unless it is a submodule.
+  const folderSub = folder ? submodules.find((m) => folder.dir === m.path || folder.dir.startsWith(`${m.path}/`)) : undefined;
+  const listSubmodule = folder?.scoped ? folderSub?.path : undefined;
+  const listDir = folder?.scoped && !folderSub ? folder.dir : undefined;
+  const focused = listOnly ? focusedContentTab() : null;
+  const focusedSha = focused?.kind === "commit" && "sha" in focused ? (focused.sha as string) : null;
   const openCommit = (nextSha: string, nextSub?: string) => {
+    if (listOnly) {
+      const tab = commitTab(checkoutOf(worktreeId), nextSha, { preview: true });
+      openContent(nextSub ? { ...tab, submodule: nextSub } : tab, { pin: false });
+      return;
+    }
     noteOpen();
     setSelectedCommitStore(worktreeId, nextSha, nextSub);
   };
@@ -296,70 +317,93 @@ export function VcsPanel({ api, worktreeId, baseBranch, branch, scope = "worktre
     </>
   );
 
+  const sidebar = (
+    <VcsSidebar
+      // With nothing open there is only the list; the dock itself is never re-keyed.
+      level={listOnly ? "list" : sidebarLevel.level}
+      tick={sidebarLevel.tick}
+      stepDir={sidebarLevel.stepDir}
+      announce={announce}
+      activeSha={listOnly ? focusedSha : sha}
+      footer={submodulesBlock}
+      onClearSelection={clearSelection}
+      list={{
+        api,
+        id: worktreeId,
+        scope,
+        submodule: listSubmodule,
+        dir: listDir,
+        branch,
+        baseBranch,
+        prStatus,
+        onOpen: (nextSha) => openCommit(nextSha, listSubmodule),
+        range,
+        onRangeChange: changeRange,
+        compareBase,
+        compareBranch,
+        defaultBranch,
+        onRefresh: refreshAll,
+      }}
+      detail={{
+        api,
+        scopeId: worktreeId,
+        scope,
+        submodule: sub,
+        commit: commitMeta,
+        sha: sha ?? "",
+        entries,
+        filesLoading: currentFiles.loading,
+        filesError: currentFiles.error,
+        selectedPath,
+        onSelectPath: setSelectedPath,
+        canOlder,
+        canNewer,
+        navDisabledReason,
+        position: idx >= 0 ? { n: idx + 1, total: navList.length } : undefined,
+        onOlder: () => step(1),
+        onNewer: () => step(-1),
+        onUp: levelUp,
+      }}
+    />
+  );
+  const repoName = scope === "project" ? "project" : "worktree";
+
   return (
     <DockedListLayout
       wt={worktreeId}
       open={sidebarVisible}
       handleLabel="commits"
       topbarClassName="vcs-topbar"
-      topbar={topbar}
+      topbar={listOnly ? <ToolActionsHost when={!listHostsPane} /> : topbar}
       sizeKey="vcs"
       defaultWidth={VCS_LIST_DEFAULT_WIDTH}
       defaultHeight={VCS_LIST_DEFAULT_HEIGHT}
       list={
-        <div ref={sidebarRef} className="vcs-sidebar">
+        <div ref={sidebarRef} className={folder ? "vcs-sidebar tools-list-col" : "vcs-sidebar"}>
           {sha !== null ? (
             <VcsCommitNavSource api={api} id={worktreeId} scope={scope} submodule={sub} compareBase={compareBase} />
           ) : null}
-          <VcsSidebar
-            // With nothing open there is only the list; the dock itself is never re-keyed.
-            level={sidebarLevel.level}
-            tick={sidebarLevel.tick}
-            stepDir={sidebarLevel.stepDir}
-            announce={announce}
-            activeSha={sha}
-            footer={submodulesBlock}
-            onClearSelection={clearSelection}
-            list={{
-              api,
-              id: worktreeId,
-              scope,
-              branch,
-              baseBranch,
-              prStatus,
-              onOpen: (nextSha) => openCommit(nextSha),
-              range,
-              onRangeChange: changeRange,
-              compareBase,
-              compareBranch,
-              defaultBranch,
-              onRefresh: refreshAll,
-            }}
-            detail={{
-              api,
-              scopeId: worktreeId,
-              scope,
-              submodule: sub,
-              commit: commitMeta,
-              sha: sha ?? "",
-              entries,
-              filesLoading: currentFiles.loading,
-              filesError: currentFiles.error,
-              selectedPath,
-              onSelectPath: setSelectedPath,
-              canOlder,
-              canNewer,
-              navDisabledReason,
-              position: idx >= 0 ? { n: idx + 1, total: navList.length } : undefined,
-              onOlder: () => step(1),
-              onNewer: () => step(-1),
-              onUp: levelUp,
-            }}
-          />
+          {folder ? (
+            <>
+              <FolderScopeBar
+                scope={folder}
+                folderLabel={folderSub ? "Submodule" : undefined}
+                wholeLabel={folderSub ? "Parent repo" : "Whole repo"}
+              />
+              <div className="tools-note">
+                {folderSub
+                  ? `/${folder.dir} is in the submodule ${folderSub.path}, its own repo.`
+                  : `/${folder.dir} is part of this ${repoName}'s repo.`}
+              </div>
+              <div>{sidebar}</div>
+            </>
+          ) : (
+            sidebar
+          )}
         </div>
       }
     >
-      {sha === null ? (
+      {listOnly ? null : sha === null ? (
         <VcsEmptyState
           ref={showCommitsRef}
           dockHidden={!sidebarVisible}

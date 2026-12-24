@@ -58,10 +58,9 @@ describe("ScrollRegion", () => {
     expect(css).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
   });
 
-  it("CSS: phones reserve room for the find button", () => {
+  it("CSS: no phone-only composer hint or viewport min-height", () => {
     expect(chatCss).not.toMatch(/@media \(max-width: 640px\) \{\s*\.chat-composer__hint/);
     // The viewport itself must NOT get a min-height (it overflowed the footer when the keyboard shrank the pane).
     expect(chatCss).not.toMatch(/\.chat-pane__viewport \{\s*min-height: calc\(var\(--space-2\) \+ 40px\)/);
-    expect(chatCss).toMatch(/\.chat-pane__body \.chat-message-list \{\s*padding-top: calc\(var\(--space-2\) \+ 40px/);
   });
 });

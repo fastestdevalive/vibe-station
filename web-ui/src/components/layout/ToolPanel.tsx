@@ -4,7 +4,8 @@ import { Columns2, Rows2, X } from "lucide-react";
 import type { ApiInstance } from "@/api";
 import type { FileScope, PrStatus } from "@/api/types";
 import { useWorkspaceStore, DEFAULT_WORKTREE_LAYOUT, effectiveToolTab } from "@/hooks/useStore";
-import { toolsHasContent, toolsListOpen } from "@/lib/toolsPaneView";
+import { toolsHasContent, toolsListOpen, useToolsBaseStore } from "@/lib/toolsPaneView";
+import "@/styles/tools.css";
 import { NO_TOOLS_MOTION } from "@/components/layout/toolsPaneMachine";
 import { useServerStore } from "@/hooks/useServerStore";
 import { worktreePrStatus } from "@/lib/statusColor";
@@ -12,7 +13,6 @@ import { useLayout } from "@/hooks/useLayout";
 import { FilesPanel } from "@/components/tools/FilesPanel";
 import { DevicesPanel } from "@/components/tools/DevicesPanel";
 import { VcsPanel } from "@/components/tools/VcsPanel";
-import { ToolFullscreenButton } from "@/components/tools/ToolFullscreenButton";
 import { FilesLeftRail } from "@/components/layout/FilesLeftRail";
 import { ToolsInsetProvider } from "@/context/ToolsInsetContext";
 import { useToolsFit } from "@/context/ToolsFitContext";
@@ -76,6 +76,10 @@ export function ToolPanel({
   const inPaneRail = hidePanelControls || isMobile;
 
   const filesWt = worktreeId ?? "__none__";
+  // Desktop with splits: the pane is only a list; files, diffs and commits open as tabs. A Vibe has Artifacts only.
+  const toolsBase = useToolsBaseStore((s) => s.base);
+  const listOnly = toolsBase != null && !isMobile && !hidePanelControls;
+  const vibeOnly = listOnly && toolsBase.kind === "vibe";
   // References mode reveals the files left pane without flipping the persisted
   // `fileTreeVisible` preference (see `revealReferences`).
   const filesLeftPaneMode = useWorkspaceStore((s) => s.filesLeftPaneMode[filesWt] ?? "tree");
@@ -248,9 +252,7 @@ export function ToolPanel({
           )}
         </button>
       ) : null}
-      {!hidePanelControls ? (
-        <ToolFullscreenButton />
-      ) : onClose ? (
+      {hidePanelControls && onClose ? (
         <button
           type="button"
           className="tab tab--icon tool-bar-btn"
@@ -308,7 +310,10 @@ export function ToolPanel({
             position: "relative",
           }}
         >
-          {worktreeId == null ? (
+          {vibeOnly ? (
+            // Artifacts are stored per project / worktree: a Vibe's folder has none to list yet.
+            <div className="empty-state">No artifacts yet</div>
+          ) : worktreeId == null ? (
             <div className="empty-state">Select a worktree to use tools</div>
           ) : (
             <>
@@ -318,6 +323,7 @@ export function ToolPanel({
                   worktreeId={worktreeId}
                   scope={scope}
                   onOpenQuickOpen={onOpenQuickOpen}
+                  listOnly={listOnly}
                 />
               ) : null}
               {effectiveTab === "devices" ? <DevicesPanel /> : null}
@@ -329,6 +335,7 @@ export function ToolPanel({
                   branch={branch}
                   scope={scope}
                   prStatus={prStatus}
+                  listOnly={listOnly}
                 />
               ) : null}
             </>

@@ -1,0 +1,113 @@
+/* Tools pane (list) and the split tab bodies it opens. */
+
+.tools-scope {
+  display: flex;
+  gap: var(--space-1);
+  padding: var(--space-2);
+  flex: none;
+}
+
+.tools-scope__btn {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border: var(--border-width) solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--fg-muted);
+  font-size: var(--font-size-sm);
+  padding: var(--space-1) var(--space-2);
+  cursor: pointer;
+}
+
+.tools-scope__btn[aria-pressed="true"] {
+  background: var(--bg-active);
+  color: var(--fg-primary);
+}
+
+.tools-note {
+  padding: var(--space-2) var(--space-3);
+  color: var(--fg-muted);
+  font-size: var(--font-size-sm);
+}
+
+.tools-list-col {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.tools-list-col > :last-child {
+  flex: 1;
+  min-height: 0;
+}
+
+.tree-row__agents {
+  color: var(--fg-muted);
+  font-size: var(--font-size-sm);
+  margin-left: var(--space-2);
+}
+
+.tree-row__more {
+  margin-left: var(--space-2);
+  border: 0;
+  background: transparent;
+  color: var(--fg-muted);
+  cursor: pointer;
+  visibility: hidden;
+}
+
+.tree-row:hover .tree-row__more,
+.tree-row:focus-within .tree-row__more {
+  visibility: visible;
+}
+
+.tools-space-search__head {
+  margin: var(--space-3) 0 var(--space-1);
+  padding: 0 var(--space-2);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+  color: var(--fg-muted);
+}
+
+.tools-commit {
+  display: flex;
+  height: 100%;
+  min-height: 0;
+  container-type: inline-size;
+}
+
+.tools-commit__files {
+  width: var(--tools-commit-list-w, 14rem);
+  flex: none;
+  overflow: auto;
+  border-right: var(--border-width) solid var(--border-default);
+}
+
+.tools-commit__head {
+  padding: var(--space-2) var(--space-3);
+  color: var(--fg-muted);
+}
+
+.tools-commit__sub {
+  margin-left: var(--space-2);
+}
+
+.tools-commit__diff {
+  flex: 1;
+  min-width: 0;
+}
+
+@container (max-width: 32rem) {
+  .tools-commit__files {
+    width: 9rem;
+  }
+}
+
+.tools-list-col > div:last-child {
+  display: flex;
+  flex-direction: column;
+}

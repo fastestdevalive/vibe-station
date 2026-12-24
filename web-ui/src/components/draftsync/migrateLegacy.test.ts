@@ -1,4 +1,6 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createMockApi } from "@/api/mock";
+import { engineFor, ensureDraftTextSync } from "./engine";
 import { LEGACY_MIGRATION_MARKER, migrateLegacy, type LegacyImportTarget } from "./migrateLegacy";
 
 function makeTarget(server: Record<string, string> = {}, globalPromptSnapshot: string | null = null) {
@@ -79,5 +81,23 @@ describe("migrateLegacy (Decision 7)", () => {
     };
     expect(stored.state?.draft?.draftPrompt).toBe("");
     expect(stored.state?.draft?.draftConfig).toEqual({ entryPoint: "global" });
+  });
+});
+
+describe("Vibe and subagent drafts that only lived in this browser", () => {
+  it("move into their scopes once, and never over server text", async () => {
+    // Already imported long ago: the older marker must not stop this move.
+    localStorage.setItem(LEGACY_MIGRATION_MARKER, "1");
+    localStorage.setItem("vst:localDraft:vibe:v1", "kept idea");
+    localStorage.setItem("vst:localDraft:subagent:p1", "stale task");
+    const api = createMockApi();
+    await api.putDraftText("subagent:p1", "newer task", "other-client");
+
+    ensureDraftTextSync(api);
+
+    await vi.waitFor(async () => expect((await api.getDraftText("vibe:v1")).text).toBe("kept idea"));
+    expect((await api.getDraftText("subagent:p1")).text).toBe("newer task");
+    expect(Object.keys(localStorage).filter((k) => k.startsWith("vst:localDraft:"))).toEqual([]);
+    engineFor(api)?.stop();
   });
 });

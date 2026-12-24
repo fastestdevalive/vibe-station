@@ -112,7 +112,7 @@ export function OobeStep1Location({ api, defaultProjectsDir, vstHome, onConfirme
               onFocus={pathGhost.onFocus}
               onBlur={pathGhost.onBlur}
               onKeyDown={pathGhost.onKeyDown}
-              aria-label="Default projects directory"
+              aria-label="Default projects folder"
               placeholder="/home/you/projects"
               autoComplete="off"
               spellCheck={false}
@@ -151,7 +151,7 @@ export function OobeStep1Location({ api, defaultProjectsDir, vstHome, onConfirme
                 <code style={CODE_STYLE}>{vstHome}</code>, and that&apos;s also where every
                 project&apos;s worktrees are created (under{" "}
                 <code style={CODE_STYLE}>{vstHome}/projects/&lt;project&gt;/worktrees/</code>), not
-                inside this directory.
+                inside this folder.
               </p>
             </div>
           </div>

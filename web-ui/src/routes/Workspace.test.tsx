@@ -12,6 +12,7 @@ import { useServerStore } from "@/hooks/useServerStore";
 import { DEFAULT_WORKTREE_LAYOUT, useWorkspaceStore } from "@/hooks/useStore";
 import { projectTabIds } from "@/lib/sessionVisibility";
 import { useCommentStore } from "@/components/comments/useCommentStore";
+import { _resetBaseLayouts } from "@/store/baseLayoutStore";
 import { makeComment } from "@/components/comments/testFixtures";
 
 // Workspace mounts the full app shell (Layout, TopBar, LeftSidebar, the
@@ -103,13 +104,22 @@ vi.mock("@/components/layout/TerminalPane", async (importOriginal) => {
   };
 });
 
+// Each window remembers its tabs per place; no test may inherit them.
+beforeEach(() => {
+  sessionStorage.clear();
+  _resetBaseLayouts();
+});
+
 const DRAFT_ID = "sess-agent2";
 
 /** Mark the mock fixture's wt-1 agent session as drafting in the store. */
 function makeDrafting() {
   useServerStore.setState({
     sessions: useServerStore.getState().sessions.map((s) =>
-      s.id === DRAFT_ID ? { ...s, state: "drafting", lifecycleState: "drafting" } : s,
+      // A draft made from the tab strip (other entry points live on /draft, not in the splits).
+      s.id === DRAFT_ID
+        ? { ...s, state: "drafting", lifecycleState: "drafting", draftConfig: { entryPoint: "tab" } }
+        : s,
     ),
   });
   useWorkspaceStore.setState({ activeWorktreeId: "wt-1", activeSessionId: DRAFT_ID });
@@ -564,7 +574,7 @@ describe("Workspace project workspace (Phase 4)", () => {
     expect(useWorkspaceStore.getState().activeWorktreeId).toBe("wt-1");
   });
 
-  it("4.T11 — the pinned Project tab is a real, first, non-closeable TabsStrip tab; clicking it clears the session and navigates to /project/:id", async () => {
+  it("4.T11 — the Dashboard is a real, first, non-closeable tab; clicking it clears the session and navigates to /project/:id", async () => {
     const user = userEvent.setup();
     await seedDirectAgents([directAgent("s1", "proj-a")]);
     const nav: { current: Nav | null } = { current: null };
@@ -575,13 +585,9 @@ describe("Workspace project workspace (Phase 4)", () => {
       expect(useWorkspaceStore.getState().activeSessionId).toBe("s1");
     });
 
-    // The pinned "Overview" tab (plan-04 naming decision, was "Project") is a
-    // real role="tab" element in the strip, ordered before the agent-session
-    // tab, with no close control (R16 / Resolved design question #3 —
-    // pinned/un-closeable).
     const tabs = screen.getAllByRole("tab");
     const projectTab = tabs[0]!;
-    expect(projectTab).toHaveTextContent("Overview");
+    expect(projectTab).toHaveTextContent("Dashboard");
     expect(within(projectTab).queryByRole("button", { name: /close|terminate/i })).not.toBeInTheDocument();
     expect(projectTab).toHaveAttribute("aria-selected", "false");
 
@@ -593,8 +599,6 @@ describe("Workspace project workspace (Phase 4)", () => {
     expect(useWorkspaceStore.getState().activeSessionId).toBeNull();
     expect(projectTab).toHaveAttribute("aria-selected", "true");
 
-    // The project home content (ProjectHomeTab) is shown underneath the strip.
-    expect(screen.getByRole("heading", { name: "Proj A" })).toBeInTheDocument();
   });
 
   it("4.T12 — a project with 2 never-opened direct agents derives both as tabs on first visit", async () => {
@@ -609,42 +613,27 @@ describe("Workspace project workspace (Phase 4)", () => {
     );
   });
 
-  it("4.T13 — CUJ 4: clicking 'New agent in worktree' from the project opens a worktree draft at /draft/:id (no worktree created yet)", async () => {
-    const nav: { current: Nav | null } = { current: null };
-    const loc: { current: string | null } = { current: null };
-    renderProjectWorkspace(["/worktree/wt-1"], nav, loc);
-    await waitFor(() => {
-      expect(useWorkspaceStore.getState().activeWorktreeId).toBe("wt-1");
-    });
-
-    act(() => {
-      nav.current?.("/project/proj-a");
-    });
-    await waitFor(() => {
-      expect(useWorkspaceStore.getState().activeDirectContextId).toBe("proj-a");
-    });
-
-    const worktreesBefore = useServerStore.getState().worktrees.length;
-    const btn = await screen.findByRole("button", { name: /New agent in worktree/i });
-    await act(async () => {
-      btn.click();
-      await new Promise((r) => setTimeout(r, 0));
-    });
-
-    await waitFor(() => {
-      expect(loc.current).toMatch(/^\/draft\/[^/]+$/);
-    });
-    const draftId = loc.current!.split("/")[2];
-    const draft = useServerStore.getState().sessions.find((s) => s.id === draftId);
-    expect(draft?.state).toBe("drafting");
-    expect(draft?.draftConfig).toMatchObject({ entryPoint: "worktree", worktreeChoice: "new" });
-    // The worktree is only created when the draft is started.
-    expect(useServerStore.getState().worktrees.length).toBe(worktreesBefore);
+  it("4.T13 — the project Dashboard's 'New agent' creates a draft tab in this project", async () => {
+    const user = userEvent.setup();
+    const draftSpy = vi.spyOn(api, "createDraftSession");
+    renderProjectWorkspace(["/project/proj-a"], { current: null });
+    await user.click((await screen.findAllByRole("button", { name: /^New agent$/ }))[0]!);
+    await waitFor(() =>
+      expect(draftSpy).toHaveBeenCalledWith({
+        target: "direct",
+        projectId: "proj-a",
+        type: "agent",
+        draftConfig: { entryPoint: "tab", channel: "json" },
+      }),
+    );
+    const created = await draftSpy.mock.results[0]!.value;
+    await api.terminateSession(created.id);
+    useServerStore.getState().applySessionDeleted(created.id);
   });
 
-  it("4.T1 — switching Project → agent → Project does NOT remount the shared tools pane or the terminal dock", async () => {
-    await seedDirectAgents([directAgent("s1", "proj-a"), directAgent("s2", "proj-a")]);
-    // Give the project a terminal so the dock mounts a real TerminalPane.
+  it("4.T1 — switching terminal → agent → Dashboard → terminal does NOT remount the tools pane or the terminal", async () => {
+    const user = userEvent.setup();
+    await seedDirectAgents([directAgent("s1", "proj-a")]);
     const term = await api.createDirectSession({
       target: "direct",
       projectId: "proj-a",
@@ -653,43 +642,24 @@ describe("Workspace project workspace (Phase 4)", () => {
     });
     useServerStore.getState().applySessionCreated(term);
     useWorkspaceStore.setState((s) => ({
-      activeTerminalSessionId: term.id,
       // The tools pane is closed by default; open it so its mounts can be counted.
       layoutByWorktree: { ...s.layoutByWorktree, "proj-a": { ...DEFAULT_WORKTREE_LAYOUT, toolPanelVisible: true } },
     }));
+    const listed = await api.listSessions();
+    vi.spyOn(api, "listSessions").mockResolvedValue([...listed.filter((x) => x.id !== term.id), term]);
 
     renderProjectWorkspace(["/project/proj-a"], { current: null });
-    await waitFor(() => {
-      expect(useWorkspaceStore.getState().activeDirectContextId).toBe("proj-a");
-    });
-
-    // Baseline: the tools pane and terminal dock have mounted.
-    expect(toolPanelMounts).toBeGreaterThan(0);
-    expect(terminalPaneMounts[term.id] ?? 0).toBe(1);
-    const dockBaseline = terminalPaneMounts[term.id] ?? 0;
+    // Tabs in strip order: Dashboard, the agent, then the terminal in its own split.
+    await waitFor(() => expect(screen.getAllByRole("tab")).toHaveLength(3));
+    const tab = (i: number) => screen.getAllByRole("tab")[i]!;
+    const terminalIndex = screen.getAllByRole("tab").findIndex((t) => t.textContent?.includes(term.name ?? "Terminal"));
+    await user.click(tab(terminalIndex));
+    await waitFor(() => expect(terminalPaneMounts[term.id] ?? 0).toBe(1));
     toolPanelMounts = 0;
 
-    // Project → agent s1 → Project → agent s2.
-    act(() => {
-      useWorkspaceStore.getState().setActiveSession("s1");
-    });
-    await waitFor(() => {
-      expect(useWorkspaceStore.getState().activeSessionId).toBe("s1");
-    });
-    act(() => {
-      useWorkspaceStore.getState().setActiveSession(null);
-    });
-    act(() => {
-      useWorkspaceStore.getState().setActiveSession("s2");
-    });
-    await waitFor(() => {
-      expect(useWorkspaceStore.getState().activeSessionId).toBe("s2");
-    });
-
-    // The shared `tools:<projectId>` pane and the terminal dock's TerminalPane
-    // must NOT have remounted across the switches (docs/agent-guide/workspace-layout.md invariant).
+    for (const i of [1, 0, terminalIndex]) await user.click(tab(i));
+    expect(terminalPaneMounts[term.id]).toBe(1);
     expect(toolPanelMounts).toBe(0);
-    expect(terminalPaneMounts[term.id] ?? 0).toBe(dockBaseline);
   });
 
   it("4.T2 — the shared tools pane stays a single instance and open-file state is keyed by project across tab switches", async () => {
@@ -753,9 +723,10 @@ describe("Workspace project workspace (Phase 5 sidebar wiring)", () => {
     await user.click(worktreeLink);
 
     await waitFor(() => {
-      expect(loc.current).toBe("/worktree/wt-1");
+      expect(loc.current).toBe("/worktree/wt-1/sess-main");
     });
     expect(useWorkspaceStore.getState().activeWorktreeId).toBe("wt-1");
+    expect(useWorkspaceStore.getState().activeSessionId).toBe("sess-main");
   });
 
   it("demo mode does not write document.title (non-demo does)", async () => {
@@ -771,4 +742,156 @@ describe("Workspace project workspace (Phase 5 sidebar wiring)", () => {
     await waitFor(() => expect(document.title).toBe("wt-1 — Vibe Station"));
   });
 
+  it("V1 — widening from phone width does NOT remount live panes while desktop baseView is loading (worktree & project)", async () => {
+    const origMatchMedia = window.matchMedia;
+    let mobile = true;
+    const listeners = new Set<() => void>();
+    window.matchMedia = ((query: string) => ({
+      get matches() {
+        return query === "(max-width: 768px)" ? mobile : false;
+      },
+      media: query,
+      onchange: null,
+      addListener: (fn: () => void) => listeners.add(fn),
+      removeListener: (fn: () => void) => listeners.delete(fn),
+      addEventListener: (_: string, fn: () => void) => listeners.add(fn),
+      removeEventListener: (_: string, fn: () => void) => listeners.delete(fn),
+      dispatchEvent: () => false,
+    })) as unknown as typeof window.matchMedia;
+
+    try {
+      const user = userEvent.setup();
+      // Hold getBaseLayout pending so desktop baseView stays null across the first widening render.
+      let resolveLayout!: (v: Awaited<ReturnType<typeof api.getBaseLayout>>) => void;
+      vi.spyOn(api, "getBaseLayout").mockImplementation(
+        () => new Promise((r) => { resolveLayout = r; }),
+      );
+
+      const rawTerm = await api.createDirectSession({
+        target: "direct",
+        projectId: "proj-a",
+        type: "terminal",
+        useTmux: true,
+      });
+      const term: Session = { ...rawTerm, worktreeId: "wt-1", name: "wt-term" };
+      useServerStore.getState().applySessionCreated(term);
+      useWorkspaceStore.setState((s) => ({
+        activeTerminalSessionId: term.id,
+        layoutByWorktree: {
+          ...s.layoutByWorktree,
+          "wt-1": { ...DEFAULT_WORKTREE_LAYOUT, terminalDockVisible: true, toolPanelVisible: true },
+        },
+      }));
+      const listed = await api.listSessions();
+      vi.spyOn(api, "listSessions").mockResolvedValue([...listed.filter((x) => x.id !== term.id), term]);
+
+      terminalPaneMounts[term.id] = 0;
+      toolPanelMounts = 0;
+
+      const { unmount } = renderProjectWorkspace(["/worktree/wt-1/sess-main"], { current: null });
+      await waitFor(() => expect(toolPanelMounts).toBe(1));
+      const wtTermTab = await screen.findByRole("tab", { name: new RegExp(term.name ?? "Terminal") });
+      await user.click(wtTermTab);
+      await waitFor(() => expect(terminalPaneMounts[term.id]).toBe(1));
+
+      // Widen across the phone breakpoint while baseView is still loading.
+      act(() => {
+        mobile = false;
+        listeners.forEach((fn) => fn());
+      });
+      await waitFor(() => expect(typeof resolveLayout).toBe("function"));
+      // Resolve the desktop base layout.
+      await act(async () => {
+        resolveLayout({ rev: 1, json: null });
+      });
+      await waitFor(() => expect(useWorkspaceStore.getState().activeWorktreeId).toBe("wt-1"));
+
+      expect(terminalPaneMounts[term.id]).toBe(1);
+      expect(toolPanelMounts).toBe(1);
+      unmount();
+
+      // Same check for the project workspace route.
+      _resetBaseLayouts();
+      mobile = true;
+      listeners.clear();
+      vi.spyOn(api, "getBaseLayout").mockImplementation(
+        () => new Promise((r) => { resolveLayout = r; }),
+      );
+      const projAgent = await api.createDirectSession({
+        target: "direct",
+        projectId: "proj-a",
+        type: "agent",
+        useTmux: true,
+      });
+      useServerStore.getState().applySessionCreated(projAgent);
+      const projTerm = await api.createDirectSession({
+        target: "direct",
+        projectId: "proj-a",
+        type: "terminal",
+        useTmux: true,
+      });
+      useServerStore.getState().applySessionCreated(projTerm);
+      useWorkspaceStore.setState((s) => ({
+        activeTerminalSessionId: projTerm.id,
+        layoutByWorktree: {
+          ...s.layoutByWorktree,
+          "proj-a": { ...DEFAULT_WORKTREE_LAYOUT, terminalDockVisible: true, toolPanelVisible: true },
+        },
+      }));
+      const projListed = await api.listSessions();
+      vi.spyOn(api, "listSessions").mockResolvedValue([
+        ...projListed.filter((x) => x.id !== projTerm.id && x.id !== projAgent.id),
+        projAgent,
+        projTerm,
+      ]);
+
+      terminalPaneMounts[projTerm.id] = 0;
+      toolPanelMounts = 0;
+
+      renderProjectWorkspace([`/project/proj-a/${projAgent.id}`], { current: null });
+      await waitFor(() => expect(toolPanelMounts).toBe(1));
+      const projTermTab = await screen.findByRole("tab", { name: new RegExp(projTerm.name ?? "Terminal") });
+      await user.click(projTermTab);
+      await waitFor(() => expect(terminalPaneMounts[projTerm.id]).toBe(1));
+
+      act(() => {
+        mobile = false;
+        listeners.forEach((fn) => fn());
+      });
+      await waitFor(() => expect(typeof resolveLayout).toBe("function"));
+      await act(async () => {
+        resolveLayout({ rev: 1, json: null });
+      });
+      await waitFor(() => expect(useWorkspaceStore.getState().activeDirectContextId).toBe("proj-a"));
+
+      expect(terminalPaneMounts[projTerm.id]).toBe(1);
+      expect(toolPanelMounts).toBe(1);
+    } finally {
+      window.matchMedia = origMatchMedia;
+    }
+  });
+
+  it("a phone folder URL shows the folder dashboard; the project root keeps its home", async () => {
+    const origMatchMedia = window.matchMedia;
+    window.matchMedia = ((query: string) => ({
+      matches: query === "(max-width: 768px)",
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    })) as unknown as typeof window.matchMedia;
+    try {
+      const folder = renderProjectWorkspace(["/project/proj-a?dir=docs"], { current: null });
+      expect(await screen.findByRole("button", { name: "New agent here" })).toBeInTheDocument();
+      folder.unmount();
+      renderProjectWorkspace(["/project/proj-a"], { current: null });
+      await waitFor(() => expect(document.querySelector(".pane-stack")).not.toBeNull());
+      expect(screen.queryByRole("button", { name: "New agent here" })).not.toBeInTheDocument();
+    } finally {
+      window.matchMedia = origMatchMedia;
+    }
+  });
 });

@@ -164,13 +164,6 @@
   max-height: calc(100% - 8px);
 }
 
-/* The compact panel reaches the pane's floating controls, which paint above the viewport's
-   stacking context (isolation: isolate), so no z-index here can lift the panel over them.
-   Hide them while it is open; with the find bar open they are already hidden or moved. */
-.chat-pane:not([data-find-open]):has(.olp--compact) .chat-font-overlay {
-  visibility: hidden;
-}
-
 .chat-pane[data-find-open] .olp {
   top: calc(var(--find-bar-h, 44px) + 12px);
   max-height: calc(100% - var(--find-bar-h, 44px) - 20px);

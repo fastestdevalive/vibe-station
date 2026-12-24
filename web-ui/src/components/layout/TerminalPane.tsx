@@ -3,10 +3,8 @@ import { FitAddon } from "@xterm/addon-fit";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { Terminal, type ITheme } from "@xterm/xterm";
-import { useCallback, useEffect, useRef, useState, type MutableRefObject, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type MutableRefObject } from "react";
 import type { ApiInstance } from "@/api";
-import { ApiError } from "@/api/errors";
-import { apiErrorText } from "@/lib/apiErrorText";
 import { copyText } from "@/lib/copyText";
 import type { Session } from "@/api/types";
 import { useWorkspaceStore } from "@/hooks/useStore";
@@ -18,6 +16,13 @@ import { attachMobileInputFix } from "@/lib/mobile-input-fix";
 import { createInputDebugger, isInputDebugEnabled, type InputDebugger } from "@/lib/input-debug";
 import { OfflineOverlay } from "./OfflineOverlay";
 import { SpawningPlaceholder } from "./SpawningPlaceholder";
+import { SessionEndBanner } from "./SessionEndBanner";
+import { TerminalContextMenu } from "./TerminalContextMenu";
+import { isAppChord } from "@/lib/shortcuts";
+import { onFocusPane } from "@/lib/focusPane";
+import { sessionCli } from "@/lib/accounts";
+import { cliDisplayName } from "@/lib/cliNames";
+import { useModesStore } from "@/store/modesStore";
 import { TERM_BASE_PX, TERM_FONT_FAMILY, refreshWhenFontReady } from "./terminalFont";
 import { useThemeStore } from "@/hooks/useThemeStore";
 import { themeById, defaultThemeId } from "@/theme/registry";
@@ -35,13 +40,11 @@ interface TerminalPaneProps {
   /** Full session record for the rendered session (used for useTmux). */
   session?: Session;
   /**
-   * Optional channel-toggle affordance (json-mode-followups item 4). This pane
-   * owns its placement: a top-right overlay while the terminal is live, but
-   * rendered in normal flow directly below the "Session exited / Resume" banner
-   * once the session exits — so the two never overlap. The agent pane passes it;
-   * the terminal dock omits it.
+   * Agent terminals only: centre the TUI host in the shared agent column (`--chat-col-w`,
+   * matching Rich Chat; the gutters keep the terminal background). Never passed for a shell,
+   * which stays full width.
    */
-  channelToggle?: ReactNode;
+  centeredColumn?: boolean;
   /**
    * Whether this pane may steal keyboard focus on mount. Defaults to `true`.
    * The agent pane sets it to `false` in canvas/workspace mode, where panes are
@@ -182,22 +185,14 @@ function extractTerminalViewportText(term: Terminal): string {
   return lines.join("\n");
 }
 
-/** Daemon recovery slugs (vst-git recover.rs) are internal codes; show words. */
-const RECOVERY_REASON_TEXT: Record<string, string> = {
-  "daemon-restart-during-spawn": "the daemon restarted while it was starting",
-  "direct-pty-died-with-daemon": "it ended when the daemon stopped",
-  "json-restart-reconcile": "it ended when the daemon restarted",
-  "recovered-from-not-started": "it never finished starting",
-};
-function exitReasonText(reason: string): string {
-  return RECOVERY_REASON_TEXT[reason] ?? reason;
-}
-
-export function TerminalPane({ api, sessionId, session, channelToggle, focusOnMount = true, themed = true, reattachRef }: TerminalPaneProps) {
+export function TerminalPane({ api, sessionId, session, centeredColumn = false, focusOnMount = true, themed = true, reattachRef }: TerminalPaneProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
   const prevActiveSessionRef = useRef<string | null>(null);
+  const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null);
+  const modes = useModesStore((s) => s.modes);
+  const harness = session?.type === "agent" ? sessionCli(session, modes) : null;
 
   // This pane is driven by the `sessionId` prop, not the global active session,
   // so the agent pane and terminal dock can each show a different session.
@@ -215,10 +210,6 @@ export function TerminalPane({ api, sessionId, session, channelToggle, focusOnMo
   const bumpTerminalFont = useWorkspaceStore((s) => s.bumpTerminalFont);
 
   const [atBottom, setAtBottom] = useState(true);
-  const [resumePending, setResumePending] = useState(false);
-  // Why the last Resume failed (daemon `{ error }` text), shown in the banner.
-  // A rethrow from the click handler went nowhere: the button just came back.
-  const [resumeError, setResumeError] = useState<string | null>(null);
   // Mobile selection overlay (native-selectable viewport snapshot), opened by
   // the touch-only Select button or a stationary long-press.
   const [selectOpen, setSelectOpen] = useState(false);
@@ -281,6 +272,8 @@ export function TerminalPane({ api, sessionId, session, channelToggle, focusOnMo
   // tear down and rebuild the whole xterm instance the moment a session is
   // marked done — exactly the remount churn the stable-tree-position rule
   // (docs/agent-guide/workspace-layout.md § Terminal) exists to avoid.
+  /** The first openSession was dropped (offline); see the reconnect effect. */
+  const needsOpenRef = useRef(false);
   const paneReleasedRef = useRef(paneReleased);
   paneReleasedRef.current = paneReleased;
 
@@ -360,11 +353,17 @@ export function TerminalPane({ api, sessionId, session, channelToggle, focusOnMo
     });
     // xterm's own viewport is transparent (workspace.css); the host's background
     // fills the sub-row space below the last integer row, so keep it in sync.
+    // The wrap too: it shows in the gutters beside a column-capped host.
+    const paint = (t: ITheme) => {
+      host.style.backgroundColor = t.background ?? "";
+      if (host.parentElement) host.parentElement.style.backgroundColor = t.background ?? "";
+      host.closest<HTMLElement>(".agent-pane-slot")?.style.setProperty("--term-bg", t.background ?? "");
+    };
     const applyTheme = (t: ITheme) => {
       term.options.theme = t;
-      host.style.backgroundColor = t.background ?? "";
+      paint(t);
     };
-    host.style.backgroundColor = initialTheme.background ?? "";
+    paint(initialTheme);
     termRef.current = term;
 
     const fit = new FitAddon();
@@ -390,7 +389,13 @@ export function TerminalPane({ api, sessionId, session, channelToggle, focusOnMo
     term.open(host);
     // Geist Mono may not be decoded yet — re-measure after it loads (never
     // awaited before open(): mount timing matters, see docs/agent-guide/workspace-layout.md Terminal).
-    refreshWhenFontReady(term, () => fitRef.current?.fit(), () => !mounted);
+    refreshWhenFontReady(
+      term,
+      () => {
+        fitRef.current?.fit();
+      },
+      () => !mounted,
+    );
 
     // Both the app theme itself and the "Theme agent terminals" setting can
     // change while this terminal stays mounted (this effect deliberately
@@ -451,7 +456,7 @@ export function TerminalPane({ api, sessionId, session, channelToggle, focusOnMo
       term.focus();
     }
     term.attachCustomKeyEventHandler((domEvent) => {
-      if (domEvent.type !== "keydown") return true;
+      if (domEvent.type !== "keydown") return !isAppChord(domEvent);
       const key = domEvent.key.toLowerCase();
       // Desktop clipboard copy: the selection lives in xterm, not the DOM, so
       // handle the standard terminal copy chords ourselves. Returning false
@@ -483,22 +488,8 @@ export function TerminalPane({ api, sessionId, session, channelToggle, focusOnMo
           return true;
         }
       }
-      const mod = domEvent.ctrlKey || domEvent.metaKey;
-      if (mod && !domEvent.shiftKey) {
-        const k = key;
-        // Let app-level shortcuts (useWorkspaceKeyboardShortcuts) handle these
-        // instead of forwarding them to the PTY.
-        if (k === "p" || k === "b" || k === "e" || domEvent.key === "\\" || domEvent.key === "/") {
-          return false;
-        }
-      }
-      if (mod && domEvent.shiftKey) {
-        const k = domEvent.key.length === 1 ? domEvent.key.toUpperCase() : domEvent.key;
-        if (k === "F" || k === "P" || k === "Z" || k === "G" || k === "M") {
-          return false;
-        }
-      }
-      return true;
+      // App-level shortcuts (useWorkspaceKeyboardShortcuts) are not forwarded to the PTY.
+      return !isAppChord(domEvent);
     });
 
     // OSC 52: programs like tmux copy-mode / vim yanks ask the terminal to set
@@ -550,7 +541,10 @@ export function TerminalPane({ api, sessionId, session, channelToggle, focusOnMo
       sessionOpened = true;
       sessionOpenedAt = Date.now();
       markSessionAttachPending(activeSessionId);
-      void api.openSession(activeSessionId, term.cols, term.rows);
+      void api.openSession(activeSessionId, term.cols, term.rows).then((sent) => {
+        // Dropped while offline: the next "online" must attach.
+        if (sent === false && mounted) needsOpenRef.current = true;
+      });
     };
 
     // Safety fallback: the ResizeObserver fires for the initial observation
@@ -722,6 +716,7 @@ export function TerminalPane({ api, sessionId, session, channelToggle, focusOnMo
 
     return () => {
       mounted = false;
+      needsOpenRef.current = false;
       window.clearTimeout(openFallbackTimer);
       disposeInputFix?.();
       inputDebug?.dispose();
@@ -779,6 +774,31 @@ export function TerminalPane({ api, sessionId, session, channelToggle, focusOnMo
     }
   }, [terminalLineHeight, activeSessionId, api, mountTerminal]);
 
+  // A changed column class: fit() recomputes cols/rows and sends the resize.
+  useEffect(() => {
+    if (!termRef.current || !hostRef.current) return;
+    try {
+      fitRef.current?.fit();
+    } catch {
+      /* ignore */
+    }
+  }, [centeredColumn, mountTerminal]);
+
+  // Explicit focus signal (M11): panes no longer remount on a tab switch, so focus-on-mount is not enough.
+  useEffect(() => {
+    if (!sessionId) return undefined;
+    let raf = 0;
+    const off = onFocusPane((key) => {
+      if (isTouch || (key !== `agent:${sessionId}` && key !== `terminal:${sessionId}`)) return;
+      // Next frame: the pane may only become visible with this same update.
+      raf = requestAnimationFrame(() => termRef.current?.focus());
+    });
+    return () => {
+      off();
+      cancelAnimationFrame(raf);
+    };
+  }, [sessionId, isTouch]);
+
   useEffect(() => {
     // Re-attach on reconnect ONLY — not on the initial connect. The big
     // terminal-init effect above already calls openSession when mountTerminal
@@ -787,18 +807,20 @@ export function TerminalPane({ api, sessionId, session, channelToggle, focusOnMo
     // two handleSessionOpen calls = a tmux-attach race that on browser
     // refresh leaves a stale TmuxOutputStream still emitting chunks
     // alongside the live one (visible as double-echoed keystrokes).
+    // The exception is `needsOpenRef`: that first openSession was never sent.
     let prev = api.getConnectionState();
     let everOnline = prev === "online";
     return api.subscribeConnection((s) => {
       if (
         s === "online" &&
         prev !== "online" &&
-        everOnline &&
+        (everOnline || needsOpenRef.current) &&
         activeSessionId &&
         termRef.current &&
         mountTerminal &&
         !paneReleasedRef.current
       ) {
+        needsOpenRef.current = false;
         termRef.current.reset();
         markSessionAttachPending(activeSessionId);
         void api.openSession(activeSessionId, termRef.current.cols, termRef.current.rows);
@@ -809,8 +831,6 @@ export function TerminalPane({ api, sessionId, session, channelToggle, focusOnMo
   }, [api, activeSessionId, mountTerminal, markSessionAttachPending]);
 
   useEffect(() => {
-    setResumePending(false);
-    setResumeError(null);
     setSelectOpen(false);
     setSelectText("");
   }, [activeSessionId]);
@@ -827,42 +847,16 @@ export function TerminalPane({ api, sessionId, session, channelToggle, focusOnMo
   }
   if (reattachRef) reattachRef.current = reattach;
 
-  async function resume() {
-    if (!activeSessionId || resumePending) return;
-    setResumePending(true);
-    setResumeError(null);
-    try {
-      await api.resumeSession(activeSessionId);
-      reattach();
-    } catch (err) {
-      // 404: the daemon already deleted this exited terminal (its tab is going
-      // away via `session:deleted`). Anything else is a real failure.
-      if (!(err instanceof ApiError && err.status === 404)) {
-        setResumeError(apiErrorText(err, "Couldn't resume the session."));
-      }
-    } finally {
-      setResumePending(false);
-    }
-  }
-
   // Same live-map-with-record-fallback resolution as `lifecycleState` above —
   // they must agree, or the banner and the mount condition can disagree about
   // whether the pane is dead.
   const state = lifecycleState;
-  // `done` gets the same banner as `exited`: the daemon has killed the pane in
-  // both cases and Resume is the same one-click recovery. Without this a
-  // done session would render a frozen, dead terminal with no way back — the
-  // daemon sends no exit frame when it kills the pane under an attached
-  // client, so this store state is the ONLY signal the pane gets.
+  // `done` gets the same strip as `exited`: the daemon has killed the pane in
+  // both cases and one click brings it back. Without this a done session would
+  // render a frozen, dead terminal with no way back — the daemon sends no exit
+  // frame when it kills the pane under an attached client, so this store state
+  // is the ONLY signal the pane gets.
   const showBanner = state === "done" || state === "exited" || sessionState === "exited";
-  // `done` is checked before the local `sessionState`, which the dying pty can
-  // push to "exited" — the deliberate state must win over the side effect.
-  const bannerMsg =
-    state === "done"
-      ? "Session marked done."
-      : session?.stateReason
-        ? `Session exited. (${exitReasonText(session.stateReason)})`
-        : "Session exited.";
 
   // Offline overlay (Phase 4.4): shown whenever the WS isn't online, as long as
   // there is a live session to attach to and the pane hasn't been released /
@@ -870,47 +864,20 @@ export function TerminalPane({ api, sessionId, session, channelToggle, focusOnMo
   // — a daemon crash or disconnect must show the offline overlay rather than frozen content.
   const showOfflineOverlay = mountTerminal && !showBanner;
 
-  // A Resume failure belongs to the banner it was shown in: once the banner
-  // goes away (the session came back some other way) a later exit must not
-  // re-show the stale error.
-  useEffect(() => {
-    if (!showBanner) setResumeError(null);
-  }, [showBanner]);
-
   return (
-    <div className="terminal-pane-root">
-      {showBanner ? (
-        <>
-          <div className="terminal-resume-banner">
-            <span className="terminal-resume-banner__msg error-text">{bannerMsg}</span>
-            {/* A sibling, not inside the message: `role="alert"` then announces
-                only the failure text. Wraps onto its own row (CSS `order`). */}
-            {resumeError ? (
-              <span className="terminal-resume-banner__error error-text" role="alert">
-                Resume failed: {resumeError}
-              </span>
-            ) : null}
-            <span className="terminal-resume-banner__action">
-              {resumePending ? (
-                <span className="terminal-resume-busy" role="status" aria-live="polite" aria-label="Resuming session">
-                  <span className="terminal-resume-busy__ring" aria-hidden />
-                  <span className="terminal-resume-busy__label">Resuming…</span>
-                </span>
-              ) : (
-                <button type="button" className="terminal-resume-banner__btn" onClick={() => void resume()}>
-                  Resume
-                </button>
-              )}
-            </span>
-          </div>
-          {/* Exited: render the channel toggle in normal flow BELOW the banner so
-              it no longer overlaps the banner / Resume button. */}
-          {channelToggle ? <div className="terminal-exited-toggle">{channelToggle}</div> : null}
-        </>
-      ) : (
-        // Live: the toggle is the usual top-right overlay (its own absolute CSS).
-        channelToggle
-      )}
+    <div
+      className="terminal-pane-root"
+      // A shell's own menu; Shift+right-click keeps the browser's (copy / paste). Not on touch: long-press fires it.
+      onContextMenu={
+        session?.type === "terminal" && !isTouch
+          ? (e) => {
+              if (e.shiftKey) return;
+              e.preventDefault();
+              setMenuAt({ x: e.clientX, y: e.clientY });
+            }
+          : undefined
+      }
+    >
       {!atBottom && mountTerminal && !showSpawningOverlay ? (
         <button
           type="button"
@@ -939,7 +906,7 @@ export function TerminalPane({ api, sessionId, session, channelToggle, focusOnMo
       <div className="terminal-pane-stack-inner">
         {showSpawningOverlay ? (
           <div className="terminal-spawning-layer">
-            <SpawningPlaceholder reason={spawnReason} />
+            <SpawningPlaceholder reason={spawnReason} harness={harness ? cliDisplayName(harness) : undefined} />
           </div>
         ) : null}
 
@@ -948,6 +915,12 @@ export function TerminalPane({ api, sessionId, session, channelToggle, focusOnMo
         {mountTerminal ? (
           <div
             className="terminal-wrap"
+            // A click in a gutter beside the capped column focuses the terminal.
+            onMouseDown={(e) => {
+              if (e.target !== e.currentTarget) return;
+              e.preventDefault();
+              termRef.current?.focus();
+            }}
             style={{
               flex: 1,
               minHeight: 0,
@@ -955,7 +928,7 @@ export function TerminalPane({ api, sessionId, session, channelToggle, focusOnMo
               pointerEvents: showSpawningOverlay ? "none" : "auto",
             }}
           >
-            <div ref={hostRef} className="terminal-host" />
+            <div ref={hostRef} className={`terminal-host${centeredColumn ? " terminal-host--capped" : ""}`} />
           </div>
         ) : null}
 
@@ -999,6 +972,19 @@ export function TerminalPane({ api, sessionId, session, channelToggle, focusOnMo
           </div>
         ) : null}
       </div>
+      {/* Below the TUI. `done` wins over the dying pty's "exited": the deliberate state is the message. */}
+      {showBanner && activeSessionId ? (
+        <SessionEndBanner
+          api={api}
+          sessionId={activeSessionId}
+          session={session}
+          state={state === "done" ? "done" : "exited"}
+          onResumed={reattach}
+        />
+      ) : null}
+      {menuAt && session?.type === "terminal" ? (
+        <TerminalContextMenu api={api} session={session} at={menuAt} onClose={() => setMenuAt(null)} />
+      ) : null}
     </div>
   );
 }

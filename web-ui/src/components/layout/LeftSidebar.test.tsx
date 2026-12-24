@@ -4,7 +4,7 @@ import { DemoEnvProvider } from "@/context/DemoEnv";
 import { createElement } from "react";
 import { render, screen, waitFor, fireEvent, within, act } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter, useLocation } from "react-router-dom";
+import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import type { ReactNode } from "react";
 import type { DragEndEvent } from "@dnd-kit/core";
@@ -16,54 +16,59 @@ import { useWorkspaceStore } from "@/hooks/useStore";
 import { useServerStore } from "@/hooks/useServerStore";
 import { useServerSync, __resetForDemo } from "@/hooks/useServerSync";
 import { useGlobalDraftStore } from "@/store/globalDraftStore";
+import { useSpacesStore } from "@/store/spacesStore";
+import { useVibesStore } from "@/store/vibesStore";
+import { dismissToast, getToast } from "@/lib/toast";
+import { AppDndProvider } from "@/components/dnd/AppDndProvider";
+import { findDropHandler, type DragSource } from "@/components/dnd/types";
 
 /**
- * Capture the LAST `DndContext`'s `onDragStart`/`onDragEnd` LeftSidebar hands
- * to dnd-kit (same non-stubbing approach as TabsStrip.test.tsx — the real
- * component still renders). With no pinned worktrees/sessions and no direct
- * sessions in the `proj-a` fixture, the worktree list under `proj-a` is the
- * only `DndContext` rendered, so "last" is unambiguous here.
+ * The app's drag context lives in `AppDndProvider`; the click-guard tests capture its `onDragStart`/`onDragEnd`.
+ * Reorder tests read the sidebar's lists from the DOM and hand a drop to the registered handler (`dndPairs`).
  */
-let capturedOnDragStart: (() => void) | null = null;
-let capturedOnDragEnd: ((e: DragEndEvent) => void) | null = null;
-/**
- * Pinned-order-sync: with a pinned item AND a regular (unpinned) worktree
- * both present, more than one `DndContext` renders, so the single
- * "last one wins" capture above can't isolate the pinned list's handler
- * (it renders first in JSX, not last). Pair each `DndContext`'s `onDragEnd`
- * with its immediate child `SortableContext`'s `items` (the id list) so
- * tests can pick the pair whose `items` match the pinned list.
- */
-let capturedDndPairs: Array<{ onDragEnd: (e: DragEndEvent) => void; items: string[] }> = [];
-let pendingOnDragEnd: ((e: DragEndEvent) => void) | null = null;
+let capturedOnDragStart: ((e: unknown) => void) | null = null;
+let capturedOnDragEnd: ((e: unknown) => void) | null = null;
 vi.mock("@dnd-kit/core", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@dnd-kit/core")>();
   return {
     ...actual,
     DndContext: (props: Parameters<typeof actual.DndContext>[0]) => {
-      capturedOnDragStart = (props.onDragStart as (() => void) | undefined) ?? null;
-      capturedOnDragEnd = props.onDragEnd ?? null;
-      pendingOnDragEnd = props.onDragEnd ?? null;
+      capturedOnDragStart = (props.onDragStart as ((e: unknown) => void) | undefined) ?? null;
+      capturedOnDragEnd = (props.onDragEnd as ((e: unknown) => void) | undefined) ?? null;
       return createElement(actual.DndContext, props);
     },
   };
 });
-vi.mock("@dnd-kit/sortable", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@dnd-kit/sortable")>();
-  return {
-    ...actual,
-    SortableContext: (props: Parameters<typeof actual.SortableContext>[0]) => {
-      if (pendingOnDragEnd) {
-        capturedDndPairs.push({
-          onDragEnd: pendingOnDragEnd,
-          items: (props.items as Array<string | number>).map(String),
-        });
-        pendingOnDragEnd = null;
-      }
-      return createElement(actual.SortableContext, props);
-    },
-  };
-});
+
+const DRAG_START = { active: { id: "x", data: { current: {} } }, activatorEvent: {} };
+
+function sourceId(s: DragSource): string {
+  if (s.kind === "session") return s.sessionId;
+  if (s.kind === "worktree") return s.worktreeId;
+  if (s.kind === "project") return s.projectId;
+  return "";
+}
+
+function dndPairs() {
+  const lists = new Map<string, DragSource[]>();
+  for (const el of document.querySelectorAll<HTMLElement>('[data-sb-list^="sb:"]')) {
+    const list = el.dataset.sbList!;
+    lists.set(list, [...(lists.get(list) ?? []), JSON.parse(el.dataset.sbSource!) as DragSource]);
+  }
+  return [...lists.values()].map((sources) => {
+    const items = sources.map(sourceId);
+    return {
+      items,
+      onDragEnd: ({ active, over }: DragEndEvent) => {
+        const from = items.indexOf(String(active.id));
+        const to = items.indexOf(String(over!.id));
+        const source = sources[from]!;
+        const target = { kind: "row" as const, row: sources[to]!, zone: to < from ? ("before" as const) : ("after" as const) };
+        findDropHandler(source, target)?.onDrop(source, target, { shift: false, alt: false });
+      },
+    };
+  });
+}
 
 /** The wallpaper row reads the daemon catalog; sidebar tests don't mock the
  *  daemon, so pin the shared hook to its pre-load state (the row then renders
@@ -86,8 +91,6 @@ describe("LeftSidebar", () => {
   beforeEach(() => {
     capturedOnDragStart = null;
     capturedOnDragEnd = null;
-    capturedDndPairs = [];
-    pendingOnDragEnd = null;
     localStorage.clear();
     useWorkspaceStore.persist.clearStorage?.();
     useWorkspaceStore.setState({
@@ -100,6 +103,7 @@ describe("LeftSidebar", () => {
       // Keep all worktrees visible by default; these tests assert on worktree
       // rows regardless of the "hide done" product default (now true).
       hideInactiveWorktrees: false,
+      recentHidden: true,
     });
     // Reset central server store between tests. Harness (via useServerSync)
     // will refill it from the mock api on mount.
@@ -208,7 +212,7 @@ describe("LeftSidebar", () => {
     render(
       <MemoryRouter>
         <Harness api={api}>
-          <LeftSidebar api={api} />
+          <AppDndProvider><LeftSidebar api={api} /></AppDndProvider>
         </Harness>
       </MemoryRouter>,
     );
@@ -223,7 +227,7 @@ describe("LeftSidebar", () => {
     document.addEventListener("click", dndSuppressor, true);
     try {
       act(() => {
-        capturedOnDragStart!();
+        capturedOnDragStart!(DRAG_START);
         capturedOnDragEnd!({
           active: { id: "wt-2" },
           over: { id: "wt-1" },
@@ -256,13 +260,13 @@ describe("LeftSidebar", () => {
       render(
         <MemoryRouter>
           <Harness api={api}>
-            <LeftSidebar api={api} />
+            <AppDndProvider><LeftSidebar api={api} /></AppDndProvider>
           </Harness>
         </MemoryRouter>,
       );
       const link = await screen.findByRole("link", { name: /Open worktree wt-2/i });
       act(() => {
-        capturedOnDragStart!();
+        capturedOnDragStart!(DRAG_START);
         capturedOnDragEnd!({
           active: { id: "wt-2" },
           over: { id: "wt-2" },
@@ -979,7 +983,7 @@ describe("LeftSidebar", () => {
     }
 
     function findPinnedPair() {
-      return capturedDndPairs.find(
+      return dndPairs().find(
         (p) => p.items.length === 2 && p.items.includes("wt-1") && p.items.includes("wt-3"),
       );
     }
@@ -1071,7 +1075,7 @@ describe("LeftSidebar", () => {
         .map((n) => n.getAttribute("aria-label") ?? "");
     }
     function findProjectsPair() {
-      return [...capturedDndPairs].reverse().find((p) => p.items.includes("proj-a") && p.items.includes("proj-b"));
+      return [...dndPairs()].reverse().find((p) => p.items.includes("proj-a") && p.items.includes("proj-b"));
     }
 
     it("2.T1a old daemon (no prepend): a new unlisted pin renders FIRST, before the saved order", async () => {
@@ -1150,6 +1154,7 @@ describe("LeftSidebar", () => {
         type: "agent",
         name: "direct-one",
       });
+      await new Promise((r) => setTimeout(r, 2)); // mock ids come from the clock
       const d2 = await localApi.createDirectSession({
         target: "direct",
         projectId: "proj-a",
@@ -1370,22 +1375,22 @@ describe("LeftSidebar", () => {
 
       // No hidden worktrees yet — the item shouldn't be in the project menu.
       await user.click(screen.getAllByRole("button", { name: /Project actions for Proj A/i })[0]!);
-      expect(screen.queryByRole("menuitem", { name: /Archived worktrees/i })).not.toBeInTheDocument();
+      expect(screen.queryByRole("menuitem", { name: /^Archived/i })).not.toBeInTheDocument();
       await user.keyboard("{Escape}");
 
       await localApi.hideWorktree("wt-1");
 
       await user.click(screen.getAllByRole("button", { name: /Project actions for Proj A/i })[0]!);
-      const hiddenItem = await screen.findByRole("menuitem", { name: /Archived worktrees \(1\)/i });
+      const hiddenItem = await screen.findByRole("menuitem", { name: /Archived \(1\)/i });
       await user.click(hiddenItem);
 
-      const dialog = await screen.findByRole("dialog", { name: /Archived worktrees/i });
+      const dialog = await screen.findByRole("dialog", { name: /Archived in/i });
       expect(within(dialog).getByText("wt-1")).toBeInTheDocument();
 
       await user.click(within(dialog).getByRole("button", { name: /unarchive/i }));
 
       await waitFor(() => {
-        expect(within(dialog).getByText("No archived worktrees.")).toBeInTheDocument();
+        expect(within(dialog).getByText("Nothing archived.")).toBeInTheDocument();
       });
       // The worktree is back in the normal sidebar list.
       expect(screen.getByRole("link", { name: /Open worktree wt-1/i })).toBeInTheDocument();
@@ -1648,7 +1653,7 @@ describe("LeftSidebar", () => {
       await screen.findByText("Global Draft 1");
       await screen.findByText("Global Draft 2");
 
-      const pair = capturedDndPairs.find((p) => p.items.includes("global-d1") && p.items.includes("global-d2"));
+      const pair = dndPairs().find((p) => p.items.includes("global-d1") && p.items.includes("global-d2"));
       expect(pair).toBeDefined();
 
       act(() => {
@@ -1718,7 +1723,7 @@ describe("LeftSidebar", () => {
       await screen.findByText("Proj Draft 1");
       await screen.findByText("Proj Draft 2");
 
-      const pair = capturedDndPairs.find((p) => p.items.includes("proj-d1") && p.items.includes("proj-d2"));
+      const pair = dndPairs().find((p) => p.items.includes("proj-d1") && p.items.includes("proj-d2"));
       expect(pair).toBeDefined();
 
       act(() => {
@@ -1773,7 +1778,7 @@ describe("LeftSidebar", () => {
       await screen.findByText("Worktree Draft 1");
 
       // The unified worktree+draft scope lists both worktrees and the draft.
-      const pair = capturedDndPairs.find(
+      const pair = dndPairs().find(
         (p) => p.items.includes("wt-d1") && p.items.includes("wt-1") && p.items.includes("wt-2"),
       );
       expect(pair).toBeDefined();
@@ -1831,7 +1836,7 @@ describe("LeftSidebar", () => {
 
       await screen.findByText("Worktree Draft 1");
 
-      const pair = capturedDndPairs.find(
+      const pair = dndPairs().find(
         (p) => p.items.includes("wt-d1") && p.items.includes("wt-1") && p.items.includes("wt-2"),
       );
       expect(pair).toBeDefined();
@@ -1868,7 +1873,7 @@ describe("LeftSidebar", () => {
           });
         }
       });
-      return capturedDndPairs.filter((p) => p.items.includes("wt-1") && p.items.includes("wt-2")).at(-1)!;
+      return dndPairs().filter((p) => p.items.includes("wt-1") && p.items.includes("wt-2")).at(-1)!;
     }
 
     it("worktree drop with tied sortOrders writes distinct index sortOrders and one setWorktreeOrder call", async () => {
@@ -1932,7 +1937,7 @@ describe("LeftSidebar", () => {
           sessionStates: Object.fromEntries(wt2Sessions.map((s) => [s.id, "done"])),
         });
       });
-      const filtered = capturedDndPairs.filter((p) => p.items.includes("wt-d1")).at(-1)!;
+      const filtered = dndPairs().filter((p) => p.items.includes("wt-d1")).at(-1)!;
       expect(filtered.items).not.toContain("wt-2");
       act(() => {
         filtered.onDragEnd({ active: { id: "wt-d1" }, over: { id: "wt-1" } } as unknown as DragEndEvent);
@@ -1980,7 +1985,7 @@ describe("LeftSidebar", () => {
       await screen.findByText("Global Draft 1");
 
       // The top-level projects scope mixes the global draft with both projects.
-      const pair = capturedDndPairs.find(
+      const pair = dndPairs().find(
         (p) => p.items.includes("global-d1") && p.items.includes("proj-a") && p.items.includes("proj-b"),
       );
       expect(pair).toBeDefined();
@@ -2149,12 +2154,11 @@ describe("LeftSidebar", () => {
       // constraint), so the specific "worktree's only session" 400 that Fix 1
       // introduces cannot be reproduced through THIS file's UI. This test
       // instead verifies the actual code change generically: any
-      // `terminateSession` failure now surfaces to the user via `window.alert`
+      // `terminateSession` failure now surfaces to the user as a toast
       // rather than the previous bare `catch { /* surface errors later */ }`.
       const user = userEvent.setup();
       const localApi = createMockApi();
-      const alertSpy = vi.spyOn(window, "alert").mockImplementation(() => {});
-      vi.spyOn(localApi, "terminateSession").mockRejectedValue(
+            vi.spyOn(localApi, "terminateSession").mockRejectedValue(
         new Error("Cannot delete the main session: no other agent session exists in this worktree to promote to main."),
       );
       try {
@@ -2190,16 +2194,16 @@ describe("LeftSidebar", () => {
         await screen.findByRole("button", { name: /Collapse direct agents/i });
         const trigger = await screen.findByRole("button", { name: /Session actions for sole direct agent/i });
         await user.click(trigger);
-        await user.click(await screen.findByRole("menuitem", { name: /^Terminate$/i }));
-        await user.click(await screen.findByRole("button", { name: /^Terminate$/i }));
+        await user.click(await screen.findByRole("menuitem", { name: /^Terminate agent…$/i }));
+        await user.click(await screen.findByRole("button", { name: /^Terminate agent$/i }));
 
         await waitFor(() => {
-          expect(alertSpy).toHaveBeenCalledWith(
+          expect(getToast()?.text).toEqual(
             expect.stringContaining("no other agent session exists in this worktree"),
           );
         });
       } finally {
-        alertSpy.mockRestore();
+        dismissToast();
       }
     });
   });
@@ -2806,6 +2810,7 @@ describe("LeftSidebar - global Workspaces section", () => {
       lastSessionByWorktree: {},
       diffScopeByWorktree: {},
       hideInactiveWorktrees: false,
+      recentHidden: true,
       workspaceDocs,
     });
     useServerStore.setState({ projects: [], worktrees: [], sessions: [], loaded: false });
@@ -2983,58 +2988,31 @@ describe("LeftSidebar - global Workspaces section", () => {
       expect(screen.getByTestId("location-probe").textContent).toBe("/project/proj-a");
     });
 
-    it("item 4 — sidebar '+' → 'Agent in project dir' opens the same draft-tab path as the workspace '+' button, landing on /project/:pid/:id highlighted in the sidebar", async () => {
+    it("on desktop, sidebar '+' → 'Agent in project folder' opens a direct draft tab, not a dialog", async () => {
       const user = userEvent.setup();
       const localApi = createMockApi();
-      const draftSpy = vi.spyOn(localApi, "createDraftSession").mockResolvedValue({
-        id: "proj-a-draft1",
-        worktreeId: null,
-        projectId: "proj-a",
-        modeId: "mode-1",
-        type: "agent",
-        name: null,
-        isMain: false,
-        state: "drafting",
-        lifecycleState: "drafting",
-        tmuxName: "tm-proj-a-draft1",
-        createdAt: new Date().toISOString(),
-        draftConfig: { entryPoint: "tab", channel: "json" },
-      });
+      const draftSpy = vi.spyOn(localApi, "createDraftSession");
       render(
         <MemoryRouter initialEntries={["/"]}>
           <Harness api={localApi}>
             <LeftSidebar api={localApi} />
           </Harness>
-          <LocationProbe />
         </MemoryRouter>,
       );
       await screen.findByText("Proj A");
 
       await user.click(screen.getByRole("button", { name: "New session in Proj A" }));
-      await user.click(await screen.findByRole("menuitem", { name: "Agent in project dir" }));
+      await user.click(await screen.findByRole("menuitem", { name: "Agent in project folder" }));
 
-      expect(draftSpy).toHaveBeenCalledWith({
-        target: "direct",
-        projectId: "proj-a",
-        type: "agent",
-        draftConfig: { entryPoint: "tab", channel: "json" },
-      });
-      await waitFor(() => {
-        expect(screen.getByTestId("location-probe").textContent).toBe("/project/proj-a/proj-a-draft1");
-      });
-
-      // The new draft tab session shows up in the sidebar's direct list with
-      // the Draft chip, at the SAME /project/:pid/:id path (not /draft/:id).
-      // The row's stretch link has no visible text of its own (same pattern
-      // as every other draft/direct row), so locate it via the row's label.
-      const label = await screen.findByText("New agent…");
-      const row = label.closest(".tree-row")! as HTMLElement;
-      const draftLink = within(row).getByRole("link");
-      expect(draftLink).toHaveAttribute("href", "/project/proj-a/proj-a-draft1");
-      expect(within(row).getByText("Draft")).toBeInTheDocument();
-      expect(row).toHaveAttribute("data-active", "true");
-
-      draftSpy.mockRestore();
+      await waitFor(() =>
+        expect(draftSpy).toHaveBeenCalledWith({
+          target: "direct",
+          projectId: "proj-a",
+          type: "agent",
+          draftConfig: { entryPoint: "tab", channel: "json" },
+        }),
+      );
+      expect(useWorkspaceStore.getState().appDialog).toBeNull();
     });
 
     it("5.T4 — terminating the direct agent currently being viewed navigates to /project/:projectId, not /", async () => {
@@ -3055,8 +3033,8 @@ describe("LeftSidebar - global Workspaces section", () => {
 
         const trigger = await screen.findByRole("button", { name: /Session actions for viewed direct agent/i });
         await user.click(trigger);
-        await user.click(await screen.findByRole("menuitem", { name: /^Terminate$/i }));
-        await user.click(await screen.findByRole("button", { name: /^Terminate$/i }));
+        await user.click(await screen.findByRole("menuitem", { name: /^Terminate agent…$/i }));
+        await user.click(await screen.findByRole("button", { name: /^Terminate agent$/i }));
 
         await waitFor(() => {
           expect(screen.getByTestId("location-probe").textContent).toBe("/project/proj-a");
@@ -3477,7 +3455,7 @@ describe("LeftSidebar - global Workspaces section", () => {
       );
       const link = await screen.findByRole("link", { name: /^Open worktree wt-1$/i });
       const row = link.closest(".tree-row") as HTMLElement;
-      expect(within(row).getByLabelText("status: idle")).toBeInTheDocument();
+      // Idle draws no badge at all.
       expect(within(row).queryByLabelText("status: working")).toBeNull();
     });
 
@@ -3493,7 +3471,7 @@ describe("LeftSidebar - global Workspaces section", () => {
       const link = await screen.findByRole("link", { name: /^Open worktree wt-1$/i });
       const row = link.closest(".tree-row") as HTMLElement;
       const dot = within(row).getByLabelText("status: working: live-agent");
-      expect(dot).toHaveAttribute("title", "working: live-agent");
+      expect(dot.closest(".rg")).toHaveAttribute("title", "working: live-agent");
       expect(row.textContent).not.toContain("old-agent");
     });
 
@@ -3509,7 +3487,7 @@ describe("LeftSidebar - global Workspaces section", () => {
       const link = await screen.findByRole("link", { name: /^Open worktree wt-1$/i });
       const row = link.closest(".tree-row") as HTMLElement;
       const dot = within(row).getByLabelText("status: waiting_for_human");
-      expect(dot).toHaveAttribute("title", "waiting_for_human");
+      expect(dot.closest(".rg")).not.toHaveAttribute("title");
     });
 
     it("renders only the live agent when a worktree has a live agent and a superseded agent", async () => {
@@ -3972,7 +3950,7 @@ describe("LeftSidebar pinned Settings item", () => {
     const summary = "Settings — Doctor: All required checks pass. 1 optional item needs attention.";
     // The status is in the accessible name too, not only the tooltip.
     const link = screen.getByRole("link", { name: summary });
-    expect(link).toHaveAttribute("title", summary);
+    expect(link.getAttribute("title")).toContain(summary);
     expect(link).toHaveAttribute("href", "/settings");
   });
 
@@ -4021,6 +3999,7 @@ describe("LeftSidebar session account badge", () => {
       lastSessionByWorktree: {},
       diffScopeByWorktree: {},
       hideInactiveWorktrees: false,
+      recentHidden: true,
     });
     useServerStore.setState({ projects: [], worktrees: [], sessions: [], loaded: false, accounts: [], accountsLoaded: false });
   });
@@ -4126,9 +4105,265 @@ describe("LeftSidebar session account badge", () => {
   it("leaves the status dot class unchanged when the badge appears", async () => {
     renderSidebar();
     await waitFor(() => expect(firstSessionRow() && useServerStore.getState().accountsLoaded).toBeTruthy());
-    const dot = () => firstSessionRow()!.querySelector(".status-spinner, .status-dot")!.className;
+    const dot = () => firstSessionRow()!.querySelector(".rg")!.className;
     const before = dot();
     act(() => useServerStore.getState().applySessionUpdated("sess-main", { accountId: "acc_1a2b3c4d" }));
     expect(dot()).toBe(before);
+  });
+});
+
+describe("LeftSidebar — focusMode, Home brand, Vibes dropdown & session reveal", () => {
+  const api = createMockApi();
+
+  beforeEach(() => {
+    localStorage.clear();
+    useWorkspaceStore.setState({
+      activeProjectId: "proj-a",
+      activeWorktreeId: "wt-1",
+      activeSessionId: "sess-main",
+      sidebarFocusProjectId: null,
+      mobileSidebarOpen: false,
+      hideInactiveWorktrees: false,
+      recentHidden: true,
+    });
+    useServerStore.setState({ projects: [], worktrees: [], sessions: [], loaded: false });
+    useSpacesStore.setState({ spaces: [] });
+    useVibesStore.setState({ vibes: [] });
+  });
+
+  it("renders Home label inside .left-sidebar__brand in home mode and keeps Home mode on /spaces/:id or /vibes", async () => {
+    useSpacesStore.setState({
+      spaces: [
+        {
+          id: "sp-1",
+          name: "Space One",
+          icon: "layers",
+          members: [],
+          rev: 1,
+          needsYou: 0,
+          createdAt: "2026-01-01T00:00:00Z",
+          updatedAt: "2026-01-01T00:00:00Z",
+        },
+      ],
+    });
+    render(
+      <MemoryRouter initialEntries={["/spaces/sp-1"]}>
+        <Harness api={api}>
+          <LeftSidebar api={api} />
+        </Harness>
+      </MemoryRouter>,
+    );
+    await screen.findByText("Proj A");
+    const brand = document.querySelector(".left-sidebar__brand")!;
+    expect(brand).toBeTruthy();
+    expect(within(brand as HTMLElement).getByText("Home")).toHaveClass("sb-crumb__home");
+    expect(brand.querySelector(".left-sidebar__brand-inner")).toBeTruthy();
+  });
+
+  it("focuses a space or vibes via rail tile, falls back to Home if focused space is deleted, and goHome clears focusMode", async () => {
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter initialEntries={["/"]}>
+        <Harness api={api}>
+          <LeftSidebar api={api} />
+        </Harness>
+      </MemoryRouter>,
+    );
+    await screen.findByText("Proj A");
+
+    act(() => {
+      useSpacesStore.setState({
+        spaces: [
+          {
+            id: "sp-1",
+            name: "Space One",
+            icon: "layers",
+            members: [],
+            rev: 1,
+            needsYou: 0,
+            createdAt: "2026-01-01T00:00:00Z",
+            updatedAt: "2026-01-01T00:00:00Z",
+          },
+        ],
+      });
+      useVibesStore.setState({
+        vibes: [
+          {
+            id: "v-1",
+            name: "Nova",
+            dir: "/tmp/nova",
+            createdAt: "2026-01-01T00:00:00Z",
+            updatedAt: "2026-01-01T00:00:00Z",
+          } as never,
+        ],
+      });
+    });
+
+    // Click Space tile in compact rail -> enters space focus mode
+    await user.click(screen.getByRole("button", { name: /Space One, space/i }));
+    expect(document.querySelector(".sb-crumb__cur")?.textContent).toBe("Space One");
+
+    // Deleting the focused space falls back to Home mode
+    act(() => useSpacesStore.setState({ spaces: [] }));
+    expect(document.querySelector(".left-sidebar__brand")).toBeTruthy();
+
+    // Click Vibe tile in compact rail -> enters vibes focus mode
+    await user.click(screen.getByRole("link", { name: /Nova, Vibe/i }));
+    expect(document.querySelector(".sb-crumb__cur")?.textContent).toBe("Vibes");
+
+    // Clicking Home crumb returns to Home mode
+    await user.click(within(document.querySelector(".sb-crumb") as HTMLElement).getByRole("link", { name: "Home" }));
+    expect(document.querySelector(".left-sidebar__brand")).toBeTruthy();
+  });
+
+  it("toggles inline Vibes dropdown in Home mode and renders ChatRow elbow guides and Vibe row toggle", async () => {
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter initialEntries={["/vibes/v-1"]}>
+        <Harness api={api}>
+          <LeftSidebar api={api} />
+        </Harness>
+      </MemoryRouter>,
+    );
+    await screen.findByText("Proj A");
+
+    // Add vibe and two vibe chats after initial load
+    act(() => {
+      useVibesStore.setState({
+        vibes: [
+          {
+            id: "v-1",
+            name: "Nova",
+            dir: "/tmp/nova",
+            createdAt: "2026-01-01T00:00:00Z",
+            updatedAt: "2026-01-01T00:00:00Z",
+          } as never,
+        ],
+      });
+      useServerStore.setState((s) => ({
+        ...s,
+        sessions: [
+          ...s.sessions,
+          {
+            id: "vc-1",
+            vibeId: "v-1",
+            worktreeId: null,
+            projectId: null,
+            modeId: null,
+            type: "agent",
+            isMain: false,
+            name: "Chat 1",
+            state: "idle",
+            lifecycleState: "idle",
+            tmuxName: "vc-1",
+            createdAt: new Date(0).toISOString(),
+          },
+          {
+            id: "vc-2",
+            vibeId: "v-1",
+            worktreeId: null,
+            projectId: null,
+            modeId: null,
+            type: "agent",
+            isMain: false,
+            name: "Chat 2",
+            state: "idle",
+            lifecycleState: "idle",
+            tmuxName: "vc-2",
+            createdAt: new Date(1000).toISOString(),
+          },
+        ],
+      }));
+    });
+
+    // The heading's + asks for the New Vibe dialog
+    await user.click(screen.getByRole("button", { name: "New Vibe" }));
+    expect(useWorkspaceStore.getState().appDialog).toEqual({ kind: "new-vibe" });
+    act(() => useWorkspaceStore.getState().setAppDialog(null));
+
+    // Expand inline Vibes dropdown
+    await user.click(screen.getByRole("button", { name: /Expand Vibes/i }));
+    const chat1 = await screen.findByRole("link", { name: /Open chat Chat 1/i });
+    const chat2 = screen.getByRole("link", { name: /Open chat Chat 2/i });
+    expect(chat1.parentElement?.querySelector(".sb-guides .sb-guide--elbow")).toBeTruthy();
+    expect(chat1.parentElement?.querySelector(".sb-guide--last")).toBeNull();
+    expect(chat2.parentElement?.querySelector(".sb-guides .sb-guide--elbow.sb-guide--last")).toBeTruthy();
+
+    // Clicking the Vibe row when already on /vibes/v-1 toggles it closed without navigating
+    await user.click(screen.getByRole("link", { name: /Open Vibe Nova/i }));
+    expect(screen.getByRole("button", { name: /Hide Nova's chats|Show Nova's chats/i })).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("auto-expands project and worktree when an active session route is opened and scrolls it into view", async () => {
+    Element.prototype.scrollIntoView = vi.fn();
+    (Element.prototype.scrollIntoView as ReturnType<typeof vi.fn>).mockClear();
+    render(
+      <MemoryRouter initialEntries={["/worktree/wt-1/sess-main"]}>
+        <Harness api={api}>
+          <LeftSidebar api={api} />
+        </Harness>
+      </MemoryRouter>,
+    );
+    await screen.findByRole("link", { name: /Open session main/i });
+    await waitFor(() => {
+      expect(Element.prototype.scrollIntoView).toHaveBeenCalledWith({ block: "nearest" });
+    });
+  });
+
+  it("scrolls to a selection made elsewhere, but not to one tapped in the list or on a session update", async () => {
+    const scroll = vi.fn();
+    Element.prototype.scrollIntoView = scroll;
+    let go: (to: string) => void = () => {};
+    function Outside() {
+      go = useNavigate();
+      return null;
+    }
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter initialEntries={["/"]}>
+        <Harness api={api}>
+          <Outside />
+          <LeftSidebar api={api} />
+        </Harness>
+      </MemoryRouter>,
+    );
+    await screen.findByText("Proj A");
+    act(() => go("/worktree/wt-1/sess-main"));
+    await waitFor(() => expect(scroll).toHaveBeenCalled());
+    const row = await screen.findByRole("link", { name: /Open session main/i });
+    const frames = () => act(() => new Promise<void>((done) => {
+      let left = 6;
+      const next = () => (left-- > 0 ? requestAnimationFrame(next) : done());
+      next();
+    }));
+    await frames();
+
+    scroll.mockClear();
+    act(() => useServerStore.setState((s) => ({ sessions: s.sessions.map((x) => ({ ...x })) })));
+    await frames();
+    expect(scroll).not.toHaveBeenCalled();
+
+    act(() => go("/"));
+    await frames();
+    scroll.mockClear();
+    await user.click(row);
+    await frames();
+    expect(document.querySelector('[data-active="true"]')).toBeTruthy();
+    expect(scroll).not.toHaveBeenCalled();
+
+    // Tree rows open from their own key handler, with no click event.
+    // Moved on in time, so the click above no longer counts.
+    const realNow = performance.now.bind(performance);
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => realNow() + 5000);
+    act(() => go("/"));
+    await frames();
+    scroll.mockClear();
+    const treeRow = document.querySelector<HTMLElement>('[data-nav-row][role="treeitem"]')!;
+    treeRow.focus();
+    await user.keyboard("{Enter}");
+    await frames();
+    expect(document.querySelector('[data-active="true"]')).toBeTruthy();
+    expect(scroll).not.toHaveBeenCalled();
+    clock.mockRestore();
   });
 });

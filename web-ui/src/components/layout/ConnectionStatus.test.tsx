@@ -4,21 +4,24 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { ConnectionStatus } from "./ConnectionStatus";
 import { api } from "@/api";
 import type { ConnectionState } from "@/api";
+import { useWorkspaceStore } from "@/hooks/useStore";
 
 describe("ConnectionStatus (Phase 3.T1)", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
   });
 
-  it("renders null when state is online", () => {
+  it("renders only a dot naming the machine when online", () => {
     vi.spyOn(api, "getConnectionState").mockReturnValue("online");
     vi.spyOn(api, "subscribeConnection").mockImplementation((handler) => {
       handler("online");
       return () => {};
     });
 
+    useWorkspaceStore.setState({ machine: { name: "Mac mini" } as never });
     const { container } = render(<ConnectionStatus />);
-    expect(container.firstChild).toBeNull();
+    expect(screen.getByTitle("Connected to the daemon on Mac mini")).toBeInTheDocument();
+    expect(container.querySelector(".conn-pill")).toBeNull();
   });
 
   it("renders Reconnecting… when state drops to offline after being online", () => {
@@ -38,6 +41,12 @@ describe("ConnectionStatus (Phase 3.T1)", () => {
     });
     expect(screen.getByRole("status")).toHaveTextContent("Reconnecting…");
     expect(screen.queryByRole("button", { name: /retry/i })).toBeNull();
+
+    // A retry dialing must not flip the label back to "Connecting…"
+    act(() => {
+      currentHandler?.("connecting");
+    });
+    expect(screen.getByRole("status")).toHaveTextContent("Reconnecting…");
   });
 
   it("3.T1: renders Disconnected label + Retry button when state is disconnected, and clicking Retry calls api.retryConnection", async () => {

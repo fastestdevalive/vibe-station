@@ -6,10 +6,10 @@ import type { ApiInstance } from "@/api";
 import { usePortalRoot } from "@/context/DemoEnv";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { MOBILE_QUERY } from "@/hooks/useIsMobile";
-import { StatusDot } from "@/components/layout/StatusDot";
-import { SessionModeIcon } from "@/components/agent/SessionModeIcon";
+import { StatusBadge } from "@/components/layout/StatusBadge";
+import { SessionHarnessIcon } from "@/components/agent/SessionHarnessIcon";
 import { sessionLabel } from "@/lib/sessionLabel";
-import { sessionStatus } from "@/lib/worktreeStatus";
+import { useSessionStatus } from "@/lib/statusBadge";
 import { statusWord } from "./SubagentItem";
 
 export interface SubagentSheetProps {
@@ -37,6 +37,7 @@ export function SubagentSheet({ relation, target, state, rect, api, onOpen, onDe
   const [asking, setAsking] = useState(false);
   const panelRef = useRef<HTMLDivElement>(null);
   const label = sessionLabel(target);
+  const { status, pr } = useSessionStatus(target);
   const isParent = relation === "parent";
 
   // Focus the first action on open; Cancel when the question replaces the rows (the safe answer).
@@ -60,7 +61,7 @@ export function SubagentSheet({ relation, target, state, rect, api, onOpen, onDe
 
   const place = sheet
     ? undefined
-    : { position: "fixed" as const, left: Math.max(8, rect.left), bottom: Math.max(8, window.innerHeight - rect.top + 4) };
+    : { position: "fixed" as const, left: Math.max(8, rect.left), top: rect.bottom + 4 };
 
   return createPortal(
     <div className="chat-subagent-sheet__backdrop" data-sheet={sheet ? "true" : "false"} onPointerDown={onClose}>
@@ -91,8 +92,9 @@ export function SubagentSheet({ relation, target, state, rect, api, onOpen, onDe
         ) : (
           <>
             <div className="chat-subagent-sheet__head">
-              {target.type === "agent" ? <StatusDot status={sessionStatus(state)} pr={null} /> : null}
-              <SessionModeIcon session={target} api={api} />
+              <StatusBadge status={target.type === "agent" ? status : "none"} pr={pr} size={14} surface="menu">
+                <SessionHarnessIcon session={target} size={14} />
+              </StatusBadge>
               <b className="chat-subagent-sheet__name">{label}</b>
               {target.type === "agent" ? <span className="chat-subagent-sheet__status">{statusWord(state)}</span> : null}
             </div>
