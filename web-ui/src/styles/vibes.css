@@ -12,6 +12,8 @@
 .vibe-avatar__initial { font-weight: var(--font-weight-semibold); line-height: 1; }
 /* A character is its own shape: no disc behind it. */
 .vibe-avatar--bot { background: none; box-shadow: none; }
+/* Not `--bg-active`: some themes make that bright, and it is also the selected row's own colour. */
+.vibe-avatar--disc { background: color-mix(in srgb, var(--fg-primary) 9%, var(--bg-primary)); }
 .vibe-bot { flex: none; overflow: visible; }
 .vibe-bot__eye { fill: var(--vibe-eye); stroke: var(--vibe-ink); stroke-width: 1.6; }
 .vibe-bot__pupil { fill: var(--vibe-ink); }
