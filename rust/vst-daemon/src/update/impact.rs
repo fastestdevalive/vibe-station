@@ -47,6 +47,14 @@ pub async fn compute_impact(
         }
     }
 
+    for vibe in store.get_all_vibes().await {
+        for session in vibe.chats {
+            if let Some(item) = evaluate_session(&session, registry) {
+                items.push(item);
+            }
+        }
+    }
+
     items
 }
 
@@ -98,7 +106,7 @@ mod tests {
         SessionRecord {
             id: id.to_string(),
             worktree_id: None,
-            project_id: "p1".to_string(),
+            home: vst_types::HomeId::Project("p1".to_string()),
             is_main: true,
             sort_order: 0.0,
             r#type: SessionType::Agent,
@@ -132,6 +140,10 @@ mod tests {
             last_line: None,
             last_tool: None,
             carry_over: None,
+            dir: String::new(),
+            cli: None,
+            last_turn_ended_at: None,
+            last_viewed_at: None,
         }
     }
 

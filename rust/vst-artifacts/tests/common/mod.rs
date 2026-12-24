@@ -116,7 +116,7 @@ impl Env {
 
     pub fn ctx(&self, session: &str) -> WriteContext {
         WriteContext {
-            project_id: "prj-1".into(),
+            home: vst_types::HomeId::Project("prj-1".into()),
             worktree_id: Some("wt-1".into()),
             session_id: session.into(),
             cwd: self.root.clone(),

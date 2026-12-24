@@ -9,6 +9,7 @@
 
 use std::path::PathBuf;
 
+use vst_store::transcript::NativeSkipSpan;
 use vst_types::NormalizedEvent;
 
 /// Inputs to one import pass.
@@ -62,6 +63,32 @@ pub trait NativeHistoryImporter: Send + Sync {
     /// existing transcript rows when the correspondence can be established.
     fn seal_with_transcript(&self) -> Option<SealNativeHistory> {
         None
+    }
+
+    /// Whether, after a failed import, the json→tty seal must first retry it and
+    /// seal nothing if it fails again. Default `false`: seal regardless.
+    fn retry_failed_import_before_seal(&self) -> bool {
+        false
+    }
+
+    /// "Now" in this importer's cursor coordinate, without reading the store.
+    /// Marks where Rich Chat starts and stops writing while a retry is owed.
+    fn position_now(&self) -> Option<String> {
+        None
+    }
+
+    /// A transcript row's `ts` in the same coordinate as [`Self::position_now`].
+    fn position_of(&self, _ts: &str) -> Option<String> {
+        None
+    }
+
+    /// [`Self::read_history`] for an owed retry, leaving out what Rich Chat wrote.
+    fn read_history_skipping(
+        &self,
+        req: &NativeImportRequest,
+        _skip: &[NativeSkipSpan],
+    ) -> Option<NativeHistoryChange> {
+        self.read_history(req)
     }
 
     /// The native cursor sealing the watermark at the CURRENT end of the store,

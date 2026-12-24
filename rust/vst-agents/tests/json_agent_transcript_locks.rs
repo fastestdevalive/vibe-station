@@ -51,7 +51,7 @@ fn live_session(home: &std::path::Path) -> (JsonAgentSession, std::path::PathBuf
         vst_store::StoreHandle::open(home.join("vibe-station.db")).expect("open store");
     let (tx, _rx) = tokio::sync::broadcast::channel(64);
     let mut session = common::make_session(SESSION_ID);
-    session.project_id = PROJECT_ID.into();
+    session.home = vst_types::HomeId::Project(PROJECT_ID.into());
     let project = common::make_project(PROJECT_ID);
 
     // The session derives its own data dir from `Paths::default()`, i.e.
@@ -60,7 +60,7 @@ fn live_session(home: &std::path::Path) -> (JsonAgentSession, std::path::PathBuf
         .direct_session_data_dir(PROJECT_ID, SESSION_ID);
 
     let s = JsonAgentSession::new(JsonAgentSessionOptions {
-        project,
+        home: vst_types::SessionHome::Project(project),
         worktree: None,
         session,
         plugin: Arc::new(vst_agents::claude::create_claude_plugin()),

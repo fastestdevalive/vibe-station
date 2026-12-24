@@ -54,6 +54,7 @@ fn test_env() -> (tempfile::TempDir, StoreHandle, WorktreeRoutes) {
         tmux,
         4000,
         Arc::new(vst_scm::Multi::with_providers(Vec::new())),
+        Default::default(),
     );
     (dir, store, routes)
 }
@@ -96,7 +97,7 @@ fn make_sample_project(project_id: &str, wt_id: &str, wt_path: &Path) -> Project
     let session = SessionRecord {
         id: "sess-1".into(),
         worktree_id: Some(wt_id.into()),
-        project_id: project_id.into(),
+        home: vst_types::HomeId::Project(project_id.into()),
         is_main: true,
         sort_order: 1.0,
         r#type: SessionType::Agent,
@@ -130,6 +131,10 @@ fn make_sample_project(project_id: &str, wt_id: &str, wt_path: &Path) -> Project
         last_activity_at: None,
         last_line: None,
         last_tool: None,
+        dir: String::new(),
+        cli: None,
+        last_turn_ended_at: None,
+        last_viewed_at: None,
     };
 
     let wt = WorktreeRecord {
@@ -165,6 +170,9 @@ fn make_sample_project(project_id: &str, wt_id: &str, wt_path: &Path) -> Project
         next_worktree_num: Some(1),
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     }
 }
 
@@ -258,7 +266,10 @@ async fn test_create_worktree_validation_and_errors() {
     let err = routes
         .create_worktree(CreateWorktreeBody {
             project_id: "".into(),
-            mode_id: "mode-1".into(),
+            mode_id: Some("mode-1".into()),
+            cli: None,
+            dir: None,
+            model: None,
             branch: None,
             base_branch: None,
             prompt: None,
@@ -269,6 +280,7 @@ async fn test_create_worktree_validation_and_errors() {
             skip_auto_turn: None,
             account_id: None,
             permission_choice: None,
+            space_id: None,
         })
         .await
         .unwrap_err();
@@ -278,7 +290,10 @@ async fn test_create_worktree_validation_and_errors() {
     let err = routes
         .create_worktree(CreateWorktreeBody {
             project_id: "proj-1".into(),
-            mode_id: "".into(),
+            mode_id: Some("".into()),
+            cli: None,
+            dir: None,
+            model: None,
             branch: None,
             base_branch: None,
             prompt: None,
@@ -289,6 +304,7 @@ async fn test_create_worktree_validation_and_errors() {
             skip_auto_turn: None,
             account_id: None,
             permission_choice: None,
+            space_id: None,
         })
         .await
         .unwrap_err();
@@ -298,7 +314,10 @@ async fn test_create_worktree_validation_and_errors() {
     let err = routes
         .create_worktree(CreateWorktreeBody {
             project_id: "proj-1".into(),
-            mode_id: "non-existent-mode".into(),
+            mode_id: Some("non-existent-mode".into()),
+            cli: None,
+            dir: None,
+            model: None,
             branch: None,
             base_branch: None,
             prompt: None,
@@ -309,6 +328,7 @@ async fn test_create_worktree_validation_and_errors() {
             skip_auto_turn: None,
             account_id: None,
             permission_choice: None,
+            space_id: None,
         })
         .await
         .unwrap_err();
@@ -322,7 +342,10 @@ async fn test_create_worktree_validation_and_errors() {
     let err = routes
         .create_worktree(CreateWorktreeBody {
             project_id: "missing-proj".into(),
-            mode_id: "mode-valid".into(),
+            mode_id: Some("mode-valid".into()),
+            cli: None,
+            dir: None,
+            model: None,
             branch: None,
             base_branch: None,
             prompt: None,
@@ -333,6 +356,7 @@ async fn test_create_worktree_validation_and_errors() {
             skip_auto_turn: None,
             account_id: None,
             permission_choice: None,
+            space_id: None,
         })
         .await
         .unwrap_err();
@@ -353,13 +377,19 @@ async fn test_create_worktree_validation_and_errors() {
         next_worktree_num: Some(1),
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     };
     store.add_project(non_git_proj).await.unwrap();
 
     let err = routes
         .create_worktree(CreateWorktreeBody {
             project_id: "proj-nongit".into(),
-            mode_id: "mode-valid".into(),
+            mode_id: Some("mode-valid".into()),
+            cli: None,
+            dir: None,
+            model: None,
             branch: None,
             base_branch: None,
             prompt: None,
@@ -370,6 +400,7 @@ async fn test_create_worktree_validation_and_errors() {
             skip_auto_turn: None,
             account_id: None,
             permission_choice: None,
+            space_id: None,
         })
         .await
         .unwrap_err();
@@ -404,6 +435,9 @@ async fn test_create_worktree_success_and_events() {
         next_worktree_num: Some(1),
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     };
     store.add_project(proj).await.unwrap();
 
@@ -414,7 +448,10 @@ async fn test_create_worktree_success_and_events() {
     let res = routes
         .create_worktree(CreateWorktreeBody {
             project_id: "proj-real-git".into(),
-            mode_id: "test-mode".into(),
+            mode_id: Some("test-mode".into()),
+            cli: None,
+            dir: None,
+            model: None,
             branch: None,
             base_branch: Some("main".into()),
             prompt: Some("Fix Issue With User Login".into()),
@@ -425,6 +462,7 @@ async fn test_create_worktree_success_and_events() {
             skip_auto_turn: Some(true),
             account_id: None,
             permission_choice: None,
+            space_id: None,
         })
         .await
         .unwrap();
@@ -474,7 +512,10 @@ async fn test_create_worktree_success_and_events() {
     let res2 = routes
         .create_worktree(CreateWorktreeBody {
             project_id: "proj-real-git".into(),
-            mode_id: "test-mode".into(),
+            mode_id: Some("test-mode".into()),
+            cli: None,
+            dir: None,
+            model: None,
             branch: Some("feat/custom-branch".into()),
             base_branch: None,
             prompt: None,
@@ -485,6 +526,7 @@ async fn test_create_worktree_success_and_events() {
             skip_auto_turn: Some(true),
             account_id: None,
             permission_choice: None,
+            space_id: None,
         })
         .await
         .unwrap();
@@ -519,6 +561,9 @@ fn real_git_project(git_repo_dir: &Path) -> ProjectRecord {
         next_worktree_num: Some(1),
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     }
 }
 
@@ -542,7 +587,10 @@ async fn create_worktree_agy_mode_defaults_main_channel_to_tmux() {
     let res = routes
         .create_worktree(CreateWorktreeBody {
             project_id: "proj-real-git".into(),
-            mode_id: "agy-mode".into(),
+            mode_id: Some("agy-mode".into()),
+            cli: None,
+            dir: None,
+            model: None,
             branch: None,
             base_branch: Some("main".into()),
             prompt: Some("task".into()),
@@ -553,6 +601,7 @@ async fn create_worktree_agy_mode_defaults_main_channel_to_tmux() {
             skip_auto_turn: Some(true),
             account_id: None,
             permission_choice: None,
+            space_id: None,
         })
         .await
         .unwrap();
@@ -584,7 +633,10 @@ async fn create_worktree_cursor_mode_defaults_main_channel_to_json() {
     let res = routes
         .create_worktree(CreateWorktreeBody {
             project_id: "proj-real-git".into(),
-            mode_id: "cursor-mode".into(),
+            mode_id: Some("cursor-mode".into()),
+            cli: None,
+            dir: None,
+            model: None,
             branch: None,
             base_branch: Some("main".into()),
             prompt: Some("task".into()),
@@ -595,6 +647,7 @@ async fn create_worktree_cursor_mode_defaults_main_channel_to_json() {
             skip_auto_turn: Some(true),
             account_id: None,
             permission_choice: None,
+            space_id: None,
         })
         .await
         .unwrap();
@@ -618,7 +671,10 @@ async fn create_worktree_invalid_mode_still_returns_validation() {
     let err = routes
         .create_worktree(CreateWorktreeBody {
             project_id: "proj-1".into(),
-            mode_id: "does-not-exist".into(),
+            mode_id: Some("does-not-exist".into()),
+            cli: None,
+            dir: None,
+            model: None,
             branch: None,
             base_branch: None,
             prompt: None,
@@ -629,6 +685,7 @@ async fn create_worktree_invalid_mode_still_returns_validation() {
             skip_auto_turn: None,
             account_id: None,
             permission_choice: None,
+            space_id: None,
         })
         .await
         .unwrap_err();
@@ -661,7 +718,10 @@ async fn create_worktree_use_tmux_false_without_channel_yields_pty() {
     let res = routes
         .create_worktree(CreateWorktreeBody {
             project_id: "proj-real-git".into(),
-            mode_id: "claude-mode".into(),
+            mode_id: Some("claude-mode".into()),
+            cli: None,
+            dir: None,
+            model: None,
             branch: None,
             base_branch: Some("main".into()),
             prompt: Some("task".into()),
@@ -672,6 +732,7 @@ async fn create_worktree_use_tmux_false_without_channel_yields_pty() {
             skip_auto_turn: Some(true),
             account_id: None,
             permission_choice: None,
+            space_id: None,
         })
         .await
         .unwrap();
@@ -713,13 +774,19 @@ async fn test_create_worktree_self_heals_is_git() {
         next_worktree_num: Some(1),
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     };
     store.add_project(proj).await.unwrap();
 
     let res = routes
         .create_worktree(CreateWorktreeBody {
             project_id: "proj-self-heal".into(),
-            mode_id: "test-mode".into(),
+            mode_id: Some("test-mode".into()),
+            cli: None,
+            dir: None,
+            model: None,
             branch: Some("feat/self-heal".into()),
             base_branch: Some("main".into()),
             prompt: None,
@@ -730,6 +797,7 @@ async fn test_create_worktree_self_heals_is_git() {
             skip_auto_turn: Some(true),
             account_id: None,
             permission_choice: None,
+            space_id: None,
         })
         .await
         .unwrap();
@@ -789,13 +857,19 @@ async fn test_create_worktree_self_heal_refreshes_default_branch() {
         next_worktree_num: Some(1),
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     };
     store.add_project(proj).await.unwrap();
 
     routes
         .create_worktree(CreateWorktreeBody {
             project_id: "proj-branch-refresh".into(),
-            mode_id: "test-mode".into(),
+            mode_id: Some("test-mode".into()),
+            cli: None,
+            dir: None,
+            model: None,
             branch: Some("feat/refresh".into()),
             base_branch: Some("trunk".into()),
             prompt: None,
@@ -806,6 +880,7 @@ async fn test_create_worktree_self_heal_refreshes_default_branch() {
             skip_auto_turn: Some(true),
             account_id: None,
             permission_choice: None,
+            space_id: None,
         })
         .await
         .unwrap();
@@ -915,6 +990,7 @@ async fn test_worktree_patch_lsp_enabled() {
         tmux,
         4000,
         Arc::new(vst_scm::Multi::with_providers(Vec::new())),
+        Default::default(),
     );
 
     let wt_dir = tempdir().unwrap();
@@ -1107,13 +1183,19 @@ async fn test_git_surface_routes_on_real_repo() {
         next_worktree_num: Some(1),
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     };
     store.add_project(proj).await.unwrap();
 
     let wt = routes
         .create_worktree(CreateWorktreeBody {
             project_id: "proj-git".into(),
-            mode_id: "test-mode".into(),
+            mode_id: Some("test-mode".into()),
+            cli: None,
+            dir: None,
+            model: None,
             branch: Some("feat/git-test".into()),
             base_branch: Some("main".into()),
             prompt: None,
@@ -1124,6 +1206,7 @@ async fn test_git_surface_routes_on_real_repo() {
             skip_auto_turn: Some(true),
             account_id: None,
             permission_choice: None,
+            space_id: None,
         })
         .await
         .unwrap();
@@ -1195,13 +1278,19 @@ async fn diff_refuses_traversal_and_hides_root() {
         next_worktree_num: Some(1),
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     };
     store.add_project(proj).await.unwrap();
 
     let wt = routes
         .create_worktree(CreateWorktreeBody {
             project_id: "proj-git".into(),
-            mode_id: "test-mode".into(),
+            mode_id: Some("test-mode".into()),
+            cli: None,
+            dir: None,
+            model: None,
             branch: Some("feat/git-test".into()),
             base_branch: Some("main".into()),
             prompt: None,
@@ -1212,6 +1301,7 @@ async fn diff_refuses_traversal_and_hides_root() {
             skip_auto_turn: Some(true),
             account_id: None,
             permission_choice: None,
+            space_id: None,
         })
         .await
         .unwrap();
@@ -1299,13 +1389,19 @@ async fn test_submodule_commit_scope_routes_and_validation() {
         next_worktree_num: Some(1),
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     };
     store.add_project(proj).await.unwrap();
 
     let wt = routes
         .create_worktree(CreateWorktreeBody {
             project_id: "proj-git".into(),
-            mode_id: "test-mode".into(),
+            mode_id: Some("test-mode".into()),
+            cli: None,
+            dir: None,
+            model: None,
             branch: Some("feat/sub".into()),
             base_branch: Some("main".into()),
             prompt: None,
@@ -1316,6 +1412,7 @@ async fn test_submodule_commit_scope_routes_and_validation() {
             skip_auto_turn: Some(true),
             account_id: None,
             permission_choice: None,
+            space_id: None,
         })
         .await
         .unwrap();
@@ -1532,12 +1629,18 @@ async fn test_submodule_base_pin_missing_is_reported() {
         next_worktree_num: Some(1),
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     };
     store.add_project(proj).await.unwrap();
     let wt = routes
         .create_worktree(CreateWorktreeBody {
             project_id: "proj-git".into(),
-            mode_id: "test-mode".into(),
+            mode_id: Some("test-mode".into()),
+            cli: None,
+            dir: None,
+            model: None,
             branch: Some("feat/missing".into()),
             base_branch: Some("main".into()),
             prompt: None,
@@ -1548,6 +1651,7 @@ async fn test_submodule_base_pin_missing_is_reported() {
             skip_auto_turn: Some(true),
             account_id: None,
             permission_choice: None,
+            space_id: None,
         })
         .await
         .unwrap();
@@ -1628,13 +1732,19 @@ async fn test_uninitialized_submodule_commits_422() {
         next_worktree_num: Some(1),
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     };
     store.add_project(proj).await.unwrap();
 
     let wt = routes
         .create_worktree(CreateWorktreeBody {
             project_id: "proj-git".into(),
-            mode_id: "test-mode".into(),
+            mode_id: Some("test-mode".into()),
+            cli: None,
+            dir: None,
+            model: None,
             branch: Some("feat/sub-uninit".into()),
             base_branch: Some("main".into()),
             prompt: None,
@@ -1645,6 +1755,7 @@ async fn test_uninitialized_submodule_commits_422() {
             skip_auto_turn: Some(true),
             account_id: None,
             permission_choice: None,
+            space_id: None,
         })
         .await
         .unwrap();
@@ -2502,7 +2613,11 @@ fn order_draft(
     s.lifecycle.state = state;
     s.draft_config = entry.map(|entry_point| vst_types::domain::DraftConfig {
         entry_point,
+        vibe_id: None,
         mode_id: None,
+        cli: None,
+        dir: None,
+        model: None,
         channel: None,
         channel_explicit: None,
         account_id: None,
@@ -2513,6 +2628,7 @@ fn order_draft(
         existing_worktree_id: None,
         use_worktree: None,
         permission_choice: None,
+        space_id: None,
     });
     s
 }
@@ -2667,7 +2783,10 @@ async fn create_worktree_lands_on_top_of_the_list() {
     let res = routes
         .create_worktree(CreateWorktreeBody {
             project_id: "proj-real-git".into(),
-            mode_id: "test-mode".into(),
+            mode_id: Some("test-mode".into()),
+            cli: None,
+            dir: None,
+            model: None,
             branch: None,
             base_branch: Some("main".into()),
             prompt: Some("task".into()),
@@ -2678,6 +2797,7 @@ async fn create_worktree_lands_on_top_of_the_list() {
             skip_auto_turn: Some(true),
             account_id: None,
             permission_choice: None,
+            space_id: None,
         })
         .await
         .unwrap();
@@ -2721,6 +2841,7 @@ fn ofb(path: &str, replaces: Option<&str>, all: bool) -> OpenFilesBody {
         path: path.into(),
         replaces: replaces.map(String::from),
         all,
+        client_id: None,
     }
 }
 
@@ -2898,13 +3019,19 @@ async fn commits_request_never_fetches_origin() {
             next_worktree_num: Some(1),
             lsp_enabled: None,
             open_files: vec![],
+            icon: None,
+            icon_placeholder: None,
+            pinned_at: None,
         })
         .await
         .unwrap();
     let wt = routes
         .create_worktree(CreateWorktreeBody {
             project_id: "proj-no-fetch".into(),
-            mode_id: "test-mode".into(),
+            mode_id: Some("test-mode".into()),
+            cli: None,
+            dir: None,
+            model: None,
             branch: Some("feat/no-fetch".into()),
             base_branch: Some("main".into()),
             prompt: None,
@@ -2915,6 +3042,7 @@ async fn commits_request_never_fetches_origin() {
             skip_auto_turn: Some(true),
             account_id: None,
             permission_choice: None,
+            space_id: None,
         })
         .await
         .unwrap();
@@ -2945,6 +3073,7 @@ fn env_with_events() -> (
         vst_proc::test_support::isolated_tmux(),
         4000,
         Arc::new(vst_scm::Multi::with_providers(Vec::new())),
+        Default::default(),
     );
     (dir, store, routes, rx)
 }
@@ -3235,7 +3364,10 @@ async fn base_default_compares_against_the_default_branch() {
     let wt = routes
         .create_worktree(CreateWorktreeBody {
             project_id: "proj-stacked".into(),
-            mode_id: "test-mode".into(),
+            mode_id: Some("test-mode".into()),
+            cli: None,
+            dir: None,
+            model: None,
             branch: Some("feat/stacked".into()),
             base_branch: Some("feature-a".into()),
             prompt: None,
@@ -3246,6 +3378,7 @@ async fn base_default_compares_against_the_default_branch() {
             skip_auto_turn: Some(true),
             account_id: None,
             permission_choice: None,
+            space_id: None,
         })
         .await
         .unwrap();
@@ -3536,4 +3669,68 @@ async fn resolve_link_invalid() {
     let gone = e.root.join("missing_root");
     let res = resolve_link_in_root(&gone, "a.md", None, &e.home).await;
     assert_eq!(res, Err(ResolveLinkError::RootMissing));
+}
+
+/// A delete must tear down the sessions it removes, not the ones it first read:
+/// a session can appear (or change channel) in between.
+#[tokio::test]
+async fn delete_worktree_tears_down_a_session_added_after_it_started() {
+    let (_dir, store, routes) = test_env();
+    let wt_dir = tempdir().unwrap();
+    store
+        .add_project(make_sample_project("proj-1", "wt-1", wt_dir.path()))
+        .await
+        .unwrap();
+    let late = vst_proc::pty::spawn_child(vst_proc::pty::SpawnChildOptions {
+        command: "/bin/cat".into(),
+        args: vec![],
+        cwd: wt_dir.path().to_path_buf(),
+        env: Default::default(),
+        cols: 80,
+        rows: 24,
+        session_id: "late".into(),
+        home: vst_types::HomeId::Project("proj-1".into()),
+        worktree_id: Some("wt-1".into()),
+    })
+    .unwrap();
+    routes
+        .live
+        .direct_ptys
+        .write()
+        .unwrap()
+        .insert("late".into(), late.clone());
+
+    // Another writer holds the project lock, so the delete reads the old rows
+    // and then waits; only then does that writer add the session.
+    let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let writer_store = store.clone();
+    let writer = std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(writer_store.mutate_project("proj-1", move |p| {
+                locked_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+                let mut session = p.worktrees[0].sessions[0].clone();
+                session.id = "late".into();
+                session.use_tmux = false;
+                p.worktrees[0].sessions.push(session);
+                Ok(p.clone())
+            }))
+            .unwrap();
+    });
+    locked_rx.recv().unwrap();
+
+    let (deleted, ()) = tokio::join!(routes.delete_worktree("wt-1", false), async {
+        for _ in 0..50 {
+            tokio::task::yield_now().await;
+        }
+        release_tx.send(()).unwrap();
+    });
+    deleted.unwrap();
+    writer.join().unwrap();
+
+    assert!(!late.is_running());
+    assert!(!routes.live.direct_ptys.read().unwrap().contains_key("late"));
 }

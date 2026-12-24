@@ -228,7 +228,7 @@ async fn harness_with(
     let s = get_or_create_json_agent_session(
         &registry,
         JsonAgentSessionOptions {
-            project,
+            home: vst_types::SessionHome::Project(project),
             worktree: None,
             session,
             plugin,
@@ -836,7 +836,7 @@ async fn demote_stale_refuses_a_live_task_hold() {
     let ts2 = "2026-01-02T00:00:00.000Z";
     h.store
         .update_session_lifecycle(
-            "p1",
+            &vst_types::HomeId::Project("p1".into()),
             SID,
             SessionLifecycle {
                 state: LifecycleState::WaitingForHuman,

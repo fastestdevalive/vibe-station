@@ -2,7 +2,7 @@
 //!
 //! Posts to `POST /worktrees`. Mirrors `cli/src/commands/worktree/create.ts`.
 
-use vst_types::domain::Channel;
+use vst_types::domain::{Channel, CliId};
 use vst_types::rest::worktrees::CreateWorktreeBody;
 
 use crate::client::{daemon_post, DaemonResult};
@@ -17,7 +17,9 @@ use vst_types::rest::shared::Worktree;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct WorktreeCreateOptions {
     pub project_id: String,
-    pub mode: String,
+    pub mode: Option<String>,
+    pub cli: Option<String>,
+    pub model: Option<String>,
     pub name: Option<String>,
     pub base: Option<String>,
     pub branch: Option<String>,
@@ -37,13 +39,34 @@ pub fn parse_worktree_create_options(args: &[String]) -> Result<WorktreeCreateOp
     while let Some(arg) = iter.next() {
         match arg.as_str() {
             "--mode" => {
-                opts.mode = iter
-                    .next()
-                    .cloned()
-                    .ok_or_else(|| "--mode requires an argument".to_string())?;
+                opts.mode = Some(
+                    iter.next()
+                        .cloned()
+                        .ok_or_else(|| "--mode requires an argument".to_string())?,
+                );
             }
             s if s.starts_with("--mode=") => {
-                opts.mode = s.trim_start_matches("--mode=").to_string();
+                opts.mode = Some(s.trim_start_matches("--mode=").to_string());
+            }
+            "--cli" => {
+                opts.cli = Some(
+                    iter.next()
+                        .cloned()
+                        .ok_or_else(|| "--cli requires an argument".to_string())?,
+                );
+            }
+            s if s.starts_with("--cli=") => {
+                opts.cli = Some(s.trim_start_matches("--cli=").to_string());
+            }
+            "--model" => {
+                opts.model = Some(
+                    iter.next()
+                        .cloned()
+                        .ok_or_else(|| "--model requires an argument".to_string())?,
+                );
+            }
+            s if s.starts_with("--model=") => {
+                opts.model = Some(s.trim_start_matches("--model=").to_string());
             }
             "--name" => {
                 opts.name = iter.next().cloned();
@@ -121,8 +144,10 @@ pub fn parse_worktree_create_options(args: &[String]) -> Result<WorktreeCreateOp
     }
     opts.project_id = positional[0].clone();
 
-    if opts.mode.is_empty() {
-        return Err("--mode is required".to_string());
+    if opts.mode.as_deref().map_or(true, |s| s.trim().is_empty())
+        && opts.cli.as_deref().map_or(true, |s| s.trim().is_empty())
+    {
+        return Err("--mode or --cli is required".to_string());
     }
 
     Ok(opts)
@@ -163,9 +188,20 @@ pub async fn run_worktree_create(opts: WorktreeCreateOptions) -> Result<(), (Str
         get_vst_session()
     };
 
+    let cli = match opts.cli.as_deref() {
+        None => None,
+        Some(raw) => Some(
+            raw.parse::<CliId>()
+                .map_err(|_| (format!("Unknown --cli value: '{raw}'"), 1))?,
+        ),
+    };
+
     let body = CreateWorktreeBody {
         project_id: opts.project_id,
         mode_id: opts.mode,
+        cli,
+        dir: None,
+        model: opts.model,
         branch: opts.branch,
         base_branch: opts.base,
         prompt,
@@ -176,6 +212,7 @@ pub async fn run_worktree_create(opts: WorktreeCreateOptions) -> Result<(), (Str
         skip_auto_turn: None,
         account_id: None,
         permission_choice,
+        space_id: None,
     };
 
     let result = daemon_post::<Worktree, _>("/worktrees", Some(&body))

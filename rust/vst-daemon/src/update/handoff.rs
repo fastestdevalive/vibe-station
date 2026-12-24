@@ -277,6 +277,26 @@ mod tests {
         assert_eq!(d.port, 9);
         assert!(d.auth.revoked_token_ids.is_empty());
         assert_eq!(d.auth.sessions[0].device_name, None);
+        assert_eq!(d.auth.sessions[0].client, None);
+        assert_eq!(d.auth.sessions[0].label, None);
+        assert!(!d.auth.sessions[0].client_explicit);
+    }
+
+    #[test]
+    fn handoff_with_unknown_client_kind_consumes() {
+        // A newer writer (then a rollback) may name a client kind we lack.
+        let dir = tempdir().unwrap();
+        let mut auth = serde_json::to_value(sample_auth()).unwrap();
+        auth["sessions"] = serde_json::json!([{
+            "token_id": "x", "scope": "browser", "issued_at": 1, "epoch": 12345,
+            "client": { "kind": "watch_app", "appVersion": "9" }
+        }]);
+        let auth: HandoffAuth = serde_json::from_value(auth).unwrap();
+        let nonce = write(dir.path(), &auth, 9, "boot-1").unwrap();
+        let d = consume(dir.path(), &nonce).expect("unknown client kind must consume");
+        let client = d.auth.sessions[0].client.as_ref().unwrap();
+        assert_eq!(client.kind, vst_types::ClientKind::Unknown);
+        assert_eq!(client.app_version.as_deref(), Some("9"));
     }
 
     #[test]

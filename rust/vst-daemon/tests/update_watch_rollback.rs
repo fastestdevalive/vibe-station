@@ -167,6 +167,7 @@ async fn test_watcher_exits_cleanly_on_healthy_boot_e22() {
                     port: 0,
                     uptime: 1,
                     boot_id: (*b).clone(),
+                    machine_id: String::new(),
                 })
             }),
         )
@@ -357,6 +358,7 @@ async fn test_hung_old_daemon_is_not_rolled_back_d12() {
                 port: 0,
                 uptime: 1,
                 boot_id: "old-boot-id".into(),
+                machine_id: String::new(),
             })
         }),
     );

@@ -65,7 +65,7 @@ fn agent_session(id: &str) -> SessionRecord {
     SessionRecord {
         id: id.into(),
         worktree_id: Some("wt-1".into()),
-        project_id: "p-1".into(),
+        home: vst_types::HomeId::Project("p-1".into()),
         is_main: true,
         sort_order: 1.0,
         r#type: SessionType::Agent,
@@ -99,6 +99,10 @@ fn agent_session(id: &str) -> SessionRecord {
         last_activity_at: None,
         last_line: None,
         last_tool: None,
+        dir: String::new(),
+        cli: None,
+        last_turn_ended_at: None,
+        last_viewed_at: None,
     }
 }
 
@@ -136,6 +140,9 @@ async fn seed_agent_session(store: &StoreHandle, checkout: &std::path::Path, ses
         next_worktree_num: Some(2),
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     };
     store.add_project(project).await.unwrap();
 }

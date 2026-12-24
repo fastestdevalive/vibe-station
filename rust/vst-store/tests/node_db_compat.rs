@@ -77,41 +77,61 @@ fn rust_open_of_node_db_is_a_schema_noop() {
     );
     let expected = expected.replace(
         "handoffCarryOver TEXT)",
-        "handoffCarryOver TEXT, accountId TEXT, prProvider TEXT)",
+        "handoffCarryOver TEXT, accountId TEXT, prProvider TEXT, dir TEXT NOT NULL DEFAULT '', cli TEXT, lastTurnEndedAt TEXT, lastViewedAt TEXT)",
     );
 
     // ...and one additive TABLE, `draft_texts` (draft-text-sync), which sorts
-    // first in the name-ordered dump.
+    // first in the name-ordered dump, followed by `folders`.
     let expected = format!(
-        "CREATE TABLE draft_texts (\n      scope     TEXT PRIMARY KEY,\n      text      TEXT NOT NULL,\n      revision  INTEGER NOT NULL,\n      updatedAt TEXT NOT NULL,\n      clientId  TEXT\n    );\n{expected}"
+        "CREATE TABLE draft_texts (\n      scope     TEXT PRIMARY KEY,\n      text      TEXT NOT NULL,\n      revision  INTEGER NOT NULL,\n      updatedAt TEXT NOT NULL,\n      clientId  TEXT\n    );\nCREATE TABLE folders (\n      baseKind  TEXT NOT NULL,\n      baseId    TEXT NOT NULL,\n      dir       TEXT NOT NULL,\n      hiddenAt  TEXT,\n      pinnedAt  TEXT,\n      sortOrder REAL,\n      PRIMARY KEY (baseKind, baseId, dir)\n    );\n{expected}"
     );
 
-    // ...and `shared_prefs` (chat-ui-polish), which sorts between `sessions`
-    // and `tunnel_state`.
+    // ...and `shared_prefs` (chat-ui-polish), `spaces`, and `space_members`,
+    // which sort between `sessions` and `tunnel_state`.
     let expected = expected.replace(
         "CREATE TABLE tunnel_state (",
-        "CREATE TABLE shared_prefs (\n      key       TEXT PRIMARY KEY,\n      value     TEXT NOT NULL,\n      revision  INTEGER NOT NULL,\n      updatedAt TEXT NOT NULL,\n      clientId  TEXT\n    );\nCREATE TABLE tunnel_state (",
+        "CREATE TABLE shared_prefs (\n      key       TEXT PRIMARY KEY,\n      value     TEXT NOT NULL,\n      revision  INTEGER NOT NULL,\n      updatedAt TEXT NOT NULL,\n      clientId  TEXT\n    );\nCREATE TABLE space_members (\n      id        TEXT PRIMARY KEY,\n      spaceId   TEXT NOT NULL,\n      kind      TEXT NOT NULL,\n      sessionId TEXT,\n      baseKind  TEXT,\n      baseId    TEXT,\n      dir       TEXT,\n      position  REAL NOT NULL,\n      addedAt   TEXT NOT NULL,\n      direct    INTEGER NOT NULL DEFAULT 1\n    );\nCREATE TABLE spaces (\n      id        TEXT PRIMARY KEY,\n      name      TEXT NOT NULL,\n      icon      TEXT,\n      pinnedAt  TEXT,\n      rev       INTEGER NOT NULL,\n      importKey TEXT UNIQUE,\n      createdAt TEXT NOT NULL,\n      updatedAt TEXT NOT NULL\n    );\nCREATE TABLE tunnel_state (",
     );
 
-    // ...and the one deliberate rebuild (agent self-naming): the Node-era
-    // `nameSource` CHECK is widened to accept 'agent'. SQLite cannot alter a
-    // CHECK in place, so the table is rebuilt and renamed, and the stored DDL
-    // then names it with SQLite's quoted `"sessions"`.
+    // ...and `layouts`, `vibes`, and new indexes (`idx_sessions_vibeId`, `idx_space_members_spaceId`).
+    let expected = expected
+        .replace(
+            "CREATE INDEX idx_sessions_projectId ON sessions(projectId);\nCREATE INDEX idx_sessions_worktreeId ON sessions(worktreeId);",
+            "CREATE INDEX idx_sessions_projectId ON sessions(projectId);\nCREATE INDEX idx_sessions_vibeId ON sessions(vibeId);\nCREATE INDEX idx_sessions_worktreeId ON sessions(worktreeId);\nCREATE INDEX idx_space_members_spaceId ON space_members(spaceId);",
+        )
+        .replace(
+            "CREATE TABLE manifest_migrations (",
+            "CREATE TABLE layouts (\n      baseKind  TEXT NOT NULL CHECK (baseKind IN ('space','project','worktree','vibe')),\n      baseId    TEXT NOT NULL,\n      dir       TEXT NOT NULL DEFAULT '',\n      rev       INTEGER NOT NULL,\n      json      TEXT NOT NULL,\n      updatedAt TEXT,\n      PRIMARY KEY (baseKind, baseId, dir)\n    );\nCREATE TABLE manifest_migrations (",
+        )
+        .replace(
+            "CREATE TABLE worktrees (",
+            "CREATE TABLE vibes (\n      id             TEXT PRIMARY KEY,\n      name           TEXT NOT NULL,\n      icon           TEXT NOT NULL,\n      folder         TEXT NOT NULL,\n      defaultCli     TEXT NOT NULL,\n      defaultModeId  TEXT,\n      defaultModel   TEXT,\n      pinnedAt       TEXT,\n      createdAt      TEXT NOT NULL,\n      lastActivityAt TEXT\n    );\nCREATE TABLE worktrees (",
+        );
+
+    // ...and the deliberate rebuilds on `sessions`:
+    // 1. `nameSource` CHECK widened to accept 'agent'.
+    // 2. `projectId` made nullable + `vibeId` + one-home CHECK.
     let expected = expected
         .replace(
             "nameSource IN ('auto','user')",
             "nameSource IN ('auto','user','agent')",
         )
+        .replace(
+            "worktreeId TEXT REFERENCES worktrees(id) ON DELETE CASCADE,\n      projectId TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,",
+            "worktreeId TEXT REFERENCES worktrees(id) ON DELETE CASCADE,\n      projectId TEXT REFERENCES projects(id) ON DELETE CASCADE, vibeId TEXT CHECK ((projectId IS NULL) <> (vibeId IS NULL)),",
+        )
         .replace("CREATE TABLE sessions (", "CREATE TABLE \"sessions\" (");
 
-    // ...and `worktrees.nameSource` (separate worktree self-naming), appended
-    // last via `add_column_if_missing`. Anchored on `branchIsPlaceholder` so
-    // the `projects` table's identical `lspEnabled INTEGER, openFiles TEXT)`
-    // tail is not matched.
-    let expected = expected.replace(
-        "branchIsPlaceholder INTEGER NOT NULL DEFAULT 0\n    , lspEnabled INTEGER, openFiles TEXT)",
-        "branchIsPlaceholder INTEGER NOT NULL DEFAULT 0\n    , lspEnabled INTEGER, openFiles TEXT, nameSource TEXT)",
-    );
+    // ...and `projects` icon/pin columns, and `worktrees.nameSource`.
+    let expected = expected
+        .replace(
+            "nextWorktreeNum INTEGER NOT NULL DEFAULT 1\n    , lspEnabled INTEGER, openFiles TEXT)",
+            "nextWorktreeNum INTEGER NOT NULL DEFAULT 1\n    , lspEnabled INTEGER, openFiles TEXT, icon TEXT, iconPlaceholder TEXT, pinnedAt TEXT)",
+        )
+        .replace(
+            "branchIsPlaceholder INTEGER NOT NULL DEFAULT 0\n    , lspEnabled INTEGER, openFiles TEXT)",
+            "branchIsPlaceholder INTEGER NOT NULL DEFAULT 0\n    , lspEnabled INTEGER, openFiles TEXT, nameSource TEXT)",
+        );
     let conn = Connection::open(&copy).unwrap();
     // The migration runner's open pass must be a no-op for the Node schema
     // apart from those additive columns/table: no error, no other drift.
@@ -210,7 +230,7 @@ fn store_reads_back_data_written_by_node_daemon() {
         .expect("the terminal session must be present");
     assert_eq!(terminal.name.as_deref(), Some("Terminal 1"));
     assert_eq!(terminal.worktree_id.as_deref(), Some("mr-1"));
-    assert_eq!(terminal.project_id, "my-repo");
+    assert_eq!(terminal.home, vst_types::HomeId::Project("my-repo".into()));
 
     let main = wt
         .sessions

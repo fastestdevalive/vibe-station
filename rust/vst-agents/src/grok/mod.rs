@@ -135,10 +135,11 @@ impl AgentPlugin for GrokPlugin {
     fn get_restore_command(&self, args: RestoreArgs<'_>) -> AsyncResult<Option<Vec<String>>> {
         let agent_chat_id = args.session.agent_chat_id.clone();
         let paths = Paths::default();
-        let prompt_path = match args.session.worktree_id.as_deref() {
-            Some(w) => paths.system_prompt_path(&args.project.id, w, &args.session.id),
-            None => paths.direct_system_prompt_path(&args.project.id, &args.session.id),
-        };
+        let prompt_path = paths.home_system_prompt_path(
+            &args.session.home,
+            args.session.worktree_id.as_deref(),
+            &args.session.id,
+        );
         let initial_id = terminal::initial_chat_id(&args.session.id);
         let permission = args.permission;
         Box::pin(async move {

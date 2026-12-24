@@ -9,8 +9,10 @@
 //!
 //! Bodies are never logged — `scope` and byte length only (R8). Scopes:
 //! `global-new`, a session id (live, or a global drafting session),
-//! `schedule:<session id>` (the Terminal agent's schedule box), and
-//! `review-picker:<worktree|project>:<id>`.
+//! `schedule:<session id>` (the Terminal agent's schedule box),
+//! `review-picker:<worktree|project>:<id>`, `vibe:<vibe id>` and
+//! `vibe:<vibe id>:<draft id>` (a Vibe's "New chat" draft, or one of its draft
+//! tabs), and `subagent:<parent session id>` (a "New subagent" draft).
 
 use vst_store::draft_texts::{DraftTextRow, PutOutcome};
 use vst_store::StoreHandle;
@@ -26,6 +28,9 @@ pub const GLOBAL_NEW_SCOPE: &str = "global-new";
 /// Scope grammar `^[A-Za-z0-9._:-]{1,160}$`; every accepted char is ASCII, so
 /// the byte length is the character count.
 const MAX_SCOPE_BYTES: usize = 160;
+
+/// Cap for the client-chosen draft-tab id in `vibe:<vibe id>:<draft id>`.
+const MAX_DRAFT_ID_BYTES: usize = 64;
 
 /// A page-load `crypto.randomUUID()` fits comfortably; the contract is 1..=64.
 const MAX_CLIENT_ID_BYTES: usize = 64;
@@ -119,18 +124,23 @@ impl DraftTextHandle {
         }
     }
 
-    /// Delete a session's rows when the session goes away (`SessionDeleted`):
-    /// both the session-id scope and its Terminal schedule scope
-    /// (`schedule:<session id>`). `Lagged` is ignored: the next boot's gated
-    /// sweep catches strays.
-    pub fn spawn_session_deleted_subscriber(&self) -> tokio::task::JoinHandle<()> {
+    /// Delete the rows of what is being deleted. `SessionDeleted`: the
+    /// session-id scope, its Terminal schedule scope (`schedule:<id>`) and the
+    /// draft of a new subagent of it (`subagent:<id>`). `VibeDeleted`: every
+    /// `vibe:<id>` draft. `Lagged` is ignored: the next boot's gated sweep
+    /// catches strays.
+    pub fn spawn_deletion_subscriber(&self) -> tokio::task::JoinHandle<()> {
         let store = self.store.clone();
         let mut rx = self.broadcaster.subscribe();
         tokio::spawn(async move {
             loop {
                 match rx.recv().await {
                     Ok(ServerEvent::SessionDeleted { session_id }) => {
-                        for scope in [session_id.clone(), format!("schedule:{session_id}")] {
+                        for scope in [
+                            session_id.clone(),
+                            format!("schedule:{session_id}"),
+                            format!("subagent:{session_id}"),
+                        ] {
                             match store.delete_draft_text(&scope).await {
                                 Ok(true) => {
                                     tracing::debug!(scope = %scope, "draft text row removed with its session");
@@ -140,6 +150,17 @@ impl DraftTextHandle {
                                     "[vst] draft text delete for a deleted session failed: {e}"
                                 ),
                             }
+                        }
+                    }
+                    Ok(ServerEvent::VibeDeleted { vibe_id }) => {
+                        match store.delete_vibe_draft_texts(&vibe_id).await {
+                            Ok(0) => {}
+                            Ok(removed) => {
+                                tracing::debug!(vibe = %vibe_id, removed, "draft text rows removed with their vibe");
+                            }
+                            Err(e) => tracing::warn!(
+                                "[vst] draft text delete for a deleted vibe failed: {e}"
+                            ),
                         }
                     }
                     Ok(_) => {}
@@ -153,15 +174,23 @@ impl DraftTextHandle {
 
 /// Whether `scope` names something that exists right now. `global-new` is
 /// always valid; a session id may be a live session or a global drafting
-/// session; `schedule:<session id>` names an existing session; picker scopes
-/// name a worktree/project. Anything else is `NotFound` here and is swept at
-/// boot.
+/// session; `schedule:<session id>` and `subagent:<session id>` name an existing
+/// session; picker scopes name a worktree/project; `vibe:` scopes name a Vibe
+/// (the draft id is the client's own, so it is not checked). Anything else is
+/// `NotFound` here and is swept at boot.
 async fn scope_exists(store: &StoreHandle, scope: &str) -> bool {
     if scope == GLOBAL_NEW_SCOPE {
         return true;
     }
-    if let Some(id) = scope.strip_prefix("schedule:") {
+    if let Some(id) = scope
+        .strip_prefix("schedule:")
+        .or_else(|| scope.strip_prefix("subagent:"))
+    {
         return store.session_exists(id).await;
+    }
+    if let Some(rest) = scope.strip_prefix("vibe:") {
+        let id = rest.split_once(':').map_or(rest, |(id, _)| id);
+        return store.vibe_exists(id).await;
     }
     if let Some(rest) = scope.strip_prefix("review-picker:") {
         if let Some(id) = rest.strip_prefix("worktree:") {
@@ -175,8 +204,28 @@ async fn scope_exists(store: &StoreHandle, scope: &str) -> bool {
     store.session_exists(scope).await || store.get_global_draft(scope).await.is_some()
 }
 
-/// `^[A-Za-z0-9._:-]{1,160}$`.
+/// `^[A-Za-z0-9._:-]{1,160}$`, and the stricter `vibe:` / `subagent:` forms.
 fn valid_scope_shape(scope: &str) -> bool {
+    if let Some(rest) = scope.strip_prefix("vibe:") {
+        let valid_draft_id = |d: &str| {
+            !d.is_empty()
+                && d.len() <= MAX_DRAFT_ID_BYTES
+                && d.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        };
+        let (id, draft_id) = match rest.split_once(':') {
+            Some((id, draft_id)) => (id, Some(draft_id)),
+            None => (rest, None),
+        };
+        if id.is_empty() || draft_id.is_some_and(|d| !valid_draft_id(d)) {
+            return false;
+        }
+    }
+    if let Some(id) = scope.strip_prefix("subagent:") {
+        if id.is_empty() || id.contains(':') {
+            return false;
+        }
+    }
     !scope.is_empty()
         && scope.len() <= MAX_SCOPE_BYTES
         && scope

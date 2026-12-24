@@ -16,7 +16,7 @@ fn session(id: &str, is_direct: bool) -> SessionRecord {
         } else {
             Some(format!("w-{id}"))
         },
-        project_id: "proj-1".to_string(),
+        home: vst_types::HomeId::Project("proj-1".to_string()),
         is_main: false,
         sort_order: 0.0,
         r#type: SessionType::Agent,
@@ -50,6 +50,10 @@ fn session(id: &str, is_direct: bool) -> SessionRecord {
         last_activity_at: None,
         last_line: None,
         last_tool: None,
+        dir: String::new(),
+        cli: None,
+        last_turn_ended_at: None,
+        last_viewed_at: None,
     }
 }
 
@@ -89,6 +93,9 @@ fn project(
         next_worktree_num: None,
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     }
 }
 
@@ -99,7 +106,7 @@ async fn resolves_a_worktree_session() {
     let result = find_session_record(&store, "proj-1-w1-m").await;
     assert!(result.is_some());
     let (proj, sess) = result.unwrap();
-    assert_eq!(proj.id, "proj-1");
+    assert_eq!(proj.id(), "proj-1");
     assert_eq!(sess.id, "proj-1-w1-m");
 }
 
@@ -110,7 +117,7 @@ async fn resolves_a_direct_agent_session_regression() {
     let result = find_session_record(&store, "proj-1-d1").await;
     assert!(result.is_some());
     let (proj, sess) = result.unwrap();
-    assert_eq!(proj.id, "proj-1");
+    assert_eq!(proj.id(), "proj-1");
     assert_eq!(sess.id, "proj-1-d1");
 }
 

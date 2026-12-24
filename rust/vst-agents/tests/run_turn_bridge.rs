@@ -71,8 +71,9 @@ fn ctx_with_spec(spec: AcpLaunchSpec) -> (TurnContext, Arc<Mutex<Option<AcpConne
     let _ = spec;
     (
         TurnContext {
+            scope_root: PathBuf::from("/tmp/worktree"),
             cwd: PathBuf::from("/tmp/worktree"),
-            project: common::make_project("p1"),
+            home: vst_types::SessionHome::Project(common::make_project("p1")),
             worktree: None,
             session: common::make_session("sess-1"),
             chat_id: None,
@@ -318,8 +319,9 @@ async fn get_acp_connection_failure_emits_error() {
         })
     });
     let ctx = TurnContext {
+        scope_root: PathBuf::from("/tmp"),
         cwd: PathBuf::from("/tmp"),
-        project: common::make_project("p1"),
+        home: vst_types::SessionHome::Project(common::make_project("p1")),
         worktree: None,
         session: common::make_session("sess-1"),
         chat_id: None,

@@ -10,7 +10,7 @@ fn session(id: &str) -> SessionRecord {
     SessionRecord {
         id: id.into(),
         worktree_id: None,
-        project_id: "p1".into(),
+        home: vst_types::HomeId::Project("p1".into()),
         is_main: false,
         sort_order: 0.0,
         r#type: SessionType::Agent,
@@ -44,6 +44,10 @@ fn session(id: &str) -> SessionRecord {
         last_activity_at: None,
         last_line: None,
         last_tool: None,
+        dir: String::new(),
+        cli: None,
+        last_turn_ended_at: None,
+        last_viewed_at: None,
     }
 }
 
@@ -83,6 +87,9 @@ fn project(sessions: Vec<SessionRecord>) -> ProjectRecord {
         next_worktree_num: None,
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     }
 }
 
@@ -98,7 +105,7 @@ async fn activity_persists_across_reopen() {
             .unwrap();
         let ok = store
             .update_session_activity(
-                "p1",
+                &vst_types::HomeId::Project("p1".into()),
                 "s1",
                 "2026-10-21T10:00:00Z",
                 Some(&tool("Edit", Some("a.ts"))),
@@ -108,7 +115,12 @@ async fn activity_persists_across_reopen() {
         assert!(ok);
         // `None` keeps the stored line.
         store
-            .update_session_activity("p1", "s1", "2026-10-21T10:00:05Z", None)
+            .update_session_activity(
+                &vst_types::HomeId::Project("p1".into()),
+                "s1",
+                "2026-10-21T10:00:05Z",
+                None,
+            )
             .await
             .unwrap();
     }
@@ -131,7 +143,7 @@ async fn tool_without_detail_clears_old_detail() {
         .unwrap();
     store
         .update_session_activity(
-            "p1",
+            &vst_types::HomeId::Project("p1".into()),
             "s1",
             "2026-10-21T10:00:00Z",
             Some(&tool("Read", Some("a.md"))),
@@ -140,7 +152,7 @@ async fn tool_without_detail_clears_old_detail() {
         .unwrap();
     store
         .update_session_activity(
-            "p1",
+            &vst_types::HomeId::Project("p1".into()),
             "s1",
             "2026-10-21T10:00:01Z",
             Some(&tool("Grep", None)),
@@ -168,7 +180,7 @@ async fn unknown_session_returns_false() {
         .unwrap();
     let ok = store
         .update_session_activity(
-            "p1",
+            &vst_types::HomeId::Project("p1".into()),
             "nope",
             "2026-10-21T10:00:00Z",
             Some(&tool("Bash", Some("ls"))),
@@ -188,7 +200,7 @@ async fn full_save_from_stale_clone_does_not_rewind_activity() {
         .unwrap();
     store
         .update_session_activity(
-            "p1",
+            &vst_types::HomeId::Project("p1".into()),
             "s1",
             "2026-10-21T10:00:00Z",
             Some(&tool("Bash", Some("ls"))),
@@ -237,7 +249,7 @@ async fn activity_write_updates_cache_in_place_for_direct_and_worktree_sessions(
     // Cache read (no DB) reflects the write immediately.
     assert!(store
         .update_session_activity(
-            "p1",
+            &vst_types::HomeId::Project("p1".into()),
             "s1",
             "2026-10-21T10:00:00Z",
             Some(&tool("Edit", None))
@@ -245,7 +257,12 @@ async fn activity_write_updates_cache_in_place_for_direct_and_worktree_sessions(
         .await
         .unwrap());
     assert!(store
-        .update_session_activity("p1", "w1", "2026-10-21T10:00:01Z", None)
+        .update_session_activity(
+            &vst_types::HomeId::Project("p1".into()),
+            "w1",
+            "2026-10-21T10:00:01Z",
+            None
+        )
         .await
         .unwrap());
     let (_, s) = store.find_session_cached("s1").unwrap();

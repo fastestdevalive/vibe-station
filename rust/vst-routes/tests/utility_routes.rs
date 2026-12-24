@@ -1119,7 +1119,7 @@ async fn test_attachments_upload_and_delete() {
     let agent_session = SessionRecord {
         id: "s-agent-1".into(),
         worktree_id: Some("wt-1".into()),
-        project_id: "p-1".into(),
+        home: vst_types::HomeId::Project("p-1".into()),
         is_main: true,
         sort_order: 1.0,
         r#type: SessionType::Agent,
@@ -1153,12 +1153,16 @@ async fn test_attachments_upload_and_delete() {
         last_activity_at: None,
         last_line: None,
         last_tool: None,
+        dir: String::new(),
+        cli: None,
+        last_turn_ended_at: None,
+        last_viewed_at: None,
     };
 
     let term_session = SessionRecord {
         id: "s-term-1".into(),
         worktree_id: Some("wt-1".into()),
-        project_id: "p-1".into(),
+        home: vst_types::HomeId::Project("p-1".into()),
         is_main: false,
         sort_order: 2.0,
         r#type: SessionType::Terminal,
@@ -1192,6 +1196,10 @@ async fn test_attachments_upload_and_delete() {
         last_activity_at: None,
         last_line: None,
         last_tool: None,
+        dir: String::new(),
+        cli: None,
+        last_turn_ended_at: None,
+        last_viewed_at: None,
     };
 
     let worktree = WorktreeRecord {
@@ -1227,6 +1235,9 @@ async fn test_attachments_upload_and_delete() {
         next_worktree_num: Some(2),
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     };
 
     store.add_project(project.clone()).await.unwrap();

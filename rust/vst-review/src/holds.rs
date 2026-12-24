@@ -456,6 +456,7 @@ impl ReviewHandle {
     /// Terminal rows are re-checked by the Terminal owner.)
     pub async fn reconcile_scope_all(&self) {
         let projects = self.0.store.get_all_projects().await;
+        let vibes = self.0.store.get_all_vibes().await;
         let sessions: Vec<&vst_types::SessionRecord> = projects
             .iter()
             .flat_map(|p| {
@@ -464,6 +465,7 @@ impl ReviewHandle {
                     .flat_map(|w| w.sessions.iter())
                     .chain(p.direct_sessions.iter())
             })
+            .chain(vibes.iter().flat_map(|v| v.chats.iter()))
             .collect();
         let live_json = |id: &str| {
             sessions.iter().any(|s| {

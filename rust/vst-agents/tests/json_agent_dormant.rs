@@ -22,7 +22,7 @@ fn dormant_candidate(
     session.acp_session_id = Some("stored-id".into());
     let (tx, _rx) = tokio::sync::broadcast::channel(16);
     JsonAgentSession::new(vst_agents::json_agent_session::JsonAgentSessionOptions {
-        project: common::make_project("p1"),
+        home: vst_types::SessionHome::Project(common::make_project("p1")),
         worktree: None,
         session,
         plugin: Arc::new(plugin),
@@ -130,7 +130,7 @@ async fn a_due_scheduled_message_wakes_a_dormant_session() {
     let (tx, _rx) = tokio::sync::broadcast::channel(16);
     let broadcaster = Broadcaster(tx);
     let agent = JsonAgentSession::new(vst_agents::json_agent_session::JsonAgentSessionOptions {
-        project,
+        home: vst_types::SessionHome::Project(project),
         worktree: None,
         session,
         plugin: Arc::new(plugin),

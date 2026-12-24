@@ -50,7 +50,8 @@ pub fn ensure_schema(db: &Connection) -> rusqlite::Result<()> {
     CREATE TABLE IF NOT EXISTS sessions (
       id TEXT PRIMARY KEY,
       worktreeId TEXT REFERENCES worktrees(id) ON DELETE CASCADE,
-      projectId TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      projectId TEXT REFERENCES projects(id) ON DELETE CASCADE,
+      vibeId TEXT CHECK ((projectId IS NULL) <> (vibeId IS NULL)),
       isMain INTEGER NOT NULL DEFAULT 0 CHECK (isMain = 0 OR worktreeId IS NOT NULL),
       sortOrder REAL NOT NULL,
       type TEXT NOT NULL CHECK (type IN ('agent','terminal')),
@@ -73,8 +74,6 @@ pub fn ensure_schema(db: &Connection) -> rusqlite::Result<()> {
       handoffSummary TEXT,
       accountId TEXT
     );
-    CREATE INDEX IF NOT EXISTS idx_sessions_worktreeId ON sessions(worktreeId);
-    CREATE INDEX IF NOT EXISTS idx_sessions_projectId ON sessions(projectId);
 
     CREATE TABLE IF NOT EXISTS manifest_migrations (
       projectId TEXT PRIMARY KEY,
@@ -184,7 +183,7 @@ pub fn ensure_schema(db: &Connection) -> rusqlite::Result<()> {
         "
     CREATE TABLE IF NOT EXISTS artifacts (
       id            TEXT PRIMARY KEY,
-      scopeKind     TEXT NOT NULL CHECK (scopeKind IN ('worktree','project')),
+      scopeKind     TEXT NOT NULL CHECK (scopeKind IN ('worktree','project','vibe')),
       scopeId       TEXT NOT NULL,
       path          TEXT NOT NULL,
       pathKey       TEXT NOT NULL,
@@ -203,9 +202,6 @@ pub fn ensure_schema(db: &Connection) -> rusqlite::Result<()> {
       lastWrittenAt TEXT NOT NULL,
       checkedAt     TEXT
     );
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_artifacts_scope_pathkey ON artifacts(scopeKind, scopeId, pathKey);
-    CREATE INDEX IF NOT EXISTS idx_artifacts_scope_written ON artifacts(scopeKind, scopeId, lastWrittenAt DESC);
-    CREATE INDEX IF NOT EXISTS idx_artifacts_scope_hash ON artifacts(scopeKind, scopeId, hash);
   ",
     )?;
 
@@ -218,7 +214,7 @@ pub fn ensure_schema(db: &Connection) -> rusqlite::Result<()> {
         "
     CREATE TABLE IF NOT EXISTS comments (
       id              TEXT PRIMARY KEY,
-      scopeKind       TEXT NOT NULL CHECK (scopeKind IN ('worktree','project')),
+      scopeKind       TEXT NOT NULL CHECK (scopeKind IN ('worktree','project','vibe')),
       scopeId         TEXT NOT NULL,
       pin             INTEGER NOT NULL,
       path            TEXT NOT NULL,
@@ -252,8 +248,6 @@ pub fn ensure_schema(db: &Connection) -> rusqlite::Result<()> {
       createdAt       TEXT NOT NULL,
       updatedAt       TEXT NOT NULL
     );
-    CREATE INDEX IF NOT EXISTS idx_comments_scope_path ON comments(scopeKind, scopeId, path);
-    CREATE INDEX IF NOT EXISTS idx_comments_attachedTo ON comments(attachedTo);
 
     -- Agent permissions: NO foreign keys to sessions or worktrees on purpose.
     -- A project save deletes and re-inserts sessions/worktrees, so an
@@ -277,20 +271,69 @@ pub fn ensure_schema(db: &Connection) -> rusqlite::Result<()> {
       level     TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS folders (
+      baseKind  TEXT NOT NULL,
+      baseId    TEXT NOT NULL,
+      dir       TEXT NOT NULL,
+      hiddenAt  TEXT,
+      pinnedAt  TEXT,
+      sortOrder REAL,
+      PRIMARY KEY (baseKind, baseId, dir)
+    );
+
+    CREATE TABLE IF NOT EXISTS spaces (
+      id        TEXT PRIMARY KEY,
+      name      TEXT NOT NULL,
+      icon      TEXT,
+      pinnedAt  TEXT,
+      rev       INTEGER NOT NULL,
+      importKey TEXT UNIQUE,
+      createdAt TEXT NOT NULL,
+      updatedAt TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS space_members (
+      id        TEXT PRIMARY KEY,
+      spaceId   TEXT NOT NULL,
+      kind      TEXT NOT NULL,
+      sessionId TEXT,
+      baseKind  TEXT,
+      baseId    TEXT,
+      dir       TEXT,
+      position  REAL NOT NULL,
+      addedAt   TEXT NOT NULL,
+      direct    INTEGER NOT NULL DEFAULT 1
+    );
+
+    CREATE TABLE IF NOT EXISTS layouts (
+      baseKind  TEXT NOT NULL CHECK (baseKind IN ('space','project','worktree','vibe')),
+      baseId    TEXT NOT NULL,
+      dir       TEXT NOT NULL DEFAULT '',
+      rev       INTEGER NOT NULL,
+      json      TEXT NOT NULL,
+      updatedAt TEXT,
+      PRIMARY KEY (baseKind, baseId, dir)
+    );
+
+    CREATE TABLE IF NOT EXISTS vibes (
+      id             TEXT PRIMARY KEY,
+      name           TEXT NOT NULL,
+      icon           TEXT NOT NULL,
+      folder         TEXT NOT NULL,
+      defaultCli     TEXT NOT NULL,
+      defaultModeId  TEXT,
+      defaultModel   TEXT,
+      pinnedAt       TEXT,
+      createdAt      TEXT NOT NULL,
+      lastActivityAt TEXT
+    );
+
   ",
     )?;
 
     for col in ["heldBy", "heldSession", "heldTurn", "heldAt"] {
         add_column_if_missing(db, "comments", col, "TEXT")?;
     }
-    db.execute_batch(
-        "
-    DROP INDEX IF EXISTS idx_comments_scope_pin;
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_comments_scope_pin_live
-      ON comments(scopeKind, scopeId, pin) WHERE heldBy IS NULL;
-    CREATE INDEX IF NOT EXISTS idx_comments_heldBy ON comments(heldBy) WHERE heldBy IS NOT NULL;
-  ",
-    )?;
 
     add_column_if_missing(db, "global_drafts", "name", "TEXT")?;
     add_column_if_missing(db, "global_drafts", "nameSource", "TEXT")?;
@@ -330,72 +373,125 @@ pub fn ensure_schema(db: &Connection) -> rusqlite::Result<()> {
     add_column_if_missing(db, "sessions", "handoffCarryOver", "TEXT")?;
     add_column_if_missing(db, "sessions", "accountId", "TEXT")?;
     add_column_if_missing(db, "sessions", "prProvider", "TEXT")?;
-    // Must run AFTER every `add_column_if_missing` above so the rebuilt table
-    // carries every current column.
-    widen_sessions_name_source_check(db)?;
+    add_column_if_missing(db, "sessions", "dir", "TEXT NOT NULL DEFAULT ''")?;
+    add_column_if_missing(db, "sessions", "cli", "TEXT")?;
+    add_column_if_missing(db, "sessions", "lastTurnEndedAt", "TEXT")?;
+    add_column_if_missing(db, "sessions", "lastViewedAt", "TEXT")?;
+    add_column_if_missing(db, "projects", "icon", "TEXT")?;
+    add_column_if_missing(db, "projects", "iconPlaceholder", "TEXT")?;
+    add_column_if_missing(db, "projects", "pinnedAt", "TEXT")?;
+
+    // Must run AFTER every `add_column_if_missing` above so rebuilt tables
+    // carry every current column.
+    rebuild_table_replacing(
+        db,
+        "sessions",
+        "nameSource IN ('auto','user')",
+        "nameSource IN ('auto','user','agent')",
+    )?;
+    rebuild_table_replacing(
+        db,
+        "sessions",
+        "projectId TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,",
+        "projectId TEXT REFERENCES projects(id) ON DELETE CASCADE, vibeId TEXT CHECK ((projectId IS NULL) <> (vibeId IS NULL)),",
+    )?;
+    rebuild_table_replacing(
+        db,
+        "sessions",
+        "projectId TEXT NOT NULL,",
+        "projectId TEXT, vibeId TEXT CHECK ((projectId IS NULL) <> (vibeId IS NULL)),",
+    )?;
+    rebuild_table_replacing(
+        db,
+        "artifacts",
+        "scopeKind IN ('worktree','project')",
+        "scopeKind IN ('worktree','project','vibe')",
+    )?;
+    rebuild_table_replacing(
+        db,
+        "comments",
+        "scopeKind IN ('worktree','project')",
+        "scopeKind IN ('worktree','project','vibe')",
+    )?;
+
+    // Recreate all indexes for rebuilt tables (sessions, artifacts, comments)
+    // and new tables in one trailing block after every rebuild.
+    db.execute_batch(
+        "
+    CREATE INDEX IF NOT EXISTS idx_sessions_worktreeId ON sessions(worktreeId);
+    CREATE INDEX IF NOT EXISTS idx_sessions_projectId ON sessions(projectId);
+    CREATE INDEX IF NOT EXISTS idx_sessions_vibeId ON sessions(vibeId);
+
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_artifacts_scope_pathkey ON artifacts(scopeKind, scopeId, pathKey);
+    CREATE INDEX IF NOT EXISTS idx_artifacts_scope_written ON artifacts(scopeKind, scopeId, lastWrittenAt DESC);
+    CREATE INDEX IF NOT EXISTS idx_artifacts_scope_hash ON artifacts(scopeKind, scopeId, hash);
+
+    CREATE INDEX IF NOT EXISTS idx_comments_scope_path ON comments(scopeKind, scopeId, path);
+    CREATE INDEX IF NOT EXISTS idx_comments_attachedTo ON comments(attachedTo);
+    DROP INDEX IF EXISTS idx_comments_scope_pin;
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_comments_scope_pin_live
+      ON comments(scopeKind, scopeId, pin) WHERE heldBy IS NULL;
+    CREATE INDEX IF NOT EXISTS idx_comments_heldBy ON comments(heldBy) WHERE heldBy IS NOT NULL;
+
+    CREATE INDEX IF NOT EXISTS idx_space_members_spaceId ON space_members(spaceId);
+  ",
+    )?;
 
     Ok(())
 }
 
-/// Widen `sessions.nameSource`'s CHECK to accept `'agent'` (agent self-naming).
-/// The original schema only allowed `'auto'`/`'user'`; SQLite cannot alter a
-/// CHECK in place, so an older database is rebuilt once, rows kept. Idempotent:
-/// skipped when the stored SQL no longer has the narrow CHECK.
+/// Rebuild `table` in place when its stored `CREATE TABLE` DDL contains
+/// `needle`, replacing the first occurrence with `replacement`.
 ///
-/// The new table's DDL is the table's own stored `CREATE` SQL with only the CHECK
-/// text widened, so every column (base + `add_column_if_missing`) carries over
-/// without a second hand-written copy of the schema. SQLite's documented order is
-/// used (create new → copy → drop old → rename new), which never rewrites other
-/// tables' references to `sessions`.
-fn widen_sessions_name_source_check(db: &Connection) -> rusqlite::Result<()> {
-    const NARROW: &str = "nameSource IN ('auto','user')";
-    const WIDE: &str = "nameSource IN ('auto','user','agent')";
-    // Only "no such table" means skip: any other read error must surface, or the
-    // rebuild would silently never run and every `'agent'` write would fail.
+/// Idempotent: skipped when the table does not exist or no longer contains
+/// `needle`. Refuses to run inside an active transaction because toggling
+/// `PRAGMA foreign_keys` is a no-op inside a transaction. Indexes on the
+/// rebuilt table are dropped by SQLite and must be recreated by the caller's
+/// trailing `CREATE INDEX IF NOT EXISTS` block.
+fn rebuild_table_replacing(
+    db: &Connection,
+    table: &str,
+    needle: &str,
+    replacement: &str,
+) -> rusqlite::Result<()> {
     let sql: Option<String> = db
         .query_row(
-            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'sessions'",
-            [],
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?1",
+            [table],
             |r| r.get(0),
         )
         .optional()?;
-    let Some(sql) = sql.filter(|s| s.contains(NARROW)) else {
+    let Some(sql) = sql.filter(|s| s.contains(needle)) else {
         return Ok(());
     };
     let Some(open_paren) = sql.find('(') else {
         return Ok(());
     };
+    let tmp = format!("{table}_rebuild_new");
     let create_new = format!(
-        "CREATE TABLE sessions_widen_new {}",
-        sql[open_paren..].replacen(NARROW, WIDE, 1)
+        "CREATE TABLE {tmp} {}",
+        sql[open_paren..].replacen(needle, replacement, 1)
     );
-    let list = column_names(db, "sessions")?.join(", ");
+    let list = column_names(db, table)?.join(", ");
 
-    // The rebuild owns its transaction and toggles `foreign_keys`, which is a
-    // no-op inside one; inside a caller's transaction the ROLLBACK below would
-    // also undo the caller's work. Refuse rather than corrupt.
     if !db.is_autocommit() {
         return Err(rusqlite::Error::SqliteFailure(
             rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_MISUSE),
-            Some("sessions nameSource rebuild must not run inside a transaction".into()),
+            Some(format!("{table} rebuild must not run inside a transaction")),
         ));
     }
 
-    // PRAGMA foreign_keys is a no-op inside a transaction, so toggle it around.
     db.pragma_update(None, "foreign_keys", "OFF")?;
     let rebuilt = db.execute_batch(&format!(
         "BEGIN;
-         DROP TABLE IF EXISTS sessions_widen_new;
+         DROP TABLE IF EXISTS {tmp};
          {create_new};
-         INSERT INTO sessions_widen_new ({list}) SELECT {list} FROM sessions;
-         DROP TABLE sessions;
-         ALTER TABLE sessions_widen_new RENAME TO sessions;
-         CREATE INDEX IF NOT EXISTS idx_sessions_worktreeId ON sessions(worktreeId);
-         CREATE INDEX IF NOT EXISTS idx_sessions_projectId ON sessions(projectId);
+         INSERT INTO {tmp} ({list}) SELECT {list} FROM {table};
+         DROP TABLE {table};
+         ALTER TABLE {tmp} RENAME TO {table};
          COMMIT;"
     ));
     if rebuilt.is_err() {
-        // Leave the connection out of an aborted transaction; the old table is intact.
         let _ = db.execute_batch("ROLLBACK;");
     }
     db.pragma_update(None, "foreign_keys", "ON")?;

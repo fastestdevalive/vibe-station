@@ -6,14 +6,12 @@
 //!
 //! Plain store + broadcaster; no daemon is spawned and no TCP port is bound.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use tempfile::TempDir;
 
 use vst_agents::json_agent_registry::JsonAgentRegistry;
 use vst_daemon::self_name::{SelfNameError, SelfNameHandle};
-use vst_lifecycle::subagent_notify::SubagentNotifyHandle;
 use vst_routes::sessions::SessionRoutes;
 use vst_routes::terminal_delivery::build_terminal_delivery;
 use vst_store::StoreHandle;
@@ -31,7 +29,7 @@ fn session(id: &str, worktree: Option<&str>) -> SessionRecord {
     SessionRecord {
         id: id.into(),
         worktree_id: worktree.map(Into::into),
-        project_id: "p1".into(),
+        home: vst_types::HomeId::Project("p1".into()),
         is_main: false,
         sort_order: 0.0,
         r#type: SessionType::Agent,
@@ -65,6 +63,10 @@ fn session(id: &str, worktree: Option<&str>) -> SessionRecord {
         last_activity_at: None,
         last_line: None,
         last_tool: None,
+        dir: String::new(),
+        cli: None,
+        last_turn_ended_at: None,
+        last_viewed_at: None,
     }
 }
 
@@ -133,6 +135,9 @@ fn project(worktrees: Vec<WorktreeRecord>, direct_sessions: Vec<SessionRecord>) 
         next_worktree_num: Some(2),
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     }
 }
 
@@ -185,12 +190,10 @@ fn session_routes(store: StoreHandle, broadcaster: Broadcaster) -> SessionRoutes
         store: store.clone(),
         broadcaster: broadcaster.clone(),
         json_registry: Arc::new(JsonAgentRegistry::new()),
-        direct_ptys: std::sync::RwLock::new(HashMap::new()),
-        direct_streams: Arc::new(std::sync::Mutex::new(HashMap::new())),
+        live: Default::default(),
         tmux: vst_proc::test_support::isolated_tmux(),
         daemon_port: 3999,
         json_unsupported: Arc::new(|_| None),
-        subagent_notify: SubagentNotifyHandle::new(),
         attachment_registry: AttachmentRegistry::new(),
         model_catalog: vst_routes::model_catalog::ModelCatalog::default(),
         handoff_timeout: std::time::Duration::from_secs(120),

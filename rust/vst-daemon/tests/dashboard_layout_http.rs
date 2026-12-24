@@ -106,6 +106,9 @@ impl H {
                 next_worktree_num: Some(ids.len() as i64 + 1),
                 lsp_enabled: None,
                 open_files: vec![],
+                icon: None,
+                icon_placeholder: None,
+                pinned_at: None,
             })
             .await
             .unwrap();

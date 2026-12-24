@@ -87,6 +87,7 @@ pub enum ClientMessage {
 }
 
 /// Server-to-client message. Tagged on `type`.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum ServerMessage {
@@ -95,6 +96,8 @@ pub enum ServerMessage {
         session_id: String,
         worktree_id: Option<String>,
         project_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vibe_id: Option<String>,
         session_type: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         mode: Option<String>,
@@ -120,6 +123,14 @@ pub enum ServerMessage {
         last_line: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         last_tool: Option<crate::activity::ToolActivity>,
+        /// Present when an agent turn just ended (bypasses the 5 s throttle).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        last_turn_ended_at: Option<String>,
+    },
+    #[serde(rename = "session:viewed", rename_all = "camelCase")]
+    SessionViewed {
+        session_id: String,
+        last_viewed_at: String,
     },
     #[serde(rename = "session:opened", rename_all = "camelCase")]
     SessionOpened { session_id: String },
@@ -170,9 +181,10 @@ pub enum ServerMessage {
         draft_prompt: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         draft_config: Option<serde_json::Value>,
-        /// Set only when a tty→json channel switch replaced the session's mode.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        mode_id: Option<String>,
+        /// Tri-state: `None` = no change (key omitted), `Some(Some(id))` =
+        /// updated mode, `Some(None)` = cleared (serializes `"modeId": null`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode_id: Option<Option<String>>,
         /// Tri-state: `None` = no change (key omitted), `Some(Some(icon))` =
         /// updated icon, `Some(None)` = cleared (serializes `"modeIcon": null`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -248,6 +260,18 @@ pub enum ServerMessage {
         scope_key: String,
         item_ids: Vec<String>,
         updated_at: String,
+    },
+    #[serde(rename = "folder:changed", rename_all = "camelCase")]
+    FolderChanged {
+        folder: crate::rest::folders::Folder,
+    },
+    #[serde(rename = "base:layout", rename_all = "camelCase")]
+    BaseLayout {
+        base_kind: crate::rest::layouts::BaseKind,
+        base_id: String,
+        dir: String,
+        rev: i64,
+        client_id: String,
     },
     #[serde(rename = "mode:created")]
     ModeCreated {
@@ -378,9 +402,31 @@ pub enum ServerMessage {
     RemoteConnected { session: RemoteSession },
     #[serde(rename = "remote:disconnected", rename_all = "camelCase")]
     RemoteDisconnected { token_id: String, connections: i64 },
+    /// The daemon's machine identity changed.
+    #[serde(rename = "machine:updated", rename_all = "camelCase")]
+    MachineUpdated { machine: crate::machine::Machine },
+    /// A paired device's identity changed. Carries the full identity: an
+    /// omitted field means the row no longer has that value.
+    #[serde(rename = "auth:session_updated", rename_all = "camelCase")]
+    AuthSessionUpdated {
+        token_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        client: Option<crate::machine::ClientInfo>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device_name: Option<String>,
+    },
     #[serde(rename = "navigate", rename_all = "camelCase")]
     Navigate {
-        project_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        project_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        worktree_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        dir: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        space_id: Option<String>,
         new_window: bool,
     },
     #[serde(rename = "openFiles:changed", rename_all = "camelCase")]
@@ -390,6 +436,9 @@ pub enum ServerMessage {
         #[serde(skip_serializing_if = "Option::is_none")]
         project_id: Option<String>,
         paths: Vec<String>,
+        /// The UI client that made the change; absent = the CLI.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        client_id: Option<String>,
     },
     #[serde(rename = "artifact:upserted", rename_all = "camelCase")]
     ArtifactUpserted {
@@ -449,6 +498,34 @@ pub enum ServerMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         message: Option<String>,
     },
+    /// A Vibe was created or updated.
+    #[serde(rename = "vibe:upserted", rename_all = "camelCase")]
+    VibeUpserted { vibe: crate::rest::vibes::Vibe },
+    /// A Vibe was deleted.
+    #[serde(rename = "vibe:deleted", rename_all = "camelCase")]
+    VibeDeleted { vibe_id: String },
+    /// A Vibe's memory file was modified outside the API.
+    #[serde(rename = "vibe:external", rename_all = "camelCase")]
+    VibeExternal {
+        vibe_id: String,
+        file: String,
+        changed_lines: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        previous: Option<String>,
+    },
+    /// A Space was created or updated.
+    #[serde(rename = "space:upserted", rename_all = "camelCase")]
+    SpaceUpserted { space: crate::rest::spaces::Space },
+    /// A Space was deleted.
+    #[serde(rename = "space:deleted", rename_all = "camelCase")]
+    SpaceDeleted { space_id: String },
+    /// A Space's resolved members changed.
+    #[serde(rename = "space:members", rename_all = "camelCase")]
+    SpaceMembers {
+        space_id: String,
+        rev: i64,
+        members: Vec<crate::rest::spaces::SpaceMember>,
+    },
     /// The event fan-out dropped events (receiver lagged): every client must
     /// refetch whatever it has loaded.
     #[serde(rename = "ws:resync")]
@@ -498,6 +575,10 @@ pub struct RemoteSession {
     pub expires_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub device_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<crate::machine::ClientInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
 }
 
 /// The snapshot carried by `session:created`.
@@ -533,6 +614,8 @@ pub struct SessionCreatedSnapshot {
     pub id: String,
     pub worktree_id: Option<String>,
     pub project_id: Option<String>,
+    #[serde(default)]
+    pub vibe_id: Option<String>,
     pub is_main: bool,
     pub r#type: crate::domain::SessionType,
     pub mode_id: Option<String>,
@@ -575,6 +658,21 @@ pub struct SessionCreatedSnapshot {
     /// Number of pending approval requests for this session.
     #[serde(default)]
     pub pending_approvals: usize,
+    /// Scope-relative working directory (`""` = scope root; Vibe chats always `""`).
+    #[serde(default)]
+    pub dir: String,
+    /// Harness identifier (`null` for terminals, blank drafts, or legacy rows).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cli: Option<crate::domain::CliId>,
+    /// Model override chosen for this session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_override: Option<String>,
+    /// ISO8601 — last time an agent turn ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_turn_ended_at: Option<String>,
+    /// ISO8601 — last time the user viewed this session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_viewed_at: Option<String>,
 }
 
 /// `SessionCreatedSnapshot` lifecycle — accepts `needs_review` as input only.
@@ -615,7 +713,8 @@ impl From<&crate::rest::shared::Session> for SessionCreatedSnapshot {
         SessionCreatedSnapshot {
             id: s.id.clone(),
             worktree_id: s.worktree_id.clone(),
-            project_id: Some(s.project_id.clone()),
+            project_id: s.project_id.clone(),
+            vibe_id: s.vibe_id.clone(),
             is_main: s.is_main,
             r#type: s.r#type,
             mode_id: s.mode_id.clone(),
@@ -640,6 +739,11 @@ impl From<&crate::rest::shared::Session> for SessionCreatedSnapshot {
             draft_config: s.draft_config.clone(),
             account_id: s.account_id.clone(),
             pending_approvals: s.pending_approvals,
+            dir: s.dir.clone(),
+            cli: s.cli,
+            model_override: s.model_override.clone(),
+            last_turn_ended_at: s.last_turn_ended_at.clone(),
+            last_viewed_at: s.last_viewed_at.clone(),
         }
     }
 }
@@ -654,6 +758,7 @@ impl From<&crate::rest::shared::GlobalDraft> for SessionCreatedSnapshot {
             id: s.id.clone(),
             worktree_id: s.worktree_id.clone(),
             project_id: s.project_id.clone(),
+            vibe_id: s.vibe_id.clone(),
             is_main: s.is_main,
             r#type: s.r#type,
             mode_id: s.mode_id.clone(),
@@ -678,6 +783,11 @@ impl From<&crate::rest::shared::GlobalDraft> for SessionCreatedSnapshot {
             draft_config: s.draft_config.clone(),
             account_id: None,
             pending_approvals: 0,
+            dir: String::new(),
+            cli: None,
+            model_override: None,
+            last_turn_ended_at: None,
+            last_viewed_at: None,
         }
     }
 }

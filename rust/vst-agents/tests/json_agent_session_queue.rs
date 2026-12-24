@@ -144,7 +144,7 @@ fn make_mock_session() -> (
     let project_rec = common::make_project("p1");
 
     let session = JsonAgentSession::new(JsonAgentSessionOptions {
-        project: project_rec,
+        home: vst_types::SessionHome::Project(project_rec),
         worktree: None,
         session: session_rec,
         plugin: Arc::new(MockTurnPlugin),
@@ -170,7 +170,7 @@ async fn test_stop_active_turn_then_enqueue_runs_turn_and_sets_log_seq() {
     let project_rec = common::make_project("p1");
 
     let session = JsonAgentSession::new(JsonAgentSessionOptions {
-        project: project_rec,
+        home: vst_types::SessionHome::Project(project_rec),
         worktree: None,
         session: session_rec,
         plugin: Arc::new(MockTurnPlugin),
@@ -319,7 +319,7 @@ fn make_hanging_session() -> (
     let project_rec = common::make_project("p1");
 
     let session = JsonAgentSession::new(JsonAgentSessionOptions {
-        project: project_rec,
+        home: vst_types::SessionHome::Project(project_rec),
         worktree: None,
         session: session_rec,
         plugin: Arc::new(HangingTurnPlugin),
@@ -1049,7 +1049,7 @@ async fn release_persists_cancelled_for_dropped_queue_and_holds() {
     let data_dir = Paths::default().direct_session_data_dir("p1", "s1");
 
     let session = JsonAgentSession::new(JsonAgentSessionOptions {
-        project: project_rec,
+        home: vst_types::SessionHome::Project(project_rec),
         worktree: None,
         session: session_rec,
         plugin: Arc::new(MockTurnPlugin),
@@ -1279,7 +1279,7 @@ impl SteerHarness {
             .collect();
         env.insert("STEER_OUT_FILE".into(), steer_log.display().to_string());
         let session = JsonAgentSession::new(JsonAgentSessionOptions {
-            project: common::make_project("p1"),
+            home: vst_types::SessionHome::Project(common::make_project("p1")),
             worktree: None,
             session: common::make_session("s1"),
             plugin: Arc::new(SteerPlugin { env }),
@@ -1843,7 +1843,7 @@ fn make_capture_session() -> (
     let (tx, _rx) = tokio::sync::broadcast::channel(64);
     let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
     let session = JsonAgentSession::new(JsonAgentSessionOptions {
-        project: common::make_project("p1"),
+        home: vst_types::SessionHome::Project(common::make_project("p1")),
         worktree: None,
         session: common::make_session("s1"),
         plugin: Arc::new(CapturePlugin { seen: seen.clone() }),
@@ -1943,7 +1943,7 @@ async fn enqueue_chat_turn_escapes_attachment_path_and_delivers_plain_text() {
     registry.set(
         "s1".into(),
         Arc::new(JsonAgentSession::new(JsonAgentSessionOptions {
-            project,
+            home: vst_types::SessionHome::Project(project),
             worktree: None,
             session: session_rec,
             plugin: Arc::new(CapturePlugin { seen: seen.clone() }),
@@ -2048,7 +2048,7 @@ async fn enqueue_chat_turn_send_now_wiring_and_queue_flag() {
     registry.set(
         "s1".into(),
         Arc::new(JsonAgentSession::new(JsonAgentSessionOptions {
-            project,
+            home: vst_types::SessionHome::Project(project),
             worktree: None,
             session: session_rec,
             plugin: Arc::new(HangingTurnPlugin),
@@ -2189,7 +2189,7 @@ async fn attachment_header_reaches_agent_once_and_is_not_stored() {
     let (tx, _rx) = tokio::sync::broadcast::channel(64);
     let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
     let session = JsonAgentSession::new(JsonAgentSessionOptions {
-        project: common::make_project("p1"),
+        home: vst_types::SessionHome::Project(common::make_project("p1")),
         worktree: None,
         session: common::make_session("s1"),
         plugin: Arc::new(RecordingPlugin { seen: seen.clone() }),
@@ -2479,7 +2479,7 @@ async fn grok_rules_meta_is_per_session_on_every_establish_round() {
         .into_iter()
         .collect();
         let session = JsonAgentSession::new(JsonAgentSessionOptions {
-            project: common::make_project("p1"),
+            home: vst_types::SessionHome::Project(common::make_project("p1")),
             worktree: None,
             session: common::make_session(id),
             plugin: Arc::new(SteerPlugin { env }),
@@ -2560,7 +2560,7 @@ async fn launch_env_warning_is_a_status_row_only_when_a_model_is_set() {
         .into_iter()
         .collect();
         let session = JsonAgentSession::new(JsonAgentSessionOptions {
-            project: common::make_project("p1"),
+            home: vst_types::SessionHome::Project(common::make_project("p1")),
             worktree: None,
             session: common::make_session(id),
             plugin: Arc::new(SteerPlugin { env }),
@@ -2601,7 +2601,7 @@ async fn stop_spares_a_command_the_plugin_reads_as_backgrounded() {
     .into_iter()
     .collect();
     let session = JsonAgentSession::new(JsonAgentSessionOptions {
-        project: common::make_project("p1"),
+        home: vst_types::SessionHome::Project(common::make_project("p1")),
         worktree: None,
         session: common::make_session("bg"),
         plugin: Arc::new(SteerPlugin { env }),
@@ -2642,7 +2642,7 @@ async fn submit_send_now_on_idle_session_never_broadcasts_the_turn_as_queued() {
     let _home = vst_agents::home::with_home(dir.path().to_path_buf());
     let (tx, _rx) = tokio::sync::broadcast::channel(16);
     let session = JsonAgentSession::new(JsonAgentSessionOptions {
-        project: common::make_project("p1"),
+        home: vst_types::SessionHome::Project(common::make_project("p1")),
         worktree: None,
         session: common::make_session("s-idle-send-now"),
         plugin: Arc::new(SteerPlugin {

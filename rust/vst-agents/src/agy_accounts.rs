@@ -10,7 +10,7 @@
 
 /// Why agy ships without accounts. Shown in Settings when
 /// `GET /api/supported-clis` reports `supportsAccounts: false`.
-pub const UNSUPPORTED_REASON: &str = "agy keeps its login under the whole home directory; a separate login would hide your ssh and git setup from the agent, so multiple agy accounts are not supported yet.";
+pub const UNSUPPORTED_REASON: &str = "agy keeps its login under the whole home folder; a separate login would hide your ssh and git setup from the agent, so multiple agy accounts are not supported yet.";
 
 /// The Settings note for agy.
 #[must_use]
@@ -25,6 +25,6 @@ mod tests {
     #[test]
     fn reason_is_non_empty_and_explains_the_home() {
         let reason = accounts_unsupported_reason().expect("agy must explain itself");
-        assert!(reason.contains("home directory"), "{reason}");
+        assert!(reason.contains("home folder"), "{reason}");
     }
 }

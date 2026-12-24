@@ -68,6 +68,12 @@ printf '%s' "$id" > "$root/.vibe-station/agent-chat-ids/$token"
 
 /// Ensure a gitignore entry is present (best-effort, mirrors `ensureGitignoreEntry`).
 pub(crate) async fn ensure_gitignore_entry(gitignore_path: PathBuf, entry: &str) {
+    let Some(root) = gitignore_path.parent() else {
+        return;
+    };
+    if !root.join(".git").exists() {
+        return;
+    }
     let content = fs::read_to_string(&gitignore_path)
         .await
         .unwrap_or_default();
@@ -272,7 +278,7 @@ impl AgentPlugin for CodexPlugin {
         // Without hook-trust the vibe-uploads hook silently never runs
         // (codex 0.160). The hook is vst-authored: no new trust surface.
         argv.push("--dangerously-bypass-hook-trust".to_string());
-        for value in hook_config_overrides(&cfg.ctx.cwd) {
+        for value in hook_config_overrides(&cfg.ctx.scope_root) {
             argv.push("-c".to_string());
             argv.push(value);
         }
@@ -312,7 +318,7 @@ impl AgentPlugin for CodexPlugin {
         let mut shell_line = format!(
             "codex --no-daemon --no-alt-screen {perm_flags} --dangerously-bypass-hook-trust"
         );
-        for value in hook_config_overrides(&input.launch_cfg.ctx.cwd) {
+        for value in hook_config_overrides(&input.launch_cfg.ctx.scope_root) {
             shell_line.push_str(&format!(" -c {}", sq(&value)));
         }
         // The system prompt goes in as developer instructions, out of band (like
@@ -489,7 +495,7 @@ impl AgentPlugin for CodexPlugin {
     /// Reads the thread id the `SessionStart` hook recorded for THIS session, then
     /// deletes the file.
     fn capture_chat_id(&self, args: CaptureArgs<'_>) -> AsyncResult<Option<String>> {
-        let token_file = chat_id_token_file(args.cwd, &args.session.id);
+        let token_file = chat_id_token_file(args.scope_root, &args.session.id);
         Box::pin(async move {
             let id = read_recorded_chat_id(&token_file).await;
             let _ = fs::remove_file(&token_file).await;
@@ -503,8 +509,8 @@ impl AgentPlugin for CodexPlugin {
     /// Neither means a fresh launch.
     fn get_restore_command(&self, args: RestoreArgs<'_>) -> AsyncResult<Option<Vec<String>>> {
         let known = args.session.agent_chat_id.clone();
-        let token_file = chat_id_token_file(args.cwd, &args.session.id);
-        let cwd = args.cwd.to_string();
+        let token_file = chat_id_token_file(args.scope_root, &args.session.id);
+        let scope_root = args.scope_root.to_string();
         let model = args.model.map(|m| m.to_string());
         let account_dir = args.account_dir.clone();
         let permission = args.permission;
@@ -535,7 +541,7 @@ impl AgentPlugin for CodexPlugin {
                     .map(|s| (*s).to_string()),
             );
             argv.push("--dangerously-bypass-hook-trust".to_string());
-            for value in hook_config_overrides(std::path::Path::new(&cwd)) {
+            for value in hook_config_overrides(std::path::Path::new(&scope_root)) {
                 argv.push("-c".to_string());
                 argv.push(value);
             }
@@ -556,7 +562,7 @@ impl AgentPlugin for CodexPlugin {
             .agent_chat_id
             .clone()
             .filter(|id| !id.is_empty());
-        let token_file = chat_id_token_file(args.cwd, &args.session.id);
+        let token_file = chat_id_token_file(args.scope_root, &args.session.id);
         let account_dir = args.account_dir.clone();
         Box::pin(async move {
             let recorded = read_recorded_chat_id(&token_file).await?;

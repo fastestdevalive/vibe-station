@@ -247,7 +247,8 @@ fn session(id: &str, worktree: &str, is_main: bool, state: LifecycleState) -> Se
     SessionOrDraft::Session(vst_types::rest::shared::Session {
         id: id.to_string(),
         worktree_id: Some(worktree.to_string()),
-        project_id: "p1".to_string(),
+        project_id: Some("p1".to_string()),
+        vibe_id: None,
         is_main,
         r#type: SessionType::Agent,
         mode_id: None,
@@ -277,6 +278,11 @@ fn session(id: &str, worktree: &str, is_main: bool, state: LifecycleState) -> Se
         last_tool: None,
         pending_approvals: 0,
         permission_clamped: None,
+        dir: String::new(),
+        cli: None,
+        model_override: None,
+        last_turn_ended_at: None,
+        last_viewed_at: None,
     })
 }
 

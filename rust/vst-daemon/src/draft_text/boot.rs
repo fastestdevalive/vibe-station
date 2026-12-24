@@ -29,8 +29,8 @@ pub async fn sweep_after_migration<T, E: Display>(
         );
         return None;
     }
-    if store.get_all_projects().await.is_empty() {
-        tracing::debug!("[vst] draft text orphan sweep skipped: no projects loaded");
+    if store.get_all_projects().await.is_empty() && store.get_all_vibes().await.is_empty() {
+        tracing::debug!("[vst] draft text orphan sweep skipped: no projects or vibes loaded");
         return None;
     }
     let rows = match store.list_draft_texts().await {

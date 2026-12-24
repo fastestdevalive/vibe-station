@@ -110,4 +110,64 @@ impl Paths {
         self.direct_session_data_dir(project_id, session_id)
             .join("opencode-config.json")
     }
+
+    /// `~/.vibe-station/vibe-sessions/<vibeId>` (Decision 14).
+    pub fn vibe_sessions_dir(&self, vibe_id: &str) -> PathBuf {
+        self.vst_home.join("vibe-sessions").join(vibe_id)
+    }
+
+    /// `~/.vibe-station/vibe-sessions/<vibeId>/<sessionId>` (Decision 14).
+    pub fn vibe_session_data_dir(&self, vibe_id: &str, session_id: &str) -> PathBuf {
+        self.vibe_sessions_dir(vibe_id).join(session_id)
+    }
+
+    /// `<vibeSessionDataDir>/system-prompt.md`.
+    pub fn vibe_system_prompt_path(&self, vibe_id: &str, session_id: &str) -> PathBuf {
+        self.vibe_session_data_dir(vibe_id, session_id)
+            .join("system-prompt.md")
+    }
+
+    /// `<vibeSessionDataDir>/opencode-config.json`.
+    pub fn vibe_opencode_config_path(&self, vibe_id: &str, session_id: &str) -> PathBuf {
+        self.vibe_session_data_dir(vibe_id, session_id)
+            .join("opencode-config.json")
+    }
+
+    /// Session data dir for any `HomeId` + optional worktree.
+    pub fn home_session_data_dir(
+        &self,
+        home: &vst_types::HomeId,
+        worktree_id: Option<&str>,
+        session_id: &str,
+    ) -> PathBuf {
+        match home {
+            vst_types::HomeId::Project(pid) => match worktree_id {
+                Some(w) => self.session_data_dir(pid, w, session_id),
+                None => self.direct_session_data_dir(pid, session_id),
+            },
+            vst_types::HomeId::Vibe(vid) => self.vibe_session_data_dir(vid, session_id),
+        }
+    }
+
+    /// `system-prompt.md` for any `HomeId` + optional worktree.
+    pub fn home_system_prompt_path(
+        &self,
+        home: &vst_types::HomeId,
+        worktree_id: Option<&str>,
+        session_id: &str,
+    ) -> PathBuf {
+        self.home_session_data_dir(home, worktree_id, session_id)
+            .join("system-prompt.md")
+    }
+
+    /// `opencode-config.json` for any `HomeId` + optional worktree.
+    pub fn home_opencode_config_path(
+        &self,
+        home: &vst_types::HomeId,
+        worktree_id: Option<&str>,
+        session_id: &str,
+    ) -> PathBuf {
+        self.home_session_data_dir(home, worktree_id, session_id)
+            .join("opencode-config.json")
+    }
 }

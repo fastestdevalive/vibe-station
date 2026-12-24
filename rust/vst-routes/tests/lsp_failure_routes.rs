@@ -59,6 +59,9 @@ fn project(wt_path: &Path) -> ProjectRecord {
         next_worktree_num: Some(1),
         lsp_enabled: Some(true),
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     }
 }
 

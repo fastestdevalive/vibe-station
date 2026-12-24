@@ -129,13 +129,16 @@ async fn set_pr_status(
     store: &StoreHandle,
     broadcaster: &Broadcaster,
 ) {
+    let _ = project_id;
     if let Some(existing) = &session.pr {
         if pr_status_equivalent(existing, &pr) {
             return;
         }
     }
     let pr_box = Box::new(pr.clone());
-    let _ = store.update_session_pr(project_id, &session.id, pr).await;
+    let _ = store
+        .update_session_pr(&session.home, &session.id, pr)
+        .await;
     broadcaster.send(ServerEvent::SessionUpdated {
         session_id: session.id.clone(),
         pr: Some(pr_box),

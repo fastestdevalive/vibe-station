@@ -6,7 +6,6 @@ use std::time::Duration;
 
 use tempfile::tempdir;
 use vst_agents::json_agent_registry::JsonAgentRegistry;
-use vst_lifecycle::subagent_notify::SubagentNotifyHandle;
 use vst_routes::sessions::{SessionOrDraft, SessionRoutes};
 use vst_routes::terminal_reaper::{
     reap_if_exited_terminal, spawn_exited_terminal_reaper, sweep_exited_terminals,
@@ -29,7 +28,7 @@ fn session(id: &str, project_id: &str, ty: SessionType, state: LifecycleState) -
     SessionRecord {
         id: id.into(),
         worktree_id: None,
-        project_id: project_id.into(),
+        home: vst_types::HomeId::Project(project_id.into()),
         is_main: false,
         sort_order: 1.0,
         r#type: ty,
@@ -67,6 +66,10 @@ fn session(id: &str, project_id: &str, ty: SessionType, state: LifecycleState) -
         last_activity_at: None,
         last_line: None,
         last_tool: None,
+        dir: String::new(),
+        cli: None,
+        last_turn_ended_at: None,
+        last_viewed_at: None,
     }
 }
 
@@ -106,6 +109,9 @@ fn project(id: &str, path: &str) -> ProjectRecord {
         next_worktree_num: Some(1),
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     }
 }
 
@@ -114,12 +120,10 @@ fn routes(store: StoreHandle) -> SessionRoutes {
         store: store.clone(),
         broadcaster: Broadcaster::new(64),
         json_registry: Arc::new(JsonAgentRegistry::new()),
-        direct_ptys: std::sync::RwLock::new(std::collections::HashMap::new()),
-        direct_streams: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+        live: Default::default(),
         tmux: vst_proc::test_support::isolated_tmux(),
         daemon_port: 3999,
         json_unsupported: Arc::new(|_| None),
-        subagent_notify: SubagentNotifyHandle::new(),
         attachment_registry: AttachmentRegistry::new(),
         model_catalog: Default::default(),
         handoff_timeout: Duration::from_secs(120),
@@ -137,7 +141,7 @@ fn routes(store: StoreHandle) -> SessionRoutes {
 
 /// Kill every PTY a test's `create_session` spawned (real `$SHELL`s) so none outlive the test.
 fn teardown(r: &SessionRoutes) {
-    for (_, h) in r.direct_ptys.write().unwrap().drain() {
+    for (_, h) in r.live.direct_ptys.write().unwrap().drain() {
         h.kill();
     }
 }
@@ -288,7 +292,7 @@ async fn listener_reaps_on_exited_event_and_sweeps_at_start() {
     // The poller flips `wt` to Exited and broadcasts.
     store
         .update_session_lifecycle(
-            "p1",
+            &vst_types::HomeId::Project("p1".into()),
             "wt",
             SessionLifecycle {
                 state: LifecycleState::Exited,

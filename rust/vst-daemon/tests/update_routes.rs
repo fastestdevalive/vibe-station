@@ -357,7 +357,7 @@ async fn test_daemon_restart_route_flows() {
     let s = vst_types::SessionRecord {
         id: "s1".to_string(),
         worktree_id: None,
-        project_id: "p1".to_string(),
+        home: vst_types::HomeId::Project("p1".to_string()),
         is_main: false,
         sort_order: 0.0,
         r#type: vst_types::domain::SessionType::Agent,
@@ -391,6 +391,10 @@ async fn test_daemon_restart_route_flows() {
         last_line: None,
         last_tool: None,
         carry_over: None,
+        dir: String::new(),
+        cli: None,
+        last_turn_ended_at: None,
+        last_viewed_at: None,
     };
     let p = vst_types::ProjectRecord {
         id: "p1".into(),
@@ -406,6 +410,9 @@ async fn test_daemon_restart_route_flows() {
         next_worktree_num: Some(1),
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     };
     store.add_project(p).await.unwrap();
 

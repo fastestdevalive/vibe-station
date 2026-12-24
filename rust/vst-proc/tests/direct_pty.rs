@@ -33,7 +33,7 @@ fn spawn_bash(script: &str) -> PtyHandle {
         cols: 80,
         rows: 24,
         session_id: SESSION_ID.to_string(),
-        project_id: PROJECT_ID.to_string(),
+        home: vst_types::HomeId::Project(PROJECT_ID.to_string()),
         worktree_id: Some(WORKTREE_ID.to_string()),
     })
     .expect("spawn bash child")

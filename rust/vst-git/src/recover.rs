@@ -173,6 +173,18 @@ pub async fn sweep_orphan_turn_pids(store: &StoreHandle, paths: &Paths) {
             }
         }
     }
+    let vibes = store.get_all_vibes().await;
+    for vibe in &vibes {
+        for s in &vibe.chats {
+            if session_is_json(s) {
+                pid_files.push(
+                    paths
+                        .vibe_session_data_dir(&vibe.id, &s.id)
+                        .join("turn.pids"),
+                );
+            }
+        }
+    }
 
     tokio::task::spawn_blocking(move || {
         for pid_file in pid_files {
@@ -239,6 +251,23 @@ pub async fn sweep_direct_pty_sessions_on_boot(store: &StoreHandle, _paths: &Pat
             continue;
         }
         apply_decisions(store, &project.id, decisions, direct_decisions).await;
+    }
+    for vibe in store.get_all_vibes().await {
+        let mut chat_decisions: HashMap<String, SessionLifecycle> = HashMap::new();
+        for session in &vibe.chats {
+            if session_is_json(session) {
+                continue;
+            }
+            if !session.use_tmux && session.lifecycle.state != LifecycleState::Exited {
+                chat_decisions.insert(
+                    session.id.clone(),
+                    lifecycle(LifecycleState::Exited, "direct-pty-died-with-daemon"),
+                );
+            }
+        }
+        if !chat_decisions.is_empty() {
+            apply_vibe_decisions(store, &vibe.id, chat_decisions).await;
+        }
     }
 }
 
@@ -313,6 +342,51 @@ pub async fn recover_not_started_sessions(
         }
         apply_decisions(store, &project.id, worktree_decisions, direct_decisions).await;
     }
+    for vibe in store.get_all_vibes().await {
+        let mut chat_decisions: HashMap<String, SessionLifecycle> = HashMap::new();
+        for session in &vibe.chats {
+            if session_is_json(session) {
+                if let Some(decision) = recover_json_session(session, keep_working) {
+                    chat_decisions.insert(session.id.clone(), decision);
+                }
+                continue;
+            }
+            if session.lifecycle.state != LifecycleState::NotStarted {
+                continue;
+            }
+            let decision = if !session.use_tmux {
+                if direct_pty.has(&session.id) {
+                    lifecycle(LifecycleState::Working, "recovered-from-not-started")
+                } else {
+                    lifecycle(LifecycleState::Exited, "daemon-restart-during-spawn")
+                }
+            } else {
+                tmux_not_started_decision(tmux, &session.tmux_name)
+            };
+            chat_decisions.insert(session.id.clone(), decision);
+        }
+        if !chat_decisions.is_empty() {
+            apply_vibe_decisions(store, &vibe.id, chat_decisions).await;
+        }
+    }
+}
+
+async fn apply_vibe_decisions(
+    store: &StoreHandle,
+    vibe_id: &str,
+    chat_decisions: HashMap<String, SessionLifecycle>,
+) {
+    let vibe_id = vibe_id.to_string();
+    let _ = store
+        .mutate_vibe(&vibe_id, move |v| {
+            for s in &mut v.chats {
+                if let Some(decision) = chat_decisions.get(&s.id) {
+                    s.lifecycle = decision.clone();
+                }
+            }
+            Ok(v.clone())
+        })
+        .await;
 }
 
 async fn apply_decisions(
@@ -381,7 +455,7 @@ mod tests {
         SessionRecord {
             id: "s1".into(),
             worktree_id: Some("wt".into()),
-            project_id: "p".into(),
+            home: vst_types::HomeId::Project("p".into()),
             is_main: false,
             sort_order: 0.0,
             r#type: vst_types::SessionType::Agent,
@@ -411,6 +485,10 @@ mod tests {
             last_activity_at: None,
             last_line: None,
             last_tool: None,
+            dir: String::new(),
+            cli: None,
+            last_turn_ended_at: None,
+            last_viewed_at: None,
         }
     }
 

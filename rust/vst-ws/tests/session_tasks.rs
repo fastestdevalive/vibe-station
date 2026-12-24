@@ -24,7 +24,7 @@ fn session_record(id: &str, state: LifecycleState, mode: Option<&str>) -> Sessio
     SessionRecord {
         id: id.into(),
         worktree_id: None,
-        project_id: PID.into(),
+        home: vst_types::HomeId::Project(PID.into()),
         is_main: false,
         sort_order: 1.0,
         r#type: SessionType::Agent,
@@ -58,6 +58,10 @@ fn session_record(id: &str, state: LifecycleState, mode: Option<&str>) -> Sessio
         last_activity_at: None,
         last_line: None,
         last_tool: None,
+        dir: String::new(),
+        cli: None,
+        last_turn_ended_at: None,
+        last_viewed_at: None,
     }
 }
 
@@ -76,6 +80,9 @@ fn project(sessions: Vec<SessionRecord>) -> ProjectRecord {
         next_worktree_num: None,
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     }
 }
 
@@ -218,7 +225,7 @@ async fn chat_open_sends_a_tasks_snapshot_on_every_branch() {
     // the background command is detected.
     let live_rec = session_record("live", LifecycleState::WaitingForHuman, Some("m"));
     let session = Arc::new(JsonAgentSession::new(JsonAgentSessionOptions {
-        project: project(vec![live_rec.clone()]),
+        home: vst_types::SessionHome::Project(project(vec![live_rec.clone()])),
         worktree: None,
         session: live_rec,
         plugin: Arc::new(create_claude_plugin()),

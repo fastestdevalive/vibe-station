@@ -70,6 +70,12 @@ pub struct DirectSessionBody {
     pub project_id: String,
     pub r#type: SessionType,
     pub mode_id: Option<String>,
+    #[serde(default)]
+    pub cli: Option<crate::CliId>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub dir: Option<String>,
     pub prompt: Option<String>,
     pub use_tmux: Option<bool>,
     pub channel: Option<Channel>,
@@ -90,8 +96,16 @@ pub struct CreateSessionBody {
     pub target: Option<CreateTarget>,
     pub worktree_id: Option<String>,
     pub project_id: Option<String>,
+    #[serde(default)]
+    pub vibe_id: Option<String>,
     pub r#type: SessionType,
     pub mode_id: Option<String>,
+    #[serde(default)]
+    pub cli: Option<crate::CliId>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub dir: Option<String>,
     pub prompt: Option<String>,
     pub use_tmux: Option<bool>,
     pub channel: Option<Channel>,
@@ -109,6 +123,9 @@ pub struct CreateSessionBody {
     /// Optional permission choice for the new agent session.
     #[serde(default)]
     pub permission_choice: Option<crate::PermissionChoice>,
+    /// Optional space to auto-join when the session is created.
+    #[serde(default)]
+    pub space_id: Option<String>,
 }
 
 /// `CreateSessionBody.target`.
@@ -117,6 +134,7 @@ pub struct CreateSessionBody {
 pub enum CreateTarget {
     Worktree,
     Direct,
+    Vibe,
 }
 
 /// `GET /worktrees/:worktreeId/next-terminal-name` success.
@@ -280,6 +298,10 @@ pub struct ResetBody {
     pub prompt: Option<String>,
     pub handoff_text: Option<String>,
     pub mode_id: Option<String>,
+    #[serde(default)]
+    pub cli: Option<crate::CliId>,
+    #[serde(default)]
+    pub model: Option<String>,
     pub channel: Option<Channel>,
     /// `"none" | "summary" | "transcript"`; wins over `handoff`/`handoffText`.
     pub carry_over: Option<CarryOver>,
@@ -291,6 +313,37 @@ pub struct ResetBody {
     /// present and different from the session's, `breakKind` becomes `switch`.
     #[serde(default)]
     pub account_id: Option<String>,
+}
+
+/// `PATCH /sessions/:id/mode` request body.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PatchSessionModeBody {
+    pub mode_id: Option<String>,
+}
+
+/// `PATCH /sessions/:id/mode` success response.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PatchSessionModeResult {
+    pub ok: bool,
+    pub session: Session,
+    pub applies_on_next_spawn: bool,
+}
+
+/// `PATCH /sessions/:id/parent` request body.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PatchSessionParentBody {
+    pub parent_session_id: Option<String>,
+}
+
+/// `PATCH /sessions/:id/parent` success response.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PatchSessionParentResult {
+    pub ok: bool,
+    pub session: Session,
 }
 
 /// Which hand-over the reset actually chose.
@@ -728,4 +781,20 @@ pub struct ScheduledMessageRow {
     pub comments_snapshot: Option<String>,
     /// `'schedule'` (or `None`) | `'immediate'`.
     pub origin: Option<String>,
+}
+
+/// `POST /sessions/:id/viewed` response.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionViewedResponse {
+    pub ok: bool,
+    pub last_viewed_at: String,
+}
+
+/// `POST /sessions/:id/undone` response.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionUndoneResponse {
+    pub ok: bool,
+    pub session: Session,
 }

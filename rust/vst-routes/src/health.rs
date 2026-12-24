@@ -4,7 +4,7 @@
 //! - `GET /health`
 //!
 //! Contract:
-//! - Returns `200` with `{ ok: true, version, port, uptime }`
+//! - Returns `200` with `{ ok: true, version, port, uptime, bootId, machineId }`
 //! - `uptime`: elapsed integer seconds since daemon started.
 
 use std::time::Instant;
@@ -17,6 +17,7 @@ pub struct HealthRoutes {
     port: i64,
     started_at: Instant,
     boot_id: String,
+    machine_id: String,
 }
 
 impl HealthRoutes {
@@ -31,7 +32,14 @@ impl HealthRoutes {
             port,
             started_at,
             boot_id,
+            machine_id: String::new(),
         }
+    }
+
+    /// The stable machine id `/health` reports. No name: `/health` is public.
+    pub fn with_machine_id(mut self, machine_id: String) -> Self {
+        self.machine_id = machine_id;
+        self
     }
 
     /// `GET /health`
@@ -43,6 +51,7 @@ impl HealthRoutes {
             port: self.port,
             uptime,
             boot_id: self.boot_id.clone(),
+            machine_id: self.machine_id.clone(),
         }
     }
 }

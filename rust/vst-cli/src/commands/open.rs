@@ -6,13 +6,15 @@
 //! `cli/src/commands/open.ts` (top-level `vst open` — distinct from
 //! `vst file open`, which is ported in `commands/file/open.rs`).
 
+use std::io::IsTerminal;
 use std::path::{Component, Path, PathBuf};
 
 use reqwest::Method;
 
-use vst_types::rest::open::OpenBody;
+use vst_types::rest::open::{OpenAs, OpenBody, OpenChoiceNeeded, OpenResult};
 
-use crate::client::daemon_request_with_base;
+use crate::client::{api_path, daemon_request_with_base};
+use crate::confirm::confirm_yes_default;
 use crate::daemon_url::{get_daemon_token, get_daemon_url};
 use crate::output::{die, success};
 use crate::preflight::preflight;
@@ -21,26 +23,41 @@ use crate::preflight::preflight;
 pub struct OpenOptions {
     pub path: Option<String>,
     pub force_create: bool,
+    pub folder: bool,
+    pub new_project: bool,
 }
 
 pub fn parse_open_options(args: &[String]) -> Result<OpenOptions, String> {
     let mut positional = Vec::new();
     let mut force_create = false;
+    let mut folder = false;
+    let mut new_project = false;
     for arg in args {
         if arg == "--force-create" {
             force_create = true;
+        } else if arg == "--folder" {
+            folder = true;
+        } else if arg == "--new-project" {
+            new_project = true;
         } else if arg.starts_with('-') {
             return Err(format!("Unknown option: {arg}"));
         } else {
             positional.push(arg.clone());
         }
     }
+    if folder && new_project {
+        return Err("Cannot specify both --folder and --new-project".to_string());
+    }
     if positional.len() > 1 {
-        return Err("Usage: vst open [path] [--force-create]".to_string());
+        return Err(
+            "Usage: vst open [path] [--force-create] [--folder | --new-project]".to_string(),
+        );
     }
     Ok(OpenOptions {
         path: positional.first().cloned(),
         force_create,
+        folder,
+        new_project,
     })
 }
 
@@ -115,6 +132,7 @@ pub async fn post_open_at(
     let body = OpenBody {
         path: abs_path.to_string(),
         force_create,
+        open_as: None,
     };
     let result = daemon_request_with_base::<vst_types::rest::open::OpenResult, _>(
         base_url,
@@ -158,9 +176,77 @@ pub async fn post_open_at(
 // backward compat with existing tests that reference them directly.
 pub use crate::launch::{launch_app, poll_for_daemon, poll_for_daemon_at, LaunchOutcome};
 
+enum OpenOutcome {
+    Opened(OpenResult),
+    ChoiceNeeded(OpenChoiceNeeded),
+}
+
+async fn post_open_with_as(
+    base_url: &str,
+    token: Option<&str>,
+    abs_path: &str,
+    force_create: bool,
+    open_as: Option<OpenAs>,
+) -> Result<OpenOutcome, OpenFailure> {
+    let body = OpenBody {
+        path: abs_path.to_string(),
+        force_create,
+        open_as,
+    };
+    let client = reqwest::Client::new();
+    let mut req = client
+        .post(format!("{base_url}{}", api_path("/open")))
+        .timeout(std::time::Duration::from_secs(20))
+        .json(&body);
+    if let Some(tok) = token {
+        req = req.header(reqwest::header::AUTHORIZATION, format!("Bearer {tok}"));
+    }
+    let resp = req.send().await.map_err(|e| {
+        let msg = e.to_string();
+        if msg.contains("ECONNREFUSED") || msg.contains("connect") {
+            OpenFailure::Connect
+        } else {
+            OpenFailure::NoDaemon
+        }
+    })?;
+    let status = resp.status().as_u16();
+    let text = resp.text().await.map_err(|e| OpenFailure::Http {
+        status,
+        message: e.to_string(),
+    })?;
+    if (200..300).contains(&status) {
+        let res: OpenResult = serde_json::from_str(&text).map_err(|e| OpenFailure::Http {
+            status,
+            message: format!("Response was not valid JSON: {e}"),
+        })?;
+        return Ok(OpenOutcome::Opened(res));
+    }
+    if status == 409 {
+        if let Ok(choice) = serde_json::from_str::<OpenChoiceNeeded>(&text) {
+            if choice.error == "open_choice_needed" {
+                return Ok(OpenOutcome::ChoiceNeeded(choice));
+            }
+        }
+    }
+    let message = serde_json::from_str::<serde_json::Value>(&text)
+        .ok()
+        .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_string))
+        .unwrap_or_else(|| format!("HTTP {status}"));
+    Err(OpenFailure::Http { status, message })
+}
+
 pub async fn run_open(opts: OpenOptions) -> Result<(), (String, i32)> {
     let abs_path = resolve_path(opts.path.as_deref());
     let force_create = opts.force_create;
+    let initial_as = if opts.folder {
+        Some(OpenAs::Folder)
+    } else if opts.new_project {
+        Some(OpenAs::Project)
+    } else if std::io::stdin().is_terminal() {
+        Some(OpenAs::Auto)
+    } else {
+        None
+    };
 
     // Found in review: this used to try `post_open_at` against `get_daemon_url()`
     // first and only fall through to self-heal on a "can't connect" result --
@@ -184,11 +270,51 @@ pub async fn run_open(opts: OpenOptions) -> Result<(), (String, i32)> {
         ),
     };
     let token = get_daemon_token();
-    match post_open_at(&url, token.as_deref(), &abs_path, force_create).await {
-        Ok(project_id) => {
-            success(&format!("Opened project: {project_id}"));
+    let outcome =
+        post_open_with_as(&url, token.as_deref(), &abs_path, force_create, initial_as).await;
+    let final_outcome = match outcome {
+        Ok(OpenOutcome::ChoiceNeeded(choice)) => {
+            let scope = if choice.worktree_id.is_some() {
+                "worktree"
+            } else {
+                "project"
+            };
+            let prompt = format!(
+                "Open as folder '{}' inside {} '{}'?",
+                choice.dir, scope, choice.project_name
+            );
+            let use_folder = {
+                let stdin = std::io::stdin();
+                confirm_yes_default(&mut stdin.lock(), &prompt)
+            };
+            let next_as = if use_folder {
+                OpenAs::Folder
+            } else {
+                OpenAs::Project
+            };
+            post_open_with_as(
+                &url,
+                token.as_deref(),
+                &abs_path,
+                force_create,
+                Some(next_as),
+            )
+            .await
+        }
+        other => other,
+    };
+    match final_outcome {
+        Ok(OpenOutcome::Opened(res)) => {
+            if let Some(dir) = res.dir {
+                success(&format!("Opened folder: {} ({dir})", res.project_id));
+            } else if let Some(wt) = res.worktree_id {
+                success(&format!("Opened worktree: {wt}"));
+            } else {
+                success(&format!("Opened project: {}", res.project_id));
+            }
             Ok(())
         }
+        Ok(OpenOutcome::ChoiceNeeded(_)) => die("Unexpected open_choice_needed", Some(1)),
         Err(OpenFailure::Http { message, .. }) => die(
             &open_failure_message(&message, &abs_path),
             Some(open_http_exit_code(&message)),

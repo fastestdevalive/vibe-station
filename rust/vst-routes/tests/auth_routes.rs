@@ -4,7 +4,7 @@
 //! - HMAC token mint and verify.
 //! - Constant-time comparison rejects tampered tokens, wrong keys, malformed formats.
 //! - Scope validation, exp/epoch checks, token revocation, epoch bump.
-//! - AuthState singleton / session tracking, device name extraction, active session pruning.
+//! - AuthState singleton / session tracking, active session pruning.
 //! - AuthRoutes: check, logout, sessions, revoke, revoke_browser.
 //! - MobileAuth: rate limiting, one-time code mint/redeem, QR URLs, background code janitor.
 //! - Tailscale: status, enable, disable, up, qr.
@@ -17,12 +17,20 @@ use std::sync::Arc;
 use vst_routes::auth::{
     mint_token, verify_token, AuthRoutes, AuthState, BrowserSession, COOKIE_NAME,
 };
+use vst_routes::client_info::ClientHints;
 use vst_routes::mobile_auth::{
-    check_mobile_auth_rate_limit, cloudflared_error_to_route_error, parse_device_name,
-    MobileAuthRouteError, MobileAuthRoutes, OneTimeCodeStore,
+    check_mobile_auth_rate_limit, cloudflared_error_to_route_error, MobileAuthRouteError,
+    MobileAuthRoutes, OneTimeCodeStore,
 };
 use vst_routes::tailscale::TailscaleRoutes;
 use vst_types::domain::{TokenPayload, TokenScope, VerifyErrorReason, VerifyResult};
+
+fn ua_hints(user_agent: &str) -> ClientHints<'_> {
+    ClientHints {
+        user_agent: Some(user_agent),
+        ..ClientHints::default()
+    }
+}
 
 #[test]
 fn test_token_mint_and_verify_cli_tauri() {
@@ -201,6 +209,9 @@ fn test_auth_state_active_browser_sessions() {
         expires_at: Some(now + 60_000),
         epoch: 1,
         device_name: Some("iPhone".to_string()),
+        client: None,
+        label: None,
+        client_explicit: false,
     };
     let s_expired = BrowserSession {
         token_id: "tok-expired".to_string(),
@@ -209,6 +220,9 @@ fn test_auth_state_active_browser_sessions() {
         expires_at: Some(now - 1000),
         epoch: 1,
         device_name: Some("Mac".to_string()),
+        client: None,
+        label: None,
+        client_explicit: false,
     };
     let s_wrong_epoch = BrowserSession {
         token_id: "tok-wrong-epoch".to_string(),
@@ -217,6 +231,9 @@ fn test_auth_state_active_browser_sessions() {
         expires_at: Some(now + 60_000),
         epoch: 0,
         device_name: None,
+        client: None,
+        label: None,
+        client_explicit: false,
     };
 
     auth_state.record_browser_session(s1);
@@ -264,6 +281,20 @@ async fn test_auth_routes_endpoints() {
     // Revoke by token id (desktop caller)
     let revoke_res = routes.revoke_session("tok-missing", None).await;
     assert!(revoke_res.is_err()); // Not found
+
+    // Revoking a paired device with no live socket succeeds.
+    auth_state.record_browser_session(vst_routes::auth::BrowserSession {
+        token_id: "tok-offline".into(),
+        scope: "browser".into(),
+        issued_at: 1,
+        expires_at: None,
+        epoch: 1,
+        device_name: None,
+        client: None,
+        label: None,
+        client_explicit: false,
+    });
+    assert!(routes.revoke_session("tok-offline", None).await.is_ok());
 
     // Revoke by non-desktop caller should be forbidden (403)
     let non_desktop_payload = TokenPayload {
@@ -316,32 +347,6 @@ async fn test_auth_routes_endpoints() {
 async fn test_mobile_auth_rate_limiting_and_codes() {
     let store = OneTimeCodeStore::new();
 
-    // Device parsing
-    assert_eq!(
-        parse_device_name("Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X)"),
-        "iPhone"
-    );
-    assert_eq!(
-        parse_device_name("Mozilla/5.0 (iPad; CPU OS 16_0 like Mac OS X)"),
-        "iPad"
-    );
-    assert_eq!(
-        parse_device_name("Mozilla/5.0 (Linux; Android 13; Pixel 7)"),
-        "Pixel 7"
-    );
-    assert_eq!(
-        parse_device_name("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)"),
-        "Mac"
-    );
-    assert_eq!(
-        parse_device_name("Mozilla/5.0 (Windows NT 10.0; Win64; x64)"),
-        "Windows PC"
-    );
-    assert_eq!(
-        parse_device_name("Mozilla/5.0 (X11; Linux x86_64)"),
-        "Linux"
-    );
-
     // Mint one time code
     let (code, expires_at) = store.mint_one_time_code("tunnel");
     assert_eq!(code.len(), 64);
@@ -367,7 +372,12 @@ async fn test_mobile_auth_routes_redeem_flow() {
 
     // Redeem with wrong origin (local path on tunnel code) -> 410 HTML
     let res_wrong_origin = routes
-        .mobile_auth(Some(code.clone()), Some("198.51.100.1"), false, "")
+        .mobile_auth(
+            Some(code.clone()),
+            Some("198.51.100.1"),
+            false,
+            ClientHints::default(),
+        )
         .await;
     assert_eq!(res_wrong_origin.status, 410);
     assert!(res_wrong_origin.html.contains("QR code expired"));
@@ -378,7 +388,7 @@ async fn test_mobile_auth_routes_redeem_flow() {
             Some(code.clone()),
             Some("198.51.100.2"),
             true,
-            "Mozilla/5.0 (iPhone)",
+            ua_hints("Mozilla/5.0 (iPhone)"),
         )
         .await;
     assert_eq!(res_ok.status, 200);
@@ -394,7 +404,7 @@ async fn test_mobile_auth_routes_redeem_flow() {
             Some(code),
             Some("198.51.100.2"),
             true,
-            "Mozilla/5.0 (iPhone)",
+            ua_hints("Mozilla/5.0 (iPhone)"),
         )
         .await;
     assert_eq!(res_replay.status, 410);
@@ -409,7 +419,11 @@ async fn test_continue_redeem_local_cli_origin_does_not_cross_redeem_with_local_
     // A "local" (QR) code must NOT redeem through the continue flow.
     let (local_code, _) = code_store.mint_one_time_code("local");
     let res = routes
-        .continue_redeem(Some(local_code), Some("203.0.113.10"), "")
+        .continue_redeem(
+            Some(local_code),
+            Some("203.0.113.10"),
+            ClientHints::default(),
+        )
         .await;
     assert_eq!(
         res.status, 410,
@@ -419,7 +433,11 @@ async fn test_continue_redeem_local_cli_origin_does_not_cross_redeem_with_local_
     // A "tunnel" code must NOT redeem through the continue flow either.
     let (tunnel_code, _) = code_store.mint_one_time_code("tunnel");
     let res = routes
-        .continue_redeem(Some(tunnel_code), Some("203.0.113.11"), "")
+        .continue_redeem(
+            Some(tunnel_code),
+            Some("203.0.113.11"),
+            ClientHints::default(),
+        )
         .await;
     assert_eq!(
         res.status, 410,
@@ -437,7 +455,7 @@ async fn test_continue_redeem_success_is_redirect_with_non_secure_cookie() {
         .mint_continue_code(false)
         .expect("mint should succeed for a local caller");
     let res = routes
-        .continue_redeem(Some(code), Some("203.0.113.20"), "curl/8.0")
+        .continue_redeem(Some(code), Some("203.0.113.20"), ua_hints("curl/8.0"))
         .await;
 
     assert_eq!(res.status, 302);
@@ -462,12 +480,16 @@ async fn test_continue_redeem_replay_is_rejected() {
         .mint_continue_code(false)
         .expect("mint should succeed for a local caller");
     let first = routes
-        .continue_redeem(Some(code.clone()), Some("203.0.113.30"), "")
+        .continue_redeem(
+            Some(code.clone()),
+            Some("203.0.113.30"),
+            ClientHints::default(),
+        )
         .await;
     assert_eq!(first.status, 302);
 
     let second = routes
-        .continue_redeem(Some(code), Some("203.0.113.30"), "")
+        .continue_redeem(Some(code), Some("203.0.113.30"), ClientHints::default())
         .await;
     assert_eq!(second.status, 410);
 }
@@ -488,8 +510,12 @@ async fn test_continue_redeem_concurrent_requests_only_one_wins() {
         .expect("mint should succeed for a local caller");
 
     let (r1, r2) = tokio::join!(
-        routes.continue_redeem(Some(code.clone()), Some("203.0.113.60"), ""),
-        routes.continue_redeem(Some(code), Some("203.0.113.61"), ""),
+        routes.continue_redeem(
+            Some(code.clone()),
+            Some("203.0.113.60"),
+            ClientHints::default()
+        ),
+        routes.continue_redeem(Some(code), Some("203.0.113.61"), ClientHints::default()),
     );
 
     let statuses = [r1.status, r2.status];
@@ -515,7 +541,7 @@ async fn test_continue_redeem_no_auth_mode_redirects_without_cookie() {
         .mint_continue_code(false)
         .expect("mint should succeed for a local caller");
     let res = routes
-        .continue_redeem(Some(code), Some("203.0.113.40"), "")
+        .continue_redeem(Some(code), Some("203.0.113.40"), ClientHints::default())
         .await;
 
     assert_eq!(res.status, 302, "no-auth mode must still redirect, not 503");
@@ -544,7 +570,9 @@ async fn test_continue_redeem_missing_code_is_400() {
     let code_store = OneTimeCodeStore::new();
     let routes = MobileAuthRoutes::new(Some(auth_state), code_store, 7421, false);
 
-    let res = routes.continue_redeem(None, Some("203.0.113.50"), "").await;
+    let res = routes
+        .continue_redeem(None, Some("203.0.113.50"), ClientHints::default())
+        .await;
     assert_eq!(res.status, 400);
 }
 
@@ -633,7 +661,7 @@ async fn mobile_auth_redeem_broadcasts_remote_connected_once_per_new_device() {
     )
     .with_ws_hub(hub);
 
-    let ua = "Mozilla/5.0 (Linux; Android 13; Pixel 7)";
+    let ua = ua_hints("Mozilla/5.0 (Linux; Android 13; Pixel 7)");
 
     // A rejected code announces nothing.
     let bad = routes
@@ -655,7 +683,8 @@ async fn mobile_auth_redeem_broadcasts_remote_connected_once_per_new_device() {
         "one remote:connected for the redeemed code"
     );
     assert_eq!(events[0]["session"]["scope"], "browser");
-    assert_eq!(events[0]["session"]["deviceName"], "Pixel 7");
+    assert_eq!(events[0]["session"]["deviceName"], "Android");
+    assert_eq!(events[0]["session"]["client"]["model"], "Pixel 7");
     assert_eq!(events[0]["session"]["connections"], 0);
     assert!(events[0]["session"]["tokenId"]
         .as_str()
@@ -879,7 +908,7 @@ async fn hostile_codes_get_410_without_panicking_on_both_redeem_routes() {
         7421,
         false,
     );
-    let ua = "Mozilla/5.0 (Linux; Android 13; Pixel 7)";
+    let ua = ua_hints("Mozilla/5.0 (Linux; Android 13; Pixel 7)");
     for hostile in [
         "a\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}",
         "ab\ncd",

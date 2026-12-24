@@ -43,8 +43,15 @@ use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use vst_agents::agent_setup::{
+    resolve_agent_setup, resolve_create_setup, usable_default_mode, AgentSetup, CreateSetupError,
+    ResolvedCreateSetup,
+};
 use vst_agents::chat_idempotency::{AcceptError, AcceptedSend};
-use vst_agents::context::{resolved_context_of, session_data_dir_for, system_prompt_path_for};
+use vst_agents::context::{
+    ensure_home_folder, resolved_context_of, resolved_context_of_home, session_data_dir_for,
+    system_prompt_path_for,
+};
 use vst_agents::json_agent_chat::{
     cli_id_to_provider, enqueue_chat_turn, find_json_session_context, is_silent_state_reason,
     read_session_page_before, read_session_since, read_session_tail, read_session_transcript,
@@ -58,25 +65,23 @@ use vst_agents::json_agent_session::{
 use vst_agents::paths::Paths as AgentPaths;
 use vst_agents::plugin::{CaptureArgs, ReadySignal, RestoreArgs};
 use vst_agents::prompt_builder::{
-    build_direct_prompt, build_prompt, resolve_self_name, BuildDirectPromptInput, BuildPromptInput,
+    build_direct_prompt, build_prompt, build_vibe_prompt, resolve_self_name, wants_project_icon,
+    BuildDirectPromptInput, BuildPromptInput, BuildVibePromptInput, BuiltPrompt,
 };
 use vst_agents::registry::ensure_binary_on_path;
-use vst_agents::session_runtime::{release_session_runtime, ReleaseOpts};
 use vst_agents::transcript_export::{
     export_scrollback, export_transcript_markdown, transcript_instruction,
     TRANSCRIPT_EXPORT_FILENAME,
 };
 use vst_agents::{resolve_plugin, AgentPlugin, LaunchConfig, PluginContext};
-use vst_git::direct_pty::PtyKill;
+use vst_git::create_worktree_record;
 use vst_git::naming::{slugify_prompt, slugify_prompt_with};
 use vst_git::paths::Paths;
 use vst_git::session_id::{generate_session_id, tmux_name_for_session};
 use vst_git::worktree_service::CreateWorktreeOpts;
 use vst_git::worktree_service::{in_worktree_list_scope, top_worktree_scope_sort_order};
-use vst_git::{create_worktree_record, DirectPtyRegistry};
 use vst_lifecycle::channel::{channel_transition, resolve_channel, session_channel};
 use vst_lifecycle::handoff::{read_handoff_file_or_null, run_handoff_turn, HandoffError};
-use vst_lifecycle::subagent_notify::SubagentNotifyHandle;
 use vst_proc::pty::{spawn_child, PtyHandle, SpawnChildOptions};
 use vst_proc::resolve_use_tmux::resolve_use_tmux;
 use vst_proc::tmux::{CapturePaneOptions, NewSessionOptions, Tmux};
@@ -89,30 +94,32 @@ use vst_types::rest::sessions::{
     CreateScheduledMessageResponse, CreateSessionBody, CreateTarget, DelinkResult, Delivery,
     DraftTarget, EditQueuedResult, EditScheduledMessageBody, EnqueueChatResult, HandoffResult,
     InputBody, PatchChannelBody, PatchChannelResult, PatchDraftBody, PatchModelBody,
-    PatchModelResult, PinResult, QueuedPolicy, RenameSessionResult, ReorderSessionResult,
-    ResetBody, ResetResult, ResubmitBody, SessionOutput, SincePage, StartDraftBody,
-    StartDraftResult, StopTurnResult, TranscriptPage, TurnActionResult, WaitMatch, WaitResult,
-    WhenBusy,
+    PatchModelResult, PatchSessionModeBody, PatchSessionModeResult, PinResult, QueuedPolicy,
+    RenameSessionResult, ReorderSessionResult, ResetBody, ResetResult, ResubmitBody, SessionOutput,
+    SincePage, StartDraftBody, StartDraftResult, StopTurnResult, TranscriptPage, TurnActionResult,
+    WaitMatch, WaitResult, WhenBusy,
 };
-use vst_types::rest::shared::{GlobalDraft, Mode, Session};
+use vst_types::rest::shared::{GlobalDraft, Session};
 use vst_types::{
     Attachment, CarryOver, Channel, CliId, DraftConfig, DraftEntryPoint, LifecycleState,
     NormalizedEventKind, NormalizedEventProvider, PrStatus, ProjectRecord, SessionBreakKind,
-    SessionLifecycle, SessionMeta, SessionNameSource, SessionRecord, SessionType, TranscriptKind,
-    TranscriptRef, WorktreeChoice, WorktreeRecord,
+    SessionHome, SessionLifecycle, SessionMeta, SessionNameSource, SessionRecord, SessionType,
+    TranscriptKind, TranscriptRef, WorktreeChoice, WorktreeRecord,
 };
-use vst_ws::connection::SessionStream;
-use vst_ws::handlers::session_open::DirectStreamRegistry;
 use vst_ws::state::attachment_registry::AttachmentRegistry;
-use vst_ws::streams::pty_stream::PtySessionStream;
 
 use crate::account_sessions;
 use crate::modes::{
-    find_mode, mode_icon_for, mode_not_found_message, resolve_effective_default_channel,
-    resolve_mode, resolve_mode_id,
+    json_unsupported_for_cli, load_modes, mode_not_found_message, resolve_effective_default_channel,
+};
+use crate::reset_carry::Launch;
+use crate::session_teardown::{
+    begin_spawn, detached, finish_spawn, reap_if_retired, release_and_mark_done, release_runtime,
+    retired_by_row, retired_while_waiting, teardown_session, LiveSessions, Retired,
 };
 use crate::settings::load_default_channel_overrides;
-use crate::terminal_reaper::{find_live_terminal, lock_if_guarded};
+use crate::terminal_reaper::{find_live_terminal_in_dir, lock_if_guarded};
+use crate::vibe_sessions::{data_vibes_root, transcript_ref_for_vibe};
 use crate::worktrees::{ensure_git_project, GitGateError};
 
 pub use vst_types::rest::sessions::SessionOrDraft;
@@ -138,31 +145,49 @@ pub enum SessionContext {
         project: ProjectRecord,
         session: SessionRecord,
     },
+    Vibe {
+        vibe: vst_types::VibeRecord,
+        session: SessionRecord,
+    },
     Global {
         row: GlobalDraftRow,
     },
 }
 
-/// Locate a session (worktree, then direct, then global draft) across all
-/// projects. Mirrors the TS `findSessionContext`.
+impl SessionContext {
+    pub fn session(&self) -> Option<&SessionRecord> {
+        match self {
+            SessionContext::Worktree { session, .. }
+            | SessionContext::Direct { session, .. }
+            | SessionContext::Vibe { session, .. } => Some(session),
+            SessionContext::Global { .. } => None,
+        }
+    }
+
+    pub fn home_id(&self) -> Option<vst_types::HomeId> {
+        self.session().map(|s| s.home.clone())
+    }
+}
+
+/// Locate a session (worktree, direct, Vibe chat, or global draft) across all
+/// homes. Mirrors the TS `findSessionContext`.
 pub async fn find_session_context(store: &StoreHandle, session_id: &str) -> Option<SessionContext> {
-    let projects = store.get_all_projects().await;
-    for project in projects {
-        for worktree in &project.worktrees {
-            if let Some(session) = worktree.sessions.iter().find(|s| s.id == session_id) {
-                return Some(SessionContext::Worktree {
-                    project: project.clone(),
-                    worktree: worktree.clone(),
-                    session: session.clone(),
-                });
+    if let Some((home, session)) = store.find_session(session_id).await {
+        return match home {
+            vst_types::SessionHome::Project(project) => {
+                if let Some(wid) = &session.worktree_id {
+                    let worktree = project.worktrees.iter().find(|w| w.id == *wid)?.clone();
+                    Some(SessionContext::Worktree {
+                        project,
+                        worktree,
+                        session,
+                    })
+                } else {
+                    Some(SessionContext::Direct { project, session })
+                }
             }
-        }
-        if let Some(session) = project.direct_sessions.iter().find(|s| s.id == session_id) {
-            return Some(SessionContext::Direct {
-                project: project.clone(),
-                session: session.clone(),
-            });
-        }
+            vst_types::SessionHome::Vibe(vibe) => Some(SessionContext::Vibe { vibe, session }),
+        };
     }
     store
         .get_global_draft(session_id)
@@ -320,17 +345,54 @@ pub async fn find_worktree_context(
     None
 }
 
+/// The reset's store change: archive the old row and append its replacement,
+/// which takes over the old row's pin (single pin owner).
+struct ReplacementSwap {
+    old_id: String,
+    replacement: SessionRecord,
+    archived_at: String,
+    handoff_summary: Option<String>,
+    carry_over: CarryOver,
+}
+
+impl ReplacementSwap {
+    /// Run inside the home's locked mutation. Re-checks the old row there: a
+    /// summary can hold a reset open for up to `handoff_timeout`, so a
+    /// concurrent reset/terminate may have archived or removed it since it was
+    /// read — never archive twice or push a second replacement.
+    fn apply(self, rows: &mut Vec<SessionRecord>) -> Result<(), StoreError> {
+        let old = rows
+            .iter_mut()
+            .find(|s| s.id == self.old_id && s.archived_at.is_none())
+            .ok_or_else(|| StoreError::Mutation("Session already archived".to_string()))?;
+        old.archived_at = Some(self.archived_at);
+        old.handoff_summary = self.handoff_summary;
+        old.carry_over = Some(self.carry_over);
+        old.is_main = false;
+        old.superseded_by = Some(self.replacement.id.clone());
+        let mut replacement = self.replacement;
+        replacement.pinned_at = old.pinned_at.take();
+        rows.push(replacement);
+        Ok(())
+    }
+}
+
 /// Flatten a `SessionRecord` into the REST `Session` wire shape. Mirrors the
 /// TS `serializeSession`.
 pub fn serialize_session(
     worktree_id: Option<&str>,
-    project_id: &str,
+    _project_id: &str,
     s: &SessionRecord,
 ) -> Session {
+    let (project_id, vibe_id) = match &s.home {
+        vst_types::HomeId::Project(pid) => (Some(pid.clone()), None),
+        vst_types::HomeId::Vibe(vid) => (None, Some(vid.clone())),
+    };
     Session {
         id: s.id.clone(),
         worktree_id: worktree_id.map(str::to_string),
-        project_id: project_id.to_string(),
+        project_id,
+        vibe_id,
         is_main: s.is_main,
         r#type: s.r#type,
         mode_id: s.mode_id.clone(),
@@ -348,9 +410,9 @@ pub fn serialize_session(
         .then(|| s.lifecycle.reason.clone())
         .flatten(),
         lifecycle_state: s.lifecycle.state,
-        created_at: s.lifecycle.last_transition_at.clone(),
-        pinned_at: s.pinned_at.clone(),
-        archived_at: s.archived_at.clone(),
+        created_at: wire_time(&s.lifecycle.last_transition_at),
+        pinned_at: s.pinned_at.as_deref().map(wire_time),
+        archived_at: s.archived_at.as_deref().map(wire_time),
         sort_order: s.sort_order,
         handoff_summary: s.handoff_summary.clone(),
         carry_over: s.carry_over,
@@ -365,15 +427,21 @@ pub fn serialize_session(
         account_id: s.account_id.clone(),
         pending_approvals: 0,
         permission_clamped: None,
+        dir: s.dir.clone(),
+        cli: s.cli,
+        model_override: s.model_override.clone(),
+        last_turn_ended_at: s.last_turn_ended_at.clone(),
+        last_viewed_at: s.last_viewed_at.clone(),
     }
 }
 
 /// Flatten a `GlobalDraftRow` into the REST `GlobalDraft` wire shape. Mirrors
 /// the TS `serializeGlobalDraft`.
 pub fn serialize_global_draft(row: &GlobalDraftRow) -> GlobalDraft {
+    let created_at = wire_time(&row.created_at);
     let sort_order = row
         .sort_order
-        .unwrap_or_else(|| parse_ms(&row.created_at).unwrap_or(0.0));
+        .unwrap_or_else(|| parse_ms(&created_at).unwrap_or(0.0));
     let draft_config = row
         .draft_config
         .as_deref()
@@ -382,6 +450,7 @@ pub fn serialize_global_draft(row: &GlobalDraftRow) -> GlobalDraft {
         id: row.id.clone(),
         worktree_id: None,
         project_id: None,
+        vibe_id: None,
         is_main: false,
         r#type: SessionType::Agent,
         mode_id: None,
@@ -398,7 +467,7 @@ pub fn serialize_global_draft(row: &GlobalDraftRow) -> GlobalDraft {
         channel: Channel::Json,
         state: LifecycleState::Drafting,
         lifecycle_state: LifecycleState::Drafting,
-        created_at: row.created_at.clone(),
+        created_at,
         pinned_at: None,
         archived_at: None,
         sort_order,
@@ -665,26 +734,13 @@ pub struct SessionRoutes {
     pub store: StoreHandle,
     pub broadcaster: Broadcaster,
     pub json_registry: Arc<JsonAgentRegistry<JsonAgentSession>>,
-    /// Direct-pty streams keyed by session id (spawned by this crate's spawn
-    /// path). Provides `get_recent_output` for `GET /sessions/:id/output`.
-    pub direct_ptys: std::sync::RwLock<HashMap<String, PtyHandle>>,
-    /// Shared with `vst-ws`'s `DispatchContext` (same `Arc` — NOT re-created
-    /// per clone, unlike `direct_ptys` above): `session:open`'s handler reads
-    /// this to find the `SessionStream` for a `use_tmux: false` session.
-    /// Without this being populated from the SAME spawn path that inserts
-    /// into `direct_ptys`, every non-tmux ("plain terminal", `useTmux`
-    /// unchecked in `NewTerminalDialog`) session's `session:open` fails with
-    /// "Session '<id>' not running" the moment it (re-)attaches — surfacing
-    /// to the user as the session appearing to close/terminate. Confirmed:
-    /// `PtySessionStream` (the adapter this registry is supposed to hold)
-    /// was previously constructed nowhere in the codebase.
-    pub direct_streams: DirectStreamRegistry,
+    /// Live PTYs, their `session:open` streams, subagent-notify state and spawn
+    /// locks. One instance, shared with every clone and every other route that
+    /// spawns or deletes sessions.
+    pub live: LiveSessions,
     pub tmux: Tmux,
     pub daemon_port: u16,
     pub json_unsupported: JsonUnsupportedFn,
-    /// Subagent-notify coalescer state — `DELETE`/`delink` clear a removed
-    /// session's entries (mirrors `forgetSubagentNotify`).
-    pub subagent_notify: SubagentNotifyHandle,
     /// Uploaded-attachment registry — resolves `attachmentIds` → `Attachment`
     /// records for `/send`, `/chat`, `/resubmit` (mirrors
     /// `attachmentRegistry.ts`).
@@ -713,30 +769,17 @@ impl std::fmt::Debug for SessionRoutes {
 
 impl Clone for SessionRoutes {
     fn clone(&self) -> Self {
-        // `SessionRoutes` holds only cheap handles; the RwLock is re-created
-        // on clone so the clone shares no mutable state (spawn jobs clone the
-        // routes to run in the background).
+        // `SessionRoutes` holds only cheap shared handles. Spawn jobs clone the
+        // routes to run in the background, so a PTY they insert must land in
+        // the same map (dropping the last handle kills the child).
         SessionRoutes {
             store: self.store.clone(),
             broadcaster: self.broadcaster.clone(),
             json_registry: self.json_registry.clone(),
-            direct_ptys: std::sync::RwLock::new(
-                self.direct_ptys
-                    .read()
-                    .unwrap()
-                    .iter()
-                    .map(|(k, v)| (k.clone(), v.clone()))
-                    .collect(),
-            ),
-            // Shared `Arc` — clone it, don't snapshot-copy it (unlike
-            // `direct_ptys` above), so an insert from a background spawn
-            // job's clone is visible to every other clone, including the
-            // one serving `session:open` over WS.
-            direct_streams: self.direct_streams.clone(),
+            live: self.live.clone(),
             tmux: self.tmux.clone(),
             daemon_port: self.daemon_port,
             json_unsupported: self.json_unsupported.clone(),
-            subagent_notify: self.subagent_notify.clone(),
             attachment_registry: self.attachment_registry.clone(),
             model_catalog: self.model_catalog.clone(),
             handoff_timeout: self.handoff_timeout,
@@ -765,7 +808,7 @@ impl SessionRoutes {
     }
 
     /// The registry as the spawn path's [`vst_types::AccountPort`].
-    fn accounts_port(&self) -> Option<&dyn vst_types::AccountPort> {
+    pub(crate) fn accounts_port(&self) -> Option<&dyn vst_types::AccountPort> {
         self.accounts
             .as_ref()
             .map(|a| a as &dyn vst_types::AccountPort)
@@ -788,7 +831,7 @@ impl SessionRoutes {
             .map_err(|e| account_sessions::stored_account_problem(e, account_id))
     }
 
-    fn serialize_session_live(
+    pub(crate) fn serialize_session_live(
         &self,
         worktree_id: Option<&str>,
         project_id: &str,
@@ -803,12 +846,22 @@ impl SessionRoutes {
         out
     }
 
-    /// `GET /sessions` — filter by worktree, project, or all (worktree +
-    /// direct + global drafts).
+    /// `GET /sessions` — filter by worktree, project, vibe, or all (worktree +
+    /// direct + Vibe chats + global drafts).
     pub async fn list_sessions(
         &self,
         worktree: Option<&str>,
         project: Option<&str>,
+    ) -> Result<Vec<SessionOrDraft>, String> {
+        self.list_sessions_filtered(worktree, project, None).await
+    }
+
+    /// `GET /sessions?worktree=&project=&vibeId=`.
+    pub async fn list_sessions_filtered(
+        &self,
+        worktree: Option<&str>,
+        project: Option<&str>,
+        vibe: Option<&str>,
     ) -> Result<Vec<SessionOrDraft>, String> {
         if let Some(wt_id) = worktree {
             let (project, worktree) = find_worktree_context(&self.store, wt_id)
@@ -853,6 +906,19 @@ impl SessionRoutes {
             return Ok(items);
         }
 
+        if let Some(vibe_id) = vibe {
+            let vibe = self
+                .store
+                .get_vibe(vibe_id)
+                .await
+                .ok_or_else(|| format!("Vibe '{vibe_id}' not found"))?;
+            return Ok(vibe
+                .chats
+                .iter()
+                .map(|s| SessionOrDraft::Session(self.serialize_session_live(None, &vibe.id, s)))
+                .collect());
+        }
+
         let mut items: Vec<SessionOrDraft> = Vec::new();
         for project in self.store.get_all_projects().await {
             for w in &project.worktrees {
@@ -870,6 +936,13 @@ impl SessionRoutes {
                     &project.id,
                     s,
                 )));
+            }
+        }
+        for vibe in self.store.get_all_vibes().await {
+            for s in &vibe.chats {
+                items.push(SessionOrDraft::Session(
+                    self.serialize_session_live(None, &vibe.id, s),
+                ));
             }
         }
         for row in self.store.get_all_global_drafts().await {
@@ -896,6 +969,9 @@ impl SessionRoutes {
             SessionContext::Direct { project, session } => Ok(SessionOrDraft::Session(
                 self.serialize_session_live(None, &project.id, &session),
             )),
+            SessionContext::Vibe { vibe, session } => Ok(SessionOrDraft::Session(
+                self.serialize_session_live(None, &vibe.id, &session),
+            )),
             SessionContext::Global { row } => {
                 Ok(SessionOrDraft::GlobalDraft(serialize_global_draft(&row)))
             }
@@ -911,24 +987,16 @@ impl SessionRoutes {
         let ctx = find_session_context(&self.store, id)
             .await
             .ok_or_else(|| format!("Session '{id}' not found"))?;
-        if let SessionContext::Global { .. } = ctx {
+        let Some(session) = ctx.session().cloned() else {
             return Ok(SessionOutput {
                 id: id.to_string(),
                 output: String::new(),
             });
-        }
-        let (project_id, session) = match &ctx {
-            SessionContext::Worktree {
-                project, session, ..
-            } => (project.id.clone(), session.clone()),
-            SessionContext::Direct { project, session } => (project.id.clone(), session.clone()),
-            SessionContext::Global { .. } => unreachable!(),
         };
         let n = lines
             .and_then(|l| l.parse::<i64>().ok())
             .unwrap_or(100)
             .clamp(1, 10_000);
-        let _ = project_id;
 
         if session_channel(session.channel, Some(session.use_tmux)) == Channel::Json {
             let json_ctx = find_json_session_context(&self.store, id)
@@ -948,6 +1016,7 @@ impl SessionRoutes {
 
         if !session.use_tmux {
             let output = self
+                .live
                 .direct_ptys
                 .read()
                 .unwrap()
@@ -1038,27 +1107,24 @@ impl SessionRoutes {
             }
         }
         if let Some(parent_id) = &parent_id {
-            for project in self.store.get_all_projects().await {
-                let mut consider = |session: &SessionRecord| {
-                    if session.parent_session_id.as_deref() == Some(parent_id.as_str())
-                        && session.archived_at.is_none()
-                        && seen.insert(session.id.clone())
-                    {
-                        targets.push((
-                            session.id.clone(),
-                            session.name.clone(),
-                            session.lifecycle.state,
-                            session.lifecycle.reason.clone(),
-                        ));
-                    }
-                };
-                for worktree in &project.worktrees {
-                    for session in &worktree.sessions {
-                        consider(session);
-                    }
-                }
-                for session in &project.direct_sessions {
-                    consider(session);
+            let projects = self.store.get_all_projects().await;
+            let vibes = self.store.get_all_vibes().await;
+            let children = projects
+                .iter()
+                .flat_map(project_sessions)
+                .chain(vibes.iter().flat_map(|v| v.chats.iter()))
+                .filter(|s| {
+                    s.parent_session_id.as_deref() == Some(parent_id.as_str())
+                        && s.archived_at.is_none()
+                });
+            for session in children {
+                if seen.insert(session.id.clone()) {
+                    targets.push((
+                        session.id.clone(),
+                        session.name.clone(),
+                        session.lifecycle.state,
+                        session.lifecycle.reason.clone(),
+                    ));
                 }
             }
         }
@@ -1249,6 +1315,7 @@ impl SessionRoutes {
             self.broadcaster.send(ServerEvent::SessionCreated {
                 session_id,
                 project_id: None,
+                vibe_id: None,
                 worktree_id: None,
                 session_type: session_type_str(session_type).to_string(),
                 mode: None,
@@ -1288,22 +1355,42 @@ impl SessionRoutes {
         );
 
         if let Some(wt_id) = &derived_worktree_id {
-            let wt_id = wt_id.clone();
+            let wt_id_c = wt_id.clone();
             let rec = record.clone();
-            self.store
+            let updated = self
+                .store
                 .mutate_project(&project_id, move |p| {
                     for w in &mut p.worktrees {
-                        if w.id == wt_id {
+                        if w.id == wt_id_c {
                             w.sessions.push(rec.clone());
                             return Ok(p.clone());
                         }
                     }
                     Err(vst_store::StoreError::Mutation(format!(
-                        "worktree '{wt_id}' not found in project"
+                        "worktree '{wt_id_c}' not found in project"
                     )))
                 })
                 .await
                 .map_err(create_err)?;
+            if !record.dir.is_empty() {
+                let scope_root = Paths::default().worktree_path(&project_id, wt_id);
+                let sessions = updated
+                    .worktrees
+                    .iter()
+                    .find(|w| &w.id == wt_id)
+                    .map(|w| w.sessions.as_slice())
+                    .unwrap_or(&[]);
+                crate::folders::clear_hidden_folder_and_broadcast(
+                    &self.store,
+                    &self.broadcaster,
+                    vst_types::rest::folders::FolderBaseKind::Worktree,
+                    wt_id,
+                    &scope_root,
+                    &record.dir,
+                    sessions,
+                )
+                .await;
+            }
         } else {
             let mut rec = record.clone();
             let updated = self
@@ -1322,12 +1409,26 @@ impl SessionRoutes {
             if let Some(saved) = updated.direct_sessions.iter().find(|s| s.id == record.id) {
                 record.sort_order = saved.sort_order;
             }
+            if !record.dir.is_empty() {
+                let scope_root = PathBuf::from(&updated.absolute_path);
+                crate::folders::clear_hidden_folder_and_broadcast(
+                    &self.store,
+                    &self.broadcaster,
+                    vst_types::rest::folders::FolderBaseKind::Project,
+                    &project_id,
+                    &scope_root,
+                    &record.dir,
+                    &updated.direct_sessions,
+                )
+                .await;
+            }
         }
 
         let serialized = serialize_session(derived_worktree_id.as_deref(), &project_id, &record);
         self.broadcaster.send(ServerEvent::SessionCreated {
             session_id: session_id.clone(),
             project_id: Some(project_id.clone()),
+            vibe_id: None,
             worktree_id: derived_worktree_id.clone(),
             session_type: session_type_str(session_type).to_string(),
             mode: None,
@@ -1340,48 +1441,54 @@ impl SessionRoutes {
 
     async fn create_normal_session(
         &self,
-        data: CreateSessionBody,
+        mut data: CreateSessionBody,
         caller_session_id: Option<&str>,
     ) -> Result<SessionOrDraft, CreateError> {
         let r#type = data.r#type;
         let prompt = data.prompt.clone();
         let mut mode_id = data.mode_id.clone();
-
-        // Decision 2/6: subagent inherits parent mode + channel (same-CLI only).
+        let mut cli = data.cli;
+        let mut model = data.model.clone();
         let mut inherited_channel: Option<Channel> = None;
+        let modes = load_modes();
+        let vibe_target = data.target == Some(CreateTarget::Vibe) || data.vibe_id.is_some();
+        let is_direct = data.target == Some(CreateTarget::Direct) || data.worktree_id.is_none();
         if let Some(source_agent_id) = &data.source_agent_id {
             if let Some(source) = find_session_context(&self.store, source_agent_id).await {
                 match &source {
                     SessionContext::Worktree { session, .. }
-                    | SessionContext::Direct { session, .. } => {
-                        if mode_id.is_none() {
-                            mode_id = session.mode_id.clone();
+                    | SessionContext::Direct { session, .. }
+                    | SessionContext::Vibe { session, .. } => {
+                        if mode_id.is_none() && cli.is_none() {
+                            cli = session.cli;
+                            mode_id = usable_default_mode(&modes, session.mode_id.clone(), cli);
+                        }
+                        if model.is_none() && data.mode_id.is_none() && data.cli.is_none() {
+                            model = session.model_override.clone();
+                        }
+                        // `dir` is relative to the parent's base: it means
+                        // nothing in another worktree, project or Vibe.
+                        let same_base = !vibe_target
+                            && match &source {
+                                SessionContext::Worktree { worktree, .. } => {
+                                    !is_direct && data.worktree_id.as_ref() == Some(&worktree.id)
+                                }
+                                SessionContext::Direct { project, .. } => {
+                                    is_direct && data.project_id.as_ref() == Some(&project.id)
+                                }
+                                _ => false,
+                            };
+                        if data.dir.is_none() && same_base && !session.dir.is_empty() {
+                            data.dir = Some(session.dir.clone());
                         }
                         if data.channel.is_none() {
-                            // Decision 6: inherit only when the child's mode
-                            // resolves to the SAME CLI as the parent's (always
-                            // true when --mode is omitted, since it inherits the
-                            // parent's mode outright). An explicit --mode naming
-                            // a different CLI falls through to that CLI's own
-                            // effective default, never the parent's channel. If
-                            // the parent's mode was since deleted, resolve_mode
-                            // returns None and we deliberately do NOT inherit
-                            // (fall through to the child's own default) rather
-                            // than guess.
-                            let parent_cli = session
-                                .mode_id
-                                .as_deref()
-                                .and_then(resolve_mode)
-                                .map(|m| m.cli);
+                            let parent_setup = self.resolve_session_setup(session);
+                            let parent_cli = parent_setup.harness_known.then_some(parent_setup.cli);
                             let child_cli =
-                                mode_id.as_deref().and_then(resolve_mode).map(|m| m.cli);
+                                resolve_create_setup(&modes, mode_id.as_deref(), cli, None)
+                                    .ok()
+                                    .map(|s| s.cli);
                             if child_cli.is_some() && child_cli == parent_cli {
-                                // Generic capability check: don't inherit a
-                                // JSON channel when the child's CLI can't run
-                                // Rich Chat (e.g. a pi child of a claude
-                                // parent) — fall through to the child
-                                // CLI's own default instead of 400ing the
-                                // create.
                                 let child_supports_json = child_cli
                                     .map(|c| resolve_plugin(c).supports_json())
                                     .unwrap_or(true);
@@ -1397,23 +1504,39 @@ impl SessionRoutes {
             }
         }
 
-        // Decision 3: mode validation/canonicalization runs BEFORE channel
-        // defaulting, so defaulted_channel resolves off the already-canonicalized
-        // mode_id (M1: a mode given by *name* previously missed the id-only
-        // find_mode used for defaulting, silently falling back to Json).
-        if r#type == SessionType::Agent && mode_id.is_none() {
-            return Err(CreateError::Validation(
-                "'modeId' is required for agent sessions".to_string(),
-            ));
-        }
-
-        if r#type == SessionType::Agent {
-            if let Some(mid) = &mode_id {
-                let resolved = resolve_mode_id(mid)
-                    .ok_or_else(|| CreateError::Validation(mode_not_found_message(&mid)))?;
-                mode_id = Some(resolved);
+        if vibe_target && mode_id.is_none() && cli.is_none() {
+            if let Some(vid) = &data.vibe_id {
+                if let Some(v) = self.store.get_vibe(vid).await {
+                    cli = Some(v.default_cli);
+                    mode_id = usable_default_mode(&modes, v.default_mode_id.clone(), cli);
+                    if model.is_none() {
+                        model = v.default_model.clone();
+                    }
+                } else {
+                    return Err(CreateError::NotFound(format!("Vibe '{vid}' not found")));
+                }
             }
         }
+
+        let create_setup = if r#type == SessionType::Agent {
+            let setup = resolve_create_setup(&modes, mode_id.as_deref(), cli, model).map_err(
+                |e| match e {
+                    CreateSetupError::ModeNotFound(id) => {
+                        CreateError::Validation(mode_not_found_message(&id))
+                    }
+                    CreateSetupError::CliMismatch { .. } => {
+                        CreateError::Validation("mode_cli_mismatch".to_string())
+                    }
+                    CreateSetupError::MissingModeOrCli => CreateError::Validation(
+                        "'modeId' or 'cli' is required for agent sessions".to_string(),
+                    ),
+                },
+            )?;
+            mode_id = setup.mode_id.clone();
+            Some(setup)
+        } else {
+            None
+        };
 
         let resolved_channel = data.channel.or(inherited_channel);
         let no_channel = resolved_channel.is_none();
@@ -1422,18 +1545,14 @@ impl SessionRoutes {
             Some(if r#type == SessionType::Terminal {
                 Channel::Tmux
             } else {
-                // Agent: the effective default for mode.cli (override-aware) —
-                // never a hardcoded Channel::Json (Requirement 3). mode_id is
-                // guaranteed Some(canonical) here for Agent sessions.
                 let overrides = load_default_channel_overrides();
-                mode_id
-                    .as_deref()
-                    .and_then(resolve_mode)
-                    .map(|m| {
+                create_setup
+                    .as_ref()
+                    .map(|s| {
                         resolve_effective_default_channel(
                             &overrides,
-                            m.cli,
-                            &*resolve_plugin(m.cli),
+                            s.cli,
+                            &*resolve_plugin(s.cli),
                         )
                     })
                     .unwrap_or(Channel::Json)
@@ -1454,8 +1573,8 @@ impl SessionRoutes {
         let is_json = channel == Channel::Json;
 
         if is_json && r#type == SessionType::Agent {
-            if let Some(mid) = &mode_id {
-                if let Some(cli) = (self.json_unsupported)(mid) {
+            if let Some(ref s) = create_setup {
+                if let Some(cli) = json_unsupported_for_cli(s.cli) {
                     return Err(CreateError::Validation(format!(
                         "{} does not support JSON chat mode",
                         cli_name(cli)
@@ -1464,10 +1583,23 @@ impl SessionRoutes {
             }
         }
 
-        let is_direct = data.target == Some(CreateTarget::Direct) || data.worktree_id.is_none();
-
+        if vibe_target {
+            return self
+                .create_vibe_session(
+                    &data,
+                    r#type,
+                    mode_id,
+                    create_setup.as_ref(),
+                    prompt,
+                    use_tmux,
+                    channel,
+                    is_json,
+                    caller_session_id,
+                )
+                .await;
+        }
         let (stored_permission_choice, permission_clamped) = if r#type == SessionType::Agent {
-            if let Some(mode) = mode_id.as_deref().and_then(resolve_mode) {
+            if let Some(ref s) = create_setup {
                 let wt_for_perm = if is_direct {
                     None
                 } else {
@@ -1478,7 +1610,7 @@ impl SessionRoutes {
                     caller_session_id,
                     data.permission_choice.unwrap_or_default(),
                     wt_for_perm,
-                    resolve_plugin(mode.cli).as_ref(),
+                    resolve_plugin(s.cli).as_ref(),
                     channel,
                 )
                 .await
@@ -1500,6 +1632,7 @@ impl SessionRoutes {
                 &data,
                 r#type,
                 mode_id,
+                create_setup.as_ref(),
                 prompt,
                 use_tmux,
                 channel,
@@ -1512,6 +1645,7 @@ impl SessionRoutes {
                 &data,
                 r#type,
                 mode_id,
+                create_setup.as_ref(),
                 prompt,
                 use_tmux,
                 channel,
@@ -1531,22 +1665,22 @@ impl SessionRoutes {
     /// Resolve + validate the account a session being created runs under
     /// (A3.7a). A non-agent session has no CLI, so it is always the System
     /// login.
-    fn new_session_account(
+    pub(crate) fn new_session_account(
         &self,
         r#type: SessionType,
-        mode_id: Option<&str>,
+        cli: Option<CliId>,
         explicit: Option<&str>,
         parent: Option<&SessionRecord>,
     ) -> Result<Option<String>, CreateError> {
         if r#type != SessionType::Agent {
             return Ok(None);
         }
-        let Some(mode) = mode_id.and_then(resolve_mode) else {
+        let Some(cli) = cli else {
             return Ok(None);
         };
         account_sessions::new_session_account(
             self.accounts.as_ref(),
-            mode.cli.as_str(),
+            cli.as_str(),
             explicit,
             parent,
         )
@@ -1561,6 +1695,7 @@ impl SessionRoutes {
         data: &CreateSessionBody,
         r#type: SessionType,
         mode_id: Option<String>,
+        create_setup: Option<&ResolvedCreateSetup>,
         prompt: Option<String>,
         use_tmux: bool,
         channel: Channel,
@@ -1578,8 +1713,18 @@ impl SessionRoutes {
             self.store.get_project(&project_id).await.ok_or_else(|| {
                 CreateError::NotFound(format!("Project '{project_id}' not found"))
             })?;
+        // A direct session has no parent: explicit pick, else the CLI default.
+        let account_id = self.new_session_account(
+            r#type,
+            create_setup.map(|s| s.cli),
+            data.account_id.as_deref(),
+            None,
+        )?;
+        let scope_root = PathBuf::from(&project.absolute_path);
+        let dir = vst_agents::context::ensure_dir(&scope_root, data.dir.as_deref().unwrap_or(""))
+            .map_err(|e| CreateError::Validation(e.code().to_string()))?;
         if guarded {
-            if let Some(existing) = find_live_terminal(&project.direct_sessions) {
+            if let Some(existing) = find_live_terminal_in_dir(&project.direct_sessions, &dir) {
                 return Ok(SessionOrDraft::Session(serialize_session(
                     None,
                     &project.id,
@@ -1601,14 +1746,11 @@ impl SessionRoutes {
             &prompt,
             NameFallback::Direct(next_direct_seq),
         );
-        // A direct session has no parent: explicit pick, else the CLI default.
-        let account_id =
-            self.new_session_account(r#type, mode_id.as_deref(), data.account_id.as_deref(), None)?;
 
         let mut record = SessionRecord {
             id: session_id.clone(),
             worktree_id: None,
-            project_id: project.id.clone(),
+            home: vst_types::HomeId::Project(project.id.clone()),
             is_main: false,
             sort_order: ms_now() as f64,
             r#type,
@@ -1618,7 +1760,7 @@ impl SessionRoutes {
                 None
             },
             mode_icon: if r#type == SessionType::Agent {
-                mode_id.as_deref().and_then(mode_icon_for)
+                create_setup.and_then(|s| s.mode_icon.clone())
             } else {
                 None
             },
@@ -1647,17 +1789,34 @@ impl SessionRoutes {
             carry_over: None,
             agent_chat_id: None,
             acp_session_id: None,
-            model_override: None,
+            model_override: if r#type == SessionType::Agent {
+                create_setup.and_then(|s| s.model_override.clone())
+            } else {
+                None
+            },
             pinned_at: None,
             superseded_by: None,
             pr: None,
             last_activity_at: None,
             last_line: None,
             last_tool: None,
+            dir: dir.clone(),
+            cli: if r#type == SessionType::Agent {
+                create_setup.map(|s| s.cli)
+            } else {
+                None
+            },
+            last_turn_ended_at: None,
+            last_viewed_at: None,
         };
 
         if r#type == SessionType::Terminal {
-            let res = self.spawn_terminal(&project, &record, None, use_tmux).await;
+            let cwd = vst_agents::context::join_scope_dir(&scope_root, &dir)
+                .display()
+                .to_string();
+            let res = self
+                .spawn_terminal(&project, &record, Some(&cwd), use_tmux)
+                .await;
             match res {
                 Ok(()) => {
                     record.lifecycle = SessionLifecycle {
@@ -1676,14 +1835,27 @@ impl SessionRoutes {
 
         let rec = record.clone();
         let seq = next_direct_seq;
-        self.store
+        let updated_project = self
+            .store
             .mutate_project(&project.id, move |p| {
                 p.direct_session_seq = Some(seq);
                 p.direct_sessions.push(rec.clone());
                 Ok(p.clone())
             })
             .await
+            .inspect_err(|_| self.live.stop_processes(&record, &self.tmux))
             .map_err(create_err)?;
+
+        crate::folders::clear_hidden_folder_and_broadcast(
+            &self.store,
+            &self.broadcaster,
+            vst_types::rest::folders::FolderBaseKind::Project,
+            &project.id,
+            &scope_root,
+            &dir,
+            &updated_project.direct_sessions,
+        )
+        .await;
 
         if stored_permission_choice != vst_types::PermissionChoice::Inherit {
             self.store
@@ -1696,6 +1868,7 @@ impl SessionRoutes {
         self.broadcaster.send(ServerEvent::SessionCreated {
             session_id: session_id.clone(),
             project_id: Some(project.id.clone()),
+            vibe_id: None,
             worktree_id: None,
             session_type: session_type_str(r#type).to_string(),
             mode: mode_id.clone(),
@@ -1703,12 +1876,22 @@ impl SessionRoutes {
             parent_session_id: record.parent_session_id.clone(),
         });
 
-        if r#type == SessionType::Agent && mode_id.is_some() {
+        if data.space_id.is_some() || record.parent_session_id.is_some() {
+            let spaces =
+                vst_spaces::SpaceService::new(self.store.clone(), self.broadcaster.clone());
+            if let Some(ref sid) = data.space_id {
+                spaces.join_session(sid, &session_id).await;
+            }
+            if let Some(ref pid) = record.parent_session_id {
+                spaces.join_parent_spaces(pid, &session_id).await;
+            }
+        }
+
+        if r#type == SessionType::Agent {
             let opts = SpawnChannelOpts {
                 project: project.clone(),
                 worktree: None,
                 session: record.clone(),
-                mode_id: mode_id.clone().unwrap(),
                 prompt: prompt.clone(),
                 daemon_port: self.daemon_port,
                 skip_auto_turn: data.skip_auto_turn.unwrap_or(false),
@@ -1730,6 +1913,7 @@ impl SessionRoutes {
         data: &CreateSessionBody,
         r#type: SessionType,
         mode_id: Option<String>,
+        create_setup: Option<&ResolvedCreateSetup>,
         prompt: Option<String>,
         use_tmux: bool,
         channel: Channel,
@@ -1745,8 +1929,25 @@ impl SessionRoutes {
         let (project, worktree) = find_worktree_context(&self.store, &worktree_id)
             .await
             .ok_or_else(|| CreateError::NotFound(format!("Worktree '{worktree_id}' not found")))?;
+        let scope_root = Paths::default().worktree_path(&project.id, &worktree.id);
+        // Explicit pick, else the subagent's parent (source agent), else the
+        // worktree's main session (new tab), else the CLI default (Decision 11).
+        let parent = match &data.source_agent_id {
+            Some(id) => session_record_by_id(&self.store, id).await,
+            None => worktree.sessions.iter().find(|s| s.is_main).cloned(),
+        };
+        let account_id = self.new_session_account(
+            r#type,
+            create_setup.map(|s| s.cli),
+            data.account_id.as_deref(),
+            parent.as_ref(),
+        )?;
+
+        // Nothing below refuses, so a refused create leaves no folder behind.
+        let dir = vst_agents::context::ensure_dir(&scope_root, data.dir.as_deref().unwrap_or(""))
+            .map_err(|e| CreateError::Validation(e.code().to_string()))?;
         if guarded {
-            if let Some(existing) = find_live_terminal(&worktree.sessions) {
+            if let Some(existing) = find_live_terminal_in_dir(&worktree.sessions, &dir) {
                 return Ok(SessionOrDraft::Session(serialize_session(
                     Some(&worktree_id),
                     &project.id,
@@ -1761,19 +1962,6 @@ impl SessionRoutes {
         } else {
             format!("__direct__-{session_id}")
         };
-
-        // Explicit pick, else the subagent's parent (source agent), else the
-        // worktree's main session (new tab), else the CLI default (Decision 11).
-        let parent = match &data.source_agent_id {
-            Some(id) => session_record_by_id(&self.store, id).await,
-            None => worktree.sessions.iter().find(|s| s.is_main).cloned(),
-        };
-        let account_id = self.new_session_account(
-            r#type,
-            mode_id.as_deref(),
-            data.account_id.as_deref(),
-            parent.as_ref(),
-        )?;
 
         let mut next_terminal_seq: Option<i64> = None;
         let mut next_agent_seq: Option<i64> = None;
@@ -1808,7 +1996,7 @@ impl SessionRoutes {
         let mut record = SessionRecord {
             id: session_id.clone(),
             worktree_id: Some(worktree_id.clone()),
-            project_id: project.id.clone(),
+            home: vst_types::HomeId::Project(project.id.clone()),
             is_main: false,
             sort_order: ms_now() as f64,
             r#type,
@@ -1818,7 +2006,7 @@ impl SessionRoutes {
                 None
             },
             mode_icon: if r#type == SessionType::Agent {
-                mode_id.as_deref().and_then(mode_icon_for)
+                create_setup.and_then(|s| s.mode_icon.clone())
             } else {
                 None
             },
@@ -1852,18 +2040,29 @@ impl SessionRoutes {
             carry_over: None,
             agent_chat_id: None,
             acp_session_id: None,
-            model_override: None,
+            model_override: if r#type == SessionType::Agent {
+                create_setup.and_then(|s| s.model_override.clone())
+            } else {
+                None
+            },
             pinned_at: None,
             superseded_by: None,
             pr: None,
             last_activity_at: None,
             last_line: None,
             last_tool: None,
+            dir: dir.clone(),
+            cli: if r#type == SessionType::Agent {
+                create_setup.map(|s| s.cli)
+            } else {
+                None
+            },
+            last_turn_ended_at: None,
+            last_viewed_at: None,
         };
 
         if r#type == SessionType::Terminal {
-            let wt_path = Paths::default()
-                .worktree_path(&project.id, &worktree.id)
+            let wt_path = vst_agents::context::join_scope_dir(&scope_root, &dir)
                 .display()
                 .to_string();
             let res = self
@@ -1889,7 +2088,8 @@ impl SessionRoutes {
         let wt_id = worktree_id.clone();
         let term_seq = next_terminal_seq;
         let agent_seq = next_agent_seq;
-        self.store
+        let updated_project = self
+            .store
             .mutate_project(&project.id, move |p| {
                 for w in &mut p.worktrees {
                     if w.id == wt_id {
@@ -1908,7 +2108,26 @@ impl SessionRoutes {
                 )))
             })
             .await
+            // Deleted while the terminal spawned: nothing else can stop it.
+            .inspect_err(|_| self.live.stop_processes(&record, &self.tmux))
             .map_err(create_err)?;
+
+        let wt_sessions = updated_project
+            .worktrees
+            .iter()
+            .find(|w| w.id == worktree_id)
+            .map(|w| w.sessions.as_slice())
+            .unwrap_or(&[]);
+        crate::folders::clear_hidden_folder_and_broadcast(
+            &self.store,
+            &self.broadcaster,
+            vst_types::rest::folders::FolderBaseKind::Worktree,
+            &worktree_id,
+            &scope_root,
+            &dir,
+            wt_sessions,
+        )
+        .await;
 
         if stored_permission_choice != vst_types::PermissionChoice::Inherit {
             self.store
@@ -1927,6 +2146,7 @@ impl SessionRoutes {
         self.broadcaster.send(ServerEvent::SessionCreated {
             session_id: session_id.clone(),
             project_id: Some(project.id.clone()),
+            vibe_id: None,
             worktree_id: Some(worktree_id.clone()),
             session_type: session_type_str(r#type).to_string(),
             mode: mode_id.clone(),
@@ -1934,12 +2154,22 @@ impl SessionRoutes {
             parent_session_id: record.parent_session_id.clone(),
         });
 
-        if r#type == SessionType::Agent && mode_id.is_some() {
+        if data.space_id.is_some() || record.parent_session_id.is_some() {
+            let spaces =
+                vst_spaces::SpaceService::new(self.store.clone(), self.broadcaster.clone());
+            if let Some(ref sid) = data.space_id {
+                spaces.join_session(sid, &session_id).await;
+            }
+            if let Some(ref pid) = record.parent_session_id {
+                spaces.join_parent_spaces(pid, &session_id).await;
+            }
+        }
+
+        if r#type == SessionType::Agent {
             let opts = SpawnChannelOpts {
                 project: project.clone(),
                 worktree: Some(worktree.clone()),
                 session: record.clone(),
-                mode_id: mode_id.clone().unwrap(),
                 prompt: prompt.clone(),
                 daemon_port: self.daemon_port,
                 skip_auto_turn: data.skip_auto_turn.unwrap_or(false),
@@ -1985,24 +2215,11 @@ impl SessionRoutes {
                 cols: 80,
                 rows: 24,
                 session_id: session.id.clone(),
-                project_id: project.id.clone(),
+                home: session.home.clone(),
                 worktree_id: None,
             })
             .map_err(|e| e.to_string())?;
-            self.direct_ptys
-                .write()
-                .unwrap()
-                .insert(session.id.clone(), handle.clone());
-            // Without this, `session:open`'s direct-pty branch
-            // (`vst-ws`'s `session_open.rs`) finds nothing in
-            // `direct_streams` and rejects the attach with "Session '<id>'
-            // not running" — the confirmed cause of a `useTmux: false`
-            // plain terminal appearing to close/terminate as soon as it
-            // (re-)attaches.
-            self.direct_streams.lock().unwrap().insert(
-                session.id.clone(),
-                Arc::new(PtySessionStream::new(handle)) as Arc<dyn SessionStream>,
-            );
+            self.live.register_direct_pty(&session.id, handle);
             Ok(())
         }
     }
@@ -2015,16 +2232,16 @@ impl SessionRoutes {
     }
 
     /// [`spawn_new_session_for_channel`](Self::spawn_new_session_for_channel)
-    /// reporting whether the launch succeeded. A JSON target spawns nothing at
-    /// create (its turn 1 is enqueued detached), so it is `Ok` at once.
+    /// reporting how the launch ended. A JSON target spawns nothing at create
+    /// (its turn 1 is enqueued detached), so it is `Delivered` at once.
     pub async fn spawn_new_session_for_channel_checked(
         &self,
         opts: SpawnChannelOpts,
-    ) -> Result<(), String> {
+    ) -> Result<Launch, String> {
         let is_json = opts.session.channel == Some(Channel::Json);
         if is_json {
             if opts.skip_auto_turn {
-                return Ok(());
+                return Ok(Launch::Delivered);
             }
             let routes = self.clone();
             let registry = self.json_registry.clone();
@@ -2044,7 +2261,7 @@ impl SessionRoutes {
                 )
                 .await;
             });
-            return Ok(());
+            return Ok(Launch::Delivered);
         }
         if opts.worktree.is_some() {
             self.run_agent_spawn_job(opts).await
@@ -2053,49 +2270,50 @@ impl SessionRoutes {
         }
     }
 
-    async fn run_agent_spawn_job(&self, opts: SpawnChannelOpts) -> Result<(), String> {
-        let session_id = opts.session.id.clone();
-        let result = self.try_run_agent_spawn_job(opts).await;
-        let (state, reason) = match &result {
-            Ok(()) => (LifecycleState::Working, None),
-            Err(r) => (LifecycleState::Exited, Some(r.clone())),
+    async fn run_agent_spawn_job(&self, opts: SpawnChannelOpts) -> Result<Launch, String> {
+        let spawned = opts.session.clone();
+        let Some(_lock) = begin_spawn(&self.store, &self.live, &self.tmux, &spawned).await else {
+            return Ok(Launch::NotDelivered);
         };
-        if self.release_if_retired_during_spawn(&session_id).await {
-            return result;
-        }
-        self.persist_spawn_state(&session_id, state, reason.as_deref())
-            .await;
-        self.broadcaster.send(ServerEvent::SessionState {
-            session_id,
-            state,
-            reason,
-        });
-        result
+        let result = self.try_run_agent_spawn_job(opts).await;
+        self.finish_spawn_job(&spawned, result).await
     }
 
-    async fn run_direct_agent_spawn_job(&self, opts: SpawnChannelOpts) -> Result<(), String> {
-        let session_id = opts.session.id.clone();
-        let result = self.try_run_direct_agent_spawn_job(opts).await;
-        let (state, reason) = match &result {
-            Ok(()) => (LifecycleState::Working, None),
-            Err(r) => (LifecycleState::Exited, Some(r.clone())),
+    async fn run_direct_agent_spawn_job(&self, opts: SpawnChannelOpts) -> Result<Launch, String> {
+        let spawned = opts.session.clone();
+        let Some(_lock) = begin_spawn(&self.store, &self.live, &self.tmux, &spawned).await else {
+            return Ok(Launch::NotDelivered);
         };
-        if self.release_if_retired_during_spawn(&session_id).await {
-            return result;
-        }
-        self.persist_spawn_state(&session_id, state, reason.as_deref())
-            .await;
-        self.broadcaster.send(ServerEvent::SessionState {
-            session_id,
-            state,
-            reason,
-        });
-        result
+        let result = self.try_run_direct_agent_spawn_job(opts).await;
+        self.finish_spawn_job(&spawned, result).await
+    }
+
+    pub(crate) async fn finish_spawn_job(
+        &self,
+        spawned: &SessionRecord,
+        result: Result<(), String>,
+    ) -> Result<Launch, String> {
+        let wanted = finish_spawn(
+            &self.store,
+            &self.broadcaster,
+            &self.live,
+            &self.tmux,
+            spawned,
+            result.clone().map(|()| None),
+        )
+        .await;
+        result.map(|()| match wanted {
+            true => Launch::Delivered,
+            false => Launch::NotDelivered,
+        })
     }
 
     async fn try_run_agent_spawn_job(&self, opts: SpawnChannelOpts) -> Result<(), String> {
-        let mode = find_mode(&opts.mode_id).ok_or_else(|| mode_not_found_message(&opts.mode_id))?;
-        let plugin = resolve_plugin(mode.cli);
+        let setup = self.resolve_session_setup(&opts.session);
+        if !setup.harness_known {
+            return Err("Session has no mode or cli".to_string());
+        }
+        let plugin = resolve_plugin(setup.cli);
         let worktree = opts
             .worktree
             .clone()
@@ -2103,10 +2321,12 @@ impl SessionRoutes {
         let built = build_prompt(&BuildPromptInput {
             project: opts.project.clone(),
             worktree: worktree.clone(),
-            mode_context: Some(mode.context.clone()),
+            dir: opts.session.dir.clone(),
+            mode_context: setup.instructions.clone(),
             user_prompt: opts.prompt.clone(),
             rich_chat: false,
             self_name: resolve_self_name(&opts.session, Some(&worktree)),
+            project_icon: wants_project_icon(&opts.session, &opts.project),
         });
         let channel = session_channel(opts.session.channel, Some(opts.session.use_tmux));
         let permission = vst_agents::permissions::resolve_launch_level(
@@ -2125,9 +2345,9 @@ impl SessionRoutes {
             daemon_port: opts.daemon_port,
             system_prompt: built.system_prompt,
             task_prompt: built.task_prompt,
-            model: mode.model,
+            model: setup.model,
             tmux: &self.tmux,
-            direct_ptys: &self.direct_ptys,
+            live: &self.live,
             accounts: self.accounts_port(),
             permission,
         })
@@ -2143,14 +2363,19 @@ impl SessionRoutes {
     }
 
     async fn try_run_direct_agent_spawn_job(&self, opts: SpawnChannelOpts) -> Result<(), String> {
-        let mode = find_mode(&opts.mode_id).ok_or_else(|| mode_not_found_message(&opts.mode_id))?;
-        let plugin = resolve_plugin(mode.cli);
+        let setup = self.resolve_session_setup(&opts.session);
+        if !setup.harness_known {
+            return Err("Session has no mode or cli".to_string());
+        }
+        let plugin = resolve_plugin(setup.cli);
         let built = build_direct_prompt(&BuildDirectPromptInput {
             project: opts.project.clone(),
-            mode_context: Some(mode.context.clone()),
+            dir: opts.session.dir.clone(),
+            mode_context: setup.instructions.clone(),
             user_prompt: opts.prompt.clone(),
             rich_chat: false,
             self_name: resolve_self_name(&opts.session, None),
+            project_icon: wants_project_icon(&opts.session, &opts.project),
         });
         let channel = session_channel(opts.session.channel, Some(opts.session.use_tmux));
         let permission = vst_agents::permissions::resolve_launch_level(
@@ -2169,9 +2394,9 @@ impl SessionRoutes {
             daemon_port: opts.daemon_port,
             system_prompt: built.system_prompt,
             task_prompt: built.task_prompt,
-            model: mode.model,
+            model: setup.model,
             tmux: &self.tmux,
-            direct_ptys: &self.direct_ptys,
+            live: &self.live,
             accounts: self.accounts_port(),
             permission,
         })
@@ -2186,62 +2411,8 @@ impl SessionRoutes {
         Ok(())
     }
 
-    /// `releaseIfRetiredDuringSpawn` — if the session is gone or done by the
-    /// time a spawn lands, release its runtime and return true (skip write).
-    async fn release_if_retired_during_spawn(&self, session_id: &str) -> bool {
-        let Some(ctx) = find_session_context(&self.store, session_id).await else {
-            return true;
-        };
-        let session = match &ctx {
-            SessionContext::Worktree { session, .. } | SessionContext::Direct { session, .. } => {
-                session
-            }
-            SessionContext::Global { .. } => return false,
-        };
-        if session.lifecycle.state != LifecycleState::Done {
-            return false;
-        }
-        let session_id = session.id.clone();
-        let use_tmux = session.use_tmux;
-        let tmux_name = session.tmux_name.clone();
-        let tmux = self.tmux.clone();
-        let direct_ptys = self.direct_ptys.read().unwrap().get(&session_id).cloned();
-        tokio::spawn(async move {
-            let _ = tmux_name;
-            let _ = tmux;
-            if !use_tmux {
-                if let Some(pty) = direct_ptys {
-                    pty.kill();
-                }
-            }
-        });
-        true
-    }
-
-    async fn persist_spawn_state(
-        &self,
-        session_id: &str,
-        state: LifecycleState,
-        reason: Option<&str>,
-    ) {
-        let Some(ctx) = find_session_context(&self.store, session_id).await else {
-            return;
-        };
-        let project_id = match &ctx {
-            SessionContext::Worktree { project, .. } | SessionContext::Direct { project, .. } => {
-                project.id.clone()
-            }
-            SessionContext::Global { .. } => return,
-        };
-        let lifecycle = SessionLifecycle {
-            state,
-            reason: reason.map(str::to_string),
-            last_transition_at: now_iso(),
-        };
-        let _ = self
-            .store
-            .update_session_lifecycle(&project_id, session_id, lifecycle)
-            .await;
+    pub(crate) async fn reap_if_retired(&self, spawned: &SessionRecord) -> Option<Retired> {
+        reap_if_retired(&self.store, &self.live, &self.tmux, spawned).await
     }
 
     /// Self-heal a chat id captured post-spawn (`capture_chat_id`, called
@@ -2290,6 +2461,19 @@ impl SessionRoutes {
                     })
                     .await;
             }
+            SessionContext::Vibe { vibe, .. } => {
+                let _ = self
+                    .store
+                    .mutate_vibe(&vibe.id, move |v| {
+                        for s in &mut v.chats {
+                            if s.id == sid && s.agent_chat_id.is_none() {
+                                s.agent_chat_id = Some(chat_id.clone());
+                            }
+                        }
+                        Ok(v.clone())
+                    })
+                    .await;
+            }
             SessionContext::Global { .. } => {}
         }
     }
@@ -2304,11 +2488,12 @@ impl SessionRoutes {
     /// main/promotion decision INSIDE the locked `mutate_project` callback
     /// (never off pre-lock state) — this closes the promotion race.
     pub async fn delete_session(&self, id: &str) -> Result<DeleteResult, DeleteError> {
-        let result = self.delete_session_inner(id).await;
-        if result.is_ok() {
-            self.json_registry.chat_idempotency().forget(id);
-        }
-        result
+        let (routes, id) = (self.clone(), id.to_string());
+        detached(
+            async move { routes.delete_session_inner(&id).await },
+            DeleteError::Internal,
+        )
+        .await
     }
 
     async fn delete_session_inner(&self, id: &str) -> Result<DeleteResult, DeleteError> {
@@ -2340,28 +2525,39 @@ impl SessionRoutes {
             SessionContext::Direct { project, session } => {
                 let session = session.clone();
                 let project_id = project.id.clone();
-                self.release_session_runtime(&session, true).await;
-                cleanup_direct_session_data_dir(&project_id, id);
                 let sid = id.to_string();
                 let pid = project_id.clone();
+                let removed = Arc::new(Mutex::new(None));
+                let taken = removed.clone();
                 self.store
                     .mutate_project(&pid, move |p| {
+                        *taken.lock().unwrap() =
+                            p.direct_sessions.iter().find(|s| s.id == sid).cloned();
                         p.direct_sessions.retain(|s| s.id != sid);
                         Ok(p.clone())
                     })
                     .await
                     .map_err(delete_err)?;
-                self.prune_notice_and_forget(id, session.parent_session_id.as_deref());
-                self.forget_activity(id);
+                // The row may have changed since the snapshot (channel switch).
+                let session = removed.lock().unwrap().take().unwrap_or(session);
+                self.teardown_deleted_session(&session).await;
+                cleanup_direct_session_data_dir(&project_id, id);
                 // No FK to cascade — drop the session's scheduled messages here.
-                // The terminal delivery owner hears about them first (it stops
-                // their jobs and reports each one gone).
-                let restored = self.restore_review_snapshots(id).await;
-                self.terminal_delivery.on_session_removed(id).await;
-                if restored {
+                if self.restore_review_snapshots(id).await {
                     let _ = self.store.delete_scheduled_messages_for_session(id).await;
                 }
                 let _ = self.store.clear_session_permissions(id).await;
+                crate::cleanup::purge_after_delete(
+                    &self.store,
+                    &self.broadcaster,
+                    crate::cleanup::DeleteTarget::Session {
+                        session_id: id,
+                        scope_kind: Some(vst_types::artifacts::ScopeKind::Project),
+                        scope_id: Some(&project_id),
+                        dir: &session.dir,
+                    },
+                )
+                .await;
                 self.broadcaster.send(ServerEvent::SessionDeleted {
                     session_id: id.to_string(),
                 });
@@ -2377,7 +2573,50 @@ impl SessionRoutes {
                 self.delete_worktree_session(project, worktree, session)
                     .await
             }
-            SessionContext::Global { .. } => unreachable!(),
+            SessionContext::Vibe { vibe, session } => {
+                let session = session.clone();
+                let vibe_id = vibe.id.clone();
+                let sid = id.to_string();
+                let removed = Arc::new(Mutex::new(None));
+                let taken = removed.clone();
+                self.store
+                    .mutate_vibe(&vibe_id, move |v| {
+                        *taken.lock().unwrap() = v.chats.iter().find(|s| s.id == sid).cloned();
+                        v.chats.retain(|s| s.id != sid);
+                        Ok(v.clone())
+                    })
+                    .await
+                    .map_err(delete_err)?;
+                let session = removed.lock().unwrap().take().unwrap_or(session);
+                self.teardown_deleted_session(&session).await;
+                let data_dir =
+                    vst_agents::paths::Paths::default().vibe_session_data_dir(&vibe_id, id);
+                let _ = std::fs::remove_dir_all(data_dir);
+                if self.restore_review_snapshots(id).await {
+                    let _ = self.store.delete_scheduled_messages_for_session(id).await;
+                }
+                let _ = self.store.clear_session_permissions(id).await;
+                crate::cleanup::purge_after_delete(
+                    &self.store,
+                    &self.broadcaster,
+                    crate::cleanup::DeleteTarget::Session {
+                        session_id: id,
+                        scope_kind: Some(vst_types::artifacts::ScopeKind::Vibe),
+                        scope_id: Some(&vibe_id),
+                        dir: &session.dir,
+                    },
+                )
+                .await;
+                self.broadcaster.send(ServerEvent::SessionDeleted {
+                    session_id: id.to_string(),
+                });
+                Ok(DeleteResult {
+                    promoted_session_id: None,
+                })
+            }
+            SessionContext::Global { .. } => {
+                Err(DeleteError::NotFound(format!("Session '{id}' not found")))
+            }
         }
     }
 
@@ -2417,6 +2656,8 @@ impl SessionRoutes {
         let decision_c = decision.clone();
         let session_id = id.clone();
         let wt_id_c = wt_id.clone();
+        let removed = Arc::new(Mutex::new(None));
+        let taken = removed.clone();
         let res = self
             .store
             .mutate_project(&project_id, move |p| {
@@ -2430,6 +2671,7 @@ impl SessionRoutes {
                     *decision_c.lock().unwrap() = DeleteDecision::SessionGone;
                     return Err(StoreError::Mutation("session gone at commit".into()));
                 };
+                *taken.lock().unwrap() = Some(fresh.clone());
                 if !fresh.is_main {
                     w.sessions.retain(|s| s.id != session_id);
                     return Ok(p.clone());
@@ -2480,7 +2722,12 @@ impl SessionRoutes {
                     } => Some((promoted_id.clone(), promoted_pr.clone())),
                     _ => None,
                 };
-                self.release_session_runtime(session, true).await;
+                let session = removed
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .unwrap_or_else(|| session.clone());
+                self.teardown_deleted_session(&session).await;
                 cleanup_session_data_dir(&project_id, &wt_id, &id);
                 if let Some((promoted_id, promoted_pr)) = &promoted {
                     self.broadcaster.send(ServerEvent::SessionUpdated {
@@ -2501,17 +2748,22 @@ impl SessionRoutes {
                         mode_icon: None,
                     });
                 }
-                self.prune_notice_and_forget(&id, session.parent_session_id.as_deref());
-                self.forget_activity(&id);
                 // No FK to cascade — drop the session's scheduled messages here.
-                // The terminal delivery owner hears about them first (it stops
-                // their jobs and reports each one gone).
-                let restored = self.restore_review_snapshots(&id).await;
-                self.terminal_delivery.on_session_removed(&id).await;
-                if restored {
+                if self.restore_review_snapshots(&id).await {
                     let _ = self.store.delete_scheduled_messages_for_session(&id).await;
                 }
                 let _ = self.store.clear_session_permissions(&id).await;
+                crate::cleanup::purge_after_delete(
+                    &self.store,
+                    &self.broadcaster,
+                    crate::cleanup::DeleteTarget::Session {
+                        session_id: &id,
+                        scope_kind: Some(vst_types::artifacts::ScopeKind::Worktree),
+                        scope_id: Some(&wt_id),
+                        dir: &session.dir,
+                    },
+                )
+                .await;
                 self.broadcaster.send(ServerEvent::SessionDeleted {
                     session_id: id.clone(),
                 });
@@ -2601,11 +2853,20 @@ impl SessionRoutes {
             });
         }
 
-        let session = match &ctx {
-            SessionContext::Worktree { session, .. } | SessionContext::Direct { session, .. } => {
-                session
+        let (session, project_id) = match &ctx {
+            SessionContext::Worktree {
+                project, session, ..
             }
-            SessionContext::Global { .. } => unreachable!(),
+            | SessionContext::Direct { project, session } => (session, project.id.clone()),
+            // Vibe chats are never drafts (a draft has a project or no home).
+            SessionContext::Vibe { .. } => {
+                return Err(DraftError::NotDrafting(
+                    "Session is not in drafting state".to_string(),
+                ));
+            }
+            SessionContext::Global { .. } => {
+                return Err(DraftError::NotFound(format!("Session '{id}' not found")));
+            }
         };
         if session.lifecycle.state != LifecycleState::Drafting {
             return Err(DraftError::NotDrafting(
@@ -2630,12 +2891,6 @@ impl SessionRoutes {
             _ => None,
         };
         let sid = id.to_string();
-        let project_id = match &ctx {
-            SessionContext::Worktree { project, .. } | SessionContext::Direct { project, .. } => {
-                project.id.clone()
-            }
-            SessionContext::Global { .. } => unreachable!(),
-        };
         let draft_prompt = body.draft_prompt.clone();
         let draft_config = body.draft_config.clone();
         let rename = if should_rename {
@@ -2739,16 +2994,22 @@ impl SessionRoutes {
         let ctx = find_session_context(&self.store, id)
             .await
             .ok_or_else(|| StartError::NotFound(format!("Session '{id}' not found")))?;
-        if matches!(ctx, SessionContext::Global { .. }) {
-            return Err(StartError::Validation(
-                "A global draft must have a project selected before it can be started".to_string(),
-            ));
-        }
-        let session = match &ctx {
-            SessionContext::Worktree { session, .. } | SessionContext::Direct { session, .. } => {
-                session.clone()
+        let (session, project) = match &ctx {
+            SessionContext::Worktree {
+                project, session, ..
             }
-            SessionContext::Global { .. } => unreachable!(),
+            | SessionContext::Direct { project, session } => (session.clone(), project.clone()),
+            SessionContext::Vibe { .. } => {
+                return Err(StartError::NotDrafting(
+                    "Session is not in drafting state".to_string(),
+                ));
+            }
+            SessionContext::Global { .. } => {
+                return Err(StartError::Validation(
+                    "A global draft must have a project selected before it can be started"
+                        .to_string(),
+                ));
+            }
         };
         if session.lifecycle.state != LifecycleState::Drafting {
             return Err(StartError::NotDrafting(
@@ -2773,26 +3034,49 @@ impl SessionRoutes {
 
         let draft_config = &body.draft_config;
         let skip_auto_turn = body.skip_auto_turn.unwrap_or(false);
-        let project = match &ctx {
-            SessionContext::Worktree { project, .. } | SessionContext::Direct { project, .. } => {
-                project.clone()
-            }
-            SessionContext::Global { .. } => unreachable!(),
-        };
         let daemon_port = self.daemon_port;
 
-        let mode_id = draft_config.mode_id.clone().ok_or_else(|| {
-            StartError::Validation("draftConfig.modeId is required to start a session".to_string())
-        })?;
+        let modes = load_modes();
+        let (setup, store_cli) = match resolve_create_setup(
+            &modes,
+            draft_config.mode_id.as_deref(),
+            draft_config.cli,
+            draft_config.model.clone(),
+        ) {
+            Ok(s) => {
+                let c = s.cli;
+                (s, Some(c))
+            }
+            Err(CreateSetupError::ModeNotFound(id)) if draft_config.cli.is_none() => (
+                ResolvedCreateSetup {
+                    cli: CliId::Claude,
+                    model: draft_config.model.clone(),
+                    model_override: draft_config.model.clone(),
+                    mode_id: Some(id),
+                    mode_icon: None,
+                    instructions: None,
+                },
+                None,
+            ),
+            Err(CreateSetupError::ModeNotFound(id)) => {
+                return Err(StartError::Validation(mode_not_found_message(&id)));
+            }
+            Err(CreateSetupError::CliMismatch { .. }) => {
+                return Err(StartError::Validation("mode_cli_mismatch".to_string()));
+            }
+            Err(CreateSetupError::MissingModeOrCli) => {
+                return Err(StartError::Validation(
+                    "draftConfig.modeId or draftConfig.cli is required to start a session"
+                        .to_string(),
+                ));
+            }
+        };
 
         // Generic capability gate: a draft explicitly carrying channel "json"
         // for a CLI that can't run Rich Chat (e.g. pi — `supports_json()` is
         // false) must be rejected on start rather than silently promoted.
         if draft_config.channel == Some(Channel::Json) {
-            // Canonicalize (mode id OR name) so `json_unsupported_cli`'s id
-            // lookup resolves, matching the create path.
-            let canonical = resolve_mode_id(&mode_id).unwrap_or_else(|| mode_id.clone());
-            if let Some(cli) = (self.json_unsupported)(&canonical) {
+            if let Some(cli) = json_unsupported_for_cli(setup.cli) {
                 return Err(StartError::Validation(format!(
                     "{} does not support JSON chat mode",
                     cli_name(cli)
@@ -2847,7 +3131,8 @@ impl SessionRoutes {
                     &session,
                     draft_config,
                     &trimmed_prompt,
-                    &mode_id,
+                    &setup,
+                    store_cli,
                     skip_auto_turn,
                     daemon_port,
                     caller_session_id,
@@ -2862,7 +3147,8 @@ impl SessionRoutes {
                     &session,
                     draft_config,
                     &trimmed_prompt,
-                    &mode_id,
+                    &setup,
+                    store_cli,
                     skip_auto_turn,
                     daemon_port,
                     &review_ids,
@@ -2886,7 +3172,8 @@ impl SessionRoutes {
         session: &SessionRecord,
         draft_config: &DraftConfig,
         trimmed_prompt: &str,
-        mode_id: &str,
+        setup: &ResolvedCreateSetup,
+        store_cli: Option<CliId>,
         skip_auto_turn: bool,
         daemon_port: u16,
         caller_session_id: Option<&str>,
@@ -2902,24 +3189,17 @@ impl SessionRoutes {
             })?;
 
         let channel = draft_config.channel.unwrap_or_else(|| {
-            // Draft-start (Requirement 3 / M3 fix): resolve the effective
-            // default off the already-resolved `mode_id` PARAMETER (not
-            // `draft_config.mode_id`, which is the pre-resolution Option).
-            resolve_mode(mode_id)
-                .map(|m| {
-                    let overrides = load_default_channel_overrides();
-                    resolve_effective_default_channel(&overrides, m.cli, &*resolve_plugin(m.cli))
-                })
-                .unwrap_or(Channel::Json)
+            let overrides = load_default_channel_overrides();
+            resolve_effective_default_channel(&overrides, setup.cli, &*resolve_plugin(setup.cli))
         });
 
-        let stored_permission_choice = if let Some(mode) = resolve_mode(mode_id) {
+        let stored_permission_choice = {
             let (stored, _) = crate::permission_routes::validate_new_launch_permissions(
                 &self.store,
                 caller_session_id,
                 draft_config.permission_choice.unwrap_or_default(),
                 None,
-                resolve_plugin(mode.cli).as_ref(),
+                resolve_plugin(setup.cli).as_ref(),
                 channel,
             )
             .await
@@ -2930,9 +3210,11 @@ impl SessionRoutes {
                 other => StartError::Internal(format!("{other:?}")),
             })?;
             stored
-        } else {
-            vst_types::PermissionChoice::Inherit
         };
+
+        // Before anything is created: a refused account must leave no branch.
+        let account_id =
+            self.promoted_account(setup.cli, draft_config.account_id.as_deref(), None)?;
 
         let base_branch = draft_config
             .base_branch
@@ -2957,6 +3239,26 @@ impl SessionRoutes {
         .map_err(|e| StartError::Internal(format!("Failed to create worktree: {e}")))?;
 
         let wt_id = new_worktree.id.clone();
+        let dir = if let Some(raw_dir) = draft_config.dir.as_deref().filter(|d| !d.is_empty()) {
+            let wt_path = Paths::default().worktree_path(&project.id, &wt_id);
+            match vst_agents::context::ensure_dir(&wt_path, raw_dir) {
+                Ok(d) => d,
+                Err(e) => {
+                    crate::worktrees::discard_new_worktree(
+                        &self.store,
+                        &project,
+                        &new_worktree,
+                        &self.tmux,
+                        &self.live.direct_ptys,
+                        &Paths::default(),
+                    )
+                    .await;
+                    return Err(StartError::Validation(e.code().to_string()));
+                }
+            }
+        } else {
+            String::new()
+        };
         if stored_permission_choice != vst_types::PermissionChoice::Inherit {
             self.store
                 .set_session_permission_choice(&session.id, stored_permission_choice)
@@ -2971,8 +3273,6 @@ impl SessionRoutes {
             format!("__direct__-{}", session.id)
         };
 
-        let account_id =
-            self.promoted_account(mode_id, draft_config.account_id.as_deref(), None)?;
         let updated_session = self.build_promoted_session(
             session,
             Some(&wt_id),
@@ -2981,10 +3281,12 @@ impl SessionRoutes {
             channel,
             &new_tmux_name,
             trimmed_prompt,
-            mode_id,
+            setup,
+            store_cli,
             is_json,
             &project.id,
             account_id.clone(),
+            dir,
         );
 
         let sid = session.id.clone();
@@ -3039,6 +3341,11 @@ impl SessionRoutes {
             mode_id: None,
             mode_icon: None,
         });
+        if let Some(ref sid) = draft_config.space_id {
+            vst_spaces::SpaceService::new(self.store.clone(), self.broadcaster.clone())
+                .join_session(sid, &session.id)
+                .await;
+        }
         self.broadcaster.send(ServerEvent::SessionState {
             session_id: session.id.clone(),
             state: LifecycleState::NotStarted,
@@ -3049,7 +3356,6 @@ impl SessionRoutes {
             project: project.clone(),
             worktree: Some(new_worktree),
             session: updated_session,
-            mode_id: mode_id.to_string(),
             prompt: Some(trimmed_prompt.to_string()),
             daemon_port,
             skip_auto_turn,
@@ -3085,7 +3391,8 @@ impl SessionRoutes {
         session: &SessionRecord,
         draft_config: &DraftConfig,
         trimmed_prompt: &str,
-        mode_id: &str,
+        setup: &ResolvedCreateSetup,
+        store_cli: Option<CliId>,
         skip_auto_turn: bool,
         daemon_port: u16,
         review_ids: &[String],
@@ -3121,15 +3428,8 @@ impl SessionRoutes {
         }
 
         let channel = draft_config.channel.unwrap_or_else(|| {
-            // Draft-start (Requirement 3 / M3 fix): resolve the effective
-            // default off the already-resolved `mode_id` PARAMETER (not
-            // `draft_config.mode_id`, which is the pre-resolution Option).
-            resolve_mode(mode_id)
-                .map(|m| {
-                    let overrides = load_default_channel_overrides();
-                    resolve_effective_default_channel(&overrides, m.cli, &*resolve_plugin(m.cli))
-                })
-                .unwrap_or(Channel::Json)
+            let overrides = load_default_channel_overrides();
+            resolve_effective_default_channel(&overrides, setup.cli, &*resolve_plugin(setup.cli))
         });
         let use_tmux = channel == Channel::Tmux;
         let is_json = channel == Channel::Json;
@@ -3141,14 +3441,22 @@ impl SessionRoutes {
 
         let target_wt_id = existing_worktree.as_ref().map(|w| w.id.clone());
         let worktree_id = target_wt_id.clone().or_else(|| session.worktree_id.clone());
+        let scope_root = vst_agents::context::scope_root_for_home(
+            &vst_types::SessionHome::Project(project.clone()),
+            existing_worktree.as_ref(),
+        );
+        let raw_dir = draft_config.dir.as_deref().unwrap_or(session.dir.as_str());
+        // Syntax only: the folder is made once nothing else can refuse.
+        vst_agents::context::normalize_dir_syntax(raw_dir)
+            .map_err(|e| StartError::Validation(e.code().to_string()))?;
 
-        let stored_permission_choice = if let Some(mode) = resolve_mode(mode_id) {
+        let stored_permission_choice = {
             let (stored, _) = crate::permission_routes::validate_new_launch_permissions(
                 &self.store,
                 caller_session_id,
                 draft_config.permission_choice.unwrap_or_default(),
                 worktree_id.as_deref(),
-                resolve_plugin(mode.cli).as_ref(),
+                resolve_plugin(setup.cli).as_ref(),
                 channel,
             )
             .await
@@ -3159,10 +3467,16 @@ impl SessionRoutes {
                 other => StartError::Internal(format!("{other:?}")),
             })?;
             stored
-        } else {
-            vst_types::PermissionChoice::Inherit
         };
 
+        let parent = existing_worktree
+            .as_ref()
+            .and_then(|w| w.sessions.iter().find(|s| s.is_main).cloned());
+        let account_id = self.promoted_account(
+            setup.cli,
+            draft_config.account_id.as_deref(),
+            parent.as_ref(),
+        )?;
         // Review comments leave the panel only once every check that can refuse
         // the promotion has passed; a failure below restores them.
         let review = self
@@ -3175,11 +3489,19 @@ impl SessionRoutes {
                 trimmed_prompt,
             )
             .await?;
-        let parent = existing_worktree
-            .as_ref()
-            .and_then(|w| w.sessions.iter().find(|s| s.is_main).cloned());
-        let account_id =
-            self.promoted_account(mode_id, draft_config.account_id.as_deref(), parent.as_ref())?;
+        let dir = match vst_agents::context::ensure_dir(&scope_root, raw_dir) {
+            Ok(dir) => dir,
+            Err(e) => {
+                if let Some(r) = &review {
+                    self.restore_hold(
+                        &r.hold.hold_id,
+                        vst_types::review::RestoreReason::SendFailed,
+                    )
+                    .await;
+                }
+                return Err(StartError::Validation(e.code().to_string()));
+            }
+        };
         if stored_permission_choice != vst_types::PermissionChoice::Inherit {
             self.store
                 .set_session_permission_choice(&session.id, stored_permission_choice)
@@ -3194,10 +3516,12 @@ impl SessionRoutes {
             channel,
             &new_tmux_name,
             trimmed_prompt,
-            mode_id,
+            setup,
+            store_cli,
             is_json,
             &project.id,
             account_id.clone(),
+            dir,
         );
 
         let sid = session.id.clone();
@@ -3290,11 +3614,16 @@ impl SessionRoutes {
             reason: None,
         });
 
+        if let Some(ref sid) = draft_config.space_id {
+            vst_spaces::SpaceService::new(self.store.clone(), self.broadcaster.clone())
+                .join_session(sid, &session.id)
+                .await;
+        }
+
         let opts = SpawnChannelOpts {
             project: project.clone(),
             worktree: existing_worktree,
             session: updated_session,
-            mode_id: mode_id.to_string(),
             prompt: Some(trimmed_prompt.to_string()),
             daemon_port,
             skip_auto_turn,
@@ -3323,16 +3652,13 @@ impl SessionRoutes {
     /// session), else the CLI default.
     fn promoted_account(
         &self,
-        mode_id: &str,
+        cli: CliId,
         explicit: Option<&str>,
         parent: Option<&SessionRecord>,
     ) -> Result<Option<String>, StartError> {
-        let Some(mode) = resolve_mode(mode_id) else {
-            return Ok(None);
-        };
         account_sessions::new_session_account(
             self.accounts.as_ref(),
-            mode.cli.as_str(),
+            cli.as_str(),
             explicit,
             parent,
         )
@@ -3350,10 +3676,12 @@ impl SessionRoutes {
         channel: Channel,
         new_tmux_name: &str,
         trimmed_prompt: &str,
-        mode_id: &str,
+        setup: &ResolvedCreateSetup,
+        store_cli: Option<CliId>,
         is_json: bool,
         project_id: &str,
         account_id: Option<String>,
+        dir: String,
     ) -> SessionRecord {
         let transcript_ref = if is_json {
             let path = match worktree_id {
@@ -3380,12 +3708,15 @@ impl SessionRoutes {
         SessionRecord {
             id: session.id.clone(),
             worktree_id: worktree_id.map(str::to_string),
-            project_id: project_id.to_string(),
+            home: vst_types::HomeId::Project(project_id.to_string()),
             is_main,
             sort_order: session.sort_order,
             r#type: session.r#type,
-            mode_id: Some(mode_id.to_string()),
-            mode_icon: mode_icon_for(mode_id).or_else(|| session.mode_icon.clone()),
+            mode_id: setup.mode_id.clone(),
+            mode_icon: setup
+                .mode_icon
+                .clone()
+                .or_else(|| session.mode_icon.clone()),
             account_id,
             name: session.name.clone(),
             name_source: session.name_source,
@@ -3400,7 +3731,10 @@ impl SessionRoutes {
             transcript_ref,
             agent_chat_id: None,
             acp_session_id: None,
-            model_override: session.model_override.clone(),
+            model_override: setup
+                .model_override
+                .clone()
+                .or_else(|| session.model_override.clone()),
             pinned_at: session.pinned_at.clone(),
             initial_prompt: Some(trimmed_prompt.to_string()),
             draft_prompt: None,
@@ -3414,6 +3748,10 @@ impl SessionRoutes {
             last_activity_at: session.last_activity_at.clone(),
             last_line: session.last_line.clone(),
             last_tool: session.last_tool.clone(),
+            dir,
+            cli: store_cli,
+            last_turn_ended_at: None,
+            last_viewed_at: None,
         }
     }
 
@@ -3429,6 +3767,9 @@ impl SessionRoutes {
         let project = match &ctx {
             SessionContext::Worktree { project, .. } | SessionContext::Direct { project, .. } => {
                 project
+            }
+            SessionContext::Vibe { vibe, .. } => {
+                return self.pin_vibe_session(vibe, id, pinned).await;
             }
             SessionContext::Global { .. } => {
                 return Err(MutateError::NotFound(format!("Session '{id}' not found")));
@@ -3446,7 +3787,6 @@ impl SessionRoutes {
                 });
             }
         }
-        let is_direct = matches!(ctx, SessionContext::Direct { .. });
         let project_id = project.id.clone();
         let start_id = id.to_string();
         let now = now_iso();
@@ -3489,8 +3829,7 @@ impl SessionRoutes {
         let head_pinned_at = project_sessions(&updated)
             .find(|s| s.id == head_id)
             .and_then(|s| s.pinned_at.clone());
-        // Same rule as `pinned_snapshot` and the web: a pin enters the list
-        // only for a DIRECT session whose head is an agent.
+        // Any agent session (direct or worktree) enters `pinned-all` on pin.
         let head_is_agent = project_sessions(&updated)
             .find(|s| s.id == head_id)
             .is_some_and(|s| s.r#type == SessionType::Agent);
@@ -3498,7 +3837,7 @@ impl SessionRoutes {
         // is a no-op.
         if changed.load(AtomicOrdering::Relaxed) {
             if pinned {
-                if is_direct && head_is_agent {
+                if head_is_agent {
                     crate::ordered_lists::pin_to_top(&self.store, &self.broadcaster, &head_id)
                         .await;
                 }
@@ -3631,44 +3970,20 @@ impl SessionRoutes {
 
     /// `PATCH /sessions/:id/delink` — clear `parentSessionId`.
     pub async fn delink_session(&self, id: &str) -> Result<DelinkResult, MutateError> {
-        let ctx = find_session_context(&self.store, id)
+        self.patch_session_parent(id, None)
             .await
-            .ok_or_else(|| MutateError::NotFound("session_not_found".to_string()))?;
-        if matches!(ctx, SessionContext::Global { .. }) {
-            return Err(MutateError::NotFound("session_not_found".to_string()));
-        }
-        let session = match &ctx {
-            SessionContext::Worktree { session, .. } | SessionContext::Direct { session, .. } => {
-                session
-            }
-            SessionContext::Global { .. } => unreachable!(),
-        };
-        if session.archived_at.is_some() {
-            return Err(MutateError::Archived("session_archived".to_string()));
-        }
-        let parent_id = session.parent_session_id.clone();
-        let f: Arc<dyn Fn(&mut SessionRecord) + Send + Sync> =
-            Arc::new(|s| s.parent_session_id = None);
-        self.apply_session_mutation(&ctx, id, f).await?;
-        self.prune_notice_and_forget(id, parent_id.as_deref());
-        self.broadcaster.send(ServerEvent::SessionUpdated {
-            session_id: id.to_string(),
-            pinned_at: None,
-            channel: None,
-            name: None,
-            archived_at: None,
-            sort_order: None,
-            pr: None,
-            superseded_by: None,
-            is_main: None,
-            parent_session_id: Some(None),
-            worktree_id: None,
-            draft_prompt: None,
-            draft_config: None,
-            mode_id: None,
-            mode_icon: None,
-        });
-        Ok(DelinkResult {})
+            .map(|_| DelinkResult {})
+            .map_err(|e| match e {
+                crate::session_parent::PatchSessionParentError::NotFound(m) => {
+                    MutateError::NotFound(m)
+                }
+                crate::session_parent::PatchSessionParentError::BadRequest(m) => {
+                    MutateError::Archived(m)
+                }
+                crate::session_parent::PatchSessionParentError::Internal(m) => {
+                    MutateError::Internal(m)
+                }
+            })
     }
 
     // ---------------------------------------------------------------------
@@ -3684,44 +3999,37 @@ impl SessionRoutes {
         let ctx = find_session_context(&self.store, id)
             .await
             .ok_or_else(|| DoneError::NotFound(format!("Session '{id}' not found")))?;
-        if matches!(ctx, SessionContext::Global { .. }) {
-            return Err(DoneError::NotFound(format!("Session '{id}' not found")));
-        }
         let session = match &ctx {
-            SessionContext::Worktree { session, .. } | SessionContext::Direct { session, .. } => {
-                session
+            SessionContext::Worktree { session, .. }
+            | SessionContext::Direct { session, .. }
+            | SessionContext::Vibe { session, .. } => session,
+            SessionContext::Global { .. } => {
+                return Err(DoneError::NotFound(format!("Session '{id}' not found")));
             }
-            SessionContext::Global { .. } => unreachable!(),
         };
         if session.r#type != SessionType::Agent {
             return Err(DoneError::NotAgent(
                 "Only agent sessions can be marked done.".to_string(),
             ));
         }
-        // Idempotent: a repeat call has nothing left to release.
-        if session.lifecycle.state == LifecycleState::Done {
+        // Idempotent: a repeat call has nothing left to release. A Done session
+        // that is being resumed is rewritten, so the resume sees a newer Done.
+        if session.lifecycle.state == LifecycleState::Done && !self.live.is_spawning(id) {
             return Ok(DoneResult { ok: true });
         }
 
-        // Release BEFORE persisting so the `done` broadcast is the last word
+        // Released BEFORE persisting so the `done` broadcast is the last word
         // the clients hear (mirrors the TS ordering).
-        self.release_session_runtime(session, false).await;
-
-        let project_id = match &ctx {
-            SessionContext::Worktree { project, .. } | SessionContext::Direct { project, .. } => {
-                project.id.clone()
-            }
-            SessionContext::Global { .. } => unreachable!(),
-        };
-        let lifecycle = SessionLifecycle {
-            state: LifecycleState::Done,
-            reason: None,
-            last_transition_at: now_iso(),
-        };
-        self.store
-            .update_session_lifecycle(&project_id, id, lifecycle)
-            .await
-            .map_err(|e| DoneError::Internal(e.to_string()))?;
+        release_and_mark_done(
+            session,
+            false,
+            &self.store,
+            &self.json_registry,
+            &self.live,
+            &self.tmux,
+        )
+        .await
+        .map_err(|e| DoneError::Internal(e.to_string()))?;
         self.broadcaster.send(ServerEvent::SessionState {
             session_id: id.to_string(),
             state: LifecycleState::Done,
@@ -3729,7 +4037,7 @@ impl SessionRoutes {
         });
 
         // Clean up notify state for the done session.
-        self.subagent_notify.forget_subagent_notify(id);
+        self.live.subagent_notify.forget_subagent_notify(id);
 
         // Drop the replay-only initial prompt now the session is explicitly
         // done — a future resume must never re-issue it.
@@ -3747,22 +4055,44 @@ impl SessionRoutes {
     /// `working` (mirrors the two-axis lifecycle model — this is a documented
     /// invariant, see docs/STATUS-INDICATORS.md).
     pub async fn resume_session(&self, id: &str) -> Result<Session, ResumeError> {
+        let (routes, id) = (self.clone(), id.to_string());
+        detached(
+            async move { routes.resume_session_inner(&id).await },
+            ResumeError::Internal,
+        )
+        .await
+    }
+
+    async fn resume_session_inner(&self, id: &str) -> Result<Session, ResumeError> {
+        let not_found = || ResumeError::NotFound(format!("Session '{id}' not found"));
+        let asked = find_session_context(&self.store, id)
+            .await
+            .ok_or_else(not_found)?;
+        let _lock = self.live.lock_spawn(id).await;
+        // Read again: another spawn, Done or delete may have run meanwhile.
         let ctx = find_session_context(&self.store, id)
             .await
-            .ok_or_else(|| ResumeError::NotFound(format!("Session '{id}' not found")))?;
-        if matches!(ctx, SessionContext::Global { .. }) {
+            .ok_or_else(not_found)?;
+        if retired_while_waiting(&asked, &ctx) {
             return Err(ResumeError::NotRunning(
-                "Session is not running — start a new session instead".to_string(),
+                "Session was retired while it was waiting to resume".to_string(),
             ));
         }
-        let (project, worktree, session) = match &ctx {
+        let (home, worktree, session) = match ctx.clone() {
             SessionContext::Worktree {
                 project,
                 worktree,
                 session,
-            } => (project.clone(), Some(worktree.clone()), session.clone()),
-            SessionContext::Direct { project, session } => (project.clone(), None, session.clone()),
-            SessionContext::Global { .. } => unreachable!(),
+            } => (SessionHome::Project(project), Some(worktree), session),
+            SessionContext::Direct { project, session } => {
+                (SessionHome::Project(project), None, session)
+            }
+            SessionContext::Vibe { vibe, session } => (SessionHome::Vibe(vibe), None, session),
+            SessionContext::Global { .. } => {
+                return Err(ResumeError::NotRunning(
+                    "Session is not running — start a new session instead".to_string(),
+                ));
+            }
         };
         // An archived session is retired history — never resume against it.
         if session.archived_at.is_some() {
@@ -3771,31 +4101,97 @@ impl SessionRoutes {
             ));
         }
 
-        let ctx_resolved = resolved_context_of(project.clone(), worktree.clone());
+        // A deleted Vibe folder is recreated (no-op for projects).
+        ensure_home_folder(&home).map_err(ResumeError::NotRunning)?;
+        let ctx_resolved = resolved_context_of_home(home.clone(), worktree.clone(), &session.dir);
+        let scope_root = ctx_resolved.scope_root.clone();
         let cwd = ctx_resolved.cwd.clone();
+        vst_agents::context::validate_dir(std::path::Path::new(&scope_root), &session.dir)
+            .map_err(|e| ResumeError::BadRequest(e.code().to_string()))?;
+
+        // Rich Chat (`Channel::Json`) sessions are lazily spawned on the next
+        // turn rather than holding a tmux pane/direct PTY. Resuming a done or
+        // exited Rich Chat session brings it back to `waiting_for_human(ready)`
+        // without spawning a turn; a live Rich Chat session is already up.
+        if session_channel(session.channel, Some(session.use_tmux)) == Channel::Json {
+            if !matches!(
+                session.lifecycle.state,
+                LifecycleState::Done | LifecycleState::Exited
+            ) {
+                return Ok(serialize_session(
+                    worktree.as_ref().map(|w| w.id.as_str()),
+                    home.id(),
+                    &session,
+                ));
+            }
+            let reason = Some(vst_agents::json_agent_chat::READY_REASON.to_string());
+            let mut updated = session.clone();
+            updated.lifecycle = SessionLifecycle {
+                state: LifecycleState::WaitingForHuman,
+                reason: reason.clone(),
+                last_transition_at: now_iso(),
+            };
+            let lifecycle = updated.lifecycle.clone();
+            let resumed_from = session.lifecycle.clone();
+            let retired = Arc::new(AtomicBool::new(false));
+            let retired_in = retired.clone();
+            self.apply_session_mutation(
+                &ctx,
+                id,
+                Arc::new(move |s| {
+                    if retired_by_row(s, &resumed_from) {
+                        retired_in.store(true, AtomicOrdering::SeqCst);
+                        return;
+                    }
+                    s.lifecycle = lifecycle.clone();
+                }),
+            )
+            .await
+            .map_err(resume_mutate_err)?;
+            // Nothing to stop: a Rich Chat resume starts no process.
+            if retired.load(AtomicOrdering::SeqCst) {
+                return Err(ResumeError::NotRunning(
+                    "Session was retired while it was resuming".to_string(),
+                ));
+            }
+            self.broadcaster.send(ServerEvent::SessionState {
+                session_id: id.to_string(),
+                state: LifecycleState::WaitingForHuman,
+                reason,
+            });
+            return Ok(serialize_session(
+                worktree.as_ref().map(|w| w.id.as_str()),
+                home.id(),
+                &updated,
+            ));
+        }
 
         // Already-running guard: a live pane/pty must not be torn down by a
         // redundant resume (double-click, or resume racing the create-time
         // spawn). If something is already alive, report current state.
-        let already_running = if session.use_tmux {
-            // A dead pane kept by `remain-on-exit` is NOT running (an unknown
-            // probe result counts as running, so a live agent is never torn down).
-            self.tmux.has_session(&session.tmux_name)
-                && !pane_is_dead(&self.tmux, &session.tmux_name)
-        } else {
-            self.direct_ptys.read().unwrap().contains_key(id)
-        };
-        if already_running {
+        if self.live.is_running(&session, &self.tmux) {
             return Ok(serialize_session(
                 worktree.as_ref().map(|w| w.id.as_str()),
-                &project.id,
+                home.id(),
                 &session,
             ));
         }
 
-        let (restored_from_history, newly_captured_chat_id) = self
-            .resume_spawn(&project, &worktree, &session, &cwd)
-            .await?;
+        let resumed = self
+            .resume_spawn(&home, &worktree, &session, &scope_root, &cwd)
+            .await;
+        match self.reap_if_retired(&session).await {
+            Some(Retired::Deleted) => {
+                return Err(ResumeError::NotFound(format!("Session '{id}' not found")))
+            }
+            Some(Retired::Done) => {
+                return Err(ResumeError::NotRunning(
+                    "Session was retired while it was resuming".to_string(),
+                ))
+            }
+            None => {}
+        }
+        let (restored_from_history, newly_captured_chat_id) = resumed?;
 
         let mut updated = session.clone();
         // Self-heal only — never overwrite an already-known id (matches the
@@ -3816,46 +4212,34 @@ impl SessionRoutes {
             last_transition_at: now_iso(),
         };
 
-        let project_id = project.id.clone();
-        match &worktree {
-            Some(w) => {
-                let wt_id = w.id.clone();
-                let sid = id.to_string();
-                let upd = updated.clone();
-                self.store
-                    .mutate_project(&project_id, move |p| {
-                        for wt in &mut p.worktrees {
-                            if wt.id == wt_id {
-                                for s in &mut wt.sessions {
-                                    if s.id == sid {
-                                        s.overwrite_preserving_explicit_name(upd.clone());
-                                    }
-                                }
-                                return Ok(p.clone());
-                            }
-                        }
-                        Err(StoreError::Mutation(format!(
-                            "worktree '{wt_id}' not found"
-                        )))
-                    })
-                    .await
-                    .map_err(|e| ResumeError::Internal(e.to_string()))?;
-            }
-            None => {
-                let sid = id.to_string();
-                let upd = updated.clone();
-                self.store
-                    .mutate_project(&project_id, move |p| {
-                        for s in &mut p.direct_sessions {
-                            if s.id == sid {
-                                s.overwrite_preserving_explicit_name(upd.clone());
-                            }
-                        }
-                        Ok(p.clone())
-                    })
-                    .await
-                    .map_err(|e| ResumeError::Internal(e.to_string()))?;
-            }
+        // Only the fields resume owns: the spawn above takes seconds, and the
+        // row may have changed under our snapshot.
+        let lifecycle = updated.lifecycle.clone();
+        let chat_id = updated.agent_chat_id.clone();
+        let spawned_from = session.lifecycle.clone();
+        let retired = Arc::new(AtomicBool::new(false));
+        let retired_in = retired.clone();
+        self.apply_session_mutation(
+            &ctx,
+            id,
+            Arc::new(move |s| {
+                if retired_by_row(s, &spawned_from) {
+                    retired_in.store(true, AtomicOrdering::SeqCst);
+                    return;
+                }
+                s.lifecycle = lifecycle.clone();
+                if s.agent_chat_id.is_none() {
+                    s.agent_chat_id.clone_from(&chat_id);
+                }
+            }),
+        )
+        .await
+        .map_err(resume_mutate_err)?;
+        if retired.load(AtomicOrdering::SeqCst) {
+            self.live.stop_processes(&session, &self.tmux);
+            return Err(ResumeError::NotRunning(
+                "Session was retired while it was resuming".to_string(),
+            ));
         }
 
         // Cross-part gap: `ServerEvent` has no `SessionResumed` variant (the
@@ -3872,7 +4256,7 @@ impl SessionRoutes {
 
         Ok(serialize_session(
             worktree.as_ref().map(|w| w.id.as_str()),
-            &project.id,
+            home.id(),
             &updated,
         ))
     }
@@ -3881,26 +4265,30 @@ impl SessionRoutes {
     /// `(restored_from_history, newly_captured_chat_id)`.
     async fn resume_spawn(
         &self,
-        project: &ProjectRecord,
+        home: &SessionHome,
         worktree: &Option<WorktreeRecord>,
         session: &SessionRecord,
+        scope_root: &str,
         cwd: &str,
     ) -> Result<(bool, Option<String>), ResumeError> {
-        if session.r#type == SessionType::Agent && session.mode_id.is_some() {
-            let (mode, harness_known) = self.resolve_resume_mode_with_known(session);
-            let plugin = resolve_plugin(mode.cli);
+        if session.r#type == SessionType::Agent {
+            let setup = self.resolve_session_setup(session);
+            let plugin = resolve_plugin(setup.cli);
             let channel = session_channel(session.channel, Some(session.use_tmux));
-            let ask_support = if harness_known {
+            let ask_support = if setup.harness_known {
                 plugin.ask_support(channel)
             } else {
                 vst_types::AskSupport::Unsupported {
                     reason: "This agent's mode was deleted.",
                 }
             };
+            let base_id = session
+                .home
+                .permission_base_id(worktree.as_ref().map(|w| w.id.as_str()));
             let effective = vst_agents::permissions::resolve_for_session(
                 &self.store,
                 &session.id,
-                worktree.as_ref().map(|w| w.id.as_str()),
+                base_id.as_deref(),
             )
             .await
             .map_err(|e| ResumeError::Internal(format!("Failed to resolve permissions: {e}")))?;
@@ -3911,7 +4299,7 @@ impl SessionRoutes {
                     vst_agents::permissions::LaunchKind::Relaunch,
                 ))
                 .ok_or_else(|| {
-                    ResumeError::AskUnsupported(if harness_known {
+                    ResumeError::AskUnsupported(if setup.harness_known {
                         crate::permission_routes::format_ask_unsupported_message(
                             plugin.as_ref(),
                             channel,
@@ -3920,13 +4308,16 @@ impl SessionRoutes {
                         crate::permission_routes::DELETED_MODE_ASK_MESSAGE.to_string()
                     })
                 })?;
-            let model = resume_model(session, &mode);
-            let model = model.as_deref();
+            let model = setup
+                .harness_known
+                .then_some(setup.model.as_deref())
+                .flatten();
             let mut launch_cfg = LaunchConfig {
-                project: project.clone(),
+                home: home.clone(),
                 ctx: PluginContext {
+                    scope_root: PathBuf::from(&scope_root),
                     cwd: PathBuf::from(cwd),
-                    project_id: project.id.clone(),
+                    home: session.home.clone(),
                     worktree: worktree.clone(),
                 },
                 session: session.clone(),
@@ -3941,7 +4332,7 @@ impl SessionRoutes {
             let (mut env, resolved) = account_sessions::account_launch_env(
                 plugin.as_ref(),
                 self.accounts_port(),
-                mode.cli.as_str(),
+                setup.cli.as_str(),
                 &launch_cfg,
             )
             .map_err(|e| {
@@ -3955,7 +4346,8 @@ impl SessionRoutes {
             let restore_argv = plugin
                 .get_restore_command(RestoreArgs {
                     session,
-                    project,
+                    home,
+                    scope_root: &scope_root,
                     cwd,
                     model,
                     account_dir: account_dir.clone(),
@@ -3965,7 +4357,7 @@ impl SessionRoutes {
 
             if let Some(mut argv) = restore_argv {
                 // Resume path: spawn from explicit restore argv.
-                plugin.setup_workspace_hooks(cwd).await;
+                plugin.setup_workspace_hooks(&scope_root).await;
                 ensure_binary_on_path(plugin.as_ref(), &env).map_err(ResumeError::Internal)?;
                 // Unset first (inner wrapper), then the tmux key wrapper (outer).
                 argv = account_sessions::account_unset_argv(
@@ -4004,7 +4396,8 @@ impl SessionRoutes {
                     if let Some(cid) = plugin
                         .capture_chat_id(CaptureArgs {
                             session,
-                            project,
+                            home,
+                            scope_root: &scope_root,
                             cwd,
                             worktree: worktree.as_ref(),
                             account_dir: account_dir.clone(),
@@ -4025,7 +4418,8 @@ impl SessionRoutes {
                 established = plugin
                     .chat_established(RestoreArgs {
                         session,
-                        project,
+                        home,
+                        scope_root: &scope_root,
                         cwd,
                         model,
                         account_dir: account_dir.clone(),
@@ -4040,60 +4434,29 @@ impl SessionRoutes {
             } else {
                 None
             };
-            let plugin = resolve_plugin(mode.cli);
-            let captured = match worktree {
-                Some(w) => {
-                    let built = build_prompt(&BuildPromptInput {
-                        project: project.clone(),
-                        worktree: w.clone(),
-                        mode_context: Some(mode.context.clone()),
-                        user_prompt,
-                        rich_chat: false,
-                        self_name: resolve_self_name(session, Some(&w)),
-                    });
-                    spawn_session(&SpawnSessionOpts {
-                        project,
-                        worktree: Some(w),
-                        session,
-                        plugin: &*plugin,
-                        daemon_port: self.daemon_port,
-                        system_prompt: built.system_prompt,
-                        task_prompt: built.task_prompt,
-                        model: model.map(str::to_string),
-                        tmux: &self.tmux,
-                        direct_ptys: &self.direct_ptys,
-                        accounts: self.accounts_port(),
-                        permission,
-                    })
-                    .await
-                    .map_err(ResumeError::Internal)?
-                }
-                None => {
-                    let built = build_direct_prompt(&BuildDirectPromptInput {
-                        project: project.clone(),
-                        mode_context: Some(mode.context.clone()),
-                        user_prompt,
-                        rich_chat: false,
-                        self_name: resolve_self_name(session, None),
-                    });
-                    spawn_session(&SpawnSessionOpts {
-                        project,
-                        worktree: None,
-                        session,
-                        plugin: &*plugin,
-                        daemon_port: self.daemon_port,
-                        system_prompt: built.system_prompt,
-                        task_prompt: built.task_prompt,
-                        model: model.map(str::to_string),
-                        tmux: &self.tmux,
-                        direct_ptys: &self.direct_ptys,
-                        accounts: self.accounts_port(),
-                        permission,
-                    })
-                    .await
-                    .map_err(ResumeError::Internal)?
-                }
-            };
+            let built = launch_prompt(
+                home,
+                worktree.as_ref(),
+                session,
+                setup.instructions.clone(),
+                user_prompt,
+            );
+            let captured = spawn_session_for_home(
+                home,
+                worktree.as_ref(),
+                session,
+                &*plugin,
+                self.daemon_port,
+                built.system_prompt,
+                built.task_prompt,
+                model.map(str::to_string),
+                &self.tmux,
+                &self.live,
+                self.accounts_port(),
+                permission,
+            )
+            .await
+            .map_err(ResumeError::Internal)?;
             let _ = self
                 .store
                 .set_launched_permission_level(&session.id, permission)
@@ -4102,47 +4465,30 @@ impl SessionRoutes {
         }
 
         // Terminal session — spawn a new shell session (best-effort).
-        let wt_path = worktree.as_ref().map(|_| cwd);
-        self.spawn_terminal(project, session, wt_path, session.use_tmux)
-            .await
-            .map_err(ResumeError::Internal)?;
+        match home {
+            SessionHome::Project(project) => {
+                let wt_path = worktree.as_ref().map(|_| cwd);
+                self.spawn_terminal(project, session, wt_path, session.use_tmux)
+                    .await
+            }
+            SessionHome::Vibe(vibe) => {
+                self.spawn_vibe_terminal(vibe, session, session.use_tmux)
+                    .await
+            }
+        }
+        .map_err(ResumeError::Internal)?;
         Ok((false, None))
     }
 
-    /// Resolve the mode for a resume, falling back to the live JSON agent's
-    /// frozen cli/name (or claude defaults) when the mode was deleted. A
-    /// deleted in-use mode must not hard-fail the resume.
-    ///
-    /// Also reports whether the real harness is known (`true`) vs the dummy
-    /// `CliId::Claude` fallback (`false`); `ask_support` must never be read
-    /// from the dummy fallback.
-    pub(crate) fn resolve_resume_mode_with_known(&self, session: &SessionRecord) -> (Mode, bool) {
-        let mode_id = session.mode_id.clone().unwrap_or_default();
-        if let Some(m) = find_mode(&mode_id) {
-            return (m, true);
-        }
-        let mut mode = Mode {
-            id: mode_id,
-            name: "(deleted mode)".to_string(),
-            cli: CliId::Claude,
-            context: String::new(),
-            created_at: now_iso(),
-            model: None,
-            icon: None,
-        };
-        let mut harness_known = false;
-        if let Some(live) = self.json_registry.get(&session.id) {
-            if let Some(n) = live.get_mode_name() {
-                mode.name = n;
-            }
-            mode.cli = provider_to_cli(live.get_cli());
-            harness_known = true;
-        }
-        (mode, harness_known)
-    }
-
-    fn resolve_resume_mode(&self, session: &SessionRecord) -> Mode {
-        self.resolve_resume_mode_with_known(session).0
+    /// Resolve an agent session's harness, model, and mode instructions
+    /// through the unified `resolve_agent_setup` resolver.
+    pub(crate) fn resolve_session_setup(&self, session: &SessionRecord) -> AgentSetup {
+        let modes = load_modes();
+        let live_cli = self
+            .json_registry
+            .get(&session.id)
+            .map(|live| provider_to_cli(live.get_cli()));
+        resolve_agent_setup(session, &modes, live_cli)
     }
 
     /// `spawnSessionFromArgv` orchestration (services/spawn.ts) — spawn a
@@ -4160,7 +4506,7 @@ impl SessionRoutes {
     /// channel flip persist onto a dead terminal (`state=exited`, nothing ever
     /// drawn). See
     /// `.vibekit/reports/2026-10-22-opencode-rich-chat-to-terminal-resume.md`.
-    async fn spawn_session_from_argv(
+    pub(crate) async fn spawn_session_from_argv(
         &self,
         session: &SessionRecord,
         cwd: &str,
@@ -4184,18 +4530,16 @@ impl SessionRoutes {
                 cols: 80,
                 rows: 24,
                 session_id: session.id.clone(),
-                project_id: session.project_id.clone(),
+                home: session.home.clone(),
                 worktree_id: worktree_id.map(str::to_string),
             })
             .map_err(|e| e.to_string())?;
-            self.direct_ptys
-                .write()
-                .unwrap()
-                .insert(session.id.clone(), handle.clone());
+            let live = &self.live;
+            live.register_direct_pty(&session.id, handle.clone());
             if let Err(err) = await_ready_pty(&handle, ready, &argv).await {
                 // Nothing usable to leave behind: drop it from the registry (so
                 // the caller doesn't think a stream exists) and reap it.
-                self.direct_ptys.write().unwrap().remove(&session.id);
+                live.remove_direct_pty_if(&session.id, &handle);
                 handle.kill();
                 return Err(err);
             }
@@ -4243,18 +4587,33 @@ impl SessionRoutes {
         let ctx = find_session_context(&self.store, id)
             .await
             .ok_or_else(|| ResetError::NotFound(format!("Session '{id}' not found")))?;
-        if matches!(ctx, SessionContext::Global { .. }) {
-            return Err(ResetError::NotFound(format!("Session '{id}' not found")));
-        }
-        let (project, worktree, session) = match &ctx {
+        let (home, worktree, session) = match &ctx {
             SessionContext::Worktree {
                 project,
                 worktree,
                 session,
-            } => (project.clone(), Some(worktree.clone()), session.clone()),
-            SessionContext::Direct { project, session } => (project.clone(), None, session.clone()),
-            SessionContext::Global { .. } => unreachable!(),
+            } => (
+                vst_types::SessionHome::Project(project.clone()),
+                Some(worktree.clone()),
+                session.clone(),
+            ),
+            SessionContext::Direct { project, session } => (
+                vst_types::SessionHome::Project(project.clone()),
+                None,
+                session.clone(),
+            ),
+            SessionContext::Vibe { vibe, session } => (
+                vst_types::SessionHome::Vibe(vibe.clone()),
+                None,
+                session.clone(),
+            ),
+            SessionContext::Global { .. } => {
+                return Err(ResetError::NotFound(format!("Session '{id}' not found")));
+            }
         };
+        let base_id = session
+            .home
+            .permission_base_id(worktree.as_ref().map(|w| w.id.as_str()));
         if session.r#type != SessionType::Agent {
             return Err(ResetError::NotAgent(
                 "Reset only applies to agent sessions".to_string(),
@@ -4276,7 +4635,7 @@ impl SessionRoutes {
         }
         if session.use_tmux
             && self
-                .is_terminal_awaiting_approval(&session, worktree.as_ref().map(|w| w.id.as_str()))
+                .is_terminal_awaiting_approval(&session, base_id.as_deref())
                 .await
         {
             return Err(ResetError::AwaitingApproval(
@@ -4309,33 +4668,57 @@ impl SessionRoutes {
         }
 
         // reset-with-mode-switch: resolve + validate the REQUESTED mode (id or
-        // name) before any teardown — a typo'd mode must not archive the old
-        // session with nothing to replace it.
-        let requested_mode_id = match &body.mode_id {
-            Some(req) => {
-                let resolved = resolve_mode_id(req)
-                    .ok_or_else(|| ResetError::ModeNotFound(mode_not_found_message(&req)))?;
-                find_mode(&resolved)
-                    .ok_or_else(|| ResetError::ModeNotFound(mode_not_found_message(&req)))?;
-                Some(resolved)
-            }
-            None => None,
-        };
-        // A session whose mode was deleted must fail loudly here, not silently
-        // archive the old session with no replacement ever spawned — unless the
-        // caller supplied a replacement mode (the UI's "pick a new mode" retry),
-        // in which case the old mode is never used.
-        let effective_mode_id = match requested_mode_id.clone() {
-            Some(m) => m,
-            None => {
-                let mode_id = session.mode_id.clone().ok_or_else(|| {
-                    ResetError::NoMode("Session has no mode; cannot reset".to_string())
+        let modes = load_modes();
+        let current_setup = self.resolve_session_setup(&session);
+        let (requested_mode_id, effective_mode_id, effective_cli, effective_mode_icon, to_mode) =
+            if body.mode_id.is_some() || body.cli.is_some() {
+                let setup = resolve_create_setup(
+                    &modes,
+                    body.mode_id.as_deref(),
+                    body.cli,
+                    body.model.clone(),
+                )
+                .map_err(|e| match e {
+                    CreateSetupError::ModeNotFound(id) => {
+                        ResetError::ModeNotFound(mode_not_found_message(&id))
+                    }
+                    CreateSetupError::CliMismatch { .. } => {
+                        ResetError::BadRequest("mode_cli_mismatch".to_string())
+                    }
+                    CreateSetupError::MissingModeOrCli => {
+                        ResetError::NoMode("Session has no mode or cli; cannot reset".to_string())
+                    }
                 })?;
-                find_mode(&mode_id)
-                    .ok_or_else(|| ResetError::ModeNotFound(mode_not_found_message(&mode_id)))?;
-                mode_id
-            }
-        };
+                let to_mode = setup
+                    .mode_id
+                    .as_deref()
+                    .and_then(|id| modes.iter().find(|m| m.id == id))
+                    .map(|m| m.name.clone());
+                (
+                    setup.mode_id.clone(),
+                    setup.mode_id,
+                    setup.cli,
+                    setup.mode_icon,
+                    to_mode,
+                )
+            } else {
+                if !current_setup.harness_known {
+                    if let Some(mid) = &session.mode_id {
+                        return Err(ResetError::ModeNotFound(mode_not_found_message(mid)));
+                    }
+                    return Err(ResetError::NoMode(
+                        "Session has no mode; cannot reset".to_string(),
+                    ));
+                }
+                let eff_mode_id = current_setup.mode.as_ref().map(|m| m.id.clone());
+                let eff_icon = current_setup
+                    .mode
+                    .as_ref()
+                    .and_then(|m| m.icon.clone())
+                    .or_else(|| session.mode_icon.clone());
+                let to_mode = current_setup.mode.as_ref().map(|m| m.name.clone());
+                (None, eff_mode_id, current_setup.cli, eff_icon, to_mode)
+            };
 
         // Channel resolution moved up from after the release: an early return
         // here must never happen once the old runtime is gone.
@@ -4348,7 +4731,7 @@ impl SessionRoutes {
         }
         let base_channel: Option<Channel> = explicit_channel.or(session.channel);
         let wants_json = base_channel == Some(Channel::Json);
-        let json_unsupported = (self.json_unsupported)(&effective_mode_id).is_some();
+        let json_unsupported = json_unsupported_for_cli(effective_cli).is_some();
         if explicit_channel == Some(Channel::Json) && json_unsupported {
             return Err(ResetError::JsonUnsupported(
                 "The target mode's CLI does not support Rich Chat (json)".to_string(),
@@ -4369,54 +4752,48 @@ impl SessionRoutes {
             session.use_tmux
         };
         let old_channel = session_channel(session.channel, Some(session.use_tmux));
-        if let Some(target_mode) = find_mode(&effective_mode_id) {
-            crate::permission_routes::validate_relaunch_permissions(
-                &self.store,
-                id,
-                worktree.as_ref().map(|w| w.id.as_str()),
-                resolve_plugin(target_mode.cli).as_ref(),
-                new_channel,
-                self.current_ask_support(&session),
-            )
-            .await
-            .map_err(|e| match e {
-                crate::permission_routes::PermissionRouteError::AskUnsupported(m) => {
-                    ResetError::AskUnsupported(m)
-                }
-                other => ResetError::Internal(format!("{other:?}")),
-            })?;
-            // The replacement launches on the target's STORED choice, which can
-            // differ from what the target runs now (Terminal: flip pending a
-            // restart). An Ask agent may not cause either to be Auto-approve.
-            if let Some(caller) = caller_session_id.filter(|c| *c != id) {
-                let resolved = vst_agents::permissions::resolve_for_session(
-                    &self.store,
-                    id,
-                    worktree.as_ref().map(|w| w.id.as_str()),
+        crate::permission_routes::validate_relaunch_permissions(
+            &self.store,
+            id,
+            base_id.as_deref(),
+            resolve_plugin(effective_cli).as_ref(),
+            new_channel,
+            self.current_ask_support(&session),
+        )
+        .await
+        .map_err(|e| match e {
+            crate::permission_routes::PermissionRouteError::AskUnsupported(m) => {
+                ResetError::AskUnsupported(m)
+            }
+            other => ResetError::Internal(format!("{other:?}")),
+        })?;
+        // The replacement launches on the target's STORED choice, which can
+        // differ from what the target runs now (Terminal: flip pending a
+        // restart). An Ask agent may not cause either to be Auto-approve.
+        if let Some(caller) = caller_session_id.filter(|c| *c != id) {
+            let resolved =
+                vst_agents::permissions::resolve_for_session(&self.store, id, base_id.as_deref())
+                    .await
+                    .map_err(|e| ResetError::Internal(e.to_string()))?;
+            let replacement_level =
+                vst_agents::permissions::decision_level(vst_agents::permissions::launch_decision(
+                    resolved,
+                    resolve_plugin(effective_cli).ask_support(new_channel),
+                    vst_agents::permissions::LaunchKind::Relaunch,
+                ))
+                .unwrap_or(vst_types::PermissionLevel::AutoApprove);
+            if replacement_level == vst_types::PermissionLevel::AutoApprove {
+                self.check_agent_caller_may_target(
+                    Some(caller),
+                    vst_types::PermissionLevel::AutoApprove,
                 )
                 .await
-                .map_err(|e| ResetError::Internal(e.to_string()))?;
-                let replacement_level = vst_agents::permissions::decision_level(
-                    vst_agents::permissions::launch_decision(
-                        resolved,
-                        resolve_plugin(target_mode.cli).ask_support(new_channel),
-                        vst_agents::permissions::LaunchKind::Relaunch,
-                    ),
-                )
-                .unwrap_or(vst_types::PermissionLevel::AutoApprove);
-                if replacement_level == vst_types::PermissionLevel::AutoApprove {
-                    self.check_agent_caller_may_target(
-                        Some(caller),
-                        vst_types::PermissionLevel::AutoApprove,
-                    )
-                    .await
-                    .map_err(|e| match e {
-                        ChatRouteError::PermissionAgentCaller(m) => {
-                            ResetError::PermissionAgentCaller(m)
-                        }
-                        other => ResetError::Internal(format!("{other:?}")),
-                    })?;
-                }
+                .map_err(|e| match e {
+                    ChatRouteError::PermissionAgentCaller(m) => {
+                        ResetError::PermissionAgentCaller(m)
+                    }
+                    other => ResetError::Internal(format!("{other:?}")),
+                })?;
             }
         }
         // A plain (non-tmux) terminal has no scrollback to capture.
@@ -4433,20 +4810,19 @@ impl SessionRoutes {
             Some(m) if session.mode_id.as_deref() != Some(m.as_str()) => SessionBreakKind::Switch,
             _ => SessionBreakKind::Reset,
         });
-        let effective_cli = find_mode(&effective_mode_id).map(|m| m.cli);
-        let old_cli = session
-            .mode_id
-            .as_deref()
-            .and_then(find_mode)
-            .map(|m| m.cli);
+        let old_cli = current_setup.harness_known.then_some(current_setup.cli);
+        // A model override belongs to the CLI and mode it was picked under.
+        let mode_requested = body.mode_id.is_some() || body.cli.is_some();
+        let same_setup = old_cli == Some(effective_cli)
+            && (!mode_requested || effective_mode_id == session.mode_id);
+        let new_model_override = body
+            .model
+            .clone()
+            .or_else(|| same_setup.then(|| session.model_override.clone()).flatten());
         let from_provider = old_cli.map(|c| c.as_str().to_string());
-        let to_provider = effective_cli.map(|c| c.as_str().to_string());
-        let from_mode = session
-            .mode_id
-            .as_deref()
-            .and_then(find_mode)
-            .map(|m| m.name);
-        let to_mode = find_mode(&effective_mode_id).map(|m| m.name);
+        let to_provider = Some(effective_cli.as_str().to_string());
+        let from_mode = current_setup.mode.as_ref().map(|m| m.name.clone());
+        let effective_cli = Some(effective_cli);
 
         // Name: keep the old name UNLESS an explicit new prompt was given.
         let new_name = match &body.prompt {
@@ -4461,22 +4837,20 @@ impl SessionRoutes {
             None => session.name.clone().unwrap_or_default(),
         };
 
+        let home_id = match &session.home {
+            vst_types::HomeId::Project(pid) => pid.clone(),
+            vst_types::HomeId::Vibe(vid) => vid.clone(),
+        };
         let scope_id = worktree
             .as_ref()
             .map(|w| w.id.clone())
-            .unwrap_or_else(|| project.id.clone());
+            .unwrap_or_else(|| home_id.clone());
         let new_id = generate_session_id(&scope_id, SessionType::Agent);
 
-        let old_dir = if let Some(wt) = &worktree {
-            AgentPaths::default().session_data_dir(&project.id, &wt.id, &session.id)
-        } else {
-            AgentPaths::default().direct_session_data_dir(&project.id, &session.id)
-        };
-        let new_dir = if let Some(wt) = &worktree {
-            AgentPaths::default().session_data_dir(&project.id, &wt.id, &new_id)
-        } else {
-            AgentPaths::default().direct_session_data_dir(&project.id, &new_id)
-        };
+        let wt_id = worktree.as_ref().map(|w| w.id.as_str());
+        let old_dir =
+            AgentPaths::default().home_session_data_dir(&session.home, wt_id, &session.id);
+        let new_dir = AgentPaths::default().home_session_data_dir(&session.home, wt_id, &new_id);
 
         // A Terminal target carries queued review comments on its launch prompt,
         // which tmux caps: refuse up front (blocks alone; the full quoted prompt
@@ -4667,12 +5041,12 @@ impl SessionRoutes {
         let mut new_session = SessionRecord {
             id: new_id.clone(),
             worktree_id: session.worktree_id.clone(),
-            project_id: project.id.clone(),
+            home: session.home.clone(),
             is_main: session.is_main,
             sort_order: session.sort_order,
             r#type: SessionType::Agent,
-            mode_id: Some(effective_mode_id.clone()),
-            mode_icon: mode_icon_for(&effective_mode_id).or_else(|| session.mode_icon.clone()),
+            mode_id: effective_mode_id.clone(),
+            mode_icon: effective_mode_icon,
             account_id: plan.target_account(),
             name: Some(new_name),
             name_source: if body.prompt.is_some() {
@@ -4695,25 +5069,30 @@ impl SessionRoutes {
             carry_over: None,
             superseded_by: None,
             pr: None,
-            transcript_ref: if is_json_channel {
-                match &worktree {
+            transcript_ref: match &home {
+                vst_types::SessionHome::Project(p) => match &worktree {
                     Some(w) => {
-                        transcript_ref_for_worktree(project.id.clone(), &w.id, &new_id, true)
+                        transcript_ref_for_worktree(p.id.clone(), &w.id, &new_id, is_json_channel)
                     }
-                    None => transcript_ref_for_direct(project.id.clone(), &new_id, true),
+                    None => transcript_ref_for_direct(p.id.clone(), &new_id, is_json_channel),
+                },
+                vst_types::SessionHome::Vibe(v) => {
+                    transcript_ref_for_vibe(&v.id, &new_id, is_json_channel)
                 }
-            } else {
-                None
             },
             draft_prompt: None,
             draft_config: None,
             agent_chat_id: None,
             acp_session_id: None,
-            model_override: None,
+            model_override: new_model_override,
             pinned_at: None,
             last_activity_at: None,
             last_line: None,
             last_tool: None,
+            dir: session.dir.clone(),
+            cli: effective_cli,
+            last_turn_ended_at: None,
+            last_viewed_at: session.last_viewed_at.clone(),
         };
         plan.finish_record(&mut new_session);
 
@@ -4769,8 +5148,7 @@ impl SessionRoutes {
                     }
                 }
                 None => eprintln!(
-                    "reset: effective mode '{}' vanished; skipping transcript carry",
-                    effective_mode_id
+                    "reset: effective mode '{effective_mode_id:?}' vanished; skipping transcript carry"
                 ),
             }
         }
@@ -4812,78 +5190,60 @@ impl SessionRoutes {
             }
             return Err(ResetError::Internal(e.to_string()));
         }
-        let old_id_c = old_id.clone();
         let wt_id_opt = worktree.as_ref().map(|w| w.id.clone());
-        let project_id = project.id.clone();
-        let new_rec = new_session.clone();
-        let archived_at_c = archived_at.clone();
+        let swap = ReplacementSwap {
+            old_id: old_id.clone(),
+            replacement: new_session.clone(),
+            archived_at: archived_at.clone(),
+            handoff_summary: archived_summary,
+            carry_over,
+        };
+        // Both arms yield the pin the locked mutation actually moved: that is
+        // authoritative for everything downstream (swap, snapshot, spawn), not
+        // the pre-read `session.pinned_at`.
         let new_id_c = new_id.clone();
-        let handoff_text_c = archived_summary.clone();
-        let carry_over_c = carry_over;
-        let mutated = self
-            .store
-            .mutate_project(&project_id, move |p| {
-                // Re-check inside the locked mutation: a summary can hold this
-                // reset open for up to `handoff_timeout`, so a concurrent
-                // reset/terminate may have archived or removed the row since it
-                // was read — never archive twice or push a second replacement.
-                // Returns the old row's pin, which moves to the replacement in
-                // this same locked mutation (single pin owner).
-                let archive = |s: &mut SessionRecord| -> Result<Option<String>, StoreError> {
-                    if s.archived_at.is_some() {
-                        return Err(StoreError::Mutation("Session already archived".to_string()));
-                    }
-                    s.archived_at = Some(archived_at_c.clone());
-                    s.handoff_summary = handoff_text_c.clone();
-                    s.carry_over = Some(carry_over_c);
-                    s.is_main = false;
-                    s.superseded_by = Some(new_id_c.clone());
-                    Ok(s.pinned_at.take())
-                };
-                let missing = || StoreError::Mutation("Session already archived".to_string());
-                if let Some(wt_id) = &wt_id_opt {
-                    for w in &mut p.worktrees {
-                        if w.id == *wt_id {
-                            let mut carried = None;
-                            let mut found = false;
-                            for s in &mut w.sessions {
-                                if s.id == old_id_c {
-                                    carried = archive(s)?;
-                                    found = true;
-                                }
-                            }
-                            if !found {
-                                return Err(missing());
-                            }
-                            let mut rec = new_rec.clone();
-                            rec.pinned_at = carried;
-                            w.sessions.push(rec);
-                            return Ok(p.clone());
+        let mutated: Result<Option<String>, StoreError> = match &home {
+            vst_types::SessionHome::Project(project) => self
+                .store
+                .mutate_project(&project.id, move |p| {
+                    let rows = match &wt_id_opt {
+                        Some(wt_id) => {
+                            &mut p
+                                .worktrees
+                                .iter_mut()
+                                .find(|w| &w.id == wt_id)
+                                .ok_or_else(|| {
+                                    StoreError::Mutation(format!("worktree '{wt_id}' not found"))
+                                })?
+                                .sessions
                         }
-                    }
-                    return Err(StoreError::Mutation(format!(
-                        "worktree '{wt_id}' not found"
-                    )));
-                }
-                let mut carried = None;
-                let mut found = false;
-                for s in &mut p.direct_sessions {
-                    if s.id == old_id_c {
-                        carried = archive(s)?;
-                        found = true;
-                    }
-                }
-                if !found {
-                    return Err(missing());
-                }
-                let mut rec = new_rec.clone();
-                rec.pinned_at = carried;
-                p.direct_sessions.push(rec);
-                Ok(p.clone())
-            })
-            .await;
-        let updated_project = match mutated {
-            Ok(p) => p,
+                        None => &mut p.direct_sessions,
+                    };
+                    swap.apply(rows)?;
+                    Ok(p.clone())
+                })
+                .await
+                .map(|p| {
+                    project_sessions(&p)
+                        .find(|s| s.id == new_id_c)
+                        .and_then(|s| s.pinned_at.clone())
+                }),
+            vst_types::SessionHome::Vibe(vibe) => self
+                .store
+                .mutate_vibe(&vibe.id, move |v| {
+                    swap.apply(&mut v.chats)?;
+                    Ok(v.clone())
+                })
+                .await
+                .map(|v| {
+                    v.chats
+                        .iter()
+                        .find(|s| s.id == new_id_c)
+                        .and_then(|s| s.pinned_at.clone())
+                }),
+        };
+        let carried = match mutated {
+            Ok(carried) => carried,
             Err(e) => {
                 // The export above may have created the new session's data dir; a
                 // failed mutation means no replacement record exists, so remove it
@@ -4913,18 +5273,11 @@ impl SessionRoutes {
                 });
             }
         };
-
-        // The pin the locked mutation actually moved is authoritative for
-        // everything downstream (swap, snapshot, spawn opts) — not the
-        // pre-read `session.pinned_at`.
-        let carried: Option<String> = project_sessions(&updated_project)
-            .find(|s| s.id == new_id)
-            .and_then(|s| s.pinned_at.clone());
         new_session.pinned_at = carried.clone();
 
         let _ = self.store.clear_allowed_kinds(&old_id).await;
 
-        self.subagent_notify.forget_subagent_notify(&old_id);
+        self.live.subagent_notify.forget_subagent_notify(&old_id);
 
         // Scheduled messages follow the user to the replacement session — they
         // would otherwise fire at the archived one and fail out of sight.
@@ -4956,17 +5309,21 @@ impl SessionRoutes {
         // Re-read the pin right before snapshotting: a `pin_session` landing
         // after the locked mutation must not be lost from the announcement.
         let latest_pin = match find_session_context(&self.store, &new_id).await {
-            Some(SessionContext::Worktree { session, .. })
-            | Some(SessionContext::Direct { session, .. }) => session.pinned_at,
-            _ => carried.clone(),
+            Some(ctx) => ctx.session().and_then(|s| s.pinned_at.clone()),
+            None => carried.clone(),
         };
         new_session.pinned_at = latest_pin;
         let new_session_serialized =
-            serialize_session(wt_id_for_serialize.as_deref(), &project.id, &new_session);
+            serialize_session(wt_id_for_serialize.as_deref(), &home_id, &new_session);
+        let (event_project_id, event_vibe_id) = match &new_session.home {
+            vst_types::HomeId::Project(pid) => (Some(pid.clone()), None),
+            vst_types::HomeId::Vibe(vid) => (None, Some(vid.clone())),
+        };
         self.broadcaster.send(ServerEvent::SessionCreated {
             session_id: new_id.clone(),
             worktree_id: wt_id_for_serialize,
-            project_id: Some(project.id.clone()),
+            project_id: event_project_id,
+            vibe_id: event_vibe_id,
             session_type: "agent".to_string(),
             mode: Some(new_session.mode_id.clone().unwrap_or_default()),
             snapshot: Some((&new_session_serialized).into()),
@@ -4994,21 +5351,14 @@ impl SessionRoutes {
             mode_icon: None,
         });
 
+        vst_spaces::SpaceService::new(self.store.clone(), self.broadcaster.clone())
+            .swap_session_id(&old_id, &new_id)
+            .await;
+
         // --- Step 8/9: spawn the replacement (detached) ----------------------
-        let opts = SpawnChannelOpts {
-            project: project.clone(),
-            worktree: worktree.clone(),
-            session: new_session,
-            mode_id: effective_mode_id,
-            prompt: if is_json_channel {
-                new_initial_prompt.clone()
-            } else {
-                launch_prompt
-            },
-            daemon_port: self.daemon_port,
-            skip_auto_turn: false,
-            launch_kind: vst_agents::permissions::LaunchKind::Relaunch,
-        };
+        let session_id = new_session.id.clone();
+        let daemon_port = self.daemon_port;
+        let json_prompt = new_initial_prompt.clone();
         let routes = self.clone();
         let json_target = is_json_channel;
         // The carried summary / "read the previous chat" instruction belongs
@@ -5034,7 +5384,7 @@ impl SessionRoutes {
                 // after it could run first and take the system prompt.
                 let (first_prompt, first_silent) = match &silent_marker {
                     Some(m) => (Some(m.clone()), true),
-                    None => (opts.prompt.clone(), false),
+                    None => (json_prompt, false),
                 };
                 let prompt = first_prompt.filter(|p| !p.trim().is_empty());
                 // A native hand-over opens the session on the copied native
@@ -5047,10 +5397,10 @@ impl SessionRoutes {
                         StartJsonCreateTurnOpts {
                             review: None,
                             turn_id: None,
-                            session_id: opts.session.id.clone(),
+                            session_id: session_id.clone(),
                             prompt,
                             silent: first_silent,
-                            daemon_port: opts.daemon_port,
+                            daemon_port,
                             store: routes.store.clone(),
                             broadcaster: routes.broadcaster.clone(),
                         },
@@ -5070,37 +5420,56 @@ impl SessionRoutes {
                 }
                 // Carried queued messages go FIFO strictly after turn 1.
                 later.extend(carried_messages);
-                crate::reset_carry::carry_to_json(
-                    &routes,
-                    &opts.session.id,
-                    opts.daemon_port,
-                    later,
-                )
-                .await;
+                crate::reset_carry::carry_to_json(&routes, &session_id, daemon_port, later).await;
             } else {
                 // A Terminal target receives carried comments inside its launch
                 // prompt: the holds follow the new session and are consumed once
                 // the spawn succeeded, restored if it failed.
                 let holds = crate::reset_carry::terminal_holds(&carried_messages);
-                crate::reset_carry::rehome_terminal_holds(&routes, &holds, &opts.session.id).await;
+                crate::reset_carry::rehome_terminal_holds(&routes, &holds, &session_id).await;
                 // A Terminal native switch resumes the copied chat id instead
                 // of launching fresh (touch 9; Decision 7 channel table).
                 let spawned = if terminal_native {
-                    let id = opts.session.id.clone();
                     routes
-                        .resume_session(&id)
+                        .resume_session(&session_id)
                         .await
-                        .map(|_| ())
+                        // A resume sends no launch prompt.
+                        .map(|_| Launch::NotDelivered)
                         .map_err(|e| match e {
                             ResumeError::Account(problem) => problem.message(),
                             ResumeError::NotFound(m)
                             | ResumeError::NotRunning(m)
                             | ResumeError::Archived(m)
+                            | ResumeError::BadRequest(m)
                             | ResumeError::AskUnsupported(m)
                             | ResumeError::Internal(m) => m,
                         })
                 } else {
-                    routes.spawn_new_session_for_channel_checked(opts).await
+                    match home {
+                        vst_types::SessionHome::Project(project) => {
+                            routes
+                                .spawn_new_session_for_channel_checked(SpawnChannelOpts {
+                                    project,
+                                    worktree,
+                                    session: new_session,
+                                    prompt: launch_prompt,
+                                    daemon_port,
+                                    skip_auto_turn: false,
+                                    launch_kind: vst_agents::permissions::LaunchKind::Relaunch,
+                                })
+                                .await
+                        }
+                        vst_types::SessionHome::Vibe(vibe) => {
+                            routes
+                                .run_vibe_agent_spawn_job(
+                                    &vibe,
+                                    &new_session,
+                                    launch_prompt.as_deref(),
+                                    vst_agents::permissions::LaunchKind::Relaunch,
+                                )
+                                .await
+                        }
+                    }
                 };
                 crate::reset_carry::settle_terminal_holds(&routes, &holds, &spawned).await;
             }
@@ -5215,16 +5584,13 @@ impl SessionRoutes {
                 // An Escape into an idle Claude Code TUI opens rewind, so keys
                 // are only sent when the stored state says it is working.
                 if session.use_tmux {
-                    if let Some(plugin) = session
-                        .mode_id
-                        .as_deref()
-                        .and_then(find_mode)
-                        .map(|m| resolve_plugin(m.cli))
-                    {
+                    let setup = self.resolve_session_setup(session);
+                    if setup.harness_known {
+                        let plugin = resolve_plugin(setup.cli);
                         let keys: Vec<String> = plugin
                             .interrupt_keys()
-                            .into_iter()
-                            .map(str::to_string)
+                            .iter()
+                            .map(|s| (*s).to_string())
                             .collect();
                         let tmux = self.tmux.clone();
                         let target = vst_proc::tmux::exact_pane(&session.tmux_name);
@@ -5302,11 +5668,9 @@ impl SessionRoutes {
 
     /// Stored lifecycle state of a session (terminal stop-first polling).
     async fn stored_lifecycle_state(&self, session_id: &str) -> Option<LifecycleState> {
-        match find_session_context(&self.store, session_id).await {
-            Some(SessionContext::Worktree { session, .. })
-            | Some(SessionContext::Direct { session, .. }) => Some(session.lifecycle.state),
-            _ => None,
-        }
+        find_session_context(&self.store, session_id)
+            .await
+            .and_then(|ctx| ctx.session().map(|s| s.lifecycle.state))
     }
 
     /// Poll a terminal session's stored lifecycle until it leaves `working`.
@@ -5439,16 +5803,15 @@ impl SessionRoutes {
         let ctx = find_session_context(&self.store, id)
             .await
             .ok_or_else(|| HandoffRouteError::NotFound(format!("Session '{id}' not found")))?;
-        if matches!(ctx, SessionContext::Global { .. }) {
-            return Err(HandoffRouteError::NotFound(format!(
-                "Session '{id}' not found"
-            )));
-        }
         let session = match &ctx {
-            SessionContext::Worktree { session, .. } | SessionContext::Direct { session, .. } => {
-                session
+            SessionContext::Worktree { session, .. }
+            | SessionContext::Direct { session, .. }
+            | SessionContext::Vibe { session, .. } => session,
+            SessionContext::Global { .. } => {
+                return Err(HandoffRouteError::NotFound(format!(
+                    "Session '{id}' not found"
+                )));
             }
-            SessionContext::Global { .. } => unreachable!(),
         };
         if session.r#type != SessionType::Agent {
             return Err(HandoffRouteError::NotAgent(
@@ -5643,11 +6006,11 @@ impl SessionRoutes {
         if !on_ask {
             return false;
         }
-        let (mode, harness_known) = self.resolve_resume_mode_with_known(session);
-        if !harness_known {
+        let setup = self.resolve_session_setup(session);
+        if !setup.harness_known {
             return false;
         }
-        let plugin = resolve_plugin(mode.cli);
+        let plugin = resolve_plugin(setup.cli);
         let tmux = self.tmux.clone();
         let target_pane = vst_proc::tmux::exact_pane(&session.tmux_name);
         let pane = tokio::task::spawn_blocking(move || {
@@ -5682,8 +6045,9 @@ impl SessionRoutes {
         let Some(ctx) = find_session_context(&self.store, target_session_id).await else {
             return Ok(AutoApprove);
         };
-        let (SessionContext::Worktree { session, .. } | SessionContext::Direct { session, .. }) =
-            &ctx
+        let (SessionContext::Worktree { session, .. }
+        | SessionContext::Direct { session, .. }
+        | SessionContext::Vibe { session, .. }) = &ctx
         else {
             return Ok(AutoApprove);
         };
@@ -5738,7 +6102,7 @@ impl SessionRoutes {
 
     /// An agent on Ask may not send work to (or launch) anything running
     /// Auto-approve. No caller (a human) always passes.
-    async fn check_agent_caller_may_target(
+    pub(crate) async fn check_agent_caller_may_target(
         &self,
         caller_session_id: Option<&str>,
         target_level: vst_types::PermissionLevel,
@@ -5746,14 +6110,14 @@ impl SessionRoutes {
         let Some(caller_id) = caller_session_id else {
             return Ok(());
         };
-        let caller_wt_id = match find_session_context(&self.store, caller_id).await {
-            Some(SessionContext::Worktree { worktree, .. }) => Some(worktree.id),
-            _ => None,
-        };
+        let caller_base_id = find_session_context(&self.store, caller_id)
+            .await
+            .as_ref()
+            .and_then(crate::permission_routes::permission_base_id);
         let caller_eff = vst_agents::permissions::resolve_for_session(
             &self.store,
             caller_id,
-            caller_wt_id.as_deref(),
+            caller_base_id.as_deref(),
         )
         .await
         .map_err(|e| ChatRouteError::Internal(e.to_string()))?;
@@ -5782,12 +6146,13 @@ impl SessionRoutes {
         let Some(ctx) = find_session_context(&self.store, target_session_id).await else {
             return Ok(());
         };
-        let target_wt_id = match &ctx {
-            SessionContext::Worktree { worktree, .. } => Some(worktree.id.as_str()),
-            _ => None,
-        };
-        self.check_agent_send_permission(caller_session_id, target_session_id, target_wt_id)
-            .await
+        let target_base_id = crate::permission_routes::permission_base_id(&ctx);
+        self.check_agent_send_permission(
+            caller_session_id,
+            target_session_id,
+            target_base_id.as_deref(),
+        )
+        .await
     }
 
     /// `POST /sessions/:id/send` — the one way to deliver a message to a
@@ -5809,20 +6174,20 @@ impl SessionRoutes {
         let ctx = find_session_context(&self.store, id)
             .await
             .ok_or_else(|| ChatRouteError::NotFound(format!("Session '{id}' not found")))?;
-        if matches!(ctx, SessionContext::Global { .. }) {
-            return Err(ChatRouteError::NotFound(format!(
-                "Session '{id}' not found"
-            )));
-        }
-        let (session, target_wt_id) = match &ctx {
-            SessionContext::Worktree {
-                worktree, session, ..
-            } => (session, Some(worktree.id.as_str())),
-            SessionContext::Direct { session, .. } => (session, None),
-            SessionContext::Global { .. } => unreachable!(),
+        let (session, target_base_id) = match &ctx {
+            SessionContext::Worktree { session, .. }
+            | SessionContext::Direct { session, .. }
+            | SessionContext::Vibe { session, .. } => {
+                (session, crate::permission_routes::permission_base_id(&ctx))
+            }
+            SessionContext::Global { .. } => {
+                return Err(ChatRouteError::NotFound(format!(
+                    "Session '{id}' not found"
+                )));
+            }
         };
 
-        self.check_agent_send_permission(caller_session_id, id, target_wt_id)
+        self.check_agent_send_permission(caller_session_id, id, target_base_id.as_deref())
             .await?;
 
         // Rich Chat (json) — "input" means a chat turn, not PTY bytes.
@@ -5835,6 +6200,11 @@ impl SessionRoutes {
             let attachments = self
                 .resolve_attachments(id, body.attachment_ids.as_deref())
                 .await?;
+            if session.lifecycle.state == LifecycleState::Done {
+                self.resume_session(id)
+                    .await
+                    .map_err(ChatRouteError::from_resume)?;
+            }
             enqueue_chat_turn(
                 EnqueueChatTurnOpts {
                     client_message_id: None,
@@ -5859,7 +6229,7 @@ impl SessionRoutes {
             // Mark it working, exactly as POST /chat does — otherwise
             // `vst session send --wait` returns before the turn even starts.
             self.persist_working(id).await;
-            self.subagent_notify.note_human_turn(id);
+            self.live.subagent_notify.note_human_turn(id);
             return Ok(ChatActionResult { ok: true });
         }
 
@@ -5883,10 +6253,16 @@ impl SessionRoutes {
             ));
         }
 
+        if session.lifecycle.state == LifecycleState::Done {
+            self.resume_session(id)
+                .await
+                .map_err(ChatRouteError::from_resume)?;
+        }
+
         if caller_session_id.is_some()
             && session.use_tmux
             && self
-                .is_terminal_awaiting_approval(session, target_wt_id)
+                .is_terminal_awaiting_approval(session, target_base_id.as_deref())
                 .await
         {
             return Err(ChatRouteError::AwaitingApproval(
@@ -5895,8 +6271,8 @@ impl SessionRoutes {
         }
 
         if !session.use_tmux {
-            let stream = self.direct_ptys.read().unwrap().get(id).cloned();
-            let Some(stream) = stream else {
+            let stream = self.live.direct_ptys.read().unwrap().get(id).cloned();
+            let Some(stream) = stream.filter(PtyHandle::is_running) else {
                 return Err(ChatRouteError::NotRunning(
                     "Session not running".to_string(),
                 ));
@@ -6037,7 +6413,9 @@ impl SessionRoutes {
             SessionContext::Global { .. } => Err(ChatRouteError::NotFound(format!(
                 "Session '{id}' not found"
             ))),
-            SessionContext::Worktree { session, .. } | SessionContext::Direct { session, .. }
+            SessionContext::Worktree { session, .. }
+            | SessionContext::Direct { session, .. }
+            | SessionContext::Vibe { session, .. }
                 if session.archived_at.is_some() =>
             {
                 Err(ChatRouteError::Archived(
@@ -6056,37 +6434,58 @@ impl SessionRoutes {
         body: ChatBody,
         pre_ctx: SessionContext,
     ) -> Result<EnqueueChatResult, ChatRouteError> {
-        let pre_session = match &pre_ctx {
-            SessionContext::Worktree { session, .. } | SessionContext::Direct { session, .. } => {
-                session
-            }
-            SessionContext::Global { .. } => unreachable!(),
+        let Some(pre_session) = pre_ctx.session() else {
+            return Err(ChatRouteError::NotFound(format!(
+                "Session '{id}' not found"
+            )));
         };
         let attachments = self
             .resolve_attachments(id, body.attachment_ids.as_deref())
             .await?;
 
-        // Review comments: validated and held LAST (after every check that can
-        // refuse the send), so a refused send never moves a comment.
+        // Comments that can never be held refuse the send before it wakes a
+        // done chat.
         let review_ids: Vec<String> = body.review_comment_ids.clone().unwrap_or_default();
-        let mut review: Option<vst_agents::json_agent_session::ReviewTurn> = None;
-        let mut turn_id: Option<String> = None;
-        let mut port: Option<Arc<dyn vst_types::review::ReviewPort>> = None;
-        if !review_ids.is_empty() {
+        let review_scope = if review_ids.is_empty() {
+            None
+        } else {
             if pre_session.channel != Some(Channel::Json) {
                 return Err(ChatRouteError::NotJson(format!(
                     "Session '{id}' is not a JSON session"
                 )));
             }
-            let scope = match &pre_ctx {
+            Some(match &pre_ctx {
                 SessionContext::Worktree { worktree, .. } => {
                     vst_types::artifacts::ScopeKey::worktree(worktree.id.clone())
                 }
                 SessionContext::Direct { project, .. } => {
                     vst_types::artifacts::ScopeKey::project(project.id.clone())
                 }
-                SessionContext::Global { .. } => unreachable!(),
-            };
+                SessionContext::Vibe { .. } => {
+                    return Err(ChatRouteError::BadRequest(
+                        "comments_unsupported_for_vibe".to_string(),
+                    ));
+                }
+                SessionContext::Global { .. } => {
+                    return Err(ChatRouteError::NotFound(format!(
+                        "Session '{id}' not found"
+                    )));
+                }
+            })
+        };
+
+        if pre_session.lifecycle.state == LifecycleState::Done {
+            self.resume_session(id)
+                .await
+                .map_err(ChatRouteError::from_resume)?;
+        }
+
+        // Review comments are held LAST (after every check that can refuse the
+        // send), so a refused send never moves a comment.
+        let mut review: Option<vst_agents::json_agent_session::ReviewTurn> = None;
+        let mut turn_id: Option<String> = None;
+        let mut port: Option<Arc<dyn vst_types::review::ReviewPort>> = None;
+        if let Some(scope) = review_scope {
             let p = self.json_registry.review_port().ok_or_else(|| {
                 ChatRouteError::Internal("Review comments are unavailable".to_string())
             })?;
@@ -6145,7 +6544,7 @@ impl SessionRoutes {
         self.persist_working(id).await;
         // Someone is actively driving this session, so the unattended
         // subagent-notice budget starts over.
-        self.subagent_notify.note_human_turn(id);
+        self.live.subagent_notify.note_human_turn(id);
 
         Ok(EnqueueChatResult {
             turn_id: result.turn_id,
@@ -6364,12 +6763,7 @@ impl SessionRoutes {
         // message is the deliberate way to bring a done session back.
         let model_ctx = find_session_context(&self.store, id).await;
         if let Some(model_ctx) = &model_ctx {
-            if !matches!(model_ctx, SessionContext::Global { .. }) {
-                let session = match model_ctx {
-                    SessionContext::Worktree { session, .. }
-                    | SessionContext::Direct { session, .. } => session,
-                    SessionContext::Global { .. } => unreachable!(),
-                };
+            if let Some(session) = model_ctx.session() {
                 if session.lifecycle.state == LifecycleState::Done {
                     return Err(ChatRouteError::Done(
                         "Session is done — send a message to resume it before switching model."
@@ -6427,6 +6821,151 @@ impl SessionRoutes {
         })
     }
 
+    /// `PATCH /sessions/:id/mode` — pick, change, or clear a session's mode
+    /// in place without respawning (FA §8).
+    pub async fn patch_session_mode(
+        &self,
+        id: &str,
+        body: PatchSessionModeBody,
+    ) -> Result<PatchSessionModeResult, PatchSessionModeError> {
+        let ctx = find_session_context(&self.store, id)
+            .await
+            .ok_or_else(|| PatchSessionModeError::NotFound(format!("Session '{id}' not found")))?;
+        let (project, worktree, session) = match ctx {
+            SessionContext::Worktree {
+                project,
+                worktree,
+                session,
+            } => (project, Some(worktree), session),
+            SessionContext::Direct { project, session } => (project, None, session),
+            SessionContext::Vibe { vibe, session } => {
+                return self.patch_vibe_session_mode(&vibe, &session, body).await;
+            }
+            SessionContext::Global { .. } => {
+                return Err(PatchSessionModeError::BadRequest(
+                    "Draft sessions cannot change mode via this endpoint".to_string(),
+                ));
+            }
+        };
+        if session.r#type != SessionType::Agent {
+            return Err(PatchSessionModeError::BadRequest(
+                "Only agent sessions can have a mode".to_string(),
+            ));
+        }
+
+        let modes = load_modes();
+        let before_setup = self.resolve_session_setup(&session);
+        let session_cli = session
+            .cli
+            .or_else(|| before_setup.harness_known.then_some(before_setup.cli));
+
+        let (new_mode_id, new_mode_icon, new_mode_name) = match body
+            .mode_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(raw) => {
+                let setup =
+                    resolve_create_setup(&modes, Some(raw), None, None).map_err(|e| match e {
+                        CreateSetupError::ModeNotFound(m) => {
+                            PatchSessionModeError::BadRequest(mode_not_found_message(&m))
+                        }
+                        CreateSetupError::CliMismatch { .. }
+                        | CreateSetupError::MissingModeOrCli => {
+                            PatchSessionModeError::BadRequest(mode_not_found_message(raw))
+                        }
+                    })?;
+                if let Some(s_cli) = session_cli {
+                    if setup.cli != s_cli {
+                        return Err(PatchSessionModeError::BadRequest(
+                            "mode_cli_mismatch".to_string(),
+                        ));
+                    }
+                }
+                let name = setup
+                    .mode_id
+                    .as_deref()
+                    .and_then(|mid| modes.iter().find(|m| m.id == mid))
+                    .map(|m| m.name.clone());
+                (setup.mode_id, setup.mode_icon, name)
+            }
+            None => (None, None, None),
+        };
+
+        let mut updated_session = session.clone();
+        updated_session.mode_id = new_mode_id.clone();
+        updated_session.mode_icon = new_mode_icon.clone();
+        let after_setup = resolve_agent_setup(&updated_session, &modes, None);
+        let applies_on_next_spawn = before_setup.instructions != after_setup.instructions
+            || before_setup.model != after_setup.model;
+
+        let sid = id.to_string();
+        let wt_id = worktree.as_ref().map(|w| w.id.clone());
+        let upd_mode_id = new_mode_id.clone();
+        let upd_mode_icon = new_mode_icon.clone();
+        self.store
+            .mutate_project(&project.id, move |p| {
+                if let Some(ref wid) = wt_id {
+                    for w in &mut p.worktrees {
+                        if &w.id == wid {
+                            for s in &mut w.sessions {
+                                if s.id == sid {
+                                    s.mode_id = upd_mode_id.clone();
+                                    s.mode_icon = upd_mode_icon.clone();
+                                    s.cli = s.cli.or(session_cli);
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    for s in &mut p.direct_sessions {
+                        if s.id == sid {
+                            s.mode_id = upd_mode_id.clone();
+                            s.mode_icon = upd_mode_icon.clone();
+                            s.cli = s.cli.or(session_cli);
+                        }
+                    }
+                }
+                Ok(p.clone())
+            })
+            .await
+            .map_err(|e| PatchSessionModeError::Internal(e.to_string()))?;
+
+        if let Some(live) = self.json_registry.get(id) {
+            live.set_mode(new_mode_id.clone(), new_mode_name);
+        }
+
+        self.broadcaster.send(ServerEvent::SessionUpdated {
+            session_id: id.to_string(),
+            pinned_at: None,
+            channel: None,
+            name: None,
+            archived_at: None,
+            sort_order: None,
+            pr: None,
+            superseded_by: None,
+            is_main: None,
+            parent_session_id: None,
+            worktree_id: None,
+            draft_prompt: None,
+            draft_config: None,
+            mode_id: Some(new_mode_id.clone()),
+            mode_icon: Some(new_mode_icon),
+        });
+
+        let serialized = serialize_session(
+            worktree.as_ref().map(|w| w.id.as_str()),
+            &project.id,
+            &updated_session,
+        );
+        Ok(PatchSessionModeResult {
+            ok: true,
+            session: serialized,
+            applies_on_next_spawn,
+        })
+    }
+
     /// `spawnTtyForAgent` helper (Group D, daemon/src/routes/sessions.ts lines 2617-2708).
     /// Spawns tmux/pty process for an EXISTING agent session (worktree OR direct),
     /// resuming its `agentChatId` when one exists (P3 json→tty, R1.2/R1.3).
@@ -6434,38 +6973,39 @@ impl SessionRoutes {
     /// `spawn_session_from_argv` — with a fresh-launch fallback for an empty session.
     async fn spawn_tty_for_agent(
         &self,
-        project: &ProjectRecord,
+        home: &SessionHome,
         worktree: Option<&WorktreeRecord>,
         session: &mut SessionRecord,
         plugin: &dyn AgentPlugin,
         model: Option<&str>,
         context: Option<&str>,
     ) -> Result<(), String> {
-        let cwd = match worktree {
-            Some(w) => Paths::default()
-                .project_dir(&project.id)
-                .join("worktrees")
-                .join(&w.id)
-                .display()
-                .to_string(),
-            None => project.absolute_path.clone(),
-        };
+        // A deleted Vibe folder is recreated before the restore lookup, hooks
+        // and spawn look at it (no-op for projects).
+        ensure_home_folder(home)?;
+        let ctx_resolved = resolved_context_of_home(home.clone(), worktree.cloned(), &session.dir);
+        let scope_root = ctx_resolved.scope_root;
+        let cwd = ctx_resolved.cwd;
 
         let channel = session_channel(session.channel, Some(session.use_tmux));
+        let base_id = session
+            .home
+            .permission_base_id(worktree.map(|w| w.id.as_str()));
         let permission = vst_agents::permissions::resolve_launch_level(
             &self.store,
             &session.id,
-            worktree.map(|w| w.id.as_str()),
+            base_id.as_deref(),
             plugin.ask_support(channel),
             vst_agents::permissions::LaunchKind::Relaunch,
         )
         .await?;
 
         let mut launch_cfg = LaunchConfig {
-            project: project.clone(),
+            home: home.clone(),
             ctx: PluginContext {
+                scope_root: PathBuf::from(&scope_root),
                 cwd: PathBuf::from(&cwd),
-                project_id: project.id.clone(),
+                home: session.home.clone(),
                 worktree: worktree.cloned(),
             },
             session: session.clone(),
@@ -6491,7 +7031,8 @@ impl SessionRoutes {
         let restore_argv = plugin
             .get_restore_command(RestoreArgs {
                 session,
-                project,
+                home,
+                scope_root: &scope_root,
                 cwd: &cwd,
                 model,
                 account_dir: account_dir.clone(),
@@ -6501,7 +7042,7 @@ impl SessionRoutes {
 
         if let Some(mut argv) = restore_argv {
             // Resume path — same as POST /resume: self-heal hooks, then spawn the argv.
-            plugin.setup_workspace_hooks(&cwd).await;
+            plugin.setup_workspace_hooks(&scope_root).await;
             ensure_binary_on_path(plugin, &env)?;
             // Unset first (inner wrapper), then the tmux key wrapper (outer).
             argv = account_sessions::account_unset_argv(plugin, &resolved, &mut env, argv);
@@ -6528,7 +7069,8 @@ impl SessionRoutes {
                 let captured_id = plugin
                     .capture_chat_id(CaptureArgs {
                         session,
-                        project,
+                        home,
+                        scope_root: &scope_root,
                         cwd: &cwd,
                         worktree,
                         account_dir: account_dir.clone(),
@@ -6540,38 +7082,22 @@ impl SessionRoutes {
             }
         } else {
             // Fresh launch — an empty session with nothing to resume (J12).
-            let built = match worktree {
-                Some(w) => build_prompt(&BuildPromptInput {
-                    project: project.clone(),
-                    worktree: w.clone(),
-                    mode_context: context.map(str::to_string),
-                    user_prompt: None,
-                    rich_chat: false,
-                    self_name: resolve_self_name(session, Some(&w)),
-                }),
-                None => build_direct_prompt(&BuildDirectPromptInput {
-                    project: project.clone(),
-                    mode_context: context.map(str::to_string),
-                    user_prompt: None,
-                    rich_chat: false,
-                    self_name: resolve_self_name(session, None),
-                }),
-            };
+            let built = launch_prompt(home, worktree, session, context.map(str::to_string), None);
 
-            let captured_chat_id = spawn_session(&SpawnSessionOpts {
-                project,
+            let captured_chat_id = spawn_session_for_home(
+                home,
                 worktree,
                 session,
                 plugin,
-                daemon_port: self.daemon_port,
-                system_prompt: built.system_prompt,
-                task_prompt: built.task_prompt,
-                model: model.map(str::to_string),
-                tmux: &self.tmux,
-                direct_ptys: &self.direct_ptys,
-                accounts: self.accounts_port(),
+                self.daemon_port,
+                built.system_prompt,
+                built.task_prompt,
+                model.map(str::to_string),
+                &self.tmux,
+                &self.live,
+                self.accounts_port(),
                 permission,
-            })
+            )
             .await?;
             let _ = self
                 .store
@@ -6597,24 +7123,52 @@ impl SessionRoutes {
         id: &str,
         body: PatchChannelBody,
     ) -> Result<PatchChannelResult, ChannelError> {
+        let (routes, id) = (self.clone(), id.to_string());
+        detached(
+            async move { routes.patch_session_channel_inner(&id, body).await },
+            ChannelError::Internal,
+        )
+        .await
+    }
+
+    async fn patch_session_channel_inner(
+        &self,
+        id: &str,
+        body: PatchChannelBody,
+    ) -> Result<PatchChannelResult, ChannelError> {
         let target = body.channel;
+        let not_found = || ChannelError::NotFound(format!("Session '{id}' not found"));
+        let asked = find_session_context(&self.store, id)
+            .await
+            .ok_or_else(not_found)?;
+        let _lock = self.live.lock_spawn(id).await;
 
         let ctx = find_session_context(&self.store, id)
             .await
-            .ok_or_else(|| ChannelError::NotFound(format!("Session '{id}' not found")))?;
-        if matches!(ctx, SessionContext::Global { .. }) {
-            return Err(ChannelError::NotFound(format!("Session '{id}' not found")));
+            .ok_or_else(not_found)?;
+        if retired_while_waiting(&asked, &ctx) {
+            return Err(ChannelError::SessionBusy(
+                "Session was retired while it was waiting to switch".to_string(),
+            ));
         }
-
-        let (project, worktree, mut session) = match ctx {
+        let (home, worktree, mut session) = match ctx.clone() {
             SessionContext::Worktree {
                 project,
                 worktree,
                 session,
-            } => (project, Some(worktree), session),
-            SessionContext::Direct { project, session } => (project, None, session),
-            SessionContext::Global { .. } => unreachable!(),
+            } => (SessionHome::Project(project), Some(worktree), session),
+            SessionContext::Direct { project, session } => {
+                (SessionHome::Project(project), None, session)
+            }
+            SessionContext::Vibe { vibe, session } => (SessionHome::Vibe(vibe), None, session),
+            SessionContext::Global { .. } => {
+                return Err(ChannelError::NotFound(format!("Session '{id}' not found")));
+            }
         };
+        let before = session.clone();
+        let base_id = session
+            .home
+            .permission_base_id(worktree.as_ref().map(|w| w.id.as_str()));
 
         if session.r#type != SessionType::Agent {
             return Err(ChannelError::NotAgent(
@@ -6646,36 +7200,85 @@ impl SessionRoutes {
             ));
         }
 
-        let requested_mode = match (&body.mode_id, to_json) {
-            (Some(req), true) => Some(
-                resolve_mode(req)
-                    .ok_or_else(|| ChannelError::ModeNotFound(mode_not_found_message(&req)))?,
-            ),
+        let modes = load_modes();
+        let current_setup = self.resolve_session_setup(&session);
+        let requested_setup = match (&body.mode_id, to_json) {
+            (Some(req), true) => {
+                let setup =
+                    resolve_create_setup(&modes, Some(req), None, None).map_err(|e| match e {
+                        CreateSetupError::ModeNotFound(id) => {
+                            ChannelError::ModeNotFound(mode_not_found_message(&id))
+                        }
+                        CreateSetupError::CliMismatch { .. }
+                        | CreateSetupError::MissingModeOrCli => {
+                            ChannelError::ModeNotFound(mode_not_found_message(req))
+                        }
+                    })?;
+                Some(setup)
+            }
             _ => None,
         };
 
-        let mode = if to_json {
-            if let Some(m) = &requested_mode {
-                m.clone()
+        let (
+            target_cli,
+            target_model,
+            target_instructions,
+            target_mode_id,
+            target_mode_name,
+            target_mode_icon,
+        ) = if to_json {
+            if let Some(ref s) = requested_setup {
+                let mode_name = s
+                    .mode_id
+                    .as_deref()
+                    .and_then(|id| modes.iter().find(|m| m.id == id))
+                    .map(|m| m.name.clone());
+                (
+                    s.cli,
+                    s.model.clone(),
+                    s.instructions.clone(),
+                    s.mode_id.clone(),
+                    mode_name,
+                    s.mode_icon.clone(),
+                )
             } else {
-                let mode_id = session.mode_id.as_deref().ok_or_else(|| {
-                    ChannelError::NoMode(
-                        "Session has no mode; JSON chat requires an agent mode".to_string(),
-                    )
-                })?;
-                find_mode(mode_id)
-                    .ok_or_else(|| ChannelError::ModeNotFound(mode_not_found_message(&mode_id)))?
+                if !current_setup.harness_known {
+                    if let Some(mid) = &session.mode_id {
+                        return Err(ChannelError::ModeNotFound(mode_not_found_message(mid)));
+                    }
+                    return Err(ChannelError::NoMode(
+                        "Session has no mode or cli; JSON chat requires an agent setup".to_string(),
+                    ));
+                }
+                (
+                    current_setup.cli,
+                    current_setup.model.clone(),
+                    current_setup.instructions.clone(),
+                    current_setup.mode.as_ref().map(|m| m.id.clone()),
+                    current_setup.mode.as_ref().map(|m| m.name.clone()),
+                    current_setup.mode.as_ref().and_then(|m| m.icon.clone()),
+                )
             }
         } else {
-            self.resolve_resume_mode(&session)
+            (
+                current_setup.cli,
+                current_setup
+                    .harness_known
+                    .then_some(current_setup.model.clone())
+                    .flatten(),
+                current_setup.instructions.clone(),
+                current_setup.mode.as_ref().map(|m| m.id.clone()),
+                current_setup.mode.as_ref().map(|m| m.name.clone()),
+                current_setup.mode.as_ref().and_then(|m| m.icon.clone()),
+            )
         };
 
-        let plugin = resolve_plugin(mode.cli);
+        let plugin = resolve_plugin(target_cli);
 
         // A signed-out / pending account must block the tty spawn with its
         // typed 409, not a generic spawn failure (R7, Decision 12).
         if from_json {
-            self.check_session_account(mode.cli.as_str(), session.account_id.as_deref())
+            self.check_session_account(target_cli.as_str(), session.account_id.as_deref())
                 .map_err(ChannelError::Account)?;
         }
 
@@ -6686,11 +7289,7 @@ impl SessionRoutes {
         // fail right after this rescue flow. Clear them and skip the toggle-time
         // refresh/capture so the new CLI mints its own id.
         let replacing_unresolved_mode = body.mode_id.is_some()
-            && session
-                .mode_id
-                .as_deref()
-                .and_then(find_mode)
-                .map_or(true, |old| old.cli != mode.cli);
+            && (!current_setup.harness_known || current_setup.cli != target_cli);
 
         // Generic capability gate: a CLI whose plugin doesn't `supports_json()`
         // cannot be toggled to Rich Chat (e.g. pi). The check is generic —
@@ -6698,7 +7297,7 @@ impl SessionRoutes {
         if to_json && !plugin.supports_json() {
             return Err(ChannelError::JsonUnsupported(format!(
                 "Rich Chat (json) is not supported for CLI '{}'",
-                cli_name(mode.cli)
+                cli_name(target_cli)
             )));
         }
 
@@ -6715,7 +7314,7 @@ impl SessionRoutes {
         if !from_json
             && to_json
             && self
-                .is_terminal_awaiting_approval(&session, worktree.as_ref().map(|w| w.id.as_str()))
+                .is_terminal_awaiting_approval(&session, base_id.as_deref())
                 .await
         {
             return Err(ChannelError::AwaitingApproval(
@@ -6726,7 +7325,7 @@ impl SessionRoutes {
         crate::permission_routes::validate_relaunch_permissions(
             &self.store,
             id,
-            worktree.as_ref().map(|w| w.id.as_str()),
+            base_id.as_deref(),
             plugin.as_ref(),
             target,
             self.current_ask_support(&session),
@@ -6791,32 +7390,29 @@ impl SessionRoutes {
                 session.channel = Some(new_channel);
                 session.use_tmux = new_use_tmux;
                 // The Rich Chat model switch carries over to the terminal.
-                let tty_model = resume_model(&session, &mode);
-                self.spawn_tty_for_agent(
-                    &project,
-                    worktree.as_ref(),
-                    &mut session,
-                    &*plugin,
-                    tty_model.as_deref(),
-                    if mode.context.is_empty() {
-                        None
-                    } else {
-                        Some(&mode.context)
-                    },
-                )
-                .await?;
+                let tty_model = target_model.clone();
+                let spawned = self
+                    .spawn_tty_for_agent(
+                        &home,
+                        worktree.as_ref(),
+                        &mut session,
+                        &*plugin,
+                        tty_model.as_deref(),
+                        target_instructions.as_deref(),
+                    )
+                    .await;
+                // A delete or Done that raced the spawn wins; the row write
+                // below then reports a deleted session.
+                self.reap_if_retired(&session).await;
+                spawned?;
             } else {
                 // tty → json: tear the TTY down.
                 if session.use_tmux {
                     if self.tmux.has_session(&session.tmux_name) {
                         self.tmux.kill_session(&session.tmux_name);
                     }
-                } else {
-                    let mut ptys = self.direct_ptys.write().unwrap();
-                    if let Some(handle) = ptys.remove(id) {
-                        handle.kill();
-                    }
-                    self.direct_streams.lock().unwrap().remove(id);
+                } else if let Some(handle) = self.live.remove_direct_pty(id) {
+                    handle.kill();
                 }
                 let _ = self.store.clear_launched_permission_level(id).await;
 
@@ -6825,25 +7421,21 @@ impl SessionRoutes {
                 // the refresh/capture would run the NEW plugin against a TTY that
                 // ran the OLD CLI, minting a bogus id (review #2).
                 if !replacing_unresolved_mode {
-                    let cwd = match &worktree {
-                        Some(w) => Paths::default()
-                            .project_dir(&project.id)
-                            .join("worktrees")
-                            .join(&w.id)
-                            .display()
-                            .to_string(),
-                        None => project.absolute_path.clone(),
-                    };
+                    let ctx_resolved =
+                        resolved_context_of_home(home.clone(), worktree.clone(), &session.dir);
+                    let scope_root = ctx_resolved.scope_root;
+                    let cwd = ctx_resolved.cwd;
                     // The session's own account store, not the daemon-env one.
                     let account_dir = self
                         .accounts
                         .as_ref()
-                        .and_then(|a| a.locate(mode.cli.as_str(), session.account_id.as_deref()))
+                        .and_then(|a| a.locate(target_cli.as_str(), session.account_id.as_deref()))
                         .and_then(|r| r.dir);
                     if let Some(refreshed_id) = plugin
                         .refresh_chat_id_on_toggle(CaptureArgs {
                             session: &session,
-                            project: &project,
+                            home: &home,
+                            scope_root: &scope_root,
                             cwd: &cwd,
                             worktree: worktree.as_ref(),
                             account_dir: account_dir.clone(),
@@ -6870,7 +7462,8 @@ impl SessionRoutes {
                         if let Some(captured_id) = plugin
                             .capture_chat_id(CaptureArgs {
                                 session: &session,
-                                project: &project,
+                                home: &home,
+                                scope_root: &scope_root,
                                 cwd: &cwd,
                                 worktree: worktree.as_ref(),
                                 account_dir: account_dir.clone(),
@@ -6930,54 +7523,98 @@ impl SessionRoutes {
             patched_session.model_override = None;
         }
 
-        let (broadcast_mode_id, broadcast_mode_icon) = if let Some(m) = &requested_mode {
-            let new_mode_id = m.id.clone();
-            let new_mode_icon = m.icon.clone();
-            patched_session.mode_id = Some(new_mode_id.clone());
-            patched_session.mode_icon.clone_from(&new_mode_icon);
-            (Some(new_mode_id), Some(new_mode_icon))
+        let (broadcast_mode_id, broadcast_mode_icon) = if let Some(s) = &requested_setup {
+            patched_session.mode_id = s.mode_id.clone();
+            patched_session.mode_icon.clone_from(&target_mode_icon);
+            patched_session.cli = Some(s.cli);
+            (Some(s.mode_id.clone()), Some(target_mode_icon))
         } else {
             (None, None)
         };
 
-        let project_id = project.id.clone();
-        let sid = id.to_string();
-        let upd = patched_session.clone();
-        match &worktree {
-            Some(w) => {
-                let wt_id = w.id.clone();
-                self.store
-                    .mutate_project(&project_id, move |p| {
-                        for wt in &mut p.worktrees {
-                            if wt.id == wt_id {
-                                for s in &mut wt.sessions {
-                                    if s.id == sid {
-                                        s.overwrite_preserving_explicit_name(upd.clone());
-                                    }
-                                }
-                                return Ok(p.clone());
-                            }
-                        }
-                        Err(StoreError::Mutation(format!(
-                            "worktree '{wt_id}' not found"
-                        )))
-                    })
-                    .await
-                    .map_err(|e| ChannelError::Internal(e.to_string()))?;
+        // Vibe chats record where their Rich Chat transcript lives.
+        if let (SessionHome::Vibe(vibe), true) = (&home, to_json) {
+            patched_session.transcript_ref = transcript_ref_for_vibe(&vibe.id, id, true);
+        }
+        // Only the fields the switch owns: it awaits a teardown or a spawn, and
+        // the row may have changed under our snapshot.
+        let patched = patched_session.clone();
+        let new_mode = requested_setup.is_some();
+        let new_transcript = matches!(home, SessionHome::Vibe(_)) && to_json;
+        // The poller sees the tmux session we killed while the row still says
+        // tmux, and writes `Exited` for it: undo that, and only that.
+        let was = before.lifecycle.clone();
+        let undo_exit = !from_json && was.state != LifecycleState::Exited;
+        // Whether this switch wrote the lifecycle, so only then is it announced.
+        let wrote = Arc::new(AtomicBool::new(false));
+        let wrote_in = wrote.clone();
+        let switched_at = now_iso();
+        let from = was.clone();
+        let restore = SessionLifecycle {
+            last_transition_at: switched_at.clone(),
+            ..was.clone()
+        };
+        self.apply_session_mutation(
+            &ctx,
+            id,
+            Arc::new(move |s| {
+                s.channel = patched.channel;
+                s.use_tmux = patched.use_tmux;
+                s.tmux_name.clone_from(&patched.tmux_name);
+                if from_json {
+                    // A Done that landed during the spawn stays Done.
+                    if !retired_by_row(s, &from) {
+                        s.lifecycle = patched.lifecycle.clone();
+                        wrote_in.store(true, AtomicOrdering::SeqCst);
+                    }
+                } else if undo_exit && s.lifecycle.state == LifecycleState::Exited {
+                    s.lifecycle = restore.clone();
+                    wrote_in.store(true, AtomicOrdering::SeqCst);
+                } else if s.lifecycle.state != LifecycleState::Done {
+                    // Refreshed so a poller tick that still holds the Terminal
+                    // row loses its conditional write. A Done row keeps its
+                    // time: a newer one means "retired" to a waiting resume.
+                    s.lifecycle.last_transition_at.clone_from(&switched_at);
+                }
+                if replacing_unresolved_mode || patched.agent_chat_id != before.agent_chat_id {
+                    s.agent_chat_id.clone_from(&patched.agent_chat_id);
+                }
+                if replacing_unresolved_mode || patched.acp_session_id != before.acp_session_id {
+                    s.acp_session_id.clone_from(&patched.acp_session_id);
+                }
+                if replacing_unresolved_mode {
+                    s.model_override = None;
+                }
+                if new_mode {
+                    s.mode_id.clone_from(&patched.mode_id);
+                    s.mode_icon.clone_from(&patched.mode_icon);
+                    s.cli = patched.cli;
+                }
+                if new_transcript {
+                    s.transcript_ref.clone_from(&patched.transcript_ref);
+                }
+            }),
+        )
+        .await
+        .map_err(|e| match e {
+            MutateError::NotFound(m) => {
+                // Deleted since the spawn: the delete saw the old channel.
+                self.live.stop_processes(&session, &self.tmux);
+                ChannelError::NotFound(m)
             }
-            None => {
-                self.store
-                    .mutate_project(&project_id, move |p| {
-                        for s in &mut p.direct_sessions {
-                            if s.id == sid {
-                                s.overwrite_preserving_explicit_name(upd.clone());
-                            }
-                        }
-                        Ok(p.clone())
-                    })
-                    .await
-                    .map_err(|e| ChannelError::Internal(e.to_string()))?;
-            }
+            other => ChannelError::Internal(mutate_err_str(other)),
+        })?;
+        let wrote = wrote.load(AtomicOrdering::SeqCst);
+        if from_json && !wrote {
+            // Done landed after the spawn was checked.
+            self.live.stop_processes(&session, &self.tmux);
+        }
+        if !from_json && wrote {
+            self.broadcaster.send(ServerEvent::SessionState {
+                session_id: id.to_string(),
+                state: was.state,
+                reason: was.reason,
+            });
         }
 
         // Compute fresh meta and handle history backfill.
@@ -7001,28 +7638,21 @@ impl SessionRoutes {
                     // `history_imported: true` to the caller even though zero
                     // events were imported. See
                     // .vibekit/reports/2026-09-22-opencode-toggle-empty-then-syncs.md (B2/A4).
+                    res.agent.settle_stale_working().await;
                     res.agent.clear_plan();
                     history_imported = res.agent.import_native_history().await.is_some();
                     res.agent.get_meta()
                 }
                 Err(_) => {
-                    let cli_str = cli_name(mode.cli);
+                    let cli_str = cli_name(target_cli);
                     vst_types::SessionMeta {
                         plan: None,
                         session_id: id.to_string(),
                         channel: new_channel,
                         cli: cli_str.to_string(),
-                        mode_id: if mode.id.is_empty() {
-                            None
-                        } else {
-                            Some(mode.id.clone())
-                        },
-                        mode_name: if mode.name.is_empty() {
-                            None
-                        } else {
-                            Some(mode.name.clone())
-                        },
-                        model: mode.model.clone(),
+                        mode_id: target_mode_id.clone(),
+                        mode_name: target_mode_name.clone(),
+                        model: target_model.clone(),
                         turn_state: vst_types::TurnState::Idle,
                         queue_depth: 0,
                         queued_turn_ids: vec![],
@@ -7046,23 +7676,15 @@ impl SessionRoutes {
                 }
             }
         } else {
-            let cli_str = cli_name(mode.cli);
+            let cli_str = cli_name(target_cli);
             vst_types::SessionMeta {
                 plan: None,
                 session_id: id.to_string(),
                 channel: new_channel,
                 cli: cli_str.to_string(),
-                mode_id: if mode.id.is_empty() {
-                    None
-                } else {
-                    Some(mode.id.clone())
-                },
-                mode_name: if mode.name.is_empty() {
-                    None
-                } else {
-                    Some(mode.name.clone())
-                },
-                model: mode.model.clone(),
+                mode_id: target_mode_id,
+                mode_name: target_mode_name,
+                model: target_model,
                 turn_state: vst_types::TurnState::Idle,
                 queue_depth: 0,
                 queued_turn_ids: vec![],
@@ -7104,7 +7726,7 @@ impl SessionRoutes {
             mode_icon: broadcast_mode_icon,
         });
         // Note: ServerEvent does not have a SessionMeta variant in vst-types::events (cross-part gap).
-        if from_json {
+        if from_json && wrote {
             self.broadcaster.send(ServerEvent::SessionState {
                 session_id: id.to_string(),
                 state: LifecycleState::Working,
@@ -7281,16 +7903,15 @@ impl SessionRoutes {
         let pre_ctx = find_session_context(&self.store, id)
             .await
             .ok_or_else(|| ChatRouteError::NotFound(format!("Session '{id}' not found")))?;
-        if matches!(pre_ctx, SessionContext::Global { .. }) {
-            return Err(ChatRouteError::NotFound(format!(
-                "Session '{id}' not found"
-            )));
-        }
         let pre_session = match &pre_ctx {
-            SessionContext::Worktree { session, .. } | SessionContext::Direct { session, .. } => {
-                session
+            SessionContext::Worktree { session, .. }
+            | SessionContext::Direct { session, .. }
+            | SessionContext::Vibe { session, .. } => session,
+            SessionContext::Global { .. } => {
+                return Err(ChatRouteError::NotFound(format!(
+                    "Session '{id}' not found"
+                )));
             }
-            SessionContext::Global { .. } => unreachable!(),
         };
         if pre_session.archived_at.is_some() {
             return Err(ChatRouteError::Archived(
@@ -7385,7 +8006,16 @@ impl SessionRoutes {
                 SessionContext::Direct { project, .. } => {
                     vst_types::artifacts::ScopeKey::project(project.id.clone())
                 }
-                SessionContext::Global { .. } => unreachable!(),
+                SessionContext::Vibe { .. } => {
+                    return Err(ChatRouteError::BadRequest(
+                        "comments_unsupported_for_vibe".to_string(),
+                    ));
+                }
+                SessionContext::Global { .. } => {
+                    return Err(ChatRouteError::NotFound(format!(
+                        "Session '{id}' not found"
+                    )));
+                }
             };
             let port = self.json_registry.review_port().ok_or_else(|| {
                 ChatRouteError::Internal("Review comments are unavailable".to_string())
@@ -7766,67 +8396,73 @@ impl SessionRoutes {
         }
     }
 
-    /// Apply a mutation closure to a worktree or direct session. The closure
-    /// runs inside the store's locked mutation callback.
-    async fn apply_session_mutation(
+    /// Apply `f` to a session's live row, inside the store's locked mutation.
+    /// `NotFound` when the row is gone.
+    pub(crate) async fn apply_session_mutation(
         &self,
         ctx: &SessionContext,
         id: &str,
         f: Arc<dyn Fn(&mut SessionRecord) + Send + Sync>,
     ) -> Result<(), MutateError> {
-        let project_id = match ctx {
-            SessionContext::Worktree { project, .. } | SessionContext::Direct { project, .. } => {
-                project.id.clone()
+        fn apply<'a>(
+            rows: impl Iterator<Item = &'a mut SessionRecord>,
+            sid: &str,
+            f: &dyn Fn(&mut SessionRecord),
+        ) -> Result<(), StoreError> {
+            let mut found = false;
+            for s in rows.filter(|s| s.id == sid) {
+                f(s);
+                found = true;
             }
-            SessionContext::Global { .. } => return Ok(()),
-        };
-        match ctx {
-            SessionContext::Worktree { worktree, .. } => {
+            found
+                .then_some(())
+                .ok_or_else(|| StoreError::NotFound(sid.to_string()))
+        }
+        let sid = id.to_string();
+        let result = match ctx {
+            SessionContext::Worktree {
+                project, worktree, ..
+            } => {
                 let wt_id = worktree.id.clone();
-                let sid = id.to_string();
-                let f = f.clone();
                 self.store
-                    .mutate_project(&project_id, move |p| {
-                        for w in &mut p.worktrees {
-                            if w.id == wt_id {
-                                for s in &mut w.sessions {
-                                    if s.id == sid {
-                                        f(s);
-                                    }
-                                }
-                                return Ok(p.clone());
-                            }
-                        }
-                        Err(StoreError::Mutation(format!(
-                            "worktree '{wt_id}' not found"
-                        )))
-                    })
-                    .await
-                    .map_err(|e| MutateError::Internal(e.to_string()))?;
-            }
-            SessionContext::Direct { .. } => {
-                let sid = id.to_string();
-                let f = f;
-                self.store
-                    .mutate_project(&project_id, move |p| {
-                        for s in &mut p.direct_sessions {
-                            if s.id == sid {
-                                f(s);
-                            }
-                        }
+                    .mutate_project(&project.id, move |p| {
+                        let rows = p
+                            .worktrees
+                            .iter_mut()
+                            .filter(|w| w.id == wt_id)
+                            .flat_map(|w| w.sessions.iter_mut());
+                        apply(rows, &sid, &*f)?;
                         Ok(p.clone())
                     })
                     .await
-                    .map_err(|e| MutateError::Internal(e.to_string()))?;
+                    .map(|_| ())
             }
-            SessionContext::Global { .. } => {}
-        }
-        Ok(())
+            SessionContext::Direct { project, .. } => self
+                .store
+                .mutate_project(&project.id, move |p| {
+                    apply(p.direct_sessions.iter_mut(), &sid, &*f)?;
+                    Ok(p.clone())
+                })
+                .await
+                .map(|_| ()),
+            SessionContext::Vibe { vibe, .. } => self
+                .store
+                .mutate_vibe(&vibe.id, move |v| {
+                    apply(v.chats.iter_mut(), &sid, &*f)?;
+                    Ok(v.clone())
+                })
+                .await
+                .map(|_| ()),
+            SessionContext::Global { .. } => Ok(()),
+        };
+        result.map_err(|e| match e {
+            StoreError::NotFound(_) => MutateError::NotFound(format!("Session '{id}' not found")),
+            other => MutateError::Internal(other.to_string()),
+        })
     }
 
     /// Release a session's live runtime resources (JSON agent, tmux/direct
-    /// pty, idle-hash entry). Cross-part gap: `PtyHandle` doesn't yet impl
-    /// `PtyKill`, so the direct-pty registry is built locally per call.
+    /// pty, idle-hash entry).
     ///
     /// `pub(crate)` because `account_sessions::halt_sessions_for_account` (a
     /// sibling module) is the sign-out path's only effect.
@@ -7835,50 +8471,30 @@ impl SessionRoutes {
         session: &SessionRecord,
         clear_attachments: bool,
     ) {
-        let direct_pty = self.build_direct_pty_registry();
-        let on_clear_idle: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(|_| {});
-        let on_clear_attachments: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(|_| {});
-        release_session_runtime(
+        release_runtime(
             session,
-            ReleaseOpts {
-                clear_attachments,
-                ..Default::default()
-            },
+            clear_attachments,
             &self.json_registry,
-            &direct_pty,
+            &self.live.direct_ptys,
             &self.tmux,
-            on_clear_idle,
-            on_clear_attachments,
         )
         .await;
     }
 
-    /// Build a `DirectPtyRegistry` snapshot from the local direct-pty map.
-    fn build_direct_pty_registry(&self) -> DirectPtyRegistry {
-        let reg = DirectPtyRegistry::new();
-        for (sid, handle) in self.direct_ptys.read().unwrap().iter() {
-            reg.insert(sid.clone(), Arc::new(PtyHandleKill(handle.clone())));
-        }
-        reg
+    async fn teardown_deleted_session(&self, session: &SessionRecord) {
+        teardown_session(
+            session,
+            &self.json_registry,
+            &self.live,
+            &self.tmux,
+            Some(&self.terminal_delivery),
+        )
+        .await;
     }
 
-    /// Prune a child from its parent's live notice slot, then forget its
-    /// subagent-notify state (mirrors `pruneNoticeSlotChild` +
-    /// `forgetSubagentNotify`).
-    /// Drop the activity tracker's entry for a deleted session.
-    fn forget_activity(&self, id: &str) {
-        if let Some(sink) = self.json_registry.activity_sink() {
-            sink.forget(id);
-        }
-    }
-
-    fn prune_notice_and_forget(&self, id: &str, parent_session_id: Option<&str>) {
-        if let Some(pid) = parent_session_id {
-            if let Some(parent) = self.json_registry.get(pid) {
-                parent.prune_notice_slot_child(id);
-            }
-        }
-        self.subagent_notify.forget_subagent_notify(id);
+    pub(crate) fn prune_notice_and_forget(&self, id: &str, parent_session_id: Option<&str>) {
+        self.live
+            .prune_notice_and_forget(&self.json_registry, id, parent_session_id);
     }
 }
 
@@ -7888,7 +8504,6 @@ pub struct SpawnChannelOpts {
     pub project: ProjectRecord,
     pub worktree: Option<WorktreeRecord>,
     pub session: SessionRecord,
-    pub mode_id: String,
     pub prompt: Option<String>,
     pub daemon_port: u16,
     pub skip_auto_turn: bool,
@@ -7906,12 +8521,50 @@ pub struct SpawnSessionOpts<'a> {
     pub task_prompt: Option<String>,
     pub model: Option<String>,
     pub tmux: &'a Tmux,
-    pub direct_ptys: &'a std::sync::RwLock<HashMap<String, PtyHandle>>,
+    pub live: &'a LiveSessions,
     /// The accounts registry (`None` = the System login, e.g. in tests). The
     /// only place a fresh spawn applies the session's account (Decision 3).
     pub accounts: Option<&'a dyn vst_types::AccountPort>,
     /// Resolved permission level for this spawn (Ask vs AutoApprove).
     pub permission: vst_types::PermissionLevel,
+}
+
+/// The terminal launch prompt for a session, per home kind.
+fn launch_prompt(
+    home: &SessionHome,
+    worktree: Option<&WorktreeRecord>,
+    session: &SessionRecord,
+    mode_context: Option<String>,
+    user_prompt: Option<String>,
+) -> BuiltPrompt {
+    match (home, worktree) {
+        (SessionHome::Project(project), Some(w)) => build_prompt(&BuildPromptInput {
+            project: project.clone(),
+            worktree: w.clone(),
+            dir: session.dir.clone(),
+            mode_context,
+            user_prompt,
+            rich_chat: false,
+            self_name: resolve_self_name(session, Some(w)),
+            project_icon: wants_project_icon(session, project),
+        }),
+        (SessionHome::Project(project), None) => build_direct_prompt(&BuildDirectPromptInput {
+            project: project.clone(),
+            dir: session.dir.clone(),
+            mode_context,
+            user_prompt,
+            rich_chat: false,
+            self_name: resolve_self_name(session, None),
+            project_icon: wants_project_icon(session, project),
+        }),
+        (SessionHome::Vibe(vibe), _) => build_vibe_prompt(&BuildVibePromptInput {
+            vibe: vibe.clone(),
+            data_vibes_root: data_vibes_root(),
+            mode_context,
+            user_prompt,
+            rich_chat: false,
+        }),
+    }
 }
 
 /// Build the argv for shell-launched plugins: `sh -c "exec <line>"`.
@@ -7937,81 +8590,127 @@ fn shell_command_parts(line: &str) -> Vec<String> {
 /// was silently discarded for the fresh-create path — see
 /// .vibekit/reports/2026-09-22-opencode-toggle-empty-then-syncs.md (B6/A2).
 pub async fn spawn_session(opts: &SpawnSessionOpts<'_>) -> Result<Option<String>, String> {
-    let ctx = resolved_context_of(opts.project.clone(), opts.worktree.cloned());
-    let cwd = ctx.cwd.clone();
+    let home = vst_types::SessionHome::Project(opts.project.clone());
+    spawn_session_for_home(
+        &home,
+        opts.worktree,
+        opts.session,
+        opts.plugin,
+        opts.daemon_port,
+        opts.system_prompt.clone(),
+        opts.task_prompt.clone(),
+        opts.model.clone(),
+        opts.tmux,
+        opts.live,
+        opts.accounts,
+        opts.permission,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn spawn_session_for_home(
+    home: &vst_types::SessionHome,
+    worktree: Option<&WorktreeRecord>,
+    session: &SessionRecord,
+    plugin: &dyn AgentPlugin,
+    daemon_port: u16,
+    system_prompt: String,
+    task_prompt: Option<String>,
+    model: Option<String>,
+    tmux: &Tmux,
+    live: &LiveSessions,
+    accounts: Option<&dyn vst_types::AccountPort>,
+    permission: vst_types::PermissionLevel,
+) -> Result<Option<String>, String> {
+    let (scope_root, cwd) = match home {
+        vst_types::SessionHome::Project(p) => {
+            let ctx = resolved_context_of(p.clone(), worktree.cloned(), &session.dir);
+            (ctx.scope_root, ctx.cwd)
+        }
+        vst_types::SessionHome::Vibe(v) => (v.folder.clone(), v.folder.clone()),
+    };
 
     // Pre-spawn: give the plugin a chance to write workspace hooks (e.g.
     // opencode's vst-recorder.ts plugin file + slash command) BEFORE the
     // process launches, mirroring the resume/toggle paths — without this,
     // a freshly-created opencode session never gets the hook installed at
     // all, so its chat id can never be captured for the rest of its life.
-    opts.plugin.setup_workspace_hooks(&cwd).await;
+    vst_agents::context::ensure_home_folder(home)?;
+    plugin.setup_workspace_hooks(&scope_root).await;
 
     let mut launch_cfg = LaunchConfig {
-        project: opts.project.clone(),
+        home: home.clone(),
         ctx: PluginContext {
+            scope_root: PathBuf::from(&scope_root),
             cwd: PathBuf::from(&cwd),
-            project_id: opts.project.id.clone(),
-            worktree: opts.worktree.cloned(),
+            home: session.home.clone(),
+            worktree: worktree.cloned(),
         },
-        session: opts.session.clone(),
-        daemon_port: opts.daemon_port,
-        model: opts.model.clone(),
+        session: session.clone(),
+        daemon_port,
+        model: model.clone(),
         account_dir: None,
-        permission: opts.permission,
+        permission,
     };
 
     // Apply the session's account BEFORE anything the CLI's own store readers
     // touch (Decision 3/6): a broken account refuses the spawn, and the chat-id
     // / prompt-file helpers below get the account folder.
-    let (mut base_env, resolved) = account_sessions::account_launch_env(
-        opts.plugin,
-        opts.accounts,
-        opts.plugin.name(),
-        &launch_cfg,
-    )
-    .map_err(|e| e.to_string())?;
+    let (mut base_env, resolved) =
+        account_sessions::account_launch_env(plugin, accounts, plugin.name(), &launch_cfg)
+            .map_err(|e| e.to_string())?;
     let account_dir = resolved.dir.clone();
     launch_cfg.account_dir = account_dir.clone();
 
-    let mut captured_chat_id = opts
-        .plugin
+    let mut captured_chat_id = plugin
         .provide_chat_id(CaptureArgs {
-            session: opts.session,
-            project: opts.project,
+            session,
+            home,
+            scope_root: &scope_root,
             cwd: &cwd,
             worktree: None,
             account_dir: account_dir.clone(),
         })
         .await;
 
-    let data_dir = session_data_dir_for(&ctx, &opts.session.id);
+    let (data_dir, prompt_file) = match home {
+        vst_types::SessionHome::Project(p) => {
+            let ctx = resolved_context_of(p.clone(), worktree.cloned(), &session.dir);
+            (
+                session_data_dir_for(&ctx, &session.id),
+                system_prompt_path_for(&ctx, &session.id),
+            )
+        }
+        vst_types::SessionHome::Vibe(v) => {
+            let paths = vst_agents::paths::Paths::default();
+            let dir = paths.vibe_session_data_dir(&v.id, &session.id);
+            let prompt = dir.join("system-prompt.md");
+            (dir.display().to_string(), prompt.display().to_string())
+        }
+    };
     std::fs::create_dir_all(&data_dir).map_err(|e| e.to_string())?;
-    let prompt_file = system_prompt_path_for(&ctx, &opts.session.id);
-    std::fs::write(&prompt_file, &opts.system_prompt).map_err(|e| e.to_string())?;
+    std::fs::write(&prompt_file, &system_prompt).map_err(|e| e.to_string())?;
 
     // `task_prompt` is the user's create/replay prompt in skill-grammar wire
     // form; terminal launches bypass the Rich Chat drain, so this is the one
     // place it becomes plain text for the CLI.
-    let composed = opts
-        .plugin
-        .compose_launch_prompt(vst_agents::plugin::ComposePromptInput {
-            system_prompt: opts.system_prompt.clone(),
-            task_prompt: opts
-                .task_prompt
-                .as_deref()
-                .map(vst_agents::skill_resolution::flatten_skill_text),
-            session_id: opts.session.id.clone(),
-            system_prompt_file: prompt_file,
-            launch_cfg: launch_cfg.clone(),
-        });
+    let composed = plugin.compose_launch_prompt(vst_agents::plugin::ComposePromptInput {
+        system_prompt: system_prompt.clone(),
+        task_prompt: task_prompt
+            .as_deref()
+            .map(vst_agents::skill_resolution::flatten_skill_text),
+        session_id: session.id.clone(),
+        system_prompt_file: prompt_file,
+        launch_cfg: launch_cfg.clone(),
+    });
 
-    ensure_binary_on_path(opts.plugin, &base_env)?;
+    ensure_binary_on_path(plugin, &base_env)?;
 
     let command_parts: Vec<String> = if composed.use_shell && composed.shell_line.is_some() {
         shell_command_parts(&composed.shell_line.clone().unwrap())
     } else {
-        let mut parts = opts.plugin.get_launch_command(&launch_cfg);
+        let mut parts = plugin.get_launch_command(&launch_cfg);
         if let Some(args) = &composed.launch_args {
             parts.extend(args.iter().cloned());
         }
@@ -8021,10 +8720,10 @@ pub async fn spawn_session(opts: &SpawnSessionOpts<'_>) -> Result<Option<String>
     // Every terminal path (direct PTY and tmux) runs its argv through the unset
     // wrapper, before the tmux key wrapper below.
     let command_parts =
-        account_sessions::account_unset_argv(opts.plugin, &resolved, &mut base_env, command_parts);
-    let ready = opts.plugin.get_ready_signal();
+        account_sessions::account_unset_argv(plugin, &resolved, &mut base_env, command_parts);
+    let ready = plugin.get_ready_signal();
 
-    if !opts.session.use_tmux {
+    if !session.use_tmux {
         let command = command_parts.first().cloned().unwrap_or_default();
         let args = if command_parts.len() > 1 {
             command_parts[1..].to_vec()
@@ -8038,15 +8737,12 @@ pub async fn spawn_session(opts: &SpawnSessionOpts<'_>) -> Result<Option<String>
             env: base_env,
             cols: 80,
             rows: 24,
-            session_id: opts.session.id.clone(),
-            project_id: opts.project.id.clone(),
-            worktree_id: opts.worktree.map(|w| w.id.clone()),
+            session_id: session.id.clone(),
+            home: session.home.clone(),
+            worktree_id: worktree.map(|w| w.id.clone()),
         })
         .map_err(|e| e.to_string())?;
-        opts.direct_ptys
-            .write()
-            .unwrap()
-            .insert(opts.session.id.clone(), stream.clone());
+        live.register_direct_pty(&session.id, stream.clone());
         if let Some(sentinel) = ready.sentinel {
             let ok = stream
                 .wait_for_output(sentinel, Duration::from_millis(ready.fallback_ms))
@@ -8054,22 +8750,22 @@ pub async fn spawn_session(opts: &SpawnSessionOpts<'_>) -> Result<Option<String>
             if !ok {
                 eprintln!(
                     "[spawn] Ready sentinel not found for {} ({}); proceeding anyway",
-                    opts.session.id,
-                    opts.plugin.name()
+                    session.id,
+                    plugin.name()
                 );
             }
         } else {
             tokio::time::sleep(Duration::from_millis(ready.fallback_ms)).await;
         }
-        if let Some(d) = opts.plugin.post_sentinel_delay_ms() {
+        if let Some(d) = plugin.post_sentinel_delay_ms() {
             tokio::time::sleep(Duration::from_millis(d)).await;
         }
         if let Some(input) = &composed.post_launch_input {
             let submit = composed.post_launch_submit;
-            if let Some(probe) = opts.plugin.terminal_launch_readiness() {
+            if let Some(probe) = plugin.terminal_launch_readiness() {
                 let input = input.clone();
                 let stream = stream.clone();
-                let session_id = opts.session.id.clone();
+                let session_id = session.id.clone();
                 tokio::spawn(async move {
                     let screen = || {
                         if stream.is_exited() {
@@ -8118,13 +8814,13 @@ pub async fn spawn_session(opts: &SpawnSessionOpts<'_>) -> Result<Option<String>
         // grok pre-assigns its id with `--session-id` and its restore checks
         // grok's own store for it.
         if captured_chat_id.is_none() && composed.post_launch_input.is_some() {
-            captured_chat_id = opts
-                .plugin
+            captured_chat_id = plugin
                 .capture_chat_id(CaptureArgs {
-                    session: opts.session,
-                    project: opts.project,
+                    session,
+                    home,
+                    scope_root: &scope_root,
                     cwd: &cwd,
-                    worktree: opts.worktree,
+                    worktree,
                     account_dir: account_dir.clone(),
                 })
                 .await;
@@ -8133,54 +8829,37 @@ pub async fn spawn_session(opts: &SpawnSessionOpts<'_>) -> Result<Option<String>
     }
 
     // Tmux path.
-    // A Resume that falls back to a fresh launch reaches here with no prior
-    // kill: a dead pane kept by `remain-on-exit` would make `new-session -s`
-    // fail "duplicate session". Kill ONLY a session positively read as dead
-    // (`pane_exit_info` = `Some(dead)`); an unknown probe result never kills.
-    if opts.tmux.has_session(&opts.session.tmux_name)
-        && pane_is_dead(opts.tmux, &opts.session.tmux_name)
-    {
-        opts.tmux.kill_session(&opts.session.tmux_name);
+    if tmux.has_session(&session.tmux_name) && pane_is_dead(tmux, &session.tmux_name) {
+        tmux.kill_session(&session.tmux_name);
     }
-    let command_parts = account_sessions::tmux_key_safe_launch(
-        opts.plugin,
-        &resolved,
-        &mut base_env,
-        command_parts,
-    );
-    opts.tmux
-        .new_session(&NewSessionOptions {
-            name: opts.session.tmux_name.clone(),
-            cwd: Some(PathBuf::from(&cwd)),
-            env: base_env,
-            command: Some(command_parts),
-            remain_on_exit: true,
-        })
-        .map_err(|e| e.to_string())?;
+    let command_parts =
+        account_sessions::tmux_key_safe_launch(plugin, &resolved, &mut base_env, command_parts);
+    tmux.new_session(&NewSessionOptions {
+        name: session.tmux_name.clone(),
+        cwd: Some(PathBuf::from(&cwd)),
+        env: base_env,
+        command: Some(command_parts),
+        remain_on_exit: true,
+    })
+    .map_err(|e| e.to_string())?;
 
     if let Some(sentinel) = ready.sentinel {
-        wait_for_sentinel(
-            opts.tmux,
-            &opts.session.tmux_name,
-            sentinel,
-            ready.fallback_ms,
-        )
-        .await;
+        wait_for_sentinel(tmux, &session.tmux_name, sentinel, ready.fallback_ms).await;
     } else {
         tokio::time::sleep(Duration::from_millis(ready.fallback_ms)).await;
     }
-    if let Some(d) = opts.plugin.post_sentinel_delay_ms() {
+    if let Some(d) = plugin.post_sentinel_delay_ms() {
         tokio::time::sleep(Duration::from_millis(d)).await;
     }
     if let Some(input) = &composed.post_launch_input {
-        let target = vst_proc::tmux::exact_pane(&opts.session.tmux_name);
-        let buffer = format!("vst-prompt-{}", opts.session.id);
+        let target = vst_proc::tmux::exact_pane(&session.tmux_name);
+        let buffer = format!("vst-prompt-{}", session.id);
         let submit = composed.post_launch_submit;
-        if let Some(probe) = opts.plugin.terminal_launch_readiness() {
-            if let Some(pane) = opts.tmux.pane_id(&target) {
+        if let Some(probe) = plugin.terminal_launch_readiness() {
+            if let Some(pane) = tmux.pane_id(&target) {
                 let input = input.clone();
-                let tmux = opts.tmux.clone();
-                let session_id = opts.session.id.clone();
+                let tmux = tmux.clone();
+                let session_id = session.id.clone();
                 tokio::spawn(async move {
                     let screen = || {
                         if tmux.pane_flags(&pane)?.dead {
@@ -8197,30 +8876,24 @@ pub async fn spawn_session(opts: &SpawnSessionOpts<'_>) -> Result<Option<String>
                 });
             }
         } else {
-            if !opts.tmux.has_session(&opts.session.tmux_name)
-                || pane_is_dead(opts.tmux, &opts.session.tmux_name)
-            {
+            if !tmux.has_session(&session.tmux_name) || pane_is_dead(tmux, &session.tmux_name) {
                 eprintln!(
                     "[spawn] Skipping post-launch prompt for {}: pane {} is gone",
-                    opts.session.id, opts.session.tmux_name
+                    session.id, session.tmux_name
                 );
                 return Ok(captured_chat_id);
             }
-            paste_launch_prompt(opts.tmux, &target, &buffer, input, submit);
+            paste_launch_prompt(tmux, &target, &buffer, input, submit);
         }
     }
-    // MUST come after post_launch_input, not before, and only when a
-    // message was actually delivered — see the matching comment in the
-    // direct (non-tmux) branch above for why, and for the exception of a
-    // plugin whose input is delivered later (`terminal_launch_readiness`).
     if captured_chat_id.is_none() && composed.post_launch_input.is_some() {
-        captured_chat_id = opts
-            .plugin
+        captured_chat_id = plugin
             .capture_chat_id(CaptureArgs {
-                session: opts.session,
-                project: opts.project,
+                session,
+                home,
+                scope_root: &scope_root,
                 cwd: &cwd,
-                worktree: opts.worktree,
+                worktree,
                 account_dir: account_dir.clone(),
             })
             .await;
@@ -8300,7 +8973,7 @@ async fn await_ready_tmux(
 /// True only when tmux positively reports `name`'s pane as dead. A missing
 /// session or an unreadable probe is `false` — unknown must never be treated
 /// as dead where the answer gates a kill.
-fn pane_is_dead(tmux: &Tmux, name: &str) -> bool {
+pub(crate) fn pane_is_dead(tmux: &Tmux, name: &str) -> bool {
     tmux.pane_exit_info(name).is_some_and(|i| i.dead)
 }
 
@@ -8471,22 +9144,20 @@ async fn wait_for_sentinel(tmux: &Tmux, tmux_name: &str, sentinel: &str, timeout
     false
 }
 
-enum NameFallback {
+pub(crate) enum NameFallback {
     Direct(i64),
+    VibeChat(i64),
 }
 
 /// A session record by id (worktree or direct), or `None`.
 async fn session_record_by_id(store: &StoreHandle, id: &str) -> Option<SessionRecord> {
-    match find_session_context(store, id).await? {
-        SessionContext::Worktree { session, .. } | SessionContext::Direct { session, .. } => {
-            Some(session)
-        }
-        SessionContext::Global { .. } => None,
-    }
+    find_session_context(store, id)
+        .await
+        .and_then(|ctx| ctx.session().cloned())
 }
 
 /// Derive a session's display name + source, mirroring the create handlers.
-fn derive_name(
+pub(crate) fn derive_name(
     provided: &Option<String>,
     r#type: SessionType,
     prompt: &Option<String>,
@@ -8511,6 +9182,13 @@ fn derive_name(
                 (format!("Direct {seq}"), None)
             }
         }
+        NameFallback::VibeChat(seq) => {
+            if r#type == SessionType::Terminal {
+                (format!("Terminal {seq}"), None)
+            } else {
+                (format!("Chat {seq}"), None)
+            }
+        }
     }
 }
 
@@ -8528,7 +9206,7 @@ fn draft_session_record(
     SessionRecord {
         id: session_id.to_string(),
         worktree_id: worktree_id.clone(),
-        project_id: project_id.to_string(),
+        home: vst_types::HomeId::Project(project_id.to_string()),
         is_main: false,
         sort_order: ms_now() as f64,
         r#type,
@@ -8565,6 +9243,10 @@ fn draft_session_record(
         last_activity_at: None,
         last_line: None,
         last_tool: None,
+        dir: String::new(),
+        cli: None,
+        last_turn_ended_at: None,
+        last_viewed_at: None,
     }
 }
 
@@ -8599,14 +9281,14 @@ fn transcript_ref_for_worktree(
     })
 }
 
-fn session_type_str(t: SessionType) -> &'static str {
+pub(crate) fn session_type_str(t: SessionType) -> &'static str {
     match t {
         SessionType::Agent => "agent",
         SessionType::Terminal => "terminal",
     }
 }
 
-fn cli_name(cli: vst_types::CliId) -> &'static str {
+pub(crate) fn cli_name(cli: vst_types::CliId) -> &'static str {
     cli.as_str()
 }
 
@@ -8784,11 +9466,20 @@ fn handoff_instruction(path: &std::path::Path, interrupted: bool) -> String {
     }
 }
 
-fn now_iso() -> String {
-    format!("{}", ms_now())
+pub(crate) fn now_iso() -> String {
+    vst_agents::util::now_iso_8601()
 }
 
-fn ms_now() -> i64 {
+/// A stored timestamp as it goes on the wire. Records written by older builds
+/// hold epoch milliseconds as digits; those are converted to ISO8601.
+fn wire_time(s: &str) -> String {
+    match s.parse::<i64>() {
+        Ok(ms) if s.bytes().all(|b| b.is_ascii_digit()) => vst_agents::util::ms_to_iso_8601(ms),
+        _ => s.to_string(),
+    }
+}
+
+pub(crate) fn ms_now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
@@ -8882,6 +9573,13 @@ pub enum MutateError {
     Internal(String),
 }
 
+fn resume_mutate_err(e: MutateError) -> ResumeError {
+    match e {
+        MutateError::NotFound(m) => ResumeError::NotFound(m),
+        other => ResumeError::Internal(mutate_err_str(other)),
+    }
+}
+
 /// Flatten a `MutateError` into a generic internal error string.
 fn mutate_err_str(e: MutateError) -> String {
     match e {
@@ -8911,6 +9609,7 @@ pub enum ResumeError {
     NotFound(String),
     NotRunning(String),
     Archived(String),
+    BadRequest(String),
     Internal(String),
     /// 409 `PERMISSION_ASK_UNSUPPORTED` — the stored level is Ask and this
     /// harness cannot ask (or its version check is still running).
@@ -8959,6 +9658,13 @@ impl HandoffFailure {
 }
 
 /// Error for `POST /sessions/:id/reset`.
+#[derive(Debug)]
+pub enum PatchSessionModeError {
+    NotFound(String),
+    BadRequest(String),
+    Internal(String),
+}
+
 #[derive(Debug)]
 pub enum ResetError {
     /// 403 — an Ask agent tried to relaunch a target into Auto-approve.
@@ -9040,16 +9746,14 @@ fn terminal_schedule_message(
         }
         _ => {}
     }
-    let mode = session
-        .mode_id
-        .as_deref()
-        .and_then(find_mode)
-        .ok_or_else(|| {
-            ChatRouteError::TerminalDeliveryUnsupported(
-                "This agent's mode no longer exists".to_string(),
-            )
-        })?;
-    let caps = resolve_plugin(mode.cli)
+    let modes = crate::modes::load_modes();
+    let setup = vst_agents::agent_setup::resolve_agent_setup(session, &modes, None);
+    if !setup.harness_known {
+        return Err(ChatRouteError::TerminalDeliveryUnsupported(
+            "This agent's mode no longer exists".to_string(),
+        ));
+    }
+    let caps = resolve_plugin(setup.cli)
         .terminal_delivery()
         .ok_or_else(|| {
             ChatRouteError::TerminalDeliveryUnsupported(
@@ -9248,6 +9952,19 @@ impl ChatRouteError {
             }
         }
     }
+
+    fn from_resume(e: ResumeError) -> ChatRouteError {
+        match e {
+            ResumeError::NotFound(m) => ChatRouteError::NotFound(m),
+            ResumeError::NotRunning(m) | ResumeError::AskUnsupported(m) => {
+                ChatRouteError::NotRunning(m)
+            }
+            ResumeError::Archived(m) => ChatRouteError::Archived(m),
+            ResumeError::BadRequest(m) => ChatRouteError::BadRequest(m),
+            ResumeError::Account(p) => ChatRouteError::NotRunning(p.message()),
+            ResumeError::Internal(m) => ChatRouteError::Internal(m),
+        }
+    }
 }
 
 /// The in-lock delete decision communicated out of the `mutate_project`
@@ -9260,17 +9977,6 @@ enum DeleteDecision {
     },
     SessionGone,
     NoSibling,
-}
-
-/// Adapt a `PtyHandle` (which has an inherent `kill`) to the `PtyKill` trait
-/// `release_session_runtime` needs. Kept local to vst-routes (cross-part gap:
-/// `PtyHandle` doesn't yet impl `PtyKill`).
-struct PtyHandleKill(PtyHandle);
-
-impl PtyKill for PtyHandleKill {
-    fn kill(&self) {
-        self.0.kill();
-    }
 }
 
 /// Best-effort `rm -rf` of a worktree session's data dir (mirrors
@@ -9294,6 +10000,7 @@ fn entry_point_str(e: DraftEntryPoint) -> &'static str {
         DraftEntryPoint::Direct => "direct",
         DraftEntryPoint::Tab => "tab",
         DraftEntryPoint::Global => "global",
+        DraftEntryPoint::Vibe => "vibe",
     }
 }
 
@@ -9342,35 +10049,6 @@ pub fn group_json_output(events: &[vst_types::NormalizedEvent]) -> String {
     turns.join("\n\n")
 }
 
-/// The model a resumed/toggled agent should restart on: the session's own
-/// Rich Chat model switch (`model_override`) outranks the mode's model, or a
-/// resume silently reverts it. Only while the mode still exists — a deleted
-/// mode's fallback (`resolve_resume_mode`) may name a different CLI than the
-/// one the override was picked for, so the old no-model behaviour applies.
-fn resume_model(session: &SessionRecord, mode: &Mode) -> Option<String> {
-    let mode_exists = session
-        .mode_id
-        .as_deref()
-        .is_some_and(|id| find_mode(id).is_some());
-    pick_resume_model(
-        session.model_override.as_deref(),
-        mode.model.as_deref(),
-        mode_exists,
-    )
-}
-
-fn pick_resume_model(
-    model_override: Option<&str>,
-    mode_model: Option<&str>,
-    mode_exists: bool,
-) -> Option<String> {
-    if mode_exists {
-        model_override.or(mode_model).map(str::to_string)
-    } else {
-        mode_model.map(str::to_string)
-    }
-}
-
 /// Decision 5: whether a session's stale `acp_session_id` must be dropped on a
 /// tty→json toggle. Only when the plugin's ACP id IS its native id
 /// (`acp_session_id_is_native`), and the refreshed `agent_chat_id` differs from
@@ -9390,10 +10068,7 @@ fn reset_stale_acp_session_id(
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        clamp_output_tail, pick_resume_model, reset_stale_acp_session_id, shell_command_parts,
-        ReadySignal,
-    };
+    use super::{clamp_output_tail, reset_stale_acp_session_id, shell_command_parts, ReadySignal};
     use vst_proc::tmux::NewSessionOptions;
 
     #[test]
@@ -9410,25 +10085,6 @@ mod tests {
 
         let short = "one\ntwo";
         assert_eq!(clamp_output_tail(short), short);
-    }
-
-    #[test]
-    fn resume_prefers_the_rich_chat_model_override_over_the_mode_model() {
-        assert_eq!(
-            pick_resume_model(Some("opus"), Some("sonnet"), true).as_deref(),
-            Some("opus")
-        );
-        assert_eq!(
-            pick_resume_model(None, Some("sonnet"), true).as_deref(),
-            Some("sonnet")
-        );
-        assert_eq!(pick_resume_model(None, None, true), None);
-    }
-
-    #[test]
-    fn resume_ignores_the_override_when_the_mode_was_deleted() {
-        // The deleted-mode fallback may resolve to another CLI's plugin.
-        assert_eq!(pick_resume_model(Some("provider/x"), None, false), None);
     }
 
     #[test]
@@ -9671,7 +10327,7 @@ mod tests {
         vst_types::SessionRecord {
             id: String::new(),
             worktree_id: None,
-            project_id: String::new(),
+            home: vst_types::HomeId::Project(String::new()),
             is_main: false,
             sort_order: 0.0,
             r#type: vst_types::SessionType::Agent,
@@ -9705,6 +10361,10 @@ mod tests {
             last_activity_at: None,
             last_line: None,
             last_tool: None,
+            dir: String::new(),
+            cli: None,
+            last_turn_ended_at: None,
+            last_viewed_at: None,
         }
     }
 }
@@ -9821,6 +10481,20 @@ mod latest_screen_text_tests {
         assert_eq!(
             probe(&pane(latest_screen_text(raw))),
             TerminalReadiness::Ready
+        );
+    }
+}
+
+#[cfg(test)]
+mod wire_time_tests {
+    use super::wire_time;
+
+    #[test]
+    fn converts_stored_epoch_millis_and_keeps_iso() {
+        assert_eq!(wire_time("1792985702742"), "2026-10-26T03:35:02.742Z");
+        assert_eq!(
+            wire_time("2026-01-01T00:00:00.000Z"),
+            "2026-01-01T00:00:00.000Z"
         );
     }
 }

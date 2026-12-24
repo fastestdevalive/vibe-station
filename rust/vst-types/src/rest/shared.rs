@@ -21,7 +21,9 @@ use crate::domain::{
 pub struct Session {
     pub id: String,
     pub worktree_id: Option<String>,
-    pub project_id: String,
+    pub project_id: Option<String>,
+    #[serde(default)]
+    pub vibe_id: Option<String>,
     pub is_main: bool,
     pub r#type: SessionType,
     pub mode_id: Option<String>,
@@ -69,6 +71,21 @@ pub struct Session {
     /// Set to `true` in `POST /sessions` when clamped by the calling agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_clamped: Option<bool>,
+    /// Scope-relative working directory (`""` = scope root; Vibe chats always `""`).
+    #[serde(default)]
+    pub dir: String,
+    /// Harness identifier (`null` for terminals, blank drafts, or legacy rows).
+    #[serde(default)]
+    pub cli: Option<crate::domain::CliId>,
+    /// Model override chosen for this session (absent when using the mode/harness default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_override: Option<String>,
+    /// ISO8601 — last time an agent turn ended.
+    #[serde(default)]
+    pub last_turn_ended_at: Option<String>,
+    /// ISO8601 — last time the user viewed this session.
+    #[serde(default)]
+    pub last_viewed_at: Option<String>,
 }
 
 /// A global (project-less) draft session — same key set as `Session`, with
@@ -81,6 +98,8 @@ pub struct GlobalDraft {
     #[serde(rename = "worktreeId")]
     pub worktree_id: Option<String>,
     pub project_id: Option<String>,
+    #[serde(default)]
+    pub vibe_id: Option<String>,
     pub is_main: bool,
     pub r#type: SessionType,
     pub mode_id: Option<String>,
@@ -158,6 +177,12 @@ pub struct Project {
     pub lsp_enabled: bool,
     /// Present only on POST /projects when project setup failed.
     pub warning: Option<String>,
+    /// Custom project icon (`file:<path>`, relative to project root).
+    pub icon: Option<String>,
+    /// Placeholder icon key when no `icon` is set.
+    pub icon_placeholder: Option<String>,
+    /// ISO8601 — set when the project is pinned.
+    pub pinned_at: Option<String>,
 }
 
 /// A mode as serialized on the wire (`Mode` in modes.ts).
@@ -191,6 +216,12 @@ pub struct TokenSession {
     /// Omitted when absent (not serialized as null).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub device_name: Option<String>,
+    /// What is connected (identity only; never used for auth).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<crate::machine::ClientInfo>,
+    /// User-set name for this paired device.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
 }
 
 /// The generic `{ error: string, ... }` envelope used by most non-2xx

@@ -11,7 +11,7 @@ fn session(id: &str, project_id: &str, worktree_id: Option<&str>) -> SessionReco
     SessionRecord {
         id: id.into(),
         worktree_id: worktree_id.map(|w| w.into()),
-        project_id: project_id.into(),
+        home: vst_types::HomeId::Project(project_id.into()),
         is_main: worktree_id.is_some(),
         sort_order: 0.0,
         r#type: SessionType::Agent,
@@ -45,6 +45,10 @@ fn session(id: &str, project_id: &str, worktree_id: Option<&str>) -> SessionReco
         last_activity_at: None,
         last_line: None,
         last_tool: None,
+        dir: String::new(),
+        cli: None,
+        last_turn_ended_at: None,
+        last_viewed_at: None,
     }
 }
 
@@ -63,6 +67,9 @@ fn project() -> ProjectRecord {
         next_worktree_num: None,
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     }
 }
 
@@ -85,7 +92,13 @@ async fn applies_when_state_and_timestamp_match() {
     store.add_project(project()).await.unwrap();
 
     let applied = store
-        .update_session_lifecycle_if("p", "s1", LifecycleState::Idle, TS, exited("r"))
+        .update_session_lifecycle_if(
+            &vst_types::HomeId::Project("p".into()),
+            "s1",
+            LifecycleState::Idle,
+            TS,
+            exited("r"),
+        )
         .await
         .unwrap();
     assert!(applied);
@@ -103,13 +116,19 @@ async fn changes_nothing_when_state_or_timestamp_differ_or_session_missing() {
 
     // Wrong expected state.
     assert!(!store
-        .update_session_lifecycle_if("p", "s1", LifecycleState::Working, TS, exited("r"))
+        .update_session_lifecycle_if(
+            &vst_types::HomeId::Project("p".into()),
+            "s1",
+            LifecycleState::Working,
+            TS,
+            exited("r")
+        )
         .await
         .unwrap());
     // Right state, stale timestamp.
     assert!(!store
         .update_session_lifecycle_if(
-            "p",
+            &vst_types::HomeId::Project("p".into()),
             "s1",
             LifecycleState::Idle,
             "2023-01-01T00:00:00.000Z",
@@ -119,7 +138,13 @@ async fn changes_nothing_when_state_or_timestamp_differ_or_session_missing() {
         .unwrap());
     // Unknown session.
     assert!(!store
-        .update_session_lifecycle_if("p", "nope", LifecycleState::Idle, TS, exited("r"))
+        .update_session_lifecycle_if(
+            &vst_types::HomeId::Project("p".into()),
+            "nope",
+            LifecycleState::Idle,
+            TS,
+            exited("r")
+        )
         .await
         .unwrap());
 

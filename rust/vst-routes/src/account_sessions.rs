@@ -271,6 +271,16 @@ impl SessionRoutes {
                 }
             }
         }
+        for vibe in self.store.get_all_vibes().await {
+            for s in &vibe.chats {
+                if s.r#type == SessionType::Agent
+                    && s.account_id.as_deref() == account_id
+                    && cli_of(s).as_deref() == Some(cli)
+                {
+                    found.push(s.clone());
+                }
+            }
+        }
         found
     }
 

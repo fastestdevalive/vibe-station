@@ -13,7 +13,13 @@ use super::shared::Worktree;
 #[serde(rename_all = "camelCase")]
 pub struct CreateWorktreeBody {
     pub project_id: String,
-    pub mode_id: String,
+    pub mode_id: Option<String>,
+    #[serde(default)]
+    pub cli: Option<crate::CliId>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub dir: Option<String>,
     /// Optional/blank → derived from `prompt` or auto-generated `wip/<wtId>`.
     pub branch: Option<String>,
     pub base_branch: Option<String>,
@@ -30,6 +36,9 @@ pub struct CreateWorktreeBody {
     /// Optional permission choice for the new worktree's main session.
     #[serde(default)]
     pub permission_choice: Option<crate::PermissionChoice>,
+    /// Optional space to auto-join when the worktree's main session is created.
+    #[serde(default)]
+    pub space_id: Option<String>,
 }
 
 /// `PATCH /worktrees/:id/pin` and `PATCH /worktrees/:id/hide` request body.
@@ -436,6 +445,9 @@ pub struct OpenFilesBody {
     pub replaces: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub all: bool,
+    /// The UI client making the change, echoed on `openFiles:changed`. The CLI sends none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
 }
 
 /// `POST /worktrees/:id/resolve-link` and `POST /projects/:id/resolve-link` request body.

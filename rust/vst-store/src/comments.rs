@@ -43,7 +43,13 @@ pub(crate) fn comment_from_row(r: &Row<'_>) -> rusqlite::Result<ReviewComment> {
     let restored: Option<String> = r.get(27)?;
     Ok(ReviewComment {
         id: r.get(0)?,
-        scope_kind: ScopeKind::parse(&kind).unwrap_or(ScopeKind::Worktree),
+        scope_kind: ScopeKind::parse(&kind).ok_or_else(|| {
+            rusqlite::Error::FromSqlConversionFailure(
+                1,
+                rusqlite::types::Type::Text,
+                format!("unknown scopeKind: {kind}").into(),
+            )
+        })?,
         scope_id: r.get(2)?,
         pin: r.get(3)?,
         path: r.get(4)?,
@@ -707,7 +713,13 @@ impl StoreHandle {
                 .query_map([], |r| {
                     let kind: String = r.get(0)?;
                     Ok(ScopeKey {
-                        scope_kind: ScopeKind::parse(&kind).unwrap_or(ScopeKind::Worktree),
+                        scope_kind: ScopeKind::parse(&kind).ok_or_else(|| {
+                            rusqlite::Error::FromSqlConversionFailure(
+                                0,
+                                rusqlite::types::Type::Text,
+                                format!("unknown scopeKind: {kind}").into(),
+                            )
+                        })?,
                         scope_id: r.get(1)?,
                     })
                 })?
@@ -790,12 +802,14 @@ impl StoreHandle {
         self.comments_db(|conn| {
             let tx = conn.transaction()?;
             let projects: i64 = tx.query_row("SELECT COUNT(*) FROM projects", [], |r| r.get(0))?;
-            if projects == 0 {
+            let vibes: i64 = tx.query_row("SELECT COUNT(*) FROM vibes", [], |r| r.get(0))?;
+            if projects == 0 && vibes == 0 {
                 return Ok(0);
             }
             const ORPHAN: &str =
                 "(scopeKind = 'worktree' AND scopeId NOT IN (SELECT id FROM worktrees)) OR \
-                 (scopeKind = 'project' AND scopeId NOT IN (SELECT id FROM projects))";
+                 (scopeKind = 'project' AND scopeId NOT IN (SELECT id FROM projects)) OR \
+                 (scopeKind = 'vibe' AND scopeId NOT IN (SELECT id FROM vibes))";
             let n = tx.execute(&format!("DELETE FROM comments WHERE {ORPHAN}"), [])?;
             tx.commit()?;
             Ok(n)
@@ -850,7 +864,13 @@ fn detach_where(
     let mut out = Vec::new();
     for (id, kind, scope_id) in ids {
         let scope = ScopeKey {
-            scope_kind: ScopeKind::parse(&kind).unwrap_or(ScopeKind::Worktree),
+            scope_kind: ScopeKind::parse(&kind).ok_or_else(|| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    1,
+                    rusqlite::types::Type::Text,
+                    format!("unknown scopeKind: {kind}").into(),
+                )
+            })?,
             scope_id,
         };
         out.extend(select_by_ids(&tx, &scope, &[id])?);

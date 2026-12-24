@@ -31,7 +31,7 @@ fn session(id: &str, worktree: Option<&str>) -> SessionRecord {
     SessionRecord {
         id: id.into(),
         worktree_id: worktree.map(Into::into),
-        project_id: "p1".into(),
+        home: vst_types::HomeId::Project("p1".into()),
         is_main: false,
         sort_order: 0.0,
         r#type: SessionType::Agent,
@@ -65,6 +65,10 @@ fn session(id: &str, worktree: Option<&str>) -> SessionRecord {
         last_activity_at: None,
         last_line: None,
         last_tool: None,
+        dir: String::new(),
+        cli: None,
+        last_turn_ended_at: None,
+        last_viewed_at: None,
     }
 }
 
@@ -124,6 +128,9 @@ impl H {
                 next_worktree_num: Some(2),
                 lsp_enabled: None,
                 open_files: vec![],
+                icon: None,
+                icon_placeholder: None,
+                pinned_at: None,
             })
             .await
             .unwrap();
@@ -464,7 +471,7 @@ async fn delete_session_clears_row_and_get_returns_revision_0() {
     );
 
     // Started explicitly, exactly as `run.rs` does after `build_state`.
-    let subscriber = h.draft_text.spawn_session_deleted_subscriber();
+    let subscriber = h.draft_text.spawn_deletion_subscriber();
 
     let (st, body) = h.delete_session("sd1").await;
     assert_eq!(st, StatusCode::OK, "delete failed: {body}");

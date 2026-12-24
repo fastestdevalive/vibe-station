@@ -42,7 +42,11 @@ fn open_external(app: tauri::AppHandle, url: String) -> Result<(), String> {
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
-        .invoke_handler(tauri::generate_handler![open_project_window, open_external])
+        .invoke_handler(tauri::generate_handler![
+            open_project_window,
+            open_space_window,
+            open_external
+        ])
         .setup(|app| {
             let app_handle = app.handle().clone();
 
@@ -212,34 +216,38 @@ fn external_nav_handler(handle: tauri::AppHandle) -> impl Fn(&tauri::Url) -> boo
     }
 }
 
-/// Monotonic counter guaranteeing unique window labels across repeated opens
-/// of the SAME project, without pulling in the `uuid` crate (not a dependency
-/// of this crate). Tauri window labels are restricted to alphanumerics, `-`,
-/// `/`, `:`, `_` — ProjectRecord.id is already a slugified string, so the
-/// `project-{id}-{seq}` shape is always label-safe.
-static WINDOW_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// Spawn a brand-new OS window pointed at a project's own view.
+/// Focus an existing window by label if open, otherwise spawn a new OS window
+/// at `app_url` (e.g. `index.html?openProject=...`).
 ///
-/// Invoked from the webview's `navigate` WS handler (Decision 5, Decision 4
-/// loop-prevention guard 1): only the window whose injected __VST_WINDOW_LABEL__
-/// equals "main" ever calls this. This command injects ITS OWN generated
-/// (non-"main") label into the new window so that new window never mistakes
-/// itself for the spawner if it later receives another navigate event.
-#[tauri::command]
-async fn open_project_window(
-    app: tauri::AppHandle,
-    daemon: tauri::State<'_, daemon::DaemonInfo>,
-    project_id: String,
+/// An existing window never reloads `app_url`, so `target` (if any) is handed to
+/// that one window as a `vst:open-target` DOM event (handled in web-ui/src/App.tsx).
+fn focus_or_spawn_window(
+    app: &tauri::AppHandle,
+    daemon: &daemon::DaemonInfo,
+    label: String,
+    app_url: String,
+    target: Option<serde_json::Value>,
 ) -> Result<(), String> {
-    let seq = WINDOW_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let label = format!("project-{project_id}-{seq}");
+    if let Some(existing) = app.get_webview_window(&label) {
+        let _ = existing.unminimize();
+        let _ = existing.show();
+        existing.set_focus().map_err(|e| e.to_string())?;
+        if let Some(target) = target {
+            // `target` is serialized JSON, so its strings cannot break out of the script.
+            existing
+                .eval(format!(
+                    "window.dispatchEvent(new CustomEvent('vst:open-target',{{detail:{target}}}))"
+                ))
+                .map_err(|e| e.to_string())?;
+        }
+        return Ok(());
+    }
     let script = build_init_script(daemon.port, &daemon.token, detect_os_name(), &label);
     let nav_handle = app.clone();
     let builder = WebviewWindowBuilder::new(
-        &app,
+        app,
         label,
-        tauri::WebviewUrl::App(format!("index.html?openProject={project_id}").into()),
+        tauri::WebviewUrl::App(app_url.into()),
     )
     .initialization_script(&script)
     .title("vibe-station")
@@ -256,6 +264,50 @@ async fn open_project_window(
         .traffic_light_position(tauri::LogicalPosition::new(14.0, 16.0));
     builder.build().map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// Focus an existing `project-<id>` window or spawn a new one with the full target URL.
+#[tauri::command]
+async fn open_project_window(
+    app: tauri::AppHandle,
+    daemon: tauri::State<'_, daemon::DaemonInfo>,
+    project_id: String,
+    worktree_id: Option<String>,
+    dir: Option<String>,
+) -> Result<(), String> {
+    let label = format!("project-{project_id}");
+    let mut url = tauri::Url::parse("http://localhost/index.html").map_err(|e| e.to_string())?;
+    {
+        let mut q = url.query_pairs_mut();
+        q.append_pair("openProject", &project_id);
+        if let Some(ref wt) = worktree_id {
+            if !wt.is_empty() {
+                q.append_pair("worktreeId", wt);
+            }
+        }
+        if let Some(ref d) = dir {
+            if !d.is_empty() {
+                q.append_pair("dir", d);
+            }
+        }
+    }
+    let app_url = format!("index.html?{}", url.query().unwrap_or_default());
+    let target = serde_json::json!({ "projectId": project_id, "worktreeId": worktree_id, "dir": dir });
+    focus_or_spawn_window(&app, &daemon, label, app_url, Some(target))
+}
+
+/// Focus an existing `space-<id>` window or spawn a new one pointed at `?openSpace=<id>`.
+#[tauri::command]
+async fn open_space_window(
+    app: tauri::AppHandle,
+    daemon: tauri::State<'_, daemon::DaemonInfo>,
+    space_id: String,
+) -> Result<(), String> {
+    let label = format!("space-{space_id}");
+    let mut url = tauri::Url::parse("http://localhost/index.html").map_err(|e| e.to_string())?;
+    url.query_pairs_mut().append_pair("openSpace", &space_id);
+    let app_url = format!("index.html?{}", url.query().unwrap_or_default());
+    focus_or_spawn_window(&app, &daemon, label, app_url, None)
 }
 
 /// Returns the JS initialization script injected into every new window.

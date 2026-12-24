@@ -19,6 +19,7 @@ use crate::rest::update::UpdateStatus;
 
 /// A broadcastable daemon event. This is the *internal* event the daemon
 /// fans out; `vst-ws` maps it to `crate::ws::ServerMessage` for the wire.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum ServerEvent {
@@ -28,6 +29,8 @@ pub enum ServerEvent {
         session_id: String,
         worktree_id: Option<String>,
         project_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vibe_id: Option<String>,
         session_type: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         mode: Option<String>,
@@ -64,6 +67,15 @@ pub enum ServerEvent {
         last_line: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         last_tool: Option<crate::activity::ToolActivity>,
+        /// Present when an agent turn just ended (bypasses the 5 s throttle).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        last_turn_ended_at: Option<String>,
+    },
+    /// A session's `lastViewedAt` timestamp advanced.
+    #[serde(rename = "session:viewed", rename_all = "camelCase")]
+    SessionViewed {
+        session_id: String,
+        last_viewed_at: String,
     },
     /// A session's metadata changed (non-lifecycle).
     #[serde(rename = "session:updated", rename_all = "camelCase")]
@@ -98,9 +110,10 @@ pub enum ServerEvent {
         draft_prompt: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         draft_config: Option<Box<serde_json::Value>>,
-        /// Set only when a tty→json channel switch replaced the session's mode.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        mode_id: Option<String>,
+        /// Tri-state: `None` = no change (key omitted), `Some(Some(id))` =
+        /// updated mode, `Some(None)` = cleared (serializes `"modeId": null`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode_id: Option<Option<String>>,
         /// Tri-state: `None` = no change (key omitted), `Some(Some(icon))` =
         /// updated icon, `Some(None)` = cleared (serializes `"modeIcon": null`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -166,6 +179,20 @@ pub enum ServerEvent {
         item_ids: Vec<String>,
         updated_at: String,
     },
+    /// A folder's metadata (pin, hide, sortOrder, sessionCount) changed.
+    #[serde(rename = "folder:changed", rename_all = "camelCase")]
+    FolderChanged {
+        folder: crate::rest::folders::Folder,
+    },
+    /// A base layout was created or updated.
+    #[serde(rename = "base:layout", rename_all = "camelCase")]
+    BaseLayout {
+        base_kind: crate::rest::layouts::BaseKind,
+        base_id: String,
+        dir: String,
+        rev: i64,
+        client_id: String,
+    },
     /// A mode was created.
     #[serde(rename = "mode:created")]
     ModeCreated {
@@ -182,10 +209,17 @@ pub enum ServerEvent {
     /// An agent-initiated file open (D4).
     #[serde(rename = "file:open", rename_all = "camelCase")]
     FileOpen { worktree_id: String, path: String },
-    /// Navigate to a project (vst open).
+    /// Navigate to a project, worktree, folder, or space (vst open / vst space open).
     #[serde(rename = "navigate", rename_all = "camelCase")]
     Navigate {
-        project_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        project_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        worktree_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        dir: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        space_id: Option<String>,
         new_window: bool,
     },
     /// The durable open-file set changed (worktree- or project-scoped). Carries
@@ -198,6 +232,9 @@ pub enum ServerEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         project_id: Option<String>,
         paths: Vec<String>,
+        /// The UI client that made the change; absent = the CLI.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        client_id: Option<String>,
     },
     /// The user's theme / markdown style changed.
     ///
@@ -358,6 +395,34 @@ pub enum ServerEvent {
         plan: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         message: Option<String>,
+    },
+    /// A Vibe was created or updated.
+    #[serde(rename = "vibe:upserted", rename_all = "camelCase")]
+    VibeUpserted { vibe: crate::rest::vibes::Vibe },
+    /// A Vibe was deleted.
+    #[serde(rename = "vibe:deleted", rename_all = "camelCase")]
+    VibeDeleted { vibe_id: String },
+    /// A Vibe's memory file was modified outside the API.
+    #[serde(rename = "vibe:external", rename_all = "camelCase")]
+    VibeExternal {
+        vibe_id: String,
+        file: String,
+        changed_lines: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        previous: Option<String>,
+    },
+    /// A Space was created or updated.
+    #[serde(rename = "space:upserted", rename_all = "camelCase")]
+    SpaceUpserted { space: crate::rest::spaces::Space },
+    /// A Space was deleted.
+    #[serde(rename = "space:deleted", rename_all = "camelCase")]
+    SpaceDeleted { space_id: String },
+    /// A Space's resolved members changed.
+    #[serde(rename = "space:members", rename_all = "camelCase")]
+    SpaceMembers {
+        space_id: String,
+        rev: i64,
+        members: Vec<crate::rest::spaces::SpaceMember>,
     },
 }
 

@@ -16,9 +16,15 @@ use base64::Engine;
 use ring::hmac;
 use subtle::ConstantTimeEq;
 use vst_types::domain::{TokenPayload, TokenScope, VerifyErrorReason, VerifyResult};
-use vst_types::rest::auth::{AuthSessionsResult, OkResult, RevokeBrowserResult};
+use vst_types::rest::auth::{
+    AuthSessionsResult, OkResult, PatchAuthSessionBody, RevokeBrowserResult,
+};
 use vst_types::rest::shared::TokenSession;
+use vst_types::ws::ServerMessage;
+use vst_types::{clean_text, ClientInfo, ClientKind, MAX_TEXT_CHARS};
 use vst_ws::broadcaster::{close_auth_expired, WsHub};
+
+use crate::client_info::{client_from_user_agent, default_name, explicit_client, ClientHints};
 
 pub const COOKIE_NAME: &str = "vst-session";
 pub const BROWSER_TTL_MS: i64 = 7 * 24 * 60 * 60 * 1000;
@@ -30,7 +36,7 @@ pub const BROWSER_MAX_AGE_SECONDS: i64 = 7 * 24 * 60 * 60;
 /// one after a rollback): new fields need `#[serde(default)]`; never rename.
 /// Identity fields (`token_id`, `scope`, `issued_at`) stay required on purpose:
 /// a half-parsed session must be dropped, not defaulted into a valid one.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BrowserSession {
     pub token_id: String,
     pub scope: String,
@@ -39,8 +45,118 @@ pub struct BrowserSession {
     pub expires_at: Option<i64>,
     #[serde(default)]
     pub epoch: i64,
+    /// The client's own name; a user `label` overrides it on the wire only.
     #[serde(default)]
     pub device_name: Option<String>,
+    #[serde(default)]
+    pub client: Option<ClientInfo>,
+    #[serde(default)]
+    pub label: Option<String>,
+    /// `client` came from a header or query, so a User-Agent guess keeps off.
+    #[serde(default)]
+    pub client_explicit: bool,
+}
+
+impl std::fmt::Debug for BrowserSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Names and labels can hold a person's name.
+        f.debug_struct("BrowserSession")
+            .field("token_id", &self.token_id)
+            .field("scope", &self.scope)
+            .field("issued_at", &self.issued_at)
+            .field("expires_at", &self.expires_at)
+            .field("epoch", &self.epoch)
+            .field("client", &self.client)
+            .finish_non_exhaustive()
+    }
+}
+
+impl BrowserSession {
+    /// What this row says about its identity on the wire.
+    pub fn identity(&self) -> SessionIdentity {
+        // A row from before `client` existed only has its parsed device name.
+        let client = self.client.clone().or_else(|| {
+            self.device_name.clone().map(|name| ClientInfo {
+                kind: ClientKind::Web,
+                name: Some(name),
+                ..ClientInfo::default()
+            })
+        });
+        let device_name = self
+            .label
+            .clone()
+            .or_else(|| client.as_ref().map(default_name));
+        SessionIdentity {
+            token_id: self.token_id.clone(),
+            client,
+            label: self.label.clone(),
+            device_name,
+        }
+    }
+
+    fn apply_client(&mut self, explicit: Option<ClientInfo>, ua: Option<&str>) {
+        let current = self.identity().client;
+        let is_explicit = explicit.is_some();
+        let new = match explicit {
+            Some(c) => c,
+            None => {
+                let Some(ua) = ua.filter(|_| !self.client_explicit) else {
+                    return;
+                };
+                let guess = client_from_user_agent(ua);
+                let bare = guess.kind == ClientKind::Web && guess.name.is_none();
+                if bare && current.is_some() {
+                    return;
+                }
+                guess
+            }
+        };
+        let merged = match current {
+            Some(old) if old.kind == new.kind => ClientInfo {
+                kind: new.kind,
+                name: new.name.or(old.name),
+                model: new.model.or(old.model),
+                os: new.os.or(old.os),
+                app_version: new.app_version.or(old.app_version),
+                client_id: new.client_id.or(old.client_id),
+            },
+            _ => new,
+        };
+        self.device_name = Some(default_name(&merged));
+        self.client = Some(merged);
+        self.client_explicit |= is_explicit;
+    }
+}
+
+/// A paired device's identity, as sent to clients.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SessionIdentity {
+    pub token_id: String,
+    pub client: Option<ClientInfo>,
+    pub label: Option<String>,
+    /// `label`, else the client's display name.
+    pub device_name: Option<String>,
+}
+
+impl std::fmt::Debug for SessionIdentity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionIdentity")
+            .field("token_id", &self.token_id)
+            .field("client", &self.client)
+            .finish_non_exhaustive()
+    }
+}
+
+impl SessionIdentity {
+    /// The `auth:session_updated` event for this identity.
+    pub fn into_message(self) -> ServerMessage {
+        ServerMessage::AuthSessionUpdated {
+            token_id: self.token_id,
+            client: self.client,
+            label: self.label,
+            device_name: self.device_name,
+        }
+    }
 }
 
 /// Payload preserved across a graceful daemon restart to keep browser sessions valid.
@@ -166,13 +282,39 @@ impl AuthState {
         valid
     }
 
-    pub fn get_device_name_for_token(&self, token_id: &str) -> Option<String> {
+    /// Identity of a recorded session; `None` when there is no record.
+    pub fn session_identity(&self, token_id: &str) -> Option<SessionIdentity> {
         self.inner
             .read()
             .unwrap()
             .minted_browser_sessions
             .get(token_id)
-            .and_then(|s| s.device_name.clone())
+            .map(BrowserSession::identity)
+    }
+
+    /// Records what a connecting client says about itself. Update-only: never
+    /// creates a session. `Some` only when the wire identity changed.
+    pub fn note_client(
+        &self,
+        token_id: &str,
+        explicit: Option<ClientInfo>,
+        ua: Option<&str>,
+    ) -> Option<SessionIdentity> {
+        let mut guard = self.inner.write().unwrap();
+        let session = guard.minted_browser_sessions.get_mut(token_id)?;
+        let before = session.identity();
+        session.apply_client(explicit, ua);
+        let after = session.identity();
+        (before != after).then_some(after)
+    }
+
+    /// Sets or clears (`None` or blank) the user label. Returns `None` for an
+    /// unknown id. The caller rejects over-long input first.
+    pub fn set_label(&self, token_id: &str, label: Option<String>) -> Option<SessionIdentity> {
+        let mut guard = self.inner.write().unwrap();
+        let session = guard.minted_browser_sessions.get_mut(token_id)?;
+        session.label = label.map(|l| clean_text(&l)).filter(|l| !l.is_empty());
+        Some(session.identity())
     }
 
     pub fn revoke_token_id(&self, token_id: &str) {
@@ -422,6 +564,12 @@ pub enum AuthRouteError {
     DesktopOnly,
     #[error("Session not found.")]
     NotFound,
+    /// A browser or mobile caller naming a session other than its own (403).
+    #[error("FORBIDDEN")]
+    Forbidden,
+    /// 400.
+    #[error("Label is longer than {} characters.", MAX_TEXT_CHARS)]
+    LabelTooLong,
     #[error("internal_error: {0}")]
     Internal(String),
 }
@@ -431,6 +579,8 @@ impl AuthRouteError {
         match self {
             Self::DesktopOnly => "DESKTOP_ONLY",
             Self::NotFound => "not_found",
+            Self::Forbidden => "forbidden",
+            Self::LabelTooLong => "invalid_label",
             Self::Internal(_) => "internal_error",
         }
     }
@@ -503,6 +653,7 @@ impl AuthRoutes {
         let mut session_map: HashMap<String, TokenSession> = HashMap::new();
 
         for s in active_minted {
+            let identity = s.identity();
             session_map.insert(
                 s.token_id.clone(),
                 TokenSession {
@@ -512,7 +663,9 @@ impl AuthRoutes {
                     expires_at: s.expires_at,
                     last_seen_at: s.issued_at,
                     connections: 0,
-                    device_name: s.device_name,
+                    device_name: identity.device_name,
+                    client: identity.client,
+                    label: identity.label,
                 },
             );
         }
@@ -545,6 +698,9 @@ impl AuthRoutes {
                             _ => "browser",
                         }
                         .to_string();
+                        let identity = self.auth_state.session_identity(&tid);
+                        let (device_name, client, label) = identity
+                            .map_or((None, None, None), |i| (i.device_name, i.client, i.label));
                         map.insert(
                             tid.clone(),
                             TokenSession {
@@ -554,7 +710,9 @@ impl AuthRoutes {
                                 expires_at: conn.token_expires_at(),
                                 last_seen_at: conn.last_seen_at() as i64,
                                 connections: 1,
-                                device_name: self.auth_state.get_device_name_for_token(&tid),
+                                device_name,
+                                client,
+                                label,
                             },
                         );
                     }
@@ -575,6 +733,62 @@ impl AuthRoutes {
         }
     }
 
+    /// Records the client of a `Browser`/`Mobile` connection (the caller
+    /// checks scope and auth) and announces a change.
+    pub fn note_client(&self, token_id: &str, hints: &ClientHints<'_>) {
+        let changed =
+            self.auth_state
+                .note_client(token_id, explicit_client(hints), hints.user_agent);
+        if let Some(identity) = changed {
+            self.announce(identity);
+        }
+    }
+
+    /// `PATCH /auth/sessions/:id` -> set or clear a device label. No token,
+    /// `Tauri` and `Cli` may rename any session; others only their own.
+    pub fn patch_session(
+        &self,
+        target_token_id: &str,
+        body: PatchAuthSessionBody,
+        auth_payload: Option<&TokenPayload>,
+        current_token_id: Option<&str>,
+    ) -> Result<OkResult, AuthRouteError> {
+        let any_session = matches!(
+            auth_payload.map(|p| p.scope),
+            None | Some(TokenScope::Tauri | TokenScope::Cli)
+        );
+        if !any_session && current_token_id != Some(target_token_id) {
+            return Err(AuthRouteError::Forbidden);
+        }
+        // Drop revoked, expired and old-epoch rows so they read as unknown.
+        self.auth_state.get_active_browser_sessions();
+        let Some(label) = body.label else {
+            // Nothing to change, but an unknown id is still a 404.
+            return match self.auth_state.session_identity(target_token_id) {
+                Some(_) => Ok(OkResult { ok: true }),
+                None => Err(AuthRouteError::NotFound),
+            };
+        };
+        if label
+            .as_deref()
+            .is_some_and(|l| l.trim().chars().count() > MAX_TEXT_CHARS)
+        {
+            return Err(AuthRouteError::LabelTooLong);
+        }
+        let identity = self
+            .auth_state
+            .set_label(target_token_id, label)
+            .ok_or(AuthRouteError::NotFound)?;
+        self.announce(identity);
+        Ok(OkResult { ok: true })
+    }
+
+    fn announce(&self, identity: SessionIdentity) {
+        if let Some(hub) = &self.ws_hub {
+            hub.broadcast_all(&identity.into_message());
+        }
+    }
+
     /// `POST /auth/sessions/:id/revoke` -> revoke remote session
     pub async fn revoke_session(
         &self,
@@ -586,6 +800,14 @@ impl AuthRoutes {
                 return Err(AuthRouteError::DesktopOnly);
             }
         }
+
+        // Look before revoking: the active list drops revoked rows, so a device
+        // with no live socket would otherwise read as not found.
+        let was_recorded = self
+            .auth_state
+            .get_active_browser_sessions()
+            .iter()
+            .any(|s| s.token_id == target_token_id);
 
         // Revoke token id in auth state
         self.auth_state.revoke_token_id(target_token_id);
@@ -602,18 +824,7 @@ impl AuthRoutes {
             });
         }
 
-        let mut found = found.into_inner();
-
-        // If not found in live WS, check if it was in active browser sessions
-        if !found {
-            // Also check minted sessions
-            let minted = self.auth_state.get_active_browser_sessions();
-            if minted.iter().any(|s| s.token_id == target_token_id) {
-                found = true;
-            }
-        }
-
-        if !found {
+        if !was_recorded && !found.into_inner() {
             return Err(AuthRouteError::NotFound);
         }
 
@@ -683,6 +894,9 @@ mod tests {
             ),
             epoch: 42,
             device_name: Some("device-a".to_string()),
+            client: None,
+            label: Some("label-a".to_string()),
+            client_explicit: false,
         });
         auth_state.revoke_token_id("revoked-1");
 
@@ -704,6 +918,8 @@ mod tests {
         let debug_str = format!("{:?}", handoff);
         assert!(debug_str.contains("<redacted>"));
         assert!(!debug_str.contains("test-token-123"));
+        assert!(!debug_str.contains("device-a"));
+        assert!(!debug_str.contains("label-a"));
 
         let restored = AuthState::from_handoff(handoff);
         assert_eq!(restored.daemon_token(), "test-token-123");

@@ -103,7 +103,7 @@ fn make_session(
     SessionRecord {
         id: id.to_string(),
         worktree_id: worktree_id.map(str::to_string),
-        project_id: "proj-1".to_string(),
+        home: vst_types::HomeId::Project("proj-1".to_string()),
         is_main,
         sort_order: 0.0,
         r#type: SessionType::Agent,
@@ -137,6 +137,10 @@ fn make_session(
         last_activity_at: None,
         last_line: None,
         last_tool: None,
+        dir: String::new(),
+        cli: None,
+        last_turn_ended_at: None,
+        last_viewed_at: None,
     }
 }
 
@@ -239,12 +243,15 @@ async fn permissions_http_journey() {
         next_worktree_num: Some(2),
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     };
     store.add_project(proj.clone()).await.unwrap();
 
     let json_registry = Arc::new(JsonAgentRegistry::<JsonAgentSession>::new());
     let json_session = Arc::new(JsonAgentSession::new(JsonAgentSessionOptions {
-        project: proj.clone(),
+        home: vst_types::SessionHome::Project(proj.clone()),
         worktree: Some(proj.worktrees[0].clone()),
         session: ask_session.clone(),
         plugin: Arc::from(resolve_plugin(CliId::Claude)),

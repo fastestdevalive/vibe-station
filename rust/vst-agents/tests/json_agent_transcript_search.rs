@@ -88,11 +88,11 @@ fn open_session(dir: &std::path::Path, session_id: &str) -> Arc<JsonAgentSession
         vst_store::StoreHandle::open(dir.join("vibe-station.db")).expect("open store");
     let (tx, _rx) = tokio::sync::broadcast::channel(64);
     let mut session_rec = common::make_session(session_id);
-    session_rec.project_id = PROJECT_ID.into();
+    session_rec.home = vst_types::HomeId::Project(PROJECT_ID.into());
     let project = common::make_project(PROJECT_ID);
 
     Arc::new(JsonAgentSession::new(JsonAgentSessionOptions {
-        project,
+        home: vst_types::SessionHome::Project(project),
         worktree: None,
         session: session_rec,
         plugin: Arc::new(vst_agents::claude::create_claude_plugin()),

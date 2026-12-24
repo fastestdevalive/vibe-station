@@ -11,7 +11,6 @@ use tempfile::tempdir;
 use vst_agents::home::with_home;
 use vst_agents::json_agent_registry::JsonAgentRegistry;
 use vst_lifecycle::schedule_poller::SchedulePollerHandle;
-use vst_lifecycle::subagent_notify::SubagentNotifyHandle;
 use vst_proc::tmux::{PaneFlags, Tmux};
 use vst_review::{OutcomeObserver, PaneIo};
 use vst_routes::sessions::{ChatRouteError, ResetError, SessionRoutes};
@@ -89,7 +88,7 @@ fn session(id: &str, channel: Channel, mode: &str) -> SessionRecord {
     SessionRecord {
         id: id.into(),
         worktree_id: None,
-        project_id: "p1".into(),
+        home: vst_types::HomeId::Project("p1".into()),
         is_main: false,
         sort_order: 1.0,
         r#type: SessionType::Agent,
@@ -123,6 +122,10 @@ fn session(id: &str, channel: Channel, mode: &str) -> SessionRecord {
         last_activity_at: None,
         last_line: None,
         last_tool: None,
+        dir: String::new(),
+        cli: None,
+        last_turn_ended_at: None,
+        last_viewed_at: None,
     }
 }
 
@@ -141,6 +144,9 @@ fn project(sessions: Vec<SessionRecord>) -> ProjectRecord {
         next_worktree_num: Some(1),
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     }
 }
 
@@ -198,12 +204,10 @@ async fn env(sessions: Vec<SessionRecord>) -> Env {
         store: store.clone(),
         broadcaster: bc.clone(),
         json_registry: Arc::new(JsonAgentRegistry::new()),
-        direct_ptys: std::sync::RwLock::new(std::collections::HashMap::new()),
-        direct_streams: Arc::new(Mutex::new(std::collections::HashMap::new())),
+        live: Default::default(),
         tmux: Tmux::with_socket(&socket),
         daemon_port: 3999,
         json_unsupported: Arc::new(|_| None),
-        subagent_notify: SubagentNotifyHandle::new(),
         attachment_registry: AttachmentRegistry::new(),
         model_catalog: Default::default(),
         handoff_timeout: Duration::from_secs(120),
@@ -907,6 +911,14 @@ async fn a_tmux_to_json_flip_rearms_schedule_rows_and_fails_immediate_rows() {
                 .unwrap()
                 .claimed_at
                 .is_none()
+        }
+    })
+    .await;
+    wait_for("immediate row settled", || {
+        let store = e.store.clone();
+        async move {
+            let row = store.get_scheduled_message("imm").await.unwrap().unwrap();
+            row.status != "pending"
         }
     })
     .await;

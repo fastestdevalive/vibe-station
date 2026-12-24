@@ -47,6 +47,8 @@ fn claude_acp_spec(cwd: PathBuf) -> AcpLaunchSpec {
     let command = claude_acp_bin()
         .map(|b| b.to_string_lossy().to_string())
         .unwrap_or_else(|| CLAUDE_ACP_BIN_NAME.to_string());
+    // Pass VST_SCOPE_ROOT so hooks/commands resolve the scope root even when
+    // cwd is a subfolder.
     AcpLaunchSpec {
         command,
         args: Vec::new(),
@@ -150,7 +152,7 @@ token="${VST_SPAWN_TOKEN:-}"
 [ -z "$token" ] && exit 0
 uuid=$(jq -r '.session_id // empty')
 [ -z "$uuid" ] && exit 0
-dir="$CLAUDE_PROJECT_DIR/.vibe-station/agent-chat-ids"
+dir="${VST_SCOPE_ROOT:-$CLAUDE_PROJECT_DIR}/.vibe-station/agent-chat-ids"
 mkdir -p "$dir"
 printf '%s' "$uuid" > "$dir/$token"
 "#;
@@ -160,7 +162,7 @@ const VIBE_UPLOADS_SCRIPT: &str = r#"#!/usr/bin/env bash
 set -euo pipefail
 token="${VST_SPAWN_TOKEN:-}"
 [ -z "$token" ] && exit 0
-dir="$CLAUDE_PROJECT_DIR/.vibe-station/pending-uploads/$token"
+dir="${VST_SCOPE_ROOT:-$CLAUDE_PROJECT_DIR}/.vibe-station/pending-uploads/$token"
 [ -d "$dir" ] || exit 0
 shopt -s nullglob
 files=("$dir"/*)
@@ -225,7 +227,14 @@ the CLI's output back to the user normally.
 "#;
 
 /// Ensure a gitignore entry is present (best-effort, mirrors `ensureGitignoreEntry`).
+/// Skips non-git scopes (where `<root>/.git` does not exist).
 async fn ensure_gitignore_entry(gitignore_path: PathBuf, entry: &str) {
+    let Some(root) = gitignore_path.parent() else {
+        return;
+    };
+    if !root.join(".git").exists() {
+        return;
+    }
     let content = fs::read_to_string(&gitignore_path)
         .await
         .unwrap_or_default();
@@ -240,10 +249,12 @@ async fn ensure_gitignore_entry(gitignore_path: PathBuf, entry: &str) {
     let _ = fs::write(&gitignore_path, new_content).await;
 }
 
-/// True when `command` already appears in a `hooks.<Event>` array (idempotent merge).
-fn has_hook_command(entries: &[serde_json::Value], command: &str) -> bool {
-    entries.iter().any(|entry| {
-        entry
+/// Remove any entry whose `hooks` array contains `command` from `entries`.
+/// Returns `true` if at least one entry was removed.
+fn remove_hook_command(entries: &mut Vec<serde_json::Value>, command: &str) -> bool {
+    let before = entries.len();
+    entries.retain(|entry| {
+        !entry
             .get("hooks")
             .and_then(|h| h.as_array())
             .map(|hooks| {
@@ -252,7 +263,8 @@ fn has_hook_command(entries: &[serde_json::Value], command: &str) -> bool {
                     .any(|h| h.get("command").and_then(|c| c.as_str()) == Some(command))
             })
             .unwrap_or(false)
-    })
+    });
+    entries.len() != before
 }
 
 fn hook_entry(command: &str) -> serde_json::Value {
@@ -295,8 +307,13 @@ impl AgentPlugin for ClaudePlugin {
         PromptDelivery::Inline
     }
 
-    fn get_launch_command(&self, _cfg: &LaunchConfig) -> Vec<String> {
-        vec!["claude".to_string()]
+    fn get_launch_command(&self, cfg: &LaunchConfig) -> Vec<String> {
+        let vst_hooks = cfg.ctx.scope_root.join(".claude").join("vst-hooks.json");
+        vec![
+            "claude".to_string(),
+            "--settings".to_string(),
+            vst_hooks.display().to_string(),
+        ]
     }
 
     fn get_environment(&self, _cfg: &LaunchConfig) -> BTreeMap<String, String> {
@@ -327,7 +344,16 @@ impl AgentPlugin for ClaudePlugin {
             vst_types::PermissionLevel::Ask => "--permission-mode default",
             vst_types::PermissionLevel::AutoApprove => "--dangerously-skip-permissions",
         };
-        let mut shell_line = format!("claude {perm_flag} --chrome --system-prompt {file_part}");
+        let vst_hooks = input
+            .launch_cfg
+            .ctx
+            .scope_root
+            .join(".claude")
+            .join("vst-hooks.json");
+        let mut shell_line = format!(
+            "claude {perm_flag} --chrome --settings {} --system-prompt {file_part}",
+            sq(&vst_hooks.display().to_string())
+        );
         if let Some(model) = &input.launch_cfg.model {
             shell_line.push_str(&format!(" --model {}", sq(model)));
         }
@@ -387,52 +413,63 @@ impl AgentPlugin for ClaudePlugin {
             let _ = ensure_gitignore_entry(root.join(".gitignore"), ".claude/").await;
             let _ = ensure_gitignore_entry(root.join(".gitignore"), ".vibe-station/").await;
 
-            let settings_path = claude_dir.join("settings.json");
-            let raw = fs::read_to_string(&settings_path).await.unwrap_or_default();
-            let mut settings: serde_json::Value =
-                serde_json::from_str(&raw).unwrap_or(serde_json::Value::Object(Default::default()));
-            let session_start = settings
-                .pointer_mut("/hooks/SessionStart")
-                .and_then(|v| v.as_array_mut())
-                .cloned()
-                .unwrap_or_default();
-            let upload_hooks = settings
-                .pointer("/hooks/UserPromptSubmit")
-                .and_then(|v| v.as_array())
-                .cloned()
-                .unwrap_or_default();
-            let needs_session_start = !has_hook_command(&session_start, ".claude/vibe-recorder.sh");
-            let needs_uploads = !has_hook_command(&upload_hooks, ".claude/vibe-uploads.sh");
+            let vst_hooks_path = claude_dir.join("vst-hooks.json");
+            let vst_hooks = serde_json::json!({
+                "hooks": {
+                    "SessionStart": [hook_entry(&hook_script.to_string_lossy())],
+                    "UserPromptSubmit": [hook_entry(&uploads_script.to_string_lossy())],
+                }
+            });
+            let vst_hooks_pretty = serde_json::to_string_pretty(&vst_hooks).unwrap_or_default();
+            let _ = fs::write(&vst_hooks_path, format!("{vst_hooks_pretty}\n")).await;
 
-            if needs_session_start || needs_uploads {
-                let mut new_session_start = session_start;
-                if needs_session_start {
-                    new_session_start.push(hook_entry(".claude/vibe-recorder.sh"));
+            let settings_path = claude_dir.join("settings.json");
+            if let Ok(raw) = fs::read_to_string(&settings_path).await {
+                if let Ok(mut settings) = serde_json::from_str::<serde_json::Value>(&raw) {
+                    let mut changed = false;
+                    if let Some(hooks_obj) =
+                        settings.get_mut("hooks").and_then(|v| v.as_object_mut())
+                    {
+                        for (event, legacy_cmd) in [
+                            ("SessionStart", ".claude/vibe-recorder.sh"),
+                            ("UserPromptSubmit", ".claude/vibe-uploads.sh"),
+                        ] {
+                            let remove_key = if let Some(arr) =
+                                hooks_obj.get_mut(event).and_then(|v| v.as_array_mut())
+                            {
+                                if remove_hook_command(arr, legacy_cmd) {
+                                    changed = true;
+                                }
+                                arr.is_empty()
+                            } else {
+                                false
+                            };
+                            if remove_key {
+                                hooks_obj.remove(event);
+                            }
+                        }
+                    }
+                    if settings
+                        .get("hooks")
+                        .and_then(|v| v.as_object())
+                        .is_some_and(|o| o.is_empty())
+                    {
+                        if let Some(obj) = settings.as_object_mut() {
+                            obj.remove("hooks");
+                            changed = true;
+                        }
+                    }
+                    if changed {
+                        let pretty = serde_json::to_string_pretty(&settings).unwrap_or_default();
+                        let _ = fs::write(&settings_path, format!("{pretty}\n")).await;
+                    }
                 }
-                let mut new_upload_hooks = upload_hooks;
-                if needs_uploads {
-                    new_upload_hooks.push(hook_entry(".claude/vibe-uploads.sh"));
-                }
-                let obj = settings.as_object_mut().expect("settings object");
-                let hooks = obj.entry("hooks").or_insert_with(|| serde_json::json!({}));
-                if let Some(h) = hooks.as_object_mut() {
-                    h.insert(
-                        "SessionStart".into(),
-                        serde_json::Value::Array(new_session_start),
-                    );
-                    h.insert(
-                        "UserPromptSubmit".into(),
-                        serde_json::Value::Array(new_upload_hooks),
-                    );
-                }
-                let pretty = serde_json::to_string_pretty(&settings).unwrap_or_default();
-                let _ = fs::write(&settings_path, format!("{pretty}\n")).await;
             }
         })
     }
 
     fn capture_chat_id(&self, args: CaptureArgs<'_>) -> AsyncResult<Option<String>> {
-        let token_file = chat_id_token_file(args.cwd, &args.session.id);
+        let token_file = chat_id_token_file(args.scope_root, &args.session.id);
         Box::pin(async move {
             let Ok(raw) = fs::read_to_string(&token_file).await else {
                 return None;
@@ -642,7 +679,10 @@ impl AgentPlugin for ClaudePlugin {
     fn get_restore_command(&self, args: RestoreArgs<'_>) -> AsyncResult<Option<Vec<String>>> {
         let known = args.session.agent_chat_id.clone();
         let session_id = args.session.id.clone();
-        let token_file = chat_id_token_file(args.cwd, &args.session.id);
+        let token_file = chat_id_token_file(args.scope_root, &args.session.id);
+        let vst_hooks = PathBuf::from(args.scope_root)
+            .join(".claude")
+            .join("vst-hooks.json");
         let model = args.model.map(|m| m.to_string());
         let permission = args.permission;
         let projects = claude_projects_dir(args.account_dir.as_deref());
@@ -683,6 +723,8 @@ impl AgentPlugin for ClaudePlugin {
                 }
             }
             argv.push("--chrome".to_string());
+            argv.push("--settings".to_string());
+            argv.push(vst_hooks.display().to_string());
             if let Some(model) = model {
                 argv.push("--model".to_string());
                 argv.push(model);

@@ -40,7 +40,7 @@ pub async fn sweep_stale_background_working(
     broadcaster: &Broadcaster,
 ) -> usize {
     let projects = store.get_all_projects().await;
-    let mut stale: Vec<(String, String, bool)> = Vec::new();
+    let mut stale: Vec<(vst_types::HomeId, String, bool)> = Vec::new();
     for p in &projects {
         let all = p
             .worktrees
@@ -51,12 +51,21 @@ pub async fn sweep_stale_background_working(
             if is_stale_background_working(s) {
                 let unannounced =
                     s.lifecycle.reason.as_deref() == Some(BACKGROUND_TURN_ENDED_REASON);
-                stale.push((p.id.clone(), s.id.clone(), unannounced));
+                stale.push((s.home.clone(), s.id.clone(), unannounced));
+            }
+        }
+    }
+    for v in store.get_all_vibes().await {
+        for s in &v.chats {
+            if is_stale_background_working(s) {
+                let unannounced =
+                    s.lifecycle.reason.as_deref() == Some(BACKGROUND_TURN_ENDED_REASON);
+                stale.push((s.home.clone(), s.id.clone(), unannounced));
             }
         }
     }
     let mut n = 0;
-    for (project_id, session_id, unannounced) in stale {
+    for (home, session_id, unannounced) in stale {
         let reason = (!unannounced).then(|| BACKGROUND_SETTLED_REASON.to_string());
         let lifecycle = SessionLifecycle {
             state: LifecycleState::WaitingForHuman,
@@ -64,7 +73,7 @@ pub async fn sweep_stale_background_working(
             last_transition_at: crate::util::now_iso_8601(),
         };
         if store
-            .update_session_lifecycle(&project_id, &session_id, lifecycle)
+            .update_session_lifecycle(&home, &session_id, lifecycle)
             .await
             .is_ok()
         {

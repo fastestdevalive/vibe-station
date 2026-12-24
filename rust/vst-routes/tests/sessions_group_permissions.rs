@@ -5,12 +5,11 @@
 //! Auto-approve targets, and Ask targets without a prompt on screen all deliver.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::Arc;
 use std::time::Duration;
 
 use tempfile::tempdir;
 use vst_agents::json_agent_registry::JsonAgentRegistry;
-use vst_lifecycle::subagent_notify::SubagentNotifyHandle;
 use vst_proc::tmux::{NewSessionOptions, Tmux};
 use vst_review::{OutcomeObserver, PaneIo};
 use vst_routes::sessions::{ChatRouteError, SessionRoutes};
@@ -63,7 +62,7 @@ fn make_session(id: &str, mode_id: &str) -> SessionRecord {
     SessionRecord {
         id: id.into(),
         worktree_id: None,
-        project_id: "p1".into(),
+        home: vst_types::HomeId::Project("p1".into()),
         is_main: false,
         sort_order: 1.0,
         r#type: SessionType::Agent,
@@ -97,6 +96,10 @@ fn make_session(id: &str, mode_id: &str) -> SessionRecord {
         last_activity_at: None,
         last_line: None,
         last_tool: None,
+        dir: String::new(),
+        cli: None,
+        last_turn_ended_at: None,
+        last_viewed_at: None,
     }
 }
 
@@ -117,6 +120,9 @@ async fn setup_env(sessions: Vec<SessionRecord>) -> Env {
         next_worktree_num: Some(1),
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     };
     store.add_project(project).await.unwrap();
 
@@ -135,12 +141,10 @@ async fn setup_env(sessions: Vec<SessionRecord>) -> Env {
         store: store.clone(),
         broadcaster: bc.clone(),
         json_registry: Arc::new(JsonAgentRegistry::new()),
-        direct_ptys: RwLock::new(HashMap::new()),
-        direct_streams: Arc::new(Mutex::new(HashMap::new())),
+        live: Default::default(),
         tmux: Tmux::with_socket(&socket),
         daemon_port: 3999,
         json_unsupported: Arc::new(|_| None),
-        subagent_notify: SubagentNotifyHandle::new(),
         attachment_registry: AttachmentRegistry::new(),
         model_catalog: Default::default(),
         handoff_timeout: Duration::from_secs(120),

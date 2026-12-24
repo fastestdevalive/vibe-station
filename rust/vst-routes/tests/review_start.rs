@@ -17,7 +17,6 @@ use vst_agents::plugin::{
     AgentPlugin, ComposePromptInput, ComposePromptResult, LaunchConfig, ListModelsResult,
     PromptDelivery, ReadySignal, TurnContext, TurnInput,
 };
-use vst_lifecycle::subagent_notify::SubagentNotifyHandle;
 use vst_review::ReviewHandle;
 use vst_routes::sessions::{SessionRoutes, StartError};
 use vst_store::StoreHandle;
@@ -36,7 +35,7 @@ fn draft(id: &str, channel: Channel) -> SessionRecord {
     SessionRecord {
         id: id.into(),
         worktree_id: None,
-        project_id: "p1".into(),
+        home: vst_types::HomeId::Project("p1".into()),
         is_main: false,
         sort_order: 1.0,
         r#type: SessionType::Agent,
@@ -70,6 +69,10 @@ fn draft(id: &str, channel: Channel) -> SessionRecord {
         last_activity_at: None,
         last_line: None,
         last_tool: None,
+        dir: String::new(),
+        cli: None,
+        last_turn_ended_at: None,
+        last_viewed_at: None,
     }
 }
 
@@ -92,6 +95,9 @@ fn project() -> ProjectRecord {
         next_worktree_num: Some(1),
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     }
 }
 
@@ -209,12 +215,10 @@ async fn env() -> Env {
         store: store.clone(),
         broadcaster: bc.clone(),
         json_registry: Arc::new(vst_agents::json_agent_registry::JsonAgentRegistry::new()),
-        direct_ptys: std::sync::RwLock::new(std::collections::HashMap::new()),
-        direct_streams: Arc::new(Mutex::new(std::collections::HashMap::new())),
+        live: Default::default(),
         tmux: vst_proc::tmux::Tmux::with_socket(&format!("vst-start-test-{}", std::process::id())),
         daemon_port: 3999,
         json_unsupported: Arc::new(|_| None),
-        subagent_notify: SubagentNotifyHandle::new(),
         attachment_registry: AttachmentRegistry::new(),
         model_catalog: Default::default(),
         handoff_timeout: Duration::from_secs(120),
@@ -237,7 +241,7 @@ async fn env() -> Env {
             get_or_create_json_agent_session(
                 &routes.json_registry,
                 JsonAgentSessionOptions {
-                    project: project(),
+                    home: vst_types::SessionHome::Project(project()),
                     worktree: None,
                     session: draft(id, Channel::Json),
                     plugin: Arc::new(RecPlugin {
@@ -323,8 +327,12 @@ impl Env {
 fn config(channel: Channel, mode: &str, entry: DraftEntryPoint) -> DraftConfig {
     DraftConfig {
         entry_point: entry,
+        vibe_id: None,
         account_id: None,
         mode_id: Some(mode.into()),
+        cli: None,
+        dir: None,
+        model: None,
         channel: Some(channel),
         channel_explicit: Some(true),
         worktree_choice: None,
@@ -334,6 +342,7 @@ fn config(channel: Channel, mode: &str, entry: DraftEntryPoint) -> DraftConfig {
         use_tmux: None,
         use_worktree: Some(false),
         permission_choice: None,
+        space_id: None,
     }
 }
 
@@ -465,4 +474,30 @@ async fn a_terminal_start_whose_launch_fails_restores_the_comments() {
         Some("send_failed")
     );
     assert!(env.store.list_holds(None).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_refused_start_leaves_no_folder_behind() {
+    let env = env().await;
+    env.comment("c1", 1).await;
+    let root = tempdir().unwrap();
+    let path = root.path().display().to_string();
+    env.store
+        .mutate_project("p1", move |p| {
+            p.absolute_path = path.clone();
+            Ok(p.clone())
+        })
+        .await
+        .unwrap();
+    let mut cfg = config(Channel::Json, "my-mode", DraftEntryPoint::Direct);
+    cfg.dir = Some("new/dir".into());
+
+    let err = env
+        .routes
+        .start_session("d3", &start_body("go", &["ghost"], cfg))
+        .await
+        .unwrap_err();
+
+    assert!(matches!(err, StartError::Review(_)), "{err:?}");
+    assert!(!root.path().join("new").exists());
 }

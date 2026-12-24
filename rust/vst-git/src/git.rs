@@ -572,11 +572,20 @@ pub struct DiffStat {
 
 /// Parse `git diff --shortstat <baseSha>` output.
 pub async fn get_diff_stat(repo_path: &str, base_sha: &str) -> GitResult<DiffStat> {
-    let stdout = run_git(
-        &["-C", repo_path, "diff", "--shortstat", base_sha],
-        Some(Path::new(repo_path)),
-    )
-    .await?;
+    get_diff_stat_in_dir(repo_path, base_sha, None).await
+}
+
+pub async fn get_diff_stat_in_dir(
+    repo_path: &str,
+    base_sha: &str,
+    dir: Option<&str>,
+) -> GitResult<DiffStat> {
+    let mut args = vec!["-C", repo_path, "diff", "--shortstat", base_sha];
+    if let Some(d) = dir.filter(|d| !d.is_empty()) {
+        args.push("--");
+        args.push(d);
+    }
+    let stdout = run_git(&args, Some(Path::new(repo_path))).await?;
     Ok(parse_shortstat(&stdout))
 }
 
@@ -816,20 +825,31 @@ pub async fn list_commits(
     limit: usize,
     base_sha: Option<&str>,
 ) -> GitResult<Vec<CommitLogEntry>> {
-    let stdout = match run_git(
-        &[
-            "-C",
-            repo_path,
-            "log",
-            &format!("-n{limit}"),
-            "--diff-merges=first-parent",
-            &format!("--pretty=format:{RS}%H{US}%h{US}%an{US}%ae{US}%aI{US}%s"),
-            "--numstat",
-        ],
-        Some(Path::new(repo_path)),
-    )
-    .await
-    {
+    list_commits_in_dir(repo_path, limit, base_sha, None).await
+}
+
+pub async fn list_commits_in_dir(
+    repo_path: &str,
+    limit: usize,
+    base_sha: Option<&str>,
+    dir: Option<&str>,
+) -> GitResult<Vec<CommitLogEntry>> {
+    let n_flag = format!("-n{limit}");
+    let fmt_flag = format!("--pretty=format:{RS}%H{US}%h{US}%an{US}%ae{US}%aI{US}%s");
+    let mut args = vec![
+        "-C",
+        repo_path,
+        "log",
+        &n_flag,
+        "--diff-merges=first-parent",
+        &fmt_flag,
+        "--numstat",
+    ];
+    if let Some(d) = dir.filter(|d| !d.is_empty()) {
+        args.push("--");
+        args.push(d);
+    }
+    let stdout = match run_git(&args, Some(Path::new(repo_path))).await {
         Ok(s) => s,
         // Empty repo (no commits yet) or not a git dir — treat as no history.
         Err(_) => return Ok(Vec::new()),

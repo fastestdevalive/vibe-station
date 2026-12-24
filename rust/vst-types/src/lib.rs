@@ -24,6 +24,7 @@ pub mod domain;
 pub mod draft_text;
 pub mod events;
 pub mod limits;
+pub mod machine;
 pub mod permissions;
 pub mod plan;
 pub mod rest;
@@ -43,6 +44,7 @@ pub use domain::*;
 pub use draft_text::*;
 pub use events::{Broadcaster, ServerEvent};
 pub use limits::*;
+pub use machine::*;
 pub use permissions::*;
 pub use plan::*;
 pub use terminal_delivery::{

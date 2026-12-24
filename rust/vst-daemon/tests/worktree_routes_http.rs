@@ -92,6 +92,9 @@ async fn create_worktree_on_non_git_project_returns_422_not_git() {
         next_worktree_num: Some(1),
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     };
     store.add_project(proj).await.unwrap();
 
@@ -140,7 +143,7 @@ async fn delete_orphan_worktree_with_running_session_succeeds() {
     let session = SessionRecord {
         id: "orph-s1".into(),
         worktree_id: Some("orph-1".into()),
-        project_id: "proj-orph".into(),
+        home: vst_types::HomeId::Project("proj-orph".into()),
         is_main: true,
         sort_order: 0.0,
         r#type: SessionType::Agent,
@@ -174,6 +177,10 @@ async fn delete_orphan_worktree_with_running_session_succeeds() {
         last_activity_at: None,
         last_line: None,
         last_tool: None,
+        dir: String::new(),
+        cli: None,
+        last_turn_ended_at: None,
+        last_viewed_at: None,
     };
     store
         .add_project(ProjectRecord {
@@ -207,6 +214,9 @@ async fn delete_orphan_worktree_with_running_session_succeeds() {
             next_worktree_num: Some(2),
             lsp_enabled: None,
             open_files: vec![],
+            icon: None,
+            icon_placeholder: None,
+            pinned_at: None,
         })
         .await
         .unwrap();
@@ -253,6 +263,9 @@ async fn worktree_order_status_codes() {
             next_worktree_num: Some(1),
             lsp_enabled: None,
             open_files: vec![],
+            icon: None,
+            icon_placeholder: None,
+            pinned_at: None,
         })
         .await
         .unwrap();
@@ -330,6 +343,9 @@ async fn link_router() -> (
         next_worktree_num: Some(1),
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     };
     store.add_project(proj).await.unwrap();
     let wt_path = Paths::with_home(tmp.path().to_path_buf()).worktree_path("proj-1", "wt-link");

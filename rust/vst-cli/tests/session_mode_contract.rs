@@ -483,7 +483,8 @@ fn test_previous_walks_three_session_chain() {
         Session {
             id: id.to_string(),
             worktree_id: Some("wt-1".to_string()),
-            project_id: "p1".to_string(),
+            project_id: Some("p1".to_string()),
+            vibe_id: None,
             is_main: true,
             r#type: SessionType::Agent,
             mode_id: Some(mode.to_string()),
@@ -513,6 +514,11 @@ fn test_previous_walks_three_session_chain() {
             last_tool: None,
             pending_approvals: 0,
             permission_clamped: None,
+            dir: String::new(),
+            cli: None,
+            model_override: None,
+            last_turn_ended_at: None,
+            last_viewed_at: None,
         }
     }
 
@@ -904,9 +910,13 @@ async fn test_mock_daemon_session_and_mode_endpoints() {
 
     // Verify POST /sessions success
     let sess_create_res = run_agent_create(AgentCreateOptions {
+        vibe_id: None,
         worktree_id: "wt-1".to_string(),
         project_id: None,
         mode: None,
+        cli: None,
+        dir: None,
+        model: None,
         prompt: None,
         prompt_file: None,
         channel: Some("json".to_string()),
@@ -914,15 +924,20 @@ async fn test_mock_daemon_session_and_mode_endpoints() {
         no_parent: true,
         account: None,
         permissions: None,
+        space_id: None,
     })
     .await;
     assert!(sess_create_res.is_ok());
 
     // Verify POST /sessions 404
     let sess_create_404 = run_agent_create(AgentCreateOptions {
+        vibe_id: None,
         worktree_id: "wt-missing".to_string(),
         project_id: None,
         mode: None,
+        cli: None,
+        dir: None,
+        model: None,
         prompt: None,
         prompt_file: None,
         channel: None,
@@ -930,6 +945,7 @@ async fn test_mock_daemon_session_and_mode_endpoints() {
         no_parent: true,
         account: None,
         permissions: None,
+        space_id: None,
     })
     .await;
     assert!(sess_create_404.is_err());
@@ -941,6 +957,7 @@ async fn test_mock_daemon_session_and_mode_endpoints() {
     let sess_ls_res = run_session_ls(SessionLsOptions {
         worktree: Some("wt-1".to_string()),
         name: None,
+        dir: None,
         json: false,
     })
     .await;
@@ -1077,9 +1094,13 @@ async fn test_mock_agent_create_channel_body_omitted_vs_explicit() {
 
     // (a) omitted --channel -> the channel key is absent in the request body.
     let r = run_agent_create(AgentCreateOptions {
+        vibe_id: None,
         worktree_id: "wt-1".to_string(),
         project_id: None,
         mode: None,
+        cli: None,
+        dir: None,
+        model: None,
         prompt: None,
         prompt_file: None,
         channel: None,
@@ -1087,6 +1108,7 @@ async fn test_mock_agent_create_channel_body_omitted_vs_explicit() {
         no_parent: true,
         account: None,
         permissions: None,
+        space_id: None,
     })
     .await;
     assert!(r.is_ok());
@@ -1099,9 +1121,13 @@ async fn test_mock_agent_create_channel_body_omitted_vs_explicit() {
     // (b) explicit --channel=tmux -> "channel":"tmux" is sent.
     *captured.lock().unwrap() = None;
     let r = run_agent_create(AgentCreateOptions {
+        vibe_id: None,
         worktree_id: "wt-1".to_string(),
         project_id: None,
         mode: None,
+        cli: None,
+        dir: None,
+        model: None,
         prompt: None,
         prompt_file: None,
         channel: Some("tmux".to_string()),
@@ -1109,6 +1135,7 @@ async fn test_mock_agent_create_channel_body_omitted_vs_explicit() {
         no_parent: true,
         account: None,
         permissions: None,
+        space_id: None,
     })
     .await;
     assert!(r.is_ok());
@@ -1561,9 +1588,13 @@ async fn test_mock_cli_escapes_prompt_and_send_text_to_skill_grammar() {
     let wire = r"a\\b \{x}";
 
     let r = run_agent_create(AgentCreateOptions {
+        vibe_id: None,
         worktree_id: "wt-1".to_string(),
         project_id: None,
         mode: None,
+        cli: None,
+        dir: None,
+        model: None,
         prompt: Some(raw.to_string()),
         prompt_file: None,
         channel: None,
@@ -1571,6 +1602,7 @@ async fn test_mock_cli_escapes_prompt_and_send_text_to_skill_grammar() {
         no_parent: true,
         account: None,
         permissions: None,
+        space_id: None,
     })
     .await;
     assert!(r.is_ok());

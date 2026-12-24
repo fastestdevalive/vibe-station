@@ -129,7 +129,7 @@ async fn shell_written_files_become_artifact_rows() {
 
     let (tx, _rx) = tokio::sync::broadcast::channel(64);
     let session = JsonAgentSession::new(JsonAgentSessionOptions {
-        project: common::make_project("p1"),
+        home: vst_types::SessionHome::Project(common::make_project("p1")),
         worktree: None,
         session: common::make_session("s1"),
         plugin: Arc::new(vst_agents::claude::create_claude_plugin()),

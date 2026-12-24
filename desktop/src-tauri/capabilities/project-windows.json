@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "identifier": "project-windows",
-  "description": "Capabilities for per-project windows (labels project-<id>-<seq>): window chrome and opening external links, but no sidecar execution",
-  "windows": ["project-*"],
+  "description": "Capabilities for per-project and per-space windows (labels project-<id>, space-<id>): window chrome and opening external links, but no sidecar execution",
+  "windows": ["project-*", "space-*"],
   "permissions": [
     "core:default",
     "core:window:allow-start-dragging",

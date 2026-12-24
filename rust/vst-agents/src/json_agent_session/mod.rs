@@ -22,6 +22,7 @@ pub mod idle_reaper;
 pub mod lifecycle;
 pub mod meta;
 pub mod model_race;
+mod native_history;
 pub mod out_of_band;
 pub mod permissions;
 pub mod pids;
@@ -46,14 +47,14 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 use vst_store::transcript::{
-    open_transcript_store, transcript_db_path, ImportOutcome, SincePage, TranscriptMeta,
-    TranscriptPage, TranscriptStore,
+    open_transcript_store, transcript_db_path, SincePage, TranscriptMeta, TranscriptPage,
+    TranscriptStore,
 };
 use vst_types::review::{RestoreReason, TurnObserver};
 use vst_types::{
     AccountPort, Attachment, Broadcaster, CarryOver, Command, LifecycleState, Mention,
-    NormalizedEvent, NormalizedEventKind, NormalizedEventProvider, ProjectRecord, SessionBreakKind,
-    SessionMeta, SessionRecord, TurnState, UsageInfo, WorktreeRecord,
+    NormalizedEvent, NormalizedEventKind, NormalizedEventProvider, SessionBreakKind, SessionMeta,
+    SessionRecord, TurnState, UsageInfo, WorktreeRecord,
 };
 
 use crate::acp_connection::AcpConnection;
@@ -179,8 +180,8 @@ impl NoticeSlotInner {
 
 /// Constructor arguments for `JsonAgentSession`.
 pub struct JsonAgentSessionOptions {
-    pub project: ProjectRecord,
-    /// `None` for direct (project) sessions.
+    pub home: vst_types::SessionHome,
+    /// `None` for direct (project) sessions and Vibe chats.
     pub worktree: Option<WorktreeRecord>,
     pub session: SessionRecord,
     pub plugin: Arc<dyn AgentPlugin>,
@@ -202,7 +203,7 @@ pub struct JsonAgentSessionOptions {
 #[allow(dead_code)]
 pub(super) struct State {
     // ---- persisted from opts ----
-    pub(super) project: ProjectRecord,
+    pub(super) home: vst_types::SessionHome,
     pub(super) worktree: Option<WorktreeRecord>,
     pub(super) session: SessionRecord,
     pub(super) mode_id: Option<String>,
@@ -247,6 +248,8 @@ pub(super) struct State {
 
     // ---- ACP connection ----
     pub(super) connection: Option<AcpConnection>,
+    /// `home_folder_id` at the time `connection` was spawned.
+    pub(super) connection_folder_id: Option<(u64, u64)>,
     pub(super) connection_first_turn_pending: bool,
     /// Bumped by `set_model` whenever the requested model changes; connection
     /// setup compares it under the lock that stores the connection.
@@ -363,8 +366,10 @@ pub(super) struct Inner {
     pub(super) broadcaster: Broadcaster,
     pub(super) plugin: Arc<dyn AgentPlugin>,
     pub(super) permissions: permissions::SessionPermissions,
+    pub(super) permission_base_id: Option<String>,
     /// Immutable configuration
     pub(super) cli: NormalizedEventProvider,
+    pub(super) scope_root: PathBuf,
     pub(super) cwd: PathBuf,
     pub(super) data_dir: PathBuf,
     /// Data-home path provider (same one that derived `cwd`/`data_dir`); used for
@@ -433,38 +438,19 @@ impl JsonAgentSession {
     /// [`SessionOpenError`] when the transcript store cannot be opened.
     pub fn try_new(opts: JsonAgentSessionOptions) -> Result<Self, SessionOpenError> {
         let session_paths = crate::paths::Paths::default();
-        let cwd: PathBuf = match &opts.worktree {
-            Some(wt) => {
-                let paths = crate::paths::Paths::default();
-                paths
-                    .project_dir(&opts.project.id)
-                    .join("worktrees")
-                    .join(&wt.id)
-            }
-            None => PathBuf::from(&opts.project.absolute_path),
-        };
+        let resolved_ctx = crate::context::resolved_context_of_home(
+            opts.home.clone(),
+            opts.worktree.clone(),
+            &opts.session.dir,
+        );
+        let cwd = PathBuf::from(&resolved_ctx.cwd);
+        let scope_root = PathBuf::from(&resolved_ctx.scope_root);
 
-        let data_dir: PathBuf = match &opts.worktree {
-            Some(wt) => {
-                let paths = crate::paths::Paths::default();
-                paths.session_data_dir(&opts.project.id, &wt.id, &opts.session.id)
-            }
-            None => {
-                let paths = crate::paths::Paths::default();
-                paths.direct_session_data_dir(&opts.project.id, &opts.session.id)
-            }
-        };
-
-        let system_prompt_file: PathBuf = match &opts.worktree {
-            Some(wt) => {
-                let paths = crate::paths::Paths::default();
-                paths.system_prompt_path(&opts.project.id, &wt.id, &opts.session.id)
-            }
-            None => {
-                let paths = crate::paths::Paths::default();
-                paths.direct_system_prompt_path(&opts.project.id, &opts.session.id)
-            }
-        };
+        let home_id = opts.session.home.clone();
+        let wt_id = opts.worktree.as_ref().map(|w| w.id.as_str());
+        let data_dir = session_paths.home_session_data_dir(&home_id, wt_id, &opts.session.id);
+        let system_prompt_file =
+            session_paths.home_system_prompt_path(&home_id, wt_id, &opts.session.id);
 
         // Open the transcript store; create data_dir if needed.
         let _ = std::fs::create_dir_all(&data_dir);
@@ -506,7 +492,7 @@ impl JsonAgentSession {
         let initial_reason = opts.session.lifecycle.reason.clone();
         let session_id = opts.session.id.clone();
         let state = State {
-            project: opts.project,
+            home: opts.home,
             worktree: opts.worktree,
             session: opts.session,
             mode_id: opts.mode_id,
@@ -531,6 +517,7 @@ impl JsonAgentSession {
             active_fork_from_chat_id: None,
             live_pids: HashSet::new(),
             connection: None,
+            connection_folder_id: None,
             connection_first_turn_pending: false,
             model_generation: 0,
             last_unrecovered_model: None,
@@ -556,10 +543,14 @@ impl JsonAgentSession {
             opts.broadcaster.clone(),
             session_id.clone(),
         );
+        let permission_base_id = state
+            .home
+            .home_id()
+            .permission_base_id(state.worktree.as_ref().map(|w| w.id.as_str()));
         let permissions = permissions::SessionPermissions::new(
             opts.store_handle.clone(),
             session_id.clone(),
-            state.worktree.as_ref().map(|w| w.id.clone()),
+            permission_base_id.clone(),
             opts.plugin.clone(),
             opts.broadcaster.clone(),
         );
@@ -582,7 +573,9 @@ impl JsonAgentSession {
             broadcaster: opts.broadcaster,
             plugin: opts.plugin,
             permissions,
+            permission_base_id,
             cli: opts.cli,
+            scope_root,
             cwd,
             data_dir,
             paths: session_paths,
@@ -610,6 +603,13 @@ impl JsonAgentSession {
 
     pub fn get_mode_name(&self) -> Option<String> {
         self.0.state.lock().unwrap().mode_name.clone()
+    }
+
+    /// Update the cached mode id/name in place (e.g. `PATCH /sessions/:id/mode`).
+    pub fn set_mode(&self, mode_id: Option<String>, mode_name: Option<String>) {
+        let mut s = self.0.state.lock().unwrap();
+        s.mode_id = mode_id;
+        s.mode_name = mode_name;
     }
 
     /// True while turn 1 (system-prompt turn) has not yet completed.
@@ -794,6 +794,19 @@ impl JsonAgentSession {
         self.0.released.load(Ordering::SeqCst)
     }
 
+    /// Resolve the live launch permission level for this session (including
+    /// any Vibe or worktree tier via `permission_base_id`).
+    pub(super) async fn desired_launch_level(&self) -> Result<vst_types::PermissionLevel, String> {
+        crate::permissions::resolve_launch_level(
+            &self.0.store_handle,
+            &self.0.session_id,
+            self.0.permission_base_id.as_deref(),
+            self.0.plugin.ask_support(vst_types::Channel::Json),
+            crate::permissions::LaunchKind::Relaunch,
+        )
+        .await
+    }
+
     pub fn read_transcript(&self) -> Vec<NormalizedEvent> {
         self.with_store(|st| st.read_all(), Vec::new())
     }
@@ -834,115 +847,6 @@ impl JsonAgentSession {
                 payload_bytes: 0,
             },
         )
-    }
-
-    /// Backfill terminal-phase turns from the CLI's native store on tty→json toggle.
-    pub async fn import_native_history(&self) -> Option<ImportOutcome> {
-        let (agent_chat_id, cwd) = {
-            let s = self.0.state.lock().unwrap();
-            (s.session.agent_chat_id.clone()?, self.0.cwd.clone())
-        };
-
-        let cli = provider_str(self.0.cli);
-        let importer = self.0.plugin.native_history_importer()?;
-
-        let watermark = self.with_store(|st| st.get_native_watermark(), None);
-        let session_id = self.0.state.lock().unwrap().session.id.clone();
-
-        let req = crate::native_history_importer::NativeImportRequest {
-            session_id,
-            agent_chat_id,
-            cwd: cwd.display().to_string(),
-            watermark: watermark.as_ref().map(|w| w.cursor.clone()),
-            // The account's own store, never the daemon env (Decision 6).
-            account_dir: self.account_dir(),
-        };
-        let result = tokio::task::spawn_blocking(move || importer.read_history(&req))
-            .await
-            .ok()??;
-
-        let next_watermark = result.result.next_watermark;
-        let events = result.result.events;
-
-        let opts = vst_store::transcript::ImportOptions {
-            cli: cli.clone(),
-            cursor: next_watermark,
-        };
-        let outcome = self.with_store(
-            |st| {
-                if st.get_native_watermark() != watermark {
-                    return None;
-                }
-                st.import_reconciled_transaction(
-                    events,
-                    opts,
-                    &result.superseded_turn_ids,
-                    result.dedupe_content,
-                )
-            },
-            None,
-        )?;
-        // Rebuild meta so status bar reflects backfilled context.
-        self.rebuild_meta_from_transcript();
-        self.emit_meta();
-        Some(outcome)
-    }
-
-    /// Seal the native watermark at the CURRENT end of the CLI's store, without
-    /// importing (Decision 9). Called on json→tty BEFORE `release()` (which
-    /// latches the store, so persists are no-ops after it) so the Rich-Chat
-    /// turns `omp acp` already wrote never re-import on the next tty→json.
-    ///
-    /// No-op when there is no importer, no chat id, or the CLI's
-    /// `current_cursor()` returns `None` (store unreadable / missing).
-    pub async fn seal_native_watermark(&self) {
-        // Chat id: the native id (`agent_chat_id`) else the ACP id; none → no-op.
-        let (agent_chat_id, cwd) = {
-            let s = self.0.state.lock().unwrap();
-            let id = s
-                .session
-                .agent_chat_id
-                .clone()
-                .or_else(|| s.session.acp_session_id.clone());
-            let Some(agent_chat_id) = id else { return };
-            (agent_chat_id, self.0.cwd.clone())
-        };
-
-        let importer = match self.0.plugin.native_history_importer() {
-            Some(i) => i,
-            None => return,
-        };
-
-        let seal = importer.seal_with_transcript();
-        let (watermark, recent_turns) = self.with_store(
-            |st| (st.get_native_watermark(), seal.map(|_| st.read_last(1024))),
-            (None, None),
-        );
-        let session_id = self.0.state.lock().unwrap().session.id.clone();
-        let req = crate::native_history_importer::NativeImportRequest {
-            session_id,
-            agent_chat_id,
-            cwd: cwd.display().to_string(),
-            watermark: watermark.as_ref().map(|w| w.cursor.clone()),
-            account_dir: self.account_dir(),
-        };
-
-        let cursor = tokio::task::spawn_blocking(move || match (seal, recent_turns) {
-            (Some(seal), Some(turns)) => seal(&req, &turns),
-            _ => importer.current_cursor(&req),
-        })
-        .await;
-        if let Ok(Some(cursor)) = cursor {
-            let cli = provider_str(self.0.cli);
-            self.with_store(
-                |st| {
-                    if st.get_native_watermark() == watermark {
-                        st.set_native_watermark(&cli, &cursor);
-                    }
-                },
-                (),
-            );
-        }
     }
 }
 
@@ -1029,10 +933,10 @@ impl JsonAgentSession {
 
     /// Persist the per-session model override.
     pub(super) async fn persist_model_override(&self, override_model: Option<String>) {
-        let (project_id, worktree_id, session_id) = {
+        let (home, worktree_id, session_id) = {
             let s = self.0.state.lock().unwrap();
             (
-                s.project.id.clone(),
+                s.session.home.clone(),
                 s.worktree.as_ref().map(|w| w.id.clone()),
                 s.session.id.clone(),
             )
@@ -1042,31 +946,50 @@ impl JsonAgentSession {
             let mut s = self.0.state.lock().unwrap();
             s.session.model_override = override_model.clone();
         }
-        let _ = self
-            .0
-            .store_handle
-            .mutate_project(&project_id, move |p| {
-                let ov = override_model.clone();
-                if let Some(wid) = &worktree_id {
-                    for wt in p.worktrees.iter_mut() {
-                        if wt.id == *wid {
-                            for sess in wt.sessions.iter_mut() {
+        match home {
+            vst_types::HomeId::Project(project_id) => {
+                let _ = self
+                    .0
+                    .store_handle
+                    .mutate_project(&project_id, move |p| {
+                        let ov = override_model.clone();
+                        if let Some(wid) = &worktree_id {
+                            for wt in p.worktrees.iter_mut() {
+                                if wt.id == *wid {
+                                    for sess in wt.sessions.iter_mut() {
+                                        if sess.id == session_id {
+                                            sess.model_override = ov.clone();
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            for sess in p.direct_sessions.iter_mut() {
                                 if sess.id == session_id {
                                     sess.model_override = ov.clone();
                                 }
                             }
                         }
-                    }
-                } else {
-                    for sess in p.direct_sessions.iter_mut() {
-                        if sess.id == session_id {
-                            sess.model_override = ov.clone();
+                        Ok(p.clone())
+                    })
+                    .await;
+            }
+            vst_types::HomeId::Vibe(vibe_id) => {
+                let _ = self
+                    .0
+                    .store_handle
+                    .mutate_vibe(&vibe_id, move |v| {
+                        let ov = override_model.clone();
+                        for sess in v.chats.iter_mut() {
+                            if sess.id == session_id {
+                                sess.model_override = ov.clone();
+                            }
                         }
-                    }
-                }
-                Ok(p.clone())
-            })
-            .await;
+                        Ok(v.clone())
+                    })
+                    .await;
+            }
+        }
     }
 }
 
@@ -1669,7 +1592,7 @@ mod tests {
         let session_rec = SessionRecord {
             id: "s1".into(),
             worktree_id: None,
-            project_id: "p1".into(),
+            home: vst_types::HomeId::Project("p1".into()),
             is_main: false,
             sort_order: 0.0,
             r#type: vst_types::SessionType::Agent,
@@ -1703,8 +1626,12 @@ mod tests {
             last_activity_at: None,
             last_line: None,
             last_tool: None,
+            dir: String::new(),
+            cli: None,
+            last_turn_ended_at: None,
+            last_viewed_at: None,
         };
-        let project_rec = ProjectRecord {
+        let project_rec = vst_types::ProjectRecord {
             id: "p1".into(),
             absolute_path: "/repos/p1".into(),
             prefix: "vs".into(),
@@ -1718,10 +1645,13 @@ mod tests {
             next_worktree_num: None,
             lsp_enabled: None,
             open_files: vec![],
+            icon: None,
+            icon_placeholder: None,
+            pinned_at: None,
         };
 
         JsonAgentSession::new(JsonAgentSessionOptions {
-            project: project_rec,
+            home: vst_types::SessionHome::Project(project_rec),
             worktree: None,
             session: session_rec,
             plugin,
@@ -1919,66 +1849,8 @@ mod tests {
         );
     }
 
-    /// 1.T7 — cancel_queued_turn persists EXACTLY ONE event for that turn
-    /// (Decision 7): the `cancelled: true` row is now the only row, not the
-    /// second of two.
-    #[tokio::test]
-    async fn cancel_queued_turn_still_persists_cancelled_event() {
-        let s = session();
-        let res = s.enqueue("hello".into(), vec![], None, None);
-
-        let cancelled = s.cancel_queued_turn(&res.turn_id);
-        assert!(cancelled, "cancel of a queued turn should succeed");
-
-        let events: Vec<_> = s
-            .read_transcript()
-            .into_iter()
-            .filter(|e| e.turn_id.as_deref() == Some(res.turn_id.as_str()))
-            .collect();
-        assert_eq!(events.len(), 1, "exactly one row for a cancelled turn");
-        assert_eq!(
-            events[0].cancelled,
-            Some(true),
-            "the single row must carry cancelled: true"
-        );
-    }
-
-    /// 2.T1 — get_meta() reports queued_turns for every turn still in the live
-    /// queue (Decision 3). No `.await` in between, so the spawned drain task
-    /// provably hasn't run yet and both turns are still in `s.queue`.
-    #[tokio::test]
-    async fn get_meta_reports_queued_turns_from_queue() {
-        let s = session();
-        let a = s.enqueue("first".into(), vec![], None, None);
-        let b = s.enqueue("second".into(), vec![], None, None);
-
-        let queued = s.get_meta().queued_turns;
-        assert_eq!(queued.len(), 2, "both queued turns must be reported");
-
-        let by_id: std::collections::HashMap<String, String> = queued
-            .iter()
-            .map(|qt| (qt.turn_id.clone(), qt.message.clone()))
-            .collect();
-        assert_eq!(by_id.get(&a.turn_id).map(|s| s.as_str()), Some("first"));
-        assert_eq!(by_id.get(&b.turn_id).map(|s| s.as_str()), Some("second"));
-    }
-
-    /// 2.T2 — get_meta() reports queued_turns for a turn withdrawn into the
-    /// editing hold (Decision 3) — a held turn has no persisted transcript
-    /// event post-fix, so its text must still be surfaced from `s.holds`.
-    #[tokio::test]
-    async fn get_meta_reports_queued_turns_from_holds() {
-        let s = session();
-        let res = s.enqueue("original".into(), vec![], None, None);
-        let held = s.begin_edit_queued_turn(&res.turn_id);
-        assert!(held.is_some(), "turn should be withdrawable into the hold");
-
-        let queued = s.get_meta().queued_turns;
-        assert_eq!(queued.len(), 1, "the held turn must still be reported");
-        assert_eq!(queued[0].turn_id, res.turn_id);
-        assert_eq!(queued[0].message, "original");
-    }
-
+    // Queued turns (cancel / get_meta).
+    mod queued_turns;
     // Review turns (plan 04): split out to keep this file under the line limit.
     mod review_turns;
     // Accounts at the ACP spawn site (multi-account A2.T8).
@@ -1991,4 +1863,8 @@ mod tests {
     mod dev_held;
     // Usage merge (reviewer findings 1-3).
     mod usage_merge;
+    // Vibe-level permission resolution at Rich Chat launch.
+    mod vibe_permissions;
+    // A deleted and recreated Vibe folder replaces each chat's agent process.
+    mod vibe_folder;
 }

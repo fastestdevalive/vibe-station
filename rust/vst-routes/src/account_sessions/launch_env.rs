@@ -19,7 +19,7 @@ pub(crate) fn account_launch_env(
     launch_cfg: &LaunchConfig,
 ) -> Result<(HashMap<String, String>, ResolvedAccount), AccountResolveError> {
     let mut env = build_vst_env(&BuildVstEnvOptions {
-        project: launch_cfg.project.clone(),
+        home: launch_cfg.home.clone(),
         worktree: launch_cfg.ctx.worktree.clone(),
         session: launch_cfg.session.clone(),
         daemon_port: launch_cfg.daemon_port,
@@ -294,11 +294,14 @@ mod tests {
             next_worktree_num: Some(1),
             lsp_enabled: None,
             open_files: vec![],
+            icon: None,
+            icon_placeholder: None,
+            pinned_at: None,
         };
         let session = SessionRecord {
             id: "s1".into(),
             worktree_id: None,
-            project_id: "p1".into(),
+            home: vst_types::HomeId::Project("p1".into()),
             is_main: false,
             sort_order: 1.0,
             r#type: SessionType::Agent,
@@ -332,12 +335,17 @@ mod tests {
             last_activity_at: None,
             last_line: None,
             last_tool: None,
+            dir: String::new(),
+            cli: None,
+            last_turn_ended_at: None,
+            last_viewed_at: None,
         };
         LaunchConfig {
-            project,
+            home: vst_types::SessionHome::Project(project),
             ctx: vst_agents::PluginContext {
+                scope_root: "/tmp/p1".into(),
                 cwd: "/tmp/p1".into(),
-                project_id: "p1".into(),
+                home: vst_types::HomeId::Project("p1".into()),
                 worktree: None,
             },
             session,

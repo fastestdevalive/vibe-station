@@ -34,13 +34,13 @@ use tokio::process::Command;
 use vst_agents::json_agent_chat::{start_json_create_turn, StartJsonCreateTurnOpts};
 use vst_agents::json_agent_registry::JsonAgentRegistry;
 use vst_agents::json_agent_session::JsonAgentSession;
-use vst_agents::prompt_builder::{build_prompt, resolve_self_name, BuildPromptInput};
+use vst_agents::prompt_builder::{
+    build_prompt, resolve_self_name, wants_project_icon, BuildPromptInput,
+};
 use vst_agents::resolve_plugin;
-use vst_agents::session_runtime::{release_session_runtime, ReleaseOpts};
 use vst_git::branch_validator::{branch_exists_in_repo, validate_branch};
-use vst_git::direct_pty::PtyKill;
 use vst_git::git::{
-    branch_exists, get_diff_stat, list_commits, parse_numstat_z, resolve_base_sha,
+    branch_exists, get_diff_stat_in_dir, list_commits_in_dir, parse_numstat_z, resolve_base_sha,
     resolve_parent_sha, resolve_submodule_dir, rev_parse, submodule_pin_at, worktree_remove,
     DiffStat as GitDiffStat, PathNumstat, SubmoduleDirError,
 };
@@ -53,9 +53,7 @@ use vst_git::submodule_range::{
 use vst_git::worktree_service::{
     create_worktree_record, in_worktree_list_scope, CreateWorktreeOpts,
 };
-use vst_git::DirectPtyRegistry;
 use vst_lifecycle::channel::resolve_channel;
-use vst_proc::pty::PtyHandle;
 use vst_proc::resolve_use_tmux::resolve_use_tmux;
 use vst_proc::tmux::Tmux;
 use vst_scm::{
@@ -93,12 +91,17 @@ use crate::artifact_gate::{
 };
 use crate::file_stat::{self, StatError};
 use crate::modes::{
-    find_mode, json_unsupported_cli, mode_not_found_message, resolve_effective_default_channel,
-    resolve_mode,
+    json_unsupported_for_cli, load_modes, mode_not_found_message, resolve_effective_default_channel,
 };
 use crate::resolve_link::{compose_refs, ResolveLinkError};
+use crate::session_teardown::{
+    begin_spawn, detached, direct_pty_registry, finish_spawn, purge_removed_rows,
+    release_and_mark_done, release_runtime, teardown_session, DirectPtys, LiveSessions,
+};
+use crate::sessions::now_iso;
 use crate::sessions::{serialize_session, spawn_session, SpawnSessionOpts};
 use crate::settings::load_default_channel_overrides;
+use vst_agents::agent_setup::{resolve_create_setup, CreateSetupError, ResolvedCreateSetup};
 
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 pub struct PatchWorktreeLspEnabledBody {
@@ -490,17 +493,6 @@ pub(crate) async fn resolve_submodule_dir_route(
 
 pub use crate::file_serving::{compute_etag, read_file_response, FileResponse, FileServingError};
 
-/// Helper to wrap PtyHandle for PtyKill
-struct WorktreePtyHandleKill(PtyHandle);
-impl PtyKill for WorktreePtyHandleKill {
-    fn kill(&self) {
-        self.0.kill();
-    }
-}
-
-/// `put_worktree_order` change set: (worktree ids, (draft id, new sort order)).
-type OrderChanges = (Vec<String>, Vec<(String, f64)>);
-
 /// Worktree route errors mapped to HTTP status codes.
 #[derive(Debug, thiserror::Error)]
 pub enum WorktreeRouteError {
@@ -580,13 +572,41 @@ pub(crate) async fn ensure_git_project(
     }
 }
 
+/// Undo a worktree that was just created (checkout, branch and record), so the
+/// same request can be retried.
+pub(crate) async fn discard_new_worktree(
+    store: &StoreHandle,
+    project: &ProjectRecord,
+    worktree: &WorktreeRecord,
+    tmux: &Tmux,
+    direct_ptys: &DirectPtys,
+    paths: &Paths,
+) {
+    let _ = vst_git::rollback::rollback_worktree_create(
+        project,
+        worktree,
+        tmux,
+        &direct_pty_registry(direct_ptys),
+        paths,
+    )
+    .await;
+    let wt_id = worktree.id.clone();
+    let _ = store
+        .mutate_project(&project.id, move |p| {
+            p.worktrees.retain(|w| w.id != wt_id);
+            Ok(p.clone())
+        })
+        .await;
+}
+
 /// WorktreeRoutes handle providing all 21 route implementations.
 #[derive(Clone)]
 pub struct WorktreeRoutes {
     pub store: StoreHandle,
     pub broadcaster: Broadcaster,
     pub json_registry: Arc<JsonAgentRegistry<JsonAgentSession>>,
-    pub direct_ptys: Arc<std::sync::RwLock<HashMap<String, PtyHandle>>>,
+    /// Shared with `SessionRoutes`.
+    pub live: LiveSessions,
     pub tmux: Tmux,
     pub daemon_port: u16,
     pub pending_file_opens: PendingFileOpensQueue,
@@ -623,13 +643,14 @@ impl WorktreeRoutes {
         tmux: Tmux,
         daemon_port: u16,
         scm: Arc<Multi>,
+        live: LiveSessions,
     ) -> Self {
         let file_list = Arc::new(FileList::new());
         Self {
             store,
             broadcaster,
             json_registry,
-            direct_ptys: Arc::new(std::sync::RwLock::new(HashMap::new())),
+            live,
             tmux,
             daemon_port,
             pending_file_opens: PendingFileOpensQueue::new(),
@@ -677,32 +698,16 @@ impl WorktreeRoutes {
         }
     }
 
-    fn build_direct_pty_registry(&self) -> DirectPtyRegistry {
-        let reg = DirectPtyRegistry::new();
-        for (sid, handle) in self.direct_ptys.read().unwrap().iter() {
-            reg.insert(sid.clone(), Arc::new(WorktreePtyHandleKill(handle.clone())));
-        }
-        reg
-    }
-
-    async fn release_worktree_session(&self, session: &SessionRecord, clear_attachments: bool) {
+    async fn release_worktree_session(&self, session: &SessionRecord) {
         if let Some(sink) = self.json_registry.activity_sink() {
             sink.forget(&session.id);
         }
-        let direct_pty = self.build_direct_pty_registry();
-        let on_clear_idle: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(|_| {});
-        let on_clear_attachments: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(|_| {});
-        release_session_runtime(
+        release_runtime(
             session,
-            ReleaseOpts {
-                clear_attachments,
-                ..Default::default()
-            },
+            false,
             &self.json_registry,
-            &direct_pty,
+            &self.live.direct_ptys,
             &self.tmux,
-            on_clear_idle,
-            on_clear_attachments,
         )
         .await;
     }
@@ -752,13 +757,6 @@ impl WorktreeRoutes {
                 "projectId required".to_string(),
             ));
         }
-        let mode_id_input = body.mode_id.trim();
-        if mode_id_input.is_empty() {
-            return Err(WorktreeRouteError::Validation(
-                "modeId required".to_string(),
-            ));
-        }
-
         let branch_input = body
             .branch
             .as_deref()
@@ -766,21 +764,31 @@ impl WorktreeRoutes {
             .filter(|s| !s.is_empty())
             .map(str::to_string);
 
-        // Mode resolved BEFORE channel defaulting: the plugin default needs
-        // `mode.cli`, and a single `resolve_mode` (two-pass, id-or-name) avoids
-        // the id-only `find_mode` miss (M1) and the two-`load_modes()`-read
-        // TOCTOU panic risk (M2). No `.expect()` — an unresolvable mode is a
-        // Validation error, not a panic.
-        let mode = resolve_mode(mode_id_input).ok_or_else(|| {
-            WorktreeRouteError::Validation(mode_not_found_message(&mode_id_input))
+        let modes = load_modes();
+        let setup = resolve_create_setup(
+            &modes,
+            body.mode_id.as_deref(),
+            body.cli,
+            body.model.clone(),
+        )
+        .map_err(|e| match e {
+            CreateSetupError::ModeNotFound(id) => {
+                WorktreeRouteError::Validation(mode_not_found_message(&id))
+            }
+            CreateSetupError::CliMismatch { .. } => {
+                WorktreeRouteError::Validation("mode_cli_mismatch".to_string())
+            }
+            CreateSetupError::MissingModeOrCli => {
+                WorktreeRouteError::Validation("modeId or cli required".to_string())
+            }
         })?;
-        let mode_id = mode.id.clone();
+        let mode_id = setup.mode_id.clone();
 
         // The new worktree's main session runs under an explicit pick, else the
         // CLI default — validated BEFORE any git side effect (A3.7a, Risk 4).
         let account_id = crate::account_sessions::new_session_account(
             self.accounts.as_ref(),
-            mode.cli.as_str(),
+            setup.cli.as_str(),
             body.account_id.as_deref(),
             None,
         )
@@ -789,15 +797,17 @@ impl WorktreeRoutes {
         let overrides = load_default_channel_overrides();
         let channel = body.channel.unwrap_or_else(|| match body.use_tmux {
             Some(use_tmux) => resolve_channel(resolve_use_tmux(Some(use_tmux)), false),
-            None => {
-                resolve_effective_default_channel(&overrides, mode.cli, &*resolve_plugin(mode.cli))
-            }
+            None => resolve_effective_default_channel(
+                &overrides,
+                setup.cli,
+                &*resolve_plugin(setup.cli),
+            ),
         });
         let is_json = channel == Channel::Json;
         let use_tmux = channel == Channel::Tmux;
 
         if is_json {
-            if let Some(cli) = json_unsupported_cli(&mode_id) {
+            if let Some(cli) = json_unsupported_for_cli(setup.cli) {
                 let name = cli.as_str();
                 return Err(WorktreeRouteError::Validation(format!(
                     "{name} does not support JSON chat mode"
@@ -811,7 +821,7 @@ impl WorktreeRoutes {
                 caller_session_id,
                 body.permission_choice.unwrap_or_default(),
                 None,
-                resolve_plugin(mode.cli).as_ref(),
+                resolve_plugin(setup.cli).as_ref(),
                 channel,
             )
             .await
@@ -873,6 +883,12 @@ impl WorktreeRoutes {
             }
         }
 
+        if let Some(raw_dir) = body.dir.as_deref().filter(|d| !d.is_empty()) {
+            // Refused before anything is created; `ensure_dir` checks the rest in the new checkout.
+            vst_agents::context::normalize_dir_syntax(raw_dir)
+                .map_err(|e| WorktreeRouteError::Validation(e.code().to_string()))?;
+        }
+
         let explicit_name = body
             .name
             .as_deref()
@@ -891,7 +907,9 @@ impl WorktreeRoutes {
 
         let prompt_clone = body.prompt.clone();
         let mode_id_clone = mode_id.clone();
-        let mode_icon_clone = mode.icon.clone();
+        let mode_icon_clone = setup.mode_icon.clone();
+        let model_override_clone = setup.model_override.clone();
+        let cli_val = setup.cli;
         let source_agent_id = body.source_agent_id.clone();
         let project_id_clone = project.id.clone();
         let paths_clone = self.paths.clone();
@@ -948,11 +966,11 @@ impl WorktreeRoutes {
                     let main_session = SessionRecord {
                         id: main_session_id,
                         worktree_id: Some(wt_id.to_string()),
-                        project_id: project_id_clone.clone(),
+                        home: vst_types::HomeId::Project(project_id_clone.clone()),
                         is_main: true,
                         sort_order: 0.0,
                         r#type: SessionType::Agent,
-                        mode_id: Some(mode_id_clone.clone()),
+                        mode_id: mode_id_clone.clone(),
                         mode_icon: mode_icon_clone.clone(),
                         account_id: account_id.clone(),
                         name,
@@ -968,7 +986,7 @@ impl WorktreeRoutes {
                         },
                         agent_chat_id: None,
                         acp_session_id: None,
-                        model_override: None,
+                        model_override: model_override_clone.clone(),
                         pinned_at: None,
                         initial_prompt: prompt_clone.clone(),
                         draft_prompt: None,
@@ -982,6 +1000,10 @@ impl WorktreeRoutes {
                         last_activity_at: None,
                         last_line: None,
                         last_tool: None,
+                        dir: String::new(),
+                        cli: Some(cli_val),
+                        last_turn_ended_at: None,
+                        last_viewed_at: None,
                     };
                     vec![main_session]
                 }),
@@ -999,7 +1021,49 @@ impl WorktreeRoutes {
         };
 
         let wt_id = created_worktree.id.clone();
-        let main_session = created_worktree.sessions[0].clone();
+        let mut main_session = created_worktree.sessions[0].clone();
+
+        if let Some(raw_dir) = body.dir.as_deref().filter(|d| !d.is_empty()) {
+            let wt_path = self.paths.worktree_path(&project.id, &wt_id);
+            match vst_agents::context::ensure_dir(&wt_path, raw_dir) {
+                Ok(validated_dir) => {
+                    if validated_dir != main_session.dir {
+                        main_session.dir = validated_dir.clone();
+                        let wt_id_c = wt_id.clone();
+                        let dir_c = validated_dir;
+                        let _ = self
+                            .store
+                            .mutate_project(&project.id, move |p| {
+                                if let Some(w) = p.worktrees.iter_mut().find(|w| w.id == wt_id_c) {
+                                    if let Some(s) = w.sessions.first_mut() {
+                                        s.dir = dir_c.clone();
+                                    }
+                                }
+                                Ok(p.clone())
+                            })
+                            .await;
+                    }
+                }
+                Err(e) => {
+                    discard_new_worktree(
+                        &self.store,
+                        &project,
+                        &created_worktree,
+                        &self.tmux,
+                        &self.live.direct_ptys,
+                        &self.paths,
+                    )
+                    .await;
+                    return Err(WorktreeRouteError::Validation(e.code().to_string()));
+                }
+            }
+        }
+        let created_worktree = self
+            .store
+            .get_project(&project.id)
+            .await
+            .and_then(|p| p.worktrees.into_iter().find(|w| w.id == wt_id))
+            .unwrap_or(created_worktree);
 
         if stored_permission_choice != vst_types::PermissionChoice::Inherit {
             self.store
@@ -1022,12 +1086,24 @@ impl WorktreeRoutes {
         self.broadcaster.send(ServerEvent::SessionCreated {
             session_id: main_session.id.clone(),
             project_id: Some(project.id.clone()),
+            vibe_id: None,
             worktree_id: Some(wt_id.clone()),
             session_type: "agent".to_string(),
-            mode: Some(mode_id.clone()),
+            mode: mode_id.clone(),
             snapshot: Some((&main_session_serialized).into()),
             parent_session_id: main_session.parent_session_id.clone(),
         });
+
+        if body.space_id.is_some() || main_session.parent_session_id.is_some() {
+            let spaces =
+                vst_spaces::SpaceService::new(self.store.clone(), self.broadcaster.clone());
+            if let Some(ref sid) = body.space_id {
+                spaces.join_session(sid, &main_session.id).await;
+            }
+            if let Some(ref pid) = main_session.parent_session_id {
+                spaces.join_parent_spaces(pid, &main_session.id).await;
+            }
+        }
 
         if is_json {
             if !body.skip_auto_turn.unwrap_or(false) {
@@ -1054,12 +1130,12 @@ impl WorktreeRoutes {
         } else {
             let routes = self.clone();
             let fresh_project = self.store.get_project(&project.id).await.unwrap_or(project);
-            let mode_val = find_mode(&mode_id);
+            let setup_val = setup.clone();
             let wt_rec = created_worktree.clone();
             let main_sess = main_session.clone();
             tokio::spawn(async move {
                 routes
-                    .run_main_spawn_job(fresh_project, wt_rec, main_sess, mode_val, body.prompt)
+                    .run_main_spawn_job(fresh_project, wt_rec, main_sess, setup_val, body.prompt)
                     .await;
             });
         }
@@ -1074,21 +1150,24 @@ impl WorktreeRoutes {
         &self,
         fresh_project: ProjectRecord,
         worktree_record: WorktreeRecord,
-        mut main_session: SessionRecord,
-        mode: Option<vst_types::rest::shared::Mode>,
+        main_session: SessionRecord,
+        setup: ResolvedCreateSetup,
         prompt: Option<String>,
     ) {
-        let Some(mode) = mode else {
+        let Some(_lock) = begin_spawn(&self.store, &self.live, &self.tmux, &main_session).await
+        else {
             return;
         };
-        let plugin = resolve_plugin(mode.cli);
+        let plugin = resolve_plugin(setup.cli);
         let built_prompt = build_prompt(&BuildPromptInput {
             project: fresh_project.clone(),
             worktree: worktree_record.clone(),
-            mode_context: Some(mode.context.clone()),
+            dir: main_session.dir.clone(),
+            mode_context: setup.instructions.clone(),
             user_prompt: prompt,
             rich_chat: false,
             self_name: resolve_self_name(&main_session, Some(&worktree_record)),
+            project_icon: wants_project_icon(&main_session, &fresh_project),
         });
 
         let channel = main_session.channel.unwrap_or(if main_session.use_tmux {
@@ -1105,7 +1184,6 @@ impl WorktreeRoutes {
         )
         .await;
 
-        let direct_ptys_map = std::sync::RwLock::new(HashMap::new());
         let spawn_result = match permission {
             Ok(permission) => {
                 let spawn_opts = SpawnSessionOpts {
@@ -1116,87 +1194,36 @@ impl WorktreeRoutes {
                     daemon_port: self.daemon_port,
                     system_prompt: built_prompt.system_prompt,
                     task_prompt: built_prompt.task_prompt,
-                    model: mode.model,
+                    model: setup.model,
                     tmux: &self.tmux,
-                    direct_ptys: &direct_ptys_map,
+                    live: &self.live,
                     accounts: self
                         .accounts
                         .as_ref()
                         .map(|a| a as &dyn vst_types::AccountPort),
                     permission,
                 };
-                spawn_session(&spawn_opts).await.map(|c| (c, permission))
+                let spawned = spawn_session(&spawn_opts).await;
+                if spawned.is_ok() {
+                    let _ = self
+                        .store
+                        .set_launched_permission_level(&main_session.id, permission)
+                        .await;
+                }
+                spawned
             }
             Err(e) => Err(e),
         };
 
-        match spawn_result {
-            Ok((captured_chat_id, launched_perm)) => {
-                let _ = self
-                    .store
-                    .set_launched_permission_level(&main_session.id, launched_perm)
-                    .await;
-                if main_session.agent_chat_id.is_none() {
-                    main_session.agent_chat_id = captured_chat_id;
-                }
-                main_session.lifecycle = SessionLifecycle {
-                    state: LifecycleState::Working,
-                    reason: None,
-                    last_transition_at: now_iso(),
-                };
-                let ms_clone = main_session.clone();
-                let wt_id = worktree_record.id.clone();
-                let _ = self
-                    .store
-                    .mutate_project(&fresh_project.id, move |p| {
-                        for w in &mut p.worktrees {
-                            if w.id == wt_id {
-                                for s in &mut w.sessions {
-                                    if s.id == ms_clone.id {
-                                        s.overwrite_preserving_explicit_name(ms_clone.clone());
-                                    }
-                                }
-                            }
-                        }
-                        Ok(p.clone())
-                    })
-                    .await;
-                self.broadcaster.send(ServerEvent::SessionState {
-                    session_id: main_session.id,
-                    state: LifecycleState::Working,
-                    reason: None,
-                });
-            }
-            Err(e) => {
-                main_session.lifecycle = SessionLifecycle {
-                    state: LifecycleState::Exited,
-                    reason: Some(e.clone()),
-                    last_transition_at: now_iso(),
-                };
-                let ms_clone = main_session.clone();
-                let wt_id = worktree_record.id.clone();
-                let _ = self
-                    .store
-                    .mutate_project(&fresh_project.id, move |p| {
-                        for w in &mut p.worktrees {
-                            if w.id == wt_id {
-                                for s in &mut w.sessions {
-                                    if s.id == ms_clone.id {
-                                        s.overwrite_preserving_explicit_name(ms_clone.clone());
-                                    }
-                                }
-                            }
-                        }
-                        Ok(p.clone())
-                    })
-                    .await;
-                self.broadcaster.send(ServerEvent::SessionState {
-                    session_id: main_session.id,
-                    state: LifecycleState::Exited,
-                    reason: Some(e),
-                });
-            }
-        }
+        finish_spawn(
+            &self.store,
+            &self.broadcaster,
+            &self.live,
+            &self.tmux,
+            &main_session,
+            spawn_result,
+        )
+        .await;
     }
 
     // --- 3. PATCH /worktrees/:id/pin ---
@@ -1468,112 +1495,75 @@ impl WorktreeRoutes {
     }
 
     // --- 6b. PUT /projects/:id/worktree-order ---
-    /// Renumber the project's worktree list (worktrees + worktree-entry drafts)
-    /// 0..n from the client's full order. Listed ids first; in-scope items left
-    /// unlisted follow in their prior relative order. Out-of-scope items are
-    /// never touched.
+    /// Thin wrapper over `FolderRoutes::apply_project_order` that renumbers
+    /// the project's worktree list (worktrees + worktree-entry drafts) 0..n
+    /// from the client's full order.
     pub async fn put_worktree_order(
         &self,
         project_id: &str,
         body: WorktreeOrderBody,
     ) -> Result<WorktreeOrderResult, WorktreeRouteError> {
-        let ids = body.ids;
-        // (worktree ids changed, (draft id, new order) changed) — filled in the closure.
-        let changed: Arc<std::sync::Mutex<OrderChanges>> =
-            Arc::new(std::sync::Mutex::new((vec![], vec![])));
-        let changed_in = changed.clone();
+        use crate::folders::{BaseKey, FolderRouteError, FolderRoutes};
 
-        let updated = self
-            .store
-            .mutate_project(project_id, move |p| {
-                let mut seen = std::collections::HashSet::new();
-                for id in &ids {
-                    if !seen.insert(id.as_str()) {
-                        return Err(StoreError::Mutation(format!("Duplicate id '{id}'")));
-                    }
-                    let in_scope = p.worktrees.iter().any(|w| &w.id == id)
-                        || p.direct_sessions
-                            .iter()
-                            .any(|s| &s.id == id && in_worktree_list_scope(s));
-                    if !in_scope {
-                        return Err(StoreError::Mutation(format!(
-                            "Id '{id}' is not in this project's worktree list"
-                        )));
-                    }
-                }
-                // Unlisted in-scope items keep their prior relative order.
-                let mut rest: Vec<(f64, String)> = p
-                    .worktrees
-                    .iter()
-                    .map(|w| (w.sort_order, w.id.clone()))
-                    .chain(
-                        p.direct_sessions
-                            .iter()
-                            .filter(|s| in_worktree_list_scope(s))
-                            .map(|s| (s.sort_order, s.id.clone())),
-                    )
-                    .filter(|(_, id)| !seen.contains(id.as_str()))
-                    .collect();
-                rest.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-                let order: Vec<String> = ids
-                    .iter()
-                    .cloned()
-                    .chain(rest.into_iter().map(|(_, id)| id))
-                    .collect();
-
-                let mut c = changed_in.lock().unwrap();
-                for (idx, id) in order.iter().enumerate() {
-                    let v = idx as f64;
-                    if let Some(w) = p.worktrees.iter_mut().find(|w| &w.id == id) {
-                        if w.sort_order != v {
-                            w.sort_order = v;
-                            c.0.push(id.clone());
-                        }
-                    } else if let Some(s) = p.direct_sessions.iter_mut().find(|s| &s.id == id) {
-                        if s.sort_order != v {
-                            s.sort_order = v;
-                            c.1.push((id.clone(), v));
-                        }
-                    }
-                }
-                Ok(p.clone())
-            })
-            .await
-            .map_err(|e| match e {
-                StoreError::NotFound(_) => {
-                    WorktreeRouteError::NotFound(format!("Project '{project_id}' not found"))
-                }
-                StoreError::Mutation(m) => WorktreeRouteError::Validation(m),
-                other => WorktreeRouteError::Internal(other.to_string()),
-            })?;
-
-        let (wt_ids, drafts) = std::mem::take(&mut *changed.lock().unwrap());
-        for id in wt_ids {
-            if let Some(wt) = updated.worktrees.iter().find(|w| w.id == id) {
-                self.broadcaster.send(ServerEvent::WorktreeUpdated {
-                    worktree: serialize_worktree_json_with_store(&self.store, project_id, wt).await,
-                });
+        let project = self.store.get_project(project_id).await.ok_or_else(|| {
+            WorktreeRouteError::NotFound(format!("Project '{project_id}' not found"))
+        })?;
+        let mut seen = std::collections::HashSet::new();
+        let mut keys: Vec<BaseKey> = Vec::with_capacity(body.ids.len());
+        for id in &body.ids {
+            if !seen.insert(id.as_str()) {
+                return Err(WorktreeRouteError::Validation(format!(
+                    "Duplicate id '{id}'"
+                )));
+            }
+            if project.worktrees.iter().any(|w| &w.id == id) {
+                keys.push(BaseKey::Worktree(id.clone()));
+            } else if project
+                .direct_sessions
+                .iter()
+                .any(|s| &s.id == id && in_worktree_list_scope(s))
+            {
+                keys.push(BaseKey::Session(id.clone()));
+            } else {
+                return Err(WorktreeRouteError::Validation(format!(
+                    "Id '{id}' is not in this project's worktree list"
+                )));
             }
         }
-        for (session_id, sort_order) in drafts {
-            self.broadcaster.send(ServerEvent::SessionUpdated {
-                session_id,
-                pinned_at: None,
-                channel: None,
-                name: None,
-                archived_at: None,
-                sort_order: Some(sort_order),
-                pr: None,
-                superseded_by: None,
-                is_main: None,
-                parent_session_id: None,
-                worktree_id: None,
-                draft_prompt: None,
-                draft_config: None,
-                mode_id: None,
-                mode_icon: None,
-            });
-        }
+        let mut rest: Vec<(f64, BaseKey)> = project
+            .worktrees
+            .iter()
+            .filter(|w| !seen.contains(w.id.as_str()))
+            .map(|w| (w.sort_order, BaseKey::Worktree(w.id.clone())))
+            .chain(
+                project
+                    .direct_sessions
+                    .iter()
+                    .filter(|s| in_worktree_list_scope(s) && !seen.contains(s.id.as_str()))
+                    .map(|s| (s.sort_order, BaseKey::Session(s.id.clone()))),
+            )
+            .collect();
+        rest.sort_by(|a, b| a.0.total_cmp(&b.0));
+        keys.extend(rest.into_iter().map(|(_, k)| k));
+        let target_orders: Vec<f64> = (0..keys.len()).map(|i| i as f64).collect();
+
+        let folder_routes = FolderRoutes::new(
+            self.store.clone(),
+            self.broadcaster.clone(),
+            self.paths.clone(),
+        );
+        let scope_root = std::path::PathBuf::from(&project.absolute_path);
+        folder_routes
+            .apply_project_order(project_id, &scope_root, &keys, &target_orders)
+            .await
+            .map_err(|e| match e {
+                FolderRouteError::NotFound(m) => WorktreeRouteError::NotFound(m),
+                FolderRouteError::Validation(m)
+                | FolderRouteError::OrderNotSiblings(m)
+                | FolderRouteError::DirNotFound(m)
+                | FolderRouteError::DirOutsideCheckout(m) => WorktreeRouteError::Validation(m),
+                FolderRouteError::Internal(m) => WorktreeRouteError::Internal(m),
+            })?;
 
         Ok(WorktreeOrderResult { ok: true })
     }
@@ -1595,22 +1585,21 @@ impl WorktreeRoutes {
 
         for session in &worktree.sessions {
             if session.r#type == SessionType::Agent {
-                if session.lifecycle.state == LifecycleState::Done {
+                // As in `done_session`: a Done agent being resumed is rewritten.
+                if session.lifecycle.state == LifecycleState::Done
+                    && !self.live.is_spawning(&session.id)
+                {
                     continue;
                 }
-                self.release_worktree_session(session, false).await;
-                let _ = self
-                    .store
-                    .update_session_lifecycle(
-                        &project.id,
-                        &session.id,
-                        SessionLifecycle {
-                            state: LifecycleState::Done,
-                            reason: None,
-                            last_transition_at: now_iso(),
-                        },
-                    )
-                    .await;
+                let _ = release_and_mark_done(
+                    session,
+                    true,
+                    &self.store,
+                    &self.json_registry,
+                    &self.live,
+                    &self.tmux,
+                )
+                .await;
                 self.broadcaster.send(ServerEvent::SessionState {
                     session_id: session.id.clone(),
                     state: LifecycleState::Done,
@@ -1624,7 +1613,7 @@ impl WorktreeRoutes {
                 let _ = self
                     .store
                     .update_session_lifecycle(
-                        &project.id,
+                        &session.home,
                         &session.id,
                         SessionLifecycle {
                             state: LifecycleState::Exited,
@@ -1633,7 +1622,7 @@ impl WorktreeRoutes {
                         },
                     )
                     .await;
-                self.release_worktree_session(session, false).await;
+                self.release_worktree_session(session).await;
                 self.broadcaster.send(ServerEvent::SessionState {
                     session_id: session.id.clone(),
                     state: LifecycleState::Exited,
@@ -1652,6 +1641,19 @@ impl WorktreeRoutes {
 
     // --- 8. DELETE /worktrees/:id ---
     pub async fn delete_worktree(
+        &self,
+        wt_id: &str,
+        enforce_done: bool,
+    ) -> Result<(), WorktreeRouteError> {
+        let (routes, wt_id) = (self.clone(), wt_id.to_string());
+        detached(
+            async move { routes.delete_worktree_inner(&wt_id, enforce_done).await },
+            WorktreeRouteError::Internal,
+        )
+        .await
+    }
+
+    async fn delete_worktree_inner(
         &self,
         wt_id: &str,
         enforce_done: bool,
@@ -1683,14 +1685,33 @@ impl WorktreeRoutes {
             }
         }
 
+        // Rows first: what is torn down is exactly what was removed (it may have
+        // changed since the snapshot), and nothing can add a session afterwards.
+        let removed = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let taken = removed.clone();
+        let wt_id_owned = wt_id.to_string();
+        self.store
+            .mutate_project(&project.id, move |p| {
+                if let Some(w) = p.worktrees.iter().find(|w| w.id == wt_id_owned) {
+                    taken.lock().unwrap().clone_from(&w.sessions);
+                }
+                p.worktrees.retain(|w| w.id != wt_id_owned);
+                Ok(p.clone())
+            })
+            .await
+            .map_err(|e| WorktreeRouteError::Internal(e.to_string()))?;
+        let sessions = std::mem::take(&mut *removed.lock().unwrap());
+
         // Release runtime and remove session directories
-        for session in &worktree.sessions {
-            // Terminal deliveries: stop the jobs and report `Gone` (comments are
-            // restored) BEFORE the rows are purged below.
-            if let Some(td) = &self.terminal_delivery {
-                td.on_session_removed(&session.id).await;
-            }
-            self.release_worktree_session(session, true).await;
+        for session in &sessions {
+            teardown_session(
+                session,
+                &self.json_registry,
+                &self.live,
+                &self.tmux,
+                self.terminal_delivery.as_ref(),
+            )
+            .await;
             let dir = self.paths.session_data_dir(&project.id, wt_id, &session.id);
             let _ = tokio::fs::remove_dir_all(&dir).await;
         }
@@ -1699,55 +1720,38 @@ impl WorktreeRoutes {
         let wt_path = self.paths.worktree_path(&project.id, wt_id);
         let _ = worktree_remove(&project.absolute_path, &wt_path.to_string_lossy()).await;
 
-        let session_ids: Vec<String> = worktree.sessions.iter().map(|s| s.id.clone()).collect();
-        // Remove from manifest
-        let wt_id_owned = wt_id.to_string();
-        let _ = self
-            .store
-            .mutate_project(&project.id, move |p| {
-                p.worktrees.retain(|w| w.id != wt_id_owned);
-                Ok(p.clone())
-            })
-            .await;
+        let session_ids: Vec<String> = sessions.iter().map(|s| s.id.clone()).collect();
         let _ = self
             .store
             .clear_worktree_permissions(wt_id, &session_ids)
             .await;
 
-        // No FK to cascade: drop the scheduled messages of the sessions just removed.
-        // Rich Chat rows that still hold review comments put them back first.
-        // A failed restore keeps the rows: their snapshot is the only copy, and
-        // the boot orphan sweep restores it first.
-        let restored = match self.json_registry.review_port() {
-            Some(port) => port.restore_orphaned_snapshots().await,
-            None => true,
-        };
-        if restored {
-            let _ = self
-                .store
-                .purge_scheduled_messages_for_missing_sessions()
-                .await;
-        }
-        // Same for the worktree's artifact rows (no FK; `hide` never purges).
-        let artifact_scope = ScopeKey::worktree(wt_id);
-        match &self.artifacts {
-            Some(a) => {
-                let _ = a.purge_scope(&artifact_scope).await;
-            }
-            None => {
-                let _ = self.store.purge_scope(&artifact_scope).await;
-            }
-        }
+        purge_removed_rows(
+            &self.store,
+            &self.json_registry,
+            self.artifacts.as_ref(),
+            &[ScopeKey::worktree(wt_id)],
+        )
+        .await;
 
         // Free the worktree's file-search index (up to 100k paths).
         self.file_search
             .evict_scope(WatchScope::Worktree, wt_id)
             .await;
 
-        for session in &worktree.sessions {
-            self.broadcaster.send(ServerEvent::SessionDeleted {
-                session_id: session.id.clone(),
-            });
+        crate::cleanup::purge_after_delete(
+            &self.store,
+            &self.broadcaster,
+            crate::cleanup::DeleteTarget::Worktree {
+                worktree_id: wt_id,
+                session_ids: &session_ids,
+            },
+        )
+        .await;
+
+        for session_id in session_ids {
+            self.broadcaster
+                .send(ServerEvent::SessionDeleted { session_id });
         }
 
         self.broadcaster.send(ServerEvent::WorktreeDeleted {
@@ -1798,8 +1802,21 @@ impl WorktreeRoutes {
         sub_path: Option<&str>,
         show_hidden: Option<bool>,
     ) -> Result<Vec<TreeEntry>, WorktreeRouteError> {
+        self.tree_in_dir(wt_id, sub_path, show_hidden, None).await
+    }
+
+    pub async fn tree_in_dir(
+        &self,
+        wt_id: &str,
+        sub_path: Option<&str>,
+        show_hidden: Option<bool>,
+        dir: Option<&str>,
+    ) -> Result<Vec<TreeEntry>, WorktreeRouteError> {
         let project = self.find_project_for_worktree(wt_id).await?;
-        let wt_path = self.paths.worktree_path(&project.id, wt_id);
+        let scope_root = self.paths.worktree_path(&project.id, wt_id);
+        let valid_dir =
+            validate_route_dir(&scope_root, dir).map_err(dir_err_to_worktree_route_error)?;
+        let wt_path = vst_agents::context::join_scope_dir(&scope_root, &valid_dir);
         let sub = sub_path.unwrap_or("");
         let target_path = resolve_inside_worktree(&wt_path, sub)?;
         confine_only(&wt_path, &target_path)
@@ -1815,8 +1832,19 @@ impl WorktreeRoutes {
 
     // --- 11. GET /worktrees/:id/file-list ---
     pub async fn file_list(&self, wt_id: &str) -> Result<FileListResult, WorktreeRouteError> {
+        self.file_list_in_dir(wt_id, None).await
+    }
+
+    pub async fn file_list_in_dir(
+        &self,
+        wt_id: &str,
+        dir: Option<&str>,
+    ) -> Result<FileListResult, WorktreeRouteError> {
         let project = self.find_project_for_worktree(wt_id).await?;
-        let wt_path = self.paths.worktree_path(&project.id, wt_id);
+        let scope_root = self.paths.worktree_path(&project.id, wt_id);
+        let valid_dir =
+            validate_route_dir(&scope_root, dir).map_err(dir_err_to_worktree_route_error)?;
+        let wt_path = vst_agents::context::join_scope_dir(&scope_root, &valid_dir);
         let res = self.file_list.list_files(wt_path).await;
         Ok(FileListResult {
             files: res.files,
@@ -1840,12 +1868,31 @@ impl WorktreeRoutes {
         glob: Option<&str>,
         limit: Option<usize>,
     ) -> Result<SearchResult, WorktreeRouteError> {
+        self.search_in_dir(wt_id, q, re, case, word, glob, limit, None)
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn search_in_dir(
+        &self,
+        wt_id: &str,
+        q: &str,
+        re: bool,
+        case: bool,
+        word: bool,
+        glob: Option<&str>,
+        limit: Option<usize>,
+        dir: Option<&str>,
+    ) -> Result<SearchResult, WorktreeRouteError> {
         if q.is_empty() {
             return Err(WorktreeRouteError::Validation("q is required".into()));
         }
 
         let project = self.find_project_for_worktree(wt_id).await?;
-        let wt_path = self.paths.worktree_path(&project.id, wt_id);
+        let scope_root = self.paths.worktree_path(&project.id, wt_id);
+        let valid_dir =
+            validate_route_dir(&scope_root, dir).map_err(dir_err_to_worktree_route_error)?;
+        let wt_path = vst_agents::context::join_scope_dir(&scope_root, &valid_dir);
         let limit = limit.unwrap_or(2000);
 
         let raw_matches =
@@ -1864,19 +1911,36 @@ impl WorktreeRoutes {
         q: &str,
         limit: Option<usize>,
     ) -> Result<FileSearchResult, WorktreeRouteError> {
+        self.file_search_in_dir(wt_id, q, limit, None).await
+    }
+
+    pub async fn file_search_in_dir(
+        &self,
+        wt_id: &str,
+        q: &str,
+        limit: Option<usize>,
+        dir: Option<&str>,
+    ) -> Result<FileSearchResult, WorktreeRouteError> {
         let project = self.find_project_for_worktree(wt_id).await?;
-        let wt_path = self.paths.worktree_path(&project.id, wt_id);
-        if !tokio::fs::metadata(&wt_path)
+        let scope_root = self.paths.worktree_path(&project.id, wt_id);
+        if !tokio::fs::metadata(&scope_root)
             .await
             .map(|m| m.is_dir())
             .unwrap_or(false)
         {
             return Err(WorktreeRouteError::NotFound(format!(
-                "Worktree checkout directory not found: {wt_id}"
+                "Worktree checkout folder not found: {wt_id}"
             )));
         }
+        let valid_dir =
+            validate_route_dir(&scope_root, dir).map_err(dir_err_to_worktree_route_error)?;
+        let wt_path = vst_agents::context::join_scope_dir(&scope_root, &valid_dir);
         let limit = limit.unwrap_or(50);
-        let key = index_key(WatchScope::Worktree, wt_id);
+        let mut key = index_key(WatchScope::Worktree, wt_id);
+        if !valid_dir.is_empty() {
+            key.push(':');
+            key.push_str(&valid_dir);
+        }
         Ok(self.file_search.search(&key, &wt_path, q, limit).await)
     }
 
@@ -1967,6 +2031,21 @@ impl WorktreeRoutes {
         submodule: Option<&str>,
         base: Option<&str>,
     ) -> Result<DiffResponse, WorktreeRouteError> {
+        self.diff_in_dir(wt_id, file_path, scope, sha, submodule, base, None)
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn diff_in_dir(
+        &self,
+        wt_id: &str,
+        file_path: &str,
+        scope: Option<&str>,
+        sha: Option<&str>,
+        submodule: Option<&str>,
+        base: Option<&str>,
+        dir: Option<&str>,
+    ) -> Result<DiffResponse, WorktreeRouteError> {
         let project = self.find_project_for_worktree(wt_id).await?;
         let worktree = project
             .worktrees
@@ -1993,6 +2072,10 @@ impl WorktreeRoutes {
             Err(msg) => return Err(WorktreeRouteError::Unprocessable(msg)),
         };
         let git_dir_str = git_dir.to_string_lossy().to_string();
+        let valid_dir =
+            validate_route_dir(&git_dir, dir).map_err(dir_err_to_worktree_route_error)?;
+        let effective_file_path = join_route_file_path(&valid_dir, file_path);
+        let file_path = effective_file_path.as_str();
         // Guard only (result unused): refuse `..` / absolute paths before they
         // reach git. Do not remove as "unused".
         resolve_inside_worktree(&git_dir, file_path)?;
@@ -2092,6 +2175,19 @@ impl WorktreeRoutes {
         submodule: Option<&str>,
         base: Option<&str>,
     ) -> Result<Vec<ChangedPath>, WorktreeRouteError> {
+        self.changed_paths_in_dir(wt_id, scope, sha, submodule, base, None)
+            .await
+    }
+
+    pub async fn changed_paths_in_dir(
+        &self,
+        wt_id: &str,
+        scope: Option<&str>,
+        sha: Option<&str>,
+        submodule: Option<&str>,
+        base: Option<&str>,
+        dir: Option<&str>,
+    ) -> Result<Vec<ChangedPath>, WorktreeRouteError> {
         let project = self.find_project_for_worktree(wt_id).await?;
         let worktree = project
             .worktrees
@@ -2115,6 +2211,28 @@ impl WorktreeRoutes {
             Ok(None) => wt_path.clone(),
             Err(msg) => return Err(WorktreeRouteError::Unprocessable(msg)),
         };
+        let valid_dir =
+            validate_route_dir(&git_dir, dir).map_err(dir_err_to_worktree_route_error)?;
+        let mut out = self
+            .changed_paths_unfiltered(&project, worktree, &wt_path, &git_dir, scope, sha, base)
+            .await?;
+        filter_changed_paths_dir(&mut out, &valid_dir);
+        Ok(out)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn changed_paths_unfiltered(
+        &self,
+        project: &ProjectRecord,
+        worktree: &WorktreeRecord,
+        wt_path: &Path,
+        git_dir: &Path,
+        scope: &str,
+        sha: Option<&str>,
+        base: Option<&str>,
+    ) -> Result<Vec<ChangedPath>, WorktreeRouteError> {
+        let wt_path = wt_path.to_path_buf();
+        let git_dir = git_dir.to_path_buf();
         let git_dir_str = git_dir.to_string_lossy().to_string();
 
         if scope == "commit" {
@@ -2245,6 +2363,15 @@ impl WorktreeRoutes {
         wt_id: &str,
         scope: Option<&str>,
     ) -> Result<DiffStat, WorktreeRouteError> {
+        self.diffstat_in_dir(wt_id, scope, None).await
+    }
+
+    pub async fn diffstat_in_dir(
+        &self,
+        wt_id: &str,
+        scope: Option<&str>,
+        dir: Option<&str>,
+    ) -> Result<DiffStat, WorktreeRouteError> {
         let scope = scope.unwrap_or("branch");
         if scope != "branch" {
             return Err(WorktreeRouteError::Validation(
@@ -2259,6 +2386,8 @@ impl WorktreeRoutes {
             .find(|w| w.id == wt_id)
             .ok_or_else(|| WorktreeRouteError::NotFound(format!("Worktree '{wt_id}' not found")))?;
         let wt_path = self.paths.worktree_path(&project.id, wt_id);
+        let valid_dir =
+            validate_route_dir(&wt_path, dir).map_err(dir_err_to_worktree_route_error)?;
         let wt_str = wt_path.to_string_lossy().to_string();
 
         let base_sha = resolve_base_sha(
@@ -2274,9 +2403,13 @@ impl WorktreeRoutes {
             )
         })?;
 
-        let stat: GitDiffStat = get_diff_stat(&wt_str, &base_sha)
-            .await
-            .map_err(|e| WorktreeRouteError::Internal(redact_paths(&e.to_string(), &[&wt_path])))?;
+        let stat: GitDiffStat = get_diff_stat_in_dir(
+            &wt_str,
+            &base_sha,
+            (!valid_dir.is_empty()).then_some(valid_dir.as_str()),
+        )
+        .await
+        .map_err(|e| WorktreeRouteError::Internal(redact_paths(&e.to_string(), &[&wt_path])))?;
 
         Ok(DiffStat {
             insertions: stat.insertions as i64,
@@ -2291,6 +2424,18 @@ impl WorktreeRoutes {
         limit: Option<usize>,
         submodule: Option<&str>,
         base: Option<&str>,
+    ) -> Result<CommitsResult, WorktreeRouteError> {
+        self.commits_in_dir(wt_id, limit, submodule, base, None)
+            .await
+    }
+
+    pub async fn commits_in_dir(
+        &self,
+        wt_id: &str,
+        limit: Option<usize>,
+        submodule: Option<&str>,
+        base: Option<&str>,
+        dir: Option<&str>,
     ) -> Result<CommitsResult, WorktreeRouteError> {
         let limit = limit.unwrap_or(200).clamp(1, 1000);
         let project = self.find_project_for_worktree(wt_id).await?;
@@ -2311,6 +2456,8 @@ impl WorktreeRoutes {
             Ok(None) => wt_path.clone(),
             Err(msg) => return Err(WorktreeRouteError::Unprocessable(msg)),
         };
+        let valid_dir =
+            validate_route_dir(&git_dir, dir).map_err(dir_err_to_worktree_route_error)?;
         let git_dir_str = git_dir.to_string_lossy().to_string();
 
         // The merge-base with the base branch (or the default branch). Only an
@@ -2339,11 +2486,16 @@ impl WorktreeRoutes {
             wt_base
         };
 
-        let commits = list_commits(&git_dir_str, limit, base_for_filter.as_deref())
-            .await
-            .map_err(|e| {
-                WorktreeRouteError::Internal(redact_paths(&e.to_string(), &[&wt_path, &git_dir]))
-            })?;
+        let commits = list_commits_in_dir(
+            &git_dir_str,
+            limit,
+            base_for_filter.as_deref(),
+            (!valid_dir.is_empty()).then_some(valid_dir.as_str()),
+        )
+        .await
+        .map_err(|e| {
+            WorktreeRouteError::Internal(redact_paths(&e.to_string(), &[&wt_path, &git_dir]))
+        })?;
 
         let mapped = commits
             .into_iter()
@@ -2662,6 +2814,7 @@ impl WorktreeRoutes {
             worktree_id: Some(wt_id.to_string()),
             project_id: None,
             paths: paths.clone(),
+            client_id: body.client_id,
         });
 
         Ok(OpenFilesResult { paths })
@@ -2734,6 +2887,7 @@ impl WorktreeRoutes {
             worktree_id: Some(wt_id.to_string()),
             project_id: None,
             paths: paths.clone(),
+            client_id: body.client_id,
         });
 
         Ok(OpenFilesResult { paths })
@@ -3217,13 +3371,6 @@ pub async fn serialize_worktree_json_with_store(
         .unwrap_or_default()
 }
 
-fn now_iso() -> String {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default();
-    format!("{}", now.as_millis())
-}
-
 async fn get_fs_stat(mount_point: &str) -> Result<DiskDevice, WorktreeRouteError> {
     let output = Command::new("df")
         .args(["-k", "-P", mount_point])
@@ -3352,5 +3499,48 @@ pub(crate) fn apply_open_swap(files: &mut Vec<String>, rel: String, old: Option<
     }
     if !files.contains(&rel) {
         files.push(rel);
+    }
+}
+
+pub(crate) fn validate_route_dir(
+    root: &Path,
+    dir: Option<&str>,
+) -> Result<String, vst_agents::context::DirValidationError> {
+    vst_agents::context::validate_dir(root, dir.unwrap_or(""))
+}
+
+pub(crate) fn dir_err_to_worktree_route_error(
+    e: vst_agents::context::DirValidationError,
+) -> WorktreeRouteError {
+    match e {
+        vst_agents::context::DirValidationError::OutsideCheckout(_) => {
+            WorktreeRouteError::Validation("dir_outside_checkout".to_string())
+        }
+        vst_agents::context::DirValidationError::NotFound(_) => {
+            WorktreeRouteError::NotFound("dir_not_found".to_string())
+        }
+    }
+}
+
+pub(crate) fn filter_changed_paths_dir(paths: &mut Vec<ChangedPath>, dir: &str) {
+    if dir.is_empty() {
+        return;
+    }
+    let prefix = format!("{dir}/");
+    paths.retain(|p| p.path == dir || p.path.starts_with(&prefix));
+    for p in paths {
+        if let Some(stripped) = p.path.strip_prefix(&prefix) {
+            p.path = stripped.to_string();
+        }
+    }
+}
+
+pub(crate) fn join_route_file_path(dir: &str, file_path: &str) -> String {
+    if dir.is_empty() {
+        file_path.to_string()
+    } else if file_path.is_empty() {
+        dir.to_string()
+    } else {
+        format!("{dir}/{}", file_path.trim_start_matches('/'))
     }
 }

@@ -14,12 +14,11 @@ use vst_store::transcript_outline::{OutlineSummary, OutlineWindow};
 use vst_store::transcript_search::{SearchError, SearchOutcome, SearchRequest};
 use vst_store::StoreHandle;
 use vst_types::domain::{
-    Attachment, Channel, CliId, LifecycleState, Mention, NormalizedEventProvider, ProjectRecord,
-    ScheduledFailedMeta, ScheduledMessageMeta, ScheduledPhase, ScheduledSentMeta, SessionLifecycle,
-    SessionMeta, SessionRecord, WorktreeRecord,
+    Attachment, Channel, CliId, LifecycleState, Mention, NormalizedEventProvider,
+    ScheduledFailedMeta, ScheduledMessageMeta, ScheduledPhase, ScheduledSentMeta, SessionHome,
+    SessionLifecycle, SessionMeta, SessionRecord, WorktreeRecord,
 };
 use vst_types::events::{Broadcaster, ServerEvent};
-use vst_types::rest::shared::Mode;
 
 use crate::json_agent_registry::JsonAgentRegistry;
 use crate::json_agent_session::{
@@ -34,7 +33,8 @@ use crate::json_agent_session::{
 use crate::paths::Paths;
 use crate::plugin::AgentPlugin;
 use crate::prompt_builder::{
-    build_direct_prompt, build_prompt, resolve_self_name, BuildDirectPromptInput, BuildPromptInput,
+    build_direct_prompt, build_prompt, build_vibe_prompt, resolve_self_name, wants_project_icon,
+    BuildDirectPromptInput, BuildPromptInput,
 };
 use crate::registry::resolve_plugin;
 use crate::util::now_iso_8601;
@@ -77,8 +77,8 @@ fn provider_to_cli_id(p: NormalizedEventProvider) -> CliId {
 /// Resolved project + worktree + session for a JSON-channel session.
 #[derive(Clone, Debug)]
 pub struct JsonSessionContext {
-    pub project: ProjectRecord,
-    /// `None` for direct (no-worktree) sessions.
+    pub home: SessionHome,
+    /// `None` for direct (no-worktree) sessions and Vibe chats.
     pub worktree: Option<WorktreeRecord>,
     pub session: SessionRecord,
 }
@@ -99,104 +99,89 @@ pub struct ResolvedMode {
 // Find context
 // ---------------------------------------------------------------------------
 
-/// Locate a session (worktree or direct) across all projects in the store.
+/// Locate a session (worktree, direct, or Vibe chat) across all homes in the store.
 pub async fn find_json_session_context(
     store: &StoreHandle,
     session_id: &str,
 ) -> Option<JsonSessionContext> {
-    let projects = store.get_all_projects().await;
-    for project in projects {
-        for worktree in &project.worktrees {
-            if let Some(session) = worktree.sessions.iter().find(|s| s.id == session_id) {
-                return Some(JsonSessionContext {
-                    project: project.clone(),
-                    worktree: Some(worktree.clone()),
-                    session: session.clone(),
-                });
-            }
-        }
-        if let Some(session) = project.direct_sessions.iter().find(|s| s.id == session_id) {
-            return Some(JsonSessionContext {
-                project: project.clone(),
-                worktree: None,
-                session: session.clone(),
-            });
-        }
-    }
-    None
+    let (home, session) = store.find_session(session_id).await?;
+    let worktree = match &home {
+        SessionHome::Project(project) => session
+            .worktree_id
+            .as_deref()
+            .and_then(|wid| project.worktrees.iter().find(|w| w.id == wid))
+            .cloned(),
+        SessionHome::Vibe(_) => None,
+    };
+    Some(JsonSessionContext {
+        home,
+        worktree,
+        session,
+    })
 }
 
 /// Absolute per-session data dir (holds the transcript store + system prompt).
 pub fn session_data_dir_for(ctx: &JsonSessionContext) -> PathBuf {
-    let paths = Paths::default();
-    match &ctx.worktree {
-        Some(w) => paths.session_data_dir(&ctx.project.id, &w.id, &ctx.session.id),
-        None => paths.direct_session_data_dir(&ctx.project.id, &ctx.session.id),
-    }
+    Paths::default().home_session_data_dir(
+        &ctx.home.home_id(),
+        ctx.worktree.as_ref().map(|w| w.id.as_str()),
+        &ctx.session.id,
+    )
 }
 
 // ---------------------------------------------------------------------------
 // Mode resolution
 // ---------------------------------------------------------------------------
 
-const FALLBACK_CLI: NormalizedEventProvider = NormalizedEventProvider::Claude;
+use crate::agent_setup::{load_modes, resolve_agent_setup};
 
-/// Load all modes from `~/.vibe-station/modes.json`. A missing file is an
-/// empty list; any other read or parse error is returned, never hidden.
-async fn load_modes() -> Result<Vec<Mode>, String> {
-    let modes_path = Paths::default().vst_home().join("modes.json");
-    match tokio::fs::read_to_string(&modes_path).await {
-        Ok(text) => serde_json::from_str::<Vec<Mode>>(&text)
-            .map_err(|e| format!("{}: {e}", modes_path.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
-        Err(e) => Err(format!("{}: {e}", modes_path.display())),
-    }
-}
-
-/// Resolve a session's mode → cli/model/context.
+/// Resolve a session's setup (cli/model/instructions) via `resolve_agent_setup`.
 /// Missing modes fall back rather than error (mode deletion is allowed).
 async fn resolve_mode(
     session: &SessionRecord,
     registry: &JsonAgentRegistry<JsonAgentSession>,
 ) -> Result<ResolvedMode, String> {
-    let mode_id = session
-        .mode_id
-        .as_deref()
-        .ok_or_else(|| "Session has no mode; JSON chat requires an agent mode".to_string())?;
+    if session.mode_id.is_none() && session.cli.is_none() {
+        return Err("Session has no mode or cli; JSON chat requires an agent setup".to_string());
+    }
 
     let modes = load_modes()
         .await
         .map_err(|e| format!("Couldn't read modes.json: {e}"))?;
-    if let Some(mode) = modes.iter().find(|m| m.id == mode_id) {
-        return Ok(ResolvedMode {
-            cli: cli_id_to_provider(mode.cli),
-            model: mode.model.clone(),
-            mode_id: Some(mode.id.clone()),
-            mode_name: Some(mode.name.clone()),
-            context: if mode.context.is_empty() {
-                None
-            } else {
-                Some(mode.context.clone())
-            },
-            is_fallback: false,
-        });
-    }
-
     let live = registry.get(session.id.as_str());
-    let cli = live.as_ref().map_or(FALLBACK_CLI, |a| a.get_cli());
+    let live_cli = live.as_ref().map(|a| provider_to_cli_id(a.get_cli()));
+    let setup = resolve_agent_setup(session, &modes, live_cli);
+    let is_fallback = session.mode_id.is_some() && setup.mode.is_none();
+    if is_fallback {
+        eprintln!(
+            "[json-chat] mode '{}' not found for session {} — falling back to {:?}",
+            session.mode_id.as_deref().unwrap_or_default(),
+            session.id,
+            setup.cli
+        );
+    }
     let live_mode_id = live.as_ref().and_then(|a| a.get_mode_id());
     let live_mode_name = live.as_ref().and_then(|a| a.get_mode_name());
-    eprintln!(
-        "[json-chat] mode '{}' not found for session {} — falling back to {:?}",
-        mode_id, session.id, cli
-    );
+    let (mode_id, mode_name) = match &setup.mode {
+        Some(m) => (Some(m.id.clone()), Some(m.name.clone())),
+        None if session.mode_id.is_some() => (
+            live_mode_id.or_else(|| session.mode_id.clone()),
+            live_mode_name,
+        ),
+        None => (None, None),
+    };
+    let mode_model = setup
+        .mode
+        .as_ref()
+        .filter(|m| m.cli == setup.cli)
+        .and_then(|m| m.model.clone());
     Ok(ResolvedMode {
-        cli,
-        model: None,
-        mode_id: live_mode_id.or_else(|| Some(mode_id.to_string())),
-        mode_name: live_mode_name,
-        context: None,
-        is_fallback: true,
+        cli: cli_id_to_provider(setup.cli),
+        model: mode_model,
+        mode_id,
+        mode_name,
+        context: setup.instructions,
+        is_fallback,
     })
 }
 
@@ -206,25 +191,43 @@ async fn resolve_mode(
 
 /// Build the layered system prompt. Always passes `rich_chat: true` (Decision 3).
 pub(crate) fn build_system_prompt(ctx: &JsonSessionContext, mode: &ResolvedMode) -> String {
-    if let Some(worktree) = &ctx.worktree {
-        build_prompt(&BuildPromptInput {
-            project: ctx.project.clone(),
-            worktree: worktree.clone(),
-            mode_context: mode.context.clone(),
-            user_prompt: None,
-            rich_chat: true,
-            self_name: resolve_self_name(&ctx.session, Some(&worktree)),
-        })
-        .system_prompt
-    } else {
-        build_direct_prompt(&BuildDirectPromptInput {
-            project: ctx.project.clone(),
-            mode_context: mode.context.clone(),
-            user_prompt: None,
-            rich_chat: true,
-            self_name: resolve_self_name(&ctx.session, None),
-        })
-        .system_prompt
+    match &ctx.home {
+        SessionHome::Project(project) => {
+            if let Some(worktree) = &ctx.worktree {
+                build_prompt(&BuildPromptInput {
+                    project: project.clone(),
+                    worktree: worktree.clone(),
+                    dir: ctx.session.dir.clone(),
+                    mode_context: mode.context.clone(),
+                    user_prompt: None,
+                    rich_chat: true,
+                    self_name: resolve_self_name(&ctx.session, Some(worktree)),
+                    project_icon: wants_project_icon(&ctx.session, project),
+                })
+                .system_prompt
+            } else {
+                build_direct_prompt(&BuildDirectPromptInput {
+                    project: project.clone(),
+                    dir: ctx.session.dir.clone(),
+                    mode_context: mode.context.clone(),
+                    user_prompt: None,
+                    rich_chat: true,
+                    self_name: resolve_self_name(&ctx.session, None),
+                    project_icon: wants_project_icon(&ctx.session, project),
+                })
+                .system_prompt
+            }
+        }
+        SessionHome::Vibe(vibe) => {
+            build_vibe_prompt(&crate::prompt_builder::BuildVibePromptInput {
+                vibe: vibe.clone(),
+                data_vibes_root: crate::paths::Paths::default().vst_home().join("vibes"),
+                mode_context: mode.context.clone(),
+                user_prompt: None,
+                rich_chat: true,
+            })
+            .system_prompt
+        }
     }
 }
 
@@ -296,7 +299,7 @@ pub async fn resolve_json_agent(
     let agent = get_or_create_json_agent_session(
         registry,
         JsonAgentSessionOptions {
-            project: ctx.project.clone(),
+            home: ctx.home.clone(),
             worktree: ctx.worktree.clone(),
             session: ctx.session.clone(),
             plugin,
@@ -533,7 +536,7 @@ pub async fn start_json_create_turn(
                     };
                     let _ = opts
                         .store
-                        .update_session_lifecycle(&ctx.project.id, &ctx.session.id, lifecycle)
+                        .update_session_lifecycle(&ctx.session.home, &ctx.session.id, lifecycle)
                         .await;
                     opts.broadcaster.send(ServerEvent::SessionState {
                         session_id: ctx.session.id.clone(),
@@ -1100,17 +1103,20 @@ pub async fn read_session_meta(
         mode_id = mode.mode_id;
         mode_name = mode.mode_name;
     }
-    let cwd = ctx.worktree.as_ref().map_or_else(
-        || ctx.project.absolute_path.clone(),
-        |w| {
-            Paths::default()
-                .project_dir(&ctx.project.id)
-                .join("worktrees")
-                .join(&w.id)
-                .display()
-                .to_string()
-        },
-    );
+    let cwd = match &ctx.home {
+        SessionHome::Project(project) => ctx.worktree.as_ref().map_or_else(
+            || project.absolute_path.clone(),
+            |w| {
+                Paths::default()
+                    .project_dir(&project.id)
+                    .join("worktrees")
+                    .join(&w.id)
+                    .display()
+                    .to_string()
+            },
+        ),
+        SessionHome::Vibe(vibe) => vibe.folder.clone(),
+    };
     let opts = MetaOptions {
         session_id: ctx.session.id.clone(),
         cli: crate::json_agent_session::provider_str(cli),
@@ -1185,7 +1191,7 @@ mod modes_read_tests {
         SessionRecord {
             id: "s1".into(),
             worktree_id: None,
-            project_id: "p1".into(),
+            home: vst_types::HomeId::Project("p1".into()),
             is_main: true,
             sort_order: 1.0,
             r#type: SessionType::Agent,
@@ -1219,6 +1225,10 @@ mod modes_read_tests {
             last_activity_at: None,
             last_line: None,
             last_tool: None,
+            dir: String::new(),
+            cli: None,
+            last_turn_ended_at: None,
+            last_viewed_at: None,
         }
     }
 

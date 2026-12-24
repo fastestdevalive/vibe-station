@@ -951,7 +951,7 @@ fn spawn_actor(
             match mgr.create(
                 params,
                 &request.session_id.to_string(),
-                &request.session_id.to_string(),
+                &vst_types::HomeId::Project(request.session_id.to_string()),
                 None,
             ) {
                 Ok(terminal_id) => {

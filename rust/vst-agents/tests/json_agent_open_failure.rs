@@ -35,7 +35,7 @@ async fn unopenable_transcript_is_an_error_and_registers_nothing() {
     std::fs::create_dir_all(data_dir.join("messages.db")).unwrap();
 
     let opts = || JsonAgentSessionOptions {
-        project: project.clone(),
+        home: vst_types::SessionHome::Project(project.clone()),
         worktree: None,
         session: session.clone(),
         plugin: Arc::new(create_claude_plugin()),

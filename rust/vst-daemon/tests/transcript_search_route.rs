@@ -39,7 +39,7 @@ fn session_record(id: &str, channel: Option<Channel>, use_tmux: bool) -> Session
     SessionRecord {
         id: id.into(),
         worktree_id: None,
-        project_id: PID.into(),
+        home: vst_types::HomeId::Project(PID.into()),
         is_main: false,
         sort_order: 1.0,
         r#type: SessionType::Agent,
@@ -73,6 +73,10 @@ fn session_record(id: &str, channel: Option<Channel>, use_tmux: bool) -> Session
         last_activity_at: None,
         last_line: None,
         last_tool: None,
+        dir: String::new(),
+        cli: None,
+        last_turn_ended_at: None,
+        last_viewed_at: None,
     }
 }
 
@@ -91,6 +95,9 @@ fn project(sessions: Vec<SessionRecord>) -> ProjectRecord {
         next_worktree_num: None,
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     }
 }
 
@@ -162,7 +169,7 @@ async fn transcript_search_and_around_routes() {
 
     // Create live session in registry
     let live_session = Arc::new(JsonAgentSession::new(JsonAgentSessionOptions {
-        project: project(vec![live_rec.clone()]),
+        home: vst_types::SessionHome::Project(project(vec![live_rec.clone()])),
         worktree: None,
         session: live_rec,
         plugin: Arc::new(create_claude_plugin()),
@@ -178,7 +185,7 @@ async fn transcript_search_and_around_routes() {
 
     // One turn far larger than the replay byte budget.
     let long_session = Arc::new(JsonAgentSession::new(JsonAgentSessionOptions {
-        project: project(vec![long_rec.clone()]),
+        home: vst_types::SessionHome::Project(project(vec![long_rec.clone()])),
         worktree: None,
         session: long_rec,
         plugin: Arc::new(create_claude_plugin()),

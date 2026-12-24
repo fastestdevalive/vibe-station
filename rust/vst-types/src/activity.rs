@@ -23,15 +23,20 @@ pub struct ToolActivity {
 /// Fire-and-forget: implementations must be cheap, must not block and must not
 /// panic. Throttling, persistence and broadcast are the implementation's job.
 pub trait ActivitySink: Send + Sync + 'static {
-    fn record(&self, project_id: &str, session_id: &str);
+    fn record(&self, home: &crate::HomeId, session_id: &str);
 
     /// Like [`record`](Self::record), and also reports the tool call the
     /// session just made. Default: ignores the tool (terminal producers).
-    fn record_tool(&self, project_id: &str, session_id: &str, _tool: ToolActivity) {
-        self.record(project_id, session_id);
+    fn record_tool(&self, home: &crate::HomeId, session_id: &str, _tool: ToolActivity) {
+        self.record(home, session_id);
     }
 
     /// The session was deleted or exited: drop any per-session tracking.
     /// Default: no-op.
     fn forget(&self, _session_id: &str) {}
+
+    /// An agent turn just ended (settled in Rich Chat, or non-flap
+    /// `Working -> WaitingForHuman` in tmux). Bypasses the activity throttle
+    /// and stamps `lastTurnEndedAt` + `lastActivityAt`. Default: no-op.
+    fn turn_ended(&self, _home: &crate::HomeId, _session_id: &str) {}
 }

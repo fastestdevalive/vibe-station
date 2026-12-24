@@ -118,6 +118,11 @@ impl TaskRegistry {
         *self.0.probe.lock().unwrap() = p;
     }
 
+    /// Drive the registry clock from tokio's (paused) time alone.
+    pub fn ignore_wall_clock_for_test(&self) {
+        self.0.clock.ignore_wall_for_test();
+    }
+
     /// Registry clock, unix ms (SystemTime at construction + tokio time).
     #[must_use]
     pub fn now_ms(&self) -> i64 {

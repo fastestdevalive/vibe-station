@@ -11,7 +11,6 @@
 //! - `GET /projects/:projectId/file-list` (flat file listing via ripgrep/walk)
 //! - `GET /projects/:projectId/files/*` (serve file contents / images / binary detection / etag)
 
-use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
@@ -21,14 +20,13 @@ use vst_agents::home::home_dir;
 use vst_agents::json_agent_registry::JsonAgentRegistry;
 use vst_agents::json_agent_session::JsonAgentSession;
 use vst_agents::prompt_builder::{
-    build_direct_prompt, build_prompt, resolve_self_name, BuildDirectPromptInput, BuildPromptInput,
+    build_direct_prompt, build_prompt, resolve_self_name, wants_project_icon,
+    BuildDirectPromptInput, BuildPromptInput,
 };
 use vst_agents::registry::resolve_plugin;
-use vst_agents::session_runtime::{release_session_runtime, ReleaseOpts};
 use vst_git::branch_validator::validate_branch;
-use vst_git::direct_pty::PtyKill;
 use vst_git::git::{
-    detect_default_branch, is_git_available, is_git_repo, list_branches, list_commits,
+    detect_default_branch, is_git_available, is_git_repo, list_branches, list_commits_in_dir,
     list_submodules, resolve_parent_sha, rev_parse, worktree_add, worktree_remove,
 };
 use vst_git::naming::slugify_prompt;
@@ -37,8 +35,6 @@ use vst_git::prefix::{generate_project_prefix, make_unique_prefix};
 use vst_git::project_setup::run_project_setup;
 use vst_git::session_id::{generate_session_id, reserve_next_worktree_num, tmux_name_for_session};
 use vst_git::slugify::{is_safe_project_id, slugify};
-use vst_git::DirectPtyRegistry;
-use vst_proc::pty::PtyHandle;
 use vst_proc::tmux::Tmux;
 use vst_store::{StoreError, StoreHandle};
 use vst_types::artifacts::ScopeKey;
@@ -49,8 +45,10 @@ use vst_types::domain::{
 use vst_types::events::{Broadcaster, ServerEvent};
 use vst_types::rest::projects::{
     BranchesResult, CreateNewProjectBody, CreateNewProjectResult, CreateProjectBody, GitInitResult,
-    OpenFilesBody, OpenFilesResult, PatchProjectBody, PatchProjectResult, TreeEntry,
+    OpenFilesBody, OpenFilesResult, PatchProjectBody, PatchProjectResult, PostProjectIconBody,
+    TreeEntry,
 };
+use vst_types::rest::sessions::PinResult;
 use vst_types::rest::shared::Project;
 use vst_types::rest::worktrees::{
     ChangedPath, CommitLogEntry, CommitsResult, FileListResult, FileSearchResult, FileStat,
@@ -69,16 +67,21 @@ use crate::artifact_gate::{
 use crate::file_serving::{read_file_response, FileServingError};
 use crate::file_stat::{self, StatError};
 use crate::modes::{
-    find_mode, mode_icon_for, mode_not_found_message, resolve_effective_default_channel,
-    resolve_mode, resolve_mode_id,
+    load_modes, mode_icon_for, mode_not_found_message, resolve_effective_default_channel,
+    resolve_mode_id,
 };
 use crate::resolve_link::{compose_refs, ResolveLinkError};
+use crate::session_teardown::{
+    begin_spawn, detached, finish_spawn, purge_removed_rows, teardown_session, LiveSessions,
+};
+use crate::sessions::now_iso;
 use crate::sessions::{serialize_session, spawn_session, SpawnSessionOpts};
 use crate::settings::load_default_channel_overrides;
 use crate::worktrees::{
     compute_etag, is_valid_commit_sha, merge_numstat, parse_branch_name_status, parse_porcelain_z,
     run_numstat_cmd, untracked_numstat_cmd, DiffResponse, FileResponse, MAX_DIFF_BYTES,
 };
+use vst_agents::agent_setup::resolve_create_setup;
 
 /// Errors surfaced by project route handlers.
 #[derive(Debug, thiserror::Error)]
@@ -150,21 +153,14 @@ impl ProjectRouteError {
     }
 }
 
-/// Helper to wrap PtyHandle for PtyKill
-struct ProjectPtyHandleKill(PtyHandle);
-impl PtyKill for ProjectPtyHandleKill {
-    fn kill(&self) {
-        self.0.kill();
-    }
-}
-
 /// ProjectRoutes handle providing all 8 route implementations.
 #[derive(Clone)]
 pub struct ProjectRoutes {
     pub store: StoreHandle,
     pub broadcaster: Broadcaster,
     pub json_registry: Arc<JsonAgentRegistry<JsonAgentSession>>,
-    pub direct_ptys: Arc<std::sync::RwLock<HashMap<String, PtyHandle>>>,
+    /// Shared with `SessionRoutes`.
+    pub live: LiveSessions,
     pub tmux: Tmux,
     pub daemon_port: u16,
     pub file_list: Arc<FileList>,
@@ -191,13 +187,14 @@ impl ProjectRoutes {
         json_registry: Arc<JsonAgentRegistry<JsonAgentSession>>,
         tmux: Tmux,
         daemon_port: u16,
+        live: LiveSessions,
     ) -> Self {
         let file_list = Arc::new(FileList::new());
         Self {
             store,
             broadcaster,
             json_registry,
-            direct_ptys: Arc::new(std::sync::RwLock::new(HashMap::new())),
+            live,
             tmux,
             daemon_port,
             file_list: file_list.clone(),
@@ -244,33 +241,6 @@ impl ProjectRoutes {
         self
     }
 
-    fn build_direct_pty_registry(&self) -> DirectPtyRegistry {
-        let reg = DirectPtyRegistry::new();
-        for (sid, handle) in self.direct_ptys.read().unwrap().iter() {
-            reg.insert(sid.clone(), Arc::new(ProjectPtyHandleKill(handle.clone())));
-        }
-        reg
-    }
-
-    async fn release_project_session(&self, session: &SessionRecord, clear_attachments: bool) {
-        let direct_pty = self.build_direct_pty_registry();
-        let on_clear_idle: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(|_| {});
-        let on_clear_attachments: Arc<dyn Fn(&str) + Send + Sync> = Arc::new(|_| {});
-        release_session_runtime(
-            session,
-            ReleaseOpts {
-                clear_attachments,
-                ..Default::default()
-            },
-            &self.json_registry,
-            &direct_pty,
-            &self.tmux,
-            on_clear_idle,
-            on_clear_attachments,
-        )
-        .await;
-    }
-
     // ── 1. GET /projects ───────────────────────────────────────────────────
     pub async fn list_projects(&self) -> Vec<Project> {
         let mut projects = self.store.get_all_projects().await;
@@ -283,6 +253,14 @@ impl ProjectRoutes {
             }
         });
         projects.iter().map(serialize_project).collect()
+    }
+
+    // ── 1b. GET /projects/:projectId ───────────────────────────────────────
+    pub async fn get_project(&self, project_id: &str) -> Result<Project, ProjectRouteError> {
+        let project = self.store.get_project(project_id).await.ok_or_else(|| {
+            ProjectRouteError::NotFound(format!("Project '{project_id}' not found"))
+        })?;
+        Ok(serialize_project(&project))
     }
 
     // ── 2. GET /projects/:projectId/branches ──────────────────────────────
@@ -425,6 +403,7 @@ impl ProjectRoutes {
             worktree_id: None,
             project_id: Some(id_owned),
             paths: paths.clone(),
+            client_id: body.client_id,
         });
 
         Ok(OpenFilesResult { paths })
@@ -532,6 +511,7 @@ impl ProjectRoutes {
             worktree_id: None,
             project_id: Some(id_owned),
             paths: paths.clone(),
+            client_id: body.client_id,
         });
 
         Ok(OpenFilesResult { paths })
@@ -599,7 +579,7 @@ impl ProjectRoutes {
             Ok(m) => {
                 if !m.is_dir() {
                     return Err(ProjectRouteError::validation(format!(
-                        "'{dir_path_str}' is not a directory"
+                        "'{dir_path_str}' is not a folder"
                     )));
                 }
             }
@@ -617,7 +597,7 @@ impl ProjectRoutes {
         {
             return Err(ProjectRouteError::conflict(
                 format!(
-                    "This directory is already registered as project '{}'.",
+                    "This folder is already registered as project '{}'.",
                     existing.id
                 ),
                 Some(existing.id.clone()),
@@ -690,6 +670,9 @@ impl ProjectRoutes {
             next_worktree_num: Some(1),
             lsp_enabled: None,
             open_files: vec![],
+            icon: None,
+            icon_placeholder: None,
+            pinned_at: None,
         };
 
         if let Err(e) = self.store.add_project(record.clone()).await {
@@ -823,16 +806,15 @@ impl ProjectRoutes {
         // The new project's agent runs under the CLI default. Resolve + validate
         // it BEFORE any filesystem side effect, so a signed-out default refuses
         // the whole create (A3.7a, Risk 4).
-        let start_account = match body
-            .start_agent
-            .as_ref()
-            .and_then(|start| resolve_mode_id(&start.mode_id))
-            .and_then(|id| resolve_mode(&id))
-        {
-            Some(mode) => Some(
+        let start_setup = body.start_agent.as_ref().and_then(|start| {
+            let modes = load_modes();
+            resolve_create_setup(&modes, Some(&start.mode_id), None, None).ok()
+        });
+        let start_account = match &start_setup {
+            Some(setup) => Some(
                 crate::account_sessions::new_session_account(
                     self.accounts.as_ref(),
-                    mode.cli.as_str(),
+                    setup.cli.as_str(),
                     None,
                     None,
                 )
@@ -843,12 +825,10 @@ impl ProjectRoutes {
         };
 
         let start_permission_choice = if let Some(ref start_agent) = body.start_agent {
-            if let Some(mode) =
-                resolve_mode_id(&start_agent.mode_id).and_then(|id| resolve_mode(&id))
-            {
+            if let Some(ref setup) = start_setup {
                 let overrides = load_default_channel_overrides();
-                let plugin = resolve_plugin(mode.cli);
-                let channel = resolve_effective_default_channel(&overrides, mode.cli, &*plugin);
+                let plugin = resolve_plugin(setup.cli);
+                let channel = resolve_effective_default_channel(&overrides, setup.cli, &*plugin);
                 let (stored_choice, _) = crate::permission_routes::validate_new_launch_permissions(
                     &self.store,
                     caller_session_id,
@@ -883,7 +863,7 @@ impl ProjectRoutes {
         let parent_dir = expand_tilde(raw_parent);
         if !Path::new(&parent_dir).is_absolute() {
             return Err(ProjectRouteError::validation(
-                "Parent directory must be an absolute path.",
+                "Parent folder must be an absolute path.",
             ));
         }
 
@@ -892,7 +872,7 @@ impl ProjectRoutes {
 
         if project_path_buf.exists() {
             return Err(ProjectRouteError::conflict(
-                format!("Directory already exists at '{project_path}'."),
+                format!("Folder already exists at '{project_path}'."),
                 Some(project_path.clone()),
             ));
         }
@@ -920,7 +900,7 @@ impl ProjectRoutes {
 
         if let Err(e) = tokio::fs::create_dir_all(&project_path_buf).await {
             return Err(ProjectRouteError::validation(format!(
-                "Failed to create project directory: {e}"
+                "Failed to create project folder: {e}"
             )));
         }
 
@@ -949,6 +929,9 @@ impl ProjectRoutes {
             next_worktree_num: Some(1),
             lsp_enabled: None,
             open_files: vec![],
+            icon: None,
+            icon_placeholder: None,
+            pinned_at: None,
         };
 
         if let Err(e) = self.store.add_project(record.clone()).await {
@@ -1044,13 +1027,14 @@ impl ProjectRoutes {
                     // default (round-3 n4; sessions.rs's equivalent fallback is
                     // `Json`, for its own pre-existing default — neither branch
                     // is ever actually taken).
-                    let effective_channel = resolve_mode(&resolved_mode_id)
-                        .map(|m| {
+                    let effective_channel = start_setup
+                        .as_ref()
+                        .map(|s| {
                             let overrides = load_default_channel_overrides();
                             resolve_effective_default_channel(
                                 &overrides,
-                                m.cli,
-                                &*resolve_plugin(m.cli),
+                                s.cli,
+                                &*resolve_plugin(s.cli),
                             )
                         })
                         .unwrap_or(Channel::Tmux);
@@ -1083,7 +1067,7 @@ impl ProjectRoutes {
                         let main_session = SessionRecord {
                             id: main_session_id.clone(),
                             worktree_id: Some(wt_id.clone()),
-                            project_id: id.clone(),
+                            home: vst_types::HomeId::Project(id.clone()),
                             is_main: true,
                             sort_order: 0.0,
                             r#type: SessionType::Agent,
@@ -1119,6 +1103,10 @@ impl ProjectRoutes {
                             last_activity_at: None,
                             last_line: None,
                             last_tool: None,
+                            dir: String::new(),
+                            cli: start_setup.as_ref().map(|s| s.cli),
+                            last_turn_ended_at: None,
+                            last_viewed_at: None,
                         };
 
                         let worktree_record = WorktreeRecord {
@@ -1198,6 +1186,7 @@ impl ProjectRoutes {
                             session_id: main_session_id.clone(),
                             worktree_id: Some(wt_id.clone()),
                             project_id: Some(id.clone()),
+                            vibe_id: None,
                             session_type: "agent".to_string(),
                             mode: Some(resolved_mode_id.clone()),
                             snapshot: Some((&main_session_serialized).into()),
@@ -1209,7 +1198,7 @@ impl ProjectRoutes {
                         let project_for_spawn = fresh_project.clone();
                         let wt_for_spawn = worktree_record.clone();
                         let ms_for_spawn = main_session.clone();
-                        let mode_for_spawn = find_mode(&resolved_mode_id);
+                        let setup_for_spawn = start_setup.clone();
                         let prompt_for_spawn = prompt.clone();
                         tokio::spawn(async move {
                             routes
@@ -1217,7 +1206,7 @@ impl ProjectRoutes {
                                     project_for_spawn,
                                     wt_for_spawn,
                                     ms_for_spawn,
-                                    mode_for_spawn,
+                                    setup_for_spawn,
                                     prompt_for_spawn,
                                 )
                                 .await;
@@ -1234,13 +1223,14 @@ impl ProjectRoutes {
                 // mode.cli (override-aware) instead of hardcoded Tmux.
                 // `None` (round-3 n4) is unreachable — see the worktree-arm
                 // comment above for why `Tmux` is the fallback here.
-                let effective_channel = resolve_mode(&resolved_mode_id)
-                    .map(|m| {
+                let effective_channel = start_setup
+                    .as_ref()
+                    .map(|s| {
                         let overrides = load_default_channel_overrides();
                         resolve_effective_default_channel(
                             &overrides,
-                            m.cli,
-                            &*resolve_plugin(m.cli),
+                            s.cli,
+                            &*resolve_plugin(s.cli),
                         )
                     })
                     .unwrap_or(Channel::Tmux);
@@ -1268,7 +1258,7 @@ impl ProjectRoutes {
                 let session_record = SessionRecord {
                     id: session_id.clone(),
                     worktree_id: None,
-                    project_id: id.clone(),
+                    home: vst_types::HomeId::Project(id.clone()),
                     is_main: false,
                     sort_order: ms_now() as f64,
                     r#type: SessionType::Agent,
@@ -1304,6 +1294,10 @@ impl ProjectRoutes {
                     last_activity_at: None,
                     last_line: None,
                     last_tool: None,
+                    dir: String::new(),
+                    cli: start_setup.as_ref().map(|s| s.cli),
+                    last_turn_ended_at: None,
+                    last_viewed_at: None,
                 };
 
                 let sess_clone = session_record.clone();
@@ -1328,6 +1322,7 @@ impl ProjectRoutes {
                 self.broadcaster.send(ServerEvent::SessionCreated {
                     session_id: session_id.clone(),
                     project_id: Some(id.clone()),
+                    vibe_id: None,
                     worktree_id: None,
                     session_type: "agent".to_string(),
                     mode: Some(resolved_mode_id.clone()),
@@ -1339,14 +1334,14 @@ impl ProjectRoutes {
                 let routes = self.clone();
                 let project_for_spawn = fresh_project.clone();
                 let ms_for_spawn = session_record.clone();
-                let mode_for_spawn = find_mode(&resolved_mode_id);
+                let setup_for_spawn = start_setup.clone();
                 let prompt_for_spawn = prompt.clone();
                 tokio::spawn(async move {
                     routes
                         .run_direct_agent_spawn(
                             project_for_spawn,
                             ms_for_spawn,
-                            mode_for_spawn,
+                            setup_for_spawn,
                             prompt_for_spawn,
                         )
                         .await;
@@ -1368,21 +1363,27 @@ impl ProjectRoutes {
         &self,
         fresh_project: ProjectRecord,
         worktree_record: WorktreeRecord,
-        mut main_session: SessionRecord,
-        mode: Option<vst_types::rest::shared::Mode>,
+        main_session: SessionRecord,
+        setup: Option<vst_agents::agent_setup::ResolvedCreateSetup>,
         prompt: Option<String>,
     ) {
-        let Some(mode) = mode else {
+        let Some(_lock) = begin_spawn(&self.store, &self.live, &self.tmux, &main_session).await
+        else {
             return;
         };
-        let plugin = resolve_plugin(mode.cli);
+        let Some(setup) = setup else {
+            return;
+        };
+        let plugin = resolve_plugin(setup.cli);
         let built_prompt = build_prompt(&BuildPromptInput {
             project: fresh_project.clone(),
             worktree: worktree_record.clone(),
-            mode_context: Some(mode.context.clone()),
+            dir: main_session.dir.clone(),
+            mode_context: setup.instructions.clone(),
             user_prompt: prompt,
             rich_chat: false,
             self_name: resolve_self_name(&main_session, Some(&worktree_record)),
+            project_icon: wants_project_icon(&main_session, &fresh_project),
         });
 
         let channel = main_session.channel.unwrap_or(if main_session.use_tmux {
@@ -1399,7 +1400,6 @@ impl ProjectRoutes {
         )
         .await;
 
-        let direct_ptys_map = std::sync::RwLock::new(HashMap::new());
         let spawn_result = match permission {
             Ok(permission) => {
                 let spawn_opts = SpawnSessionOpts {
@@ -1410,106 +1410,61 @@ impl ProjectRoutes {
                     daemon_port: self.daemon_port,
                     system_prompt: built_prompt.system_prompt,
                     task_prompt: built_prompt.task_prompt,
-                    model: mode.model,
+                    model: setup.model,
                     tmux: &self.tmux,
-                    direct_ptys: &direct_ptys_map,
+                    live: &self.live,
                     accounts: self
                         .accounts
                         .as_ref()
                         .map(|a| a as &dyn vst_types::AccountPort),
                     permission,
                 };
-                spawn_session(&spawn_opts).await.map(|c| (c, permission))
+                let spawned = spawn_session(&spawn_opts).await;
+                if spawned.is_ok() {
+                    let _ = self
+                        .store
+                        .set_launched_permission_level(&main_session.id, permission)
+                        .await;
+                }
+                spawned
             }
             Err(e) => Err(e),
         };
 
-        match spawn_result {
-            Ok((captured_chat_id, launched_perm)) => {
-                let _ = self
-                    .store
-                    .set_launched_permission_level(&main_session.id, launched_perm)
-                    .await;
-                if main_session.agent_chat_id.is_none() {
-                    main_session.agent_chat_id = captured_chat_id;
-                }
-                main_session.lifecycle = SessionLifecycle {
-                    state: LifecycleState::Working,
-                    reason: None,
-                    last_transition_at: now_iso(),
-                };
-                let ms_clone = main_session.clone();
-                let wt_id = worktree_record.id.clone();
-                let _ = self
-                    .store
-                    .mutate_project(&fresh_project.id, move |p| {
-                        for w in &mut p.worktrees {
-                            if w.id == wt_id {
-                                for s in &mut w.sessions {
-                                    if s.id == ms_clone.id {
-                                        s.overwrite_preserving_explicit_name(ms_clone.clone());
-                                    }
-                                }
-                            }
-                        }
-                        Ok(p.clone())
-                    })
-                    .await;
-                self.broadcaster.send(ServerEvent::SessionState {
-                    session_id: main_session.id,
-                    state: LifecycleState::Working,
-                    reason: None,
-                });
-            }
-            Err(e) => {
-                main_session.lifecycle = SessionLifecycle {
-                    state: LifecycleState::Exited,
-                    reason: Some(e.clone()),
-                    last_transition_at: now_iso(),
-                };
-                let ms_clone = main_session.clone();
-                let wt_id = worktree_record.id.clone();
-                let _ = self
-                    .store
-                    .mutate_project(&fresh_project.id, move |p| {
-                        for w in &mut p.worktrees {
-                            if w.id == wt_id {
-                                for s in &mut w.sessions {
-                                    if s.id == ms_clone.id {
-                                        s.overwrite_preserving_explicit_name(ms_clone.clone());
-                                    }
-                                }
-                            }
-                        }
-                        Ok(p.clone())
-                    })
-                    .await;
-                self.broadcaster.send(ServerEvent::SessionState {
-                    session_id: main_session.id,
-                    state: LifecycleState::Exited,
-                    reason: Some(e),
-                });
-            }
-        }
+        finish_spawn(
+            &self.store,
+            &self.broadcaster,
+            &self.live,
+            &self.tmux,
+            &main_session,
+            spawn_result,
+        )
+        .await;
     }
 
     async fn run_direct_agent_spawn(
         &self,
         fresh_project: ProjectRecord,
-        mut session_record: SessionRecord,
-        mode: Option<vst_types::rest::shared::Mode>,
+        session_record: SessionRecord,
+        setup: Option<vst_agents::agent_setup::ResolvedCreateSetup>,
         prompt: Option<String>,
     ) {
-        let Some(mode) = mode else {
+        let Some(_lock) = begin_spawn(&self.store, &self.live, &self.tmux, &session_record).await
+        else {
             return;
         };
-        let plugin = resolve_plugin(mode.cli);
+        let Some(setup) = setup else {
+            return;
+        };
+        let plugin = resolve_plugin(setup.cli);
         let built_prompt = build_direct_prompt(&BuildDirectPromptInput {
             project: fresh_project.clone(),
-            mode_context: Some(mode.context.clone()),
+            dir: session_record.dir.clone(),
+            mode_context: setup.instructions.clone(),
             user_prompt: prompt,
             rich_chat: false,
             self_name: resolve_self_name(&session_record, None),
+            project_icon: wants_project_icon(&session_record, &fresh_project),
         });
 
         let channel = session_record
@@ -1528,7 +1483,6 @@ impl ProjectRoutes {
         )
         .await;
 
-        let direct_ptys_map = std::sync::RwLock::new(HashMap::new());
         let spawn_result = match permission {
             Ok(permission) => {
                 let spawn_opts = SpawnSessionOpts {
@@ -1539,77 +1493,36 @@ impl ProjectRoutes {
                     daemon_port: self.daemon_port,
                     system_prompt: built_prompt.system_prompt,
                     task_prompt: built_prompt.task_prompt,
-                    model: mode.model,
+                    model: setup.model,
                     tmux: &self.tmux,
-                    direct_ptys: &direct_ptys_map,
+                    live: &self.live,
                     accounts: self
                         .accounts
                         .as_ref()
                         .map(|a| a as &dyn vst_types::AccountPort),
                     permission,
                 };
-                spawn_session(&spawn_opts).await.map(|c| (c, permission))
+                let spawned = spawn_session(&spawn_opts).await;
+                if spawned.is_ok() {
+                    let _ = self
+                        .store
+                        .set_launched_permission_level(&session_record.id, permission)
+                        .await;
+                }
+                spawned
             }
             Err(e) => Err(e),
         };
 
-        match spawn_result {
-            Ok((captured_chat_id, launched_perm)) => {
-                let _ = self
-                    .store
-                    .set_launched_permission_level(&session_record.id, launched_perm)
-                    .await;
-                if session_record.agent_chat_id.is_none() {
-                    session_record.agent_chat_id = captured_chat_id;
-                }
-                session_record.lifecycle = SessionLifecycle {
-                    state: LifecycleState::Working,
-                    reason: None,
-                    last_transition_at: now_iso(),
-                };
-                let s_clone = session_record.clone();
-                let _ = self
-                    .store
-                    .mutate_project(&fresh_project.id, move |p| {
-                        for s in &mut p.direct_sessions {
-                            if s.id == s_clone.id {
-                                s.overwrite_preserving_explicit_name(s_clone.clone());
-                            }
-                        }
-                        Ok(p.clone())
-                    })
-                    .await;
-                self.broadcaster.send(ServerEvent::SessionState {
-                    session_id: session_record.id,
-                    state: LifecycleState::Working,
-                    reason: None,
-                });
-            }
-            Err(e) => {
-                session_record.lifecycle = SessionLifecycle {
-                    state: LifecycleState::Exited,
-                    reason: Some(e.clone()),
-                    last_transition_at: now_iso(),
-                };
-                let s_clone = session_record.clone();
-                let _ = self
-                    .store
-                    .mutate_project(&fresh_project.id, move |p| {
-                        for s in &mut p.direct_sessions {
-                            if s.id == s_clone.id {
-                                s.overwrite_preserving_explicit_name(s_clone.clone());
-                            }
-                        }
-                        Ok(p.clone())
-                    })
-                    .await;
-                self.broadcaster.send(ServerEvent::SessionState {
-                    session_id: session_record.id,
-                    state: LifecycleState::Exited,
-                    reason: Some(e),
-                });
-            }
-        }
+        finish_spawn(
+            &self.store,
+            &self.broadcaster,
+            &self.live,
+            &self.tmux,
+            &session_record,
+            spawn_result,
+        )
+        .await;
     }
 
     // ── 5. PATCH /projects/:id ────────────────────────────────────────────
@@ -1624,20 +1537,45 @@ impl ProjectRoutes {
             .await
             .ok_or_else(|| ProjectRouteError::NotFound(format!("Project '{id}' not found")))?;
 
-        let current_hidden = current.hidden.unwrap_or(false);
-        if current_hidden == body.hidden {
+        let validated_icon: Option<Option<String>> = match body.icon {
+            None => None,
+            Some(None) => Some(None),
+            Some(Some(raw)) => Some(Some(
+                crate::project_icon::validate_icon_path(&current.absolute_path, &raw, true).await?,
+            )),
+        };
+        let validated_placeholder: Option<Option<String>> = match body.icon_placeholder {
+            None => None,
+            Some(None) => Some(None),
+            Some(Some(key)) => Some(Some(crate::project_icon::validate_placeholder(&key)?)),
+        };
+
+        let next_hidden = body.hidden.map(|h| if h { Some(true) } else { None });
+        let unchanged = next_hidden.as_ref().map_or(true, |h| *h == current.hidden)
+            && validated_icon.as_ref().map_or(true, |i| *i == current.icon)
+            && validated_placeholder
+                .as_ref()
+                .map_or(true, |p| *p == current.icon_placeholder);
+        if unchanged {
             return Ok(PatchProjectResult {
                 ok: true,
                 project: serialize_project(&current),
             });
         }
 
-        let hidden_val = body.hidden;
         let id_clone = id.to_string();
         let updated = self
             .store
             .mutate_project(&id_clone, move |p| {
-                p.hidden = if hidden_val { Some(true) } else { None };
+                if let Some(h) = next_hidden {
+                    p.hidden = h;
+                }
+                if let Some(icon) = validated_icon {
+                    p.icon = icon;
+                }
+                if let Some(ph) = validated_placeholder {
+                    p.icon_placeholder = ph;
+                }
                 Ok(p.clone())
             })
             .await
@@ -1661,6 +1599,90 @@ impl ProjectRoutes {
             ok: true,
             project: api_project,
         })
+    }
+
+    // ── 5a. POST /projects/:id/icon ──────────────────────────────────────
+    pub async fn post_project_icon(
+        &self,
+        id: &str,
+        body: PostProjectIconBody,
+    ) -> Result<PatchProjectResult, ProjectRouteError> {
+        let current = self
+            .store
+            .get_project(id)
+            .await
+            .ok_or_else(|| ProjectRouteError::NotFound(format!("Project '{id}' not found")))?;
+
+        enum IconChoice {
+            File(String),
+            Placeholder(String),
+        }
+
+        let choice = match (body.path.as_deref(), body.placeholder.as_deref()) {
+            (Some(p), None) => IconChoice::File(
+                crate::project_icon::validate_icon_path(&current.absolute_path, p, false).await?,
+            ),
+            (None, Some(k)) => {
+                IconChoice::Placeholder(crate::project_icon::validate_placeholder(k)?)
+            }
+            _ => return Err(ProjectRouteError::Validation("icon_invalid".into())),
+        };
+
+        let if_unset = body.if_unset;
+        let updated = self
+            .store
+            .mutate_project(id, move |p| {
+                if if_unset && (p.icon.is_some() || p.icon_placeholder.is_some()) {
+                    return Err(StoreError::Mutation("icon_already_set".into()));
+                }
+                match choice {
+                    IconChoice::File(uri) => p.icon = Some(uri),
+                    IconChoice::Placeholder(key) => p.icon_placeholder = Some(key),
+                }
+                Ok(p.clone())
+            })
+            .await
+            .map_err(|e| match e {
+                StoreError::NotFound(_) => {
+                    ProjectRouteError::NotFound(format!("Project '{id}' not found"))
+                }
+                StoreError::Mutation(m) if m == "icon_already_set" => ProjectRouteError::Conflict {
+                    message: "icon_already_set".into(),
+                    conflict_with: None,
+                },
+                other => ProjectRouteError::Internal(other.to_string()),
+            })?;
+
+        let api_project = serialize_project(&updated);
+        if let Ok(val) = serde_json::to_value(&api_project) {
+            if let Some(map) = val.as_object() {
+                self.broadcaster.send(ServerEvent::ProjectUpdated {
+                    project: map.clone(),
+                });
+            }
+        }
+
+        Ok(PatchProjectResult {
+            ok: true,
+            project: api_project,
+        })
+    }
+
+    // ── 5a2. GET /projects/:id/icon ───────────────────────────────────────
+    pub async fn get_project_icon(
+        &self,
+        id: &str,
+    ) -> Result<(Vec<u8>, &'static str), ProjectRouteError> {
+        let current = self
+            .store
+            .get_project(id)
+            .await
+            .ok_or_else(|| ProjectRouteError::NotFound(format!("Project '{id}' not found")))?;
+        let icon = current
+            .icon
+            .as_deref()
+            .ok_or_else(|| ProjectRouteError::NotFound("Project has no icon".into()))?;
+        crate::project_icon::read_project_icon(&current.absolute_path, icon).await
     }
 
     // ── 5b. PATCH /projects/:id/lsp-enabled ───────────────────────────────
@@ -1714,33 +1736,83 @@ impl ProjectRoutes {
         })
     }
 
-    // ── 6. DELETE /projects/:id ───────────────────────────────────────────
-    pub async fn delete_project(&self, id: &str) -> Result<(), ProjectRouteError> {
-        let project = self
+    // ── 5c. PATCH /projects/:id/pin ───────────────────────────────────────
+    pub async fn pin_project(
+        &self,
+        id: &str,
+        pinned: bool,
+    ) -> Result<PinResult, ProjectRouteError> {
+        let current = self
             .store
             .get_project(id)
             .await
             .ok_or_else(|| ProjectRouteError::NotFound(format!("Project '{id}' not found")))?;
 
-        for session in &project.direct_sessions {
-            if let Some(td) = &self.terminal_delivery {
-                td.on_session_removed(&session.id).await;
-            }
-            self.release_project_session(session, true).await;
+        if current.pinned_at.is_some() == pinned {
+            return Ok(PinResult {
+                ok: true,
+                pinned_at: current.pinned_at,
+            });
         }
 
-        for wt in &project.worktrees {
-            for session in &wt.sessions {
-                // Terminal deliveries: stop the jobs and report `Gone` before the
-                // rows are purged below.
-                if let Some(td) = &self.terminal_delivery {
-                    td.on_session_removed(&session.id).await;
+        let pinned_at = if pinned {
+            Some(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+        } else {
+            None
+        };
+        let pinned_at_in = pinned_at.clone();
+        let updated = self
+            .store
+            .mutate_project(id, move |p| {
+                p.pinned_at = pinned_at_in;
+                Ok(p.clone())
+            })
+            .await
+            .map_err(|e| match e {
+                StoreError::NotFound(_) => {
+                    ProjectRouteError::NotFound(format!("Project '{id}' not found"))
                 }
-                self.release_project_session(session, true).await;
-            }
-            let wt_path = self.paths.worktree_path(id, &wt.id);
-            let _ = worktree_remove(&project.absolute_path, &wt_path.to_string_lossy()).await;
+                other => ProjectRouteError::Internal(other.to_string()),
+            })?;
+
+        let pin_key = format!("project:{id}");
+        if pinned {
+            crate::ordered_lists::pin_to_top(&self.store, &self.broadcaster, &pin_key).await;
+        } else {
+            crate::ordered_lists::unpin_remove(&self.store, &self.broadcaster, &pin_key).await;
         }
+
+        let api_project = serialize_project(&updated);
+        if let Ok(val) = serde_json::to_value(&api_project) {
+            if let Some(map) = val.as_object() {
+                self.broadcaster.send(ServerEvent::ProjectUpdated {
+                    project: map.clone(),
+                });
+            }
+        }
+
+        Ok(PinResult {
+            ok: true,
+            pinned_at: updated.pinned_at,
+        })
+    }
+
+    // ── 6. DELETE /projects/:id ───────────────────────────────────────────
+    pub async fn delete_project(&self, id: &str) -> Result<(), ProjectRouteError> {
+        let (routes, id) = (self.clone(), id.to_string());
+        detached(
+            async move { routes.delete_project_inner(&id).await },
+            ProjectRouteError::Internal,
+        )
+        .await
+    }
+
+    async fn delete_project_inner(&self, id: &str) -> Result<(), ProjectRouteError> {
+        let project = self
+            .store
+            .get_project(id)
+            .await
+            .ok_or_else(|| ProjectRouteError::NotFound(format!("Project '{id}' not found")))?;
 
         let data_dir = self.paths.project_dir(id);
         if !is_safe_project_id(id) {
@@ -1752,45 +1824,70 @@ impl ProjectRoutes {
         assert_safe_to_delete(&data_dir, self.paths.vst_home(), &project.absolute_path)
             .map_err(ProjectRouteError::Internal)?;
 
-        if let Err(e) = self.store.delete_project(id).await {
-            return Err(ProjectRouteError::Internal(format!(
-                "Failed to delete project: {e}"
-            )));
+        // Rows first: what is torn down is exactly what was removed (it may have
+        // changed since the snapshot), and nothing can add a session afterwards.
+        let project =
+            self.store.delete_project(id).await.map_err(|e| {
+                ProjectRouteError::Internal(format!("Failed to delete project: {e}"))
+            })?;
+
+        let all_sessions = project
+            .direct_sessions
+            .iter()
+            .chain(project.worktrees.iter().flat_map(|w| &w.sessions));
+        for session in all_sessions {
+            teardown_session(
+                session,
+                &self.json_registry,
+                &self.live,
+                &self.tmux,
+                self.terminal_delivery.as_ref(),
+            )
+            .await;
+        }
+
+        for wt in &project.worktrees {
+            let wt_path = self.paths.worktree_path(id, &wt.id);
+            let _ = worktree_remove(&project.absolute_path, &wt_path.to_string_lossy()).await;
         }
 
         let _ = tokio::fs::remove_dir_all(&data_dir).await;
-        // No FK to cascade: drop the scheduled messages of the project's sessions.
-        // Rich Chat rows that still hold review comments put them back first.
-        // A failed restore keeps the rows: their snapshot is the only copy, and
-        // the boot orphan sweep restores it first.
-        let restored = match self.json_registry.review_port() {
-            Some(port) => port.restore_orphaned_snapshots().await,
-            None => true,
-        };
-        if restored {
-            let _ = self
-                .store
-                .purge_scheduled_messages_for_missing_sessions()
-                .await;
-        }
-        // Same for the artifact rows of the project and its worktrees (no FK).
+        // The project's and its worktrees' rows that have no FK to cascade.
         let mut scopes = vec![ScopeKey::project(id)];
         scopes.extend(project.worktrees.iter().map(|w| ScopeKey::worktree(&w.id)));
-        for scope in &scopes {
-            match &self.artifacts {
-                Some(a) => {
-                    let _ = a.purge_scope(scope).await;
-                }
-                None => {
-                    let _ = self.store.purge_scope(scope).await;
-                }
-            }
-        }
+        purge_removed_rows(
+            &self.store,
+            &self.json_registry,
+            self.artifacts.as_ref(),
+            &scopes,
+        )
+        .await;
 
         // Free the file-search indexes of the project and all its worktrees.
+        let wt_ids: Vec<String> = project.worktrees.iter().map(|w| w.id.clone()).collect();
         self.file_search
-            .evict_project_tree(id, project.worktrees.iter().map(|w| w.id.clone()).collect())
+            .evict_project_tree(id, wt_ids.clone())
             .await;
+
+        let mut deleted_session_ids: Vec<String> = project
+            .direct_sessions
+            .iter()
+            .map(|s| s.id.clone())
+            .collect();
+        for wt in &project.worktrees {
+            deleted_session_ids.extend(wt.sessions.iter().map(|s| s.id.clone()));
+        }
+
+        crate::cleanup::purge_after_delete(
+            &self.store,
+            &self.broadcaster,
+            crate::cleanup::DeleteTarget::Project {
+                project_id: id,
+                worktree_ids: &wt_ids,
+                session_ids: &deleted_session_ids,
+            },
+        )
+        .await;
 
         for session in &project.direct_sessions {
             self.broadcaster.send(ServerEvent::SessionDeleted {
@@ -1821,11 +1918,26 @@ impl ProjectRoutes {
         sub_path: Option<&str>,
         show_hidden: Option<bool>,
     ) -> Result<Vec<TreeEntry>, ProjectRouteError> {
+        self.tree_in_dir(project_id, sub_path, show_hidden, None)
+            .await
+    }
+
+    pub async fn tree_in_dir(
+        &self,
+        project_id: &str,
+        sub_path: Option<&str>,
+        show_hidden: Option<bool>,
+        dir: Option<&str>,
+    ) -> Result<Vec<TreeEntry>, ProjectRouteError> {
         let project = self.store.get_project(project_id).await.ok_or_else(|| {
             ProjectRouteError::NotFound(format!("Project '{project_id}' not found"))
         })?;
 
-        let root = Path::new(&project.absolute_path);
+        let scope_root = Path::new(&project.absolute_path);
+        let valid_dir = crate::worktrees::validate_route_dir(scope_root, dir)
+            .map_err(dir_err_to_project_route_error)?;
+        let root_buf = vst_agents::context::join_scope_dir(scope_root, &valid_dir);
+        let root = root_buf.as_path();
         let sub = sub_path.unwrap_or("");
         let target_path = resolve_inside_dir(root, sub)?;
         confine_only(root, &target_path)
@@ -1841,14 +1953,23 @@ impl ProjectRoutes {
 
     // ── 8. GET /projects/:projectId/file-list ─────────────────────────────
     pub async fn file_list(&self, project_id: &str) -> Result<FileListResult, ProjectRouteError> {
+        self.file_list_in_dir(project_id, None).await
+    }
+
+    pub async fn file_list_in_dir(
+        &self,
+        project_id: &str,
+        dir: Option<&str>,
+    ) -> Result<FileListResult, ProjectRouteError> {
         let project = self.store.get_project(project_id).await.ok_or_else(|| {
             ProjectRouteError::NotFound(format!("Project '{project_id}' not found"))
         })?;
 
-        let res = self
-            .file_list
-            .list_files(PathBuf::from(&project.absolute_path))
-            .await;
+        let scope_root = Path::new(&project.absolute_path);
+        let valid_dir = crate::worktrees::validate_route_dir(scope_root, dir)
+            .map_err(dir_err_to_project_route_error)?;
+        let root = vst_agents::context::join_scope_dir(scope_root, &valid_dir);
+        let res = self.file_list.list_files(root).await;
         Ok(FileListResult {
             files: res.files,
             truncated: res.truncated,
@@ -1863,20 +1984,37 @@ impl ProjectRoutes {
         q: &str,
         limit: Option<usize>,
     ) -> Result<FileSearchResult, ProjectRouteError> {
+        self.file_search_in_dir(project_id, q, limit, None).await
+    }
+
+    pub async fn file_search_in_dir(
+        &self,
+        project_id: &str,
+        q: &str,
+        limit: Option<usize>,
+        dir: Option<&str>,
+    ) -> Result<FileSearchResult, ProjectRouteError> {
         let project = self.store.get_project(project_id).await.ok_or_else(|| {
             ProjectRouteError::NotFound(format!("Project '{project_id}' not found"))
         })?;
-        let root = PathBuf::from(&project.absolute_path);
-        if !tokio::fs::metadata(&root)
+        let scope_root = PathBuf::from(&project.absolute_path);
+        if !tokio::fs::metadata(&scope_root)
             .await
             .map(|m| m.is_dir())
             .unwrap_or(false)
         {
             return Err(ProjectRouteError::NotFound(format!(
-                "Project directory not found: {project_id}"
+                "Project folder not found: {project_id}"
             )));
         }
-        let key = index_key(WatchScope::Project, project_id);
+        let valid_dir = crate::worktrees::validate_route_dir(&scope_root, dir)
+            .map_err(dir_err_to_project_route_error)?;
+        let root = vst_agents::context::join_scope_dir(&scope_root, &valid_dir);
+        let mut key = index_key(WatchScope::Project, project_id);
+        if !valid_dir.is_empty() {
+            key.push(':');
+            key.push_str(&valid_dir);
+        }
         let limit = limit.unwrap_or(50);
         Ok(self.file_search.search(&key, &root, q, limit).await)
     }
@@ -1896,6 +2034,22 @@ impl ProjectRoutes {
         glob: Option<&str>,
         limit: Option<usize>,
     ) -> Result<SearchResult, ProjectRouteError> {
+        self.search_in_dir(project_id, q, re, case, word, glob, limit, None)
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn search_in_dir(
+        &self,
+        project_id: &str,
+        q: &str,
+        re: bool,
+        case: bool,
+        word: bool,
+        glob: Option<&str>,
+        limit: Option<usize>,
+        dir: Option<&str>,
+    ) -> Result<SearchResult, ProjectRouteError> {
         if q.is_empty() {
             return Err(ProjectRouteError::Validation("q is required".into()));
         }
@@ -1904,7 +2058,10 @@ impl ProjectRoutes {
             ProjectRouteError::NotFound(format!("Project '{project_id}' not found"))
         })?;
 
-        let root = PathBuf::from(&project.absolute_path);
+        let scope_root = PathBuf::from(&project.absolute_path);
+        let valid_dir = crate::worktrees::validate_route_dir(&scope_root, dir)
+            .map_err(dir_err_to_project_route_error)?;
+        let root = vst_agents::context::join_scope_dir(&scope_root, &valid_dir);
         let limit = limit.unwrap_or(2000);
 
         let raw_matches =
@@ -2010,6 +2167,18 @@ impl ProjectRoutes {
         sha: Option<&str>,
         submodule: Option<&str>,
     ) -> Result<Vec<ChangedPath>, ProjectRouteError> {
+        self.changed_paths_in_dir(project_id, scope, sha, submodule, None)
+            .await
+    }
+
+    pub async fn changed_paths_in_dir(
+        &self,
+        project_id: &str,
+        scope: Option<&str>,
+        sha: Option<&str>,
+        submodule: Option<&str>,
+        dir: Option<&str>,
+    ) -> Result<Vec<ChangedPath>, ProjectRouteError> {
         let project = self.store.get_project(project_id).await.ok_or_else(|| {
             ProjectRouteError::NotFound(format!("Project '{project_id}' not found"))
         })?;
@@ -2044,6 +2213,23 @@ impl ProjectRoutes {
                 Err(msg) => return Err(ProjectRouteError::unprocessable(msg, None)),
             };
         }
+        let valid_dir = crate::worktrees::validate_route_dir(&root, dir)
+            .map_err(dir_err_to_project_route_error)?;
+        let mut out = self
+            .changed_paths_unfiltered(&root, is_submodule, scope, sha)
+            .await?;
+        crate::worktrees::filter_changed_paths_dir(&mut out, &valid_dir);
+        Ok(out)
+    }
+
+    async fn changed_paths_unfiltered(
+        &self,
+        root: &Path,
+        is_submodule: bool,
+        scope: &str,
+        sha: Option<&str>,
+    ) -> Result<Vec<ChangedPath>, ProjectRouteError> {
+        let root = root.to_path_buf();
 
         // A project can sit in a SUBDIRECTORY of a git repo, not just at its
         // root. `git status`/`git diff` report paths relative to the REPO ROOT
@@ -2212,6 +2398,19 @@ impl ProjectRoutes {
         sha: Option<&str>,
         submodule: Option<&str>,
     ) -> Result<DiffResponse, ProjectRouteError> {
+        self.diff_in_dir(project_id, file_path, scope, sha, submodule, None)
+            .await
+    }
+
+    pub async fn diff_in_dir(
+        &self,
+        project_id: &str,
+        file_path: &str,
+        scope: Option<&str>,
+        sha: Option<&str>,
+        submodule: Option<&str>,
+        dir: Option<&str>,
+    ) -> Result<DiffResponse, ProjectRouteError> {
         let project = self.store.get_project(project_id).await.ok_or_else(|| {
             ProjectRouteError::NotFound(format!("Project '{project_id}' not found"))
         })?;
@@ -2247,6 +2446,10 @@ impl ProjectRoutes {
                 Err(msg) => return Err(ProjectRouteError::unprocessable(msg, None)),
             };
         }
+        let valid_dir = crate::worktrees::validate_route_dir(&root, dir)
+            .map_err(dir_err_to_project_route_error)?;
+        let effective_file_path = crate::worktrees::join_route_file_path(&valid_dir, file_path);
+        let file_path = effective_file_path.as_str();
 
         let mut cmd = Command::new("git");
         cmd.arg("-c")
@@ -2331,6 +2534,17 @@ impl ProjectRoutes {
         limit: Option<usize>,
         submodule: Option<&str>,
     ) -> Result<CommitsResult, ProjectRouteError> {
+        self.commits_in_dir(project_id, limit, submodule, None)
+            .await
+    }
+
+    pub async fn commits_in_dir(
+        &self,
+        project_id: &str,
+        limit: Option<usize>,
+        submodule: Option<&str>,
+        dir: Option<&str>,
+    ) -> Result<CommitsResult, ProjectRouteError> {
         let project = self.store.get_project(project_id).await.ok_or_else(|| {
             ProjectRouteError::NotFound(format!("Project '{project_id}' not found"))
         })?;
@@ -2354,10 +2568,17 @@ impl ProjectRoutes {
                 Err(msg) => return Err(ProjectRouteError::unprocessable(msg, None)),
             };
         }
+        let valid_dir = crate::worktrees::validate_route_dir(&root, dir)
+            .map_err(dir_err_to_project_route_error)?;
         let root_str = root.to_string_lossy().to_string();
-        let commits = list_commits(&root_str, limit, None)
-            .await
-            .map_err(|e| ProjectRouteError::Internal(e.to_string()))?;
+        let commits = list_commits_in_dir(
+            &root_str,
+            limit,
+            None,
+            (!valid_dir.is_empty()).then_some(valid_dir.as_str()),
+        )
+        .await
+        .map_err(|e| ProjectRouteError::Internal(e.to_string()))?;
 
         let mapped = commits
             .into_iter()
@@ -2404,6 +2625,17 @@ impl ProjectRoutes {
     }
 }
 
+fn dir_err_to_project_route_error(e: vst_agents::context::DirValidationError) -> ProjectRouteError {
+    match e {
+        vst_agents::context::DirValidationError::OutsideCheckout(_) => {
+            ProjectRouteError::Validation("dir_outside_checkout".to_string())
+        }
+        vst_agents::context::DirValidationError::NotFound(_) => {
+            ProjectRouteError::NotFound("dir_not_found".to_string())
+        }
+    }
+}
+
 /// Map internal ProjectRecord to API shape consumed by the web UI.
 pub fn serialize_project(p: &ProjectRecord) -> Project {
     Project {
@@ -2417,6 +2649,9 @@ pub fn serialize_project(p: &ProjectRecord) -> Project {
         hidden: p.hidden.unwrap_or(false),
         lsp_enabled: p.lsp_enabled.unwrap_or(false),
         warning: None,
+        icon: p.icon.clone(),
+        icon_placeholder: p.icon_placeholder.clone(),
+        pinned_at: p.pinned_at.clone(),
     }
 }
 
@@ -2580,10 +2815,6 @@ fn normalize_path(p: &Path) -> PathBuf {
 
 fn default_projects_dir() -> String {
     home_dir().join("projects").to_string_lossy().to_string()
-}
-
-fn now_iso() -> String {
-    format!("{}", ms_now())
 }
 
 fn ms_now() -> i64 {

@@ -4,9 +4,9 @@
 //! (`0`/`1`, never `true`/`false`).
 
 use vst_types::{
-    Channel, DraftConfig, ForgeProvider, LifecycleState, PrErrorKind, PrState, ProjectRecord,
-    SessionLifecycle, SessionNameSource, SessionRecord, SessionType, TranscriptKind, TranscriptRef,
-    WorktreeRecord,
+    Channel, DraftConfig, ForgeProvider, HomeId, LifecycleState, PrErrorKind, PrState,
+    ProjectRecord, SessionLifecycle, SessionNameSource, SessionRecord, SessionType, TranscriptKind,
+    TranscriptRef, WorktreeRecord,
 };
 
 /// Coerce an INTEGER "boolean" column value (`0`/`1`) to `bool`.
@@ -162,7 +162,8 @@ pub(crate) fn pr_error_kind_str(k: PrErrorKind) -> &'static str {
 pub struct SessionRow {
     pub id: String,
     pub worktree_id: Option<String>,
-    pub project_id: String,
+    pub project_id: Option<String>,
+    pub vibe_id: Option<String>,
     pub is_main: i64,
     pub sort_order: f64,
     pub r#type: String,
@@ -207,6 +208,14 @@ pub struct SessionRow {
     pub pr_provider: Option<String>,
     /// The account the session runs under; NULL = the CLI's System login.
     pub account_id: Option<String>,
+    /// Scope-relative working directory (`""` = scope root).
+    pub dir: String,
+    /// Harness identifier (`claude`, `codex`, etc.), or NULL.
+    pub cli: Option<String>,
+    /// ISO8601 — last time an agent turn ended.
+    pub last_turn_ended_at: Option<String>,
+    /// ISO8601 — last time the user viewed this session.
+    pub last_viewed_at: Option<String>,
 }
 
 /// Row -> `SessionRecord`, applying the `needs_review` back-compat (R10): a
@@ -252,10 +261,16 @@ pub fn row_to_session(row: &SessionRow) -> SessionRecord {
         provider: None,
     });
 
+    let home = match (&row.project_id, &row.vibe_id) {
+        (Some(p), None) => HomeId::Project(p.clone()),
+        (None, Some(v)) => HomeId::Vibe(v.clone()),
+        _ => HomeId::Project(row.project_id.clone().unwrap_or_default()),
+    };
+
     SessionRecord {
         id: row.id.clone(),
         worktree_id: row.worktree_id.clone(),
-        project_id: row.project_id.clone(),
+        home,
         is_main: row_to_bool(row.is_main),
         sort_order: row.sort_order,
         r#type: parse_type(&row.r#type),
@@ -301,6 +316,10 @@ pub fn row_to_session(row: &SessionRow) -> SessionRecord {
                 name,
                 detail: row.last_tool_detail.clone(),
             }),
+        dir: row.dir.clone(),
+        cli: row.cli.as_deref().and_then(|s| s.parse().ok()),
+        last_turn_ended_at: row.last_turn_ended_at.clone(),
+        last_viewed_at: row.last_viewed_at.clone(),
     }
 }
 
@@ -308,13 +327,14 @@ pub fn row_to_session(row: &SessionRow) -> SessionRecord {
 /// record (no `undefined`), so no `resolveUseTmux` coercion is needed.
 pub fn session_to_row(
     session: &SessionRecord,
-    project_id: &str,
+    home: &HomeId,
     worktree_id: Option<&str>,
 ) -> SessionRow {
     SessionRow {
         id: session.id.clone(),
         worktree_id: worktree_id.map(str::to_string),
-        project_id: project_id.to_string(),
+        project_id: home.project_id().map(str::to_string),
+        vibe_id: home.vibe_id().map(str::to_string),
         is_main: bool_to_row(session.is_main),
         sort_order: session.sort_order,
         r#type: type_str(session.r#type).to_string(),
@@ -378,6 +398,10 @@ pub fn session_to_row(
             .map(ForgeProvider::as_str)
             .map(str::to_string),
         account_id: session.account_id.clone(),
+        dir: session.dir.clone(),
+        cli: session.cli.map(|c| c.as_str().to_string()),
+        last_turn_ended_at: session.last_turn_ended_at.clone(),
+        last_viewed_at: session.last_viewed_at.clone(),
     }
 }
 
@@ -469,6 +493,12 @@ pub struct ProjectRow {
     pub lsp_enabled: Option<i64>,
     /// Durable open-file set, JSON array of relative paths.
     pub open_files: Option<String>,
+    /// Custom project icon (`file:<path>`).
+    pub icon: Option<String>,
+    /// Placeholder icon key.
+    pub icon_placeholder: Option<String>,
+    /// ISO8601 — set when the project is pinned.
+    pub pinned_at: Option<String>,
 }
 
 pub fn row_to_project(
@@ -490,6 +520,9 @@ pub fn row_to_project(
         next_worktree_num: Some(row.next_worktree_num),
         lsp_enabled: row.lsp_enabled.map(row_to_bool),
         open_files: parse_open_files(row.open_files.as_deref()),
+        icon: row.icon.clone(),
+        icon_placeholder: row.icon_placeholder.clone(),
+        pinned_at: row.pinned_at.clone(),
     }
 }
 
@@ -506,5 +539,8 @@ pub fn project_to_row(p: &ProjectRecord) -> ProjectRow {
         next_worktree_num: p.next_worktree_num.unwrap_or(1),
         lsp_enabled: p.lsp_enabled.map(bool_to_row),
         open_files: Some(serde_json::to_string(&p.open_files).expect("open_files serializable")),
+        icon: p.icon.clone(),
+        icon_placeholder: p.icon_placeholder.clone(),
+        pinned_at: p.pinned_at.clone(),
     }
 }

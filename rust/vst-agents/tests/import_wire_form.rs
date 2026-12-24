@@ -105,7 +105,8 @@ fn opencode_user_rows_are_wire_form() {
         "p2",
         serde_json::json!({"type":"text","text":RAW}),
     );
-    let (events, _) = vst_agents::opencode_import::import_opencode_history(&conn, "s", "c", None);
+    let (events, _) =
+        vst_agents::opencode_import::import_opencode_history(&conn, "s", "c", None).unwrap();
     assert_round_trips(&events);
 }
 

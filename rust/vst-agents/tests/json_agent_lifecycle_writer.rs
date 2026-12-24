@@ -113,7 +113,7 @@ struct Harness {
 
 fn direct_session(id: &str, state: LifecycleState, reason: Option<&str>) -> SessionRecord {
     let mut s = common::make_session(id);
-    s.project_id = PROJECT_ID.into();
+    s.home = vst_types::HomeId::Project(PROJECT_ID.into());
     s.lifecycle = SessionLifecycle {
         state,
         reason: reason.map(str::to_string),
@@ -134,7 +134,7 @@ async fn harness(initial: LifecycleState) -> Harness {
     let broadcaster = Broadcaster(tx);
     let gate = Arc::new(Notify::new());
     let session = JsonAgentSession::new(JsonAgentSessionOptions {
-        project,
+        home: vst_types::SessionHome::Project(project),
         worktree: None,
         session: session_rec,
         plugin: Arc::new(GatedPlugin { gate: gate.clone() }),
@@ -458,7 +458,7 @@ async fn release_beats_background_writes() {
     // mark-done writes straight to the store after release.
     h.store
         .update_session_lifecycle(
-            PROJECT_ID,
+            &vst_types::HomeId::Project(PROJECT_ID.into()),
             SESSION_ID,
             SessionLifecycle {
                 state: LifecycleState::Done,
@@ -688,7 +688,7 @@ async fn demote_stale_fails_when_the_row_moved_on() {
     let mut h = harness(LifecycleState::WaitingForHuman).await;
     h.store
         .update_session_lifecycle(
-            PROJECT_ID,
+            &vst_types::HomeId::Project(PROJECT_ID.into()),
             SESSION_ID,
             SessionLifecycle {
                 state: LifecycleState::WaitingForHuman,
@@ -722,7 +722,7 @@ async fn demote_stale_ignores_in_memory_last_written() {
 async fn rewrite_row(h: &Harness, ts: &str) {
     h.store
         .update_session_lifecycle(
-            PROJECT_ID,
+            &vst_types::HomeId::Project(PROJECT_ID.into()),
             SESSION_ID,
             SessionLifecycle {
                 state: LifecycleState::WaitingForHuman,
@@ -840,7 +840,15 @@ async fn demote_stale_unloaded_cas_and_eligibility() {
         .unwrap();
     let mut rx = h.broadcaster.subscribe();
 
-    assert!(demote_stale_unloaded(&h.store, &h.broadcaster, PROJECT_ID, &row).await);
+    assert!(
+        demote_stale_unloaded(
+            &h.store,
+            &h.broadcaster,
+            &vst_types::HomeId::Project(PROJECT_ID.into()),
+            &row
+        )
+        .await
+    );
     let (_, s) = h.store.find_session("s2").await.unwrap();
     assert_eq!(
         (s.lifecycle.state, s.lifecycle.reason.clone()),
@@ -855,22 +863,46 @@ async fn demote_stale_unloaded_cas_and_eligibility() {
     assert_eq!(events, 1);
 
     // Already idle: the snapshot no longer matches.
-    assert!(!demote_stale_unloaded(&h.store, &h.broadcaster, PROJECT_ID, &row).await);
+    assert!(
+        !demote_stale_unloaded(
+            &h.store,
+            &h.broadcaster,
+            &vst_types::HomeId::Project(PROJECT_ID.into()),
+            &row
+        )
+        .await
+    );
 
     // A stale expected timestamp against a waiting row.
     rewrite_row_to(&h.store, "s2", NEWER_TS).await;
-    assert!(!demote_stale_unloaded(&h.store, &h.broadcaster, PROJECT_ID, &row).await);
+    assert!(
+        !demote_stale_unloaded(
+            &h.store,
+            &h.broadcaster,
+            &vst_types::HomeId::Project(PROJECT_ID.into()),
+            &row
+        )
+        .await
+    );
 
     // A terminal is never demoted.
     let mut terminal = direct_session("s3", LifecycleState::WaitingForHuman, None);
     terminal.r#type = SessionType::Terminal;
-    assert!(!demote_stale_unloaded(&h.store, &h.broadcaster, PROJECT_ID, &terminal).await);
+    assert!(
+        !demote_stale_unloaded(
+            &h.store,
+            &h.broadcaster,
+            &vst_types::HomeId::Project(PROJECT_ID.into()),
+            &terminal
+        )
+        .await
+    );
 }
 
 async fn rewrite_row_to(store: &StoreHandle, id: &str, ts: &str) {
     store
         .update_session_lifecycle(
-            PROJECT_ID,
+            &vst_types::HomeId::Project(PROJECT_ID.into()),
             id,
             SessionLifecycle {
                 state: LifecycleState::WaitingForHuman,

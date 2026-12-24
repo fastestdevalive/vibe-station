@@ -67,7 +67,7 @@ async fn diffstat_e2e_file_edit_activity_and_client_gate() {
     let session = SessionRecord {
         id: "sess-1".into(),
         worktree_id: Some("wt-1".into()),
-        project_id: "proj-1".into(),
+        home: vst_types::HomeId::Project("proj-1".into()),
         is_main: true,
         sort_order: 0.0,
         r#type: SessionType::Agent,
@@ -101,6 +101,10 @@ async fn diffstat_e2e_file_edit_activity_and_client_gate() {
         last_activity_at: None,
         last_line: None,
         last_tool: None,
+        dir: String::new(),
+        cli: None,
+        last_turn_ended_at: None,
+        last_viewed_at: None,
     };
     store
         .add_project(ProjectRecord {
@@ -134,6 +138,9 @@ async fn diffstat_e2e_file_edit_activity_and_client_gate() {
             next_worktree_num: Some(2),
             lsp_enabled: None,
             open_files: vec![],
+            icon: None,
+            icon_placeholder: None,
+            pinned_at: None,
         })
         .await
         .unwrap();
@@ -173,6 +180,7 @@ async fn diffstat_e2e_file_edit_activity_and_client_gate() {
             name: "Edit".into(),
             detail: Some("file.txt".into()),
         }),
+        last_turn_ended_at: None,
     });
 
     // Wait past debounce (2 s)

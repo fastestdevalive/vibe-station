@@ -71,6 +71,9 @@ async fn test_project_file_search_http() {
         next_worktree_num: Some(1),
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     };
     store.add_project(proj).await.unwrap();
 

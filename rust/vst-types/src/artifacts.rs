@@ -22,6 +22,7 @@ pub const ARTIFACT_MAX_WRITERS: usize = 5;
 pub enum ScopeKind {
     Worktree,
     Project,
+    Vibe,
 }
 
 impl ScopeKind {
@@ -30,6 +31,7 @@ impl ScopeKind {
         match self {
             ScopeKind::Worktree => "worktree",
             ScopeKind::Project => "project",
+            ScopeKind::Vibe => "vibe",
         }
     }
 
@@ -38,6 +40,7 @@ impl ScopeKind {
         match s {
             "worktree" => Some(ScopeKind::Worktree),
             "project" => Some(ScopeKind::Project),
+            "vibe" => Some(ScopeKind::Vibe),
             _ => None,
         }
     }
@@ -62,6 +65,13 @@ impl ScopeKey {
     pub fn project(id: impl Into<String>) -> Self {
         Self {
             scope_kind: ScopeKind::Project,
+            scope_id: id.into(),
+        }
+    }
+
+    pub fn vibe(id: impl Into<String>) -> Self {
+        Self {
+            scope_kind: ScopeKind::Vibe,
             scope_id: id.into(),
         }
     }
@@ -219,8 +229,8 @@ impl FileEffect {
 /// Who wrote, and relative to what: the session that emitted the effects.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WriteContext {
-    pub project_id: String,
-    /// `None` for a direct (worktree-less) session: scope is then the project.
+    pub home: crate::HomeId,
+    /// `None` for a direct (worktree-less) session or Vibe chat.
     pub worktree_id: Option<String>,
     pub session_id: String,
     /// Working directory relative paths resolve against.

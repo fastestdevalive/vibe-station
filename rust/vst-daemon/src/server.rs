@@ -25,6 +25,7 @@ use serde::Deserialize;
 use tokio::sync::{mpsc, watch};
 use tower_http::cors::{AllowOrigin, CorsLayer};
 
+use crate::identity_routes::{auth_error, client_hints};
 use vst_agents::json_agent_registry::JsonAgentRegistry;
 use vst_agents::json_agent_session::JsonAgentSession;
 use vst_diffstat::DiffStatPollerHandle;
@@ -35,16 +36,19 @@ use vst_lifecycle::subagent_notify::{
     NotifyDeps, PillPayload, SessionLookup, SubagentNotifyHandle,
 };
 use vst_lsp::{LspManager, WorkspaceKey};
+use vst_machine::MachineHandle;
 use vst_proc::tmux::Tmux;
 use vst_routes::attachments::{
     AttachmentRouteError, AttachmentRoutes, UploadPart, MAX_BODY_BYTES, MAX_FILE_BYTES,
 };
 use vst_routes::auth::{
-    extract_token_id_from_auth, parse_cookie_value, verify_token, AuthRouteError, AuthRoutes,
-    AuthState, PersistEpochFn, COOKIE_NAME,
+    extract_token_id_from_auth, parse_cookie_value, verify_token, AuthRoutes, AuthState,
+    PersistEpochFn, COOKIE_NAME,
 };
+use vst_routes::folders::{FolderRouteError, FolderRoutes};
 use vst_routes::fs::FsRoutes;
 use vst_routes::health::HealthRoutes;
+use vst_routes::layouts::{LayoutRouteError, LayoutRoutes};
 use vst_routes::limits::LimitsRoutes;
 use vst_routes::lsp::{lsp_err_to_response, LspRoutes};
 use vst_routes::mobile_auth::{MobileAuthRouteError, MobileAuthRoutes, OneTimeCodeStore};
@@ -61,7 +65,9 @@ use vst_routes::sessions::{
 };
 use vst_routes::settings::{SettingsRouteError, SettingsRoutes};
 use vst_routes::skills::SkillsRoutes;
+use vst_routes::spaces::{SpaceRouteError, SpaceRoutes};
 use vst_routes::tailscale::{TailscaleRouteError, TailscaleRoutes};
+use vst_routes::vibes::{VibeRouteError, VibeRoutes};
 use vst_routes::worktrees::{DiffResponse, WorktreeRouteError, WorktreeRoutes};
 use vst_store::StoreHandle;
 use vst_types::domain::{TokenPayload, TokenScope, VerifyResult};
@@ -86,12 +92,14 @@ use vst_types::rest::open::{OpenBody, OpenResult};
 use vst_types::rest::ordered_lists::{OrderedList, PutOrderedListBody, PutOrderedListResult};
 use vst_types::rest::projects::{
     BranchesResult, CreateNewProjectBody, CreateNewProjectResult, CreateProjectBody, GitInitResult,
-    OpenFilesBody, OpenFilesResult, PatchProjectBody, PatchProjectResult, TreeEntry,
+    OpenFilesBody, OpenFilesResult, PatchProjectBody, PatchProjectResult, PostProjectIconBody,
+    TreeEntry,
 };
 use vst_types::rest::sessions::{
     CancelResetResult, ChatBody, CreateScheduledMessageBody, DelinkResult, EditQueuedResult,
     EditScheduledMessageBody, EnqueueChatResult, HandoffResult, InputBody, PatchChannelBody,
-    PatchChannelResult, PatchDraftBody, PatchModelBody, PatchModelResult, PinBody, PinResult,
+    PatchChannelResult, PatchDraftBody, PatchModelBody, PatchModelResult, PatchSessionModeBody,
+    PatchSessionModeResult, PatchSessionParentBody, PatchSessionParentResult, PinBody, PinResult,
     RenameSessionBody, RenameSessionResult, ReorderSessionBody, ReorderSessionResult, ResetBody,
     ResubmitBody, SessionListItem, SessionOrDraft, SessionOutput, StartDraftBody, StartDraftResult,
     StopTurnResult, TurnActionResult, WaitResult,
@@ -111,7 +119,9 @@ use vst_types::rest::worktrees::{
     ReorderWorktreeResult, ResolveLinkBody, ResolveLinkResult, ResolveRefsBody, ResolveRefsResult,
     SearchResult, SubmodulesResult, WorktreeDoneResult, WorktreeOrderBody, WorktreeOrderResult,
 };
+use vst_types::ws::ServerMessage;
 use vst_types::ws::{ClientMessage, WatchScope};
+use vst_types::Machine;
 use vst_ws::broadcaster::{close_auth_expired, spawn_event_fanout, WsHub};
 use vst_ws::connection::{WsConnection, WsSink};
 use vst_ws::handlers::file_watch::{release_connection_file_watches, WatcherRegistry};
@@ -170,6 +180,9 @@ pub struct AppState {
     pub paths: Paths,
     pub update: Arc<crate::update::UpdateService>,
     pub ws_hub: Arc<WsHub>,
+    /// This machine's identity. Changes broadcast `machine:updated`; only
+    /// `run.rs` starts host detection.
+    pub machine: MachineHandle,
     pub code_store: OneTimeCodeStore,
     /// Artifacts owner (`vst-artifacts`); `run.rs` starts it and installs it as
     /// the Rich Chat capture sink.
@@ -210,6 +223,10 @@ pub struct AppState {
     pub open_routes: OpenRoutes,
     pub project_routes: ProjectRoutes,
     pub worktree_routes: WorktreeRoutes,
+    pub folder_routes: FolderRoutes,
+    pub layout_routes: LayoutRoutes,
+    pub space_routes: SpaceRoutes,
+    pub vibe_routes: VibeRoutes,
     pub session_routes: SessionRoutes,
     pub attachment_routes: AttachmentRoutes,
     pub mode_routes: ModeRoutes,
@@ -297,13 +314,15 @@ impl WsSink for AxumWsSink {
 /// main agent is called "Main", so one spawned with `vst worktree create` also
 /// carries its worktree's name.
 fn notice_name(
-    project: &vst_types::ProjectRecord,
+    home: &vst_types::SessionHome,
     session: &vst_types::SessionRecord,
 ) -> Option<String> {
-    let worktree = project
-        .worktrees
-        .iter()
-        .find(|w| session.is_main && w.sessions.iter().any(|s| s.id == session.id));
+    let worktree = home.project().and_then(|project| {
+        project
+            .worktrees
+            .iter()
+            .find(|w| session.is_main && w.sessions.iter().any(|s| s.id == session.id))
+    });
     Some(qualify_name(
         session.name.clone()?,
         worktree.and_then(|w| w.name.as_deref()),
@@ -342,8 +361,8 @@ struct ProductionNotifyDeps {
 
 impl NotifyDeps for ProductionNotifyDeps {
     fn lookup(&self, id: &str) -> Option<SessionLookup> {
-        let (project, session) = self.store.find_session_cached(id)?;
-        let name = notice_name(&project, &session);
+        let (home, session) = self.store.find_session_cached(id)?;
+        let name = notice_name(&home, &session);
         Some(SessionLookup {
             id: session.id,
             channel: session.channel.unwrap_or(vst_types::Channel::Tmux),
@@ -516,6 +535,20 @@ pub fn build_state(opts: BuildServerOptions) -> AppState {
 
     let code_store = OneTimeCodeStore::new();
 
+    // The callback runs under the machine's update lock: broadcast only, never
+    // change the machine from here.
+    let machine = {
+        let hub = ws_hub.clone();
+        MachineHandle::load(
+            opts.paths.vst_home(),
+            Arc::new(move |machine: &Machine| {
+                hub.broadcast_all(&ServerMessage::MachineUpdated {
+                    machine: machine.clone(),
+                });
+            }),
+        )
+    };
+
     // PR-status poller: built here (not in `run.rs`) so the focus route and
     // `AppState` can reach the same handle `run.rs` starts. Hooks are bound
     // here like `limits.bind_client_counter` above — no new
@@ -588,14 +621,31 @@ pub fn build_state(opts: BuildServerOptions) -> AppState {
         opts.port as i64,
         opts.started_at,
         opts.update.boot_id().to_string(),
+    )
+    .with_machine_id(machine.id());
+    let open_routes = OpenRoutes::new(opts.store.clone(), opts.broadcaster.clone())
+        .with_paths(opts.paths.clone());
+    // Shared with the WS `DispatchContext` below (same `Arc`) — `spawn_terminal`
+    // (and any other `use_tmux: false` spawn path) populates this from here, and
+    // `session:open`'s WS handler reads it from there. Without sharing the SAME
+    // instance, a plain ("useTmux" unchecked) terminal session can never attach.
+    let direct_streams: DirectStreamRegistry =
+        Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+
+    let subagent_notify = vst_lifecycle::subagent_notify::SubagentNotifyHandle::new();
+    // One instance of the live per-session state, for every route that spawns or
+    // deletes sessions.
+    let live = vst_routes::session_teardown::LiveSessions::new(
+        direct_streams.clone(),
+        subagent_notify.clone(),
     );
-    let open_routes = OpenRoutes::new(opts.store.clone(), opts.broadcaster.clone());
     let mut project_routes = ProjectRoutes::new(
         opts.store.clone(),
         opts.broadcaster.clone(),
         opts.json_registry.clone(),
         opts.tmux.clone(),
         opts.port,
+        live.clone(),
     )
     .with_paths(opts.paths.clone())
     .with_scm(scm.clone());
@@ -643,6 +693,7 @@ pub fn build_state(opts: BuildServerOptions) -> AppState {
         opts.tmux.clone(),
         opts.port,
         scm.clone(),
+        live.clone(),
     );
     let ds_for_routes = diffstat_poller.clone();
     let mut worktree_routes = worktree_routes
@@ -654,7 +705,6 @@ pub fn build_state(opts: BuildServerOptions) -> AppState {
     worktree_routes.paths = opts.paths.clone();
     project_routes = project_routes.with_file_search(worktree_routes.file_search.clone());
 
-    let subagent_notify = vst_lifecycle::subagent_notify::SubagentNotifyHandle::new();
     let enter_is_send_now = Arc::new(AtomicBool::new(
         vst_routes::settings::load_enter_is_send_now(&opts.paths),
     ));
@@ -673,13 +723,6 @@ pub fn build_state(opts: BuildServerOptions) -> AppState {
     let attachment_registry = vst_ws::state::attachment_registry::AttachmentRegistry::new();
     let model_catalog = vst_routes::model_catalog::ModelCatalog::default();
     let json_unsupported = Arc::new(json_unsupported_cli);
-
-    // Shared with the WS `DispatchContext` below (same `Arc`) — `spawn_terminal`
-    // (and any other `use_tmux: false` spawn path) populates this from here, and
-    // `session:open`'s WS handler reads it from there. Without sharing the SAME
-    // instance, a plain ("useTmux" unchecked) terminal session can never attach.
-    let direct_streams: DirectStreamRegistry =
-        Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
 
     // The single Terminal delivery owner. The review owner gets its outcomes
     // (restoring comments on failure / cancel / removal), its paste body (the
@@ -706,12 +749,10 @@ pub fn build_state(opts: BuildServerOptions) -> AppState {
         store: opts.store.clone(),
         broadcaster: opts.broadcaster.clone(),
         json_registry: opts.json_registry.clone(),
-        direct_ptys: std::sync::RwLock::new(std::collections::HashMap::new()),
-        direct_streams: direct_streams.clone(),
+        live: live.clone(),
         tmux: opts.tmux.clone(),
         daemon_port: opts.port,
         json_unsupported,
-        subagent_notify,
         attachment_registry: attachment_registry.clone(),
         model_catalog: model_catalog.clone(),
         handoff_timeout: vst_routes::sessions::DEFAULT_HANDOFF_TIMEOUT,
@@ -742,6 +783,12 @@ pub fn build_state(opts: BuildServerOptions) -> AppState {
     let skills_routes = SkillsRoutes::new();
     let ordered_lists_routes =
         OrderedListsRoutes::new(opts.store.clone(), opts.broadcaster.clone());
+    let folder_routes = FolderRoutes::new(
+        opts.store.clone(),
+        opts.broadcaster.clone(),
+        opts.paths.clone(),
+    );
+    let layout_routes = LayoutRoutes::new(opts.store.clone(), opts.broadcaster.clone());
     let limits_routes = LimitsRoutes::new(opts.limits.clone(), opts.store.clone());
     let fs_routes = FsRoutes::new();
 
@@ -763,9 +810,11 @@ pub fn build_state(opts: BuildServerOptions) -> AppState {
     )
     .with_network_flag(opts.network.flag())
     .with_store(opts.store.clone())
-    .with_ws_hub(ws_hub.clone());
+    .with_ws_hub(ws_hub.clone())
+    .with_machine(machine.clone());
 
-    let tailscale_routes = TailscaleRoutes::new(code_store.clone(), opts.port);
+    let tailscale_routes =
+        TailscaleRoutes::new(code_store.clone(), opts.port).with_machine(machine.clone());
     let lsp_manager = LspManager::new(opts.paths.vst_home().clone());
     let lsp_routes = LspRoutes::new(opts.store.clone(), opts.paths.clone(), lsp_manager);
 
@@ -827,6 +876,29 @@ pub fn build_state(opts: BuildServerOptions) -> AppState {
         wallpaper_catalog,
     );
 
+    let vibes_root = std::env::var_os("VST_VIBES_ROOT")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join("vibes")))
+        .unwrap_or_else(|| opts.paths.vst_home().join("vibes-folders"));
+    let vibe_service = vst_vibes::VibeService::new(
+        opts.store.clone(),
+        opts.broadcaster.clone(),
+        vibes_root,
+        opts.paths.vst_home().join("vibes"),
+    );
+    let space_routes = SpaceRoutes::new(opts.store.clone(), opts.broadcaster.clone());
+    let vibe_routes = VibeRoutes {
+        service: vibe_service,
+        store: opts.store.clone(),
+        broadcaster: opts.broadcaster.clone(),
+        json_registry: opts.json_registry.clone(),
+        live: live.clone(),
+        tmux: opts.tmux.clone(),
+        paths: vst_agents::paths::Paths::with_home(opts.paths.vst_home().clone()),
+        artifacts: Some(artifacts.clone()),
+        terminal_delivery: Some(terminal_delivery),
+    };
+
     let state = AppState {
         port: opts.port,
         auth_state: opts.auth_state,
@@ -847,6 +919,7 @@ pub fn build_state(opts: BuildServerOptions) -> AppState {
         paths: opts.paths,
         update: opts.update,
         ws_hub,
+        machine,
         code_store,
         artifacts,
         wallpapers,
@@ -864,6 +937,10 @@ pub fn build_state(opts: BuildServerOptions) -> AppState {
         open_routes,
         project_routes,
         worktree_routes,
+        folder_routes,
+        layout_routes,
+        space_routes,
+        vibe_routes,
         session_routes,
         attachment_routes,
         mode_routes,
@@ -961,11 +1038,18 @@ pub fn router_from_state(state: AppState) -> Router {
         .route("/projects/:id/branches", get(handle_list_project_branches))
         .route(
             "/projects/:id",
-            patch(handle_patch_project).delete(handle_delete_project),
+            get(handle_get_project)
+                .patch(handle_patch_project)
+                .delete(handle_delete_project),
         )
         .route(
             "/projects/:id/lsp-enabled",
             patch(handle_patch_project_lsp_enabled),
+        )
+        .route("/projects/:id/pin", patch(handle_project_pin))
+        .route(
+            "/projects/:id/icon",
+            get(handle_get_project_icon).post(handle_post_project_icon),
         )
         .route("/projects/:id/tree", get(handle_project_tree))
         .route("/projects/:id/file-list", get(handle_project_file_list))
@@ -1009,6 +1093,14 @@ pub fn router_from_state(state: AppState) -> Router {
             get(handle_project_lsp_external_file),
         )
         .route("/projects/:id/git-init", post(handle_git_init))
+        .route("/projects/:id/folders", get(handle_project_folders))
+        .route("/projects/:id/base-order", put(handle_project_base_order))
+        .route("/folders/pin", patch(handle_folder_pin))
+        .route("/folders/hide", patch(handle_folder_hide))
+        .route(
+            "/bases/layout",
+            get(handle_get_base_layout).put(handle_put_base_layout),
+        )
         .route(
             "/projects/:id/open-files",
             get(handle_project_list_open_files)
@@ -1041,8 +1133,67 @@ pub fn router_from_state(state: AppState) -> Router {
             "/worktrees/:id/permissions",
             patch(handle_patch_worktree_permissions),
         )
+        // Vibes
+        .route("/vibes", get(handle_list_vibes).post(handle_create_vibe))
+        .route(
+            "/vibes/:id",
+            get(handle_get_vibe)
+                .patch(handle_patch_vibe)
+                .delete(handle_delete_vibe),
+        )
+        .route("/vibes/:id/delete-preview", get(handle_vibe_delete_preview))
+        .route("/vibes/:id/pin", patch(handle_vibe_pin))
+        .route(
+            "/vibes/:id/permissions",
+            patch(handle_patch_vibe_permissions),
+        )
+        .route(
+            "/vibes/:id/about",
+            get(handle_get_vibe_about).put(handle_put_vibe_about),
+        )
+        .route(
+            "/vibes/:id/memory",
+            get(handle_list_vibe_memory).post(handle_add_vibe_memory),
+        )
+        .route(
+            "/vibes/:id/memory/:entry_id",
+            patch(handle_replace_vibe_memory).delete(handle_delete_vibe_memory),
+        )
+        .route("/vibes/:id/topics", get(handle_list_vibe_topics))
+        .route(
+            "/vibes/:id/topics/:name",
+            get(handle_get_vibe_topic)
+                .put(handle_put_vibe_topic)
+                .delete(handle_delete_vibe_topic),
+        )
+        .route("/vibes/:id/external/keep", post(handle_vibe_external_keep))
+        .route(
+            "/vibes/:id/external/revert",
+            post(handle_vibe_external_revert),
+        )
+        // Spaces
+        .route("/spaces", get(handle_list_spaces).post(handle_create_space))
+        .route(
+            "/spaces/:id",
+            get(handle_get_space)
+                .patch(handle_patch_space)
+                .delete(handle_delete_space),
+        )
+        .route("/spaces/:id/pin", patch(handle_pin_space))
+        .route("/spaces/:id/members", post(handle_add_space_member))
+        .route(
+            "/spaces/:id/members/:member_id",
+            delete(handle_remove_space_member),
+        )
+        .route(
+            "/spaces/:id/members/order",
+            put(handle_reorder_space_members),
+        )
+        .route("/spaces/:id/open", post(handle_open_space))
         .route("/worktrees/:id/reorder", patch(handle_worktree_reorder))
         .route("/projects/:id/worktree-order", put(handle_worktree_order))
+        .route("/worktrees/:id/folders", get(handle_worktree_folders))
+        .route("/worktrees/:id/base-order", put(handle_worktree_base_order))
         .route("/worktrees/:id/done", post(handle_worktree_done))
         .route("/worktrees/:id", delete(handle_delete_worktree))
         .route("/worktrees/:id/tree", get(handle_worktree_tree))
@@ -1132,7 +1283,10 @@ pub fn router_from_state(state: AppState) -> Router {
         .route("/sessions/:id/rename", patch(handle_rename_session))
         .route("/sessions/:id/reorder", patch(handle_reorder_session))
         .route("/sessions/:id/delink", patch(handle_delink_session))
+        .route("/sessions/:id/parent", patch(handle_patch_session_parent))
         .route("/sessions/:id/done", post(handle_done_session))
+        .route("/sessions/:id/undone", post(handle_undone_session))
+        .route("/sessions/:id/viewed", post(handle_view_session))
         .route("/sessions/:id/resume", post(handle_resume_session))
         .route("/sessions/:id/reset", post(handle_reset_session))
         .route("/sessions/:id/reset/cancel", post(handle_cancel_reset))
@@ -1169,6 +1323,7 @@ pub fn router_from_state(state: AppState) -> Router {
             post(handle_promote_queued_turn),
         )
         .route("/sessions/:id/chat/model", patch(handle_patch_chat_model))
+        .route("/sessions/:id/mode", patch(handle_patch_session_mode))
         .route("/sessions/:id/channel", patch(handle_patch_session_channel))
         .route(
             "/sessions/:id/transcript",
@@ -1299,7 +1454,6 @@ pub fn router_from_state(state: AppState) -> Router {
         .route("/fs/check", get(handle_fs_check))
         .route("/fs/complete", get(handle_fs_complete))
         // Auth
-        .route("/auth/check", get(handle_auth_check))
         .route("/auth/logout", post(handle_auth_logout))
         .route("/auth/sessions", get(handle_auth_sessions))
         .route(
@@ -1334,6 +1488,8 @@ pub fn router_from_state(state: AppState) -> Router {
         .merge(crate::artifact_routes::routes())
         // Review comments (thin handlers in review_routes.rs)
         .merge(crate::review_routes::routes())
+        // Machine and device identity (thin handlers in identity_routes.rs)
+        .merge(crate::identity_routes::routes())
         // Draft text (thin handlers in draft_text/routes.rs)
         .merge(crate::draft_text::routes::routes())
         // Agent self-name (thin handler in self_name/routes.rs)
@@ -1743,6 +1899,10 @@ async fn auth_middleware(
 #[derive(Deserialize)]
 struct WsQuery {
     token: Option<String>,
+    /// What is connecting (browsers cannot set WS headers).
+    client: Option<String>,
+    #[serde(rename = "clientVersion")]
+    client_version: Option<String>,
 }
 
 async fn handle_ws_upgrade(
@@ -1810,6 +1970,20 @@ async fn handle_ws_upgrade(
             } else {
                 auth_rejected = true;
             }
+        }
+    }
+
+    // Record what a paired device says it is (update-only, never for auth).
+    if !auth_rejected && matches!(scope, Some(TokenScope::Browser | TokenScope::Mobile)) {
+        if let (Some(routes), Some(id)) = (state.auth_routes.as_ref(), token_id.as_deref()) {
+            routes.note_client(
+                id,
+                &client_hints(
+                    &headers,
+                    query.client.as_deref(),
+                    query.client_version.as_deref(),
+                ),
+            );
         }
     }
 
@@ -2004,9 +2178,12 @@ async fn handle_socket(
     });
 
     // Replay pending navigate event if any
-    if let Some(project_id) = open_routes.replay_navigate() {
+    if let Some(target) = open_routes.replay_navigate() {
         conn.send(vst_types::ws::ServerMessage::Navigate {
-            project_id,
+            project_id: target.project_id,
+            worktree_id: target.worktree_id,
+            dir: target.dir,
+            space_id: target.space_id,
             new_window: false,
         });
     }
@@ -2272,6 +2449,21 @@ async fn handle_open(
                 StatusCode::BAD_REQUEST,
                 Json(serde_json::json!({ "error": "path_not_directory" })),
             ),
+            OpenRouteError::ChoiceNeeded(choice) => (
+                StatusCode::CONFLICT,
+                Json(
+                    serde_json::to_value(choice)
+                        .unwrap_or_else(|_| serde_json::json!({ "error": "open_choice_needed" })),
+                ),
+            ),
+            OpenRouteError::OpenInsideWorktree => (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": "open_inside_worktree" })),
+            ),
+            OpenRouteError::NoContainingProject => (
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({ "error": "no_containing_project" })),
+            ),
             OpenRouteError::Internal(err) => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(serde_json::json!({ "error": "internal_error", "detail": err })),
@@ -2281,6 +2473,18 @@ async fn handle_open(
 
 async fn handle_list_projects(State(state): State<AppState>) -> Json<Vec<Project>> {
     Json(state.project_routes.list_projects().await)
+}
+
+async fn handle_get_project(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Result<Json<Project>, (StatusCode, Json<serde_json::Value>)> {
+    state
+        .project_routes
+        .get_project(&id)
+        .await
+        .map(Json)
+        .map_err(project_err_to_response)
 }
 
 async fn handle_create_project(
@@ -2346,6 +2550,46 @@ async fn handle_patch_project_lsp_enabled(
         .map_err(project_err_to_response)
 }
 
+async fn handle_project_pin(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    Json(body): Json<PinBody>,
+) -> Result<Json<PinResult>, (StatusCode, Json<serde_json::Value>)> {
+    state
+        .project_routes
+        .pin_project(&id, body.pinned)
+        .await
+        .map(Json)
+        .map_err(project_err_to_response)
+}
+
+async fn handle_post_project_icon(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    Json(body): Json<PostProjectIconBody>,
+) -> Result<Json<PatchProjectResult>, (StatusCode, Json<serde_json::Value>)> {
+    state
+        .project_routes
+        .post_project_icon(&id, body)
+        .await
+        .map(Json)
+        .map_err(project_err_to_response)
+}
+
+async fn handle_get_project_icon(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Result<Response, (StatusCode, Json<serde_json::Value>)> {
+    let (bytes, mime) = state
+        .project_routes
+        .get_project_icon(&id)
+        .await
+        .map_err(project_err_to_response)?;
+    Ok(vst_routes::artifact_response::harden(
+        ([(header::CONTENT_TYPE, mime)], bytes).into_response(),
+    ))
+}
+
 async fn handle_delete_project(
     State(state): State<AppState>,
     axum::extract::Path(id): axum::extract::Path<String>,
@@ -2365,6 +2609,12 @@ struct PathQuery {
     path: Option<String>,
     #[serde(rename = "showHidden")]
     show_hidden: Option<bool>,
+    dir: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct DirQuery {
+    dir: Option<String>,
 }
 
 async fn handle_project_tree(
@@ -2374,7 +2624,12 @@ async fn handle_project_tree(
 ) -> Result<Json<Vec<TreeEntry>>, (StatusCode, Json<serde_json::Value>)> {
     state
         .project_routes
-        .tree(&id, query.path.as_deref(), query.show_hidden)
+        .tree_in_dir(
+            &id,
+            query.path.as_deref(),
+            query.show_hidden,
+            query.dir.as_deref(),
+        )
         .await
         .map(Json)
         .map_err(project_err_to_response)
@@ -2383,10 +2638,11 @@ async fn handle_project_tree(
 async fn handle_project_file_list(
     State(state): State<AppState>,
     axum::extract::Path(id): axum::extract::Path<String>,
+    Query(query): Query<DirQuery>,
 ) -> Result<Json<FileListResult>, (StatusCode, Json<serde_json::Value>)> {
     state
         .project_routes
-        .file_list(&id)
+        .file_list_in_dir(&id, query.dir.as_deref())
         .await
         .map(Json)
         .map_err(project_err_to_response)
@@ -2400,7 +2656,7 @@ async fn handle_project_file_search(
     let q = query.q.as_deref().unwrap_or("");
     state
         .project_routes
-        .file_search(&id, q, query.limit)
+        .file_search_in_dir(&id, q, query.limit, query.dir.as_deref())
         .await
         .map(Json)
         .map_err(project_err_to_response)
@@ -2414,7 +2670,7 @@ async fn handle_project_search(
     let q = query.q.as_deref().unwrap_or("");
     state
         .project_routes
-        .search(
+        .search_in_dir(
             &id,
             q,
             query.re.unwrap_or(false),
@@ -2422,6 +2678,7 @@ async fn handle_project_search(
             query.word.unwrap_or(false),
             query.glob.as_deref(),
             query.limit,
+            query.dir.as_deref(),
         )
         .await
         .map(Json)
@@ -2481,11 +2738,12 @@ async fn handle_project_changed_paths(
 ) -> Result<Json<Vec<ChangedPath>>, (StatusCode, Json<serde_json::Value>)> {
     state
         .project_routes
-        .changed_paths(
+        .changed_paths_in_dir(
             &id,
             q.scope.as_deref(),
             q.sha.as_deref(),
             q.submodule.as_deref(),
+            q.dir.as_deref(),
         )
         .await
         .map(Json)
@@ -2511,12 +2769,13 @@ async fn handle_project_diff(
 ) -> Result<Response, (StatusCode, Json<serde_json::Value>)> {
     let DiffResponse { etag, content } = state
         .project_routes
-        .diff(
+        .diff_in_dir(
             &id,
             &file_path,
             q.scope.as_deref(),
             q.sha.as_deref(),
             q.submodule.as_deref(),
+            q.dir.as_deref(),
         )
         .await
         .map_err(project_err_to_response)?;
@@ -2542,7 +2801,7 @@ async fn handle_project_commits(
 ) -> Result<Json<CommitsResult>, (StatusCode, Json<serde_json::Value>)> {
     state
         .project_routes
-        .commits(&id, q.limit, q.submodule.as_deref())
+        .commits_in_dir(&id, q.limit, q.submodule.as_deref(), q.dir.as_deref())
         .await
         .map(Json)
         .map_err(project_err_to_response)
@@ -2818,6 +3077,159 @@ async fn handle_worktree_order(
         .map_err(worktree_err_to_response)
 }
 
+async fn handle_project_folders(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Result<Json<Vec<vst_types::rest::folders::Folder>>, (StatusCode, Json<serde_json::Value>)> {
+    state
+        .folder_routes
+        .list_project_folders(&id)
+        .await
+        .map(Json)
+        .map_err(folder_err_to_response)
+}
+
+async fn handle_worktree_folders(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Result<Json<Vec<vst_types::rest::folders::Folder>>, (StatusCode, Json<serde_json::Value>)> {
+    state
+        .folder_routes
+        .list_worktree_folders(&id)
+        .await
+        .map(Json)
+        .map_err(folder_err_to_response)
+}
+
+async fn handle_folder_pin(
+    State(state): State<AppState>,
+    Json(body): Json<vst_types::rest::folders::PatchFolderFlagBody>,
+) -> Result<Json<vst_types::rest::folders::Folder>, (StatusCode, Json<serde_json::Value>)> {
+    state
+        .folder_routes
+        .patch_pin(body)
+        .await
+        .map(Json)
+        .map_err(folder_err_to_response)
+}
+
+async fn handle_folder_hide(
+    State(state): State<AppState>,
+    Json(body): Json<vst_types::rest::folders::PatchFolderFlagBody>,
+) -> Result<Json<vst_types::rest::folders::Folder>, (StatusCode, Json<serde_json::Value>)> {
+    state
+        .folder_routes
+        .patch_hide(body)
+        .await
+        .map(Json)
+        .map_err(folder_err_to_response)
+}
+
+async fn handle_project_base_order(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    Json(body): Json<vst_types::rest::folders::BaseOrderBody>,
+) -> Result<Json<vst_types::rest::folders::BaseOrderResult>, (StatusCode, Json<serde_json::Value>)>
+{
+    state
+        .folder_routes
+        .put_project_base_order(&id, body)
+        .await
+        .map(Json)
+        .map_err(folder_err_to_response)
+}
+
+async fn handle_worktree_base_order(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    Json(body): Json<vst_types::rest::folders::BaseOrderBody>,
+) -> Result<Json<vst_types::rest::folders::BaseOrderResult>, (StatusCode, Json<serde_json::Value>)>
+{
+    state
+        .folder_routes
+        .put_worktree_base_order(&id, body)
+        .await
+        .map(Json)
+        .map_err(folder_err_to_response)
+}
+
+fn folder_err_to_response(err: FolderRouteError) -> (StatusCode, Json<serde_json::Value>) {
+    let status = match &err {
+        FolderRouteError::NotFound(_) => StatusCode::NOT_FOUND,
+        FolderRouteError::DirNotFound(_)
+        | FolderRouteError::DirOutsideCheckout(_)
+        | FolderRouteError::OrderNotSiblings(_)
+        | FolderRouteError::Validation(_) => StatusCode::BAD_REQUEST,
+        FolderRouteError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    (
+        status,
+        Json(serde_json::json!({
+            "error": err.error_code(),
+            "message": err.to_string(),
+        })),
+    )
+}
+
+async fn handle_get_base_layout(
+    State(state): State<AppState>,
+    Query(query): Query<vst_types::rest::layouts::BaseLayoutQuery>,
+) -> Result<Json<vst_types::rest::layouts::LayoutResponse>, (StatusCode, Json<serde_json::Value>)> {
+    state
+        .layout_routes
+        .get_base_layout(query)
+        .await
+        .map(Json)
+        .map_err(layout_err_to_response)
+}
+
+async fn handle_put_base_layout(
+    State(state): State<AppState>,
+    Query(query): Query<vst_types::rest::layouts::BaseLayoutQuery>,
+    Json(body): Json<vst_types::rest::layouts::PutLayoutBody>,
+) -> Result<Json<vst_types::rest::layouts::LayoutResponse>, (StatusCode, Json<serde_json::Value>)> {
+    state
+        .layout_routes
+        .put_base_layout(query, body)
+        .await
+        .map(Json)
+        .map_err(layout_err_to_response)
+}
+
+fn layout_err_to_response(err: LayoutRouteError) -> (StatusCode, Json<serde_json::Value>) {
+    match &err {
+        LayoutRouteError::NotFound(_) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({
+                "error": err.error_code(),
+                "message": err.to_string(),
+            })),
+        ),
+        LayoutRouteError::RevConflict { current_rev, .. } => (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({
+                "error": err.error_code(),
+                "message": err.to_string(),
+                "currentRev": current_rev,
+            })),
+        ),
+        LayoutRouteError::LayoutVersion(_) | LayoutRouteError::Validation(_) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": err.error_code(),
+                "message": err.to_string(),
+            })),
+        ),
+        LayoutRouteError::Internal(_) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({
+                "error": err.error_code(),
+                "message": err.to_string(),
+            })),
+        ),
+    }
+}
+
 async fn handle_worktree_done(
     State(state): State<AppState>,
     axum::extract::Path(id): axum::extract::Path<String>,
@@ -2857,7 +3269,12 @@ async fn handle_worktree_tree(
 ) -> Result<Json<Vec<TreeEntry>>, (StatusCode, Json<serde_json::Value>)> {
     state
         .worktree_routes
-        .tree(&id, query.path.as_deref(), query.show_hidden)
+        .tree_in_dir(
+            &id,
+            query.path.as_deref(),
+            query.show_hidden,
+            query.dir.as_deref(),
+        )
         .await
         .map(Json)
         .map_err(worktree_err_to_response)
@@ -2866,10 +3283,11 @@ async fn handle_worktree_tree(
 async fn handle_worktree_file_list(
     State(state): State<AppState>,
     axum::extract::Path(id): axum::extract::Path<String>,
+    Query(query): Query<DirQuery>,
 ) -> Result<Json<FileListResult>, (StatusCode, Json<serde_json::Value>)> {
     state
         .worktree_routes
-        .file_list(&id)
+        .file_list_in_dir(&id, query.dir.as_deref())
         .await
         .map(Json)
         .map_err(worktree_err_to_response)
@@ -2883,6 +3301,7 @@ struct SearchQuery {
     word: Option<bool>,
     glob: Option<String>,
     limit: Option<usize>,
+    dir: Option<String>,
 }
 
 async fn handle_worktree_search(
@@ -2893,7 +3312,7 @@ async fn handle_worktree_search(
     let q = query.q.as_deref().unwrap_or("");
     state
         .worktree_routes
-        .search(
+        .search_in_dir(
             &id,
             q,
             query.re.unwrap_or(false),
@@ -2901,6 +3320,7 @@ async fn handle_worktree_search(
             query.word.unwrap_or(false),
             query.glob.as_deref(),
             query.limit,
+            query.dir.as_deref(),
         )
         .await
         .map(Json)
@@ -2911,6 +3331,7 @@ async fn handle_worktree_search(
 struct FileSearchQuery {
     q: Option<String>,
     limit: Option<usize>,
+    dir: Option<String>,
 }
 
 async fn handle_worktree_file_search(
@@ -2921,7 +3342,7 @@ async fn handle_worktree_file_search(
     let q = query.q.as_deref().unwrap_or("");
     state
         .worktree_routes
-        .file_search(&id, q, query.limit)
+        .file_search_in_dir(&id, q, query.limit, query.dir.as_deref())
         .await
         .map(Json)
         .map_err(worktree_err_to_response)
@@ -2999,11 +3420,13 @@ struct DiffQuery {
     submodule: Option<String>,
     /// `default` = compare against the default branch (worktree routes only).
     base: Option<String>,
+    dir: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct DiffstatQuery {
     scope: Option<String>,
+    dir: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -3011,6 +3434,7 @@ struct CommitsQuery {
     limit: Option<usize>,
     submodule: Option<String>,
     base: Option<String>,
+    dir: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -3025,13 +3449,14 @@ async fn handle_worktree_diff(
 ) -> Result<Response, (StatusCode, Json<serde_json::Value>)> {
     let DiffResponse { etag, content } = state
         .worktree_routes
-        .diff(
+        .diff_in_dir(
             &id,
             &file_path,
             q.scope.as_deref(),
             q.sha.as_deref(),
             q.submodule.as_deref(),
             q.base.as_deref(),
+            q.dir.as_deref(),
         )
         .await
         .map_err(worktree_err_to_response)?;
@@ -3057,12 +3482,13 @@ async fn handle_worktree_changed_paths(
 ) -> Result<Json<Vec<ChangedPath>>, (StatusCode, Json<serde_json::Value>)> {
     state
         .worktree_routes
-        .changed_paths(
+        .changed_paths_in_dir(
             &id,
             q.scope.as_deref(),
             q.sha.as_deref(),
             q.submodule.as_deref(),
             q.base.as_deref(),
+            q.dir.as_deref(),
         )
         .await
         .map(Json)
@@ -3076,7 +3502,7 @@ async fn handle_worktree_diffstat(
 ) -> Result<Json<DiffStat>, (StatusCode, Json<serde_json::Value>)> {
     state
         .worktree_routes
-        .diffstat(&id, q.scope.as_deref())
+        .diffstat_in_dir(&id, q.scope.as_deref(), q.dir.as_deref())
         .await
         .map(Json)
         .map_err(worktree_err_to_response)
@@ -3089,7 +3515,13 @@ async fn handle_worktree_commits(
 ) -> Result<Json<CommitsResult>, (StatusCode, Json<serde_json::Value>)> {
     state
         .worktree_routes
-        .commits(&id, q.limit, q.submodule.as_deref(), q.base.as_deref())
+        .commits_in_dir(
+            &id,
+            q.limit,
+            q.submodule.as_deref(),
+            q.base.as_deref(),
+            q.dir.as_deref(),
+        )
         .await
         .map(Json)
         .map_err(worktree_err_to_response)
@@ -3611,9 +4043,11 @@ fn worktree_err_to_response(err: WorktreeRouteError) -> (StatusCode, Json<serde_
 // ── Sessions ──────────────────────────────────────────────────────────────
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct SessionListQuery {
     worktree: Option<String>,
     project: Option<String>,
+    vibe_id: Option<String>,
 }
 
 async fn handle_list_sessions(
@@ -3622,7 +4056,11 @@ async fn handle_list_sessions(
 ) -> Result<Json<Vec<SessionListItem>>, (StatusCode, Json<serde_json::Value>)> {
     state
         .session_routes
-        .list_sessions(q.worktree.as_deref(), q.project.as_deref())
+        .list_sessions_filtered(
+            q.worktree.as_deref(),
+            q.project.as_deref(),
+            q.vibe_id.as_deref(),
+        )
         .await
         .map(Json)
         .map_err(|e| {
@@ -3863,6 +4301,40 @@ async fn handle_delink_session(
         .map_err(mutate_err_to_response)
 }
 
+async fn handle_patch_session_parent(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    Json(body): Json<PatchSessionParentBody>,
+) -> Result<Json<PatchSessionParentResult>, (StatusCode, Json<serde_json::Value>)> {
+    if let Some(ref new_parent_id) = body.parent_session_id {
+        state
+            .session_routes
+            .guard_agent_caller(caller_session_id(&headers), new_parent_id)
+            .await
+            .map_err(chat_err_to_response)?;
+    }
+    state
+        .session_routes
+        .patch_session_parent(&id, body.parent_session_id)
+        .await
+        .map(Json)
+        .map_err(|err| match err {
+            vst_routes::session_parent::PatchSessionParentError::NotFound(m) => (
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({ "error": m })),
+            ),
+            vst_routes::session_parent::PatchSessionParentError::BadRequest(m) => (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": m })),
+            ),
+            vst_routes::session_parent::PatchSessionParentError::Internal(m) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": m })),
+            ),
+        })
+}
+
 fn mutate_err_to_response(err: MutateError) -> (StatusCode, Json<serde_json::Value>) {
     match err {
         MutateError::NotFound(m) => (
@@ -3905,6 +4377,82 @@ async fn handle_done_session(
         })
 }
 
+async fn handle_view_session(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Result<
+    Json<vst_types::rest::sessions::SessionViewedResponse>,
+    (StatusCode, Json<serde_json::Value>),
+> {
+    state
+        .session_routes
+        .mark_session_viewed(&id)
+        .await
+        .map(Json)
+        .map_err(|e| match e {
+            vst_routes::session_viewed::SessionViewedError::NotFound(m) => (
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({ "error": m })),
+            ),
+            vst_routes::session_viewed::SessionViewedError::Internal(m) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": m })),
+            ),
+        })
+}
+
+fn resume_err_to_response(e: ResumeError) -> (StatusCode, Json<serde_json::Value>) {
+    match e {
+        ResumeError::NotFound(m) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": m })),
+        ),
+        ResumeError::NotRunning(m) => (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({ "error": m })),
+        ),
+        ResumeError::Archived(m) | ResumeError::BadRequest(m) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": m })),
+        ),
+        ResumeError::Account(problem) => account_problem_response(&problem),
+        ResumeError::AskUnsupported(m) => (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({ "error": m, "code": "PERMISSION_ASK_UNSUPPORTED" })),
+        ),
+        ResumeError::Internal(m) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": m })),
+        ),
+    }
+}
+
+async fn handle_undone_session(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Result<
+    Json<vst_types::rest::sessions::SessionUndoneResponse>,
+    (StatusCode, Json<serde_json::Value>),
+> {
+    use vst_routes::session_undone::UndoneError;
+    state
+        .session_routes
+        .undone_session(&id)
+        .await
+        .map(Json)
+        .map_err(|e| match e {
+            UndoneError::NotFound(m) => (
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({ "error": m })),
+            ),
+            UndoneError::NotDone(m) => (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": m })),
+            ),
+            UndoneError::Resume(re) => resume_err_to_response(re),
+        })
+}
+
 async fn handle_resume_session(
     State(state): State<AppState>,
     axum::extract::Path(id): axum::extract::Path<String>,
@@ -3914,29 +4462,7 @@ async fn handle_resume_session(
         .resume_session(&id)
         .await
         .map(Json)
-        .map_err(|e| match e {
-            ResumeError::NotFound(m) => (
-                StatusCode::NOT_FOUND,
-                Json(serde_json::json!({ "error": m })),
-            ),
-            ResumeError::NotRunning(m) => (
-                StatusCode::CONFLICT,
-                Json(serde_json::json!({ "error": m })),
-            ),
-            ResumeError::Archived(m) => (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({ "error": m })),
-            ),
-            ResumeError::Account(problem) => account_problem_response(&problem),
-            ResumeError::AskUnsupported(m) => (
-                StatusCode::CONFLICT,
-                Json(serde_json::json!({ "error": m, "code": "PERMISSION_ASK_UNSUPPORTED" })),
-            ),
-            ResumeError::Internal(m) => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": m })),
-            ),
-        })
+        .map_err(resume_err_to_response)
 }
 
 async fn handle_reset_session(
@@ -4062,7 +4588,9 @@ async fn handle_cancel_reset(
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> Result<Json<CancelResetResult>, (StatusCode, Json<serde_json::Value>)> {
     match find_session_context(&state.store, &id).await {
-        Some(SessionContext::Worktree { .. }) | Some(SessionContext::Direct { .. }) => {}
+        Some(SessionContext::Worktree { .. })
+        | Some(SessionContext::Direct { .. })
+        | Some(SessionContext::Vibe { .. }) => {}
         _ => {
             return Err((
                 StatusCode::NOT_FOUND,
@@ -4322,6 +4850,38 @@ async fn handle_patch_chat_model(
         .map_err(chat_err_to_response)
 }
 
+async fn handle_patch_session_mode(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    Json(body): Json<PatchSessionModeBody>,
+) -> Result<Json<PatchSessionModeResult>, (StatusCode, Json<serde_json::Value>)> {
+    state
+        .session_routes
+        .guard_agent_caller(caller_session_id(&headers), &id)
+        .await
+        .map_err(chat_err_to_response)?;
+    state
+        .session_routes
+        .patch_session_mode(&id, body)
+        .await
+        .map(Json)
+        .map_err(|e| match e {
+            vst_routes::sessions::PatchSessionModeError::NotFound(m) => (
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({ "error": m })),
+            ),
+            vst_routes::sessions::PatchSessionModeError::BadRequest(m) => (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": m })),
+            ),
+            vst_routes::sessions::PatchSessionModeError::Internal(m) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": m })),
+            ),
+        })
+}
+
 async fn handle_patch_session_channel(
     State(state): State<AppState>,
     axum::extract::Path(id): axum::extract::Path<String>,
@@ -4569,6 +5129,411 @@ async fn handle_patch_worktree_permissions(
         .await
         .map(Json)
         .map_err(permission_err_to_response)
+}
+
+async fn handle_patch_vibe_permissions(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    Json(body): Json<vst_types::PatchPermissionBody>,
+) -> Result<Json<vst_types::PermissionChangeResult>, (StatusCode, Json<serde_json::Value>)> {
+    let res = state
+        .session_routes
+        .patch_vibe_permissions(&id, body.permission_choice, caller_session_id(&headers))
+        .await
+        .map_err(permission_err_to_response)?;
+    if let Ok(vibe) = state.vibe_routes.get(&id).await {
+        state
+            .broadcaster
+            .send(vst_types::ServerEvent::VibeUpserted { vibe });
+    }
+    Ok(Json(res))
+}
+
+fn vibe_err(err: VibeRouteError) -> (StatusCode, Json<serde_json::Value>) {
+    err.into_http_pair()
+}
+
+async fn handle_list_vibes(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<vst_types::rest::vibes::Vibe>>, (StatusCode, Json<serde_json::Value>)> {
+    state.vibe_routes.list().await.map(Json).map_err(vibe_err)
+}
+
+async fn handle_create_vibe(
+    State(state): State<AppState>,
+    Json(body): Json<vst_types::rest::vibes::CreateVibeBody>,
+) -> Result<(StatusCode, Json<vst_types::rest::vibes::Vibe>), (StatusCode, Json<serde_json::Value>)>
+{
+    state
+        .vibe_routes
+        .create(body)
+        .await
+        .map(|v| (StatusCode::CREATED, Json(v)))
+        .map_err(vibe_err)
+}
+
+async fn handle_get_vibe(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Result<Json<vst_types::rest::vibes::Vibe>, (StatusCode, Json<serde_json::Value>)> {
+    state.vibe_routes.get(&id).await.map(Json).map_err(vibe_err)
+}
+
+async fn handle_patch_vibe(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    Json(body): Json<vst_types::rest::vibes::PatchVibeBody>,
+) -> Result<Json<vst_types::rest::vibes::Vibe>, (StatusCode, Json<serde_json::Value>)> {
+    state
+        .vibe_routes
+        .patch(&id, body)
+        .await
+        .map(Json)
+        .map_err(vibe_err)
+}
+
+async fn handle_delete_vibe(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Result<Json<OkResult>, (StatusCode, Json<serde_json::Value>)> {
+    state
+        .vibe_routes
+        .delete(&id)
+        .await
+        .map(|()| Json(OkResult { ok: true }))
+        .map_err(vibe_err)
+}
+
+async fn handle_vibe_delete_preview(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Result<Json<vst_types::rest::vibes::VibeDeletePreview>, (StatusCode, Json<serde_json::Value>)>
+{
+    state
+        .vibe_routes
+        .delete_preview(&id)
+        .await
+        .map(Json)
+        .map_err(vibe_err)
+}
+
+async fn handle_vibe_pin(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    Json(body): Json<PinBody>,
+) -> Result<Json<PinResult>, (StatusCode, Json<serde_json::Value>)> {
+    state
+        .vibe_routes
+        .pin(&id, body.pinned)
+        .await
+        .map(Json)
+        .map_err(vibe_err)
+}
+
+async fn handle_get_vibe_about(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Result<Json<vst_types::rest::vibes::VibeAboutResponse>, (StatusCode, Json<serde_json::Value>)>
+{
+    state
+        .vibe_routes
+        .get_about(&id)
+        .await
+        .map(Json)
+        .map_err(vibe_err)
+}
+
+async fn handle_put_vibe_about(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    Json(body): Json<vst_types::rest::vibes::PutVibeAboutBody>,
+) -> Result<Json<vst_types::rest::vibes::VibeAboutResponse>, (StatusCode, Json<serde_json::Value>)>
+{
+    state
+        .vibe_routes
+        .put_about(&id, body.text)
+        .await
+        .map(Json)
+        .map_err(vibe_err)
+}
+
+async fn handle_list_vibe_memory(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Result<Json<Vec<vst_types::rest::vibes::MemoryEntry>>, (StatusCode, Json<serde_json::Value>)> {
+    state
+        .vibe_routes
+        .list_memory(&id)
+        .await
+        .map(Json)
+        .map_err(vibe_err)
+}
+
+async fn handle_add_vibe_memory(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    Json(body): Json<vst_types::rest::vibes::CreateMemoryEntryBody>,
+) -> Result<
+    (StatusCode, Json<vst_types::rest::vibes::MemoryEntry>),
+    (StatusCode, Json<serde_json::Value>),
+> {
+    state
+        .vibe_routes
+        .add_memory(&id, body.text)
+        .await
+        .map(|e| (StatusCode::CREATED, Json(e)))
+        .map_err(vibe_err)
+}
+
+async fn handle_replace_vibe_memory(
+    State(state): State<AppState>,
+    axum::extract::Path((id, entry_id)): axum::extract::Path<(String, String)>,
+    Json(body): Json<vst_types::rest::vibes::PatchMemoryEntryBody>,
+) -> Result<Json<vst_types::rest::vibes::MemoryEntry>, (StatusCode, Json<serde_json::Value>)> {
+    state
+        .vibe_routes
+        .replace_memory(&id, &entry_id, body.text)
+        .await
+        .map(Json)
+        .map_err(vibe_err)
+}
+
+async fn handle_delete_vibe_memory(
+    State(state): State<AppState>,
+    axum::extract::Path((id, entry_id)): axum::extract::Path<(String, String)>,
+) -> Result<Json<OkResult>, (StatusCode, Json<serde_json::Value>)> {
+    state
+        .vibe_routes
+        .delete_memory(&id, &entry_id)
+        .await
+        .map(|()| Json(OkResult { ok: true }))
+        .map_err(vibe_err)
+}
+
+async fn handle_list_vibe_topics(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Result<
+    Json<Vec<vst_types::rest::vibes::VibeTopicSummary>>,
+    (StatusCode, Json<serde_json::Value>),
+> {
+    state
+        .vibe_routes
+        .list_topics(&id)
+        .await
+        .map(Json)
+        .map_err(vibe_err)
+}
+
+async fn handle_get_vibe_topic(
+    State(state): State<AppState>,
+    axum::extract::Path((id, name)): axum::extract::Path<(String, String)>,
+) -> Result<Json<vst_types::rest::vibes::VibeTopicResponse>, (StatusCode, Json<serde_json::Value>)>
+{
+    state
+        .vibe_routes
+        .get_topic(&id, &name)
+        .await
+        .map(Json)
+        .map_err(vibe_err)
+}
+
+async fn handle_put_vibe_topic(
+    State(state): State<AppState>,
+    axum::extract::Path((id, name)): axum::extract::Path<(String, String)>,
+    Json(body): Json<vst_types::rest::vibes::PutVibeTopicBody>,
+) -> Result<Json<vst_types::rest::vibes::VibeTopicResponse>, (StatusCode, Json<serde_json::Value>)>
+{
+    state
+        .vibe_routes
+        .put_topic(&id, &name, body.text)
+        .await
+        .map(Json)
+        .map_err(vibe_err)
+}
+
+async fn handle_delete_vibe_topic(
+    State(state): State<AppState>,
+    axum::extract::Path((id, name)): axum::extract::Path<(String, String)>,
+) -> Result<Json<OkResult>, (StatusCode, Json<serde_json::Value>)> {
+    state
+        .vibe_routes
+        .delete_topic(&id, &name)
+        .await
+        .map(|()| Json(OkResult { ok: true }))
+        .map_err(vibe_err)
+}
+
+async fn handle_vibe_external_keep(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    Json(body): Json<vst_types::rest::vibes::VibeExternalActionBody>,
+) -> Result<Json<OkResult>, (StatusCode, Json<serde_json::Value>)> {
+    state
+        .vibe_routes
+        .keep_external(&id, &body.file)
+        .await
+        .map(|()| Json(OkResult { ok: true }))
+        .map_err(vibe_err)
+}
+
+async fn handle_vibe_external_revert(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    Json(body): Json<vst_types::rest::vibes::VibeExternalActionBody>,
+) -> Result<Json<OkResult>, (StatusCode, Json<serde_json::Value>)> {
+    state
+        .vibe_routes
+        .revert_external(&id, &body.file)
+        .await
+        .map(|()| Json(OkResult { ok: true }))
+        .map_err(vibe_err)
+}
+
+fn space_err(err: SpaceRouteError) -> (StatusCode, Json<serde_json::Value>) {
+    err.into_http_pair()
+}
+
+async fn handle_list_spaces(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<vst_types::rest::spaces::Space>>, (StatusCode, Json<serde_json::Value>)> {
+    state.space_routes.list().await.map(Json).map_err(space_err)
+}
+
+async fn handle_create_space(
+    State(state): State<AppState>,
+    Json(body): Json<vst_types::rest::spaces::CreateSpaceBody>,
+) -> Result<(StatusCode, Json<vst_types::rest::spaces::Space>), (StatusCode, Json<serde_json::Value>)>
+{
+    state
+        .space_routes
+        .create(body)
+        .await
+        .map(|(s, created)| {
+            let status = if created {
+                StatusCode::CREATED
+            } else {
+                StatusCode::OK
+            };
+            (status, Json(s))
+        })
+        .map_err(space_err)
+}
+
+async fn handle_get_space(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Result<Json<vst_types::rest::spaces::Space>, (StatusCode, Json<serde_json::Value>)> {
+    state
+        .space_routes
+        .get(&id)
+        .await
+        .map(Json)
+        .map_err(space_err)
+}
+
+async fn handle_patch_space(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    Json(body): Json<vst_types::rest::spaces::PatchSpaceBody>,
+) -> Result<Json<vst_types::rest::spaces::Space>, (StatusCode, Json<serde_json::Value>)> {
+    state
+        .space_routes
+        .patch(&id, body)
+        .await
+        .map(Json)
+        .map_err(space_err)
+}
+
+async fn handle_delete_space(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Result<Json<OkResult>, (StatusCode, Json<serde_json::Value>)> {
+    state
+        .space_routes
+        .delete(&id)
+        .await
+        .map(|()| Json(OkResult { ok: true }))
+        .map_err(space_err)
+}
+
+async fn handle_pin_space(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    Json(body): Json<vst_types::rest::spaces::PinSpaceBody>,
+) -> Result<Json<PinResult>, (StatusCode, Json<serde_json::Value>)> {
+    state
+        .space_routes
+        .pin(&id, body)
+        .await
+        .map(Json)
+        .map_err(space_err)
+}
+
+async fn handle_add_space_member(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    Json(body): Json<vst_types::rest::spaces::NewSpaceMember>,
+) -> Result<
+    Json<vst_types::rest::spaces::AddSpaceMemberResponse>,
+    (StatusCode, Json<serde_json::Value>),
+> {
+    state
+        .space_routes
+        .add_member(&id, body)
+        .await
+        .map(Json)
+        .map_err(space_err)
+}
+
+async fn handle_remove_space_member(
+    State(state): State<AppState>,
+    axum::extract::Path((id, member_id)): axum::extract::Path<(String, String)>,
+) -> Result<Json<OkResult>, (StatusCode, Json<serde_json::Value>)> {
+    state
+        .space_routes
+        .remove_member(&id, &member_id)
+        .await
+        .map(|()| Json(OkResult { ok: true }))
+        .map_err(space_err)
+}
+
+async fn handle_reorder_space_members(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    Json(body): Json<vst_types::rest::spaces::ReorderSpaceMembersBody>,
+) -> Result<Json<OkResult>, (StatusCode, Json<serde_json::Value>)> {
+    state
+        .space_routes
+        .reorder_members(&id, body)
+        .await
+        .map(|()| Json(OkResult { ok: true }))
+        .map_err(space_err)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OpenSpaceBody {
+    #[serde(default)]
+    new_window: bool,
+}
+
+async fn handle_open_space(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    body: Option<Json<OpenSpaceBody>>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    let space = state.space_routes.get(&id).await.map_err(space_err)?;
+    let new_window = body.map(|b| b.0.new_window).unwrap_or(false);
+    state.open_routes.emit_navigate(
+        vst_routes::open::NavigateTarget {
+            space_id: Some(space.id.clone()),
+            ..Default::default()
+        },
+        new_window,
+    );
+    Ok(Json(serde_json::json!({ "ok": true, "spaceId": space.id })))
 }
 
 async fn handle_get_session_meta(
@@ -5277,14 +6242,6 @@ async fn handle_fs_complete(
 
 // ── Auth ──────────────────────────────────────────────────────────────────
 
-async fn handle_auth_check(State(state): State<AppState>, req: Request) -> Json<OkResult> {
-    if state.no_auth || state.auth_routes.is_none() {
-        return Json(OkResult { ok: true });
-    }
-    let payload = req.extensions().get::<TokenPayload>();
-    Json(state.auth_routes.as_ref().unwrap().check(payload).await)
-}
-
 async fn handle_auth_logout(
     State(state): State<AppState>,
 ) -> (StatusCode, [(HeaderName, HeaderValue); 1], Json<OkResult>) {
@@ -5358,20 +6315,7 @@ async fn handle_auth_revoke_session(
         .revoke_session(&id, payload)
         .await
         .map(Json)
-        .map_err(|e| match e {
-            AuthRouteError::DesktopOnly => (
-                StatusCode::FORBIDDEN,
-                Json(serde_json::json!({ "error": "DESKTOP_ONLY" })),
-            ),
-            AuthRouteError::NotFound => (
-                StatusCode::NOT_FOUND,
-                Json(serde_json::json!({ "error": "Session not found." })),
-            ),
-            AuthRouteError::Internal(m) => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": m })),
-            ),
-        })
+        .map_err(auth_error)
 }
 
 async fn handle_auth_revoke_browser(
@@ -5392,20 +6336,7 @@ async fn handle_auth_revoke_browser(
         .revoke_browser(payload)
         .await
         .map(Json)
-        .map_err(|e| match e {
-            AuthRouteError::DesktopOnly => (
-                StatusCode::FORBIDDEN,
-                Json(serde_json::json!({ "error": "DESKTOP_ONLY" })),
-            ),
-            AuthRouteError::NotFound => (
-                StatusCode::NOT_FOUND,
-                Json(serde_json::json!({ "error": "Session not found." })),
-            ),
-            AuthRouteError::Internal(m) => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": m })),
-            ),
-        })
+        .map_err(auth_error)
 }
 
 // ── Mobile Auth & Tunnel ──────────────────────────────────────────────────
@@ -5577,6 +6508,9 @@ async fn handle_auth_network_put(
 #[derive(Deserialize)]
 struct CodeQuery {
     code: Option<String>,
+    client: Option<String>,
+    #[serde(rename = "clientVersion")]
+    client_version: Option<String>,
 }
 
 async fn handle_mobile_auth(
@@ -5602,14 +6536,11 @@ async fn handle_mobile_auth(
     } else {
         peer_ip.as_deref()
     };
-    let user_agent = headers
-        .get(header::USER_AGENT)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
+    let hints = client_hints(&headers, q.client.as_deref(), q.client_version.as_deref());
 
     let res = state
         .mobile_auth_routes
-        .mobile_auth(q.code, client_ip, via_tunnel, user_agent)
+        .mobile_auth(q.code, client_ip, via_tunnel, hints)
         .await;
     tracing::debug!(
         "[mobile-auth] -> {} set_cookie={}",
@@ -5680,15 +6611,15 @@ async fn handle_continue_redeem(
     let connect_info = req.extensions().get::<ConnectInfo<SocketAddr>>().copied();
     let peer_ip = connect_info.map(|ci| ci.0.ip().to_string());
     let client_ip = peer_ip.as_deref();
-    let user_agent = req
-        .headers()
-        .get(header::USER_AGENT)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
+    let hints = client_hints(
+        req.headers(),
+        q.client.as_deref(),
+        q.client_version.as_deref(),
+    );
 
     let res = state
         .mobile_auth_routes
-        .continue_redeem(q.code, client_ip, user_agent)
+        .continue_redeem(q.code, client_ip, hints)
         .await;
 
     if let Some(location) = res.redirect_to {

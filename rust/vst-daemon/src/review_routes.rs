@@ -36,6 +36,30 @@ pub fn routes() -> Router<AppState> {
             "/projects/:id/comments",
             get(list_project).post(create_project),
         )
+        .route(
+            "/vibes/:id/comments",
+            get(vibe_comments_unsupported).post(vibe_comments_unsupported),
+        )
+        .route(
+            "/vibes/:id/comments/attach",
+            post(vibe_comments_unsupported),
+        )
+        .route(
+            "/vibes/:id/comments/detach",
+            post(vibe_comments_unsupported),
+        )
+        .route(
+            "/vibes/:id/comments/render",
+            post(vibe_comments_unsupported),
+        )
+        .route(
+            "/vibes/:id/comments/dismiss-restored",
+            post(vibe_comments_unsupported),
+        )
+        .route(
+            "/vibes/:id/terminal-deliveries",
+            post(vibe_comments_unsupported),
+        )
         .route("/worktrees/:id/comments/attach", post(attach_worktree))
         .route("/projects/:id/comments/attach", post(attach_project))
         .route("/worktrees/:id/comments/detach", post(detach_worktree))
@@ -76,6 +100,15 @@ fn error_body(status: StatusCode, code: &str, message: &str, extra: serde_json::
         obj.extend(more.clone());
     }
     (status, Json(body)).into_response()
+}
+
+async fn vibe_comments_unsupported() -> Response {
+    error_body(
+        StatusCode::BAD_REQUEST,
+        "comments_unsupported_for_vibe",
+        "comments are not supported for Vibe sessions",
+        json!({}),
+    )
 }
 
 /// Map an owner error through the one shared table (`vst_routes::review_http`).
@@ -282,9 +315,19 @@ async fn restore_review(
             json!({}),
         );
     };
-    let scope = match &ctx.worktree {
-        Some(w) => ScopeKey::worktree(w.id.clone()),
-        None => ScopeKey::project(ctx.project.id.clone()),
+    let scope = match &ctx.home {
+        vst_types::SessionHome::Project(project) => match &ctx.worktree {
+            Some(w) => ScopeKey::worktree(w.id.clone()),
+            None => ScopeKey::project(project.id.clone()),
+        },
+        vst_types::SessionHome::Vibe(_) => {
+            return error_body(
+                StatusCode::BAD_REQUEST,
+                "comments_unsupported_for_vibe",
+                "comments are not supported for Vibe sessions",
+                json!({}),
+            );
+        }
     };
     let events = vst_agents::json_agent_chat::read_session_transcript(&ctx, &s.json_registry);
     let record = match vst_review::persisted_review(&events, &turn_id) {

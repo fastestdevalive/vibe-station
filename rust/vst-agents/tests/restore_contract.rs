@@ -30,7 +30,8 @@ async fn every_plugin_returns_none_for_a_fresh_session() {
         let result = plugin
             .get_restore_command(RestoreArgs {
                 session: &session,
-                project: &make_project("p1"),
+                home: &vst_types::SessionHome::Project(make_project("p1")),
+                scope_root: cwd.path().to_str().unwrap(),
                 cwd: cwd.path().to_str().unwrap(),
                 model: None,
                 account_dir: None,

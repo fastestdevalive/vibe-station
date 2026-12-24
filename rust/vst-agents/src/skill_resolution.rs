@@ -612,20 +612,27 @@ fn start_watching(paths: Vec<PathBuf>) {
     tokio::spawn(async move {
         use notify::{RecommendedWatcher, RecursiveMode, Watcher};
         let (tx, mut rx) = tokio::sync::mpsc::channel::<()>(64);
-        let mut watcher = match RecommendedWatcher::new(
-            move |res: notify::Result<notify::Event>| {
-                if res.is_ok() {
-                    let _ = tx.blocking_send(());
-                }
-            },
-            notify::Config::default(),
-        ) {
-            Ok(w) => w,
-            Err(_) => return,
+        let (w_tx, w_rx) = tokio::sync::oneshot::channel();
+        let paths_for_watch = paths.clone();
+        std::thread::spawn(move || {
+            let Ok(mut watcher) = RecommendedWatcher::new(
+                move |res: notify::Result<notify::Event>| {
+                    if res.is_ok() {
+                        let _ = tx.blocking_send(());
+                    }
+                },
+                notify::Config::default(),
+            ) else {
+                return;
+            };
+            for p in &paths_for_watch {
+                let _ = watcher.watch(p, RecursiveMode::Recursive);
+            }
+            let _ = w_tx.send(watcher);
+        });
+        let Ok(_watcher) = w_rx.await else {
+            return;
         };
-        for p in &paths {
-            let _ = watcher.watch(p, RecursiveMode::Recursive);
-        }
         let mut last_schedule: Option<tokio::time::Instant> = None;
         loop {
             tokio::select! {

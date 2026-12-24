@@ -123,7 +123,7 @@ struct Fixture {
 fn build(dir: &std::path::Path, tx: broadcast::Sender<ServerEvent>) -> JsonAgentSession {
     let store_handle = vst_store::StoreHandle::open(dir.join("vibe-station.db")).unwrap();
     JsonAgentSession::new(JsonAgentSessionOptions {
-        project: common::make_project("p1"),
+        home: vst_types::SessionHome::Project(common::make_project("p1")),
         worktree: None,
         session: common::make_session("s1"),
         plugin: Arc::new(MockPlugin),

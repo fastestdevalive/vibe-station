@@ -99,11 +99,12 @@ impl SelfNameHandle {
         raw: &str,
     ) -> Result<SelfNameResult, SelfNameError> {
         // Only the project id is needed here; every guard runs inside the mutation.
-        let (project, _) = self
+        let (home, _) = self
             .store
             .find_session(session_id)
             .await
             .ok_or(SelfNameError::NotFound)?;
+        let project = home.into_project().ok_or(SelfNameError::NotFound)?;
         let title = clean_title(raw).ok_or(SelfNameError::EmptyName)?;
 
         let outcome: OutcomeSlot<SelfNameSkip> = Arc::default();
@@ -160,11 +161,12 @@ impl SelfNameHandle {
         raw: &str,
     ) -> Result<WorktreeSelfNameResult, SelfNameError> {
         // The caller's project is the only one the worktree may belong to.
-        let (project, _) = self
+        let (home, _) = self
             .store
             .find_session(session_id)
             .await
             .ok_or(SelfNameError::NotFound)?;
+        let project = home.into_project().ok_or(SelfNameError::NotFound)?;
         let title = clean_title(raw).ok_or(SelfNameError::EmptyName)?;
 
         let outcome: OutcomeSlot<WorktreeSelfNameSkip> = Arc::default();

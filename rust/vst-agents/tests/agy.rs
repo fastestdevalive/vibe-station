@@ -42,7 +42,7 @@ async fn get_launch_command_wires_per_session_log_file_and_creates_dir() {
     let _guard = with_home(home.path().to_path_buf());
     let plugin = create_agy_plugin();
     let cfg = vst_agents::LaunchConfig {
-        project: make_project("p1"),
+        home: vst_types::SessionHome::Project(make_project("p1")),
         ctx: common::proj_ctx("p1", "/repos/p1"),
         session: session("sess-launch"),
         daemon_port: 7421,
@@ -72,7 +72,8 @@ async fn capture_chat_id_resolves_created_line() {
     let id = plugin
         .capture_chat_id(CaptureArgs {
             session: &s,
-            project: &make_project("p1"),
+            home: &vst_types::SessionHome::Project(make_project("p1")),
+            scope_root: "/repos/p1",
             cwd: "/repos/p1",
             worktree: None,
             account_dir: None,
@@ -98,7 +99,8 @@ async fn capture_chat_id_prefers_last_streaming_line() {
     let id = plugin
         .capture_chat_id(CaptureArgs {
             session: &s,
-            project: &make_project("p1"),
+            home: &vst_types::SessionHome::Project(make_project("p1")),
+            scope_root: "/repos/p1",
             cwd: "/repos/p1",
             worktree: None,
             account_dir: None,
@@ -131,7 +133,8 @@ async fn capture_chat_id_resolves_once_line_appended_mid_poll() {
     let s = session("sess-agy");
     let pending = plugin.capture_chat_id(CaptureArgs {
         session: &s,
-        project: &make_project("p1"),
+        home: &vst_types::SessionHome::Project(make_project("p1")),
+        scope_root: "/repos/p1",
         cwd: "/repos/p1",
         worktree: None,
         account_dir: None,
@@ -162,7 +165,8 @@ async fn refresh_chat_id_on_toggle_immediate_read() {
     let id = plugin
         .refresh_chat_id_on_toggle(CaptureArgs {
             session: &s,
-            project: &make_project("p1"),
+            home: &vst_types::SessionHome::Project(make_project("p1")),
+            scope_root: "/repos/p1",
             cwd: "/repos/p1",
             worktree: None,
             account_dir: None,
@@ -186,7 +190,8 @@ async fn refresh_chat_id_on_toggle_returns_null_when_no_conversation_line() {
     let id = plugin
         .refresh_chat_id_on_toggle(CaptureArgs {
             session: &s,
-            project: &make_project("p1"),
+            home: &vst_types::SessionHome::Project(make_project("p1")),
+            scope_root: "/repos/p1",
             cwd: "/repos/p1",
             worktree: None,
             account_dir: None,
@@ -217,7 +222,8 @@ async fn two_sessions_independent_log_files() {
     let id_a = plugin
         .capture_chat_id(CaptureArgs {
             session: &a,
-            project: &make_project("p1"),
+            home: &vst_types::SessionHome::Project(make_project("p1")),
+            scope_root: "/repos/p1",
             cwd: "/repos/p1",
             worktree: None,
             account_dir: None,
@@ -226,7 +232,8 @@ async fn two_sessions_independent_log_files() {
     let id_b = plugin
         .capture_chat_id(CaptureArgs {
             session: &b,
-            project: &make_project("p1"),
+            home: &vst_types::SessionHome::Project(make_project("p1")),
+            scope_root: "/repos/p1",
             cwd: "/repos/p1",
             worktree: None,
             account_dir: None,
@@ -258,7 +265,8 @@ async fn parse_last_conversation_id_tolerates_trailing_garbage() {
     let id = plugin
         .capture_chat_id(CaptureArgs {
             session: &s,
-            project: &make_project("p1"),
+            home: &vst_types::SessionHome::Project(make_project("p1")),
+            scope_root: "/repos/p1",
             cwd: "/repos/p1",
             worktree: None,
             account_dir: None,
@@ -346,7 +354,7 @@ async fn compose_launch_prompt_writes_combined_prompt_file() {
         .to_string_lossy()
         .into_owned();
     let launch_cfg = vst_agents::LaunchConfig {
-        project: make_project("p1"),
+        home: vst_types::SessionHome::Project(make_project("p1")),
         ctx: common::proj_ctx("p1", "/tmp"),
         session: s.clone(),
         daemon_port: 1234,
@@ -373,7 +381,7 @@ async fn compose_launch_prompt_writes_combined_prompt_file() {
     );
 
     let mut ask_cfg = vst_agents::LaunchConfig {
-        project: make_project("p1"),
+        home: vst_types::SessionHome::Project(make_project("p1")),
         ctx: common::proj_ctx("p1", "/tmp"),
         session: s.clone(),
         daemon_port: 1234,
@@ -404,12 +412,13 @@ async fn compose_launch_prompt_writes_combined_prompt_file() {
 
 fn restore_args<'a>(
     session: &'a vst_types::SessionRecord,
-    project: &'a vst_types::ProjectRecord,
+    home: &'a vst_types::SessionHome,
     model: Option<&'a str>,
 ) -> vst_agents::plugin::RestoreArgs<'a> {
     vst_agents::plugin::RestoreArgs {
         session,
-        project,
+        home,
+        scope_root: "/repos/p1",
         cwd: "/repos/p1",
         model,
         account_dir: None,
@@ -430,7 +439,11 @@ async fn restore_command_passes_log_file() {
         .into_owned();
 
     let argv = plugin
-        .get_restore_command(restore_args(&s, &project, None))
+        .get_restore_command(restore_args(
+            &s,
+            &vst_types::SessionHome::Project(project.clone()),
+            None,
+        ))
         .await
         .expect("restore argv");
     assert!(argv.windows(2).any(|w| w == ["--conversation", "conv-123"]));
@@ -442,7 +455,11 @@ async fn restore_command_passes_log_file() {
     assert!(home.path().join(".vibe-station").join("agy-logs").exists());
 
     let argv = plugin
-        .get_restore_command(restore_args(&s, &project, Some("M")))
+        .get_restore_command(restore_args(
+            &s,
+            &vst_types::SessionHome::Project(project.clone()),
+            Some("M"),
+        ))
         .await
         .expect("restore argv");
     let model_idx = argv.iter().position(|a| a == "--model").unwrap();
@@ -450,7 +467,8 @@ async fn restore_command_passes_log_file() {
     assert_eq!(argv[model_idx + 1], "M");
     assert!(model_idx < log_idx);
 
-    let mut ask_restore = restore_args(&s, &project, Some("M"));
+    let home_val = vst_types::SessionHome::Project(project.clone());
+    let mut ask_restore = restore_args(&s, &home_val, Some("M"));
     ask_restore.permission = vst_types::PermissionLevel::Ask;
     let ask_argv = plugin
         .get_restore_command(ask_restore)
@@ -470,7 +488,11 @@ async fn restore_command_none_without_any_conversation_id() {
     let project = make_project("p1");
     let s = session("sess-none");
     assert!(plugin
-        .get_restore_command(restore_args(&s, &project, None))
+        .get_restore_command(restore_args(
+            &s,
+            &vst_types::SessionHome::Project(project.clone()),
+            None
+        ))
         .await
         .is_none());
 }
@@ -519,12 +541,20 @@ async fn restore_command_resumes_this_sessions_logged_conversation_not_the_lates
     let project = make_project("p1");
 
     let argv = plugin
-        .get_restore_command(restore_args(&session("s1"), &project, None))
+        .get_restore_command(restore_args(
+            &session("s1"),
+            &vst_types::SessionHome::Project(project.clone()),
+            None,
+        ))
         .await;
     assert_eq!(agy_restore_id(argv).as_deref(), Some(OWN));
 
     let argv = plugin
-        .get_restore_command(restore_args(&session("s2"), &project, None))
+        .get_restore_command(restore_args(
+            &session("s2"),
+            &vst_types::SessionHome::Project(project.clone()),
+            None,
+        ))
         .await;
     assert_eq!(argv, None, "nothing recorded for s2 -> fresh launch");
 }
@@ -549,13 +579,21 @@ async fn restore_command_skips_ids_without_a_conversation() {
     let mut s = session("s1");
     s.agent_chat_id = Some(OWN.to_string());
     let argv = plugin
-        .get_restore_command(restore_args(&s, &project, None))
+        .get_restore_command(restore_args(
+            &s,
+            &vst_types::SessionHome::Project(project.clone()),
+            None,
+        ))
         .await;
     assert_eq!(agy_restore_id(argv).as_deref(), Some(OWN));
 
     s.agent_chat_id = Some("33333333-3333-4333-8333-333333333333".to_string());
     let argv = plugin
-        .get_restore_command(restore_args(&s, &project, None))
+        .get_restore_command(restore_args(
+            &s,
+            &vst_types::SessionHome::Project(project.clone()),
+            None,
+        ))
         .await;
     assert_eq!(argv, None);
 }
@@ -580,7 +618,11 @@ async fn restore_command_prefers_the_newer_of_stored_and_logged() {
     let mut s = session("s1");
     s.agent_chat_id = Some(OWN.to_string());
     let argv = plugin
-        .get_restore_command(restore_args(&s, &project, None))
+        .get_restore_command(restore_args(
+            &s,
+            &vst_types::SessionHome::Project(project.clone()),
+            None,
+        ))
         .await;
     assert_eq!(
         agy_restore_id(argv).as_deref(),
@@ -591,7 +633,11 @@ async fn restore_command_prefers_the_newer_of_stored_and_logged() {
     std::thread::sleep(std::time::Duration::from_millis(20));
     seed_agy_conversation(home.path(), SIBLING);
     let argv = plugin
-        .get_restore_command(restore_args(&s, &project, None))
+        .get_restore_command(restore_args(
+            &s,
+            &vst_types::SessionHome::Project(project.clone()),
+            None,
+        ))
         .await;
     assert_eq!(agy_restore_id(argv).as_deref(), Some(SIBLING));
 }
@@ -605,7 +651,11 @@ async fn restore_command_accepts_a_brain_dir_as_the_conversation() {
     let mut s = session("s1");
     s.agent_chat_id = Some(OWN.to_string());
     let argv = create_agy_plugin()
-        .get_restore_command(restore_args(&s, &make_project("p1"), None))
+        .get_restore_command(restore_args(
+            &s,
+            &vst_types::SessionHome::Project(make_project("p1")),
+            None,
+        ))
         .await;
     assert_eq!(agy_restore_id(argv).as_deref(), Some(OWN));
 }
@@ -619,7 +669,11 @@ async fn restore_command_resumes_the_stored_id_when_the_store_is_unreadable() {
     let mut s = session("s1");
     s.agent_chat_id = Some(OWN.to_string());
     let argv = create_agy_plugin()
-        .get_restore_command(restore_args(&s, &make_project("p1"), None))
+        .get_restore_command(restore_args(
+            &s,
+            &vst_types::SessionHome::Project(make_project("p1")),
+            None,
+        ))
         .await;
     assert_eq!(agy_restore_id(argv).as_deref(), Some(OWN));
 }

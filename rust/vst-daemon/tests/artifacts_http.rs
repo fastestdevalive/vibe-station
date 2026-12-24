@@ -34,7 +34,7 @@ fn session(id: &str, worktree: Option<&str>, archived: bool) -> SessionRecord {
     SessionRecord {
         id: id.into(),
         worktree_id: worktree.map(Into::into),
-        project_id: "p1".into(),
+        home: vst_types::HomeId::Project("p1".into()),
         is_main: false,
         sort_order: 0.0,
         r#type: SessionType::Agent,
@@ -68,6 +68,10 @@ fn session(id: &str, worktree: Option<&str>, archived: bool) -> SessionRecord {
         last_activity_at: None,
         last_line: None,
         last_tool: None,
+        dir: String::new(),
+        cli: None,
+        last_turn_ended_at: None,
+        last_viewed_at: None,
     }
 }
 
@@ -147,6 +151,9 @@ impl H {
                 next_worktree_num: Some(3),
                 lsp_enabled: None,
                 open_files: vec![],
+                icon: None,
+                icon_placeholder: None,
+                pinned_at: None,
             })
             .await
             .unwrap();
@@ -1056,7 +1063,7 @@ async fn sink_effect_reaches_the_broadcaster_as_artifact_upserted() {
     let started = Instant::now();
     h.state.artifacts.record(
         WriteContext {
-            project_id: "p1".into(),
+            home: vst_types::HomeId::Project("p1".into()),
             worktree_id: Some("w1".into()),
             session_id: "s1".into(),
             cwd: h.wt1.clone(),

@@ -9,6 +9,7 @@ use crate::preflight::preflight;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TerminalCreateOptions {
     pub worktree_id: String,
+    pub dir: Option<String>,
     pub parent: Option<String>,
     pub no_parent: bool,
 }
@@ -20,6 +21,16 @@ pub fn parse_terminal_create_options(args: &[String]) -> Result<TerminalCreateOp
 
     while let Some(arg) = iter.next() {
         match arg.as_str() {
+            "--dir" => {
+                opts.dir = Some(
+                    iter.next()
+                        .cloned()
+                        .ok_or_else(|| "--dir requires an argument".to_string())?,
+                );
+            }
+            s if s.starts_with("--dir=") => {
+                opts.dir = Some(s.trim_start_matches("--dir=").to_string());
+            }
             "--parent" => {
                 opts.parent = iter.next().cloned();
             }
@@ -66,9 +77,13 @@ pub async fn run_terminal_create(opts: TerminalCreateOptions) -> Result<(), (Str
         target: None,
         worktree_id: Some(opts.worktree_id),
         project_id: None,
+        vibe_id: None,
         r#type: SessionType::Terminal,
         account_id: None,
         mode_id: None,
+        cli: None,
+        model: None,
+        dir: opts.dir,
         prompt: None,
         use_tmux: None,
         channel: None,
@@ -77,6 +92,7 @@ pub async fn run_terminal_create(opts: TerminalCreateOptions) -> Result<(), (Str
         skip_auto_turn: None,
         only_if_none: None,
         permission_choice: None,
+        space_id: None,
     };
 
     let result = daemon_post::<SessionOrDraft, _>("/sessions", Some(&body))

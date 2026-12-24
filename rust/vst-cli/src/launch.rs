@@ -243,6 +243,7 @@ const STRIPPED_ENV_VARS: &[&str] = &[
     "VST_SPAWN_TOKEN",
     "VST_PROJECT",
     "VST_WORKTREE",
+    "VST_VIBE",
     "VST_DATA_DIR",
     "VST_DAEMON_URL",
     "VST_RESTART_NONCE",

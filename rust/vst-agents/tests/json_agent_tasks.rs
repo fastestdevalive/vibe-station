@@ -123,7 +123,7 @@ impl Fx {
         let session = common::make_session(SID);
         project.direct_sessions.push(session.clone());
         JsonAgentSessionOptions {
-            project,
+            home: vst_types::SessionHome::Project(project),
             worktree: None,
             session,
             plugin,

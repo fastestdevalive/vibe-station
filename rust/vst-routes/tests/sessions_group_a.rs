@@ -17,7 +17,6 @@ use std::sync::Arc;
 
 use tempfile::tempdir;
 use vst_agents::json_agent_registry::JsonAgentRegistry;
-use vst_lifecycle::subagent_notify::SubagentNotifyHandle;
 use vst_routes::sessions::{
     find_session_context, find_worktree_context, group_json_output, serialize_global_draft,
     serialize_session, SessionRoutes,
@@ -42,7 +41,7 @@ fn make_session(id: &str, project_id: &str) -> SessionRecord {
     SessionRecord {
         id: id.into(),
         worktree_id: None,
-        project_id: project_id.into(),
+        home: vst_types::HomeId::Project(project_id.into()),
         is_main: false,
         sort_order: 1.0,
         r#type: SessionType::Agent,
@@ -76,6 +75,10 @@ fn make_session(id: &str, project_id: &str) -> SessionRecord {
         last_activity_at: None,
         last_line: None,
         last_tool: None,
+        dir: String::new(),
+        cli: None,
+        last_turn_ended_at: None,
+        last_viewed_at: None,
     }
 }
 
@@ -115,6 +118,9 @@ fn make_project(id: &str) -> ProjectRecord {
         next_worktree_num: Some(1),
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     }
 }
 
@@ -123,14 +129,10 @@ fn routes(store: StoreHandle) -> SessionRoutes {
         store: store.clone(),
         broadcaster: Broadcaster::new(16),
         json_registry: Arc::new(JsonAgentRegistry::new()),
-        direct_ptys: std::sync::RwLock::new(std::collections::HashMap::new()),
-        direct_streams: std::sync::Arc::new(
-            std::sync::Mutex::new(std::collections::HashMap::new()),
-        ),
+        live: Default::default(),
         tmux: vst_proc::test_support::isolated_tmux(),
         daemon_port: 3999,
         json_unsupported: Arc::new(|_| None),
-        subagent_notify: SubagentNotifyHandle::new(),
         attachment_registry: AttachmentRegistry::new(),
         model_catalog: Default::default(),
         handoff_timeout: std::time::Duration::from_secs(120),
@@ -163,7 +165,7 @@ fn serialize_session_flattens_lifecycle_and_wire_fields() {
     let out = serialize_session(Some("w1"), "p1", &s);
     assert_eq!(out.id, "s1");
     assert_eq!(out.worktree_id.as_deref(), Some("w1"));
-    assert_eq!(out.project_id, "p1");
+    assert_eq!(out.project_id.as_deref(), Some("p1"));
     assert!(out.is_main);
     assert_eq!(out.r#type, SessionType::Agent);
     assert_eq!(out.name.as_deref(), Some("My Agent"));

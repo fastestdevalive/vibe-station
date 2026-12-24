@@ -5,8 +5,8 @@
 //! `revision`; writing the text already stored is a no-op (`Unchanged`, no
 //! event). Empty text is kept as a tombstone: deleting the row would restart
 //! `revision` at 1 under open clients that hold a higher one, making them drop
-//! real updates. Only session deletion (owner) and the boot orphan sweep remove
-//! rows.
+//! real updates. Only session or Vibe deletion (owner) and the boot orphan sweep
+//! remove rows.
 
 use rusqlite::{params, OptionalExtension};
 
@@ -158,6 +158,25 @@ impl StoreHandle {
             let changes =
                 conn.execute("DELETE FROM draft_texts WHERE scope = ?1", params![scope])?;
             Ok(changes > 0)
+        })
+        .await
+        .map_err(|e| StoreError::Mutation(e.to_string()))?
+    }
+
+    /// Delete a Vibe's draft rows (`vibe:<id>` and every `vibe:<id>:<draft>`),
+    /// returning how many there were.
+    pub async fn delete_vibe_draft_texts(&self, vibe_id: &str) -> StoreResult<usize> {
+        let inner = self.0.clone();
+        let scope = format!("vibe:{vibe_id}");
+        tokio::task::spawn_blocking(move || -> StoreResult<usize> {
+            let conn = inner.conn.lock().unwrap();
+            // `substr`, not `LIKE`: `_` in an id would be a wildcard.
+            let changes = conn.execute(
+                "DELETE FROM draft_texts WHERE scope = ?1 \
+                 OR substr(scope, 1, length(?1) + 1) = ?1 || ':'",
+                params![scope],
+            )?;
+            Ok(changes)
         })
         .await
         .map_err(|e| StoreError::Mutation(e.to_string()))?

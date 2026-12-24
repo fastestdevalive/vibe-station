@@ -20,7 +20,6 @@ use std::sync::Arc;
 
 use tempfile::tempdir;
 use vst_agents::json_agent_registry::JsonAgentRegistry;
-use vst_lifecycle::subagent_notify::SubagentNotifyHandle;
 use vst_routes::sessions::{
     find_session_context, find_worktree_context, DeleteError, DeleteResult, DraftError,
     MutateError, SessionContext, SessionRoutes, StartError,
@@ -48,7 +47,7 @@ fn make_session(id: &str, project_id: &str) -> SessionRecord {
     SessionRecord {
         id: id.into(),
         worktree_id: None,
-        project_id: project_id.into(),
+        home: vst_types::HomeId::Project(project_id.into()),
         is_main: false,
         sort_order: 1.0,
         r#type: SessionType::Agent,
@@ -82,6 +81,10 @@ fn make_session(id: &str, project_id: &str) -> SessionRecord {
         last_activity_at: None,
         last_line: None,
         last_tool: None,
+        dir: String::new(),
+        cli: None,
+        last_turn_ended_at: None,
+        last_viewed_at: None,
     }
 }
 
@@ -121,6 +124,9 @@ fn make_project(id: &str) -> ProjectRecord {
         next_worktree_num: Some(1),
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     }
 }
 
@@ -129,14 +135,10 @@ fn routes(store: StoreHandle) -> SessionRoutes {
         store: store.clone(),
         broadcaster: Broadcaster::new(16),
         json_registry: Arc::new(JsonAgentRegistry::new()),
-        direct_ptys: std::sync::RwLock::new(std::collections::HashMap::new()),
-        direct_streams: std::sync::Arc::new(
-            std::sync::Mutex::new(std::collections::HashMap::new()),
-        ),
+        live: Default::default(),
         tmux: vst_proc::test_support::isolated_tmux(),
         daemon_port: 3999,
         json_unsupported: Arc::new(|_| None),
-        subagent_notify: SubagentNotifyHandle::new(),
         attachment_registry: AttachmentRegistry::new(),
         model_catalog: Default::default(),
         handoff_timeout: std::time::Duration::from_secs(120),
@@ -169,8 +171,12 @@ fn drafting_session(id: &str, project_id: &str, worktree_id: Option<&str>) -> Se
 fn draft_config(entry: DraftEntryPoint, mode_id: &str) -> DraftConfig {
     DraftConfig {
         entry_point: entry,
+        vibe_id: None,
         account_id: None,
         mode_id: Some(mode_id.to_string()),
+        cli: None,
+        dir: None,
+        model: None,
         channel: Some(Channel::Json),
         channel_explicit: None,
         worktree_choice: None,
@@ -180,6 +186,7 @@ fn draft_config(entry: DraftEntryPoint, mode_id: &str) -> DraftConfig {
         use_tmux: None,
         use_worktree: None,
         permission_choice: None,
+        space_id: None,
     }
 }
 
@@ -1171,7 +1178,7 @@ async fn pin_seed_skips_superseded_but_keeps_dangling() {
 }
 
 #[tokio::test]
-async fn pin_session_inside_worktree_never_enters_list() {
+async fn pin_session_inside_worktree_enters_list() {
     let (_d, store) = store();
     let mut p = make_project("p1");
     let mut w = make_worktree("w1");
@@ -1184,11 +1191,15 @@ async fn pin_session_inside_worktree_never_enters_list() {
     let mut rx = r.broadcaster.subscribe();
 
     r.pin_session("s1", true).await.unwrap();
-    assert!(list(&store).await.is_empty());
-    assert!(pinned_ids(&drain_events(&mut rx)).is_empty());
-    // unpin of an id absent from the list emits nothing
+    assert_eq!(list(&store).await, vec!["s1"]);
+    assert_eq!(pinned_ids(&drain_events(&mut rx)), vec![vec!["s1"]]);
+    // unpin removes from pinned-all and emits OrderedListUpdated
     r.pin_session("s1", false).await.unwrap();
-    assert!(pinned_ids(&drain_events(&mut rx)).is_empty());
+    assert!(list(&store).await.is_empty());
+    assert_eq!(
+        pinned_ids(&drain_events(&mut rx)),
+        vec![Vec::<String>::new()]
+    );
 }
 
 #[tokio::test]

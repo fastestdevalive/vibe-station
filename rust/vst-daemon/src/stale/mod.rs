@@ -136,6 +136,17 @@ impl StaleSweeperHandle {
                 }
             }
         }
+        let vibes = self.store.get_all_vibes().await;
+        for vibe in &vibes {
+            for session in &vibe.chats {
+                if !is_stale_needs_you(session, now, self.threshold) {
+                    continue;
+                }
+                if self.demoter.demote(&vibe.id, session).await {
+                    demoted.push(session.id.clone());
+                }
+            }
+        }
         if !demoted.is_empty() {
             let shown = logged_ids(&demoted);
             tracing::info!(
@@ -176,7 +187,7 @@ mod tests {
         SessionRecord {
             id: "s1".into(),
             worktree_id: None,
-            project_id: "p1".into(),
+            home: vst_types::HomeId::Project("p1".into()),
             is_main: false,
             sort_order: 0.0,
             r#type: SessionType::Agent,
@@ -210,6 +221,10 @@ mod tests {
             last_activity_at: None,
             last_line: None,
             last_tool: None,
+            dir: String::new(),
+            cli: None,
+            last_turn_ended_at: None,
+            last_viewed_at: None,
         }
     }
 

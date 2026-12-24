@@ -1,5 +1,6 @@
 //! Registry clock + ISO-8601 helpers.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -9,6 +10,8 @@ use tokio::time::Instant;
 pub(crate) struct Clock {
     base_unix_ms: i64,
     base: Instant,
+    /// Tests only: ignore the wall clock (see `ignore_wall_for_test`).
+    tokio_only: AtomicBool,
 }
 
 impl Clock {
@@ -19,7 +22,14 @@ impl Clock {
         Self {
             base_unix_ms,
             base: Instant::now(),
+            tokio_only: AtomicBool::new(false),
         }
+    }
+
+    /// Paused-time tests: real work (file watcher setup takes seconds on a busy
+    /// Mac) would otherwise push the wall clock ahead of the paused one.
+    pub(crate) fn ignore_wall_for_test(&self) {
+        self.tokio_only.store(true, Ordering::Relaxed);
     }
 
     /// Wall clock, except that it never lags the tokio-advanced time. tokio's
@@ -28,9 +38,13 @@ impl Clock {
     /// wins in production, and paused-time tests advance via the second term.
     pub(crate) fn now_ms(&self) -> i64 {
         let elapsed = Instant::now().saturating_duration_since(self.base);
-        let wall = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+        let wall = if self.tokio_only.load(Ordering::Relaxed) {
+            0
+        } else {
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+        };
         merge_ms(wall, self.base_unix_ms, elapsed.as_millis())
     }
 }

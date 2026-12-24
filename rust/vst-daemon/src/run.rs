@@ -603,10 +603,19 @@ pub async fn run_daemon(_opts: DaemonOptions) -> Result<()> {
         update: update_service.clone(),
     });
     state.install_accounts(accounts.clone());
-    // Draft text follows session deletion (no FK): subscribe before any session
-    // can be deleted. `Lagged` is fine — the next boot's gated sweep catches it.
-    let draft_text_subscriber = state.draft_text.spawn_session_deleted_subscriber();
+    // Probes the host in the background; the cached identity serves meanwhile.
+    state.machine.spawn_detection();
+    // Draft text follows session and Vibe deletion (no FK): subscribe before
+    // either can happen. `Lagged` is fine — the next boot's gated sweep catches it.
+    let draft_text_subscriber = state.draft_text.spawn_deletion_subscriber();
     let dashboard_layout_subscriber = state.dashboard_layout.spawn_prune_subscriber();
+    let rollup_subscriber = vst_routes::rollups::RollupRefresher::new(
+        store.clone(),
+        broadcaster.clone(),
+        state.vibe_routes.service.clone(),
+        state.space_routes.service.clone(),
+    )
+    .spawn_subscriber();
     // Drop half-made sign-ins a crash left behind (Risk 14), then start the
     // identity/derivation task (Decision 12) before serving.
     match accounts.sweep_pending_on_boot() {
@@ -618,6 +627,9 @@ pub async fn run_daemon(_opts: DaemonOptions) -> Result<()> {
         }
         Ok(_) => {}
         Err(e) => tracing::warn!("[vst] could not sweep pending account sign-ins: {e}"),
+    }
+    for failure in crate::cli_backfill::backfill_session_clis(&store, &accounts).await {
+        tracing::warn!("[vst] session cli backfill failed (non-fatal): {failure}");
     }
     let accounts_task = crate::accounts_wiring::spawn_derivation_task(
         accounts.clone(),
@@ -800,6 +812,7 @@ pub async fn run_daemon(_opts: DaemonOptions) -> Result<()> {
         schedule_handle.abort();
         draft_text_subscriber.abort();
         dashboard_layout_subscriber.abort();
+        rollup_subscriber.abort();
         stale_handle.abort();
         // Jobs mid-wait leave their rows `waiting`; the next boot re-arms them.
         terminal_delivery.shutdown();

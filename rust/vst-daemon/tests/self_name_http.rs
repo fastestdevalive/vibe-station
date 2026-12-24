@@ -32,7 +32,7 @@ fn session(id: &str, worktree: Option<&str>, name: Option<&str>) -> SessionRecor
     SessionRecord {
         id: id.into(),
         worktree_id: worktree.map(Into::into),
-        project_id: "p1".into(),
+        home: vst_types::HomeId::Project("p1".into()),
         is_main: worktree.is_some(),
         sort_order: 0.0,
         r#type: SessionType::Agent,
@@ -66,6 +66,10 @@ fn session(id: &str, worktree: Option<&str>, name: Option<&str>) -> SessionRecor
         last_activity_at: None,
         last_line: None,
         last_tool: None,
+        dir: String::new(),
+        cli: None,
+        last_turn_ended_at: None,
+        last_viewed_at: None,
     }
 }
 
@@ -133,6 +137,9 @@ impl H {
                 next_worktree_num: Some(2),
                 lsp_enabled: None,
                 open_files: vec![],
+                icon: None,
+                icon_placeholder: None,
+                pinned_at: None,
             })
             .await
             .unwrap();

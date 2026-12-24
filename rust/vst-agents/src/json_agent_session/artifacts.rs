@@ -85,7 +85,7 @@ impl JsonAgentSession {
         let ctx = {
             let s = self.0.state.lock().unwrap();
             WriteContext {
-                project_id: s.project.id.clone(),
+                home: s.session.home.clone(),
                 worktree_id: s.worktree.as_ref().map(|w| w.id.clone()),
                 session_id: s.session.id.clone(),
                 cwd: self.0.cwd.clone(),

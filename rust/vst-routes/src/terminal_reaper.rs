@@ -38,9 +38,20 @@ pub(crate) async fn lock_if_guarded(guarded: bool) -> Option<tokio::sync::MutexG
 /// The live terminal in `sessions` (one scope: a project's direct sessions or
 /// one worktree's sessions), if any. Exited/done and archived terminals do not
 /// count; agents never do.
+#[cfg(test)]
 pub(crate) fn find_live_terminal(sessions: &[SessionRecord]) -> Option<&SessionRecord> {
+    find_live_terminal_in_dir(sessions, "")
+}
+
+/// The live terminal in `sessions` for `(scope, dir)`. Exited/done and
+/// archived terminals do not count; agents never do.
+pub(crate) fn find_live_terminal_in_dir<'a>(
+    sessions: &'a [SessionRecord],
+    dir: &str,
+) -> Option<&'a SessionRecord> {
     sessions.iter().find(|s| {
         s.r#type == SessionType::Terminal
+            && s.dir == dir
             && s.archived_at.is_none()
             && !matches!(
                 s.lifecycle.state,
@@ -56,9 +67,9 @@ pub async fn reap_if_exited_terminal(routes: &SessionRoutes, id: &str) {
         return;
     };
     let session = match &ctx {
-        SessionContext::Direct { session, .. } | SessionContext::Worktree { session, .. } => {
-            session
-        }
+        SessionContext::Direct { session, .. }
+        | SessionContext::Worktree { session, .. }
+        | SessionContext::Vibe { session, .. } => session,
         SessionContext::Global { .. } => return,
     };
     if session.r#type == SessionType::Terminal && session.lifecycle.state == LifecycleState::Exited
@@ -121,7 +132,7 @@ mod tests {
         SessionRecord {
             id: id.into(),
             worktree_id: None,
-            project_id: "p".into(),
+            home: vst_types::HomeId::Project("p".into()),
             is_main: false,
             sort_order: 1.0,
             r#type: ty,
@@ -155,6 +166,10 @@ mod tests {
             last_activity_at: None,
             last_line: None,
             last_tool: None,
+            dir: String::new(),
+            cli: None,
+            last_turn_ended_at: None,
+            last_viewed_at: None,
         }
     }
 

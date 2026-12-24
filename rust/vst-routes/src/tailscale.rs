@@ -3,6 +3,7 @@
 //! Ports `daemon/src/routes/tailscale.ts` (78 LOC).
 
 use vst_lifecycle::tailscale_serve::{self, TailscaleError, TailscaleStatus as ServiceStatus};
+use vst_machine::MachineHandle;
 use vst_types::domain::{TokenPayload, TokenScope};
 use vst_types::rest::tailscale::{
     TailscaleQr, TailscaleServeDisableResult, TailscaleServeEnableResult, TailscaleStatus,
@@ -42,11 +43,22 @@ impl TailscaleRouteError {
 pub struct TailscaleRoutes {
     code_store: OneTimeCodeStore,
     port: u16,
+    machine: Option<MachineHandle>,
 }
 
 impl TailscaleRoutes {
     pub fn new(code_store: OneTimeCodeStore, port: u16) -> Self {
-        Self { code_store, port }
+        Self {
+            code_store,
+            port,
+            machine: None,
+        }
+    }
+
+    /// Adds this machine's identity to the pairing QR URL.
+    pub fn with_machine(mut self, machine: MachineHandle) -> Self {
+        self.machine = Some(machine);
+        self
     }
 
     /// `GET /tailscale/status`
@@ -179,7 +191,12 @@ impl TailscaleRoutes {
         };
 
         let (code, expires_at) = self.code_store.mint_one_time_code("local");
-        let qr_url = format!("{}/mobile-auth?code={}", https_url, code);
+        let params = self
+            .machine
+            .as_ref()
+            .map(MachineHandle::pairing_params)
+            .unwrap_or_default();
+        let qr_url = format!("{}/mobile-auth?code={}{}", https_url, code, params);
 
         Ok(TailscaleQr { qr_url, expires_at })
     }

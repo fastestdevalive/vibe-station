@@ -10,19 +10,30 @@ use vst_types::activity::{ActivitySink, ToolActivity};
 use vst_types::{Broadcaster, NormalizedEvent, NormalizedEventProvider};
 
 #[derive(Default)]
-struct Recorder(Mutex<Vec<(String, String)>>, Mutex<Vec<ToolActivity>>);
+struct Recorder(
+    Mutex<Vec<(String, String)>>,
+    Mutex<Vec<ToolActivity>>,
+    Mutex<Vec<(String, String)>>,
+);
 
 impl ActivitySink for Recorder {
-    fn record(&self, project_id: &str, session_id: &str) {
+    fn record(&self, home: &vst_types::HomeId, session_id: &str) {
         self.0
             .lock()
             .unwrap()
-            .push((project_id.into(), session_id.into()));
+            .push((home.id().into(), session_id.into()));
     }
 
-    fn record_tool(&self, project_id: &str, session_id: &str, tool: ToolActivity) {
+    fn record_tool(&self, home: &vst_types::HomeId, session_id: &str, tool: ToolActivity) {
         self.1.lock().unwrap().push(tool);
-        self.record(project_id, session_id);
+        self.record(home, session_id);
+    }
+
+    fn turn_ended(&self, home: &vst_types::HomeId, session_id: &str) {
+        self.2
+            .lock()
+            .unwrap()
+            .push((home.id().into(), session_id.into()));
     }
 }
 
@@ -31,9 +42,9 @@ fn live_session(home: &std::path::Path) -> JsonAgentSession {
         vst_store::StoreHandle::open(home.join("vibe-station.db")).expect("open store");
     let (tx, _rx) = tokio::sync::broadcast::channel(64);
     let mut session = common::make_session("sess-act-1");
-    session.project_id = "p1".into();
+    session.home = vst_types::HomeId::Project("p1".into());
     JsonAgentSession::new(JsonAgentSessionOptions {
-        project: common::make_project("p1"),
+        home: vst_types::SessionHome::Project(common::make_project("p1")),
         worktree: None,
         session,
         plugin: Arc::new(vst_agents::claude::create_claude_plugin()),
@@ -168,4 +179,55 @@ async fn tool_use_reports_tool_and_late_input_refines_detail() {
             },
         ]
     );
+}
+
+#[tokio::test]
+async fn rich_chat_stamps_turn_ended_only_on_non_background_working_to_waiting() {
+    let dir = tempfile::tempdir().unwrap();
+    let _home = vst_agents::home::with_home(dir.path().to_path_buf());
+    let session = live_session(dir.path());
+    let rec = Arc::new(Recorder::default());
+    session.attach_activity_sink(rec.clone());
+
+    // 1. Working(None) -> WaitingForHuman(None) stamps turn_ended.
+    session.set_last_written_for_test(vst_types::LifecycleState::Working);
+    session.set_turn_end_unannounced_for_test(true);
+    session.reconcile_lifecycle_for_test().await;
+    assert_eq!(
+        rec.2.lock().unwrap().as_slice(),
+        &[("p1".to_string(), "sess-act-1".to_string())]
+    );
+
+    // 2. WaitingForHuman -> Idle via demote_stale never stamps turn_ended.
+    rec.2.lock().unwrap().clear();
+    let store = vst_store::StoreHandle::open(dir.path().join("vibe-station.db")).unwrap();
+    let p = common::make_project("p1");
+    let mut s = common::make_session("sess-act-1");
+    s.home = vst_types::HomeId::Project("p1".into());
+    s.lifecycle.state = vst_types::LifecycleState::WaitingForHuman;
+    s.lifecycle.last_transition_at = "2026-10-21T00:00:00.000Z".into();
+    let mut p = p;
+    p.direct_sessions.push(s);
+    store.add_project(p).await.unwrap();
+    let _ = session.demote_stale("2026-10-21T00:00:00.000Z").await;
+    assert!(rec.2.lock().unwrap().is_empty());
+
+    // 3. Background settled (Working(background) -> WaitingForHuman(background-settled))
+    //    never stamps turn_ended.
+    let mut bg_ev = event("text", "assistant", Some("bg"));
+    session.handle_event(&mut bg_ev).await;
+    session.reconcile_lifecycle_for_test().await;
+    assert!(rec.2.lock().unwrap().is_empty());
+
+    // 4. Boot sweep never stamps turn_ended.
+    let (tx, mut rx) = tokio::sync::broadcast::channel(16);
+    let bc = Broadcaster(tx);
+    let _ = vst_agents::json_agent_session::boot_sweep::sweep_stale_background_working(&store, &bc)
+        .await;
+    while let Ok(ev) = rx.try_recv() {
+        assert!(!matches!(
+            ev,
+            vst_types::ServerEvent::SessionActivity { .. }
+        ));
+    }
 }

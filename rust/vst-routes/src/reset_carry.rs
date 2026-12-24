@@ -143,20 +143,31 @@ pub async fn rehome_terminal_holds(routes: &SessionRoutes, holds: &[String], ses
     }
 }
 
-/// After the Terminal launch: consume the holds when it succeeded (the comments
-/// were in the launch prompt), restore them when it failed.
+/// What a launch that did not fail did with its prompt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Launch {
+    /// The agent was started with the prompt and is still wanted.
+    Delivered,
+    /// Skipped, or retired while it spawned: nothing received the prompt.
+    NotDelivered,
+}
+
+/// After the Terminal launch: consume the holds when the launch prompt (with the
+/// comments) was delivered, restore them otherwise.
 pub async fn settle_terminal_holds(
     routes: &SessionRoutes,
     holds: &[String],
-    spawned: &Result<(), String>,
+    spawned: &Result<Launch, String>,
 ) {
     let Some(port) = routes.json_registry.review_port() else {
         return;
     };
     for h in holds {
         match spawned {
-            Ok(()) => port.consume_hold(h).await,
-            Err(_) => port.restore_hold(h, RestoreReason::SendFailed).await,
+            Ok(Launch::Delivered) => port.consume_hold(h).await,
+            Ok(Launch::NotDelivered) | Err(_) => {
+                port.restore_hold(h, RestoreReason::SendFailed).await
+            }
         }
     }
 }

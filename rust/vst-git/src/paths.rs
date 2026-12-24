@@ -72,4 +72,30 @@ impl Paths {
             .join("sessions")
             .join(session_id)
     }
+
+    /// `~/.vibe-station/vibe-sessions/<vibeId>`
+    pub fn vibe_sessions_dir(&self, vibe_id: &str) -> PathBuf {
+        self.vst_home.join("vibe-sessions").join(vibe_id)
+    }
+
+    /// `~/.vibe-station/vibe-sessions/<vibeId>/<sessionId>`
+    pub fn vibe_session_data_dir(&self, vibe_id: &str, session_id: &str) -> PathBuf {
+        self.vibe_sessions_dir(vibe_id).join(session_id)
+    }
+
+    /// Session data dir for any `HomeId` + optional worktree.
+    pub fn home_session_data_dir(
+        &self,
+        home: &vst_types::HomeId,
+        worktree_id: Option<&str>,
+        session_id: &str,
+    ) -> PathBuf {
+        match home {
+            vst_types::HomeId::Project(pid) => match worktree_id {
+                Some(w) => self.session_data_dir(pid, w, session_id),
+                None => self.direct_session_data_dir(pid, session_id),
+            },
+            vst_types::HomeId::Vibe(vid) => self.vibe_session_data_dir(vid, session_id),
+        }
+    }
 }
