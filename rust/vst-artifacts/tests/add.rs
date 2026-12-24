@@ -206,7 +206,7 @@ fn session(id: &str, project: &str, wt: Option<&str>, archived: bool) -> Session
     SessionRecord {
         id: id.into(),
         worktree_id: wt.map(Into::into),
-        project_id: project.into(),
+        home: vst_types::HomeId::Project(project.into()),
         is_main: wt.is_some(),
         sort_order: 0.0,
         r#type: SessionType::Agent,
@@ -240,6 +240,10 @@ fn session(id: &str, project: &str, wt: Option<&str>, archived: bool) -> Session
         last_activity_at: None,
         last_line: None,
         last_tool: None,
+        dir: String::new(),
+        cli: None,
+        last_turn_ended_at: None,
+        last_viewed_at: None,
     }
 }
 
@@ -280,6 +284,9 @@ async fn store_resolver_maps_sessions_scopes_and_roots() {
         next_worktree_num: None,
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     };
     env.store.add_project(project).await.unwrap();
     let r = StoreResolver::new(env.store.clone(), env.vst_home.clone());

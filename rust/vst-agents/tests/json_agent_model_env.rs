@@ -85,7 +85,7 @@ fn session_with_model(home: &std::path::Path, model: Option<&str>) -> JsonAgentS
     let store_handle = vst_store::StoreHandle::open(home.join("test.db")).unwrap();
     let (tx, _rx) = tokio::sync::broadcast::channel(64);
     JsonAgentSession::new(JsonAgentSessionOptions {
-        project: common::make_project("p1"),
+        home: vst_types::SessionHome::Project(common::make_project("p1")),
         worktree: None,
         session: common::make_session("s1"),
         plugin: Arc::new(ModelEnvPlugin),

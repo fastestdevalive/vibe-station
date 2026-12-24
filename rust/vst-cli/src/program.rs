@@ -12,12 +12,16 @@ Usage: vst <command> [args]
 
 Commands:
   daemon     status | run | stop | restart
-  project    add | create | rm | ls | info
+  project    add | create | rm | ls | info | icon
   worktree   create | rm | done | ls | info | rename | name
   agent      create | ls | info | terminate | attach | restore | output |
              transcript | reset | handoff | rename | name | send | stop | wait
   terminal   create | ls | info | terminate | attach | output | rename
   mode       ls | add | rm
+  space      ls | create | rename | icon | rm | add | remove | open
+  vibe       ls | create | rename | icon | rm | edit
+  machine    show | name | kind
+  memory     add | replace | remove | read | list
   file       open
   files      ls | open | close
   artifact   add | list | pin
@@ -51,6 +55,31 @@ Usage: vst daemon restart [--yes]
 
 Restart the running daemon (asks first if sessions would be interrupted; tmux sessions keep running).";
 
+/// Text printed by `vst project` / `vst project --help`.
+pub const PROJECT_USAGE: &str = "\
+Usage: vst project <command> [args]
+
+Commands:
+  add        add an existing directory as a project
+  create     create a new project directory and register it
+  rm         remove a project
+  ls         list projects
+  info       show project details
+  icon       set or clear a project icon";
+
+/// Text printed by `vst machine --help`.
+pub const MACHINE_USAGE: &str = "\
+Usage: vst machine [show] [--json]
+       vst machine name <name>|--clear [--json]
+       vst machine kind <kind>|--clear [--json]
+
+Commands:
+  show       show this daemon's machine identity (the default)
+  name       set the machine name for every client; --clear restores the detected one
+  kind       set the machine kind; --clear restores the detected one
+
+Kinds: mini | studio | laptop | imac | tower | server | cloud | pi | unknown";
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
     Version,
@@ -61,6 +90,10 @@ pub enum Command {
     Agent(AgentCommand),
     Terminal(TerminalCommand),
     Mode(ModeCommand),
+    Space(SpaceCommand),
+    Vibe(VibeCommand),
+    Machine(MachineCommand),
+    Memory(MemoryCommand),
     File(FileCommand),
     Files(FilesCommand),
     Artifact(ArtifactCommand),
@@ -134,11 +167,13 @@ pub enum DaemonCommand {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ProjectCommand {
+    Help,
     Add { args: Vec<String> },
     Create { args: Vec<String> },
     Rm { args: Vec<String> },
     Ls { args: Vec<String> },
     Info { args: Vec<String> },
+    Icon { args: Vec<String> },
     Unknown(Vec<String>),
 }
 
@@ -215,6 +250,9 @@ pub enum AgentCommand {
     Rename {
         args: Vec<String>,
     },
+    Mode {
+        args: Vec<String>,
+    },
     /// `vst agent name <title> [--session=<id>]` — an agent names its own
     /// session (idempotent; never clobbers a user/agent name).
     Name {
@@ -250,6 +288,49 @@ pub enum ModeCommand {
     Ls { args: Vec<String> },
     Add { args: Vec<String> },
     Rm { args: Vec<String> },
+    Unknown(Vec<String>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum SpaceCommand {
+    Ls { args: Vec<String> },
+    Create { args: Vec<String> },
+    Rename { args: Vec<String> },
+    Icon { args: Vec<String> },
+    Rm { args: Vec<String> },
+    Add { args: Vec<String> },
+    Remove { args: Vec<String> },
+    Open { args: Vec<String> },
+    Unknown(Vec<String>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum MachineCommand {
+    Help,
+    Show { args: Vec<String> },
+    Name { args: Vec<String> },
+    Kind { args: Vec<String> },
+    Unknown(Vec<String>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum VibeCommand {
+    Ls { args: Vec<String> },
+    Create { args: Vec<String> },
+    Rename { args: Vec<String> },
+    Icon { args: Vec<String> },
+    Rm { args: Vec<String> },
+    Edit { args: Vec<String> },
+    Unknown(Vec<String>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum MemoryCommand {
+    Ls { args: Vec<String> },
+    Add { args: Vec<String> },
+    Replace { args: Vec<String> },
+    Remove { args: Vec<String> },
+    Read { args: Vec<String> },
     Unknown(Vec<String>),
 }
 
@@ -363,12 +444,13 @@ where
                 Some("rm") => Command::Project(ProjectCommand::Rm { args: rest }),
                 Some("ls") => Command::Project(ProjectCommand::Ls { args: rest }),
                 Some("info") => Command::Project(ProjectCommand::Info { args: rest }),
+                Some("icon") => Command::Project(ProjectCommand::Icon { args: rest }),
+                None | Some("-h" | "--help" | "help") => Command::Project(ProjectCommand::Help),
                 Some(other) => {
                     let mut r = vec![other.to_string()];
                     r.extend(rest);
                     Command::Project(ProjectCommand::Unknown(r))
                 }
-                None => Command::Project(ProjectCommand::Unknown(vec![])),
             }
         }
         "worktree" => {
@@ -408,6 +490,7 @@ where
                 Some("previous") => Command::Agent(AgentCommand::Previous { args: rest }),
                 Some("handoff") => Command::Agent(AgentCommand::Handoff { args: rest }),
                 Some("rename") => Command::Agent(AgentCommand::Rename { args: rest }),
+                Some("mode") => Command::Agent(AgentCommand::Mode { args: rest }),
                 Some("name") => Command::Agent(AgentCommand::Name { args: rest }),
                 Some("send") => Command::Agent(AgentCommand::Send { args: rest }),
                 Some("stop") => Command::Agent(AgentCommand::Stop { args: rest }),
@@ -452,6 +535,83 @@ where
                     Command::Mode(ModeCommand::Unknown(r))
                 }
                 None => Command::Mode(ModeCommand::Unknown(vec![])),
+            }
+        }
+        "space" => {
+            let sub = iter.next();
+            let rest: Vec<String> = iter.collect();
+            match sub.as_deref() {
+                Some("ls" | "list") => Command::Space(SpaceCommand::Ls { args: rest }),
+                Some("create") => Command::Space(SpaceCommand::Create { args: rest }),
+                Some("rename") => Command::Space(SpaceCommand::Rename { args: rest }),
+                Some("icon") => Command::Space(SpaceCommand::Icon { args: rest }),
+                Some("rm") => Command::Space(SpaceCommand::Rm { args: rest }),
+                Some("add") => Command::Space(SpaceCommand::Add { args: rest }),
+                Some("remove") => Command::Space(SpaceCommand::Remove { args: rest }),
+                Some("open") => Command::Space(SpaceCommand::Open { args: rest }),
+                Some(other) => {
+                    let mut r = vec![other.to_string()];
+                    r.extend(rest);
+                    Command::Space(SpaceCommand::Unknown(r))
+                }
+                None => Command::Space(SpaceCommand::Unknown(vec![])),
+            }
+        }
+        "vibe" => {
+            let sub = iter.next();
+            let rest: Vec<String> = iter.collect();
+            match sub.as_deref() {
+                Some("ls" | "list") => Command::Vibe(VibeCommand::Ls { args: rest }),
+                Some("create") => Command::Vibe(VibeCommand::Create { args: rest }),
+                Some("rename") => Command::Vibe(VibeCommand::Rename { args: rest }),
+                Some("icon") => Command::Vibe(VibeCommand::Icon { args: rest }),
+                Some("rm") => Command::Vibe(VibeCommand::Rm { args: rest }),
+                Some("edit") => Command::Vibe(VibeCommand::Edit { args: rest }),
+                Some(other) => {
+                    let mut r = vec![other.to_string()];
+                    r.extend(rest);
+                    Command::Vibe(VibeCommand::Unknown(r))
+                }
+                None => Command::Vibe(VibeCommand::Unknown(vec![])),
+            }
+        }
+        "machine" => {
+            let mut rest: Vec<String> = iter.collect();
+            if rest.iter().any(|a| a == "-h" || a == "--help") {
+                return Command::Machine(MachineCommand::Help);
+            }
+            match rest.first().map(String::as_str) {
+                Some("show") => Command::Machine(MachineCommand::Show {
+                    args: rest.split_off(1),
+                }),
+                Some("name") => Command::Machine(MachineCommand::Name {
+                    args: rest.split_off(1),
+                }),
+                Some("kind") => Command::Machine(MachineCommand::Kind {
+                    args: rest.split_off(1),
+                }),
+                Some("help") => Command::Machine(MachineCommand::Help),
+                Some(other) if !other.starts_with('-') => {
+                    Command::Machine(MachineCommand::Unknown(rest))
+                }
+                _ => Command::Machine(MachineCommand::Show { args: rest }),
+            }
+        }
+        "memory" => {
+            let sub = iter.next();
+            let rest: Vec<String> = iter.collect();
+            match sub.as_deref() {
+                Some("list" | "ls") => Command::Memory(MemoryCommand::Ls { args: rest }),
+                Some("add") => Command::Memory(MemoryCommand::Add { args: rest }),
+                Some("replace") => Command::Memory(MemoryCommand::Replace { args: rest }),
+                Some("remove" | "rm") => Command::Memory(MemoryCommand::Remove { args: rest }),
+                Some("read") => Command::Memory(MemoryCommand::Read { args: rest }),
+                Some(other) => {
+                    let mut r = vec![other.to_string()];
+                    r.extend(rest);
+                    Command::Memory(MemoryCommand::Unknown(r))
+                }
+                None => Command::Memory(MemoryCommand::Unknown(vec![])),
             }
         }
         "file" => {
@@ -547,7 +707,7 @@ where
 pub fn hint_if_dir_collision(name: &str) -> Option<String> {
     if std::path::Path::new(name).is_dir() {
         Some(format!(
-            "hint: \"{name}\" is also a directory here — use \"vst open {name}\" to open it instead"
+            "hint: \"{name}\" is also a folder here — use \"vst open {name}\" to open it instead"
         ))
     } else {
         None

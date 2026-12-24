@@ -51,6 +51,9 @@ fn project(id: &str) -> ProjectRecord {
         next_worktree_num: Some(0),
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     }
 }
 

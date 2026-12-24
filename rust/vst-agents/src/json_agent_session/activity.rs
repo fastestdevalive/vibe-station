@@ -26,7 +26,7 @@ impl JsonAgentSession {
         if ev.role == Some(Role::User) {
             return;
         }
-        let (project_id, session_id, tool) = {
+        let (home, session_id, tool) = {
             let mut s = self.0.state.lock().unwrap();
             let mut tool: Option<ToolActivity> = None;
             match ev.kind {
@@ -59,11 +59,11 @@ impl JsonAgentSession {
                 }
                 _ => return,
             }
-            (s.project.id.clone(), s.session.id.clone(), tool)
+            (s.session.home.clone(), s.session.id.clone(), tool)
         };
         match tool {
-            Some(t) => sink.record_tool(&project_id, &session_id, t),
-            None => sink.record(&project_id, &session_id),
+            Some(t) => sink.record_tool(&home, &session_id, t),
+            None => sink.record(&home, &session_id),
         }
     }
 }

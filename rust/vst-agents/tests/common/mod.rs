@@ -11,7 +11,7 @@ pub fn make_session(id: &str) -> SessionRecord {
     SessionRecord {
         id: id.into(),
         worktree_id: None,
-        project_id: "p1".into(),
+        home: vst_types::HomeId::Project("p1".into()),
         is_main: false,
         sort_order: 0.0,
         r#type: SessionType::Agent,
@@ -45,6 +45,10 @@ pub fn make_session(id: &str) -> SessionRecord {
         last_activity_at: None,
         last_line: None,
         last_tool: None,
+        dir: String::new(),
+        cli: None,
+        last_turn_ended_at: None,
+        last_viewed_at: None,
     }
 }
 
@@ -86,14 +90,18 @@ pub fn make_project(id: &str) -> ProjectRecord {
         next_worktree_num: None,
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     }
 }
 
 /// A worktree context (cwd is the worktree checkout).
 pub fn wt_ctx(project_id: &str, worktree_id: &str, cwd: &str) -> PluginContext {
     PluginContext {
+        scope_root: cwd.into(),
         cwd: cwd.into(),
-        project_id: project_id.into(),
+        home: vst_types::HomeId::Project(project_id.into()),
         worktree: Some(make_worktree(worktree_id)),
     }
 }
@@ -101,8 +109,9 @@ pub fn wt_ctx(project_id: &str, worktree_id: &str, cwd: &str) -> PluginContext {
 /// A direct (project) context — no worktree, cwd is the project checkout.
 pub fn proj_ctx(project_id: &str, cwd: &str) -> PluginContext {
     PluginContext {
+        scope_root: cwd.into(),
         cwd: cwd.into(),
-        project_id: project_id.into(),
+        home: vst_types::HomeId::Project(project_id.into()),
         worktree: None,
     }
 }
@@ -110,7 +119,7 @@ pub fn proj_ctx(project_id: &str, cwd: &str) -> PluginContext {
 /// A launch config for a worktree context.
 pub fn wt_launch(project_id: &str, session: SessionRecord, cwd: &str) -> LaunchConfig {
     LaunchConfig {
-        project: make_project(project_id),
+        home: vst_types::SessionHome::Project(make_project(project_id)),
         ctx: wt_ctx(project_id, "w1", cwd),
         session,
         daemon_port: 7421,
@@ -123,7 +132,7 @@ pub fn wt_launch(project_id: &str, session: SessionRecord, cwd: &str) -> LaunchC
 /// A launch config for a direct (project) context.
 pub fn proj_launch(project_id: &str, session: SessionRecord, cwd: &str) -> LaunchConfig {
     LaunchConfig {
-        project: make_project(project_id),
+        home: vst_types::SessionHome::Project(make_project(project_id)),
         ctx: proj_ctx(project_id, cwd),
         session,
         daemon_port: 7421,
@@ -168,7 +177,7 @@ pub fn seeded_session(
     let (tx, _rx) = tokio::sync::broadcast::channel(16);
     vst_agents::json_agent_session::JsonAgentSession::new(
         vst_agents::json_agent_session::JsonAgentSessionOptions {
-            project: make_project("p1"),
+            home: vst_types::SessionHome::Project(make_project("p1")),
             worktree: None,
             session: make_session(sid),
             plugin,

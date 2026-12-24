@@ -11,7 +11,6 @@ use std::time::Duration;
 use tempfile::tempdir;
 use vst_agents::home::with_home;
 use vst_agents::json_agent_registry::JsonAgentRegistry;
-use vst_lifecycle::subagent_notify::SubagentNotifyHandle;
 use vst_proc::tmux::{PaneFlags, Tmux};
 use vst_review::{PaneIo, ReviewHandle, TerminalWiring};
 use vst_routes::sessions::{ChatRouteError, SessionRoutes};
@@ -83,7 +82,7 @@ fn session(id: &str, channel: Channel) -> SessionRecord {
     SessionRecord {
         id: id.into(),
         worktree_id: None,
-        project_id: "p1".into(),
+        home: vst_types::HomeId::Project("p1".into()),
         is_main: false,
         sort_order: 1.0,
         r#type: SessionType::Agent,
@@ -117,6 +116,10 @@ fn session(id: &str, channel: Channel) -> SessionRecord {
         last_activity_at: None,
         last_line: None,
         last_tool: None,
+        dir: String::new(),
+        cli: None,
+        last_turn_ended_at: None,
+        last_viewed_at: None,
     }
 }
 
@@ -135,6 +138,9 @@ fn project() -> ProjectRecord {
         next_worktree_num: Some(1),
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     }
 }
 
@@ -217,12 +223,10 @@ async fn env() -> Env {
         store: store.clone(),
         broadcaster: bc.clone(),
         json_registry: Arc::new(JsonAgentRegistry::new()),
-        direct_ptys: std::sync::RwLock::new(std::collections::HashMap::new()),
-        direct_streams: Arc::new(Mutex::new(std::collections::HashMap::new())),
+        live: Default::default(),
         tmux: Tmux::with_socket(&socket),
         daemon_port: 3999,
         json_unsupported: Arc::new(|_| None),
-        subagent_notify: SubagentNotifyHandle::new(),
         attachment_registry: AttachmentRegistry::new(),
         model_catalog: Default::default(),
         handoff_timeout: Duration::from_secs(120),

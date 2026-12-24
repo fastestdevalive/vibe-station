@@ -35,7 +35,6 @@ use vst_agents::plugin::{
     AgentPlugin, ComposePromptInput, ComposePromptResult, LaunchConfig, ListModelsResult,
     PromptDelivery, ReadySignal, TurnContext, TurnInput,
 };
-use vst_lifecycle::subagent_notify::SubagentNotifyHandle;
 use vst_routes::sessions::{ChatRouteError, ResetError, SessionRoutes};
 use vst_store::transcript::open_transcript_store;
 use vst_store::StoreHandle;
@@ -60,7 +59,7 @@ fn make_session(id: &str, project_id: &str) -> SessionRecord {
     SessionRecord {
         id: id.into(),
         worktree_id: None,
-        project_id: project_id.into(),
+        home: vst_types::HomeId::Project(project_id.into()),
         is_main: false,
         sort_order: 1.0,
         r#type: SessionType::Agent,
@@ -94,6 +93,10 @@ fn make_session(id: &str, project_id: &str) -> SessionRecord {
         last_activity_at: None,
         last_line: None,
         last_tool: None,
+        dir: String::new(),
+        cli: None,
+        last_turn_ended_at: None,
+        last_viewed_at: None,
     }
 }
 
@@ -126,6 +129,9 @@ fn make_project(id: &str) -> ProjectRecord {
         next_worktree_num: Some(1),
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     }
 }
 
@@ -134,14 +140,10 @@ fn routes(store: StoreHandle) -> SessionRoutes {
         store: store.clone(),
         broadcaster: Broadcaster::new(16),
         json_registry: Arc::new(JsonAgentRegistry::new()),
-        direct_ptys: std::sync::RwLock::new(std::collections::HashMap::new()),
-        direct_streams: std::sync::Arc::new(
-            std::sync::Mutex::new(std::collections::HashMap::new()),
-        ),
+        live: Default::default(),
         tmux: vst_proc::test_support::isolated_tmux(),
         daemon_port: 3999,
         json_unsupported: Arc::new(|_| None),
-        subagent_notify: SubagentNotifyHandle::new(),
         attachment_registry: AttachmentRegistry::new(),
         model_catalog: Default::default(),
         handoff_timeout: std::time::Duration::from_secs(120),
@@ -340,11 +342,12 @@ async fn send_direct_pty_empty_with_enter_ok() {
         cols: 120,
         rows: 24,
         session_id: "s1".into(),
-        project_id: "p1".into(),
+        home: vst_types::HomeId::Project("p1".into()),
         worktree_id: None,
     })
     .expect("spawn cat");
-    r.direct_ptys
+    r.live
+        .direct_ptys
         .write()
         .unwrap()
         .insert("s1".into(), pty.clone());
@@ -676,7 +679,7 @@ async fn stop_turn_scoped_stale_turn_returns_stopped_false() {
     let plugin = Arc::from(vst_agents::resolve_plugin(vst_types::CliId::Claude));
     let session = vst_agents::json_agent_session::JsonAgentSession::new(
         vst_agents::json_agent_session::JsonAgentSessionOptions {
-            project: make_project("p1"),
+            home: vst_types::SessionHome::Project(make_project("p1")),
             worktree: None,
             session: json_session("s1", "p1"),
             plugin,
@@ -793,7 +796,7 @@ async fn edit_and_resubmit_carry_mentions() {
     let plugin = Arc::from(vst_agents::resolve_plugin(vst_types::CliId::Claude));
     let session = Arc::new(vst_agents::json_agent_session::JsonAgentSession::new(
         vst_agents::json_agent_session::JsonAgentSessionOptions {
-            project: make_project("p1"),
+            home: vst_types::SessionHome::Project(make_project("p1")),
             worktree: None,
             session: json_session("s1", "p1"),
             plugin,
@@ -1032,11 +1035,12 @@ async fn send_direct_pty_unescapes_wire_text_once() {
         cols: 120,
         rows: 24,
         session_id: "s1".into(),
-        project_id: "p1".into(),
+        home: vst_types::HomeId::Project("p1".into()),
         worktree_id: None,
     })
     .expect("spawn cat");
-    r.direct_ptys
+    r.live
+        .direct_ptys
         .write()
         .unwrap()
         .insert("s1".into(), pty.clone());
@@ -1134,7 +1138,7 @@ async fn spawn_session_flattens_wire_task_prompt_for_terminal_launch() {
         task_prompts: Default::default(),
         bin: "recorder",
     };
-    let ptys = std::sync::RwLock::new(std::collections::HashMap::new());
+    let live = vst_routes::session_teardown::LiveSessions::default();
     let tmux = vst_proc::test_support::isolated_tmux();
 
     let _ = vst_routes::sessions::spawn_session(&vst_routes::sessions::SpawnSessionOpts {
@@ -1147,12 +1151,12 @@ async fn spawn_session_flattens_wire_task_prompt_for_terminal_launch() {
         task_prompt: Some(r"C:\\temp \{a} {/review a\}b}".into()),
         model: None,
         tmux: &tmux,
-        direct_ptys: &ptys,
+        live: &live,
         accounts: None,
         permission: vst_types::PermissionLevel::AutoApprove,
     })
     .await;
-    if let Some(h) = ptys.read().unwrap().get("s1") {
+    if let Some(h) = live.direct_ptys.read().unwrap().get("s1") {
         h.kill();
     }
     assert_eq!(
@@ -1188,7 +1192,7 @@ async fn spawn_session_replaces_a_lingering_dead_pane() {
         task_prompts: Default::default(),
         bin: "cat", // present on PATH; launches /bin/cat, which stays alive on its pty
     };
-    let ptys = std::sync::RwLock::new(std::collections::HashMap::new());
+    let live = vst_routes::session_teardown::LiveSessions::default();
     let tmux_guard = vst_proc::test_support::TmuxGuard::new();
     let tmux: Tmux = tmux_guard.tmux();
     tmux.new_session(&NewSessionOptions {
@@ -1223,7 +1227,7 @@ async fn spawn_session_replaces_a_lingering_dead_pane() {
         task_prompt: None,
         model: None,
         tmux: &tmux,
-        direct_ptys: &ptys,
+        live: &live,
         accounts: None,
         permission: vst_types::PermissionLevel::AutoApprove,
     })
@@ -1455,7 +1459,7 @@ fn old_agent(
     session_id: &str,
 ) -> Arc<JsonAgentSession> {
     Arc::new(JsonAgentSession::new(JsonAgentSessionOptions {
-        project: make_project("p1"),
+        home: vst_types::SessionHome::Project(make_project("p1")),
         worktree: None,
         session: json_session(session_id, "p1"),
         plugin,
@@ -1475,7 +1479,7 @@ fn new_agent(
     session_id: &str,
 ) -> Arc<JsonAgentSession> {
     Arc::new(JsonAgentSession::new(JsonAgentSessionOptions {
-        project: make_project("p1"),
+        home: vst_types::SessionHome::Project(make_project("p1")),
         worktree: None,
         session: json_session(session_id, "p1"),
         plugin,

@@ -8,7 +8,7 @@ pub mod add;
 pub mod list;
 pub mod pin;
 
-use crate::env::{get_vst_project, get_vst_worktree};
+use crate::env::{get_vst_project, get_vst_vibe, get_vst_worktree};
 
 /// Which artifact list a command targets.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,13 +24,20 @@ impl ArtifactScope {
     }
 }
 
-/// Resolve `--worktree`/`--project`, defaulting to `$VST_WORKTREE`, then
-/// `$VST_PROJECT`.
+/// Resolve `--worktree`/`--project`/`--vibe`, defaulting to `$VST_WORKTREE`,
+/// `$VST_PROJECT`, then `$VST_VIBE`.
 pub fn resolve_scope(
     worktree: Option<String>,
     project: Option<String>,
 ) -> Result<ArtifactScope, String> {
-    resolve_scope_with(worktree, project, get_vst_worktree(), get_vst_project())
+    resolve_scope_with_vibe(
+        worktree,
+        project,
+        None,
+        get_vst_worktree(),
+        get_vst_project(),
+        get_vst_vibe(),
+    )
 }
 
 pub fn resolve_scope_with(
@@ -39,17 +46,34 @@ pub fn resolve_scope_with(
     env_worktree: Option<String>,
     env_project: Option<String>,
 ) -> Result<ArtifactScope, String> {
-    match (worktree, project) {
-        (Some(_), Some(_)) => Err("Use only one of --worktree or --project".to_string()),
-        (Some(id), None) => Ok(ArtifactScope {
+    resolve_scope_with_vibe(worktree, project, None, env_worktree, env_project, None)
+}
+
+pub fn resolve_scope_with_vibe(
+    worktree: Option<String>,
+    project: Option<String>,
+    vibe: Option<String>,
+    env_worktree: Option<String>,
+    env_project: Option<String>,
+    env_vibe: Option<String>,
+) -> Result<ArtifactScope, String> {
+    match (worktree, project, vibe) {
+        (Some(_), Some(_), _) | (Some(_), _, Some(_)) | (_, Some(_), Some(_)) => {
+            Err("Use only one of --worktree, --project, or --vibe".to_string())
+        }
+        (Some(id), None, None) => Ok(ArtifactScope {
             segment: "worktrees",
             id,
         }),
-        (None, Some(id)) => Ok(ArtifactScope {
+        (None, Some(id), None) => Ok(ArtifactScope {
             segment: "projects",
             id,
         }),
-        (None, None) => {
+        (None, None, Some(id)) => Ok(ArtifactScope {
+            segment: "vibes",
+            id,
+        }),
+        (None, None, None) => {
             if let Some(id) = env_worktree.filter(|v| !v.is_empty()) {
                 Ok(ArtifactScope {
                     segment: "worktrees",
@@ -60,9 +84,14 @@ pub fn resolve_scope_with(
                     segment: "projects",
                     id,
                 })
+            } else if let Some(id) = env_vibe.filter(|v| !v.is_empty()) {
+                Ok(ArtifactScope {
+                    segment: "vibes",
+                    id,
+                })
             } else {
                 Err(
-                    "Pass --worktree <id> or --project <id> (or run inside a vst agent session)"
+                    "Pass --worktree <id>, --project <id>, or --vibe <id> (or run inside a vst agent session)"
                         .to_string(),
                 )
             }

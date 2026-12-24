@@ -34,6 +34,9 @@ fn make_project(id: &str) -> ProjectRecord {
         next_worktree_num: None,
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     }
 }
 
@@ -62,7 +65,7 @@ fn make_session(id: &str) -> SessionRecord {
     SessionRecord {
         id: id.into(),
         worktree_id: None,
-        project_id: "p1".into(),
+        home: vst_types::HomeId::Project("p1".into()),
         is_main: false,
         sort_order: 0.0,
         r#type: SessionType::Agent,
@@ -96,6 +99,10 @@ fn make_session(id: &str) -> SessionRecord {
         last_activity_at: None,
         last_line: None,
         last_tool: None,
+        dir: String::new(),
+        cli: None,
+        last_turn_ended_at: None,
+        last_viewed_at: None,
     }
 }
 
@@ -122,7 +129,7 @@ fn mode(context: Option<&str>) -> ResolvedMode {
 #[test]
 fn worktree_ctx_uses_build_prompt_with_rich_chat() {
     let ctx = JsonSessionContext {
-        project: make_project("p1"),
+        home: vst_types::SessionHome::Project(make_project("p1")),
         worktree: Some(make_worktree("wt1")),
         session: make_session("s1"),
     };
@@ -153,7 +160,7 @@ fn worktree_ctx_uses_build_prompt_with_rich_chat() {
 #[test]
 fn direct_ctx_uses_build_direct_prompt_with_rich_chat() {
     let ctx = JsonSessionContext {
-        project: make_project("p2"),
+        home: vst_types::SessionHome::Project(make_project("p2")),
         worktree: None,
         session: make_session("s2"),
     };
@@ -182,7 +189,7 @@ fn direct_ctx_uses_build_direct_prompt_with_rich_chat() {
 #[test]
 fn mode_context_is_injected() {
     let ctx = JsonSessionContext {
-        project: make_project("p3"),
+        home: vst_types::SessionHome::Project(make_project("p3")),
         worktree: Some(make_worktree("wt3")),
         session: make_session("s3"),
     };
@@ -204,7 +211,7 @@ fn session_data_dir_for_worktree_session() {
     use vst_agents::json_agent_chat::session_data_dir_for;
 
     let ctx = JsonSessionContext {
-        project: make_project("p4"),
+        home: vst_types::SessionHome::Project(make_project("p4")),
         worktree: Some(make_worktree("wt4")),
         session: make_session("s4"),
     };
@@ -221,7 +228,7 @@ fn session_data_dir_for_direct_session() {
     use vst_agents::json_agent_chat::session_data_dir_for;
 
     let ctx = JsonSessionContext {
-        project: make_project("p5"),
+        home: vst_types::SessionHome::Project(make_project("p5")),
         worktree: None,
         session: make_session("s5"),
     };

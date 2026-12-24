@@ -266,8 +266,12 @@ async fn create_login_session(
         target: Some(CreateTarget::Worktree),
         worktree_id: Some(worktree_id.to_string()),
         project_id: None,
+        vibe_id: None,
         r#type: SessionType::Terminal,
         mode_id: None,
+        cli: None,
+        dir: None,
+        model: None,
         prompt: None,
         use_tmux: None,
         channel: Some(Channel::Tmux),
@@ -277,6 +281,7 @@ async fn create_login_session(
         only_if_none: None,
         account_id: None,
         permission_choice: None,
+        space_id: None,
     };
     let value = serde_json::to_value(body)
         .map_err(|e| SignInStartError::Failed(format!("Could not build the login session: {e}")))?;

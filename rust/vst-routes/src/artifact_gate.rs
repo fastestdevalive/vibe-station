@@ -312,7 +312,7 @@ mod tests {
         /// Register `path` as an artifact of `scope`.
         async fn register(&self, scope: &ScopeKey, path: &Path) {
             let ctx = vst_types::artifacts::WriteContext {
-                project_id: "prj-1".into(),
+                home: vst_types::HomeId::Project("prj-1".into()),
                 worktree_id: Some(scope.scope_id.clone()),
                 session_id: "sess".into(),
                 cwd: self.root.clone(),

@@ -86,16 +86,26 @@ pub fn sanitize_filename(raw: &str) -> Option<String> {
     Some(capped)
 }
 
-/// Absolute checkout path a session runs against.
+/// Absolute checkout/working path a session runs against (scope root).
+pub fn checkout_path_for_home(
+    _paths: &Paths,
+    home: &vst_types::SessionHome,
+    worktree: Option<&WorktreeRecord>,
+) -> PathBuf {
+    vst_agents::context::scope_root_for_home(home, worktree)
+}
+
+/// Absolute checkout path a session runs against (scope root).
 pub fn checkout_path_for(
     paths: &Paths,
     project: &ProjectRecord,
     worktree: Option<&WorktreeRecord>,
 ) -> PathBuf {
-    match worktree {
-        Some(wt) => paths.worktree_path(&project.id, &wt.id),
-        None => PathBuf::from(&project.absolute_path),
-    }
+    checkout_path_for_home(
+        paths,
+        &vst_types::SessionHome::Project(project.clone()),
+        worktree,
+    )
 }
 
 /// Pending upload ref path: `<checkout>/.vibe-station/pending-uploads/<sessionId>/<uploadId>-<name>`.
@@ -141,13 +151,22 @@ impl AttachmentRoutes {
             .await
             .ok_or_else(|| AttachmentRouteError::SessionNotFound(session_id.to_string()))?;
 
-        let (project, worktree, session) = match ctx {
+        let (home, worktree, session) = match ctx {
             SessionContext::Worktree {
                 project,
                 worktree,
                 session,
-            } => (project, Some(worktree), session),
-            SessionContext::Direct { project, session } => (project, None, session),
+            } => (
+                vst_types::SessionHome::Project(project),
+                Some(worktree),
+                session,
+            ),
+            SessionContext::Direct { project, session } => {
+                (vst_types::SessionHome::Project(project), None, session)
+            }
+            SessionContext::Vibe { vibe, session } => {
+                (vst_types::SessionHome::Vibe(vibe), None, session)
+            }
             SessionContext::Global { .. } => {
                 return Err(AttachmentRouteError::NotAgentSession(
                     session_id.to_string(),
@@ -167,16 +186,14 @@ impl AttachmentRoutes {
 
         let channel = session_channel(session.channel, Some(session.use_tmux));
 
-        let uploads_root = match &worktree {
-            Some(wt) => self
-                .paths
-                .session_data_dir(&project.id, &wt.id, session_id)
-                .join("uploads"),
-            None => self
-                .paths
-                .direct_session_data_dir(&project.id, session_id)
-                .join("uploads"),
-        };
+        let uploads_root = self
+            .paths
+            .home_session_data_dir(
+                &session.home,
+                worktree.as_ref().map(|w| w.id.as_str()),
+                session_id,
+            )
+            .join("uploads");
 
         let mut attachments = Vec::new();
 
@@ -221,14 +238,11 @@ impl AttachmentRoutes {
 
             // For non-json (terminal/pty) sessions, also stage pending upload reference
             if channel != Channel::Json {
-                let ref_path = pending_upload_ref_path(
-                    &self.paths,
-                    &project,
-                    worktree.as_ref(),
-                    session_id,
-                    &upload_id,
-                    &safe_name,
-                );
+                let ref_path = checkout_path_for_home(&self.paths, &home, worktree.as_ref())
+                    .join(".vibe-station")
+                    .join("pending-uploads")
+                    .join(session_id)
+                    .join(format!("{upload_id}-{safe_name}"));
                 if let Some(parent) = ref_path.parent() {
                     let _ = tokio::fs::create_dir_all(parent).await;
                 }
@@ -251,13 +265,22 @@ impl AttachmentRoutes {
             .await
             .ok_or_else(|| AttachmentRouteError::SessionNotFound(session_id.to_string()))?;
 
-        let (project, worktree, _session) = match ctx {
+        let (home, worktree, session) = match ctx {
             SessionContext::Worktree {
                 project,
                 worktree,
                 session,
-            } => (project, Some(worktree), session),
-            SessionContext::Direct { project, session } => (project, None, session),
+            } => (
+                vst_types::SessionHome::Project(project),
+                Some(worktree),
+                session,
+            ),
+            SessionContext::Direct { project, session } => {
+                (vst_types::SessionHome::Project(project), None, session)
+            }
+            SessionContext::Vibe { vibe, session } => {
+                (vst_types::SessionHome::Vibe(vibe), None, session)
+            }
             SessionContext::Global { .. } => {
                 return Err(AttachmentRouteError::SessionNotFound(
                     session_id.to_string(),
@@ -275,28 +298,23 @@ impl AttachmentRoutes {
             .and_then(|v| v.as_str())
             .unwrap_or_default();
 
-        let uploads_root = match &worktree {
-            Some(wt) => self
-                .paths
-                .session_data_dir(&project.id, &wt.id, session_id)
-                .join("uploads"),
-            None => self
-                .paths
-                .direct_session_data_dir(&project.id, session_id)
-                .join("uploads"),
-        };
+        let uploads_root = self
+            .paths
+            .home_session_data_dir(
+                &session.home,
+                worktree.as_ref().map(|w| w.id.as_str()),
+                session_id,
+            )
+            .join("uploads");
 
         let upload_dir = uploads_root.join(upload_id);
         let _ = tokio::fs::remove_dir_all(&upload_dir).await;
 
-        let ref_path = pending_upload_ref_path(
-            &self.paths,
-            &project,
-            worktree.as_ref(),
-            session_id,
-            upload_id,
-            attachment_name,
-        );
+        let ref_path = checkout_path_for_home(&self.paths, &home, worktree.as_ref())
+            .join(".vibe-station")
+            .join("pending-uploads")
+            .join(session_id)
+            .join(format!("{upload_id}-{attachment_name}"));
         let _ = tokio::fs::remove_file(&ref_path).await;
 
         Ok(DeleteAttachmentResult { ok: true })

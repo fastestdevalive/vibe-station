@@ -32,9 +32,13 @@ pub struct PutOrderedListResult {
     pub updated_at: String,
 }
 
-/// Allowlisted scopeKey: the pinned worktrees/direct agents order.
+/// Allowlisted scopeKey: the pinned items order.
 pub const PINNED_ALL: &str = "pinned-all";
 /// Allowlisted scopeKey: top-level project (and global draft) order.
 pub const PROJECTS: &str = "projects";
+/// Allowlisted scopeKey: top-level spaces order.
+pub const SPACES: &str = "spaces";
+/// Allowlisted scopeKey: top-level vibes order.
+pub const VIBES: &str = "vibes";
 /// Every allowlisted scopeKey; anything else is a `validation_error`.
-pub const ORDERED_LIST_SCOPES: [&str; 2] = [PINNED_ALL, PROJECTS];
+pub const ORDERED_LIST_SCOPES: [&str; 4] = [PINNED_ALL, PROJECTS, SPACES, VIBES];

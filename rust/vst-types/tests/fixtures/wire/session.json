@@ -2,6 +2,7 @@
   "id": "vs-141-a-5853aa1a",
   "worktreeId": "vs-141",
   "projectId": "vibe-station",
+  "vibeId": null,
   "isMain": true,
   "type": "agent",
   "modeId": "mode-1785649772352-dlzo2",
@@ -33,5 +34,9 @@
   "lastActivityAt": "2026-09-14T00:05:00.000Z",
   "lastLine": "Done editing auth.ts",
   "lastTool": { "name": "Edit", "detail": "auth.ts" },
-  "pendingApprovals": 0
+  "pendingApprovals": 0,
+  "dir": "",
+  "cli": null,
+  "lastTurnEndedAt": null,
+  "lastViewedAt": null
 }

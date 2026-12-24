@@ -4,7 +4,8 @@ use vst_cli::commands;
 use vst_cli::output::die;
 use vst_cli::program::{
     self, AgentCommand, ArtifactCommand, Command, CommentCommand, DaemonCommand, FileCommand,
-    FilesCommand, ModeCommand, ProjectCommand, TerminalCommand, WorktreeCommand,
+    FilesCommand, MachineCommand, MemoryCommand, ModeCommand, ProjectCommand, SpaceCommand,
+    TerminalCommand, VibeCommand, WorktreeCommand,
 };
 #[tokio::main]
 async fn main() {
@@ -80,6 +81,149 @@ async fn main() {
                 }
             }
         }
+        Command::Space(space_cmd) => match space_cmd {
+            SpaceCommand::Ls { args } => {
+                if let Err((err, code)) = commands::space::run_space_ls(&args).await {
+                    die(&err, Some(code));
+                }
+            }
+            SpaceCommand::Create { args } => {
+                if let Err((err, code)) = commands::space::run_space_create(&args).await {
+                    die(&err, Some(code));
+                }
+            }
+            SpaceCommand::Rename { args } => {
+                if let Err((err, code)) = commands::space::run_space_rename(&args).await {
+                    die(&err, Some(code));
+                }
+            }
+            SpaceCommand::Icon { args } => {
+                if let Err((err, code)) = commands::space::run_space_icon(&args).await {
+                    die(&err, Some(code));
+                }
+            }
+            SpaceCommand::Rm { args } => {
+                if let Err((err, code)) = commands::space::run_space_rm(&args).await {
+                    die(&err, Some(code));
+                }
+            }
+            SpaceCommand::Add { args } => {
+                if let Err((err, code)) = commands::space::run_space_add(&args).await {
+                    die(&err, Some(code));
+                }
+            }
+            SpaceCommand::Remove { args } => {
+                if let Err((err, code)) = commands::space::run_space_remove(&args).await {
+                    die(&err, Some(code));
+                }
+            }
+            SpaceCommand::Open { args } => {
+                if let Err((err, code)) = commands::space::run_space_open(&args).await {
+                    die(&err, Some(code));
+                }
+            }
+            SpaceCommand::Unknown(args) => {
+                die(
+                    &format!("Unknown space command: {}", args.join(" ")),
+                    Some(1),
+                );
+            }
+        },
+        Command::Vibe(vibe_cmd) => match vibe_cmd {
+            VibeCommand::Ls { args } => {
+                if let Err((err, code)) = commands::vibe::run_vibe_ls(&args).await {
+                    die(&err, Some(code));
+                }
+            }
+            VibeCommand::Create { args } => {
+                if let Err((err, code)) = commands::vibe::run_vibe_create(&args).await {
+                    die(&err, Some(code));
+                }
+            }
+            VibeCommand::Rename { args } => {
+                if let Err((err, code)) = commands::vibe::run_vibe_rename(&args).await {
+                    die(&err, Some(code));
+                }
+            }
+            VibeCommand::Icon { args } => {
+                if let Err((err, code)) = commands::vibe::run_vibe_icon(&args).await {
+                    die(&err, Some(code));
+                }
+            }
+            VibeCommand::Rm { args } => {
+                if let Err((err, code)) = commands::vibe::run_vibe_rm(&args).await {
+                    die(&err, Some(code));
+                }
+            }
+            VibeCommand::Edit { args } => {
+                if let Err((err, code)) = commands::vibe::run_vibe_edit(&args).await {
+                    die(&err, Some(code));
+                }
+            }
+            VibeCommand::Unknown(args) => {
+                die(
+                    &format!("Unknown vibe command: {}", args.join(" ")),
+                    Some(1),
+                );
+            }
+        },
+        Command::Machine(machine_cmd) => match machine_cmd {
+            MachineCommand::Help => commands::machine::run_machine_help(),
+            MachineCommand::Show { args } => {
+                if let Err((err, code)) = commands::machine::run_machine_show(&args).await {
+                    die(&err, Some(code));
+                }
+            }
+            MachineCommand::Name { args } => {
+                if let Err((err, code)) = commands::machine::run_machine_name(&args).await {
+                    die(&err, Some(code));
+                }
+            }
+            MachineCommand::Kind { args } => {
+                if let Err((err, code)) = commands::machine::run_machine_kind(&args).await {
+                    die(&err, Some(code));
+                }
+            }
+            MachineCommand::Unknown(args) => {
+                die(
+                    &format!("Unknown machine command: {}", args.join(" ")),
+                    Some(1),
+                );
+            }
+        },
+        Command::Memory(mem_cmd) => match mem_cmd {
+            MemoryCommand::Ls { args } => {
+                if let Err((err, code)) = commands::memory::run_memory_list(&args).await {
+                    die(&err, Some(code));
+                }
+            }
+            MemoryCommand::Add { args } => {
+                if let Err((err, code)) = commands::memory::run_memory_add(&args).await {
+                    die(&err, Some(code));
+                }
+            }
+            MemoryCommand::Replace { args } => {
+                if let Err((err, code)) = commands::memory::run_memory_replace(&args).await {
+                    die(&err, Some(code));
+                }
+            }
+            MemoryCommand::Remove { args } => {
+                if let Err((err, code)) = commands::memory::run_memory_remove(&args).await {
+                    die(&err, Some(code));
+                }
+            }
+            MemoryCommand::Read { args } => {
+                if let Err((err, code)) = commands::memory::run_memory_read(&args).await {
+                    die(&err, Some(code));
+                }
+            }
+            MemoryCommand::Unknown(args) => {
+                die(
+                    &format!("Unknown memory command: {}", args.join(" ")),
+                    Some(1),
+                );
+            }
+        },
         Command::Agent(agent_cmd) => {
             if let Some(hint) = program::hint_if_dir_collision("agent") {
                 eprintln!("{hint}");
@@ -228,6 +372,15 @@ async fn main() {
                     if let Err((err, code)) =
                         commands::agent::rename::run_session_rename(opts).await
                     {
+                        die(&err, Some(code));
+                    }
+                }
+                AgentCommand::Mode { args } => {
+                    let opts = match commands::agent::mode::parse_agent_mode_options(&args) {
+                        Ok(o) => o,
+                        Err(err) => die(&err, Some(1)),
+                    };
+                    if let Err((err, code)) = commands::agent::mode::run_agent_mode(opts).await {
                         die(&err, Some(code));
                     }
                 }
@@ -445,6 +598,9 @@ async fn main() {
                 eprintln!("{hint}");
             }
             match proj_cmd {
+                ProjectCommand::Help => {
+                    println!("{}", program::PROJECT_USAGE);
+                }
                 ProjectCommand::Add { args } => {
                     let opts = match commands::project::add::parse_project_add_options(&args) {
                         Ok(o) => o,
@@ -487,6 +643,16 @@ async fn main() {
                         Err(err) => die(&err, Some(1)),
                     };
                     if let Err((err, code)) = commands::project::info::run_project_info(opts).await
+                    {
+                        die(&err, Some(code));
+                    }
+                }
+                ProjectCommand::Icon { args } => {
+                    let opts = match commands::project::icon::parse_project_icon_options(&args) {
+                        Ok(o) => o,
+                        Err(err) => die(&err, Some(1)),
+                    };
+                    if let Err((err, code)) = commands::project::icon::run_project_icon(opts).await
                     {
                         die(&err, Some(code));
                     }

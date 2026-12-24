@@ -76,6 +76,7 @@ fn harness(l: Liveness) -> H {
     );
     let probe = FakeProbe::new(l);
     reg.set_probe_for_test(probe.clone());
+    reg.ignore_wall_clock_for_test();
     H {
         reg,
         script,

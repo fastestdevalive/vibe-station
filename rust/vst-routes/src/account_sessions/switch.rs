@@ -11,7 +11,6 @@ use std::time::Duration;
 use vst_accounts::{select_account, AccountsHandle};
 use vst_agents::plugin::CaptureArgs;
 use vst_agents::resolve_plugin;
-use vst_git::paths::Paths;
 use vst_lifecycle::channel::session_channel;
 use vst_types::rest::modes::AccountSwitchSupport;
 use vst_types::rest::sessions::ResetBody;
@@ -22,7 +21,7 @@ use vst_types::{
 
 use super::handover::{choose_handover, AccountSwitchPlan, Handover};
 use super::{account_cli_of, validate_selected, AccountProblem, HandleView};
-use crate::modes::{find_mode, mode_not_found_message, resolve_mode_id};
+use crate::modes::mode_not_found_message;
 use crate::sessions::{ResetError, SessionRoutes};
 
 /// How long a switch waits for the plugin's recorded chat id.
@@ -30,11 +29,9 @@ const RECORDED_CHAT_ID_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// The CLI of a session's mode (`None` when the mode is gone).
 fn session_cli_of(session: &SessionRecord) -> Option<String> {
-    session
-        .mode_id
-        .as_deref()
-        .and_then(find_mode)
-        .map(|m| m.cli.as_str().to_string())
+    let modes = crate::modes::load_modes();
+    let setup = vst_agents::agent_setup::resolve_agent_setup(session, &modes, None);
+    setup.harness_known.then(|| setup.cli.as_str().to_string())
 }
 
 /// The root a native hand-over must stay inside: the account folder, or the
@@ -72,20 +69,28 @@ fn explicit_account_id(body: &ResetBody) -> Option<&str> {
         .filter(|s| !s.is_empty())
 }
 
-/// The CLI the replacement runs under: the requested mode's, else the
+/// The CLI the replacement runs under: the requested mode/cli, else the
 /// session's own.
 fn target_cli_of(
     requested_mode: Option<&str>,
+    requested_cli: Option<CliId>,
     session_cli: Option<String>,
 ) -> Result<Option<String>, ResetError> {
-    let Some(req) = requested_mode else {
+    if requested_mode.is_none() && requested_cli.is_none() {
         return Ok(session_cli);
-    };
-    let id = resolve_mode_id(req)
-        .ok_or_else(|| ResetError::ModeNotFound(mode_not_found_message(req)))?;
-    find_mode(&id)
-        .map(|m| Some(m.cli.as_str().to_string()))
-        .ok_or_else(|| ResetError::ModeNotFound(mode_not_found_message(req)))
+    }
+    let modes = crate::modes::load_modes();
+    match vst_agents::agent_setup::resolve_create_setup(&modes, requested_mode, requested_cli, None)
+    {
+        Ok(setup) => Ok(Some(setup.cli.as_str().to_string())),
+        Err(vst_agents::agent_setup::CreateSetupError::ModeNotFound(id)) => {
+            Err(ResetError::ModeNotFound(mode_not_found_message(&id)))
+        }
+        Err(vst_agents::agent_setup::CreateSetupError::CliMismatch { .. }) => {
+            Err(ResetError::BadRequest("mode_cli_mismatch".to_string()))
+        }
+        Err(vst_agents::agent_setup::CreateSetupError::MissingModeOrCli) => Ok(session_cli),
+    }
 }
 
 /// Busy rule (Decision 7): a Terminal switch never stops the agent before
@@ -176,7 +181,7 @@ impl SessionRoutes {
         body: &ResetBody,
     ) -> Result<AccountSwitchPlan, ResetError> {
         let session_cli = session_cli_of(session);
-        let target_cli = target_cli_of(body.mode_id.as_deref(), session_cli.clone())?;
+        let target_cli = target_cli_of(body.mode_id.as_deref(), body.cli, session_cli.clone())?;
         let cli_changed = target_cli != session_cli;
         let explicit = explicit_account_id(body);
         let to = self.target_account(explicit, target_cli.as_deref(), session, cli_changed)?;
@@ -188,7 +193,7 @@ impl SessionRoutes {
         let channel = session_channel(session.channel, Some(session.use_tmux));
         check_switch_busy(explicit.is_some(), channel, session.lifecycle.state)?;
 
-        let cwd = self.session_cwd(session).await;
+        let (scope_root, cwd) = self.session_paths(session).await;
         let accounts = self.accounts.as_ref();
         let (from_acct, from_resolvable) = locate_for(
             accounts,
@@ -197,7 +202,8 @@ impl SessionRoutes {
         );
         let (to_acct, _) = locate_for(accounts, target_cli.as_deref(), to.as_deref());
         let recorded = if explicit.is_some() && !cli_changed && channel != Channel::Json {
-            self.with_recorded_chat_id(session, &cwd, &from_acct).await
+            self.with_recorded_chat_id(session, &scope_root, &cwd, &from_acct)
+                .await
         } else {
             None
         };
@@ -246,6 +252,7 @@ impl SessionRoutes {
     async fn with_recorded_chat_id(
         &self,
         session: &SessionRecord,
+        scope_root: &str,
         cwd: &str,
         from: &ResolvedAccount,
     ) -> Option<SessionRecord> {
@@ -256,12 +263,13 @@ impl SessionRoutes {
         if plugin.account_switch_support() != AccountSwitchSupport::Native {
             return None;
         }
-        let project = self.store.get_project(&session.project_id).await?;
+        let (home, _) = self.store.find_session(&session.id).await?;
         let captured = tokio::time::timeout(
             RECORDED_CHAT_ID_TIMEOUT,
             plugin.capture_chat_id(CaptureArgs {
                 session,
-                project: &project,
+                home: &home,
+                scope_root,
                 cwd,
                 worktree: None,
                 account_dir: from.dir.clone(),
@@ -315,18 +323,19 @@ impl SessionRoutes {
         Ok(to)
     }
 
-    /// The cwd a hand-over probe needs (`<cwd>/.vibe-station/...` stores).
-    async fn session_cwd(&self, session: &SessionRecord) -> String {
-        match self.store.get_project(&session.project_id).await {
-            Some(project) => match &session.worktree_id {
-                Some(wt_id) => Paths::default()
-                    .worktree_path(&project.id, wt_id)
-                    .display()
-                    .to_string(),
-                None => project.absolute_path.clone(),
-            },
-            None => String::new(),
-        }
+    /// `(scope_root, cwd)` for hook/token lookups and native transcript stores.
+    async fn session_paths(&self, session: &SessionRecord) -> (String, String) {
+        let Some((home, _)) = self.store.find_session(&session.id).await else {
+            return (String::new(), String::new());
+        };
+        let worktree = match (&home, &session.worktree_id) {
+            (vst_types::SessionHome::Project(p), Some(wt_id)) => {
+                p.worktrees.iter().find(|w| w.id == *wt_id).cloned()
+            }
+            _ => None,
+        };
+        let ctx = vst_agents::context::resolved_context_of_home(home, worktree, &session.dir);
+        (ctx.scope_root, ctx.cwd)
     }
 }
 
@@ -381,14 +390,14 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("modes.json");
         std::fs::write(&file, "{ not json").unwrap();
-        match target_cli_of(Some("m1"), None) {
+        match target_cli_of(Some("m1"), None, None) {
             Err(ResetError::ModeNotFound(msg)) => {
                 assert!(msg.starts_with("Couldn't read modes.json"), "{msg}")
             }
             other => panic!("unexpected {other:?}"),
         }
         std::fs::remove_file(&file).unwrap();
-        match target_cli_of(Some("m1"), None) {
+        match target_cli_of(Some("m1"), None, None) {
             Err(ResetError::ModeNotFound(msg)) => assert_eq!(msg, "Mode 'm1' not found"),
             other => panic!("unexpected {other:?}"),
         }

@@ -20,7 +20,7 @@ fn session(id: &str, project_id: &str, worktree_id: Option<&str>) -> SessionReco
     SessionRecord {
         id: id.into(),
         worktree_id: worktree_id.map(|w| w.into()),
-        project_id: project_id.into(),
+        home: vst_types::HomeId::Project(project_id.into()),
         is_main: worktree_id.is_some(),
         sort_order: 0.0,
         r#type: SessionType::Agent,
@@ -54,6 +54,10 @@ fn session(id: &str, project_id: &str, worktree_id: Option<&str>) -> SessionReco
         last_activity_at: None,
         last_line: None,
         last_tool: None,
+        dir: String::new(),
+        cli: None,
+        last_turn_ended_at: None,
+        last_viewed_at: None,
     }
 }
 
@@ -99,6 +103,9 @@ fn project(id: &str, worktree_sessions: &[&str], direct_sessions: &[&str]) -> Pr
         next_worktree_num: None,
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     }
 }
 
@@ -121,7 +128,7 @@ async fn finds_a_worktree_session() {
     let store = seeded_store(dir.path()).await;
 
     let (p, s) = store.find_session("proj-1-w1-m").await.unwrap();
-    assert_eq!(p.id, "proj-1");
+    assert_eq!(p.id(), "proj-1");
     assert_eq!(s.id, "proj-1-w1-m");
     assert_eq!(s.worktree_id.as_deref(), Some("proj-1-w1"));
 }
@@ -132,7 +139,7 @@ async fn finds_a_direct_session_with_no_worktree() {
     let store = seeded_store(dir.path()).await;
 
     let (p, s) = store.find_session("proj-1-d1").await.unwrap();
-    assert_eq!(p.id, "proj-1");
+    assert_eq!(p.id(), "proj-1");
     assert_eq!(s.id, "proj-1-d1");
     assert!(s.worktree_id.is_none());
 }
@@ -143,7 +150,7 @@ async fn finds_a_direct_session_in_a_later_project() {
     let store = seeded_store(dir.path()).await;
 
     let (p, s) = store.find_session("proj-2-d1").await.unwrap();
-    assert_eq!(p.id, "proj-2");
+    assert_eq!(p.id(), "proj-2");
     assert_eq!(s.id, "proj-2-d1");
 }
 

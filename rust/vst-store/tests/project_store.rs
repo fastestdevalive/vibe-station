@@ -22,6 +22,9 @@ fn make_project(id: &str) -> ProjectRecord {
         next_worktree_num: None,
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     }
 }
 
@@ -45,7 +48,7 @@ fn project_with_session(project_id: &str, wt_id: &str, sess_id: &str) -> Project
         sessions: vec![vst_types::SessionRecord {
             id: sess_id.into(),
             worktree_id: Some(wt_id.into()),
-            project_id: project_id.into(),
+            home: vst_types::HomeId::Project(project_id.into()),
             is_main: true,
             sort_order: 0.0,
             r#type: SessionType::Agent,
@@ -79,6 +82,10 @@ fn project_with_session(project_id: &str, wt_id: &str, sess_id: &str) -> Project
             last_activity_at: None,
             last_line: None,
             last_tool: None,
+            dir: String::new(),
+            cli: None,
+            last_turn_ended_at: None,
+            last_viewed_at: None,
         }],
         open_files: vec![],
     }];
@@ -196,7 +203,7 @@ async fn update_session_lifecycle_writes_one_row() {
 
     let ok = store
         .update_session_lifecycle(
-            "lc-proj",
+            &vst_types::HomeId::Project("lc-proj".into()),
             "lc-sess",
             vst_types::SessionLifecycle {
                 state: LifecycleState::Idle,
@@ -215,7 +222,7 @@ async fn update_session_lifecycle_writes_one_row() {
     // Unknown session id is a no-op, not a throw.
     let ok = store
         .update_session_lifecycle(
-            "lc-proj",
+            &vst_types::HomeId::Project("lc-proj".into()),
             "nope",
             vst_types::SessionLifecycle {
                 state: LifecycleState::Idle,
@@ -243,7 +250,7 @@ async fn update_session_pr_writes_one_row() {
 
     let ok = store
         .update_session_pr(
-            "pr-fastpath-proj",
+            &vst_types::HomeId::Project("pr-fastpath-proj".into()),
             "pr-fastpath-sess",
             vst_types::PrStatus {
                 state: PrState::Open,
@@ -266,7 +273,7 @@ async fn update_session_pr_writes_one_row() {
     assert_eq!(stored.provider, Some(vst_types::ForgeProvider::Github));
     let ok = store
         .update_session_pr(
-            "pr-fastpath-proj",
+            &vst_types::HomeId::Project("pr-fastpath-proj".into()),
             "nope",
             vst_types::PrStatus {
                 state: PrState::None,
@@ -367,7 +374,7 @@ async fn pr_branch_survives_round_trip_via_mutate_and_fast_path() {
 
     store
         .update_session_pr(
-            "pr-branch-proj",
+            &vst_types::HomeId::Project("pr-branch-proj".into()),
             "pr-branch-sess",
             vst_types::PrStatus {
                 state: PrState::Merged,
@@ -436,7 +443,7 @@ async fn pr_stale_since_survives_round_trip_via_mutate_and_fast_path() {
     // A later fresh lookup through the fast path clears the stale marker.
     store
         .update_session_pr(
-            "pr-stale-proj",
+            &vst_types::HomeId::Project("pr-stale-proj".into()),
             "pr-stale-sess",
             vst_types::PrStatus {
                 state: PrState::Open,
@@ -475,7 +482,7 @@ async fn old_session_row_without_pr_stale_since_reads_none() {
         .unwrap();
     store
         .update_session_pr(
-            "pr-legacy-proj",
+            &vst_types::HomeId::Project("pr-legacy-proj".into()),
             "pr-legacy-sess",
             vst_types::PrStatus {
                 state: PrState::Open,
@@ -536,7 +543,7 @@ async fn two_axis_status_writers_do_not_clobber_each_other() {
     // (1) PR poller writes a PR status first.
     store
         .update_session_pr(
-            "two-axis-proj",
+            &vst_types::HomeId::Project("two-axis-proj".into()),
             "two-axis-sess",
             vst_types::PrStatus {
                 state: PrState::Open,
@@ -557,7 +564,7 @@ async fn two_axis_status_writers_do_not_clobber_each_other() {
     // slot (the historical bug), this would overwrite/clear the PR status.
     store
         .update_session_lifecycle(
-            "two-axis-proj",
+            &vst_types::HomeId::Project("two-axis-proj".into()),
             "two-axis-sess",
             vst_types::SessionLifecycle {
                 state: LifecycleState::Working,
@@ -588,7 +595,7 @@ async fn two_axis_status_writers_do_not_clobber_each_other() {
     // not clobber the lifecycle state either.
     store
         .update_session_lifecycle(
-            "two-axis-proj",
+            &vst_types::HomeId::Project("two-axis-proj".into()),
             "two-axis-sess",
             vst_types::SessionLifecycle {
                 state: LifecycleState::Idle,
@@ -600,7 +607,7 @@ async fn two_axis_status_writers_do_not_clobber_each_other() {
         .unwrap();
     store
         .update_session_pr(
-            "two-axis-proj",
+            &vst_types::HomeId::Project("two-axis-proj".into()),
             "two-axis-sess",
             vst_types::PrStatus {
                 state: PrState::Merged,

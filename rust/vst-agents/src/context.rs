@@ -5,16 +5,218 @@
 //! fabricated worktree, no null to misread.
 
 use std::collections::HashMap;
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use vst_types::{ProjectRecord, SessionRecord, WorktreeRecord};
+use vst_types::{ProjectRecord, SessionHome, SessionRecord, WorktreeRecord};
 
 use crate::home::{home_dir, is_overridden};
 use crate::paths::Paths;
 
-/// Serializable reference to a context. Carries projectId in both shapes.
+/// Error returned by [`validate_dir`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DirValidationError {
+    /// `dir` is absolute, contains `..`, or resolves outside `scope_root` (e.g. symlink escape).
+    OutsideCheckout(String),
+    /// `dir` does not exist or is not a folder.
+    NotFound(String),
+}
+
+impl DirValidationError {
+    #[must_use]
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::OutsideCheckout(_) => "dir_outside_checkout",
+            Self::NotFound(_) => "dir_not_found",
+        }
+    }
+}
+
+impl std::fmt::Display for DirValidationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::OutsideCheckout(msg) | Self::NotFound(msg) => f.write_str(msg),
+        }
+    }
+}
+
+impl std::error::Error for DirValidationError {}
+
+/// Lexically validate and normalize a scope-relative `dir` without touching the filesystem.
+pub fn normalize_dir_syntax(raw_dir: &str) -> Result<String, DirValidationError> {
+    if raw_dir.is_empty() {
+        return Ok(String::new());
+    }
+    if Path::new(raw_dir).is_absolute() || raw_dir.starts_with('/') || raw_dir.starts_with('\\') {
+        return Err(DirValidationError::OutsideCheckout(
+            "dir must be relative to the scope root".to_string(),
+        ));
+    }
+    let mut parts: Vec<String> = Vec::new();
+    for comp in Path::new(raw_dir).components() {
+        match comp {
+            Component::Normal(s) => {
+                let s = s.to_str().ok_or_else(|| {
+                    DirValidationError::OutsideCheckout("dir must be valid UTF-8".to_string())
+                })?;
+                if s.contains('\\') {
+                    return Err(DirValidationError::OutsideCheckout(
+                        "dir cannot contain backslashes".to_string(),
+                    ));
+                }
+                parts.push(s.to_string());
+            }
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(DirValidationError::OutsideCheckout(
+                    "dir cannot escape the scope root".to_string(),
+                ));
+            }
+        }
+    }
+    Ok(parts.join("/"))
+}
+
+/// Validate a scope-relative subfolder `dir` against `scope_root`.
+///
+/// An empty (or `"."`) `dir` normalizes to `""` without touching disk.
+/// Non-empty `dir` must be relative, have no `..` components, exist as a
+/// directory, and canonicalize inside canonical `scope_root`.
+pub fn validate_dir(scope_root: &Path, raw_dir: &str) -> Result<String, DirValidationError> {
+    let normalized = normalize_dir_syntax(raw_dir)?;
+    if normalized.is_empty() {
+        return Ok(String::new());
+    }
+    let canon_root = std::fs::canonicalize(scope_root).map_err(|_| {
+        DirValidationError::NotFound(format!(
+            "Scope root does not exist: {}",
+            scope_root.display()
+        ))
+    })?;
+    let target = scope_root.join(&normalized);
+    let meta = std::fs::metadata(&target).map_err(|_| {
+        DirValidationError::NotFound(format!("Folder does not exist: {normalized}"))
+    })?;
+    if !meta.is_dir() {
+        return Err(DirValidationError::NotFound(format!(
+            "Path is not a folder: {normalized}"
+        )));
+    }
+    let canon_target = std::fs::canonicalize(&target).map_err(|_| {
+        DirValidationError::NotFound(format!("Folder does not exist: {normalized}"))
+    })?;
+    let rel = canon_target.strip_prefix(&canon_root).map_err(|_| {
+        DirValidationError::OutsideCheckout(format!(
+            "Folder resolves outside scope root: {normalized}"
+        ))
+    })?;
+    let mut canon_parts = Vec::new();
+    for c in rel.components() {
+        if let Component::Normal(s) = c {
+            if let Some(st) = s.to_str() {
+                canon_parts.push(st);
+            }
+        }
+    }
+    Ok(canon_parts.join("/"))
+}
+
+/// [`validate_dir`], creating the folder first when it is missing. For starting
+/// a session: nothing is created outside `scope_root` or under `.git`, and the
+/// scope root itself is never created.
+pub fn ensure_dir(scope_root: &Path, raw_dir: &str) -> Result<String, DirValidationError> {
+    let normalized = normalize_dir_syntax(raw_dir)?;
+    if normalized.is_empty() {
+        return Ok(String::new());
+    }
+    let refuse_git = |path: &Path| {
+        let git = path
+            .components()
+            .any(|c| c.as_os_str().eq_ignore_ascii_case(".git"));
+        if git {
+            return Err(DirValidationError::OutsideCheckout(format!(
+                "Folder cannot be inside .git: {normalized}"
+            )));
+        }
+        Ok(())
+    };
+    refuse_git(Path::new(&normalized))?;
+    let canon_root = std::fs::canonicalize(scope_root).map_err(|_| {
+        DirValidationError::NotFound(format!(
+            "Scope root does not exist: {}",
+            scope_root.display()
+        ))
+    })?;
+    // Checked before creating anything: a symlink on the way must not lead out.
+    let mut existing = scope_root.to_path_buf();
+    for part in Path::new(&normalized).components() {
+        let next = existing.join(part);
+        if std::fs::symlink_metadata(&next).is_err() {
+            break;
+        }
+        existing = next;
+    }
+    let canon_existing = std::fs::canonicalize(&existing).map_err(|_| {
+        DirValidationError::NotFound(format!("Folder does not exist: {normalized}"))
+    })?;
+    let inside = canon_existing.strip_prefix(&canon_root).map_err(|_| {
+        DirValidationError::OutsideCheckout(format!(
+            "Folder resolves outside scope root: {normalized}"
+        ))
+    })?;
+    refuse_git(inside)?;
+    // A file in the way fails here or in `validate_dir`.
+    std::fs::create_dir_all(scope_root.join(&normalized))
+        .map_err(|_| DirValidationError::NotFound(format!("Path is not a folder: {normalized}")))?;
+    validate_dir(scope_root, &normalized)
+}
+
+/// Recreate a Vibe's working folder if it was deleted from disk; `true` means
+/// it had to. The daemon made that folder, so it may make it again. Project
+/// checkouts are the user's and are never created here.
+pub fn ensure_home_folder(home: &SessionHome) -> Result<bool, String> {
+    let SessionHome::Vibe(vibe) = home else {
+        return Ok(false);
+    };
+    let folder = Path::new(&vibe.folder);
+    if folder.is_dir() {
+        return Ok(false);
+    }
+    if folder.exists() {
+        return Err(format!(
+            "Vibe folder path is not a folder: {}",
+            folder.display()
+        ));
+    }
+    std::fs::create_dir_all(folder)
+        .map_err(|e| format!("cannot recreate Vibe folder {}: {e}", folder.display()))?;
+    Ok(true)
+}
+
+/// Which directory on disk a Vibe's folder currently is (device, inode). A
+/// process started before the folder was deleted and recreated sits in another
+/// one. `None` for a project home, a missing folder or a non-Unix host.
+pub fn home_folder_id(home: &SessionHome) -> Option<(u64, u64)> {
+    let SessionHome::Vibe(vibe) = home else {
+        return None;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(&vibe.folder)
+            .ok()
+            .map(|m| (m.dev(), m.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = vibe;
+        None
+    }
+}
+
+/// Serializable reference to a context.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AgentContextRef {
     Worktree {
@@ -24,63 +226,101 @@ pub enum AgentContextRef {
     Project {
         project_id: String,
     },
+    Vibe {
+        vibe_id: String,
+    },
 }
 
-/// A ref resolved against the project store. Never persisted — always computed.
+/// A ref resolved against the project/vibe store. Never persisted — always computed.
 pub struct ResolvedContext {
     pub ref_: AgentContextRef,
-    pub project: ProjectRecord,
-    /// None ⇔ ref is Project. Gate on this; never fabricate one.
+    pub home: SessionHome,
+    /// None ⇔ ref is Project or Vibe. Gate on this; never fabricate one.
     pub worktree: Option<WorktreeRecord>,
-    /// Where the agent actually runs: the worktree checkout, or the project dir.
+    /// Root of the scope: the worktree checkout, project dir, or vibe folder.
+    pub scope_root: String,
+    /// Where the agent actually runs: `scope_root` joined with `dir`.
     pub cwd: String,
+}
+
+/// Join a scope root with a scope-relative `dir` (`""` returns `scope_root`).
+pub fn join_scope_dir(scope_root: &Path, dir: &str) -> PathBuf {
+    if dir.is_empty() {
+        scope_root.to_path_buf()
+    } else {
+        scope_root.join(dir)
+    }
+}
+
+/// Derive the scope root path for a `(SessionHome, Option<&WorktreeRecord>)`.
+pub fn scope_root_for_home(home: &SessionHome, worktree: Option<&WorktreeRecord>) -> PathBuf {
+    let paths = Paths::default();
+    match home {
+        SessionHome::Project(project) => match worktree {
+            Some(w) => paths.worktree_path(&project.id, &w.id),
+            None => PathBuf::from(&project.absolute_path),
+        },
+        SessionHome::Vibe(vibe) => PathBuf::from(&vibe.folder),
+    }
 }
 
 /// Resolve directly from records already in hand — the only resolver the spawn
 /// and resume paths need.
-pub fn resolved_context_of(
-    project: ProjectRecord,
+pub fn resolved_context_of_home(
+    home: SessionHome,
     worktree: Option<WorktreeRecord>,
+    dir: &str,
 ) -> ResolvedContext {
-    let paths = Paths::default();
-    let (ref_, cwd) = match &worktree {
-        Some(w) => (
-            AgentContextRef::Worktree {
+    let ref_ = match &home {
+        SessionHome::Project(project) => match &worktree {
+            Some(w) => AgentContextRef::Worktree {
                 project_id: project.id.clone(),
                 worktree_id: w.id.clone(),
             },
-            paths
-                .project_dir(&project.id)
-                .join("worktrees")
-                .join(&w.id)
-                .display()
-                .to_string(),
-        ),
-        None => (
-            AgentContextRef::Project {
+            None => AgentContextRef::Project {
                 project_id: project.id.clone(),
             },
-            project.absolute_path.clone(),
-        ),
+        },
+        SessionHome::Vibe(vibe) => AgentContextRef::Vibe {
+            vibe_id: vibe.id.clone(),
+        },
     };
+    let scope_root_pb = scope_root_for_home(&home, worktree.as_ref());
+    let cwd_pb = join_scope_dir(&scope_root_pb, dir);
     ResolvedContext {
         ref_,
-        project,
+        home,
         worktree,
-        cwd,
+        scope_root: scope_root_pb.display().to_string(),
+        cwd: cwd_pb.display().to_string(),
     }
 }
 
-/// Per-session data dir for this context (routes to worktree or direct family).
+/// Convenience wrapper for project-owned contexts.
+pub fn resolved_context_of(
+    project: ProjectRecord,
+    worktree: Option<WorktreeRecord>,
+    dir: &str,
+) -> ResolvedContext {
+    resolved_context_of_home(SessionHome::Project(project), worktree, dir)
+}
+
+/// Per-session data dir for this context (routes to worktree, direct, or vibe family).
 pub fn session_data_dir_for(ctx: &ResolvedContext, session_id: &str) -> String {
     let paths = Paths::default();
-    match &ctx.worktree {
-        Some(w) => paths
-            .session_data_dir(&ctx.project.id, &w.id, session_id)
-            .display()
-            .to_string(),
-        None => paths
-            .direct_session_data_dir(&ctx.project.id, session_id)
+    match &ctx.home {
+        SessionHome::Project(project) => match &ctx.worktree {
+            Some(w) => paths
+                .session_data_dir(&project.id, &w.id, session_id)
+                .display()
+                .to_string(),
+            None => paths
+                .direct_session_data_dir(&project.id, session_id)
+                .display()
+                .to_string(),
+        },
+        SessionHome::Vibe(vibe) => paths
+            .vibe_session_data_dir(&vibe.id, session_id)
             .display()
             .to_string(),
     }
@@ -89,13 +329,19 @@ pub fn session_data_dir_for(ctx: &ResolvedContext, session_id: &str) -> String {
 /// `<sessionDataDir>/system-prompt.md` for this context.
 pub fn system_prompt_path_for(ctx: &ResolvedContext, session_id: &str) -> String {
     let paths = Paths::default();
-    match &ctx.worktree {
-        Some(w) => paths
-            .system_prompt_path(&ctx.project.id, &w.id, session_id)
-            .display()
-            .to_string(),
-        None => paths
-            .direct_system_prompt_path(&ctx.project.id, session_id)
+    match &ctx.home {
+        SessionHome::Project(project) => match &ctx.worktree {
+            Some(w) => paths
+                .system_prompt_path(&project.id, &w.id, session_id)
+                .display()
+                .to_string(),
+            None => paths
+                .direct_system_prompt_path(&project.id, session_id)
+                .display()
+                .to_string(),
+        },
+        SessionHome::Vibe(vibe) => paths
+            .vibe_system_prompt_path(&vibe.id, session_id)
             .display()
             .to_string(),
     }
@@ -104,13 +350,19 @@ pub fn system_prompt_path_for(ctx: &ResolvedContext, session_id: &str) -> String
 /// `<sessionDataDir>/opencode-config.json` for this context.
 pub fn opencode_config_path_for(ctx: &ResolvedContext, session_id: &str) -> String {
     let paths = Paths::default();
-    match &ctx.worktree {
-        Some(w) => paths
-            .opencode_config_path(&ctx.project.id, &w.id, session_id)
-            .display()
-            .to_string(),
-        None => paths
-            .direct_opencode_config_path(&ctx.project.id, session_id)
+    match &ctx.home {
+        SessionHome::Project(project) => match &ctx.worktree {
+            Some(w) => paths
+                .opencode_config_path(&project.id, &w.id, session_id)
+                .display()
+                .to_string(),
+            None => paths
+                .direct_opencode_config_path(&project.id, session_id)
+                .display()
+                .to_string(),
+        },
+        SessionHome::Vibe(vibe) => paths
+            .vibe_opencode_config_path(&vibe.id, session_id)
             .display()
             .to_string(),
     }
@@ -254,8 +506,8 @@ fn capture_effective_path() -> String {
 
 /// Options for `build_vst_env`.
 pub struct BuildVstEnvOptions {
-    pub project: ProjectRecord,
-    /// None for a direct session — VST_WORKTREE is omitted entirely.
+    pub home: SessionHome,
+    /// None for a direct session or Vibe chat — VST_WORKTREE is omitted entirely.
     pub worktree: Option<WorktreeRecord>,
     pub session: SessionRecord,
     pub daemon_port: u16,
@@ -270,22 +522,33 @@ pub fn build_vst_env(opts: &BuildVstEnvOptions) -> HashMap<String, String> {
         .join("bin")
         .display()
         .to_string();
-    let vst_data_dir = format!(
-        "{}/.vibe-station/projects/{}",
-        home_dir().display(),
-        opts.project.id
-    );
+    let paths = Paths::default();
+    let vst_data_dir = match &opts.home {
+        SessionHome::Project(p) => paths.project_dir(&p.id).display().to_string(),
+        SessionHome::Vibe(v) => paths.vibe_sessions_dir(&v.id).display().to_string(),
+    };
     // effective_path() excludes the vst bin dir (which daemon PATH may not
     // contain); prepend it here so it always wins for vst's own shims.
     let path_env = format!("{vst_bin_dir}:{}", effective_path());
 
+    let scope_root = scope_root_for_home(&opts.home, opts.worktree.as_ref())
+        .display()
+        .to_string();
     let mut env = HashMap::new();
     env.insert("VST_SESSION".to_string(), opts.session.id.clone());
     env.insert("VST_SPAWN_TOKEN".to_string(), opts.session.id.clone());
-    if let Some(w) = &opts.worktree {
-        env.insert("VST_WORKTREE".to_string(), w.id.clone());
+    env.insert("VST_SCOPE_ROOT".to_string(), scope_root);
+    match &opts.home {
+        SessionHome::Project(p) => {
+            if let Some(w) = &opts.worktree {
+                env.insert("VST_WORKTREE".to_string(), w.id.clone());
+            }
+            env.insert("VST_PROJECT".to_string(), p.id.clone());
+        }
+        SessionHome::Vibe(v) => {
+            env.insert("VST_VIBE".to_string(), v.id.clone());
+        }
     }
-    env.insert("VST_PROJECT".to_string(), opts.project.id.clone());
     env.insert("VST_DATA_DIR".to_string(), vst_data_dir);
     // Never emit port 0: a caller with no live server handle passes 0, and an
     // agent with VST_DAEMON_URL=http://127.0.0.1:0 cannot reach the daemon.
@@ -304,6 +567,56 @@ pub fn build_vst_env(opts: &BuildVstEnvOptions) -> HashMap<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ensure_dir_creates_only_inside_the_scope_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("root");
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("link")).unwrap();
+        std::fs::write(root.join("file"), "").unwrap();
+
+        assert_eq!(ensure_dir(&root, "a/b/c").unwrap(), "a/b/c");
+        assert!(root.join("a/b/c").is_dir());
+
+        assert!(ensure_dir(&root, "link/new").is_err());
+        assert!(!outside.join("new").exists());
+        assert!(ensure_dir(&root, ".git/new").is_err());
+        assert!(!root.join(".git").exists());
+        assert!(ensure_dir(&root, "file/new").is_err());
+        assert!(ensure_dir(&root, "file").is_err());
+        assert!(ensure_dir(&tmp.path().join("gone"), "a").is_err());
+        assert!(!tmp.path().join("gone").exists());
+    }
+
+    #[test]
+    fn ensure_home_folder_recreates_only_a_missing_vibe_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().join("vibes/scout");
+        let vibe = |folder: &Path| {
+            SessionHome::Vibe(vst_types::VibeRecord {
+                id: "v1".into(),
+                name: "Scout".into(),
+                icon: "bot".into(),
+                folder: folder.display().to_string(),
+                default_cli: vst_types::CliId::Claude,
+                default_mode_id: None,
+                default_model: None,
+                pinned_at: None,
+                created_at: "2026-01-01T00:00:00.000Z".into(),
+                last_activity_at: None,
+                chats: vec![],
+            })
+        };
+        assert_eq!(ensure_home_folder(&vibe(&folder)), Ok(true));
+        assert!(folder.is_dir());
+        assert_eq!(ensure_home_folder(&vibe(&folder)), Ok(false));
+        let file = tmp.path().join("file");
+        std::fs::write(&file, "x").unwrap();
+        assert!(ensure_home_folder(&vibe(&file)).is_err());
+    }
 
     #[test]
     fn merge_paths_appends_unseen_and_dedupes() {

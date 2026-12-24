@@ -15,7 +15,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::time::Instant;
 use vst_store::StoreHandle;
 use vst_types::activity::{ActivitySink, ToolActivity};
-use vst_types::{Broadcaster, ServerEvent};
+use vst_types::{Broadcaster, HomeId, ServerEvent};
 
 /// Minimum spacing between flushes for one session.
 pub const THROTTLE: Duration = Duration::from_secs(5);
@@ -25,7 +25,7 @@ pub const THROTTLE: Duration = Duration::from_secs(5);
 pub const IDLE_EVICT: Duration = Duration::from_secs(10 * 60);
 
 struct Entry {
-    project_id: String,
+    home: HomeId,
     /// ISO time of the most recent `record`.
     at: String,
     /// When the most recent `record` arrived (for idle eviction).
@@ -94,8 +94,8 @@ impl ActivityTracker {
     }
 }
 
-/// `(project_id, at, tool)`; `tool` is `Some` only when it changed.
-type Snapshot = (String, String, Option<ToolActivity>);
+/// `(home, at, tool)`; `tool` is `Some` only when it changed.
+type Snapshot = (HomeId, String, Option<ToolActivity>);
 
 /// Drop entries idle past [`IDLE_EVICT`] with nothing pending.
 fn evict_idle(map: &mut HashMap<String, Entry>, now: Instant) {
@@ -114,15 +114,15 @@ impl Entry {
         } else {
             None
         };
-        Some((self.project_id.clone(), self.at.clone(), tool))
+        Some((self.home.clone(), self.at.clone(), tool))
     }
 }
 
 async fn write_snapshot(inner: &Inner, session_id: String, snap: Snapshot) {
-    let (project_id, at, tool) = snap;
+    let (home, at, tool) = snap;
     match inner
         .store
-        .update_session_activity(&project_id, &session_id, &at, tool.as_ref())
+        .update_session_activity(&home, &session_id, &at, tool.as_ref())
         .await
     {
         Ok(true) => inner.broadcaster.send(ServerEvent::SessionActivity {
@@ -130,6 +130,7 @@ async fn write_snapshot(inner: &Inner, session_id: String, snap: Snapshot) {
             last_activity_at: at,
             last_line: None,
             last_tool: tool,
+            last_turn_ended_at: None,
         }),
         Ok(false) => {
             inner.entries.lock().unwrap().remove(&session_id);
@@ -138,26 +139,70 @@ async fn write_snapshot(inner: &Inner, session_id: String, snap: Snapshot) {
     }
 }
 
+async fn write_turn_ended(inner: &Inner, home: HomeId, session_id: String, at: String) {
+    match inner.store.stamp_turn_ended(&home, &session_id, &at).await {
+        Ok(true) => inner.broadcaster.send(ServerEvent::SessionActivity {
+            session_id,
+            last_activity_at: at.clone(),
+            last_line: None,
+            last_tool: None,
+            last_turn_ended_at: Some(at),
+        }),
+        Ok(false) => {
+            inner.entries.lock().unwrap().remove(&session_id);
+        }
+        Err(e) => tracing::warn!(session = %session_id, error = %e, "turn_ended write failed"),
+    }
+}
+
 impl ActivitySink for ActivityTracker {
-    fn record(&self, project_id: &str, session_id: &str) {
-        self.record_inner(project_id, session_id, None);
+    fn record(&self, home: &HomeId, session_id: &str) {
+        self.record_inner(home, session_id, None);
     }
 
-    fn record_tool(&self, project_id: &str, session_id: &str, tool: ToolActivity) {
-        self.record_inner(project_id, session_id, Some(tool));
+    fn record_tool(&self, home: &HomeId, session_id: &str, tool: ToolActivity) {
+        self.record_inner(home, session_id, Some(tool));
     }
 
     fn forget(&self, session_id: &str) {
         self.inner.entries.lock().unwrap().remove(session_id);
     }
+
+    fn turn_ended(&self, home: &HomeId, session_id: &str) {
+        let now = Instant::now();
+        let at = now_iso();
+        {
+            let mut map = self.inner.entries.lock().unwrap();
+            let e = map.entry(session_id.to_string()).or_insert_with(|| Entry {
+                home: home.clone(),
+                at: String::new(),
+                last_seen: now,
+                tool: None,
+                tool_pending: false,
+                dirty: false,
+                last_flush: None,
+                timer_armed: false,
+            });
+            e.home = home.clone();
+            e.at = at.clone();
+            e.last_seen = now;
+            e.dirty = false;
+            e.last_flush = Some(now);
+            evict_idle(&mut map, now);
+        }
+        let inner = self.inner.clone();
+        let home = home.clone();
+        let session_id = session_id.to_string();
+        tokio::spawn(async move { write_turn_ended(&inner, home, session_id, at).await });
+    }
 }
 
 impl ActivityTracker {
-    fn record_inner(&self, project_id: &str, session_id: &str, tool: Option<ToolActivity>) {
+    fn record_inner(&self, home: &HomeId, session_id: &str, tool: Option<ToolActivity>) {
         let now = Instant::now();
         let mut map = self.inner.entries.lock().unwrap();
         let e = map.entry(session_id.to_string()).or_insert_with(|| Entry {
-            project_id: project_id.to_string(),
+            home: home.clone(),
             at: String::new(),
             last_seen: now,
             tool: None,

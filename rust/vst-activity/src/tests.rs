@@ -6,7 +6,7 @@ fn session(id: &str, project_id: &str) -> SessionRecord {
     SessionRecord {
         id: id.into(),
         worktree_id: None,
-        project_id: project_id.into(),
+        home: vst_types::HomeId::Project(project_id.into()),
         is_main: false,
         sort_order: 0.0,
         r#type: SessionType::Agent,
@@ -40,6 +40,10 @@ fn session(id: &str, project_id: &str) -> SessionRecord {
         last_activity_at: None,
         last_line: None,
         last_tool: None,
+        dir: String::new(),
+        cli: None,
+        last_turn_ended_at: None,
+        last_viewed_at: None,
     }
 }
 
@@ -58,6 +62,9 @@ fn project(id: &str, sessions: &[&str]) -> ProjectRecord {
         next_worktree_num: None,
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     }
 }
 
@@ -95,7 +102,7 @@ async fn next_activity(
 async fn burst_collapses_to_leading_and_trailing_broadcast() {
     let (t, _store, mut rx, _d) = setup().await;
     for _ in 0..10 {
-        t.record("p1", "s1");
+        t.record(&vst_types::HomeId::Project("p1".into()), "s1");
     }
     next_activity(&mut rx).await;
     tokio::time::advance(THROTTLE + Duration::from_millis(50)).await;
@@ -108,7 +115,7 @@ async fn burst_collapses_to_leading_and_trailing_broadcast() {
 #[tokio::test(start_paused = true)]
 async fn single_record_broadcasts_once_and_arms_no_timer() {
     let (t, _store, mut rx, _d) = setup().await;
-    t.record("p1", "s1");
+    t.record(&vst_types::HomeId::Project("p1".into()), "s1");
     next_activity(&mut rx).await;
     assert!(!t.inner.entries.lock().unwrap()["s1"].timer_armed);
     tokio::time::advance(THROTTLE * 2).await;
@@ -119,7 +126,7 @@ async fn single_record_broadcasts_once_and_arms_no_timer() {
 #[tokio::test(start_paused = true)]
 async fn unknown_session_is_dropped_without_broadcast() {
     let (t, _store, mut rx, _d) = setup().await;
-    t.record("p1", "ghost");
+    t.record(&vst_types::HomeId::Project("p1".into()), "ghost");
     for _ in 0..50 {
         tokio::task::yield_now().await;
         if !t.inner.entries.lock().unwrap().contains_key("ghost") {
@@ -130,14 +137,14 @@ async fn unknown_session_is_dropped_without_broadcast() {
     assert!(!t.inner.entries.lock().unwrap().contains_key("ghost"));
     assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
     // Entry is gone, so the next record is a fresh leading flush (no timer).
-    t.record("p1", "ghost");
+    t.record(&vst_types::HomeId::Project("p1".into()), "ghost");
     assert!(!t.inner.entries.lock().unwrap()["ghost"].timer_armed);
 }
 
 #[tokio::test(start_paused = true)]
 async fn persists_activity_to_the_store() {
     let (t, store, mut rx, _d) = setup().await;
-    t.record("p1", "s1");
+    t.record(&vst_types::HomeId::Project("p1".into()), "s1");
     next_activity(&mut rx).await;
     let (_, s) = store.find_session("s1").await.unwrap();
     assert!(s.last_activity_at.is_some());
@@ -161,14 +168,18 @@ async fn next_tool(rx: &mut tokio::sync::broadcast::Receiver<ServerEvent>) -> Op
 #[tokio::test(start_paused = true)]
 async fn tool_is_broadcast_and_persisted_and_survives_keep() {
     let (t, store, mut rx, _d) = setup().await;
-    t.record_tool("p1", "s1", tool("Edit", Some("a.ts")));
+    t.record_tool(
+        &vst_types::HomeId::Project("p1".into()),
+        "s1",
+        tool("Edit", Some("a.ts")),
+    );
     assert_eq!(next_tool(&mut rx).await, Some(tool("Edit", Some("a.ts"))));
     let (_, s) = store.find_session("s1").await.unwrap();
     assert_eq!(s.last_tool, Some(tool("Edit", Some("a.ts"))));
 
     // A later text-only record keeps the last tool (stored + not re-sent).
     tokio::time::advance(THROTTLE + Duration::from_millis(50)).await;
-    t.record("p1", "s1");
+    t.record(&vst_types::HomeId::Project("p1".into()), "s1");
     assert_eq!(next_tool(&mut rx).await, None);
     let (_, s) = store.find_session("s1").await.unwrap();
     assert_eq!(s.last_tool, Some(tool("Edit", Some("a.ts"))));
@@ -177,13 +188,29 @@ async fn tool_is_broadcast_and_persisted_and_survives_keep() {
 #[tokio::test(start_paused = true)]
 async fn identical_tool_repeat_is_not_resent_and_burst_is_throttled() {
     let (t, store, mut rx, _d) = setup().await;
-    t.record_tool("p1", "s1", tool("Read", Some("a.md")));
+    t.record_tool(
+        &vst_types::HomeId::Project("p1".into()),
+        "s1",
+        tool("Read", Some("a.md")),
+    );
     assert_eq!(next_tool(&mut rx).await, Some(tool("Read", Some("a.md"))));
 
     // Burst inside the window: same tool (no-op) then a different one.
-    t.record_tool("p1", "s1", tool("Read", Some("a.md")));
-    t.record_tool("p1", "s1", tool("Bash", Some("ls")));
-    t.record_tool("p1", "s1", tool("Bash", Some("cd")));
+    t.record_tool(
+        &vst_types::HomeId::Project("p1".into()),
+        "s1",
+        tool("Read", Some("a.md")),
+    );
+    t.record_tool(
+        &vst_types::HomeId::Project("p1".into()),
+        "s1",
+        tool("Bash", Some("ls")),
+    );
+    t.record_tool(
+        &vst_types::HomeId::Project("p1".into()),
+        "s1",
+        tool("Bash", Some("cd")),
+    );
     tokio::time::advance(THROTTLE + Duration::from_millis(50)).await;
     // Exactly one trailing event, carrying only the final tool.
     assert_eq!(next_tool(&mut rx).await, Some(tool("Bash", Some("cd"))));
@@ -192,7 +219,11 @@ async fn identical_tool_repeat_is_not_resent_and_burst_is_throttled() {
     assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
 
     // Same value again after the window: activity time ticks, tool not re-sent.
-    t.record_tool("p1", "s1", tool("Bash", Some("cd")));
+    t.record_tool(
+        &vst_types::HomeId::Project("p1".into()),
+        "s1",
+        tool("Bash", Some("cd")),
+    );
     assert_eq!(next_tool(&mut rx).await, None);
     let (_, s) = store.find_session("s1").await.unwrap();
     assert_eq!(s.last_tool, Some(tool("Bash", Some("cd"))));
@@ -201,9 +232,9 @@ async fn identical_tool_repeat_is_not_resent_and_burst_is_throttled() {
 #[tokio::test(start_paused = true)]
 async fn forget_drops_the_entry_and_a_pending_trailing_flush() {
     let (t, _store, mut rx, _d) = setup().await;
-    t.record("p1", "s1");
+    t.record(&vst_types::HomeId::Project("p1".into()), "s1");
     next_activity(&mut rx).await;
-    t.record("p1", "s1"); // inside the window: arms the trailing flush
+    t.record(&vst_types::HomeId::Project("p1".into()), "s1"); // inside the window: arms the trailing flush
     assert!(t.inner.entries.lock().unwrap()["s1"].timer_armed);
     t.forget("s1");
     assert!(!t.inner.entries.lock().unwrap().contains_key("s1"));
@@ -215,13 +246,50 @@ async fn forget_drops_the_entry_and_a_pending_trailing_flush() {
 #[tokio::test(start_paused = true)]
 async fn idle_entries_are_evicted_on_a_later_flush() {
     let (t, _store, mut rx, _d) = setup().await;
-    t.record("p1", "s1");
+    t.record(&vst_types::HomeId::Project("p1".into()), "s1");
     next_activity(&mut rx).await;
     assert!(t.inner.entries.lock().unwrap().contains_key("s1"));
 
     tokio::time::advance(IDLE_EVICT + Duration::from_secs(1)).await;
     // A different session's leading flush sweeps the idle one.
-    t.record("p1", "other");
+    t.record(&vst_types::HomeId::Project("p1".into()), "other");
     assert!(!t.inner.entries.lock().unwrap().contains_key("s1"));
     assert!(t.inner.entries.lock().unwrap().contains_key("other"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn turn_ended_bypasses_throttle_clears_dirty_and_stamps_store_and_cache() {
+    let (t, store, mut rx, _d) = setup().await;
+    let home = vst_types::HomeId::Project("p1".into());
+    // Leading record arms last_flush, then a second record inside THROTTLE sets dirty.
+    t.record(&home, "s1");
+    next_activity(&mut rx).await;
+    t.record(&home, "s1");
+    assert!(t.inner.entries.lock().unwrap()["s1"].dirty);
+
+    // turn_ended fires immediately even though we're inside the 5s throttle window.
+    t.turn_ended(&home, "s1");
+    match rx.recv().await.unwrap() {
+        ServerEvent::SessionActivity {
+            session_id,
+            last_activity_at,
+            last_turn_ended_at,
+            ..
+        } => {
+            assert_eq!(session_id, "s1");
+            assert_eq!(
+                last_turn_ended_at.as_deref(),
+                Some(last_activity_at.as_str())
+            );
+        }
+        other => panic!("unexpected event {other:?}"),
+    }
+
+    assert!(!t.inner.entries.lock().unwrap()["s1"].dirty);
+    let (_, cached) = store.find_session_cached("s1").unwrap();
+    assert!(cached.last_turn_ended_at.is_some());
+    assert_eq!(cached.last_turn_ended_at, cached.last_activity_at);
+
+    let (_, persisted) = store.find_session("s1").await.unwrap();
+    assert_eq!(persisted.last_turn_ended_at, cached.last_turn_ended_at);
 }

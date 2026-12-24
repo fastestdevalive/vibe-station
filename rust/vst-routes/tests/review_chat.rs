@@ -23,7 +23,6 @@ use vst_agents::plugin::{
     AgentPlugin, ComposePromptInput, ComposePromptResult, LaunchConfig, ListModelsResult,
     PromptDelivery, ReadySignal, TurnContext, TurnInput,
 };
-use vst_lifecycle::subagent_notify::SubagentNotifyHandle;
 use vst_review::ReviewHandle;
 use vst_routes::sessions::{ChatRouteError, SessionRoutes};
 use vst_store::comment_consumers::{Consumer, ScheduleSpec, TakeLimits};
@@ -47,7 +46,7 @@ fn json_session(id: &str) -> SessionRecord {
     SessionRecord {
         id: id.into(),
         worktree_id: None,
-        project_id: "p1".into(),
+        home: vst_types::HomeId::Project("p1".into()),
         is_main: false,
         sort_order: 1.0,
         r#type: SessionType::Agent,
@@ -81,6 +80,10 @@ fn json_session(id: &str) -> SessionRecord {
         last_activity_at: None,
         last_line: None,
         last_tool: None,
+        dir: String::new(),
+        cli: None,
+        last_turn_ended_at: None,
+        last_viewed_at: None,
     }
 }
 
@@ -99,6 +102,9 @@ fn project() -> ProjectRecord {
         next_worktree_num: Some(1),
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     }
 }
 
@@ -213,7 +219,7 @@ fn agent_for(
     get_or_create_json_agent_session(
         &routes.json_registry,
         JsonAgentSessionOptions {
-            project: project(),
+            home: vst_types::SessionHome::Project(project()),
             worktree: None,
             session: json_session(session_id),
             plugin,
@@ -252,12 +258,10 @@ impl Env {
             store: store.clone(),
             broadcaster: broadcaster.clone(),
             json_registry: Arc::new(vst_agents::json_agent_registry::JsonAgentRegistry::new()),
-            direct_ptys: std::sync::RwLock::new(std::collections::HashMap::new()),
-            direct_streams: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            live: Default::default(),
             tmux: vst_proc::test_support::isolated_tmux(),
             daemon_port: 3999,
             json_unsupported: Arc::new(|_| None),
-            subagent_notify: SubagentNotifyHandle::new(),
             attachment_registry: AttachmentRegistry::new(),
             model_catalog: Default::default(),
             handoff_timeout: Duration::from_secs(120),
@@ -506,7 +510,7 @@ async fn send_to_an_exited_session_resumes_it_with_the_review() {
     let env = Env::new(false).await;
     env.store
         .update_session_lifecycle(
-            "p1",
+            &vst_types::HomeId::Project("p1".into()),
             "s1",
             SessionLifecycle {
                 state: LifecycleState::Exited,
@@ -977,6 +981,10 @@ async fn terminal_carry_embeds_the_block_and_settles_the_hold_by_launch_outcome(
     let h_bad = vst_types::review::ReviewPort::hold_for_turn(&env.review, mk("h-bad", "c2"))
         .await
         .unwrap();
+    env.comment("c3", 3).await;
+    vst_types::review::ReviewPort::hold_for_turn(&env.review, mk("h-skip", "c3"))
+        .await
+        .unwrap();
 
     let text = vst_routes::reset_carry::carried_message_with_review(
         "do {it}",
@@ -1008,8 +1016,19 @@ async fn terminal_carry_embeds_the_block_and_settles_the_hold_by_launch_outcome(
     assert_eq!(rehomed.session_id, "new-sess");
     assert_ne!(rehomed.turn_id, "t-h-ok");
 
-    vst_routes::reset_carry::settle_terminal_holds(&env.routes, &["h-ok".to_string()], &Ok(()))
-        .await;
+    use vst_routes::reset_carry::Launch;
+    vst_routes::reset_carry::settle_terminal_holds(
+        &env.routes,
+        &["h-ok".to_string()],
+        &Ok(Launch::Delivered),
+    )
+    .await;
+    vst_routes::reset_carry::settle_terminal_holds(
+        &env.routes,
+        &["h-skip".to_string()],
+        &Ok(Launch::NotDelivered),
+    )
+    .await;
     vst_routes::reset_carry::settle_terminal_holds(
         &env.routes,
         &["h-bad".to_string()],
@@ -1018,9 +1037,16 @@ async fn terminal_carry_embeds_the_block_and_settles_the_hold_by_launch_outcome(
     .await;
     let _ = h_bad;
     let back = env.panel().await;
-    assert_eq!(back.len(), 1, "only the failed launch's comment returns");
-    assert_eq!(back[0].id, "c2");
-    assert_eq!(back[0].restored_reason, Some(RestoreReason::SendFailed));
+    let mut ids: Vec<&str> = back.iter().map(|c| c.id.as_str()).collect();
+    ids.sort_unstable();
+    assert_eq!(
+        ids,
+        ["c2", "c3"],
+        "only the delivered launch's comment is gone"
+    );
+    assert!(back
+        .iter()
+        .all(|c| c.restored_reason == Some(RestoreReason::SendFailed)));
     assert!(env.store.list_holds(None).await.unwrap().is_empty());
 }
 

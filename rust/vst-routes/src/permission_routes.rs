@@ -33,6 +33,35 @@ pub enum PermissionRouteError {
     Internal(String),
 }
 
+/// Permission base id for a `SessionContext` (Key Decision 4):
+/// `Some(worktree.id)` for worktree sessions, `Some("vibe:<id>")` for Vibe
+/// chats, `None` for direct sessions and global drafts.
+pub fn permission_base_id(ctx: &SessionContext) -> Option<String> {
+    match ctx {
+        SessionContext::Worktree {
+            session, worktree, ..
+        } => session.home.permission_base_id(Some(&worktree.id)),
+        SessionContext::Vibe { session, .. } | SessionContext::Direct { session, .. } => {
+            session.home.permission_base_id(None)
+        }
+        SessionContext::Global { .. } => None,
+    }
+}
+
+fn session_and_base<'a>(
+    ctx: &'a SessionContext,
+    session_id: &str,
+) -> Result<(&'a vst_types::SessionRecord, Option<String>), PermissionRouteError> {
+    match ctx {
+        SessionContext::Direct { session, .. }
+        | SessionContext::Worktree { session, .. }
+        | SessionContext::Vibe { session, .. } => Ok((session, permission_base_id(ctx))),
+        SessionContext::Global { .. } => Err(PermissionRouteError::NotFound(format!(
+            "Session '{session_id}' not found"
+        ))),
+    }
+}
+
 /// The 409 text for an explicit-Ask agent whose mode (so its harness) was deleted.
 pub const DELETED_MODE_ASK_MESSAGE: &str =
     "This agent's mode was deleted. Set this agent to Auto-approve.";
@@ -99,11 +128,11 @@ pub async fn validate_new_launch_permissions(
     let mut stored_choice = requested_choice;
     let mut clamped = false;
     if let Some(caller_id) = caller_session_id {
-        let caller_wt_id = match find_session_context(store, caller_id).await {
-            Some(SessionContext::Worktree { worktree, .. }) => Some(worktree.id),
-            _ => None,
-        };
-        let caller_effective = resolve_for_session(store, caller_id, caller_wt_id.as_deref())
+        let caller_base_id = find_session_context(store, caller_id)
+            .await
+            .as_ref()
+            .and_then(permission_base_id);
+        let caller_effective = resolve_for_session(store, caller_id, caller_base_id.as_deref())
             .await
             .map_err(|e| PermissionRouteError::Internal(e.to_string()))?;
         let clamped_level = clamp(caller_effective.level, pre_clamp.level);
@@ -162,26 +191,28 @@ pub async fn validate_relaunch_permissions(
 
 impl SessionRoutes {
     pub(crate) fn current_ask_support(&self, session: &SessionRecord) -> Option<AskSupport> {
-        session.mode_id.as_ref()?;
-        let (mode, harness_known) = self.resolve_resume_mode_with_known(session);
-        if !harness_known {
+        if session.r#type != SessionType::Agent {
+            return None;
+        }
+        let setup = self.resolve_session_setup(session);
+        if !setup.harness_known {
             return None;
         }
         let channel = session_channel(session.channel, Some(session.use_tmux));
-        Some(resolve_plugin(mode.cli).ask_support(channel))
+        Some(resolve_plugin(setup.cli).ask_support(channel))
     }
     /// What Ask does not cover for this session's harness/channel, only when
     /// Ask is supported there (an unsupported cell shows its reason instead).
     fn compute_ask_caveat(&self, session: &SessionRecord) -> Option<String> {
-        if session.r#type != SessionType::Agent || session.mode_id.is_none() {
+        if session.r#type != SessionType::Agent {
             return None;
         }
-        let (mode, harness_known) = self.resolve_resume_mode_with_known(session);
-        if !harness_known {
+        let setup = self.resolve_session_setup(session);
+        if !setup.harness_known {
             return None;
         }
         let channel = session_channel(session.channel, Some(session.use_tmux));
-        let plugin = resolve_plugin(mode.cli);
+        let plugin = resolve_plugin(setup.cli);
         (plugin.ask_support(channel) == AskSupport::Supported)
             .then(|| plugin.ask_caveat(channel).map(str::to_string))
             .flatten()
@@ -194,11 +225,11 @@ impl SessionRoutes {
         if effective_level != PermissionLevel::Ask {
             return None;
         }
-        if session.r#type == SessionType::Agent && session.mode_id.is_some() {
-            let (mode, harness_known) = self.resolve_resume_mode_with_known(session);
-            if harness_known {
+        if session.r#type == SessionType::Agent {
+            let setup = self.resolve_session_setup(session);
+            if setup.harness_known {
                 let channel = session_channel(session.channel, Some(session.use_tmux));
-                resolve_plugin(mode.cli)
+                resolve_plugin(setup.cli)
                     .ask_support(channel)
                     .unsupported_reason()
                     .map(str::to_string)
@@ -328,6 +359,29 @@ impl SessionRoutes {
                 }
             }
         }
+        for vibe in self.store.get_all_vibes().await {
+            let vibe_base = format!("vibe:{}", vibe.id);
+            if let Some(target_base) = worktree_id {
+                if vibe_base != target_base {
+                    continue;
+                }
+            }
+            for session in &vibe.chats {
+                if session.r#type != SessionType::Agent || session.archived_at.is_some() {
+                    continue;
+                }
+                if let Ok(snap) = self
+                    .build_snapshot_for_session(session, Some(&vibe_base), true)
+                    .await
+                {
+                    if snap.cannot_ask_reason.is_some() {
+                        cannot_ask += 1;
+                    }
+                    waiting += snap.pending.len();
+                    self.broadcaster.send(ServerEvent::SessionPermissions(snap));
+                }
+            }
+        }
         Ok((cannot_ask, waiting))
     }
 
@@ -342,19 +396,9 @@ impl SessionRoutes {
             )));
         };
 
-        let (session, worktree_id) = match &ctx {
-            SessionContext::Direct { session, .. } => (session, None),
-            SessionContext::Worktree {
-                worktree, session, ..
-            } => (session, Some(worktree.id.as_str())),
-            SessionContext::Global { .. } => {
-                return Err(PermissionRouteError::NotFound(format!(
-                    "Session '{session_id}' not found"
-                )));
-            }
-        };
+        let (session, worktree_id) = session_and_base(&ctx, session_id)?;
 
-        self.build_snapshot_for_session(session, worktree_id, false)
+        self.build_snapshot_for_session(session, worktree_id.as_deref(), false)
             .await
     }
 
@@ -371,17 +415,8 @@ impl SessionRoutes {
             )));
         };
 
-        let (session, worktree_id) = match &ctx {
-            SessionContext::Direct { session, .. } => (session.clone(), None),
-            SessionContext::Worktree {
-                worktree, session, ..
-            } => (session.clone(), Some(worktree.id.clone())),
-            SessionContext::Global { .. } => {
-                return Err(PermissionRouteError::NotFound(format!(
-                    "Session '{session_id}' not found"
-                )));
-            }
-        };
+        let (session, worktree_id) = session_and_base(&ctx, session_id)?;
+        let session = session.clone();
 
         let current_effective =
             resolve_for_session(&self.store, session_id, worktree_id.as_deref())
@@ -410,19 +445,19 @@ impl SessionRoutes {
         }
 
         if new_effective.level == PermissionLevel::Ask {
-            if session.r#type != SessionType::Agent || session.mode_id.is_none() {
+            if session.r#type != SessionType::Agent {
                 return Err(PermissionRouteError::AskUnsupported(
                     "Only agent sessions can ask for approval.".to_string(),
                 ));
             }
-            let (mode, harness_known) = self.resolve_resume_mode_with_known(&session);
-            if !harness_known {
+            let setup = self.resolve_session_setup(&session);
+            if !setup.harness_known {
                 return Err(PermissionRouteError::AskUnsupported(
                     "This agent's mode was deleted.".to_string(),
                 ));
             }
             let channel = session_channel(session.channel, Some(session.use_tmux));
-            let plugin = resolve_plugin(mode.cli);
+            let plugin = resolve_plugin(setup.cli);
             if plugin.ask_support(channel) != AskSupport::Supported {
                 return Err(PermissionRouteError::AskUnsupported(
                     format_ask_unsupported_message(plugin.as_ref(), channel),
@@ -469,17 +504,8 @@ impl SessionRoutes {
                 "Session '{session_id}' not found"
             )));
         };
-        let (session, worktree_id) = match &ctx {
-            SessionContext::Direct { session, .. } => (session.clone(), None),
-            SessionContext::Worktree {
-                worktree, session, ..
-            } => (session.clone(), Some(worktree.id.clone())),
-            SessionContext::Global { .. } => {
-                return Err(PermissionRouteError::NotFound(format!(
-                    "Session '{session_id}' not found"
-                )));
-            }
-        };
+        let (session, worktree_id) = session_and_base(&ctx, session_id)?;
+        let session = session.clone();
 
         let Some(json_session) = self.json_registry.get(session_id) else {
             return Err(PermissionRouteError::AlreadyAnswered(
@@ -526,17 +552,8 @@ impl SessionRoutes {
                 "Session '{session_id}' not found"
             )));
         };
-        let (session, worktree_id) = match &ctx {
-            SessionContext::Direct { session, .. } => (session.clone(), None),
-            SessionContext::Worktree {
-                worktree, session, ..
-            } => (session.clone(), Some(worktree.id.clone())),
-            SessionContext::Global { .. } => {
-                return Err(PermissionRouteError::NotFound(format!(
-                    "Session '{session_id}' not found"
-                )));
-            }
-        };
+        let (session, worktree_id) = session_and_base(&ctx, session_id)?;
+        let session = session.clone();
 
         self.store
             .remove_allowed_kind(session_id, kind)
@@ -600,6 +617,52 @@ impl SessionRoutes {
         })
     }
 
+    /// `PATCH /vibes/:id/permissions`.
+    pub async fn patch_vibe_permissions(
+        &self,
+        vibe_id: &str,
+        choice: PermissionChoice,
+        caller_session_id: Option<&str>,
+    ) -> Result<PermissionChangeResult, PermissionRouteError> {
+        let Some(_vibe) = self.store.get_vibe(vibe_id).await else {
+            return Err(PermissionRouteError::NotFound(format!(
+                "Vibe '{vibe_id}' not found"
+            )));
+        };
+
+        let base_id = format!("vibe:{vibe_id}");
+        let old_choice = self
+            .store
+            .get_worktree_permission_choice(&base_id)
+            .await
+            .map_err(|e| PermissionRouteError::Internal(e.to_string()))?;
+        let global_level = self
+            .store
+            .get_global_permission_level()
+            .await
+            .map_err(|e| PermissionRouteError::Internal(e.to_string()))?;
+
+        let old_eff = resolve(PermissionChoice::Inherit, old_choice, global_level);
+        let new_eff = resolve(PermissionChoice::Inherit, choice, global_level);
+        if caller_session_id.is_some() && new_eff.level < old_eff.level {
+            return Err(PermissionRouteError::AgentCaller(
+                "Only a person can do this.".to_string(),
+            ));
+        }
+
+        self.store
+            .set_worktree_permission_choice(&base_id, choice)
+            .await
+            .map_err(|e| PermissionRouteError::Internal(e.to_string()))?;
+
+        let (cannot_ask, waiting) = self.broadcast_permission_impact(Some(&base_id)).await?;
+        Ok(PermissionChangeResult {
+            permission_choice: choice,
+            cannot_ask,
+            waiting,
+        })
+    }
+
     /// `POST /sessions/:id/permissions/restart`.
     pub async fn restart_terminal_permissions(
         &self,
@@ -617,17 +680,8 @@ impl SessionRoutes {
                 "Session '{session_id}' not found"
             )));
         };
-        let (session, worktree_id) = match &ctx {
-            SessionContext::Direct { session, .. } => (session.clone(), None),
-            SessionContext::Worktree {
-                worktree, session, ..
-            } => (session.clone(), Some(worktree.id.clone())),
-            SessionContext::Global { .. } => {
-                return Err(PermissionRouteError::NotFound(format!(
-                    "Session '{session_id}' not found"
-                )));
-            }
-        };
+        let (session, worktree_id) = session_and_base(&ctx, session_id)?;
+        let session = session.clone();
 
         let channel = session_channel(session.channel, Some(session.use_tmux));
         if session.r#type != SessionType::Agent || channel == Channel::Json {
@@ -653,14 +707,14 @@ impl SessionRoutes {
 
         // The relaunch below must be able to honour the level: refuse BEFORE the
         // running agent is killed (the same decision `resume_session` will make).
-        if session.mode_id.is_some() {
-            let (mode, harness_known) = self.resolve_resume_mode_with_known(&session);
-            if harness_known {
+        if session.r#type == SessionType::Agent {
+            let setup = self.resolve_session_setup(&session);
+            if setup.harness_known {
                 validate_relaunch_permissions(
                     &self.store,
                     session_id,
                     worktree_id.as_deref(),
-                    resolve_plugin(mode.cli).as_ref(),
+                    resolve_plugin(setup.cli).as_ref(),
                     channel,
                     None,
                 )
@@ -691,11 +745,9 @@ impl SessionRoutes {
             let tmux_name = session.tmux_name.clone();
             let _ = tokio::task::spawn_blocking(move || tmux.kill_session(&tmux_name)).await;
         } else {
-            let handle = self.direct_ptys.write().unwrap().remove(session_id);
-            if let Some(h) = handle {
+            if let Some(h) = self.live.remove_direct_pty(session_id) {
                 h.kill();
             }
-            self.direct_streams.lock().unwrap().remove(session_id);
         }
 
         self.resume_session(session_id).await.map_err(|e| match e {
@@ -714,16 +766,8 @@ impl SessionRoutes {
             .ok_or_else(|| {
                 PermissionRouteError::NotFound(format!("Session '{session_id}' not found"))
             })?;
-        let updated_session = match &updated_ctx {
-            SessionContext::Direct { session, .. } | SessionContext::Worktree { session, .. } => {
-                session.clone()
-            }
-            SessionContext::Global { .. } => {
-                return Err(PermissionRouteError::NotFound(format!(
-                    "Session '{session_id}' not found"
-                )));
-            }
-        };
+        let (updated_session, _) = session_and_base(&updated_ctx, session_id)?;
+        let updated_session = updated_session.clone();
 
         let snap = self
             .build_snapshot_for_session(&updated_session, worktree_id.as_deref(), true)

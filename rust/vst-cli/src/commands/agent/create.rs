@@ -1,8 +1,8 @@
-use vst_types::domain::{Channel, SessionType};
+use vst_types::domain::{Channel, CliId, SessionType};
 use vst_types::rest::sessions::{CreateSessionBody, SessionOrDraft};
 
 use crate::client::{daemon_post, DaemonResult};
-use crate::env::get_vst_session;
+use crate::env::{get_vst_session, get_vst_vibe};
 use crate::output::warn;
 use crate::permission_flag::parse_permission_choice;
 use crate::preflight::preflight;
@@ -12,7 +12,12 @@ use crate::text_source::{resolve_file_or_inline, to_wire_text};
 pub struct AgentCreateOptions {
     pub worktree_id: String,
     pub project_id: Option<String>,
+    pub vibe_id: Option<String>,
     pub mode: Option<String>,
+    pub cli: Option<String>,
+    pub model: Option<String>,
+    pub dir: Option<String>,
+    pub space_id: Option<String>,
     pub prompt: Option<String>,
     pub prompt_file: Option<String>,
     pub channel: Option<String>,
@@ -47,11 +52,68 @@ pub fn parse_agent_create_options(args: &[String]) -> Result<AgentCreateOptions,
                 }
                 opts.project_id = Some(val);
             }
+            "--vibe" => {
+                let val = iter
+                    .next()
+                    .cloned()
+                    .ok_or_else(|| "--vibe requires an argument".to_string())?;
+                if val.is_empty() {
+                    return Err("--vibe requires a non-empty argument".to_string());
+                }
+                opts.vibe_id = Some(val);
+            }
+            s if s.starts_with("--vibe=") => {
+                let val = s.trim_start_matches("--vibe=").to_string();
+                if val.is_empty() {
+                    return Err("--vibe requires a non-empty argument".to_string());
+                }
+                opts.vibe_id = Some(val);
+            }
             "--mode" => {
                 opts.mode = iter.next().cloned();
             }
             s if s.starts_with("--mode=") => {
                 opts.mode = Some(s.trim_start_matches("--mode=").to_string());
+            }
+            "--cli" => {
+                opts.cli = Some(
+                    iter.next()
+                        .cloned()
+                        .ok_or_else(|| "--cli requires an argument".to_string())?,
+                );
+            }
+            s if s.starts_with("--cli=") => {
+                opts.cli = Some(s.trim_start_matches("--cli=").to_string());
+            }
+            "--model" => {
+                opts.model = Some(
+                    iter.next()
+                        .cloned()
+                        .ok_or_else(|| "--model requires an argument".to_string())?,
+                );
+            }
+            s if s.starts_with("--model=") => {
+                opts.model = Some(s.trim_start_matches("--model=").to_string());
+            }
+            "--dir" => {
+                opts.dir = Some(
+                    iter.next()
+                        .cloned()
+                        .ok_or_else(|| "--dir requires an argument".to_string())?,
+                );
+            }
+            s if s.starts_with("--dir=") => {
+                opts.dir = Some(s.trim_start_matches("--dir=").to_string());
+            }
+            "--space" => {
+                opts.space_id = Some(
+                    iter.next()
+                        .cloned()
+                        .ok_or_else(|| "--space requires an argument".to_string())?,
+                );
+            }
+            s if s.starts_with("--space=") => {
+                opts.space_id = Some(s.trim_start_matches("--space=").to_string());
             }
             "--prompt" => {
                 opts.prompt = iter.next().cloned();
@@ -117,12 +179,18 @@ pub fn parse_agent_create_options(args: &[String]) -> Result<AgentCreateOptions,
     }
 
     if let Some(pos) = positional.first() {
-        if opts.project_id.is_some() {
-            return Err("Cannot specify both a worktree and --project".to_string());
+        if opts.project_id.is_some() || opts.vibe_id.is_some() {
+            return Err("Cannot specify both a worktree and --project/--vibe".to_string());
         }
         opts.worktree_id = pos.clone();
-    } else if opts.project_id.is_none() {
-        return Err("worktreeId or --project is required".to_string());
+    } else if opts.project_id.is_some() && opts.vibe_id.is_some() {
+        return Err("Cannot specify both --project and --vibe".to_string());
+    } else if opts.project_id.is_none() && opts.vibe_id.is_none() {
+        if let Some(vid) = get_vst_vibe().filter(|v| !v.is_empty()) {
+            opts.vibe_id = Some(vid);
+        } else {
+            return Err("worktreeId, --project, or --vibe is required".to_string());
+        }
     }
 
     Ok(opts)
@@ -164,23 +232,43 @@ pub async fn run_agent_create(opts: AgentCreateOptions) -> Result<(), (String, i
         get_vst_session()
     };
 
-    let (target, worktree_id, project_id) = if let Some(pid) = opts.project_id {
+    let (target, worktree_id, project_id, vibe_id) = if let Some(vid) = opts.vibe_id {
+        (
+            Some(vst_types::rest::sessions::CreateTarget::Vibe),
+            None,
+            None,
+            Some(vid),
+        )
+    } else if let Some(pid) = opts.project_id {
         (
             Some(vst_types::rest::sessions::CreateTarget::Direct),
             None,
             Some(pid),
+            None,
         )
     } else {
-        (None, Some(opts.worktree_id), None)
+        (None, Some(opts.worktree_id), None, None)
+    };
+
+    let cli = match opts.cli.as_deref() {
+        None => None,
+        Some(raw) => Some(
+            raw.parse::<CliId>()
+                .map_err(|_| (format!("Unknown --cli value: '{raw}'"), 1))?,
+        ),
     };
 
     let body = CreateSessionBody {
         target,
         worktree_id,
         project_id,
+        vibe_id,
         r#type: SessionType::Agent,
         account_id: opts.account,
         mode_id: opts.mode,
+        cli,
+        model: opts.model,
+        dir: opts.dir,
         prompt,
         use_tmux: None,
         channel,
@@ -189,6 +277,7 @@ pub async fn run_agent_create(opts: AgentCreateOptions) -> Result<(), (String, i
         skip_auto_turn: None,
         only_if_none: None,
         permission_choice,
+        space_id: opts.space_id,
     };
 
     let result = daemon_post::<SessionOrDraft, _>("/sessions", Some(&body))

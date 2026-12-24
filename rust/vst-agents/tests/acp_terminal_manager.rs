@@ -23,7 +23,7 @@ fn spawn_sleep(mgr: &TerminalManager) -> String {
             output_byte_limit: None,
         },
         "sess-t",
-        "proj-t",
+        &vst_types::HomeId::Project("proj-t".into()),
         None,
     )
     .expect("spawn sleep")
@@ -51,7 +51,7 @@ async fn has_live_terminals_is_false_once_child_exits_on_its_own() {
                 output_byte_limit: None,
             },
             "sess-t",
-            "proj-t",
+            &vst_types::HomeId::Project("proj-t".into()),
             None,
         )
         .expect("spawn");
@@ -76,7 +76,7 @@ async fn output_returns_buffered_stdout_and_not_truncated_under_limit() {
                 output_byte_limit: None,
             },
             "sess-t",
-            "proj-t",
+            &vst_types::HomeId::Project("proj-t".into()),
             None,
         )
         .expect("spawn");
@@ -102,7 +102,7 @@ async fn kill_force_stops_a_live_child() {
                 output_byte_limit: None,
             },
             "sess-t",
-            "proj-t",
+            &vst_types::HomeId::Project("proj-t".into()),
             None,
         )
         .expect("spawn");
@@ -132,7 +132,14 @@ fn params(command: &str, args: &[&str]) -> TerminalCreateParams {
 
 /// Create, wait for exit and return the buffered output.
 async fn run(mgr: &TerminalManager, p: TerminalCreateParams) -> String {
-    let id = mgr.create(p, "sess-t", "proj-t", None).expect("spawn");
+    let id = mgr
+        .create(
+            p,
+            "sess-t",
+            &vst_types::HomeId::Project("proj-t".into()),
+            None,
+        )
+        .expect("spawn");
     tokio::time::timeout(std::time::Duration::from_secs(15), mgr.wait_for_exit(&id))
         .await
         .expect("wait_for_exit should not hang")
@@ -205,7 +212,12 @@ fn program_with_args_and_bare_programs_pass_through() {
 #[tokio::test]
 async fn a_spawn_failure_is_an_error_not_a_panic() {
     let mgr = TerminalManager::default();
-    let result = mgr.create(params("no-such-binary-xyz", &[]), "sess-t", "proj-t", None);
+    let result = mgr.create(
+        params("no-such-binary-xyz", &[]),
+        "sess-t",
+        &vst_types::HomeId::Project("proj-t".into()),
+        None,
+    );
     assert!(
         matches!(result, Err(AcpTerminalError::Spawn(_))),
         "{result:?}"
@@ -216,7 +228,12 @@ async fn a_spawn_failure_is_an_error_not_a_panic() {
 async fn wait_for_exit_reports_the_real_exit_code() {
     let mgr = TerminalManager::default();
     let id = mgr
-        .create(params("sh", &["-c", "exit 3"]), "sess-t", "proj-t", None)
+        .create(
+            params("sh", &["-c", "exit 3"]),
+            "sess-t",
+            &vst_types::HomeId::Project("proj-t".into()),
+            None,
+        )
         .expect("spawn");
     let status = tokio::time::timeout(std::time::Duration::from_secs(15), mgr.wait_for_exit(&id))
         .await
@@ -295,8 +312,13 @@ async fn kill_awaited_stops_waited_terminals_only() {
 async fn backgrounding_by_command_needs_exactly_one_match() {
     let mgr = TerminalManager::default();
     let create = |secs: &str| {
-        mgr.create(params("sleep", &[secs]), "sess-t", "proj-t", None)
-            .expect("spawn")
+        mgr.create(
+            params("sleep", &[secs]),
+            "sess-t",
+            &vst_types::HomeId::Project("proj-t".into()),
+            None,
+        )
+        .expect("spawn")
     };
     let runs = |secs: &'static str| {
         move |l: vst_agents::acp_terminal_manager::TerminalLaunch<'_>| {

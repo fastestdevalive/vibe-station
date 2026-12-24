@@ -105,7 +105,7 @@ impl JsonAgentSession {
 pub async fn demote_stale_unloaded(
     store: &StoreHandle,
     broadcaster: &Broadcaster,
-    project_id: &str,
+    home: &vst_types::HomeId,
     session: &SessionRecord,
 ) -> bool {
     if session.r#type != SessionType::Agent
@@ -116,7 +116,7 @@ pub async fn demote_stale_unloaded(
     cas_lifecycle_and_broadcast(
         store,
         broadcaster,
-        project_id,
+        home,
         &session.id,
         LifecycleState::WaitingForHuman,
         &session.lifecycle.last_transition_at,

@@ -14,7 +14,8 @@ fn base_row() -> SessionRow {
     SessionRow {
         id: "vs-1-a-abcd1234".into(),
         worktree_id: Some("vs-1".into()),
-        project_id: "proj-1".into(),
+        project_id: Some("proj-1".into()),
+        vibe_id: None,
         is_main: 1,
         sort_order: 1.0,
         r#type: "agent".into(),
@@ -56,6 +57,10 @@ fn base_row() -> SessionRow {
         last_tool_name: None,
         last_tool_detail: None,
         handoff_carry_over: None,
+        dir: String::new(),
+        cli: None,
+        last_turn_ended_at: None,
+        last_viewed_at: None,
     }
 }
 
@@ -72,7 +77,7 @@ fn session_round_trip_every_field() {
     let session = SessionRecord {
         id: "vs-1-a-abcd1234".into(),
         worktree_id: Some("vs-1".into()),
-        project_id: "proj-1".into(),
+        home: vst_types::HomeId::Project("proj-1".into()),
         is_main: false,
         sort_order: 2.0,
         r#type: vst_types::SessionType::Agent,
@@ -109,8 +114,16 @@ fn session_round_trip_every_field() {
         last_activity_at: None,
         last_line: None,
         last_tool: None,
+        dir: String::new(),
+        cli: None,
+        last_turn_ended_at: None,
+        last_viewed_at: None,
     };
-    let row = session_to_row(&session, "proj-1", Some("vs-1"));
+    let row = session_to_row(
+        &session,
+        &vst_types::HomeId::Project("proj-1".into()),
+        Some("vs-1"),
+    );
     let back = row_to_session(&row);
     assert_eq!(back, session);
 }
@@ -120,7 +133,7 @@ fn session_omits_optionals_when_null() {
     let minimal = SessionRecord {
         id: "proj-1-t-11112222".into(),
         worktree_id: None,
-        project_id: "proj-1".into(),
+        home: vst_types::HomeId::Project("proj-1".into()),
         is_main: false,
         sort_order: 0.0,
         r#type: vst_types::SessionType::Terminal,
@@ -154,8 +167,12 @@ fn session_omits_optionals_when_null() {
         last_activity_at: None,
         last_line: None,
         last_tool: None,
+        dir: String::new(),
+        cli: None,
+        last_turn_ended_at: None,
+        last_viewed_at: None,
     };
-    let row = session_to_row(&minimal, "proj-1", None);
+    let row = session_to_row(&minimal, &vst_types::HomeId::Project("proj-1".into()), None);
     let back = row_to_session(&row);
     assert_eq!(back, minimal);
     assert!(back.worktree_id.is_none());
@@ -167,7 +184,7 @@ fn parent_session_id_round_trips_through_spawned_from() {
     let mut with_parent = SessionRecord {
         id: "vs-1-a-abcd1234".into(),
         worktree_id: Some("vs-1".into()),
-        project_id: "proj-1".into(),
+        home: vst_types::HomeId::Project("proj-1".into()),
         is_main: false,
         sort_order: 2.0,
         r#type: vst_types::SessionType::Agent,
@@ -204,9 +221,17 @@ fn parent_session_id_round_trips_through_spawned_from() {
         last_activity_at: None,
         last_line: None,
         last_tool: None,
+        dir: String::new(),
+        cli: None,
+        last_turn_ended_at: None,
+        last_viewed_at: None,
     };
     with_parent.parent_session_id = Some("sess-parent-1".into());
-    let row = session_to_row(&with_parent, "proj-1", Some("vs-1"));
+    let row = session_to_row(
+        &with_parent,
+        &vst_types::HomeId::Project("proj-1".into()),
+        Some("vs-1"),
+    );
     assert_eq!(row.spawned_from.as_deref(), Some("sess-parent-1"));
     let back = row_to_session(&row);
     assert_eq!(back.parent_session_id.as_deref(), Some("sess-parent-1"));
@@ -285,7 +310,7 @@ fn pr_stale_since_round_trips_through_row() {
     let session = row_to_session(&row);
     let pr = session.pr.clone().unwrap();
     assert_eq!(pr.stale_since.as_deref(), Some("2024-01-04T00:00:00.000Z"));
-    let back = session_to_row(&session, "proj-1", None);
+    let back = session_to_row(&session, &vst_types::HomeId::Project("proj-1".into()), None);
     assert_eq!(
         back.pr_stale_since.as_deref(),
         Some("2024-01-04T00:00:00.000Z")
@@ -304,7 +329,7 @@ fn pr_provider_round_trips_through_row() {
         session.pr.clone().unwrap().provider,
         Some(vst_types::ForgeProvider::Gitlab)
     );
-    let back = session_to_row(&session, "proj-1", None);
+    let back = session_to_row(&session, &vst_types::HomeId::Project("proj-1".into()), None);
     assert_eq!(back.pr_provider.as_deref(), Some("gitlab"));
 }
 
@@ -329,9 +354,11 @@ fn old_row_without_pr_stale_since_reads_none() {
     assert!(row.pr_stale_since.is_none());
     let session = row_to_session(&row);
     assert!(session.pr.clone().unwrap().stale_since.is_none());
-    assert!(session_to_row(&session, "proj-1", None)
-        .pr_stale_since
-        .is_none());
+    assert!(
+        session_to_row(&session, &vst_types::HomeId::Project("proj-1".into()), None)
+            .pr_stale_since
+            .is_none()
+    );
 }
 
 #[test]
@@ -347,7 +374,7 @@ fn unsupported_error_kind_round_trips_through_row() {
         Some(vst_types::PrErrorKind::Unsupported)
     );
     assert_eq!(
-        session_to_row(&session, "proj-1", None)
+        session_to_row(&session, &vst_types::HomeId::Project("proj-1".into()), None)
             .pr_error_kind
             .as_deref(),
         Some("unsupported")
@@ -359,7 +386,7 @@ fn session_to_row_writes_pr_branch_null_when_absent() {
     let session = SessionRecord {
         id: "s1".into(),
         worktree_id: None,
-        project_id: "proj-1".into(),
+        home: vst_types::HomeId::Project("proj-1".into()),
         is_main: true,
         sort_order: 0.0,
         r#type: vst_types::SessionType::Agent,
@@ -403,16 +430,24 @@ fn session_to_row_writes_pr_branch_null_when_absent() {
         last_activity_at: None,
         last_line: None,
         last_tool: None,
+        dir: String::new(),
+        cli: None,
+        last_turn_ended_at: None,
+        last_viewed_at: None,
     };
     assert_eq!(
-        session_to_row(&session, "proj-1", None)
+        session_to_row(&session, &vst_types::HomeId::Project("proj-1".into()), None)
             .pr_branch
             .as_deref(),
         Some("feature-x")
     );
     let mut no_pr = session;
     no_pr.pr = None;
-    assert!(session_to_row(&no_pr, "proj-1", None).pr_branch.is_none());
+    assert!(
+        session_to_row(&no_pr, &vst_types::HomeId::Project("proj-1".into()), None)
+            .pr_branch
+            .is_none()
+    );
 }
 
 fn wt(id: &str, branch: &str, hidden_at: Option<&str>) -> WorktreeRecord {
@@ -511,6 +546,9 @@ fn project(id: &str, hidden: bool) -> ProjectRecord {
         next_worktree_num: Some(6),
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     }
 }
 
@@ -537,6 +575,9 @@ fn project_omits_hidden_when_false() {
         next_worktree_num: None,
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     };
     let row = project_to_row(&record);
     let back = row_to_project(&row, vec![], vec![]);
@@ -553,7 +594,11 @@ fn session_row_maps_account_id() {
         Some("acc_1a2b3c4d"),
         "the column reaches the record"
     );
-    let back = session_to_row(&session, "proj-1", Some("vs-1"));
+    let back = session_to_row(
+        &session,
+        &vst_types::HomeId::Project("proj-1".into()),
+        Some("vs-1"),
+    );
     assert_eq!(
         back.account_id.as_deref(),
         Some("acc_1a2b3c4d"),
@@ -566,7 +611,12 @@ fn session_row_maps_account_id() {
     let system = row_to_session(&system_row);
     assert_eq!(system.account_id, None);
     assert_eq!(
-        session_to_row(&system, "proj-1", Some("vs-1")).account_id,
+        session_to_row(
+            &system,
+            &vst_types::HomeId::Project("proj-1".into()),
+            Some("vs-1")
+        )
+        .account_id,
         None
     );
 }
@@ -582,7 +632,11 @@ fn agent_name_source_round_trips_as_text() {
         Some(SessionNameSource::Agent),
         "TEXT \"agent\" parses to the Agent variant"
     );
-    let back = session_to_row(&session, "proj-1", Some("vs-1"));
+    let back = session_to_row(
+        &session,
+        &vst_types::HomeId::Project("proj-1".into()),
+        Some("vs-1"),
+    );
     assert_eq!(
         back.name_source.as_deref(),
         Some("agent"),

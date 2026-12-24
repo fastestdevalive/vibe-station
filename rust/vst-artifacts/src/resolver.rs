@@ -66,21 +66,40 @@ impl ScopeResolver for StoreResolver {
                 .into_iter()
                 .find(|p| p.worktrees.iter().any(|w| w.id == scope.scope_id))
                 .map(|p| self.worktree_path(&p.id, &scope.scope_id)),
+            ScopeKind::Vibe => self
+                .store
+                .get_vibe(&scope.scope_id)
+                .await
+                .map(|v| PathBuf::from(v.folder)),
         }
     }
 
     async fn session_scope(&self, session_id: &str) -> Option<SessionScope> {
-        let (project, session) = self.store.find_session(session_id).await?;
+        let (home, session) = self.store.find_session(session_id).await?;
         let archived = session.archived_at.is_some();
-        Some(match session.worktree_id {
-            Some(wid) => SessionScope {
-                cwd: self.worktree_path(&project.id, &wid),
-                scope: ScopeKey::worktree(wid),
-                archived,
+        let join_dir = |root: PathBuf| -> PathBuf {
+            if session.dir.is_empty() {
+                root
+            } else {
+                root.join(&session.dir)
+            }
+        };
+        Some(match home {
+            vst_types::SessionHome::Project(project) => match session.worktree_id {
+                Some(wid) => SessionScope {
+                    cwd: join_dir(self.worktree_path(&project.id, &wid)),
+                    scope: ScopeKey::worktree(wid),
+                    archived,
+                },
+                None => SessionScope {
+                    cwd: join_dir(PathBuf::from(&project.absolute_path)),
+                    scope: ScopeKey::project(project.id),
+                    archived,
+                },
             },
-            None => SessionScope {
-                cwd: PathBuf::from(&project.absolute_path),
-                scope: ScopeKey::project(project.id),
+            vst_types::SessionHome::Vibe(vibe) => SessionScope {
+                cwd: join_dir(PathBuf::from(&vibe.folder)),
+                scope: ScopeKey::vibe(vibe.id),
                 archived,
             },
         })
@@ -93,6 +112,9 @@ impl ScopeResolver for StoreResolver {
                 roots.push(self.worktree_path(&p.id, &w.id));
             }
             roots.push(PathBuf::from(p.absolute_path));
+        }
+        for v in self.store.get_all_vibes().await {
+            roots.push(PathBuf::from(v.folder));
         }
         roots
     }

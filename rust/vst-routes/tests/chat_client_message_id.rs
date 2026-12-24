@@ -23,7 +23,6 @@ use vst_agents::plugin::{
     AgentPlugin, ComposePromptInput, ComposePromptResult, LaunchConfig, ListModelsResult,
     PromptDelivery, ReadySignal, TurnContext, TurnInput,
 };
-use vst_lifecycle::subagent_notify::SubagentNotifyHandle;
 use vst_routes::sessions::{ChatOutcome, ChatRouteError, SessionRoutes};
 use vst_store::StoreHandle;
 use vst_types::rest::sessions::{ChatBody, Delivery};
@@ -40,7 +39,7 @@ fn json_session(id: &str) -> SessionRecord {
     SessionRecord {
         id: id.into(),
         worktree_id: None,
-        project_id: "p1".into(),
+        home: vst_types::HomeId::Project("p1".into()),
         is_main: false,
         sort_order: 1.0,
         r#type: SessionType::Agent,
@@ -74,6 +73,10 @@ fn json_session(id: &str) -> SessionRecord {
         last_activity_at: None,
         last_line: None,
         last_tool: None,
+        dir: String::new(),
+        cli: None,
+        last_turn_ended_at: None,
+        last_viewed_at: None,
     }
 }
 
@@ -92,6 +95,9 @@ fn project() -> ProjectRecord {
         next_worktree_num: Some(1),
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     }
 }
 
@@ -189,7 +195,7 @@ fn agent_for(
     get_or_create_json_agent_session(
         &routes.json_registry,
         JsonAgentSessionOptions {
-            project: project(),
+            home: vst_types::SessionHome::Project(project()),
             worktree: None,
             session: json_session(session_id),
             plugin,
@@ -228,12 +234,10 @@ impl Env {
             store: store.clone(),
             broadcaster: broadcaster.clone(),
             json_registry: Arc::new(vst_agents::json_agent_registry::JsonAgentRegistry::new()),
-            direct_ptys: std::sync::RwLock::new(std::collections::HashMap::new()),
-            direct_streams: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            live: Default::default(),
             tmux: vst_proc::test_support::isolated_tmux(),
             daemon_port: 3999,
             json_unsupported: Arc::new(|_| None),
-            subagent_notify: SubagentNotifyHandle::new(),
             attachment_registry: AttachmentRegistry::new(),
             model_catalog: Default::default(),
             handoff_timeout: Duration::from_secs(120),

@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 use vst_store::StoreHandle;
-use vst_types::domain::{Mention, MentionKind, ProjectRecord};
+use vst_types::domain::{Mention, MentionKind, ProjectRecord, VibeRecord};
 
 pub const MAX_MENTIONS: usize = 50;
 pub const MAX_CONTEXT_ITEMS: usize = 20;
@@ -64,6 +64,7 @@ pub fn validate_mentions(m: &[Mention]) -> Result<(), String> {
 fn describe_one_mention(
     item: &Mention,
     projects: &[ProjectRecord],
+    vibes: &[VibeRecord],
     worktree_path: &dyn Fn(&str, &str) -> PathBuf,
 ) -> Option<String> {
     match item.kind {
@@ -106,6 +107,25 @@ fn describe_one_mention(
                         let path = sanitize_field(&p.absolute_path, 400);
                         return Some(format!(
                             "- agent \"{name}\" id={id} state={state} project={project_id} path={path}"
+                        ));
+                    }
+                }
+            }
+            for v in vibes {
+                for s in &v.chats {
+                    if s.id == item.id {
+                        let raw_name = s
+                            .name
+                            .as_deref()
+                            .filter(|n| !n.is_empty())
+                            .unwrap_or(&item.label);
+                        let name = sanitize_field(raw_name, 80);
+                        let id = sanitize_field(&s.id, 80);
+                        let state = crate::prompt_builder::lifecycle_state_str(s.lifecycle.state);
+                        let vibe_name = sanitize_field(&v.name, 80);
+                        let path = sanitize_field(&v.folder, 400);
+                        return Some(format!(
+                            "- agent \"{name}\" id={id} state={state} vibe={vibe_name} path={path}"
                         ));
                     }
                 }
@@ -162,6 +182,15 @@ pub fn describe_mentions(
     projects: &[ProjectRecord],
     worktree_path: &dyn Fn(&str, &str) -> PathBuf,
 ) -> Vec<String> {
+    describe_mentions_with_vibes(m, projects, &[], worktree_path)
+}
+
+pub fn describe_mentions_with_vibes(
+    m: &[Mention],
+    projects: &[ProjectRecord],
+    vibes: &[VibeRecord],
+    worktree_path: &dyn Fn(&str, &str) -> PathBuf,
+) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut non_file_mentions = Vec::new();
     for item in m {
@@ -178,7 +207,7 @@ pub fn describe_mentions(
     let mut lines = Vec::new();
 
     for item in &non_file_mentions[..take_count] {
-        if let Some(line) = describe_one_mention(item, projects, worktree_path) {
+        if let Some(line) = describe_one_mention(item, projects, vibes, worktree_path) {
             let capped: String = line.chars().take(400).collect();
             lines.push(capped);
         }
@@ -218,7 +247,8 @@ pub async fn append_mention_block(
     }
 
     let projects = store.get_all_projects().await;
-    let lines = describe_mentions(m, &projects, &|project_id, worktree_id| {
+    let vibes = store.get_all_vibes().await;
+    let lines = describe_mentions_with_vibes(m, &projects, &vibes, &|project_id, worktree_id| {
         paths.worktree_path(project_id, worktree_id)
     });
 
@@ -245,7 +275,7 @@ mod tests {
         SessionRecord {
             id: id.to_string(),
             worktree_id: None,
-            project_id: "p1".to_string(),
+            home: vst_types::HomeId::Project("p1".to_string()),
             is_main: true,
             sort_order: 1.0,
             r#type: SessionType::Agent,
@@ -279,6 +309,10 @@ mod tests {
             last_activity_at: None,
             last_line: None,
             last_tool: None,
+            dir: String::new(),
+            cli: None,
+            last_turn_ended_at: None,
+            last_viewed_at: None,
         }
     }
 
@@ -328,6 +362,9 @@ mod tests {
             next_worktree_num: None,
             lsp_enabled: None,
             open_files: vec![],
+            icon: None,
+            icon_placeholder: None,
+            pinned_at: None,
         }
     }
 

@@ -31,7 +31,7 @@ fn session_record(id: &str, state: LifecycleState) -> SessionRecord {
     SessionRecord {
         id: id.into(),
         worktree_id: None,
-        project_id: PID.into(),
+        home: vst_types::HomeId::Project(PID.into()),
         is_main: false,
         sort_order: 1.0,
         r#type: SessionType::Agent,
@@ -65,6 +65,10 @@ fn session_record(id: &str, state: LifecycleState) -> SessionRecord {
         last_activity_at: None,
         last_line: None,
         last_tool: None,
+        dir: String::new(),
+        cli: None,
+        last_turn_ended_at: None,
+        last_viewed_at: None,
     }
 }
 
@@ -83,6 +87,9 @@ fn project(sessions: Vec<SessionRecord>) -> ProjectRecord {
         next_worktree_num: None,
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     }
 }
 
@@ -208,7 +215,7 @@ async fn task_output_route_200_404_409_under_api() {
 
     // A live session with two background commands: one with a file, one without.
     let session = Arc::new(JsonAgentSession::new(JsonAgentSessionOptions {
-        project: project(vec![live.clone()]),
+        home: vst_types::SessionHome::Project(project(vec![live.clone()])),
         worktree: None,
         session: live,
         plugin: Arc::new(create_claude_plugin()),

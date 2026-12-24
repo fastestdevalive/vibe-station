@@ -5,6 +5,11 @@ pub fn get_vst_project() -> Option<String> {
     env::var("VST_PROJECT").ok()
 }
 
+/// Read `VST_VIBE` environment variable.
+pub fn get_vst_vibe() -> Option<String> {
+    env::var("VST_VIBE").ok()
+}
+
 /// Read `VST_WORKTREE` environment variable.
 pub fn get_vst_worktree() -> Option<String> {
     env::var("VST_WORKTREE").ok()

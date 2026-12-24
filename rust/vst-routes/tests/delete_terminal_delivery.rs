@@ -56,7 +56,7 @@ fn session(id: &str, worktree: Option<&str>) -> SessionRecord {
     SessionRecord {
         id: id.into(),
         worktree_id: worktree.map(Into::into),
-        project_id: "p1".into(),
+        home: vst_types::HomeId::Project("p1".into()),
         is_main: false,
         sort_order: 1.0,
         r#type: SessionType::Agent,
@@ -90,6 +90,10 @@ fn session(id: &str, worktree: Option<&str>) -> SessionRecord {
         last_activity_at: None,
         last_line: None,
         last_tool: None,
+        dir: String::new(),
+        cli: None,
+        last_turn_ended_at: None,
+        last_viewed_at: None,
     }
 }
 
@@ -159,6 +163,9 @@ async fn env() -> Env {
             next_worktree_num: Some(2),
             lsp_enabled: None,
             open_files: vec![],
+            icon: None,
+            icon_placeholder: None,
+            pinned_at: None,
         })
         .await
         .unwrap();
@@ -179,6 +186,7 @@ async fn env() -> Env {
         registry.clone(),
         vst_proc::test_support::isolated_tmux(),
         4000,
+        Default::default(),
     )
     .with_paths(paths.clone())
     .with_terminal_delivery(td.clone());
@@ -189,6 +197,7 @@ async fn env() -> Env {
         vst_proc::test_support::isolated_tmux(),
         4000,
         Arc::new(vst_scm::Multi::with_providers(Vec::new())),
+        Default::default(),
     )
     .with_terminal_delivery(td.clone());
     worktree.paths = paths;

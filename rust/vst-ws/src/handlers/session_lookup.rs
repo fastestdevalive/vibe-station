@@ -12,36 +12,41 @@
 //! must scan direct sessions too.
 
 use vst_store::StoreHandle;
-use vst_types::domain::{ProjectRecord, SessionRecord};
+use vst_types::domain::{ProjectRecord, SessionHome, SessionRecord, VibeRecord};
 
-/// A resolved project + session.
-pub type SessionLookupResult = (ProjectRecord, SessionRecord);
+/// A resolved home + session.
+pub type SessionLookupResult = (SessionHome, SessionRecord);
 
-/// A snapshot of all projects to scan for a session id.
+/// A snapshot of all projects and Vibes to scan for a session id.
 ///
 /// Constructed from a `StoreHandle` (production) or directly from a `Vec` of
 /// projects (tests).
 #[derive(Debug, Clone)]
 pub struct SessionLookup {
     projects: Vec<ProjectRecord>,
+    vibes: Vec<VibeRecord>,
 }
 
 impl SessionLookup {
     /// Build from an explicit list of projects (tests).
     pub fn from_projects(projects: Vec<ProjectRecord>) -> Self {
-        SessionLookup { projects }
+        SessionLookup {
+            projects,
+            vibes: Vec::new(),
+        }
     }
 
-    /// Build from a `StoreHandle`, reading all projects (production).
+    /// Build from a `StoreHandle`, reading all projects and Vibes (production).
     pub async fn from_store(store: &StoreHandle) -> Self {
         SessionLookup {
             projects: store.get_all_projects().await,
+            vibes: store.get_all_vibes().await,
         }
     }
 }
 
-/// Resolve a session id to its `(project, session)` record, scanning worktree
-/// sessions AND direct sessions across all projects.
+/// Resolve a session id to its `(home, session)` record, scanning worktree
+/// sessions, direct sessions, and Vibe chats.
 pub async fn find_session_record(
     lookup: &SessionLookup,
     session_id: &str,
@@ -49,12 +54,17 @@ pub async fn find_session_record(
     for project in &lookup.projects {
         for worktree in &project.worktrees {
             if let Some(session) = worktree.sessions.iter().find(|s| s.id == session_id) {
-                return Some((project.clone(), session.clone()));
+                return Some((SessionHome::Project(project.clone()), session.clone()));
             }
         }
         // Direct sessions (no worktree) — must be scanned too.
         if let Some(direct) = project.direct_sessions.iter().find(|s| s.id == session_id) {
-            return Some((project.clone(), direct.clone()));
+            return Some((SessionHome::Project(project.clone()), direct.clone()));
+        }
+    }
+    for vibe in &lookup.vibes {
+        if let Some(chat) = vibe.chats.iter().find(|s| s.id == session_id) {
+            return Some((SessionHome::Vibe(vibe.clone()), chat.clone()));
         }
     }
     None

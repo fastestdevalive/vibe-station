@@ -28,7 +28,7 @@ use vst_agents::json_agent_registry::JsonAgentRegistry;
 use vst_agents::json_agent_session::read_transcript_from_data_dir;
 use vst_agents::paths::Paths as AgentPaths;
 use vst_agents::transcript_export::transcript_instruction;
-use vst_lifecycle::subagent_notify::SubagentNotifyHandle;
+use vst_routes::reset_carry::Launch;
 use vst_routes::sessions::{
     find_session_context, repair_superseded_pins, wait_for_handoff_file, wait_for_turn_start,
     DoneError, DoneResult, HandoffRouteError, HandoffTurnPhase, ResetError, ResetFlag, ResumeError,
@@ -59,7 +59,7 @@ fn make_session(id: &str, project_id: &str) -> SessionRecord {
     SessionRecord {
         id: id.into(),
         worktree_id: None,
-        project_id: project_id.into(),
+        home: vst_types::HomeId::Project(project_id.into()),
         is_main: false,
         sort_order: 1.0,
         r#type: SessionType::Agent,
@@ -93,6 +93,10 @@ fn make_session(id: &str, project_id: &str) -> SessionRecord {
         last_activity_at: None,
         last_line: None,
         last_tool: None,
+        dir: String::new(),
+        cli: None,
+        last_turn_ended_at: None,
+        last_viewed_at: None,
     }
 }
 
@@ -139,6 +143,9 @@ fn make_project(id: &str) -> ProjectRecord {
         next_worktree_num: Some(1),
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     }
 }
 
@@ -147,14 +154,10 @@ fn routes(store: StoreHandle) -> SessionRoutes {
         store: store.clone(),
         broadcaster: Broadcaster::new(16),
         json_registry: Arc::new(JsonAgentRegistry::new()),
-        direct_ptys: std::sync::RwLock::new(std::collections::HashMap::new()),
-        direct_streams: std::sync::Arc::new(
-            std::sync::Mutex::new(std::collections::HashMap::new()),
-        ),
+        live: Default::default(),
         tmux: vst_proc::test_support::isolated_tmux(),
         daemon_port: 3999,
         json_unsupported: Arc::new(|_| None),
-        subagent_notify: SubagentNotifyHandle::new(),
         attachment_registry: AttachmentRegistry::new(),
         model_catalog: Default::default(),
         handoff_timeout: Duration::from_secs(120),
@@ -1680,6 +1683,38 @@ async fn subagent_parent_mode_deleted_does_not_inherit() {
 }
 
 #[tokio::test]
+async fn subagent_in_another_project_drops_parent_dir_and_unusable_mode() {
+    // `dir` belongs to the parent's base, and a deleted mode is only a default:
+    // neither may fail the create.
+    let (_home, _guard) = home_with_modes(&channel_modes());
+    let (_d, store) = store();
+    let mut p1 = make_project("p1");
+    let mut parent = json_session("parent-1", "p1");
+    parent.mode_id = Some("ghost-mode".into()); // deleted from modes.json
+    parent.cli = Some(CliId::Claude);
+    parent.dir = "apps/web".into();
+    p1.direct_sessions.push(parent);
+    add_project(&store, p1).await;
+    add_project(&store, make_project("p2")).await;
+    let r = routes(store.clone());
+
+    let body = serde_json::json!({
+        "target": "direct",
+        "type": "agent",
+        "projectId": "p2",
+        "sourceAgentId": "parent-1",
+        "skipAutoTurn": true,
+    });
+    let SessionOrDraft::Session(child) = r.create_session(&body).await.unwrap() else {
+        panic!("expected a session");
+    };
+    let stored = store.find_session(&child.id).await.unwrap().1;
+    assert_eq!(stored.dir, "");
+    assert_eq!(stored.mode_id, None);
+    assert_eq!(stored.cli, Some(CliId::Claude));
+}
+
+#[tokio::test]
 async fn load_default_channel_overrides_skips_unparseable_entries() {
     // 2.T13 — per-entry parsing: an unknown/typo'd CliId key must be skipped
     // without dropping the valid claude entry (round-2 M3).
@@ -1714,8 +1749,12 @@ async fn start_draft_agy_no_channel_defaults_to_tmux() {
         draft_prompt: "do it".into(),
         draft_config: DraftConfig {
             entry_point: DraftEntryPoint::Direct,
+            vibe_id: None,
             account_id: None,
             mode_id: Some("agy-mode".into()),
+            cli: None,
+            dir: None,
+            model: None,
             channel: None, // no explicit channel -> effective default
             channel_explicit: None,
             worktree_choice: None,
@@ -1725,6 +1764,7 @@ async fn start_draft_agy_no_channel_defaults_to_tmux() {
             use_tmux: None,
             use_worktree: None,
             permission_choice: None,
+            space_id: None,
         },
         skip_auto_turn: Some(true),
         review_comment_ids: None,
@@ -1756,8 +1796,12 @@ async fn worktree_draft_is_created_on_top_but_direct_draft_keeps_its_own_slot() 
     existing.lifecycle.state = LifecycleState::Drafting;
     existing.draft_config = Some(DraftConfig {
         entry_point: DraftEntryPoint::Worktree,
+        vibe_id: None,
         account_id: None,
         mode_id: None,
+        cli: None,
+        dir: None,
+        model: None,
         channel: None,
         channel_explicit: None,
         use_tmux: None,
@@ -1767,6 +1811,7 @@ async fn worktree_draft_is_created_on_top_but_direct_draft_keeps_its_own_slot() 
         existing_worktree_id: None,
         use_worktree: None,
         permission_choice: None,
+        space_id: None,
     });
     p.direct_sessions = vec![existing];
     add_project(&store, p).await;
@@ -2239,6 +2284,7 @@ async fn reset_same_cli_mode_switch_reports_switch_and_mode_names() {
     ]);
     let (_d, store) = store();
     seeded_json_session_with_mode(&store, "opus-planner").await;
+    set_model_override(&store, "s1").await;
 
     let r = routes(store.clone());
     let body = ResetBody {
@@ -2249,6 +2295,9 @@ async fn reset_same_cli_mode_switch_reports_switch_and_mode_names() {
     };
     let res = r.reset_session("s1", &body).await.unwrap();
     assert_eq!(res.break_kind, Some(SessionBreakKind::Switch));
+    // The override was picked under the old mode.
+    let new = store.find_session(&res.new_session_id).await.unwrap().1;
+    assert_eq!(new.model_override, None);
 
     let new_dir = AgentPaths::default().direct_session_data_dir("p1", &res.new_session_id);
     let carried = read_transcript_from_data_dir(&new_dir, &res.new_session_id);
@@ -2266,6 +2315,7 @@ async fn reset_requesting_current_mode_reports_reset() {
     let (_home, _guard) = home_with_modes(&[("opus-planner", "Opus Planner", "claude")]);
     let (_d, store) = store();
     seeded_json_session_with_mode(&store, "opus-planner").await;
+    set_model_override(&store, "s1").await;
 
     let r = routes(store.clone());
     let body = ResetBody {
@@ -2276,6 +2326,21 @@ async fn reset_requesting_current_mode_reports_reset() {
     };
     let res = r.reset_session("s1", &body).await.unwrap();
     assert_eq!(res.break_kind, Some(SessionBreakKind::Reset));
+    let new = store.find_session(&res.new_session_id).await.unwrap().1;
+    assert_eq!(new.model_override.as_deref(), Some("picked-model"));
+}
+
+async fn set_model_override(store: &StoreHandle, id: &str) {
+    let id = id.to_string();
+    store
+        .mutate_project("p1", move |p| {
+            for s in p.direct_sessions.iter_mut().filter(|s| s.id == id) {
+                s.model_override = Some("picked-model".into());
+            }
+            Ok(p.clone())
+        })
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -2556,4 +2621,905 @@ async fn reset_flag_clone_shares_cancel_map_and_second_reset_is_in_progress() {
     a.reset_cancels.remove("s1");
     let res = b.reset_session("s1", &reset_body()).await.unwrap();
     assert!(res.ok);
+}
+
+// ---------------------------------------------------------------------------
+// POST /sessions/:id/reset — Vibe chats go through the same reset
+// ---------------------------------------------------------------------------
+
+/// A Vibe with one Rich Chat agent chat `vc1`, its folder under `home`.
+async fn add_vibe_chat(store: &StoreHandle, home: &std::path::Path, pinned: bool) {
+    let mut chat = json_session("vc1", "unused");
+    chat.home = vst_types::HomeId::Vibe("v1".into());
+    chat.pinned_at = pinned.then(|| "2026-01-01T00:00:00.000Z".to_string());
+    store
+        .add_vibe(vst_types::VibeRecord {
+            id: "v1".into(),
+            name: "Scout".into(),
+            icon: "bot".into(),
+            folder: home.join("vibes/v1").display().to_string(),
+            default_mode_id: None,
+            default_cli: CliId::Claude,
+            default_model: None,
+            pinned_at: None,
+            created_at: "2026-01-01T00:00:00.000Z".into(),
+            last_activity_at: None,
+            chats: vec![chat],
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn vibe_delete_kills_the_live_pty_session_routes_holds() {
+    let (home, _guard) = home_with_mode();
+    let (_d, store) = store();
+    add_vibe_chat(&store, home.path(), false).await;
+    store
+        .mutate_vibe("v1", |v| {
+            v.chats[0].channel = Some(Channel::Pty);
+            Ok(v.clone())
+        })
+        .await
+        .unwrap();
+    let r = routes(store.clone());
+    let pty = vst_proc::pty::spawn_child(vst_proc::pty::SpawnChildOptions {
+        command: "/bin/cat".into(),
+        args: vec![],
+        cwd: home.path().to_path_buf(),
+        env: Default::default(),
+        cols: 80,
+        rows: 24,
+        session_id: "vc1".into(),
+        home: vst_types::HomeId::Vibe("v1".into()),
+        worktree_id: None,
+    })
+    .unwrap();
+    let mut closed = pty.on_close();
+    r.live
+        .direct_ptys
+        .write()
+        .unwrap()
+        .insert("vc1".into(), pty.clone());
+
+    let vibes = vst_routes::vibes::VibeRoutes {
+        service: vst_vibes::VibeService::new(
+            store.clone(),
+            r.broadcaster.clone(),
+            home.path().join("vibes"),
+            home.path().join(".vibe-station/vibes"),
+        ),
+        store: store.clone(),
+        broadcaster: r.broadcaster.clone(),
+        json_registry: r.json_registry.clone(),
+        live: r.live.clone(),
+        tmux: r.tmux.clone(),
+        paths: vst_agents::paths::Paths::with_home(home.path().join(".vibe-station")),
+        artifacts: None,
+        terminal_delivery: None,
+    };
+    vibes.delete("v1").await.unwrap();
+
+    tokio::time::timeout(Duration::from_secs(5), closed.recv())
+        .await
+        .expect("the PTY child must exit")
+        .unwrap();
+    assert!(!r.live.direct_ptys.read().unwrap().contains_key("vc1"));
+}
+
+#[tokio::test]
+async fn reset_vibe_chat_moves_identity() {
+    let (home, _guard) = home_with_mode();
+    let (_d, store) = store();
+    add_vibe_chat(&store, home.path(), true).await;
+    store
+        .update_ordered_list(PINNED_ALL, |_| {
+            Some(vec!["before".into(), "vc1".into(), "after".into()])
+        })
+        .await
+        .unwrap();
+    store
+        .upsert_space(vst_store::spaces::SpaceRow {
+            id: "sp1".into(),
+            name: "Space".into(),
+            icon: None,
+            pinned_at: None,
+            rev: 1,
+            import_key: None,
+            created_at: "2026-01-01T00:00:00.000Z".into(),
+            updated_at: "2026-01-01T00:00:00.000Z".into(),
+        })
+        .await
+        .unwrap();
+    store
+        .upsert_space_member(vst_store::spaces::SpaceMemberRow {
+            id: "m1".into(),
+            space_id: "sp1".into(),
+            kind: "session".into(),
+            session_id: Some("vc1".into()),
+            base_kind: None,
+            base_id: None,
+            dir: None,
+            position: 1.0,
+            added_at: "2026-01-01T00:00:00.000Z".into(),
+            direct: true,
+        })
+        .await
+        .unwrap();
+
+    let mut r = routes(store.clone());
+    r.broadcaster = Broadcaster::new(256);
+    let mut events = r.broadcaster.subscribe();
+    let body = ResetBody {
+        carry_over: Some(CarryOver::Nothing),
+        ..reset_body()
+    };
+    let res = r.reset_session("vc1", &body).await.unwrap();
+    let new_id = res.new_session_id.clone();
+
+    let mut superseded = None;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            match events.recv().await.unwrap() {
+                ServerEvent::SessionUpdated {
+                    session_id,
+                    superseded_by,
+                    ..
+                } if session_id == "vc1" => superseded = superseded_by,
+                ServerEvent::SessionState {
+                    session_id,
+                    state: LifecycleState::WaitingForHuman,
+                    ..
+                } if session_id == new_id => break,
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("the replacement never became ready");
+    assert_eq!(superseded.as_deref(), Some(new_id.as_str()));
+
+    let vibe = store.get_vibe("v1").await.unwrap();
+    let new = vibe.chats.iter().find(|s| s.id == new_id).unwrap();
+    assert_eq!(new.pinned_at.as_deref(), Some("2026-01-01T00:00:00.000Z"));
+    let old = vibe.chats.iter().find(|s| s.id == "vc1").unwrap();
+    assert!(old.archived_at.is_some());
+    assert!(old.pinned_at.is_none());
+    assert_eq!(
+        store.get_ordered_list(PINNED_ALL).await.item_ids,
+        vec!["before".to_string(), new_id.clone(), "after".to_string()]
+    );
+    let members = store.list_space_members("sp1").await.unwrap();
+    assert_eq!(members.len(), 1);
+    assert_eq!(members[0].session_id.as_deref(), Some(new_id.as_str()));
+}
+
+#[tokio::test]
+async fn reset_vibe_chat_keeps_carry_and_prompt() {
+    let (home, _guard) = home_with_mode();
+    let (_d, store) = store();
+    add_vibe_chat(&store, home.path(), false).await;
+
+    let r = routes(store.clone());
+    let body = ResetBody {
+        handoff_text: Some("direct summary".into()),
+        prompt: Some("next step".into()),
+        ..reset_body()
+    };
+    let res = r.reset_session("vc1", &body).await.unwrap();
+
+    let vibe = store.get_vibe("v1").await.unwrap();
+    let old = vibe.chats.iter().find(|s| s.id == "vc1").unwrap();
+    assert_eq!(old.handoff_summary.as_deref(), Some("direct summary"));
+    assert_eq!(old.carry_over, Some(CarryOver::Summary));
+    let new = vibe
+        .chats
+        .iter()
+        .find(|s| s.id == res.new_session_id)
+        .unwrap();
+    assert_eq!(
+        new.initial_prompt.as_deref(),
+        Some("direct summary\n\n---\n\nnext step")
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Races between a spawn or channel switch and the rest of the daemon
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn cloned_routes_share_the_live_pty_map() {
+    let (_d, store) = store();
+    let r = routes(store);
+    let clone = r.clone();
+    let handle = vst_proc::pty::spawn_child(vst_proc::pty::SpawnChildOptions {
+        command: "/bin/cat".into(),
+        args: vec![],
+        cwd: "/".into(),
+        env: Default::default(),
+        cols: 80,
+        rows: 24,
+        session_id: "s1".into(),
+        home: vst_types::HomeId::Project("p1".into()),
+        worktree_id: None,
+    })
+    .unwrap();
+    clone
+        .live
+        .direct_ptys
+        .write()
+        .unwrap()
+        .insert("s1".into(), handle);
+    assert!(r.live.direct_ptys.read().unwrap().contains_key("s1"));
+}
+
+/// A project whose directory exists, holding one direct-pty Claude session.
+fn pty_project(dir: &std::path::Path, session: Option<SessionRecord>) -> ProjectRecord {
+    let mut p = make_project("p1");
+    p.absolute_path = dir.display().to_string();
+    p.direct_sessions.extend(session);
+    p
+}
+
+fn pty_session(id: &str) -> SessionRecord {
+    let mut s = make_session(id, "p1");
+    s.use_tmux = false;
+    s
+}
+
+/// Stand in for the `claude` CLI: the spawn env puts `<home>/.vibe-station/bin`
+/// first on `PATH`. `before_ready` runs before the ready sentinel is printed.
+fn stub_claude(home: &std::path::Path, before_ready: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = home.join(".vibe-station/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let script = format!("#!/bin/sh\n{before_ready}\necho '❯'\nexec cat\n");
+    std::fs::write(bin.join("claude"), script).unwrap();
+    std::fs::set_permissions(bin.join("claude"), std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn fifo(path: &std::path::Path) {
+    assert!(std::process::Command::new("mkfifo")
+        .arg(path)
+        .status()
+        .unwrap()
+        .success());
+}
+
+fn spawn_opts(
+    project: ProjectRecord,
+    session: SessionRecord,
+) -> vst_routes::sessions::SpawnChannelOpts {
+    vst_routes::sessions::SpawnChannelOpts {
+        project,
+        worktree: None,
+        session,
+        prompt: None,
+        daemon_port: 3999,
+        skip_auto_turn: true,
+        launch_kind: vst_agents::permissions::LaunchKind::New,
+    }
+}
+
+#[tokio::test]
+async fn delete_during_a_spawn_leaves_no_live_pty() {
+    let (home, _guard) = home_with_mode();
+    let started = home.path().join("started");
+    let go = home.path().join("go");
+    fifo(&started);
+    fifo(&go);
+    stub_claude(
+        home.path(),
+        &format!(
+            "echo x > '{}'\nread x < '{}'",
+            started.display(),
+            go.display()
+        ),
+    );
+    let (_d, store) = store();
+    let project = pty_project(home.path(), Some(pty_session("s1")));
+    add_project(&store, project.clone()).await;
+    let r = routes(store.clone());
+
+    let job = r.spawn_new_session_for_channel_checked(spawn_opts(project, pty_session("s1")));
+    let (launch, ()) = tokio::join!(job, async {
+        tokio::task::spawn_blocking(move || std::fs::read(started).unwrap())
+            .await
+            .unwrap();
+        // The row alone: what is under test is the spawn noticing.
+        store
+            .mutate_project("p1", |p| {
+                p.direct_sessions.clear();
+                Ok(p.clone())
+            })
+            .await
+            .unwrap();
+        tokio::task::spawn_blocking(move || std::fs::write(go, "x\n").unwrap())
+            .await
+            .unwrap();
+    });
+
+    // Retired while it spawned: its launch prompt does not count as delivered.
+    assert_eq!(launch, Ok(Launch::NotDelivered));
+    assert!(!r.live.direct_ptys.read().unwrap().contains_key("s1"));
+    assert!(!r.live.direct_streams.lock().unwrap().contains_key("s1"));
+}
+
+/// A FIFO held open for reading and writing, so writing to it never blocks.
+fn held_fifo(path: &std::path::Path) -> std::fs::File {
+    fifo(path);
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .unwrap()
+}
+
+#[tokio::test]
+async fn undo_done_during_a_slow_spawn_keeps_the_new_process() {
+    use std::io::Write;
+    let (home, _guard) = home_with_mode();
+    let started = home.path().join("started");
+    fifo(&started);
+    let (go_first, go_second) = (home.path().join("go1"), home.path().join("go2"));
+    let (mut release_first, mut release_second) = (held_fifo(&go_first), held_fifo(&go_second));
+    // Both launches are slow; each waits for its own release.
+    stub_claude(
+        home.path(),
+        &format!(
+            "if [ ! -e '{first}' ]; then : > '{first}'; echo x > '{started}'; read x < '{go1}'; \
+             else read x < '{go2}'; fi",
+            first = home.path().join("first").display(),
+            started = started.display(),
+            go1 = go_first.display(),
+            go2 = go_second.display(),
+        ),
+    );
+    let (_d, store) = store();
+    let project = pty_project(home.path(), Some(pty_session("s1")));
+    add_project(&store, project.clone()).await;
+    let r = routes(store.clone());
+
+    let job = r.spawn_new_session_for_channel_checked(spawn_opts(project, pty_session("s1")));
+    let undo = async {
+        tokio::task::spawn_blocking(move || std::fs::read(started).unwrap())
+            .await
+            .unwrap();
+        // Done, without ending the first launch.
+        let first = r.live.direct_ptys.write().unwrap().remove("s1").unwrap();
+        store
+            .update_session_lifecycle(
+                &vst_types::HomeId::Project("p1".into()),
+                "s1",
+                SessionLifecycle {
+                    state: LifecycleState::Done,
+                    reason: None,
+                    last_transition_at: "2026-02-02T00:00:00.000Z".into(),
+                },
+            )
+            .await
+            .unwrap();
+        let resumer = r.clone();
+        let resume = tokio::spawn(async move { resumer.resume_session("s1").await });
+        // Until the resume has either queued behind the first spawn or
+        // launched beside it.
+        while r.live.spawn_lock_users("s1") < 2
+            && !r.live.direct_ptys.read().unwrap().contains_key("s1")
+        {
+            tokio::task::yield_now().await;
+        }
+        release_first.write_all(b"x\n").unwrap();
+        (first, resume)
+    };
+    let (_, resume) = tokio::time::timeout(Duration::from_secs(60), async {
+        let (job, (_first, resume)) = tokio::join!(job, undo);
+        release_second.write_all(b"x\n").unwrap();
+        (job, resume.await.unwrap())
+    })
+    .await
+    .unwrap();
+
+    resume.unwrap();
+    let now = r.live.direct_ptys.read().unwrap().get("s1").cloned();
+    assert!(now.unwrap().is_running());
+    assert_eq!(r.live.spawn_lock_users("s1"), 0);
+}
+
+#[tokio::test]
+async fn two_resumes_at_once_spawn_once() {
+    let (home, _guard) = home_with_mode();
+    let launches = home.path().join("launches");
+    stub_claude(home.path(), &format!("echo x >> '{}'", launches.display()));
+    let (_d, store) = store();
+    let mut s = pty_session("s1");
+    s.lifecycle.state = LifecycleState::Exited;
+    add_project(&store, pty_project(home.path(), Some(s))).await;
+    let r = routes(store);
+
+    let (a, b) = tokio::join!(r.resume_session("s1"), r.resume_session("s1"));
+    a.unwrap();
+    b.unwrap();
+
+    assert_eq!(std::fs::read_to_string(launches).unwrap(), "x\n");
+}
+
+#[tokio::test]
+async fn mode_and_pin_changes_made_during_a_resume_survive_it() {
+    let (home, _guard) = home_with_mode();
+    let started = home.path().join("started");
+    let go = home.path().join("go");
+    fifo(&started);
+    fifo(&go);
+    stub_claude(
+        home.path(),
+        &format!(
+            "echo x > '{}'\nread x < '{}'",
+            started.display(),
+            go.display()
+        ),
+    );
+    let (_d, store) = store();
+    let mut s = pty_session("s1");
+    s.lifecycle.state = LifecycleState::Exited;
+    add_project(&store, pty_project(home.path(), Some(s))).await;
+    let r = routes(store.clone());
+
+    let (resumed, ()) = tokio::join!(r.resume_session("s1"), async {
+        tokio::task::spawn_blocking(move || std::fs::read(started).unwrap())
+            .await
+            .unwrap();
+        store
+            .mutate_project("p1", |p| {
+                p.direct_sessions[0].mode_id = Some("other-mode".into());
+                p.direct_sessions[0].pinned_at = Some("2026-02-02T00:00:00.000Z".into());
+                Ok(p.clone())
+            })
+            .await
+            .unwrap();
+        tokio::task::spawn_blocking(move || std::fs::write(go, "x\n").unwrap())
+            .await
+            .unwrap();
+    });
+    resumed.unwrap();
+
+    let project = store.get_project("p1").await.unwrap();
+    let row = persisted(&project, "s1");
+    assert_eq!(row.lifecycle.state, LifecycleState::Working);
+    assert_eq!(row.mode_id.as_deref(), Some("other-mode"));
+    assert!(row.pinned_at.is_some());
+}
+
+#[tokio::test]
+async fn exited_written_by_the_poller_mid_switch_is_undone() {
+    let (home, _guard) = home_with_modes(&[("oc-mode", "OpenCode", "opencode")]);
+    let (_d, store) = store();
+    let mut s = make_session("s1", "p1");
+    s.mode_id = Some("oc-mode".into());
+    add_project(&store, pty_project(home.path(), Some(s))).await;
+    // OpenCode's chat-id capture reads this file while the switch waits; a FIFO
+    // holds it there until the test has written `Exited`, as the poller would.
+    let token_dir = home.path().join(".vibe-station/agent-chat-ids");
+    std::fs::create_dir_all(&token_dir).unwrap();
+    let token = token_dir.join("s1");
+    fifo(&token);
+    let r = routes(store.clone());
+
+    let body = serde_json::from_value(serde_json::json!({"channel": "json"})).unwrap();
+    let (switched, ()) = tokio::join!(r.patch_session_channel("s1", body), async {
+        // Opening for write returns once the capture is reading.
+        let writer = tokio::task::spawn_blocking(move || {
+            std::fs::OpenOptions::new().write(true).open(token).unwrap()
+        })
+        .await
+        .unwrap();
+        store
+            .update_session_lifecycle(
+                &vst_types::HomeId::Project("p1".into()),
+                "s1",
+                SessionLifecycle {
+                    state: LifecycleState::Exited,
+                    reason: None,
+                    last_transition_at: "2026-02-02T00:00:00.000Z".into(),
+                },
+            )
+            .await
+            .unwrap();
+        drop(writer);
+    });
+    switched.unwrap();
+
+    let project = store.get_project("p1").await.unwrap();
+    let row = persisted(&project, "s1");
+    assert_eq!(row.channel, Some(Channel::Json));
+    // Alive again, then settled: no turn is running.
+    assert_eq!(row.lifecycle.state, LifecycleState::WaitingForHuman);
+}
+
+#[tokio::test]
+async fn switching_to_rich_chat_settles_a_leftover_working() {
+    let (home, _guard) = home_with_mode();
+    let (_d, store) = store();
+    // What a Rich Chat -> Terminal switch leaves behind until the poller settles it.
+    add_project(&store, pty_project(home.path(), Some(pty_session("s1")))).await;
+    let r = routes(store.clone());
+
+    let body = serde_json::from_value(serde_json::json!({"channel": "json"})).unwrap();
+    r.patch_session_channel("s1", body).await.unwrap();
+
+    let project = store.get_project("p1").await.unwrap();
+    assert_eq!(
+        persisted(&project, "s1").lifecycle.state,
+        LifecycleState::WaitingForHuman
+    );
+}
+
+#[tokio::test]
+async fn terminal_of_a_worktree_deleted_during_create_is_stopped() {
+    let (_home, _guard) = home_with_mode();
+    let (_d, store) = store();
+    let mut p = make_project("p1");
+    p.worktrees.push(make_worktree("wt-1"));
+    add_project(&store, p).await;
+    let cwd = AgentPaths::default().worktree_path("p1", "wt-1");
+    std::fs::create_dir_all(cwd).unwrap();
+    let r = routes(store.clone());
+
+    // Another writer holds the project lock and removes the worktree once the
+    // terminal is up, before the create can add its row.
+    let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let writer_store = store.clone();
+    let writer = std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(writer_store.mutate_project("p1", move |p| {
+                locked_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+                p.worktrees.clear();
+                Ok(p.clone())
+            }))
+            .unwrap();
+    });
+    locked_rx.recv().unwrap();
+
+    let body = serde_json::json!({
+        "target": "worktree",
+        "type": "terminal",
+        "worktreeId": "wt-1",
+        "useTmux": false,
+    });
+    let (created, spawned) = tokio::time::timeout(Duration::from_secs(30), async {
+        tokio::join!(r.create_session(&body), async {
+            let spawned = loop {
+                if let Some(h) = r.live.direct_ptys.read().unwrap().values().next() {
+                    break h.clone();
+                }
+                tokio::task::yield_now().await;
+            };
+            release_tx.send(()).unwrap();
+            spawned
+        })
+    })
+    .await
+    .unwrap();
+    writer.join().unwrap();
+
+    assert!(created.is_err());
+    assert!(!spawned.is_running());
+    assert!(r.live.direct_ptys.read().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn done_landing_during_a_switch_to_terminal_is_not_announced_as_working() {
+    let (home, _guard) = home_with_mode();
+    let started = home.path().join("started");
+    let go = home.path().join("go");
+    fifo(&started);
+    fifo(&go);
+    stub_claude(
+        home.path(),
+        &format!(
+            "echo x > '{}'\nread x < '{}'",
+            started.display(),
+            go.display()
+        ),
+    );
+    let (_d, store) = store();
+    add_project(
+        &store,
+        pty_project(home.path(), Some(json_session("s1", "p1"))),
+    )
+    .await;
+    let r = routes(store.clone());
+    let mut rx = r.broadcaster.subscribe();
+
+    let body = serde_json::from_value(serde_json::json!({"channel": "pty"})).unwrap();
+    let (switched, ()) = tokio::join!(r.patch_session_channel("s1", body), async {
+        tokio::task::spawn_blocking(move || std::fs::read(started).unwrap())
+            .await
+            .unwrap();
+        store
+            .update_session_lifecycle(
+                &vst_types::HomeId::Project("p1".into()),
+                "s1",
+                SessionLifecycle {
+                    state: LifecycleState::Done,
+                    reason: None,
+                    last_transition_at: "2026-02-02T00:00:00.000Z".into(),
+                },
+            )
+            .await
+            .unwrap();
+        tokio::task::spawn_blocking(move || std::fs::write(go, "x\n").unwrap())
+            .await
+            .unwrap();
+    });
+    switched.unwrap();
+
+    let project = store.get_project("p1").await.unwrap();
+    assert_eq!(
+        persisted(&project, "s1").lifecycle.state,
+        LifecycleState::Done
+    );
+    assert!(!drain(&mut rx).iter().any(|e| matches!(
+        e,
+        ServerEvent::SessionState {
+            state: LifecycleState::Working,
+            ..
+        }
+    )));
+}
+
+#[tokio::test]
+async fn resume_keeps_a_starting_process_and_replaces_a_killed_one() {
+    let (home, _guard) = home_with_mode();
+    stub_claude(home.path(), "");
+    let (_d, store) = store();
+    let mut s = pty_session("s1");
+    // Still says `exited` while an earlier resume is spawning.
+    s.lifecycle.state = LifecycleState::Exited;
+    add_project(&store, pty_project(home.path(), Some(s))).await;
+    let r = routes(store.clone());
+    let starting = vst_proc::pty::spawn_child(vst_proc::pty::SpawnChildOptions {
+        command: "/bin/cat".into(),
+        args: vec![],
+        cwd: home.path().to_path_buf(),
+        env: Default::default(),
+        cols: 80,
+        rows: 24,
+        session_id: "s1".into(),
+        home: vst_types::HomeId::Project("p1".into()),
+        worktree_id: None,
+    })
+    .unwrap();
+    r.live
+        .direct_ptys
+        .write()
+        .unwrap()
+        .insert("s1".into(), starting.clone());
+
+    r.resume_session("s1").await.unwrap();
+    assert!(starting.is_running());
+
+    // Right after Done: killed, possibly not yet dead.
+    starting.kill();
+    r.resume_session("s1").await.unwrap();
+    let now = r
+        .live
+        .direct_ptys
+        .read()
+        .unwrap()
+        .get("s1")
+        .cloned()
+        .unwrap();
+    assert!(!now.same_child(&starting));
+    assert!(now.is_running());
+}
+
+#[tokio::test]
+async fn create_in_a_missing_folder_makes_it_and_runs_there() {
+    let (home, _guard) = home_with_mode();
+    let (_d, store) = store();
+    add_project(&store, pty_project(home.path(), None)).await;
+    let r = routes(store);
+
+    let body = serde_json::json!({
+        "target": "direct",
+        "type": "terminal",
+        "projectId": "p1",
+        "useTmux": false,
+        "dir": "new/nested",
+    });
+    let SessionOrDraft::Session(created) = r.create_session(&body).await.unwrap() else {
+        panic!("expected a session");
+    };
+
+    assert!(home.path().join("new/nested").is_dir());
+    assert_eq!(created.dir, "new/nested");
+}
+
+#[tokio::test]
+async fn a_skipped_launch_is_not_reported_as_delivered() {
+    let (home, _guard) = home_with_mode();
+    let (_d, store) = store();
+    let mut done = pty_session("s1");
+    done.lifecycle.state = LifecycleState::Done;
+    let project = pty_project(home.path(), Some(done));
+    add_project(&store, project.clone()).await;
+    let r = routes(store);
+
+    let launch = r
+        .spawn_new_session_for_channel_checked(spawn_opts(project, pty_session("s1")))
+        .await;
+
+    assert_eq!(launch, Ok(Launch::NotDelivered));
+}
+
+#[tokio::test]
+async fn done_while_a_done_session_is_resuming_stops_it() {
+    use std::io::Write;
+    let (home, _guard) = home_with_mode();
+    let started = home.path().join("started");
+    fifo(&started);
+    let go = home.path().join("go");
+    let mut release = held_fifo(&go);
+    stub_claude(
+        home.path(),
+        &format!(
+            "echo x > '{}'\nread x < '{}'",
+            started.display(),
+            go.display()
+        ),
+    );
+    let (_d, store) = store();
+    let mut s = pty_session("s1");
+    s.lifecycle.state = LifecycleState::Done;
+    add_project(&store, pty_project(home.path(), Some(s))).await;
+    let r = routes(store.clone());
+
+    let (resumed, ()) = tokio::time::timeout(Duration::from_secs(60), async {
+        tokio::join!(r.resume_session("s1"), async {
+            tokio::task::spawn_blocking(move || std::fs::read(started).unwrap())
+                .await
+                .unwrap();
+            r.done_session("s1").await.unwrap();
+            release.write_all(b"x\n").unwrap();
+        })
+    })
+    .await
+    .unwrap();
+
+    assert!(resumed.is_err());
+    let project = store.get_project("p1").await.unwrap();
+    assert_eq!(
+        persisted(&project, "s1").lifecycle.state,
+        LifecycleState::Done
+    );
+    assert!(!r.live.direct_ptys.read().unwrap().contains_key("s1"));
+}
+
+fn cat_pty(dir: &std::path::Path) -> vst_proc::pty::PtyHandle {
+    vst_proc::pty::spawn_child(vst_proc::pty::SpawnChildOptions {
+        command: "/bin/cat".into(),
+        args: vec![],
+        cwd: dir.to_path_buf(),
+        env: Default::default(),
+        cols: 80,
+        rows: 24,
+        session_id: "s1".into(),
+        home: vst_types::HomeId::Project("p1".into()),
+        worktree_id: None,
+    })
+    .unwrap()
+}
+
+#[tokio::test]
+async fn done_stops_a_process_that_landed_before_its_write() {
+    let (home, _guard) = home_with_mode();
+    let (_d, store) = store();
+    add_project(&store, pty_project(home.path(), Some(pty_session("s1")))).await;
+    let r = routes(store.clone());
+    let (before, landed) = (cat_pty(home.path()), cat_pty(home.path()));
+    let insert = |h: &vst_proc::pty::PtyHandle| {
+        r.live
+            .direct_ptys
+            .write()
+            .unwrap()
+            .insert("s1".into(), h.clone())
+    };
+    insert(&before);
+
+    // Another writer holds the project lock, so Done's write waits on it.
+    let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let writer_store = store.clone();
+    let writer = std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(writer_store.mutate_project("p1", move |p| {
+                locked_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+                Ok(p.clone())
+            }))
+            .unwrap();
+    });
+    locked_rx.recv().unwrap();
+
+    let (done, ()) = tokio::time::timeout(Duration::from_secs(30), async {
+        tokio::join!(r.done_session("s1"), async {
+            // The first release is past once it has killed `before`.
+            while before.is_running() {
+                tokio::task::yield_now().await;
+            }
+            insert(&landed);
+            release_tx.send(()).unwrap();
+        })
+    })
+    .await
+    .unwrap();
+    writer.join().unwrap();
+    done.unwrap();
+
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while landed.is_running() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the process that landed was not stopped");
+}
+
+#[tokio::test]
+async fn done_during_a_rich_chat_resume_stays_done() {
+    let (home, _guard) = home_with_mode();
+    let (_d, store) = store();
+    let mut s = json_session("s1", "p1");
+    s.lifecycle.state = LifecycleState::Done;
+    add_project(&store, pty_project(home.path(), Some(s))).await;
+    let r = routes(store.clone());
+    let mut rx = r.broadcaster.subscribe();
+
+    // Another writer holds the project lock and lands a newer Done, after the
+    // resume has read the row and before the resume can write it.
+    let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let writer_store = store.clone();
+    let writer = std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(writer_store.mutate_project("p1", move |p| {
+                locked_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+                p.direct_sessions[0].lifecycle.last_transition_at =
+                    "2026-02-02T00:00:00.000Z".into();
+                Ok(p.clone())
+            }))
+            .unwrap();
+    });
+    locked_rx.recv().unwrap();
+
+    // Single-threaded: once the resume holds the spawn lock it has run on to
+    // its wait on the project lock.
+    let (resumed, ()) = tokio::time::timeout(Duration::from_secs(30), async {
+        tokio::join!(r.resume_session("s1"), async {
+            while r.live.spawn_lock_users("s1") == 0 {
+                tokio::task::yield_now().await;
+            }
+            release_tx.send(()).unwrap();
+        })
+    })
+    .await
+    .unwrap();
+    writer.join().unwrap();
+
+    assert!(matches!(resumed, Err(ResumeError::NotRunning(_))));
+    let project = store.get_project("p1").await.unwrap();
+    assert_eq!(
+        persisted(&project, "s1").lifecycle.state,
+        LifecycleState::Done
+    );
+    assert!(drain(&mut rx).is_empty());
 }

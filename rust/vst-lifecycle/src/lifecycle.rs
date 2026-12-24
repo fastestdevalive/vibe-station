@@ -134,6 +134,92 @@ fn activity_worth_recording(hash_changed: bool, new_state: Option<LifecycleState
     hash_changed || new_state == Some(LifecycleState::Working)
 }
 
+const TMUX_TURN_ENDED_MIN_ACTIVE_MS: u64 = 3_000;
+
+/// Parse an RFC3339 timestamp (`YYYY-MM-DDTHH:MM:SS[.frac](Z|+HH:MM|-HH:MM)`)
+/// into Unix epoch milliseconds. Returns `None` on parse error or pre-1970.
+fn parse_rfc3339_ms(s: &str) -> Option<u64> {
+    let (date, rest) = s.split_once(['T', 't'])?;
+    let mut dp = date.split('-');
+    let year: i64 = dp.next()?.parse().ok()?;
+    let month: u32 = dp.next()?.parse().ok()?;
+    let day: u32 = dp.next()?.parse().ok()?;
+    if dp.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+
+    let (time_part, offset_secs): (&str, i64) = if let Some(t) = rest.strip_suffix(['Z', 'z']) {
+        (t, 0)
+    } else if let Some(idx) = rest.rfind(['+', '-']) {
+        let (t, off) = rest.split_at(idx);
+        let sign: i64 = if off.starts_with('+') { 1 } else { -1 };
+        let (oh, om) = off[1..].split_once(':')?;
+        let oh: i64 = oh.parse().ok()?;
+        let om: i64 = om.parse().ok()?;
+        if !(0..=23).contains(&oh) || !(0..=59).contains(&om) {
+            return None;
+        }
+        (t, sign * (oh * 3600 + om * 60))
+    } else {
+        return None;
+    };
+
+    let (hms, frac_ms) = match time_part.split_once('.') {
+        Some((hms, frac)) => {
+            if frac.is_empty() || !frac.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            let mut digits = [b'0'; 3];
+            for (i, b) in frac.bytes().take(3).enumerate() {
+                digits[i] = b;
+            }
+            let ms: u64 = std::str::from_utf8(&digits).ok()?.parse().ok()?;
+            (hms, ms)
+        }
+        None => (time_part, 0),
+    };
+
+    let mut tp = hms.split(':');
+    let hour: i64 = tp.next()?.parse().ok()?;
+    let min: i64 = tp.next()?.parse().ok()?;
+    let sec: i64 = tp.next()?.parse().ok()?;
+    if tp.next().is_some()
+        || !(0..=23).contains(&hour)
+        || !(0..=59).contains(&min)
+        || !(0..=60).contains(&sec)
+    {
+        return None;
+    }
+
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let m = month as i64;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + (day as i64) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    let total_secs = days * 86_400 + hour * 3600 + min * 60 + sec - offset_secs;
+    if total_secs < 0 {
+        return None;
+    }
+    Some((total_secs as u64) * 1000 + frac_ms)
+}
+
+fn should_stamp_tmux_turn_ended(
+    prev_state: LifecycleState,
+    new_state: Option<LifecycleState>,
+    stable_since_ms: u64,
+    last_transition_at: &str,
+) -> bool {
+    if prev_state != LifecycleState::Working || new_state != Some(LifecycleState::WaitingForHuman) {
+        return false;
+    }
+    let Some(transition_ms) = parse_rfc3339_ms(last_transition_at) else {
+        return false;
+    };
+    stable_since_ms.saturating_sub(transition_ms) >= TMUX_TURN_ENDED_MIN_ACTIVE_MS
+}
+
 /// Plain terminals have no idle/waiting state. The only transition is the
 /// one-shot repair of a value an older daemon left behind.
 fn terminal_next_state(current: LifecycleState) -> Option<LifecycleState> {
@@ -154,6 +240,7 @@ async fn set_lifecycle_state(
     store: &StoreHandle,
     broadcaster: &Broadcaster,
 ) {
+    let _ = project_id;
     if session.lifecycle.state == new_state && session.lifecycle.reason == reason {
         return;
     }
@@ -162,9 +249,20 @@ async fn set_lifecycle_state(
         reason: reason.clone(),
         last_transition_at: now_iso(),
     };
-    let _ = store
-        .update_session_lifecycle(project_id, &session.id, lifecycle)
-        .await;
+    // `session` is the tick's snapshot: write only if the row still matches it.
+    let applied = store
+        .update_session_lifecycle_if(
+            &session.home,
+            &session.id,
+            session.lifecycle.state,
+            &session.lifecycle.last_transition_at,
+            lifecycle,
+        )
+        .await
+        .unwrap_or(false);
+    if !applied {
+        return;
+    }
     broadcaster.send(ServerEvent::SessionState {
         session_id: session.id.clone(),
         state: new_state,
@@ -180,7 +278,7 @@ async fn set_lifecycle_state(
 /// (e.g. a Resume re-created the session), nothing is written or broadcast.
 /// Returns whether the transition was applied.
 pub async fn mark_session_exited(
-    project_id: &str,
+    _project_id: &str,
     session: &SessionRecord,
     store: &StoreHandle,
     broadcaster: &Broadcaster,
@@ -201,7 +299,7 @@ pub async fn mark_session_exited(
     if conditional {
         let applied = store
             .update_session_lifecycle_if(
-                project_id,
+                &session.home,
                 &session.id,
                 session.lifecycle.state,
                 &session.lifecycle.last_transition_at,
@@ -214,7 +312,7 @@ pub async fn mark_session_exited(
         }
     } else {
         let _ = store
-            .update_session_lifecycle(project_id, &session.id, lifecycle)
+            .update_session_lifecycle(&session.home, &session.id, lifecycle)
             .await;
     }
     broadcaster.send(ServerEvent::SessionState {
@@ -277,7 +375,7 @@ impl LifecyclePollerHandle {
     ///
     /// The sweeper is the requester; this module remains the sole writer of a
     /// tmux agent's lifecycle (`set_lifecycle_state` stays private).
-    pub async fn demote_stale(&self, project_id: &str, session: &SessionRecord) -> bool {
+    pub async fn demote_stale(&self, _project_id: &str, session: &SessionRecord) -> bool {
         if session.r#type != SessionType::Agent
             || session.lifecycle.state != LifecycleState::WaitingForHuman
         {
@@ -291,7 +389,7 @@ impl LifecyclePollerHandle {
         let applied = match self
             .store
             .update_session_lifecycle_if(
-                project_id,
+                &session.home,
                 &session.id,
                 LifecycleState::WaitingForHuman,
                 &session.lifecycle.last_transition_at,
@@ -398,193 +496,199 @@ impl LifecyclePollerHandle {
         };
 
         let projects = self.store.get_all_projects().await;
+        let vibes = self.store.get_all_vibes().await;
         let now = now_ms();
 
-        for project in &projects {
-            let all_sessions: Vec<(Option<&str>, &SessionRecord)> = project
-                .worktrees
-                .iter()
-                .flat_map(|wt| wt.sessions.iter().map(move |s| (Some(wt.id.as_str()), s)))
-                .chain(project.direct_sessions.iter().map(|s| (None, s)))
-                .collect();
+        let all_sessions: Vec<(Option<&str>, &SessionRecord)> = projects
+            .iter()
+            .flat_map(|project| {
+                project
+                    .worktrees
+                    .iter()
+                    .flat_map(|wt| wt.sessions.iter().map(move |s| (Some(wt.id.as_str()), s)))
+                    .chain(project.direct_sessions.iter().map(|s| (None, s)))
+            })
+            .chain(vibes.iter().flat_map(|v| v.chats.iter().map(|s| (None, s))))
+            .collect();
 
-            for (worktree_id, session) in all_sessions {
-                if polls_tmux_pane(session)
-                    && panes.get(&session.tmux_name).is_some_and(|i| i.dead)
-                    && self.handle_dead_pane(&project.id, session).await
+        for (worktree_id, session) in all_sessions {
+            let home_id = session.home.id();
+            if polls_tmux_pane(session)
+                && panes.get(&session.tmux_name).is_some_and(|i| i.dead)
+                && self.handle_dead_pane(home_id, session).await
+            {
+                continue;
+            }
+
+            if should_skip(session) {
+                continue;
+            }
+
+            if !panes.contains_key(&session.tmux_name) {
                 {
-                    continue;
-                }
-
-                if should_skip(session) {
-                    continue;
-                }
-
-                if !panes.contains_key(&session.tmux_name) {
-                    {
-                        let mut map = self.tracks.lock().expect("poisoned");
-                        map.0.remove(&session.tmux_name);
-                    }
-                    mark_session_exited(
-                        &project.id,
-                        session,
-                        &self.store,
-                        &self.broadcaster,
-                        None,
-                        false,
-                    )
-                    .await;
-                    if let Some(sink) = &self.activity {
-                        sink.forget(&session.id);
-                    }
-                    continue;
-                }
-
-                // Liveness is all a plain terminal gets (checked above): no pane
-                // capture and no idle tracking.
-                if session.r#type == SessionType::Terminal {
-                    if let Some(state) = terminal_next_state(session.lifecycle.state) {
-                        set_lifecycle_state(
-                            &project.id,
-                            session,
-                            state,
-                            None,
-                            &self.store,
-                            &self.broadcaster,
-                        )
-                        .await;
-                    }
-                    continue;
-                }
-
-                let is_ask = if session.r#type == SessionType::Agent {
-                    let resolved = vst_agents::permissions::resolve_for_session(
-                        &self.store,
-                        &session.id,
-                        worktree_id,
-                    )
-                    .await
-                    .ok();
-                    let launched = self
-                        .store
-                        .get_launched_permission_level(&session.id)
-                        .await
-                        .ok()
-                        .flatten();
-                    resolved.is_some_and(|r| r.level == vst_types::PermissionLevel::Ask)
-                        || launched == Some(vst_types::PermissionLevel::Ask)
-                } else {
-                    false
-                };
-
-                let (captured, cursor_pos) = if is_ask {
-                    let tmux2 = tmux.clone();
-                    let name = vst_proc::tmux::exact_pane(&session.tmux_name);
-                    tokio::task::spawn_blocking(move || {
-                        let text = tmux2.capture_screen(&name).unwrap_or_default();
-                        let cursor = tmux2.pane_cursor(&name).unwrap_or((0, 0));
-                        (text, Some(cursor))
-                    })
-                    .await
-                    .unwrap_or_default()
-                } else {
-                    let tmux2 = tmux.clone();
-                    let name = vst_proc::tmux::exact_pane(&session.tmux_name);
-                    let text = tokio::task::spawn_blocking(move || {
-                        tmux2
-                            .capture_pane(
-                                &name,
-                                &CapturePaneOptions {
-                                    escape: false,
-                                    lines: Some(CAPTURE_LINES),
-                                },
-                            )
-                            .unwrap_or_default()
-                    })
-                    .await
-                    .unwrap_or_default();
-                    (text, None)
-                };
-
-                let new_hash = sha1_of(&captured);
-
-                let (mut new_state, hash_changed) = {
                     let mut map = self.tracks.lock().expect("poisoned");
-                    let track =
-                        map.0
-                            .entry(session.tmux_name.clone())
-                            .or_insert_with(|| IdleTrack {
-                                hash: new_hash,
-                                stable_since_ms: now,
-                                ever_worked: true,
-                            });
-
-                    let hash_changed = track.hash != new_hash;
-                    if hash_changed {
-                        track.hash = new_hash;
-                        track.stable_since_ms = now;
-                    }
-                    (
-                        agent_next_state(
-                            session.lifecycle.state,
-                            hash_changed,
-                            now.saturating_sub(track.stable_since_ms),
-                        ),
-                        hash_changed,
-                    )
-                };
-
-                let mut reason: Option<String> = None;
-                if is_ask {
-                    let readiness = if let (Some(mode_id), Some((cursor_x, cursor_y))) =
-                        (session.mode_id.as_deref(), cursor_pos)
-                    {
-                        if let Some(plugin) =
-                            vst_agents::permissions::resolve_plugin_for_mode_id(mode_id).await
-                        {
-                            Some(plugin.terminal_readiness(&vst_types::PaneSnapshot {
-                                text: captured,
-                                cursor_x,
-                                cursor_y,
-                            }))
-                        } else {
-                            None
-                        }
-                    } else {
-                        None
-                    };
-                    if readiness == Some(vst_types::TerminalReadiness::AwaitingApproval) {
-                        new_state = Some(LifecycleState::WaitingForHuman);
-                        reason = Some(vst_agents::json_agent_chat::APPROVAL_REASON.to_string());
-                    } else if session.lifecycle.state == LifecycleState::WaitingForHuman
-                        && session.lifecycle.reason.as_deref()
-                            == Some(vst_agents::json_agent_chat::APPROVAL_REASON)
-                        && new_state.is_none()
-                    {
-                        new_state = Some(LifecycleState::WaitingForHuman);
-                    }
+                    map.0.remove(&session.tmux_name);
                 }
-
+                mark_session_exited(home_id, session, &self.store, &self.broadcaster, None, true)
+                    .await;
                 if let Some(sink) = &self.activity {
-                    // Only real output change or a transition INTO Working counts
-                    // as activity; e.g. a post-restart working->idle must not
-                    // stamp "now".
-                    if activity_worth_recording(hash_changed, new_state) {
-                        sink.record(&project.id, &session.id);
-                    }
+                    sink.forget(&session.id);
                 }
+                continue;
+            }
 
-                if let Some(state) = new_state {
+            // Liveness is all a plain terminal gets (checked above): no pane
+            // capture and no idle tracking.
+            if session.r#type == SessionType::Terminal {
+                if let Some(state) = terminal_next_state(session.lifecycle.state) {
                     set_lifecycle_state(
-                        &project.id,
+                        home_id,
                         session,
                         state,
-                        reason,
+                        None,
                         &self.store,
                         &self.broadcaster,
                     )
                     .await;
                 }
+                continue;
+            }
+
+            let permission_base_id: Option<String> = session.home.permission_base_id(worktree_id);
+            let is_ask = if session.r#type == SessionType::Agent {
+                let resolved = vst_agents::permissions::resolve_for_session(
+                    &self.store,
+                    &session.id,
+                    permission_base_id.as_deref(),
+                )
+                .await
+                .ok();
+                let launched = self
+                    .store
+                    .get_launched_permission_level(&session.id)
+                    .await
+                    .ok()
+                    .flatten();
+                resolved.is_some_and(|r| r.level == vst_types::PermissionLevel::Ask)
+                    || launched == Some(vst_types::PermissionLevel::Ask)
+            } else {
+                false
+            };
+
+            let (captured, cursor_pos) = if is_ask {
+                let tmux2 = tmux.clone();
+                let name = vst_proc::tmux::exact_pane(&session.tmux_name);
+                tokio::task::spawn_blocking(move || {
+                    let text = tmux2.capture_screen(&name).unwrap_or_default();
+                    let cursor = tmux2.pane_cursor(&name).unwrap_or((0, 0));
+                    (text, Some(cursor))
+                })
+                .await
+                .unwrap_or_default()
+            } else {
+                let tmux2 = tmux.clone();
+                let name = vst_proc::tmux::exact_pane(&session.tmux_name);
+                let text = tokio::task::spawn_blocking(move || {
+                    tmux2
+                        .capture_pane(
+                            &name,
+                            &CapturePaneOptions {
+                                escape: false,
+                                lines: Some(CAPTURE_LINES),
+                            },
+                        )
+                        .unwrap_or_default()
+                })
+                .await
+                .unwrap_or_default();
+                (text, None)
+            };
+
+            let new_hash = sha1_of(&captured);
+
+            let (mut new_state, hash_changed, stable_since_ms) = {
+                let mut map = self.tracks.lock().expect("poisoned");
+                let track = map
+                    .0
+                    .entry(session.tmux_name.clone())
+                    .or_insert_with(|| IdleTrack {
+                        hash: new_hash,
+                        stable_since_ms: now,
+                        ever_worked: true,
+                    });
+
+                let hash_changed = track.hash != new_hash;
+                if hash_changed {
+                    track.hash = new_hash;
+                    track.stable_since_ms = now;
+                }
+                (
+                    agent_next_state(
+                        session.lifecycle.state,
+                        hash_changed,
+                        now.saturating_sub(track.stable_since_ms),
+                    ),
+                    hash_changed,
+                    track.stable_since_ms,
+                )
+            };
+
+            let mut reason: Option<String> = None;
+            if is_ask {
+                let readiness = if let Some((cursor_x, cursor_y)) = cursor_pos {
+                    if let Some(plugin) =
+                        vst_agents::permissions::resolve_plugin_for_session(session).await
+                    {
+                        Some(plugin.terminal_readiness(&vst_types::PaneSnapshot {
+                            text: captured,
+                            cursor_x,
+                            cursor_y,
+                        }))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                if readiness == Some(vst_types::TerminalReadiness::AwaitingApproval) {
+                    new_state = Some(LifecycleState::WaitingForHuman);
+                    reason = Some(vst_agents::json_agent_chat::APPROVAL_REASON.to_string());
+                } else if session.lifecycle.state == LifecycleState::WaitingForHuman
+                    && session.lifecycle.reason.as_deref()
+                        == Some(vst_agents::json_agent_chat::APPROVAL_REASON)
+                    && new_state.is_none()
+                {
+                    new_state = Some(LifecycleState::WaitingForHuman);
+                }
+            }
+
+            if let Some(sink) = &self.activity {
+                // Only real output change or a transition INTO Working counts
+                // as activity; e.g. a post-restart working->idle must not
+                // stamp "now".
+                if activity_worth_recording(hash_changed, new_state) {
+                    sink.record(&session.home, &session.id);
+                }
+                if should_stamp_tmux_turn_ended(
+                    session.lifecycle.state,
+                    new_state,
+                    stable_since_ms,
+                    &session.lifecycle.last_transition_at,
+                ) {
+                    sink.turn_ended(&session.home, &session.id);
+                }
+            }
+
+            if let Some(state) = new_state {
+                set_lifecycle_state(
+                    session.home.id(),
+                    session,
+                    state,
+                    reason,
+                    &self.store,
+                    &self.broadcaster,
+                )
+                .await;
             }
         }
     }
@@ -614,7 +718,7 @@ mod should_skip_tests {
         SessionRecord {
             id: "proj-1-t-11112222".into(),
             worktree_id: None,
-            project_id: "proj-1".into(),
+            home: vst_types::HomeId::Project("proj-1".into()),
             is_main: false,
             sort_order: 0.0,
             r#type: SessionType::Terminal,
@@ -648,6 +752,10 @@ mod should_skip_tests {
             last_activity_at: None,
             last_line: None,
             last_tool: None,
+            dir: String::new(),
+            cli: None,
+            last_turn_ended_at: None,
+            last_viewed_at: None,
         }
     }
 
@@ -773,7 +881,7 @@ mod dead_pane_tests {
         SessionRecord {
             id: "s1".into(),
             worktree_id: None,
-            project_id: "p".into(),
+            home: vst_types::HomeId::Project("p".into()),
             is_main: false,
             sort_order: 0.0,
             r#type: SessionType::Agent,
@@ -807,6 +915,10 @@ mod dead_pane_tests {
             last_activity_at: None,
             last_line: None,
             last_tool: None,
+            dir: String::new(),
+            cli: None,
+            last_turn_ended_at: None,
+            last_viewed_at: None,
         }
     }
 
@@ -855,6 +967,9 @@ mod dead_pane_tests {
                 next_worktree_num: None,
                 lsp_enabled: None,
                 open_files: vec![],
+                icon: None,
+                icon_placeholder: None,
+                pinned_at: None,
             })
             .await
             .unwrap();
@@ -939,5 +1054,46 @@ mod dead_pane_tests {
         let lc = f.store.find_session("s1").await.unwrap().1.lifecycle;
         assert_eq!(lc.state, LifecycleState::Exited);
         assert_eq!(lc.reason, None);
+    }
+}
+
+#[cfg(test)]
+mod tmux_turn_ended_tests {
+    use super::should_stamp_tmux_turn_ended;
+    use vst_types::domain::LifecycleState;
+
+    #[test]
+    fn flap_under_3s_is_ignored_and_ge_3s_stamps() {
+        let t0_str = "2026-10-21T10:00:00.000Z";
+        let t0 = super::parse_rfc3339_ms(t0_str).unwrap();
+
+        // Flap: hash changed 2999 ms after transition -> ignored.
+        assert!(!should_stamp_tmux_turn_ended(
+            LifecycleState::Working,
+            Some(LifecycleState::WaitingForHuman),
+            t0 + 2999,
+            t0_str,
+        ));
+        // Real turn: hash changed 3000 ms after transition -> stamps.
+        assert!(should_stamp_tmux_turn_ended(
+            LifecycleState::Working,
+            Some(LifecycleState::WaitingForHuman),
+            t0 + 3000,
+            t0_str,
+        ));
+        // Parse error on last_transition_at -> skipped.
+        assert!(!should_stamp_tmux_turn_ended(
+            LifecycleState::Working,
+            Some(LifecycleState::WaitingForHuman),
+            t0 + 10_000,
+            "bad-ts",
+        ));
+        // Non Working -> WaitingForHuman -> skipped.
+        assert!(!should_stamp_tmux_turn_ended(
+            LifecycleState::Idle,
+            Some(LifecycleState::WaitingForHuman),
+            t0 + 10_000,
+            t0_str,
+        ));
     }
 }

@@ -39,10 +39,11 @@ use crate::acp_connection::AcpLaunchSpec;
 use crate::acp_run_turn::{run_turn_acp, RunTurnAcpParams};
 use crate::claude::format_skill_directive;
 use crate::context::{
-    opencode_config_path_for as ctx_opencode_config_path_for, resolved_context_of,
+    opencode_config_path_for as ctx_opencode_config_path_for,
     system_prompt_path_for as ctx_system_prompt_path_for,
 };
 use crate::opencode_config::{write_opencode_config, write_opencode_config_blocking};
+use crate::opencode_import::{chat_exists, find_launch_chat, open_store, LaunchChat};
 use crate::paths::Paths;
 use crate::plugin::{
     base_event, AgentPlugin, AsyncResult, CaptureArgs, ComposePromptInput, ComposePromptResult,
@@ -232,39 +233,51 @@ pub fn parse_opencode_stream_line(
 
 /// The `vst-recorder.ts` opencode plugin file content.
 ///
-/// Registers via the generic `event` hook, not a top-level `"session.created"`
-/// hook key — opencode 1.18.x never invokes that top-level key at all; only
-/// `event` fires, delivering `{ type: "session.created", properties: { info: { id } } }`.
-/// Verified live against opencode 1.18.32 (a probe plugin logging both hook
-/// shapes: `event` fired after the first message, the top-level hook never
-/// did). See .vibekit/reports/2026-09-22-opencode-toggle-empty-then-syncs.md (B5/A1).
-const VST_RECORDER: &str = r#"import type { Plugin } from "@opencode-ai/plugin";
-import { writeFileSync, mkdirSync, existsSync } from "node:fs";
+/// One default export serves both majors. v2 calls `setup` and rejects a
+/// module without a `default` export (`PluginModule.LoadError`); verified on
+/// v2.1.2, where `ctx.event.subscribe()` yields `session.created` with
+/// `data.sessionID` (and `data.parentID` on subagents). 1.x calls `server` and
+/// rejects a default export that has an `id` but no `server`; its
+/// `session.created` arrives through the generic `event` hook.
+const VST_RECORDER: &str = r#"import { writeFileSync, mkdirSync, existsSync } from "node:fs";
 import { join } from "node:path";
 
-export const VstRecorder: Plugin = async ({ directory }) => ({
-  event: async ({ event }) => {
-    if (event.type !== "session.created") return;
-    // Subagent sessions fire this same event with a parentID set — skip
-    // them, only the root session's id should ever be recorded. Without
-    // this, a subagent spawned later in the conversation would overwrite
-    // the token file with ITS session id, and a reader (capture_chat_id)
-    // would then bind the whole session to the wrong native conversation.
-    if (event.properties?.info?.parentID) return;
-    const token = process.env.VST_SPAWN_TOKEN;
-    if (!token) return;
-    const sessionId = event.properties?.info?.id;
-    if (!sessionId) return;
-    const dir = join(directory, ".vibe-station", "agent-chat-ids");
-    mkdirSync(dir, { recursive: true });
-    const tokenPath = join(dir, token);
-    // Write-once: only the FIRST session.created for this token wins.
-    // capture_chat_id deletes the file after a successful read, so a
-    // pre-existing file here means a read is still pending, not stale.
-    if (existsSync(tokenPath)) return;
-    writeFileSync(tokenPath, sessionId);
+function record(sessionId, parentID, directory) {
+  const token = process.env.VST_SPAWN_TOKEN;
+  // Subagent sessions fire session.created too, with a parentID: only the
+  // root session's id may be recorded.
+  if (!token || !sessionId || parentID) return;
+  const root = process.env.VST_SCOPE_ROOT || directory;
+  const dir = join(root, ".vibe-station", "agent-chat-ids");
+  mkdirSync(dir, { recursive: true });
+  const tokenPath = join(dir, token);
+  // Write-once: the FIRST session.created for this token wins.
+  // capture_chat_id deletes the file after reading it.
+  if (!existsSync(tokenPath)) writeFileSync(tokenPath, sessionId);
+}
+
+export default {
+  id: "vst-recorder",
+  // opencode v2
+  setup: async (ctx) => {
+    const listen = async () => {
+      for await (const event of ctx.event.subscribe()) {
+        if (event.type !== "session.created") continue;
+        record(event.data?.sessionID, event.data?.parentID, ctx.location.directory);
+      }
+    };
+    // Not awaited: setup must return for the server to start.
+    void listen().catch(() => {});
   },
-});
+  // opencode 1.x
+  server: async ({ directory }) => ({
+    event: async ({ event }) => {
+      if (event.type !== "session.created") return;
+      const info = event.properties?.info;
+      record(info?.id, info?.parentID, directory);
+    },
+  }),
+};
 "#;
 
 /// The `/vst` custom slash-command template for `.opencode/commands/vst.md`.
@@ -436,9 +449,8 @@ impl AgentPlugin for OpencodePlugin {
         if let Some(task) = &input.task_prompt {
             parts.push(task.clone());
         }
-        parts.push(format!(
-            "<!-- {} -->",
-            crate::plugin::prompt_verification_needle(&input.session_id)
+        parts.push(crate::opencode_import::marker_comment(
+            &crate::plugin::prompt_verification_needle(&input.session_id),
         ));
         ComposePromptResult {
             post_launch_input: if parts.is_empty() {
@@ -573,44 +585,73 @@ impl AgentPlugin for OpencodePlugin {
         })
     }
 
+    /// The recorder plugin's token file (this launch's chat), else the chat in
+    /// opencode's store that carries this session's launch-prompt marker (chats
+    /// the plugin never saw). Polls, since a fresh launch writes both late.
     fn capture_chat_id(&self, args: CaptureArgs<'_>) -> AsyncResult<Option<String>> {
-        let token_file = PathBuf::from(args.cwd)
-            .join(".vibe-station")
-            .join("agent-chat-ids")
-            .join(&args.session.id);
+        let token_file = chat_id_token_file(args.scope_root, &args.session.id);
+        let session_id = args.session.id.clone();
+        let cwd = args.cwd.to_string();
+        let db_path =
+            crate::opencode_import::opencode_native_store_path(args.account_dir.as_deref());
         Box::pin(async move {
             let deadline = std::time::Instant::now() + std::time::Duration::from_millis(30_000);
+            let mut warned = false;
             loop {
-                match fs::read_to_string(&token_file).await {
-                    Ok(raw) => {
-                        let id = raw.trim().to_string();
-                        let _ = fs::remove_file(&token_file).await;
-                        if id.is_empty() {
-                            return None;
-                        }
-                        return Some(id);
+                if let Ok(raw) = fs::read_to_string(&token_file).await {
+                    let id = raw.trim().to_string();
+                    let _ = fs::remove_file(&token_file).await;
+                    if id.is_empty() {
+                        return None;
                     }
-                    Err(_) => {
-                        if std::time::Instant::now() >= deadline {
-                            return None;
-                        }
-                        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-                    }
+                    return Some(id);
                 }
+                match find_marked_chat(db_path.clone(), cwd.clone(), session_id.clone()).await {
+                    Some(LaunchChat::Found(id)) => return Some(id),
+                    Some(LaunchChat::Ambiguous(count)) if !warned => {
+                        warned = true;
+                        tracing::warn!(
+                            session_id,
+                            count,
+                            "opencode: several chats match this session, not choosing one"
+                        );
+                    }
+                    _ => {}
+                }
+                if std::time::Instant::now() >= deadline {
+                    return None;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
             }
         })
     }
 
+    /// With no stored id, the chat this session already has on disk is resumed
+    /// rather than left behind: a fresh launch would paste the marker into a
+    /// new chat, and the capture that follows would still find the old one.
     fn get_restore_command(&self, args: RestoreArgs<'_>) -> AsyncResult<Option<Vec<String>>> {
-        let id = args.session.agent_chat_id.clone();
+        let stored = args
+            .session
+            .agent_chat_id
+            .clone()
+            .filter(|id| !id.is_empty());
         let model = args.model.map(|m| m.to_string());
+        let token_file = chat_id_token_file(args.scope_root, &args.session.id);
+        let session_id = args.session.id.clone();
+        let cwd = args.cwd.to_string();
+        let db_path =
+            crate::opencode_import::opencode_native_store_path(args.account_dir.as_deref());
         Box::pin(async move {
-            match id {
-                Some(id) if !id.is_empty() => {
-                    Some(opencode_cli().restore_argv(model.as_deref(), &id))
-                }
-                _ => None,
-            }
+            let id = match stored {
+                Some(id) => Some(id),
+                None => tokio::task::spawn_blocking(move || {
+                    resumable_chat(&db_path, &token_file, &cwd, &session_id)
+                })
+                .await
+                .ok()
+                .flatten(),
+            };
+            id.map(|id| opencode_cli().restore_argv(model.as_deref(), &id))
         })
     }
 
@@ -745,7 +786,11 @@ impl AgentPlugin for OpencodePlugin {
         let params = RunTurnAcpParams {
             provider: NormalizedEventProvider::Opencode,
             build_spec: Box::new(|ctx| {
-                let resolved = resolved_context_of(ctx.project.clone(), ctx.worktree.clone());
+                let resolved = crate::context::resolved_context_of_home(
+                    ctx.home.clone(),
+                    ctx.worktree.clone(),
+                    &ctx.session.dir,
+                );
                 let config_path = ctx_opencode_config_path_for(&resolved, &ctx.session.id);
                 let mut env = BTreeMap::from([
                     ("OPENCODE_CONFIG".to_string(), config_path),
@@ -759,6 +804,10 @@ impl AgentPlugin for OpencodePlugin {
                     // sessions don't need live file-change events.
                     ("OPENCODE_DISABLE_FILEWATCHER".to_string(), "1".to_string()),
                     ("VST_SPAWN_TOKEN".to_string(), ctx.session.id.clone()),
+                    (
+                        "VST_SCOPE_ROOT".to_string(),
+                        ctx.scope_root.display().to_string(),
+                    ),
                 ]);
                 if ctx.permission == PermissionLevel::Ask {
                     // Highest-precedence inline override so a project-level
@@ -804,7 +853,11 @@ impl AgentPlugin for OpencodePlugin {
         tokio::spawn(async move {
             // Write the opencode config (best-effort — spawn proceeds without
             // instructions if this fails) BEFORE the connection is created.
-            let resolved = resolved_context_of(ctx.project.clone(), ctx.worktree.clone());
+            let resolved = crate::context::resolved_context_of_home(
+                ctx.home.clone(),
+                ctx.worktree.clone(),
+                &ctx.session.dir,
+            );
             let config_path = ctx_opencode_config_path_for(&resolved, &ctx.session.id);
             let prompt_file = ctx_system_prompt_path_for(&resolved, &ctx.session.id);
             if let Some(parent) = std::path::Path::new(&config_path).parent() {
@@ -898,23 +951,86 @@ fn left_column(line: &str) -> &str {
     text.split(GAP).next().unwrap_or("").trim_end()
 }
 
+/// Where the recorder plugin leaves the chat id of this session's launch.
+fn chat_id_token_file(scope_root: &str, session_id: &str) -> PathBuf {
+    PathBuf::from(scope_root)
+        .join(".vibe-station")
+        .join("agent-chat-ids")
+        .join(session_id)
+}
+
+/// [`find_launch_chat`] for a session's cwd. opencode records the resolved
+/// directory (symlinks followed), so both spellings are tried.
+fn marked_chat(db: &rusqlite::Connection, cwd: &str, session_id: &str) -> Option<LaunchChat> {
+    let real = std::fs::canonicalize(cwd)
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| cwd.to_string());
+    let needle = crate::plugin::prompt_verification_needle(session_id);
+    find_launch_chat(db, &needle, [cwd, &real]).ok()
+}
+
+/// [`marked_chat`] off the async runtime. `None` when the store can't be read.
+async fn find_marked_chat(db_path: String, cwd: String, session_id: String) -> Option<LaunchChat> {
+    tokio::task::spawn_blocking(move || marked_chat(&open_store(&db_path)?, &cwd, &session_id))
+        .await
+        .ok()
+        .flatten()
+}
+
+/// The chat a relaunch with no stored id must resume, picked the way
+/// `capture_chat_id` will pick it: an unread recorder token, else the marker.
+/// A token naming a chat that is gone is removed. While the store can't be
+/// read the token is trusted: the capture would read it either way, so the
+/// terminal must run that same chat.
+fn resumable_chat(
+    db_path: &str,
+    token_file: &std::path::Path,
+    cwd: &str,
+    session_id: &str,
+) -> Option<String> {
+    let db = open_store(db_path);
+    let token = std::fs::read_to_string(token_file)
+        .ok()
+        .map(|raw| raw.trim().to_string())
+        .filter(|id| !id.is_empty());
+    if let Some(id) = token {
+        let exists = match &db {
+            Some(db) => chat_exists(db, &id).unwrap_or(true),
+            // No store file at all: there is no chat to resume.
+            None => std::path::Path::new(db_path).exists(),
+        };
+        if exists {
+            return Some(id);
+        }
+        let _ = std::fs::remove_file(token_file);
+    }
+    let db = db?;
+    // One retry: a fresh launch here could leave the capture on the old chat.
+    match marked_chat(&db, cwd, session_id).or_else(|| marked_chat(&db, cwd, session_id))? {
+        LaunchChat::Found(id) => Some(id),
+        _ => None,
+    }
+}
+
 /// Budget for the `opencode models` probe (see `list_models`).
 const LIST_MODELS_BUDGET: std::time::Duration = std::time::Duration::from_secs(15);
 const LIST_MODELS_MAX_RUNS: usize = 8;
 const LIST_MODELS_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(250);
 
 fn opencode_config_path_for(paths: &Paths, cfg: &LaunchConfig) -> PathBuf {
-    match &cfg.ctx.worktree {
-        Some(wt) => paths.opencode_config_path(&cfg.ctx.project_id, &wt.id, &cfg.session.id),
-        None => paths.direct_opencode_config_path(&cfg.ctx.project_id, &cfg.session.id),
-    }
+    paths.home_opencode_config_path(
+        &cfg.ctx.home,
+        cfg.ctx.worktree.as_ref().map(|w| w.id.as_str()),
+        &cfg.session.id,
+    )
 }
 
 fn system_prompt_path_for(paths: &Paths, cfg: &LaunchConfig) -> PathBuf {
-    match &cfg.ctx.worktree {
-        Some(wt) => paths.system_prompt_path(&cfg.ctx.project_id, &wt.id, &cfg.session.id),
-        None => paths.direct_system_prompt_path(&cfg.ctx.project_id, &cfg.session.id),
-    }
+    paths.home_system_prompt_path(
+        &cfg.ctx.home,
+        cfg.ctx.worktree.as_ref().map(|w| w.id.as_str()),
+        &cfg.session.id,
+    )
 }
 
 /// Which top-level argv shape the installed `opencode` accepts.
@@ -1197,6 +1313,12 @@ fn run_opencode_help(program: &std::path::Path, timeout: Duration) -> Option<Str
 
 /// Ensure a gitignore entry is present (best-effort, mirrors `ensureGitignoreEntry`).
 async fn ensure_gitignore_entry(gitignore_path: PathBuf, entry: &str) {
+    let Some(root) = gitignore_path.parent() else {
+        return;
+    };
+    if !root.join(".git").exists() {
+        return;
+    }
     let content = fs::read_to_string(&gitignore_path)
         .await
         .unwrap_or_default();
@@ -1230,26 +1352,14 @@ mod tests {
         assert_eq!(plugin.default_mode_icon(None), "opencode");
     }
 
-    /// Regression guard for
-    /// .vibekit/reports/2026-09-22-opencode-toggle-empty-then-syncs.md (B5):
-    /// the recorder plugin MUST register via the generic `event` hook, not a
-    /// top-level `"session.created"` key — opencode 1.18.x never invokes the
-    /// latter at all (verified live), so the chat-id token file would
-    /// silently never get written.
+    /// opencode v2 rejects a plugin without a `default { id, setup }` export,
+    /// and the chat id is then silently never recorded.
     #[test]
-    fn vst_recorder_uses_event_hook_not_top_level_session_created() {
-        assert!(
-            VST_RECORDER.contains("event: async"),
-            "recorder must register via the generic `event` hook"
-        );
-        assert!(
-            VST_RECORDER.contains(r#"event.type !== "session.created""#),
-            "recorder must branch on event.type, not a top-level hook key"
-        );
-        assert!(
-            !VST_RECORDER.contains(r#""session.created": async"#),
-            "must not use the dead top-level `\"session.created\"` hook key"
-        );
+    fn vst_recorder_has_the_v2_plugin_shape() {
+        assert!(VST_RECORDER.contains("export default {"));
+        assert!(VST_RECORDER.contains(r#"id: "vst-recorder""#));
+        assert!(VST_RECORDER.contains("setup: async"));
+        assert!(VST_RECORDER.contains("server: async"));
     }
 
     #[test]

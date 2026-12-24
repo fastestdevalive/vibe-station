@@ -55,6 +55,7 @@ fn test_env() -> (tempfile::TempDir, StoreHandle, Broadcaster, ProjectRoutes) {
         json_registry,
         tmux,
         4000,
+        Default::default(),
     )
     .with_paths(paths);
     (dir, store, broadcaster, routes)
@@ -155,6 +156,9 @@ async fn test_pure_helpers() {
         next_worktree_num: Some(1),
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     };
     let serialized = serialize_project(&rec);
     assert_eq!(serialized.id, "p-rec");
@@ -181,6 +185,9 @@ async fn test_list_projects_order() {
         next_worktree_num: Some(1),
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     };
     let p2 = ProjectRecord {
         id: "proj-a".into(),
@@ -196,6 +203,9 @@ async fn test_list_projects_order() {
         next_worktree_num: Some(1),
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     };
     let p3 = ProjectRecord {
         id: "proj-c".into(),
@@ -211,6 +221,9 @@ async fn test_list_projects_order() {
         next_worktree_num: Some(1),
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     };
 
     store.add_project(p1).await.unwrap();
@@ -253,6 +266,9 @@ async fn test_list_project_branches() {
         next_worktree_num: Some(1),
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     };
     store.add_project(p_non_git).await.unwrap();
 
@@ -279,6 +295,9 @@ async fn test_list_project_branches() {
         next_worktree_num: Some(1),
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     };
     store.add_project(p_git).await.unwrap();
 
@@ -313,6 +332,9 @@ async fn test_git_init_initializes_and_persists() {
         next_worktree_num: Some(1),
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     };
     store.add_project(p).await.unwrap();
 
@@ -372,6 +394,7 @@ async fn test_git_init_makes_project_usable_for_worktree_creation() {
         json_registry.clone(),
         tmux.clone(),
         4000,
+        Default::default(),
     )
     .with_paths(project_paths);
 
@@ -391,6 +414,9 @@ async fn test_git_init_makes_project_usable_for_worktree_creation() {
         next_worktree_num: Some(1),
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     };
     store.add_project(p).await.unwrap();
 
@@ -405,13 +431,17 @@ async fn test_git_init_makes_project_usable_for_worktree_creation() {
         tmux,
         4000,
         Arc::new(vst_scm::Multi::with_providers(Vec::new())),
+        Default::default(),
     );
     wt_routes.paths = Paths::with_home(dir.path().join(".vst-wt"));
 
     let created = wt_routes
         .create_worktree(CreateWorktreeBody {
             project_id: "recovered".into(),
-            mode_id: "test-mode".into(),
+            mode_id: Some("test-mode".into()),
+            cli: None,
+            dir: None,
+            model: None,
             branch: Some("feat/recovered".into()),
             base_branch: Some("main".into()),
             prompt: None,
@@ -422,6 +452,7 @@ async fn test_git_init_makes_project_usable_for_worktree_creation() {
             skip_auto_turn: Some(true),
             account_id: None,
             permission_choice: None,
+            space_id: None,
         })
         .await
         .expect("worktree creation should succeed against a git-init-recovered project");
@@ -768,7 +799,7 @@ async fn test_create_new_project_with_start_agent_direct() {
     assert!(result.worktree.is_none());
     let sess = result.session.expect("expected direct session");
     assert!(sess.worktree_id.is_none());
-    assert_eq!(sess.project_id, "app-direct");
+    assert_eq!(sess.project_id.as_deref(), Some("app-direct"));
 
     let persisted = store.get_project("app-direct").await.unwrap();
     assert_eq!(persisted.direct_sessions.len(), 1);
@@ -855,19 +886,34 @@ async fn test_patch_project_hidden() {
         next_worktree_num: Some(1),
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     };
     store.add_project(p).await.unwrap();
 
     // 404 on missing
     let err = routes
-        .patch_project("missing", PatchProjectBody { hidden: true })
+        .patch_project(
+            "missing",
+            PatchProjectBody {
+                hidden: Some(true),
+                ..Default::default()
+            },
+        )
         .await
         .unwrap_err();
     assert!(matches!(err, ProjectRouteError::NotFound(_)));
 
     // Toggle hidden = true
     let res = routes
-        .patch_project("patch-proj", PatchProjectBody { hidden: true })
+        .patch_project(
+            "patch-proj",
+            PatchProjectBody {
+                hidden: Some(true),
+                ..Default::default()
+            },
+        )
         .await
         .unwrap();
     assert!(res.ok);
@@ -888,7 +934,13 @@ async fn test_patch_project_hidden() {
 
     // Idempotent fast-path: toggle hidden = true again (no broadcast)
     let res2 = routes
-        .patch_project("patch-proj", PatchProjectBody { hidden: true })
+        .patch_project(
+            "patch-proj",
+            PatchProjectBody {
+                hidden: Some(true),
+                ..Default::default()
+            },
+        )
         .await
         .unwrap();
     assert!(res2.ok);
@@ -918,6 +970,9 @@ async fn test_patch_project_lsp_enabled() {
         next_worktree_num: Some(1),
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     };
     store.add_project(p).await.unwrap();
 
@@ -1031,6 +1086,9 @@ async fn test_delete_project() {
         next_worktree_num: Some(1),
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     };
     store.add_project(p).await.unwrap();
 
@@ -1096,6 +1154,9 @@ async fn test_tree_file_list_and_get_file() {
         next_worktree_num: Some(1),
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     };
     store.add_project(p).await.unwrap();
 
@@ -1164,6 +1225,9 @@ async fn test_get_file_video_in_root_too_large_and_out_of_root() {
             next_worktree_num: Some(1),
             lsp_enabled: None,
             open_files: vec![],
+            icon: None,
+            icon_placeholder: None,
+            pinned_at: None,
         })
         .await
         .unwrap();
@@ -1207,6 +1271,9 @@ async fn register_git_project(store: &StoreHandle, id: &str, proj_dir: &Path) {
         next_worktree_num: Some(1),
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     };
     store.add_project(p).await.unwrap();
 }
@@ -1664,6 +1731,9 @@ async fn test_non_git_project_short_circuit() {
         next_worktree_num: Some(1),
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     };
     store.add_project(p).await.unwrap();
 
@@ -1840,6 +1910,9 @@ async fn test_project_search_integration() {
         next_worktree_num: Some(1),
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     };
     store.add_project(project).await.unwrap();
 
@@ -2012,6 +2085,9 @@ async fn test_project_file_search_missing_dir_404() {
         next_worktree_num: Some(1),
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     };
     store.add_project(project).await.unwrap();
     let err = routes.file_search("p1", "main", None).await.unwrap_err();
@@ -2040,6 +2116,9 @@ async fn test_project_file_search() {
         next_worktree_num: Some(1),
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     };
     store.add_project(project).await.unwrap();
 
@@ -2063,6 +2142,7 @@ fn pofb(path: &str, replaces: Option<&str>, all: bool) -> OpenFilesBody {
         path: path.into(),
         replaces: replaces.map(String::from),
         all,
+        client_id: None,
     }
 }
 
@@ -2080,12 +2160,17 @@ async fn test_project_open_files_swap_and_clear_all() {
             .unwrap();
     }
     let mut rx = b.subscribe();
-    let res = routes
-        .open_file_durable("of-proj", pofb("d", Some("b"), false))
-        .await
-        .unwrap();
+    let from_ui = OpenFilesBody {
+        client_id: Some("window-1".into()),
+        ..pofb("d", Some("b"), false)
+    };
+    let res = routes.open_file_durable("of-proj", from_ui).await.unwrap();
     assert_eq!(res.paths, vec!["a", "d", "c"]);
-    assert_one_open_files_changed(&mut rx, "of-proj", &["a", "d", "c"]);
+    // The origin reaches the event, so windows can tell a UI change from a CLI one.
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(ServerEvent::OpenFilesChanged { client_id: Some(id), .. }) if id == "window-1"
+    ));
     let res = routes
         .open_file_durable("of-proj", pofb("a", Some("c"), false))
         .await
@@ -2180,6 +2265,9 @@ async fn test_project_resolve_link() {
         next_worktree_num: Some(1),
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     };
     store.add_project(project).await.unwrap();
 

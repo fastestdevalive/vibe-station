@@ -3155,6 +3155,7 @@ dependencies = [
  "vst-store",
  "vst-tasks",
  "vst-types",
+ "vst-vibes",
 ]
 
 [[package]]
@@ -3238,6 +3239,7 @@ dependencies = [
  "vst-harness-limits",
  "vst-lifecycle",
  "vst-lsp",
+ "vst-machine",
  "vst-proc",
  "vst-review",
  "vst-routes",
@@ -3246,6 +3248,7 @@ dependencies = [
  "vst-store",
  "vst-testkit",
  "vst-types",
+ "vst-vibes",
  "vst-wallpapers",
  "vst-ws",
 ]
@@ -3355,6 +3358,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "vst-machine"
+version = "0.0.14-beta"
+dependencies = [
+ "libc",
+ "percent-encoding",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 1.0.69",
+ "tokio",
+ "tracing",
+ "uuid",
+ "vst-types",
+]
+
+[[package]]
 name = "vst-proc"
 version = "0.0.14-beta"
 dependencies = [
@@ -3417,12 +3436,15 @@ dependencies = [
  "vst-harness-limits",
  "vst-lifecycle",
  "vst-lsp",
+ "vst-machine",
  "vst-proc",
  "vst-review",
  "vst-scm",
+ "vst-spaces",
  "vst-store",
  "vst-tasks",
  "vst-types",
+ "vst-vibes",
  "vst-ws",
 ]
 
@@ -3453,6 +3475,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "vst-spaces"
+version = "0.0.14-beta"
+dependencies = [
+ "chrono",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 1.0.69",
+ "tokio",
+ "tracing",
+ "uuid",
+ "vst-store",
+ "vst-testkit",
+ "vst-types",
+]
+
+[[package]]
 name = "vst-store"
 version = "0.0.14-beta"
 dependencies = [
@@ -3464,6 +3503,7 @@ dependencies = [
  "tokio",
  "tracing",
  "vst-diff",
+ "vst-testkit",
  "vst-types",
 ]
 
@@ -3499,6 +3539,24 @@ dependencies = [
  "serde_with",
  "thiserror 1.0.69",
  "tokio",
+]
+
+[[package]]
+name = "vst-vibes"
+version = "0.0.14-beta"
+dependencies = [
+ "chrono",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 1.0.69",
+ "tokio",
+ "tracing",
+ "uuid",
+ "vst-store",
+ "vst-types",
 ]
 
 [[package]]

@@ -129,7 +129,13 @@ fn row_to_record(r: &Row<'_>) -> rusqlite::Result<ArtifactRecord> {
     Ok(ArtifactRecord {
         id: r.get(0)?,
         scope: ScopeKey {
-            scope_kind: ScopeKind::parse(&kind).unwrap_or(ScopeKind::Worktree),
+            scope_kind: ScopeKind::parse(&kind).ok_or_else(|| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    1,
+                    rusqlite::types::Type::Text,
+                    format!("unknown scopeKind: {kind}").into(),
+                )
+            })?,
             scope_id: r.get(2)?,
         },
         path: r.get(3)?,
@@ -642,13 +648,15 @@ impl StoreHandle {
         self.artifacts_db(|conn| {
             let projects: i64 =
                 conn.query_row("SELECT COUNT(*) FROM projects", [], |r| r.get(0))?;
-            if projects == 0 {
+            let vibes: i64 = conn.query_row("SELECT COUNT(*) FROM vibes", [], |r| r.get(0))?;
+            if projects == 0 && vibes == 0 {
                 return Ok(0);
             }
             Ok(conn.execute(
                 "DELETE FROM artifacts WHERE \
                  (scopeKind = 'worktree' AND scopeId NOT IN (SELECT id FROM worktrees)) OR \
-                 (scopeKind = 'project' AND scopeId NOT IN (SELECT id FROM projects))",
+                 (scopeKind = 'project' AND scopeId NOT IN (SELECT id FROM projects)) OR \
+                 (scopeKind = 'vibe' AND scopeId NOT IN (SELECT id FROM vibes))",
                 [],
             )?)
         })

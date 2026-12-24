@@ -337,7 +337,7 @@ async fn test_modes_crud_lifecycle_and_events() {
     let session1 = SessionRecord {
         id: "sess-1".to_string(),
         worktree_id: Some("wt-1".to_string()),
-        project_id: "proj-1".to_string(),
+        home: vst_types::HomeId::Project("proj-1".to_string()),
         is_main: true,
         sort_order: 1.0,
         r#type: SessionType::Agent,
@@ -371,11 +371,15 @@ async fn test_modes_crud_lifecycle_and_events() {
         last_activity_at: None,
         last_line: None,
         last_tool: None,
+        dir: String::new(),
+        cli: None,
+        last_turn_ended_at: None,
+        last_viewed_at: None,
     };
     let session2_done = SessionRecord {
         id: "sess-2".to_string(),
         worktree_id: Some("wt-1".to_string()),
-        project_id: "proj-1".to_string(),
+        home: vst_types::HomeId::Project("proj-1".to_string()),
         is_main: false,
         sort_order: 2.0,
         r#type: SessionType::Agent,
@@ -409,11 +413,15 @@ async fn test_modes_crud_lifecycle_and_events() {
         last_activity_at: None,
         last_line: None,
         last_tool: None,
+        dir: String::new(),
+        cli: None,
+        last_turn_ended_at: None,
+        last_viewed_at: None,
     };
     let direct_session = SessionRecord {
         id: "sess-dir".to_string(),
         worktree_id: None,
-        project_id: "proj-1".to_string(),
+        home: vst_types::HomeId::Project("proj-1".to_string()),
         is_main: false,
         sort_order: 1.0,
         r#type: SessionType::Agent,
@@ -447,6 +455,10 @@ async fn test_modes_crud_lifecycle_and_events() {
         last_activity_at: None,
         last_line: None,
         last_tool: None,
+        dir: String::new(),
+        cli: None,
+        last_turn_ended_at: None,
+        last_viewed_at: None,
     };
 
     let project = ProjectRecord {
@@ -480,6 +492,9 @@ async fn test_modes_crud_lifecycle_and_events() {
         next_worktree_num: Some(2),
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     };
     store.add_project(project).await.unwrap();
 
@@ -1019,6 +1034,7 @@ async fn test_open_validation_errors() {
         .open(OpenBody {
             path: "".to_string(),
             force_create: false,
+            open_as: None,
         })
         .await;
     assert!(
@@ -1031,6 +1047,7 @@ async fn test_open_validation_errors() {
         .open(OpenBody {
             path: "relative/path".to_string(),
             force_create: false,
+            open_as: None,
         })
         .await;
     assert!(
@@ -1044,6 +1061,7 @@ async fn test_open_validation_errors() {
         .open(OpenBody {
             path: non_existent.to_string_lossy().to_string(),
             force_create: false,
+            open_as: None,
         })
         .await;
     assert!(
@@ -1058,6 +1076,7 @@ async fn test_open_validation_errors() {
         .open(OpenBody {
             path: file_path.to_string_lossy().to_string(),
             force_create: false,
+            open_as: None,
         })
         .await;
     assert!(
@@ -1085,6 +1104,7 @@ async fn test_open_upsert_and_new_project_with_replay() {
         .open(OpenBody {
             path: abs_path.clone(),
             force_create: false,
+            open_as: None,
         })
         .await
         .expect("open should succeed on valid git directory");
@@ -1113,9 +1133,10 @@ async fn test_open_upsert_and_new_project_with_replay() {
             ServerEvent::Navigate {
                 project_id,
                 new_window,
+                ..
             } => {
                 saw_navigate = true;
-                assert_eq!(project_id, "my-cool-project");
+                assert_eq!(project_id.as_deref(), Some("my-cool-project"));
                 assert!(
                     new_window,
                     "fresh broadcast should always set new_window = true"
@@ -1129,13 +1150,17 @@ async fn test_open_upsert_and_new_project_with_replay() {
 
     // Check navigate replay buffer
     let replayed = open_routes.replay_navigate();
-    assert_eq!(replayed.as_deref(), Some("my-cool-project"));
+    assert_eq!(
+        replayed.as_ref().and_then(|t| t.project_id.as_deref()),
+        Some("my-cool-project")
+    );
 
     // 2. Upsert: calling open again on same path returns same project ID without creating a duplicate
     let result_upsert = open_routes
         .open(OpenBody {
             path: abs_path.clone(),
             force_create: false,
+            open_as: None,
         })
         .await
         .expect("upsert open should succeed");
@@ -1153,6 +1178,7 @@ async fn test_open_upsert_and_new_project_with_replay() {
         .open(OpenBody {
             path: abs_path2.clone(),
             force_create: false,
+            open_as: None,
         })
         .await
         .expect("open second directory with same name should succeed");
@@ -1179,6 +1205,7 @@ async fn open_force_create_creates_missing_directory() {
         .open(OpenBody {
             path: missing.to_string_lossy().to_string(),
             force_create: true,
+            open_as: None,
         })
         .await
         .expect("force_create should succeed on a missing path");
@@ -1206,6 +1233,7 @@ async fn open_missing_path_without_force_create_errors() {
         .open(OpenBody {
             path: missing.to_string_lossy().to_string(),
             force_create: false,
+            open_as: None,
         })
         .await;
     assert!(
@@ -1232,6 +1260,7 @@ async fn open_result_is_git_reflects_directory_state() {
         .open(OpenBody {
             path: non_git_path.clone(),
             force_create: false,
+            open_as: None,
         })
         .await
         .expect("open plain directory should succeed");
@@ -1249,6 +1278,7 @@ async fn open_result_is_git_reflects_directory_state() {
         .open(OpenBody {
             path: git_path.clone(),
             force_create: false,
+            open_as: None,
         })
         .await
         .expect("open git directory should succeed");
@@ -1282,7 +1312,7 @@ async fn test_backfill_session_mode_icons_stamps_live_modes_only() {
     let session = |id: &str, mode_id: &str, icon: Option<&str>| SessionRecord {
         id: id.to_string(),
         worktree_id: None,
-        project_id: "proj-bf".to_string(),
+        home: vst_types::HomeId::Project("proj-bf".to_string()),
         is_main: false,
         sort_order: 1.0,
         r#type: SessionType::Agent,
@@ -1316,6 +1346,10 @@ async fn test_backfill_session_mode_icons_stamps_live_modes_only() {
         last_activity_at: None,
         last_line: None,
         last_tool: None,
+        dir: String::new(),
+        cli: None,
+        last_turn_ended_at: None,
+        last_viewed_at: None,
     };
 
     let store = StoreHandle::open(dir.path().join("vibe-station.db")).unwrap();
@@ -1338,6 +1372,9 @@ async fn test_backfill_session_mode_icons_stamps_live_modes_only() {
             next_worktree_num: Some(1),
             lsp_enabled: None,
             open_files: vec![],
+            icon: None,
+            icon_placeholder: None,
+            pinned_at: None,
         })
         .await
         .unwrap();

@@ -201,7 +201,7 @@ impl TerminalManager {
         &self,
         params: TerminalCreateParams,
         session_id: &str,
-        project_id: &str,
+        home: &vst_types::HomeId,
         worktree_id: Option<&str>,
     ) -> Result<String, AcpTerminalError> {
         let terminal_id = terminal_id();
@@ -220,7 +220,7 @@ impl TerminalManager {
             cols: 80,
             rows: 24,
             session_id: session_id.to_string(),
-            project_id: project_id.to_string(),
+            home: home.clone(),
             worktree_id: worktree_id.map(str::to_string),
         })
         .map_err(|e| AcpTerminalError::Spawn(e.to_string()))?;

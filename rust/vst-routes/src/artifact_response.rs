@@ -18,7 +18,7 @@ pub const ARTIFACT_CSP: &str =
 pub const TRUNCATED_TOTAL_HEADER: &str = "x-vst-truncated-total";
 
 /// `nosniff`, sandbox CSP and `no-store` on every artifact response.
-fn harden(mut resp: Response) -> Response {
+pub fn harden(mut resp: Response) -> Response {
     let h = resp.headers_mut();
     h.insert(
         header::X_CONTENT_TYPE_OPTIONS,

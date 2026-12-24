@@ -8,6 +8,7 @@ use crate::preflight::preflight;
 pub struct SessionLsOptions {
     pub worktree: Option<String>,
     pub name: Option<String>,
+    pub dir: Option<String>,
     pub json: bool,
 }
 
@@ -28,6 +29,16 @@ pub fn parse_session_ls_options(args: &[String]) -> Result<SessionLsOptions, Str
             }
             s if s.starts_with("--name=") => {
                 opts.name = Some(s.trim_start_matches("--name=").to_string());
+            }
+            "--dir" => {
+                opts.dir = Some(
+                    iter.next()
+                        .cloned()
+                        .ok_or_else(|| "--dir requires an argument".to_string())?,
+                );
+            }
+            s if s.starts_with("--dir=") => {
+                opts.dir = Some(s.trim_start_matches("--dir=").to_string());
             }
             "--json" => {
                 opts.json = true;
@@ -67,7 +78,7 @@ pub async fn run_session_ls(opts: SessionLsOptions) -> Result<(), (String, i32)>
 
     match result {
         DaemonResult::Ok { data, .. } => {
-            let filtered: Vec<SessionOrDraft> = if let Some(target_name) = &opts.name {
+            let mut filtered: Vec<SessionOrDraft> = if let Some(target_name) = &opts.name {
                 data.into_iter()
                     .filter(|s| match s {
                         SessionOrDraft::Session(item) => item.name.as_deref() == Some(target_name),
@@ -79,6 +90,12 @@ pub async fn run_session_ls(opts: SessionLsOptions) -> Result<(), (String, i32)>
             } else {
                 data
             };
+            if let Some(target_dir) = &opts.dir {
+                filtered.retain(|s| match s {
+                    SessionOrDraft::Session(item) => item.dir == *target_dir,
+                    SessionOrDraft::GlobalDraft(_) => false,
+                });
+            }
 
             if opts.json {
                 print_json(&filtered);

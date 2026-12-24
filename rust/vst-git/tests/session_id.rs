@@ -45,6 +45,9 @@ fn make_project(worktrees: Vec<WorktreeRecord>, next: Option<i64>) -> ProjectRec
         next_worktree_num: next,
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     }
 }
 

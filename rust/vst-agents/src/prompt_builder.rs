@@ -16,7 +16,8 @@
 use std::sync::Mutex;
 
 use vst_types::{
-    LifecycleState, ProjectRecord, SessionNameSource, SessionRecord, SessionType, WorktreeRecord,
+    LifecycleState, ProjectRecord, SessionNameSource, SessionRecord, SessionType, VibeRecord,
+    WorktreeRecord,
 };
 
 // The agent prompt asset files, embedded once at compile time.
@@ -26,6 +27,7 @@ const SUBAGENT_TERMINAL_MD: &str = include_str!("../assets/agent-subagent-termin
 const SELF_NAME_MD: &str = include_str!("../assets/agent-self-name.md");
 const SELF_NAME_WORKTREE_MD: &str = include_str!("../assets/agent-self-name-worktree.md");
 const SELF_NAME_MAIN_MD: &str = include_str!("../assets/agent-self-name-main.md");
+const PROJECT_ICON_MD: &str = include_str!("../assets/project-icon.md");
 
 static CACHED_SKILL_MD: Mutex<Option<String>> = Mutex::new(None);
 static CACHED_SUBAGENT_MD: Mutex<Option<String>> = Mutex::new(None);
@@ -73,20 +75,34 @@ pub fn reset_skill_cache_for_test() {
 pub struct BuildPromptInput {
     pub project: ProjectRecord,
     pub worktree: WorktreeRecord,
+    pub dir: String,
     pub mode_context: Option<String>,
     pub user_prompt: Option<String>,
     pub rich_chat: bool,
     pub self_name: SelfName,
+    pub project_icon: bool,
 }
 
 /// Input to `build_direct_prompt` (direct context, no worktree).
 #[derive(Clone)]
 pub struct BuildDirectPromptInput {
     pub project: ProjectRecord,
+    pub dir: String,
     pub mode_context: Option<String>,
     pub user_prompt: Option<String>,
     pub rich_chat: bool,
     pub self_name: SelfName,
+    pub project_icon: bool,
+}
+
+/// Input to `build_vibe_prompt` (Vibe chat, both Rich Chat and Terminal channels).
+#[derive(Clone)]
+pub struct BuildVibePromptInput {
+    pub vibe: VibeRecord,
+    pub data_vibes_root: std::path::PathBuf,
+    pub mode_context: Option<String>,
+    pub user_prompt: Option<String>,
+    pub rich_chat: bool,
 }
 
 /// Output of either builder.
@@ -157,6 +173,20 @@ pub fn wants_self_name(s: &SessionRecord) -> bool {
         && !s.name_source.is_some_and(SessionNameSource::is_explicit)
 }
 
+/// True when the agent should be asked to find and set the project's icon:
+/// same eligibility as [`wants_self_name`] (fresh top-level Agent or worktree
+/// main agent, never subagents, first prompt only), while the project has
+/// neither `icon` nor `icon_placeholder` set.
+#[must_use]
+pub fn wants_project_icon(s: &SessionRecord, project: &ProjectRecord) -> bool {
+    s.r#type == SessionType::Agent
+        && (s.parent_session_id.is_none() || (s.is_main && s.worktree_id.is_some()))
+        && s.agent_chat_id.is_none()
+        && s.acp_session_id.is_none()
+        && project.icon.is_none()
+        && project.icon_placeholder.is_none()
+}
+
 /// Build the layered prompt for a worktree agent spawn.
 pub fn build_prompt(input: &BuildPromptInput) -> BuiltPrompt {
     let l1 = if input.rich_chat {
@@ -165,12 +195,10 @@ pub fn build_prompt(input: &BuildPromptInput) -> BuiltPrompt {
         format!("{}\n{}", load_skill_md(), load_subagent_terminal_md())
     };
 
-    let wt_path = format!(
-        "{}/projects/{}/worktrees/{}",
-        crate::home::home_dir().display(),
-        input.project.id,
-        input.worktree.id
-    );
+    let wt_root =
+        crate::paths::Paths::default().worktree_path(&input.project.id, &input.worktree.id);
+    let cwd_pb = crate::context::join_scope_dir(&wt_root, &input.dir);
+    let wt_path = cwd_pb.display();
     let mut l2_lines: Vec<String> = vec![
         String::new(),
         "## Context".into(),
@@ -185,6 +213,9 @@ pub fn build_prompt(input: &BuildPromptInput) -> BuiltPrompt {
         format!("**Branch:** {}", input.worktree.branch),
         format!("**Base branch:** {} @ {}", input.worktree.base_branch, input.worktree.base_sha),
     ];
+    if !input.dir.is_empty() {
+        l2_lines.push(format!("**Working folder:** {}", input.dir));
+    }
 
     if !input.worktree.sessions.is_empty() {
         l2_lines.push(String::new());
@@ -211,6 +242,9 @@ pub fn build_prompt(input: &BuildPromptInput) -> BuiltPrompt {
 
     let l2 = l2_lines.join("\n");
     let l3 = read_project_rules(&input.project.absolute_path);
+    let folder_l3 = (!input.dir.is_empty())
+        .then(|| std::fs::read_to_string(cwd_pb.join("AGENTS.md")).ok())
+        .flatten();
 
     let mut system_prompt = l1;
     system_prompt.push('\n');
@@ -219,7 +253,12 @@ pub fn build_prompt(input: &BuildPromptInput) -> BuiltPrompt {
         system_prompt.push('\n');
         system_prompt.push_str(&rules);
     }
+    if let Some(folder_rules) = folder_l3 {
+        system_prompt.push('\n');
+        system_prompt.push_str(&folder_rules);
+    }
     push_self_name_section(&mut system_prompt, input.self_name);
+    push_project_icon_section(&mut system_prompt, input.project_icon);
 
     BuiltPrompt {
         system_prompt,
@@ -235,19 +274,23 @@ pub fn build_direct_prompt(input: &BuildDirectPromptInput) -> BuiltPrompt {
         format!("{}\n{}", load_skill_md(), load_subagent_terminal_md())
     };
 
+    let cwd_pb = crate::context::join_scope_dir(
+        std::path::Path::new(&input.project.absolute_path),
+        &input.dir,
+    );
     let mut l2_lines: Vec<String> = vec![
         String::new(),
         "## Context".into(),
         String::new(),
-        format!(
-            "**Your working directory:** {}",
-            input.project.absolute_path
-        ),
+        format!("**Your working directory:** {}", cwd_pb.display()),
         "> This is a direct session running in the project directory (no worktree isolation)."
             .into(),
         String::new(),
         format!("**Project:** {}", input.project.id),
     ];
+    if !input.dir.is_empty() {
+        l2_lines.push(format!("**Working folder:** {}", input.dir));
+    }
 
     if input.project.is_git && input.project.default_branch.is_some() {
         l2_lines.push(format!(
@@ -272,6 +315,9 @@ pub fn build_direct_prompt(input: &BuildDirectPromptInput) -> BuiltPrompt {
 
     let l2 = l2_lines.join("\n");
     let l3 = read_project_rules(&input.project.absolute_path);
+    let folder_l3 = (!input.dir.is_empty())
+        .then(|| std::fs::read_to_string(cwd_pb.join("AGENTS.md")).ok())
+        .flatten();
 
     let mut system_prompt = l1;
     system_prompt.push('\n');
@@ -280,7 +326,78 @@ pub fn build_direct_prompt(input: &BuildDirectPromptInput) -> BuiltPrompt {
         system_prompt.push('\n');
         system_prompt.push_str(&rules);
     }
+    if let Some(folder_rules) = folder_l3 {
+        system_prompt.push('\n');
+        system_prompt.push_str(&folder_rules);
+    }
     push_self_name_section(&mut system_prompt, input.self_name);
+    push_project_icon_section(&mut system_prompt, input.project_icon);
+
+    BuiltPrompt {
+        system_prompt,
+        task_prompt: input.user_prompt.clone().filter(|s| !s.is_empty()),
+    }
+}
+
+/// Build the layered prompt for a Vibe chat (Rich Chat or Terminal).
+/// No git rules and no project-icon paragraph; includes `VIBE.md`, capped
+/// `MEMORY.md` (≤ 200 lines), and a one-line-per-topic list.
+pub fn build_vibe_prompt(input: &BuildVibePromptInput) -> BuiltPrompt {
+    let l1 = if input.rich_chat {
+        format!("{}\n{}", load_skill_md(), load_subagent_md())
+    } else {
+        load_skill_md()
+    };
+
+    let mut l2_lines: Vec<String> = vec![
+        String::new(),
+        "## Context".into(),
+        String::new(),
+        format!("**Your working directory:** {}", input.vibe.folder),
+        "> This is a Vibe chat running in a plain working folder (not a git repository).".into(),
+        String::new(),
+        format!("**Vibe:** {} (id={})", input.vibe.name, input.vibe.id),
+    ];
+
+    if let Some(mode_context) = &input.mode_context {
+        l2_lines.push(String::new());
+        l2_lines.push("## Mode Instructions".into());
+        l2_lines.push(String::new());
+        l2_lines.push(mode_context.clone());
+    }
+
+    let mem = vst_vibes::memory::read_vibe_prompt_memory(&input.data_vibes_root, &input.vibe.id);
+    if !mem.about.trim().is_empty() || !mem.memory_lines.is_empty() || !mem.topics.is_empty() {
+        l2_lines.push(String::new());
+        l2_lines.push("## Vibe Memory".into());
+        if !mem.about.trim().is_empty() {
+            l2_lines.push(String::new());
+            l2_lines.push("### About (VIBE.md)".into());
+            l2_lines.push(mem.about.trim().to_string());
+        }
+        if !mem.memory_lines.is_empty() {
+            l2_lines.push(String::new());
+            l2_lines.push("### Memory (MEMORY.md)".into());
+            for line in &mem.memory_lines {
+                l2_lines.push(format!("- {line}"));
+            }
+        }
+        if !mem.topics.is_empty() {
+            l2_lines.push(String::new());
+            l2_lines.push("### Memory Topics (open with `vst memory read <topic>`)".into());
+            for topic in &mem.topics {
+                if topic.first_line.is_empty() {
+                    l2_lines.push(format!("- `{}`", topic.name));
+                } else {
+                    l2_lines.push(format!("- `{}`: {}", topic.name, topic.first_line));
+                }
+            }
+        }
+    }
+
+    let mut system_prompt = l1;
+    system_prompt.push('\n');
+    system_prompt.push_str(&l2_lines.join("\n"));
 
     BuiltPrompt {
         system_prompt,
@@ -296,6 +413,13 @@ fn push_self_name_section(system_prompt: &mut String, self_name: SelfName) {
     if let Some(section) = self_name.section() {
         system_prompt.push_str("\n\n");
         system_prompt.push_str(section);
+    }
+}
+
+fn push_project_icon_section(system_prompt: &mut String, ask: bool) {
+    if ask {
+        system_prompt.push_str("\n\n");
+        system_prompt.push_str(PROJECT_ICON_MD.trim_end());
     }
 }
 

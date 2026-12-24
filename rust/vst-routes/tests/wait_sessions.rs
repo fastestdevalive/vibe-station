@@ -5,12 +5,12 @@ use std::time::Duration;
 
 use tempfile::tempdir;
 use vst_agents::json_agent_registry::JsonAgentRegistry;
-use vst_lifecycle::subagent_notify::SubagentNotifyHandle;
 use vst_routes::sessions::{SessionRoutes, WaitRouteError, WaitSessionsParams};
 use vst_store::StoreHandle;
 use vst_types::events::{Broadcaster, ServerEvent};
 use vst_types::{
-    Channel, LifecycleState, ProjectRecord, SessionLifecycle, SessionRecord, SessionType,
+    Channel, CliId, HomeId, LifecycleState, ProjectRecord, SessionLifecycle, SessionRecord,
+    SessionType, VibeRecord,
 };
 use vst_ws::state::attachment_registry::AttachmentRegistry;
 
@@ -24,7 +24,7 @@ fn make_session(
     SessionRecord {
         id: id.into(),
         worktree_id: None,
-        project_id: "p1".into(),
+        home: HomeId::Project("p1".into()),
         is_main: false,
         sort_order: 0.0,
         r#type: SessionType::Agent,
@@ -58,6 +58,10 @@ fn make_session(
         last_activity_at: None,
         last_line: None,
         last_tool: None,
+        dir: String::new(),
+        cli: None,
+        last_turn_ended_at: None,
+        last_viewed_at: None,
     }
 }
 
@@ -76,6 +80,9 @@ fn make_project(sessions: Vec<SessionRecord>) -> ProjectRecord {
         next_worktree_num: None,
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     }
 }
 
@@ -84,12 +91,10 @@ fn make_routes(store: StoreHandle, broadcaster: Broadcaster) -> SessionRoutes {
         store: store.clone(),
         broadcaster,
         json_registry: Arc::new(JsonAgentRegistry::new()),
-        direct_ptys: std::sync::RwLock::new(std::collections::HashMap::new()),
-        direct_streams: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+        live: Default::default(),
         tmux: vst_proc::test_support::isolated_tmux(),
         daemon_port: 3999,
         json_unsupported: Arc::new(|_| None),
-        subagent_notify: SubagentNotifyHandle::new(),
         attachment_registry: AttachmentRegistry::new(),
         model_catalog: Default::default(),
         handoff_timeout: Duration::from_secs(120),
@@ -415,4 +420,44 @@ async fn clamps_timeout_to_at_least_one_second() {
         tokio::time::Instant::now().saturating_duration_since(started) >= Duration::from_secs(1),
         "timeout must clamp to >= 1s"
     );
+}
+
+#[tokio::test]
+async fn parent_resolution_includes_vibe_chats() {
+    let (_tmp, store, _b, routes) = seed().await;
+    let mut chat = make_session(
+        "vibe-child",
+        Some("vibe-parent"),
+        LifecycleState::Done,
+        None,
+        false,
+    );
+    chat.home = HomeId::Vibe("v1".into());
+    store
+        .add_vibe(VibeRecord {
+            id: "v1".into(),
+            name: "Scout".into(),
+            icon: "bot".into(),
+            folder: "/tmp/vibes/v1".into(),
+            default_mode_id: None,
+            default_cli: CliId::Claude,
+            default_model: None,
+            pinned_at: None,
+            created_at: "2026-01-01T00:00:00.000Z".into(),
+            last_activity_at: None,
+            chats: vec![chat],
+        })
+        .await
+        .unwrap();
+
+    let res = routes
+        .wait_sessions(WaitSessionsParams {
+            parent_id: Some("vibe-parent".into()),
+            timeout_secs: Some(1),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(res.matched.len(), 1);
+    assert_eq!(res.matched[0].id, "vibe-child");
 }

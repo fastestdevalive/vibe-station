@@ -949,7 +949,15 @@ pub struct NoticeSlot {
 #[serde(rename_all = "camelCase")]
 pub struct DraftConfig {
     pub entry_point: DraftEntryPoint,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vibe_id: Option<String>,
     pub mode_id: Option<String>,
+    #[serde(default)]
+    pub cli: Option<CliId>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub dir: Option<String>,
     pub channel: Option<Channel>,
     /// Whether `channel` was set by an explicit user choice (rather than a
     /// scaffold/autosave echo) — the web-ui reads this to decide whether the
@@ -969,6 +977,8 @@ pub struct DraftConfig {
     pub use_worktree: Option<bool>,
     #[serde(default)]
     pub permission_choice: Option<crate::PermissionChoice>,
+    #[serde(default)]
+    pub space_id: Option<String>,
 }
 
 /// `DraftConfig.entryPoint`.
@@ -979,6 +989,7 @@ pub enum DraftEntryPoint {
     Direct,
     Tab,
     Global,
+    Vibe,
 }
 
 /// `DraftConfig.worktreeChoice`.
@@ -989,16 +1000,148 @@ pub enum WorktreeChoice {
     Existing,
 }
 
+/// Owning home of a session: a registered project or a Vibe.
+/// Serializes flattened into `SessionRecord` as `{"projectId": "..."}` or
+/// `{"vibeId": "..."}`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum HomeId {
+    #[serde(rename = "projectId")]
+    Project(String),
+    #[serde(rename = "vibeId")]
+    Vibe(String),
+}
+
+impl HomeId {
+    pub fn project_id(&self) -> Option<&str> {
+        match self {
+            HomeId::Project(id) => Some(id),
+            HomeId::Vibe(_) => None,
+        }
+    }
+
+    pub fn vibe_id(&self) -> Option<&str> {
+        match self {
+            HomeId::Vibe(id) => Some(id),
+            HomeId::Project(_) => None,
+        }
+    }
+
+    pub fn id(&self) -> &str {
+        match self {
+            HomeId::Project(id) | HomeId::Vibe(id) => id,
+        }
+    }
+
+    /// Lock key for `ProjectMutex` / store per-home locks.
+    /// Project ids never contain `:`, so `vibe:<id>` cannot collide.
+    pub fn lock_key(&self) -> String {
+        match self {
+            HomeId::Project(id) => id.clone(),
+            HomeId::Vibe(id) => format!("vibe:{id}"),
+        }
+    }
+
+    /// Permission base id for `permissionLevels`: `Some(worktree_id)` for
+    /// worktree sessions, `Some("vibe:<id>")` for Vibe chats, `None` for
+    /// direct project sessions.
+    #[must_use]
+    pub fn permission_base_id(&self, worktree_id: Option<&str>) -> Option<String> {
+        match self {
+            HomeId::Project(_) => worktree_id.map(str::to_string),
+            HomeId::Vibe(id) => Some(format!("vibe:{id}")),
+        }
+    }
+
+    pub fn is_project(&self) -> bool {
+        matches!(self, HomeId::Project(_))
+    }
+
+    pub fn is_vibe(&self) -> bool {
+        matches!(self, HomeId::Vibe(_))
+    }
+}
+
+/// A stored Vibe record, mirroring `ProjectRecord`.
+#[skip_serializing_none]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VibeRecord {
+    pub id: String,
+    pub name: String,
+    pub icon: String,
+    pub folder: String,
+    pub default_cli: CliId,
+    pub default_mode_id: Option<String>,
+    pub default_model: Option<String>,
+    pub pinned_at: Option<String>,
+    pub created_at: String,
+    pub last_activity_at: Option<String>,
+    #[serde(default)]
+    pub chats: Vec<SessionRecord>,
+}
+
+/// Resolved home returned by `find_session` / `find_session_cached`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SessionHome {
+    Project(ProjectRecord),
+    Vibe(VibeRecord),
+}
+
+impl SessionHome {
+    pub fn home_id(&self) -> HomeId {
+        match self {
+            SessionHome::Project(p) => HomeId::Project(p.id.clone()),
+            SessionHome::Vibe(v) => HomeId::Vibe(v.id.clone()),
+        }
+    }
+
+    pub fn id(&self) -> &str {
+        match self {
+            SessionHome::Project(p) => &p.id,
+            SessionHome::Vibe(v) => &v.id,
+        }
+    }
+
+    pub fn project(&self) -> Option<&ProjectRecord> {
+        match self {
+            SessionHome::Project(p) => Some(p),
+            SessionHome::Vibe(_) => None,
+        }
+    }
+
+    pub fn vibe(&self) -> Option<&VibeRecord> {
+        match self {
+            SessionHome::Vibe(v) => Some(v),
+            SessionHome::Project(_) => None,
+        }
+    }
+
+    pub fn into_project(self) -> Option<ProjectRecord> {
+        match self {
+            SessionHome::Project(p) => Some(p),
+            SessionHome::Vibe(_) => None,
+        }
+    }
+
+    pub fn into_vibe(self) -> Option<VibeRecord> {
+        match self {
+            SessionHome::Vibe(v) => Some(v),
+            SessionHome::Project(_) => None,
+        }
+    }
+}
+
 /// A stored session record. Mirrors `SessionRecord` in types.ts.
 #[skip_serializing_none]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionRecord {
     pub id: String,
-    /// Worktree this session belongs to; absent for a direct session.
+    /// Worktree this session belongs to; absent for a direct session or Vibe chat.
     pub worktree_id: Option<String>,
-    /// Owning project — always present.
-    pub project_id: String,
+    /// Owning home (project or Vibe) — always present.
+    #[serde(flatten)]
+    pub home: HomeId,
     /// True for the single main agent session of a worktree.
     pub is_main: bool,
     /// Fractional display-order rank within its scope.
@@ -1063,6 +1206,18 @@ pub struct SessionRecord {
     /// Tool call the Rich Chat agent most recently made. Same writer.
     #[serde(default)]
     pub last_tool: Option<crate::activity::ToolActivity>,
+    /// Scope-relative working directory (`""` = scope root; Vibe chats always `""`).
+    #[serde(default)]
+    pub dir: String,
+    /// Harness identifier (`None` for terminals, blank drafts, or legacy rows).
+    #[serde(default)]
+    pub cli: Option<CliId>,
+    /// ISO8601 — last time an agent turn ended (written by `vst-activity`).
+    #[serde(default)]
+    pub last_turn_ended_at: Option<String>,
+    /// ISO8601 — last time the user viewed this session.
+    #[serde(default)]
+    pub last_viewed_at: Option<String>,
 }
 
 impl SessionRecord {
@@ -1081,6 +1236,44 @@ impl SessionRecord {
             self.name_source = source;
         }
     }
+}
+
+/// Shared `STATUS-INDICATORS.md` / `bucketForRollup` "Needs you" check for a
+/// session record.
+///
+/// Counts active, non-archived, non-superseded agent sessions that are either
+/// awaiting approval or `waiting_for_human` without an `open`/`merged` PR.
+#[must_use]
+pub fn session_needs_you(session: &SessionRecord) -> bool {
+    if session.r#type != SessionType::Agent
+        || session.superseded_by.is_some()
+        || session.archived_at.is_some()
+    {
+        return false;
+    }
+    let state = session.lifecycle.state;
+    if matches!(state, LifecycleState::Done | LifecycleState::Exited) {
+        return false;
+    }
+    let needs_approval = state == LifecycleState::WaitingForHuman
+        && session.lifecycle.reason.as_deref() == Some("approval");
+    if needs_approval {
+        return true;
+    }
+    if matches!(
+        state,
+        LifecycleState::Working | LifecycleState::NotStarted | LifecycleState::Drafting
+    ) {
+        return false;
+    }
+    if session
+        .pr
+        .as_ref()
+        .is_some_and(|p| matches!(p.state, PrState::Open | PrState::Merged))
+    {
+        return false;
+    }
+    state == LifecycleState::WaitingForHuman
 }
 
 /// Transcript reference.
@@ -1263,6 +1456,15 @@ pub struct ProjectRecord {
     pub lsp_enabled: Option<bool>,
     /// Durable set of currently-open file paths, relative to the project root.
     pub open_files: Vec<String>,
+    /// Custom project icon (`file:<path>`, relative to project root).
+    #[serde(default)]
+    pub icon: Option<String>,
+    /// Placeholder icon key when no `icon` is set.
+    #[serde(default)]
+    pub icon_placeholder: Option<String>,
+    /// ISO8601 — set when the project is pinned.
+    #[serde(default)]
+    pub pinned_at: Option<String>,
 }
 
 #[cfg(test)]

@@ -21,6 +21,7 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/worktrees/:id/artifacts", get(list_worktree_artifacts))
         .route("/projects/:id/artifacts", get(list_project_artifacts))
+        .route("/vibes/:id/artifacts", get(list_vibe_artifacts))
         .route("/artifacts", post(add_artifacts))
         .route("/artifacts/:id/pin", post(pin_artifact))
         .route("/artifacts/:id", axum::routing::delete(remove_artifact))
@@ -90,6 +91,10 @@ async fn list_worktree_artifacts(
 
 async fn list_project_artifacts(State(state): State<AppState>, Path(id): Path<String>) -> Response {
     list_scope(&state, ScopeKey::project(id), "project").await
+}
+
+async fn list_vibe_artifacts(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    list_scope(&state, ScopeKey::vibe(id), "vibe").await
 }
 
 async fn add_artifacts(

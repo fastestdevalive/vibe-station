@@ -14,6 +14,7 @@ use super::model_race::{
     SetupVerdict,
 };
 use super::JsonAgentSession;
+use crate::context::{ensure_home_folder, home_folder_id};
 use crate::{
     acp_connection::{AcpConnection, AcpLaunchSpec},
     acp_transport::{AcpTransport, AcpTransportError},
@@ -71,21 +72,29 @@ impl JsonAgentSession {
                 "session was released".to_string(),
             ));
         }
+        // A deleted Vibe folder is recreated. A cached process may still sit in
+        // the deleted directory, whoever recreated it (another chat, a terminal),
+        // so it is replaced (the path below `session/load`s).
+        let home = self.0.state.lock().unwrap().home.clone();
+        ensure_home_folder(&home).map_err(AcpTransportError::RequestFailed)?;
+        let folder_id = home_folder_id(&home);
+        let stale = {
+            let mut s = self.0.state.lock().unwrap();
+            if s.connection_folder_id != folder_id {
+                s.connection.take()
+            } else {
+                None
+            }
+        };
+        if let Some(conn) = stale {
+            conn.dispose().await;
+        }
         // Resolve the live permission level before checking the cached connection
         // so an Auto -> Ask change is enforced on the very next turn.
-        let worktree_id = {
-            let s = self.0.state.lock().unwrap();
-            s.worktree.as_ref().map(|w| w.id.clone())
-        };
-        let desired_level = crate::permissions::resolve_launch_level(
-            &self.0.store_handle,
-            &self.0.session_id,
-            worktree_id.as_deref(),
-            self.0.plugin.ask_support(vst_types::Channel::Json),
-            crate::permissions::LaunchKind::Relaunch,
-        )
-        .await
-        .map_err(AcpTransportError::RequestFailed)?;
+        let desired_level = self
+            .desired_launch_level()
+            .await
+            .map_err(AcpTransportError::RequestFailed)?;
         let switch = self.0.plugin.permission_switch();
 
         // Check liveness of any cached connection.
@@ -121,18 +130,18 @@ impl JsonAgentSession {
         }
 
         // Build spec with merged VST environment (Decision 1).
-        let (project, worktree, session, daemon_port) = {
+        let (home, worktree, session, daemon_port) = {
             let s = self.0.state.lock().unwrap();
             (
-                s.project.clone(),
+                s.home.clone(),
                 s.worktree.clone(),
                 s.session.clone(),
                 self.0.daemon_port,
             )
         };
         let vst_env = build_vst_env(&BuildVstEnvOptions {
-            project: project.clone(),
-            worktree: worktree.clone(),
+            home,
+            worktree,
             session: session.clone(),
             daemon_port,
         });
@@ -308,6 +317,7 @@ impl JsonAgentSession {
                         ModelState::Unchecked => {}
                     }
                     s.connection = Some(conn.clone());
+                    s.connection_folder_id = folder_id;
                     s.last_busy_at = std::time::Instant::now();
                     s.connection_first_turn_pending = true;
                     true
@@ -478,9 +488,9 @@ impl JsonAgentSession {
             return; // write-once
         }
 
-        let (session, project, cwd) = {
+        let (session, home, cwd) = {
             let s = self.0.state.lock().unwrap();
-            (s.session.clone(), s.project.clone(), self.0.cwd.clone())
+            (s.session.clone(), s.home.clone(), self.0.cwd.clone())
         };
         let account_dir = self.account_dir();
 
@@ -489,7 +499,7 @@ impl JsonAgentSession {
             .plugin
             .capture_native_chat_id(crate::plugin::CaptureNativeChatIdArgs {
                 session: &session,
-                project: &project,
+                home: &home,
                 cwd: cwd.to_str().unwrap_or(""),
                 acp_session_id: &acp_session_id,
                 account_dir,
@@ -505,17 +515,67 @@ impl JsonAgentSession {
         }
     }
 
-    /// Decision 6 Option B: persist `sessions.acpSessionId` to the project store.
-    pub(super) async fn persist_acp_session_id(&self, acp_session_id: String) {
-        let (project_id, worktree_id, session_id, already_current) = {
+    async fn mutate_session_field<F>(&self, mutator: F)
+    where
+        F: Fn(&mut vst_types::SessionRecord) + Send + Sync + 'static,
+    {
+        let (home, worktree_id, session_id) = {
             let s = self.0.state.lock().unwrap();
-            let already = s.session.acp_session_id.as_deref() == Some(acp_session_id.as_str());
             (
-                s.project.id.clone(),
+                s.session.home.clone(),
                 s.worktree.as_ref().map(|w| w.id.clone()),
                 s.session.id.clone(),
-                already,
             )
+        };
+        match home {
+            vst_types::HomeId::Project(project_id) => {
+                let _ = self
+                    .0
+                    .store_handle
+                    .mutate_project(&project_id, move |p| {
+                        if let Some(wid) = &worktree_id {
+                            for wt in p.worktrees.iter_mut() {
+                                if wt.id == *wid {
+                                    for sess in wt.sessions.iter_mut() {
+                                        if sess.id == session_id {
+                                            mutator(sess);
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            for sess in p.direct_sessions.iter_mut() {
+                                if sess.id == session_id {
+                                    mutator(sess);
+                                }
+                            }
+                        }
+                        Ok(p.clone())
+                    })
+                    .await;
+            }
+            vst_types::HomeId::Vibe(vibe_id) => {
+                let _ = self
+                    .0
+                    .store_handle
+                    .mutate_vibe(&vibe_id, move |v| {
+                        for sess in v.chats.iter_mut() {
+                            if sess.id == session_id {
+                                mutator(sess);
+                            }
+                        }
+                        Ok(v.clone())
+                    })
+                    .await;
+            }
+        }
+    }
+
+    /// Decision 6 Option B: persist `sessions.acpSessionId` to the store.
+    pub(super) async fn persist_acp_session_id(&self, acp_session_id: String) {
+        let already_current = {
+            let s = self.0.state.lock().unwrap();
+            s.session.acp_session_id.as_deref() == Some(acp_session_id.as_str())
         };
         if already_current {
             return;
@@ -524,69 +584,17 @@ impl JsonAgentSession {
             let mut s = self.0.state.lock().unwrap();
             s.session.acp_session_id = Some(acp_session_id.clone());
         }
-        let sid = session_id.clone();
-        let oid = acp_session_id.clone();
-        let _ = self
-            .0
-            .store_handle
-            .mutate_project(&project_id, move |p| {
-                if let Some(wid) = &worktree_id {
-                    for wt in p.worktrees.iter_mut() {
-                        if wt.id == *wid {
-                            for sess in wt.sessions.iter_mut() {
-                                if sess.id == sid {
-                                    sess.acp_session_id = Some(oid.clone());
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    for sess in p.direct_sessions.iter_mut() {
-                        if sess.id == sid {
-                            sess.acp_session_id = Some(oid.clone());
-                        }
-                    }
-                }
-                Ok(p.clone())
-            })
-            .await;
+        self.mutate_session_field(move |sess| {
+            sess.acp_session_id = Some(acp_session_id.clone());
+        })
+        .await;
     }
 
-    /// Persist the `agentChatId` to the project store (terminal path).
+    /// Persist the `agentChatId` to the store (terminal path).
     pub(super) async fn persist_chat_id(&self, chat_id: String) {
-        let (project_id, worktree_id, session_id) = {
-            let s = self.0.state.lock().unwrap();
-            (
-                s.project.id.clone(),
-                s.worktree.as_ref().map(|w| w.id.clone()),
-                s.session.id.clone(),
-            )
-        };
-        let sid = session_id.clone();
-        let cid = chat_id.clone();
-        let _ = self
-            .0
-            .store_handle
-            .mutate_project(&project_id, move |p| {
-                if let Some(wid) = &worktree_id {
-                    for wt in p.worktrees.iter_mut() {
-                        if wt.id == *wid {
-                            for sess in wt.sessions.iter_mut() {
-                                if sess.id == sid {
-                                    sess.agent_chat_id = Some(cid.clone());
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    for sess in p.direct_sessions.iter_mut() {
-                        if sess.id == sid {
-                            sess.agent_chat_id = Some(cid.clone());
-                        }
-                    }
-                }
-                Ok(p.clone())
-            })
-            .await;
+        self.mutate_session_field(move |sess| {
+            sess.agent_chat_id = Some(chat_id.clone());
+        })
+        .await;
     }
 }

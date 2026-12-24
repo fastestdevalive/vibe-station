@@ -28,7 +28,7 @@ fn session(id: &str, channel: Channel, mode: &str, state: LifecycleState) -> Ses
     SessionRecord {
         id: id.into(),
         worktree_id: None,
-        project_id: "p1".into(),
+        home: vst_types::HomeId::Project("p1".into()),
         is_main: false,
         sort_order: 1.0,
         r#type: SessionType::Agent,
@@ -62,6 +62,10 @@ fn session(id: &str, channel: Channel, mode: &str, state: LifecycleState) -> Ses
         last_activity_at: None,
         last_line: None,
         last_tool: None,
+        dir: String::new(),
+        cli: None,
+        last_turn_ended_at: None,
+        last_viewed_at: None,
     }
 }
 
@@ -124,6 +128,9 @@ async fn schedule_errors_are_error_and_code_and_get_returns_the_snapshot() {
             next_worktree_num: Some(1),
             lsp_enabled: None,
             open_files: vec![],
+            icon: None,
+            icon_placeholder: None,
+            pinned_at: None,
         })
         .await
         .unwrap();

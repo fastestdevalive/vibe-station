@@ -86,8 +86,13 @@ impl StaleDemoter for DaemonStaleDemoter {
                             .await
                     }
                     None => {
-                        demote_stale_unloaded(&self.store, &self.broadcaster, project_id, session)
-                            .await
+                        demote_stale_unloaded(
+                            &self.store,
+                            &self.broadcaster,
+                            &session.home,
+                            session,
+                        )
+                        .await
                     }
                 },
                 Route::Tmux => self.lifecycle.demote_stale(project_id, session).await,
@@ -106,7 +111,7 @@ mod tests {
         SessionRecord {
             id: "s1".into(),
             worktree_id: None,
-            project_id: "p1".into(),
+            home: vst_types::HomeId::Project("p1".into()),
             is_main: false,
             sort_order: 0.0,
             r#type: SessionType::Agent,
@@ -140,6 +145,10 @@ mod tests {
             last_activity_at: None,
             last_line: None,
             last_tool: None,
+            dir: String::new(),
+            cli: None,
+            last_turn_ended_at: None,
+            last_viewed_at: None,
         }
     }
 

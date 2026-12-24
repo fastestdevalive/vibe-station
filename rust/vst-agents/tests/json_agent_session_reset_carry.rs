@@ -388,7 +388,7 @@ async fn live_session_over_carried_store_first_turn_pending() {
     let session_rec = common::make_session(new_id);
     let project_rec = common::make_project("p1");
     let session = JsonAgentSession::new(JsonAgentSessionOptions {
-        project: project_rec,
+        home: vst_types::SessionHome::Project(project_rec),
         worktree: None,
         session: session_rec,
         plugin: Arc::new(MockTurnPlugin),
@@ -469,7 +469,7 @@ async fn plan_rows_are_carried_but_meta_plan_is_none_after_the_break() {
     let store_handle = vst_store::StoreHandle::open(dir.path().join("test.db")).unwrap();
     let (tx, _rx) = broadcast::channel(64);
     let session = JsonAgentSession::new(JsonAgentSessionOptions {
-        project: common::make_project("p1"),
+        home: vst_types::SessionHome::Project(common::make_project("p1")),
         worktree: None,
         session: common::make_session(new_id),
         plugin: Arc::new(MockTurnPlugin),

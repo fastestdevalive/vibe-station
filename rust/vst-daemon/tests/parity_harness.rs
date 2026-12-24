@@ -105,6 +105,15 @@ async fn rust_request(router: &axum::Router, method: &str, url: &str) -> (u16, S
     (status, String::from_utf8(bytes.to_vec()).unwrap())
 }
 
+/// `body` with one top-level JSON field removed.
+fn without_field(body: &str, field: &str) -> String {
+    let mut value: serde_json::Value = serde_json::from_str(body).expect("JSON body");
+    if let Some(obj) = value.as_object_mut() {
+        obj.remove(field);
+    }
+    value.to_string()
+}
+
 /// Load the Node-side fixture baseline committed by the vitest harness.
 fn load_node_fixtures() -> Vec<NodeFixture> {
     let raw = std::fs::read_to_string(FIXTURES).expect("missing node parity fixtures");
@@ -179,6 +188,14 @@ async fn rust_matches_node_byte_for_byte_on_deterministic_routes() {
             );
             continue;
         }
+
+        // `GET /auth/check` additively gained `machine` (machine identity);
+        // everything else in the body must still match the Node baseline.
+        let body = if fx.url == "/auth/check" {
+            without_field(&body, "machine")
+        } else {
+            body
+        };
 
         if status != fx.status_code || body != fx.body {
             mismatches.push(format!(

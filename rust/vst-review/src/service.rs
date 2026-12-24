@@ -321,6 +321,7 @@ impl ReviewHandle {
                 .flat_map(|p| p.worktrees)
                 .find(|w| w.id == scope.scope_id)
                 .map(|w| w.branch),
+            ScopeKind::Vibe => None,
         }
     }
 

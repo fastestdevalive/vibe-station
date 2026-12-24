@@ -10,6 +10,7 @@ vst-types = { workspace = true }
 vst-diff = { workspace = true }
 vst-proc = { workspace = true }
 vst-store = { workspace = true }
+vst-vibes = { workspace = true }
 vst-tasks = { workspace = true }
 vst-rpc = { workspace = true }
 vst-git = { workspace = true }

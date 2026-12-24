@@ -43,7 +43,6 @@ use std::sync::Arc;
 
 use tempfile::tempdir;
 use vst_agents::json_agent_registry::JsonAgentRegistry;
-use vst_lifecycle::subagent_notify::SubagentNotifyHandle;
 use vst_routes::sessions::{ChannelError, SessionRoutes, TranscriptError, TranscriptQuery};
 use vst_store::StoreHandle;
 use vst_types::events::Broadcaster;
@@ -64,7 +63,7 @@ fn make_session(id: &str, project_id: &str) -> SessionRecord {
     SessionRecord {
         id: id.into(),
         worktree_id: None,
-        project_id: project_id.into(),
+        home: vst_types::HomeId::Project(project_id.into()),
         is_main: false,
         sort_order: 1.0,
         r#type: SessionType::Agent,
@@ -98,6 +97,10 @@ fn make_session(id: &str, project_id: &str) -> SessionRecord {
         last_activity_at: None,
         last_line: None,
         last_tool: None,
+        dir: String::new(),
+        cli: None,
+        last_turn_ended_at: None,
+        last_viewed_at: None,
     }
 }
 
@@ -132,6 +135,9 @@ fn make_project(id: &str) -> ProjectRecord {
         next_worktree_num: Some(1),
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     }
 }
 
@@ -140,14 +146,10 @@ fn routes_with_tmux(store: StoreHandle, tmux: vst_proc::tmux::Tmux) -> SessionRo
         store: store.clone(),
         broadcaster: Broadcaster::new(16),
         json_registry: Arc::new(JsonAgentRegistry::new()),
-        direct_ptys: std::sync::RwLock::new(std::collections::HashMap::new()),
-        direct_streams: std::sync::Arc::new(
-            std::sync::Mutex::new(std::collections::HashMap::new()),
-        ),
+        live: Default::default(),
         tmux,
         daemon_port: 3999,
         json_unsupported: Arc::new(|_| None),
-        subagent_notify: SubagentNotifyHandle::new(),
         attachment_registry: AttachmentRegistry::new(),
         model_catalog: Default::default(),
         handoff_timeout: std::time::Duration::from_secs(120),
@@ -184,6 +186,29 @@ async fn add_global_draft(store: &StoreHandle, id: &str) {
         })
         .await
         .unwrap();
+}
+
+/// A Vibe whose folder is a temp dir, holding one chat.
+async fn add_vibe(store: &StoreHandle, id: &str, mut chat: SessionRecord) -> tempfile::TempDir {
+    let folder = tempdir().unwrap();
+    chat.home = vst_types::HomeId::Vibe(id.into());
+    store
+        .add_vibe(vst_types::VibeRecord {
+            id: id.into(),
+            name: "Vibe".into(),
+            icon: "v".into(),
+            folder: folder.path().to_string_lossy().into_owned(),
+            default_cli: vst_types::CliId::Claude,
+            default_mode_id: None,
+            default_model: None,
+            pinned_at: None,
+            created_at: "2026-01-01T00:00:00.000Z".into(),
+            last_activity_at: None,
+            chats: vec![chat],
+        })
+        .await
+        .unwrap();
+    folder
 }
 
 // ---------------------------------------------------------------------------
@@ -405,7 +430,7 @@ async fn patch_channel_tty_to_json_deleted_mode_with_mode_id_persists_and_broadc
         {
             if session_id == "s1" {
                 assert_eq!(channel, Some(Channel::Json));
-                assert_eq!(mode_id, Some("replacement-mode".to_string()));
+                assert_eq!(mode_id, Some(Some("replacement-mode".to_string())));
                 assert_eq!(mode_icon, Some(Some("sparkles".to_string())));
                 saw_broadcast = true;
             }
@@ -682,7 +707,7 @@ async fn patch_channel_tty_to_json_replacing_unresolved_mode_clears_chat_ids() {
         {
             if session_id == "s1" {
                 assert_eq!(channel, Some(Channel::Json));
-                assert_eq!(mode_id, Some("replacement-mode".to_string()));
+                assert_eq!(mode_id, Some(Some("replacement-mode".to_string())));
                 saw_broadcast = true;
             }
         }
@@ -741,7 +766,7 @@ async fn patch_channel_tty_to_json_same_cli_mode_replacement_keeps_chat_id() {
             ..
         } = ev
         {
-            if session_id == "s1" && mode_id == Some("claude-b".to_string()) {
+            if session_id == "s1" && mode_id == Some(Some("claude-b".to_string())) {
                 saw_mode = true;
             }
         }
@@ -1157,4 +1182,73 @@ async fn json_to_tmux_switch_leaves_a_live_painted_pane() {
     );
 
     tmux.kill_session(&persisted.tmux_name);
+}
+
+// ---------------------------------------------------------------------------
+// Vibe chats share the project channel switch
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn vibe_channel_switch_while_busy_is_refused() {
+    let (_home, _guard) = home_with_modes(&[("my-mode", "My Mode", "claude", None)]);
+    let (_d, store) = store();
+    let _folder = add_vibe(&store, "v1", json_session("s1", "v1")).await;
+    let r = routes(store.clone());
+    vst_agents::json_agent_chat::resolve_json_agent(
+        "s1",
+        r.daemon_port,
+        &r.store,
+        &r.json_registry,
+        r.broadcaster.clone(),
+    )
+    .await
+    .unwrap_or_else(|_| panic!("vibe chat resolves"));
+    let agent = r.json_registry.get("s1").unwrap();
+    // No `.await` between these: the turn is held before the drain task can
+    // pop it, so no CLI starts.
+    let turn_id = agent
+        .enqueue("held message".into(), vec![], None, None)
+        .turn_id;
+    assert!(agent.begin_edit_queued_turn(&turn_id).is_some());
+
+    let err = r
+        .patch_session_channel(
+            "s1",
+            PatchChannelBody {
+                channel: Channel::Tmux,
+                mode_id: None,
+            },
+        )
+        .await
+        .unwrap_err();
+
+    assert!(matches!(err, ChannelError::NotIdle), "got {err:?}");
+    let (_, rec) = store.find_session("s1").await.unwrap();
+    assert_eq!(rec.channel, Some(Channel::Json));
+    assert!(!rec.use_tmux);
+    assert_eq!(rec.tmux_name, "__direct__-s1");
+    assert!(r.json_registry.get("s1").is_some());
+}
+
+#[tokio::test]
+async fn vibe_switch_to_terminal_rejects_mode_id() {
+    let (_home, _guard) = home_with_modes(&[("my-mode", "My Mode", "claude", None)]);
+    let (_d, store) = store();
+    let _folder = add_vibe(&store, "v1", json_session("s1", "v1")).await;
+    let (_, before) = store.find_session("s1").await.unwrap();
+
+    let err = routes(store.clone())
+        .patch_session_channel(
+            "s1",
+            PatchChannelBody {
+                channel: Channel::Tmux,
+                mode_id: Some("my-mode".into()),
+            },
+        )
+        .await
+        .unwrap_err();
+
+    assert!(matches!(err, ChannelError::BadRequest(_)), "got {err:?}");
+    let (_, after) = store.find_session("s1").await.unwrap();
+    assert_eq!(after, before);
 }

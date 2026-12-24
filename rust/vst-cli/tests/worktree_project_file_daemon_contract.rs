@@ -69,7 +69,7 @@ fn test_worktree_create_parses_required_args() {
     let args: Vec<String> = vec!["my-project".into(), "--mode".into(), "claude-mode".into()];
     let opts = parse_worktree_create_options(&args).expect("parse ok");
     assert_eq!(opts.project_id, "my-project");
-    assert_eq!(opts.mode, "claude-mode");
+    assert_eq!(opts.mode.as_deref(), Some("claude-mode"));
     assert_eq!(opts.channel, None);
     assert!(opts.branch.is_none());
 }
@@ -95,7 +95,7 @@ fn test_worktree_create_parses_all_flags() {
     ];
     let opts = parse_worktree_create_options(&args).expect("parse ok");
     assert_eq!(opts.project_id, "proj-1");
-    assert_eq!(opts.mode, "m1");
+    assert_eq!(opts.mode.as_deref(), Some("m1"));
     assert_eq!(opts.name.as_deref(), Some("my-wt"));
     assert_eq!(opts.base.as_deref(), Some("main"));
     assert_eq!(opts.branch.as_deref(), Some("feat/abc"));
@@ -821,7 +821,9 @@ async fn test_mock_worktree_create_channel_body_omitted_vs_explicit() {
     // (a) omitted --channel -> the channel key is absent in the request body.
     let r = run_worktree_create(WorktreeCreateOptions {
         project_id: "my-project".to_string(),
-        mode: "claude-mode".to_string(),
+        mode: Some("claude-mode".to_string()),
+        cli: None,
+        model: None,
         name: None,
         base: None,
         branch: None,
@@ -844,7 +846,9 @@ async fn test_mock_worktree_create_channel_body_omitted_vs_explicit() {
     *captured.lock().unwrap() = None;
     let r = run_worktree_create(WorktreeCreateOptions {
         project_id: "my-project".to_string(),
-        mode: "claude-mode".to_string(),
+        mode: Some("claude-mode".to_string()),
+        cli: None,
+        model: None,
         name: None,
         base: None,
         branch: None,

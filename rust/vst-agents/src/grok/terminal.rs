@@ -143,7 +143,7 @@ mod tests {
 
     fn sample_cfg() -> LaunchConfig {
         LaunchConfig {
-            project: vst_types::ProjectRecord {
+            home: vst_types::SessionHome::Project(vst_types::ProjectRecord {
                 id: "p1".into(),
                 absolute_path: "/tmp".into(),
                 prefix: "p1".into(),
@@ -157,15 +157,19 @@ mod tests {
                 next_worktree_num: None,
                 lsp_enabled: None,
                 open_files: vec![],
-            },
+                icon: None,
+                icon_placeholder: None,
+                pinned_at: None,
+            }),
             ctx: PluginContext {
+                scope_root: PathBuf::from("/tmp/wt"),
                 cwd: PathBuf::from("/tmp/wt"),
-                project_id: "p1".into(),
+                home: vst_types::HomeId::Project("p1".into()),
                 worktree: None,
             },
             session: vst_types::SessionRecord {
                 id: "sess-1".into(),
-                project_id: "p1".into(),
+                home: vst_types::HomeId::Project("p1".into()),
                 worktree_id: None,
                 is_main: true,
                 sort_order: 0.0,
@@ -200,6 +204,10 @@ mod tests {
                 last_activity_at: None,
                 last_line: None,
                 last_tool: None,
+                dir: String::new(),
+                cli: None,
+                last_turn_ended_at: None,
+                last_viewed_at: None,
             },
             daemon_port: 0,
             model: Some("grok-4.6[effort=high]".into()),

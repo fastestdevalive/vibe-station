@@ -8,7 +8,6 @@ use std::time::Duration;
 use tempfile::tempdir;
 use vst_agents::home::with_home;
 use vst_agents::json_agent_registry::JsonAgentRegistry;
-use vst_lifecycle::subagent_notify::SubagentNotifyHandle;
 use vst_routes::modes::json_unsupported_cli;
 use vst_routes::sessions::{ResetError, SessionRoutes, StartError};
 use vst_store::StoreHandle;
@@ -30,7 +29,7 @@ fn make_session(id: &str, project_id: &str) -> SessionRecord {
     SessionRecord {
         id: id.into(),
         worktree_id: None,
-        project_id: project_id.into(),
+        home: vst_types::HomeId::Project(project_id.into()),
         is_main: false,
         sort_order: 1.0,
         r#type: SessionType::Agent,
@@ -64,6 +63,10 @@ fn make_session(id: &str, project_id: &str) -> SessionRecord {
         last_activity_at: None,
         last_line: None,
         last_tool: None,
+        dir: String::new(),
+        cli: None,
+        last_turn_ended_at: None,
+        last_viewed_at: None,
     }
 }
 
@@ -89,6 +92,9 @@ fn make_project(id: &str) -> ProjectRecord {
         next_worktree_num: Some(1),
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     }
 }
 
@@ -97,14 +103,10 @@ fn routes(store: StoreHandle) -> SessionRoutes {
         store: store.clone(),
         broadcaster: Broadcaster::new(16),
         json_registry: Arc::new(JsonAgentRegistry::new()),
-        direct_ptys: std::sync::RwLock::new(std::collections::HashMap::new()),
-        direct_streams: std::sync::Arc::new(
-            std::sync::Mutex::new(std::collections::HashMap::new()),
-        ),
+        live: Default::default(),
         tmux: vst_proc::test_support::isolated_tmux(),
         daemon_port: 3999,
         json_unsupported: Arc::new(|_| None),
-        subagent_notify: SubagentNotifyHandle::new(),
         attachment_registry: AttachmentRegistry::new(),
         model_catalog: Default::default(),
         handoff_timeout: Duration::from_secs(120),
@@ -249,8 +251,12 @@ async fn start_draft_pi_explicit_json_rejected() {
         draft_prompt: "do it".into(),
         draft_config: DraftConfig {
             entry_point: DraftEntryPoint::Direct,
+            vibe_id: None,
             account_id: None,
             mode_id: Some("pi-mode".into()),
+            cli: None,
+            dir: None,
+            model: None,
             channel: Some(Channel::Json), // explicit json -> must be rejected
             channel_explicit: Some(true),
             worktree_choice: None,
@@ -260,6 +266,7 @@ async fn start_draft_pi_explicit_json_rejected() {
             use_tmux: None,
             use_worktree: None,
             permission_choice: None,
+            space_id: None,
         },
         skip_auto_turn: Some(true),
         review_comment_ids: None,

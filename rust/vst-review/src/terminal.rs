@@ -302,15 +302,18 @@ impl ReviewHandle {
 
         // The session must be a Terminal agent of this scope whose CLI can take
         // a multi-line paste.
-        let (project, session) = self
+        let (home, session) = self
             .0
             .store
             .find_session(&req.session_id)
             .await
             .ok_or(ReviewError::NotFound)?;
-        let session_scope = match &session.worktree_id {
-            Some(w) => ScopeKey::worktree(w.clone()),
-            None => ScopeKey::project(project.id.clone()),
+        let session_scope = match home {
+            vst_types::SessionHome::Project(project) => match &session.worktree_id {
+                Some(w) => ScopeKey::worktree(w.clone()),
+                None => ScopeKey::project(project.id),
+            },
+            vst_types::SessionHome::Vibe(vibe) => ScopeKey::vibe(vibe.id),
         };
         if session_scope != *scope {
             return Err(ReviewError::Scope.into());

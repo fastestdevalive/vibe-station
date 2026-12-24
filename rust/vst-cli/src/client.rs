@@ -42,7 +42,7 @@ impl<T> DaemonResult<T> {
 /// adds the `/api` prefix before the request goes out. Do NOT add `/api`
 /// at individual call sites — it belongs here, once, so the routing
 /// convention can't drift out of sync again.
-fn api_path(path: &str) -> String {
+pub(crate) fn api_path(path: &str) -> String {
     // `/continue` (cli-daemon-unification Part 02) is also a root route on
     // the daemon, but deliberately absent here: the CLI never calls it
     // directly over HTTP — it only opens the URL in a browser (`vst`
@@ -144,8 +144,8 @@ pub async fn daemon_request_with_base<T: DeserializeOwned, B: Serialize>(
         let error = val
             .get("error")
             .and_then(|v| v.as_str())
-            .unwrap_or("Unknown error")
-            .to_string();
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("HTTP {status}"));
 
         let code = val.get("code").and_then(|v| v.as_str()).map(str::to_string);
         let message = val

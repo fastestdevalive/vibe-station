@@ -5,8 +5,9 @@
 use std::path::PathBuf;
 
 use vst_agents::prompt_builder::{
-    build_direct_prompt, build_prompt, reset_skill_cache_for_test, resolve_self_name,
-    wants_self_name, BuildDirectPromptInput, BuildPromptInput, SelfName,
+    build_direct_prompt, build_prompt, build_vibe_prompt, reset_skill_cache_for_test,
+    resolve_self_name, wants_project_icon, wants_self_name, BuildDirectPromptInput,
+    BuildPromptInput, BuildVibePromptInput, SelfName,
 };
 use vst_types::{
     LifecycleState, ProjectRecord, SessionLifecycle, SessionNameSource, SessionRecord, SessionType,
@@ -28,6 +29,9 @@ fn make_project(path: &str) -> ProjectRecord {
         next_worktree_num: None,
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     }
 }
 
@@ -56,7 +60,7 @@ fn session(id: &str) -> SessionRecord {
     SessionRecord {
         id: id.into(),
         worktree_id: None,
-        project_id: "my-project".into(),
+        home: vst_types::HomeId::Project("my-project".into()),
         is_main: true,
         sort_order: 0.0,
         r#type: SessionType::Agent,
@@ -90,6 +94,10 @@ fn session(id: &str) -> SessionRecord {
         last_activity_at: None,
         last_line: None,
         last_tool: None,
+        dir: String::new(),
+        cli: None,
+        last_turn_ended_at: None,
+        last_viewed_at: None,
     }
 }
 
@@ -111,10 +119,12 @@ fn build_prompt_contains_l1_and_l2() {
     let r = build_prompt(&BuildPromptInput {
         project,
         worktree,
+        dir: String::new(),
         mode_context: None,
         user_prompt: None,
         rich_chat: false,
         self_name: SelfName::Off,
+        project_icon: false,
     });
     assert!(r.system_prompt.len() > 50);
     assert!(r.system_prompt.contains("my-project"));
@@ -129,10 +139,12 @@ fn build_prompt_includes_mode_context_when_provided() {
     let r = build_prompt(&BuildPromptInput {
         project: make_project(tmp.path().to_str().unwrap()),
         worktree: make_worktree(),
+        dir: String::new(),
         mode_context: Some("You are fixing a bug. Open a PR when done.".into()),
         user_prompt: None,
         rich_chat: false,
         self_name: SelfName::Off,
+        project_icon: false,
     });
     assert!(r.system_prompt.contains("You are fixing a bug"));
     assert!(r.system_prompt.contains("## Mode Instructions"));
@@ -145,10 +157,12 @@ fn build_prompt_omits_mode_when_absent() {
     let r = build_prompt(&BuildPromptInput {
         project: make_project(tmp.path().to_str().unwrap()),
         worktree: make_worktree(),
+        dir: String::new(),
         mode_context: None,
         user_prompt: None,
         rich_chat: false,
         self_name: SelfName::Off,
+        project_icon: false,
     });
     assert!(!r.system_prompt.contains("## Mode Instructions"));
 }
@@ -160,10 +174,12 @@ fn build_prompt_sets_task_prompt() {
     let r = build_prompt(&BuildPromptInput {
         project: make_project(tmp.path().to_str().unwrap()),
         worktree: make_worktree(),
+        dir: String::new(),
         mode_context: None,
         user_prompt: Some("Fix the login bug".into()),
         rich_chat: false,
         self_name: SelfName::Off,
+        project_icon: false,
     });
     assert_eq!(r.task_prompt.as_deref(), Some("Fix the login bug"));
 }
@@ -175,10 +191,12 @@ fn build_prompt_task_prompt_absent_without_user_prompt() {
     let r = build_prompt(&BuildPromptInput {
         project: make_project(tmp.path().to_str().unwrap()),
         worktree: make_worktree(),
+        dir: String::new(),
         mode_context: None,
         user_prompt: None,
         rich_chat: false,
         self_name: SelfName::Off,
+        project_icon: false,
     });
     assert!(r.task_prompt.is_none());
 }
@@ -195,10 +213,12 @@ fn build_prompt_reads_agents_md_l3() {
     let r = build_prompt(&BuildPromptInput {
         project: make_project(tmp.path().to_str().unwrap()),
         worktree: make_worktree(),
+        dir: String::new(),
         mode_context: None,
         user_prompt: None,
         rich_chat: false,
         self_name: SelfName::Off,
+        project_icon: false,
     });
     assert!(r.system_prompt.contains("Always write tests."));
 }
@@ -215,10 +235,12 @@ fn build_prompt_falls_back_to_rules_md() {
     let r = build_prompt(&BuildPromptInput {
         project: make_project(tmp.path().to_str().unwrap()),
         worktree: make_worktree(),
+        dir: String::new(),
         mode_context: None,
         user_prompt: None,
         rich_chat: false,
         self_name: SelfName::Off,
+        project_icon: false,
     });
     assert!(r.system_prompt.contains("Custom rule: no console.log."));
 }
@@ -230,10 +252,12 @@ fn build_prompt_works_without_rules() {
     let r = build_prompt(&BuildPromptInput {
         project: make_project(tmp.path().to_str().unwrap()),
         worktree: make_worktree(),
+        dir: String::new(),
         mode_context: None,
         user_prompt: None,
         rich_chat: false,
         self_name: SelfName::Off,
+        project_icon: false,
     });
     assert!(r.system_prompt.len() > 50);
 }
@@ -247,10 +271,12 @@ fn build_prompt_includes_sibling_sessions() {
     let r = build_prompt(&BuildPromptInput {
         project: make_project(tmp.path().to_str().unwrap()),
         worktree,
+        dir: String::new(),
         mode_context: None,
         user_prompt: None,
         rich_chat: false,
         self_name: SelfName::Off,
+        project_icon: false,
     });
     assert!(r.system_prompt.contains("sess-1"));
 }
@@ -264,18 +290,22 @@ fn rich_chat_splits_subagent_section() {
     let with = build_prompt(&BuildPromptInput {
         project: project.clone(),
         worktree: worktree.clone(),
+        dir: String::new(),
         mode_context: None,
         user_prompt: None,
         rich_chat: true,
         self_name: SelfName::Off,
+        project_icon: false,
     });
     let without = build_prompt(&BuildPromptInput {
         project,
         worktree,
+        dir: String::new(),
         mode_context: None,
         user_prompt: None,
         rich_chat: false,
         self_name: SelfName::Off,
+        project_icon: false,
     });
     assert!(with.system_prompt.contains("Subagents (Rich Chat only)"));
     assert!(!without.system_prompt.contains("Subagents (Rich Chat only)"));
@@ -304,6 +334,8 @@ fn terminal_and_direct_prompts_include_wait_instructions() {
         user_prompt: None,
         rich_chat: true,
         self_name: SelfName::Off,
+        dir: String::new(),
+        project_icon: false,
     });
     let terminal = build_direct_prompt(&BuildDirectPromptInput {
         project: make_project(tmp.path().to_str().unwrap()),
@@ -311,6 +343,8 @@ fn terminal_and_direct_prompts_include_wait_instructions() {
         user_prompt: None,
         rich_chat: false,
         self_name: SelfName::Off,
+        dir: String::new(),
+        project_icon: false,
     });
     assert!(terminal.system_prompt.contains("vst agent wait --children"));
     assert!(terminal.system_prompt.contains("vst agent ls"));
@@ -339,10 +373,12 @@ fn rich_chat_html_section_states_constraints() {
     let with = build_prompt(&BuildPromptInput {
         project: make_project(tmp.path().to_str().unwrap()),
         worktree: make_worktree(),
+        dir: String::new(),
         mode_context: None,
         user_prompt: None,
         rich_chat: true,
         self_name: SelfName::Off,
+        project_icon: false,
     });
     assert!(with.system_prompt.contains("data: URIs"));
     assert!(with.system_prompt.contains("No JavaScript"));
@@ -358,35 +394,43 @@ fn rich_chat_default_equals_explicit_false() {
     let default = build_prompt(&BuildPromptInput {
         project: project.clone(),
         worktree: worktree.clone(),
+        dir: String::new(),
         mode_context: None,
         user_prompt: None,
         rich_chat: false,
         self_name: SelfName::Off,
+        project_icon: false,
     });
     let explicit = build_prompt(&BuildPromptInput {
         project,
         worktree,
+        dir: String::new(),
         mode_context: None,
         user_prompt: None,
         rich_chat: false,
         self_name: SelfName::Off,
+        project_icon: false,
     });
     assert_eq!(default.system_prompt, explicit.system_prompt);
 
     let dproject = make_project(tmp.path().to_str().unwrap());
     let dd = build_direct_prompt(&BuildDirectPromptInput {
         project: dproject.clone(),
+        dir: String::new(),
         mode_context: None,
         user_prompt: None,
         rich_chat: false,
         self_name: SelfName::Off,
+        project_icon: false,
     });
     let de = build_direct_prompt(&BuildDirectPromptInput {
         project: dproject,
+        dir: String::new(),
         mode_context: None,
         user_prompt: None,
         rich_chat: false,
         self_name: SelfName::Off,
+        project_icon: false,
     });
     assert_eq!(dd.system_prompt, de.system_prompt);
 }
@@ -397,17 +441,21 @@ fn build_direct_prompt_rich_chat() {
     let tmp = tempfile::tempdir().unwrap();
     let with = build_direct_prompt(&BuildDirectPromptInput {
         project: make_project(tmp.path().to_str().unwrap()),
+        dir: String::new(),
         mode_context: None,
         user_prompt: None,
         rich_chat: true,
         self_name: SelfName::Off,
+        project_icon: false,
     });
     let without = build_direct_prompt(&BuildDirectPromptInput {
         project: make_project(tmp.path().to_str().unwrap()),
+        dir: String::new(),
         mode_context: None,
         user_prompt: None,
         rich_chat: false,
         self_name: SelfName::Off,
+        project_icon: false,
     });
     assert!(with.system_prompt.contains("Subagents (Rich Chat only)"));
     assert!(!without.system_prompt.contains("Subagents (Rich Chat only)"));
@@ -421,10 +469,12 @@ fn artifacts_hint_depends_on_channel() {
         build_prompt(&BuildPromptInput {
             project: make_project(tmp.path().to_str().unwrap()),
             worktree: make_worktree(),
+            dir: String::new(),
             mode_context: None,
             user_prompt: None,
             rich_chat,
             self_name: SelfName::Off,
+            project_icon: false,
         })
         .system_prompt
     };
@@ -450,10 +500,12 @@ fn system_prompt_forbids_killing_by_name_for_tty_and_rich_chat() {
         let r = build_prompt(&BuildPromptInput {
             project: make_project(tmp.path().to_str().unwrap()),
             worktree: make_worktree(),
+            dir: String::new(),
             mode_context: None,
             user_prompt: None,
             rich_chat,
             self_name: SelfName::Off,
+            project_icon: false,
         });
         assert!(
             r.system_prompt
@@ -469,10 +521,12 @@ fn wt_prompt(self_name: SelfName) -> String {
     build_prompt(&BuildPromptInput {
         project: make_project(tmp.path().to_str().unwrap()),
         worktree: make_worktree(),
+        dir: String::new(),
         mode_context: Some("mode".into()),
         user_prompt: None,
         rich_chat: false,
         self_name,
+        project_icon: false,
     })
     .system_prompt
 }
@@ -482,10 +536,12 @@ fn direct_prompt(self_name: SelfName) -> String {
     let tmp = tempfile::tempdir().unwrap();
     build_direct_prompt(&BuildDirectPromptInput {
         project: make_project(tmp.path().to_str().unwrap()),
+        dir: String::new(),
         mode_context: None,
         user_prompt: None,
         rich_chat: false,
         self_name,
+        project_icon: false,
     })
     .system_prompt
 }
@@ -553,19 +609,23 @@ fn prompt_with_rules(self_name: SelfName, direct: bool) -> String {
     let built = if direct {
         build_direct_prompt(&BuildDirectPromptInput {
             project: make_project(path),
+            dir: String::new(),
             mode_context: None,
             user_prompt: None,
             rich_chat: false,
             self_name,
+            project_icon: false,
         })
     } else {
         build_prompt(&BuildPromptInput {
             project: make_project(path),
             worktree: make_worktree(),
+            dir: String::new(),
             mode_context: Some("mode".into()),
             user_prompt: None,
             rich_chat: false,
             self_name,
+            project_icon: false,
         })
     };
     built.system_prompt
@@ -690,4 +750,67 @@ fn wants_self_name_matches_placeholder_sources() {
     let mut acp = session("s8");
     acp.acp_session_id = Some("acp".into());
     assert!(!wants_self_name(&acp));
+}
+
+#[test]
+fn wants_project_icon_eligibility_and_stops_when_set() {
+    let mut proj = make_project("/tmp/p1");
+    assert!(wants_project_icon(&session("s1"), &proj));
+
+    // Worktree main agent with parent_session_id is still eligible.
+    let mut main_with_parent = session("s2");
+    main_with_parent.parent_session_id = Some("parent".into());
+    main_with_parent.is_main = true;
+    main_with_parent.worktree_id = Some("w1".into());
+    assert!(wants_project_icon(&main_with_parent, &proj));
+
+    // Subagent -> never.
+    let mut sub = session("s3");
+    sub.parent_session_id = Some("parent".into());
+    assert!(!wants_project_icon(&sub, &proj));
+
+    // Terminal -> never.
+    let mut term = session("s4");
+    term.r#type = SessionType::Terminal;
+    assert!(!wants_project_icon(&term, &proj));
+
+    // First prompt only (no native/ACP chat id yet).
+    let mut resumed = session("s5");
+    resumed.agent_chat_id = Some("chat".into());
+    assert!(!wants_project_icon(&resumed, &proj));
+    let mut acp = session("s6");
+    acp.acp_session_id = Some("acp".into());
+    assert!(!wants_project_icon(&acp, &proj));
+
+    // Stops once icon or icon_placeholder is set.
+    proj.icon = Some("file:logo.png".into());
+    assert!(!wants_project_icon(&session("s1"), &proj));
+
+    proj.icon = None;
+    proj.icon_placeholder = Some("rocket".into());
+    assert!(!wants_project_icon(&session("s1"), &proj));
+
+    // Never injected into Vibe prompts.
+    let tmp = tempfile::tempdir().unwrap();
+    let vibe = build_vibe_prompt(&BuildVibePromptInput {
+        vibe: vst_types::VibeRecord {
+            id: "v1".into(),
+            name: "Vibe".into(),
+            icon: "bot".into(),
+            folder: tmp.path().to_str().unwrap().into(),
+            default_mode_id: None,
+            default_cli: vst_types::CliId::Claude,
+            default_model: None,
+            pinned_at: None,
+            created_at: "2026-01-01T00:00:00Z".into(),
+            last_activity_at: None,
+            chats: vec![],
+        },
+        data_vibes_root: tmp.path().join("vibes"),
+        mode_context: None,
+        user_prompt: None,
+        rich_chat: true,
+    })
+    .system_prompt;
+    assert!(!vibe.contains("## Project icon"));
 }

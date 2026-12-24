@@ -844,7 +844,7 @@ async fn seal_then_import_emits_only_post_seal_turn() {
     let store_handle = vst_store::StoreHandle::open(tmp.path().join("test.db")).unwrap();
     let (tx, _rx) = tokio::sync::broadcast::channel(64);
     let session = JsonAgentSession::new(JsonAgentSessionOptions {
-        project,
+        home: vst_types::SessionHome::Project(project),
         worktree: None,
         session: session_rec,
         plugin: Arc::new(vst_agents::omp::create_omp_plugin()),

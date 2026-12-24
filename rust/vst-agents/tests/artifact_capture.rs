@@ -145,7 +145,7 @@ fn session_with(
     let store_handle = vst_store::StoreHandle::open(dir.join("test.db")).unwrap();
     let (tx, _rx) = tokio::sync::broadcast::channel(64);
     JsonAgentSession::new(JsonAgentSessionOptions {
-        project: common::make_project("p1"),
+        home: vst_types::SessionHome::Project(common::make_project("p1")),
         worktree,
         session: common::make_session(session_id),
         plugin,
@@ -263,7 +263,7 @@ async fn real_turn_records_completed_write_only() {
     let (ctx, effects) = &calls[0];
     assert_eq!(effects, &vec![FileEffect::write("docs/plan.md")]);
     assert_eq!(ctx.session_id, "s1");
-    assert_eq!(ctx.project_id, "p1");
+    assert_eq!(ctx.home, vst_types::HomeId::Project("p1".into()));
     assert_eq!(ctx.worktree_id, None);
     assert_eq!(ctx.cwd, PathBuf::from("/repos/p1"));
 }
@@ -397,7 +397,7 @@ async fn session_load_replay_records_nothing() {
     // A stored ACP id makes the connection take the `session/load` path.
     record.acp_session_id = Some("prior".into());
     let session = JsonAgentSession::new(JsonAgentSessionOptions {
-        project: common::make_project("p1"),
+        home: vst_types::SessionHome::Project(common::make_project("p1")),
         worktree: None,
         session: record,
         plugin: Arc::new(vst_agents::claude::create_claude_plugin()),

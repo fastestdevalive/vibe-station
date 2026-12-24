@@ -19,7 +19,7 @@ fn session(id: &str, tmux_name: &str, ty: SessionType) -> SessionRecord {
     SessionRecord {
         id: id.into(),
         worktree_id: None,
-        project_id: "p".into(),
+        home: vst_types::HomeId::Project("p".into()),
         is_main: false,
         sort_order: 0.0,
         r#type: ty,
@@ -53,6 +53,10 @@ fn session(id: &str, tmux_name: &str, ty: SessionType) -> SessionRecord {
         last_activity_at: None,
         last_line: None,
         last_tool: None,
+        dir: String::new(),
+        cli: None,
+        last_turn_ended_at: None,
+        last_viewed_at: None,
     }
 }
 
@@ -71,6 +75,9 @@ fn project(sessions: Vec<SessionRecord>) -> ProjectRecord {
         next_worktree_num: None,
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     }
 }
 
@@ -218,7 +225,7 @@ async fn stale_dead_snapshot_never_overwrites_a_resumed_session() {
     spawn(&f.tmux, "vst-s1", "exec sleep 120", true);
     f.store
         .update_session_lifecycle(
-            "p",
+            &vst_types::HomeId::Project("p".into()),
             "s1",
             SessionLifecycle {
                 state: LifecycleState::Working,

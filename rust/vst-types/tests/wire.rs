@@ -229,8 +229,8 @@ fn session_updated_mode_icon_is_tri_state() {
 }
 
 #[test]
-fn session_updated_mode_id_serialized() {
-    let msg = ServerMessage::SessionUpdated {
+fn session_updated_mode_id_is_tri_state() {
+    let mk = |mode_id: Option<Option<String>>| ServerMessage::SessionUpdated {
         session_id: "s".into(),
         pinned_at: None,
         channel: None,
@@ -244,10 +244,14 @@ fn session_updated_mode_id_serialized() {
         worktree_id: None,
         draft_prompt: None,
         draft_config: None,
-        mode_id: Some("mode-123".into()),
+        mode_id,
         mode_icon: None,
     };
-    let v = serde_json::to_value(&msg).unwrap();
+    let v = serde_json::to_value(mk(Some(None))).unwrap();
+    assert_eq!(v.get("modeId"), Some(&serde_json::Value::Null));
+    let v = serde_json::to_value(mk(None)).unwrap();
+    assert!(!v.as_object().unwrap().contains_key("modeId"));
+    let v = serde_json::to_value(mk(Some(Some("mode-123".into())))).unwrap();
     assert_eq!(v.get("modeId").unwrap(), "mode-123");
 }
 
@@ -328,6 +332,7 @@ fn session_activity_event_wire_shape() {
         last_activity_at: "2026-10-21T10:00:00.000Z".into(),
         last_line: None,
         last_tool: None,
+        last_turn_ended_at: None,
     };
     assert_eq!(
         serde_json::to_value(&ev).unwrap(),
@@ -345,6 +350,7 @@ fn session_activity_event_wire_shape() {
             name: "Edit".into(),
             detail: Some("a.ts".into()),
         }),
+        last_turn_ended_at: None,
     };
     assert!(serde_json::to_value(&msg)
         .unwrap()

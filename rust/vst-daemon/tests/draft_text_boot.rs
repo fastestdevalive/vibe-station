@@ -27,6 +27,9 @@ fn project() -> ProjectRecord {
         next_worktree_num: Some(1),
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     }
 }
 
@@ -62,13 +65,19 @@ async fn orphan_removed_after_successful_migration() {
         .put_draft_text("global-new", "", CLIENT, ISO)
         .await
         .unwrap();
+    for scope in ["vibe:gone", "vibe:gone:d1", "subagent:gone"] {
+        store
+            .put_draft_text(scope, "orphaned", CLIENT, ISO)
+            .await
+            .unwrap();
+    }
     let migration = store
         .migrate_manifests(dir.path().join("projects"))
         .await
         .map_err(|e| e.to_string());
     assert!(migration.is_ok(), "{migration:?}");
 
-    assert_eq!(sweep_after_migration(&store, &migration).await, Some(1));
+    assert_eq!(sweep_after_migration(&store, &migration).await, Some(4));
     assert!(!orphan_kept(&store).await, "the orphan row is gone");
     let tombstone = store.get_draft_text("global-new").await.unwrap();
     assert!(

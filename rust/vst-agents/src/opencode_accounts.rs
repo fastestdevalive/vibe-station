@@ -28,7 +28,7 @@ pub fn account_env(acct: &ResolvedAccount) -> BTreeMap<String, String> {
 }
 
 /// The System data root: `$XDG_DATA_HOME` when absolute, else `~/.local/share`.
-fn system_data_dir() -> std::path::PathBuf {
+pub(crate) fn system_data_dir() -> std::path::PathBuf {
     crate::home::env_dir_or(DATA_DIR_ENV, ".local/share")
 }
 

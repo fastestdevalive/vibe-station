@@ -97,7 +97,7 @@ pub(super) fn take_fresh_lapses<'a>(
 pub(super) async fn cas_lifecycle_and_broadcast(
     store: &StoreHandle,
     broadcaster: &Broadcaster,
-    project_id: &str,
+    home: &vst_types::HomeId,
     session_id: &str,
     expected_state: LifecycleState,
     expected_ts: &str,
@@ -110,13 +110,7 @@ pub(super) async fn cas_lifecycle_and_broadcast(
         last_transition_at: crate::util::now_iso_8601(),
     };
     match store
-        .update_session_lifecycle_if(
-            project_id,
-            session_id,
-            expected_state,
-            expected_ts,
-            lifecycle,
-        )
+        .update_session_lifecycle_if(home, session_id, expected_state, expected_ts, lifecycle)
         .await
     {
         Ok(true) => {}
@@ -155,9 +149,9 @@ impl JsonAgentSession {
         if self.is_released() {
             return;
         }
-        let (project_id, session_id) = {
+        let (home, session_id, prev_written) = {
             let s = self.0.state.lock().unwrap();
-            (s.project.id.clone(), s.session.id.clone())
+            (s.session.home.clone(), s.session.id.clone(), s.last_written)
         };
         let lifecycle = SessionLifecycle {
             state: new_state,
@@ -172,8 +166,16 @@ impl JsonAgentSession {
         let _ = self
             .0
             .store_handle
-            .update_session_lifecycle(&project_id, &session_id, lifecycle)
+            .update_session_lifecycle(&home, &session_id, lifecycle)
             .await;
+        if prev_written == LifecycleState::Working
+            && new_state == LifecycleState::WaitingForHuman
+            && reason != Some(BACKGROUND_SETTLED_REASON)
+        {
+            if let Some(a) = self.0.activity.get() {
+                a.turn_ended(&home, &session_id);
+            }
+        }
         self.0.broadcaster.send(ServerEvent::SessionState {
             session_id,
             state: new_state,
@@ -210,14 +212,14 @@ impl JsonAgentSession {
         new_state: LifecycleState,
         reason: Option<&str>,
     ) -> bool {
-        let (project_id, session_id) = {
+        let (home, session_id) = {
             let s = self.0.state.lock().unwrap();
-            (s.project.id.clone(), s.session.id.clone())
+            (s.session.home.clone(), s.session.id.clone())
         };
         let applied = cas_lifecycle_and_broadcast(
             &self.0.store_handle,
             &self.0.broadcaster,
-            &project_id,
+            &home,
             &session_id,
             expected_state,
             expected_ts,
@@ -246,6 +248,16 @@ impl JsonAgentSession {
         if live {
             self.write_lifecycle_locked(LifecycleState::Working, None)
                 .await;
+        }
+    }
+
+    /// Settle a `working` row left over from the session's Terminal channel:
+    /// without a turn here, no input would ever re-derive it. A running or
+    /// queued turn and a row in any other state are left alone.
+    pub async fn settle_stale_working(&self) {
+        let _guard = self.0.lifecycle_lock.lock().await;
+        if self.0.state.lock().unwrap().last_written == LifecycleState::Working {
+            self.reconcile_lifecycle_locked().await;
         }
     }
 

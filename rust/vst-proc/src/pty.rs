@@ -25,6 +25,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -55,8 +56,8 @@ pub struct SpawnChildOptions {
     pub rows: u16,
     /// The owning session id (carried on the handle for the caller's registry).
     pub session_id: String,
-    /// The owning project id.
-    pub project_id: String,
+    /// The owning home (project or Vibe).
+    pub home: vst_types::HomeId,
     /// The owning worktree id, if any (direct sessions have none).
     pub worktree_id: Option<String>,
 }
@@ -141,7 +142,7 @@ impl StreamState {
 
 struct PtyInner {
     session_id: String,
-    project_id: String,
+    home: vst_types::HomeId,
     worktree_id: Option<String>,
     state: Mutex<StreamState>,
     /// The PTY master, kept for resize. `None` if consumed/dropped.
@@ -158,19 +159,30 @@ struct PtyInner {
     /// `None` until the child is reaped, then its exit code (`Some(None)` if
     /// the wait itself failed). Written only by the wait thread.
     exit_code: watch::Receiver<Option<Option<u32>>>,
+    /// The child was told to die, whether or not it has yet.
+    kill_requested: AtomicBool,
 }
 
 impl Drop for PtyInner {
     fn drop(&mut self) {
         // Best-effort kill so an abandoned handle cannot leak a live PTY.
-        // Idempotent: killing an already-exited child errors silently.
-        if let Some(killer) = self.killer.lock().unwrap().as_mut() {
-            let _ = killer.kill();
-        }
+        self.signal_kill();
     }
 }
 
 impl PtyInner {
+    /// Signal the child, unless it was already reaped: its pid may belong to
+    /// another process by now.
+    fn signal_kill(&self) {
+        self.kill_requested.store(true, Ordering::SeqCst);
+        if self.exit_code.borrow().is_some() {
+            return;
+        }
+        if let Some(killer) = self.killer.lock().unwrap().as_mut() {
+            let _ = killer.kill();
+        }
+    }
+
     /// Handle one chunk of PTY output: append to the ring, fire sentinels,
     /// then fan out to every attached receiver (single emit — no N×M).
     fn handle_chunk(&self, data: &str) {
@@ -254,7 +266,7 @@ impl std::fmt::Debug for PtyHandle {
         let exited = self.0.state.lock().unwrap().exited;
         f.debug_struct("PtyHandle")
             .field("session_id", &self.0.session_id)
-            .field("project_id", &self.0.project_id)
+            .field("home", &self.0.home)
             .field("worktree_id", &self.0.worktree_id)
             .field("exited", &exited)
             .finish()
@@ -349,9 +361,20 @@ impl PtyHandle {
 
     /// Kill the underlying PTY (triggering exit cleanup). Idempotent.
     pub fn kill(&self) {
-        if let Some(killer) = self.0.killer.lock().unwrap().as_mut() {
-            let _ = killer.kill();
-        }
+        self.0.signal_kill();
+    }
+
+    /// False once the child was killed or reaped, or its output ended: input
+    /// would be lost.
+    pub fn is_running(&self) -> bool {
+        !self.0.kill_requested.load(Ordering::SeqCst)
+            && !self.is_exited()
+            && self.0.exit_code.borrow().is_none()
+    }
+
+    /// Whether both handles belong to the same spawned child.
+    pub fn same_child(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
     }
 
     /// Wait until the ring buffer contains `needle`, or until `timeout` elapses.
@@ -451,9 +474,14 @@ impl PtyHandle {
         &self.0.session_id
     }
 
-    /// The owning project id.
-    pub fn project_id(&self) -> &str {
-        &self.0.project_id
+    /// The owning home.
+    pub fn home(&self) -> &vst_types::HomeId {
+        &self.0.home
+    }
+
+    /// The owning project id, if this session belongs to a project.
+    pub fn project_id(&self) -> Option<&str> {
+        self.0.home.project_id()
     }
 
     /// The owning worktree id, if any.
@@ -513,7 +541,7 @@ pub fn spawn_child_subscribed(
 
     let inner = Arc::new(PtyInner {
         session_id: opts.session_id,
-        project_id: opts.project_id,
+        home: opts.home,
         worktree_id: opts.worktree_id,
         state: Mutex::new(StreamState::new()),
         master: Mutex::new(Some(master)),
@@ -523,6 +551,7 @@ pub fn spawn_child_subscribed(
         close_tx,
         opened_tx,
         exit_code: exit_rx,
+        kill_requested: AtomicBool::new(false),
     });
 
     // Reader thread: drain master output until EOF (child died), feeding chunks.

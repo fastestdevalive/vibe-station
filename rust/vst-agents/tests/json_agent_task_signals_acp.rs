@@ -129,7 +129,7 @@ async fn ext_notifications_during_a_turn_become_inert_task_signal_rows() {
     let store = vst_store::StoreHandle::open(dir.path().join("test.db")).unwrap();
     let (tx, _rx) = tokio::sync::broadcast::channel(256);
     let session = JsonAgentSession::new(JsonAgentSessionOptions {
-        project: common::make_project("p1"),
+        home: vst_types::SessionHome::Project(common::make_project("p1")),
         worktree: None,
         session: common::make_session("s1"),
         plugin: Arc::new(RawSdkPlugin),

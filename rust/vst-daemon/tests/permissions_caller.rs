@@ -92,7 +92,7 @@ fn make_session(
     SessionRecord {
         id: id.to_string(),
         worktree_id: worktree_id.map(str::to_string),
-        project_id: "proj-1".to_string(),
+        home: vst_types::HomeId::Project("proj-1".to_string()),
         is_main,
         sort_order: 0.0,
         r#type: SessionType::Agent,
@@ -126,6 +126,10 @@ fn make_session(
         last_activity_at: None,
         last_line: None,
         last_tool: None,
+        dir: String::new(),
+        cli: None,
+        last_turn_ended_at: None,
+        last_viewed_at: None,
     }
 }
 
@@ -213,7 +217,11 @@ async fn fixture() -> Fixture {
     };
     let draft_config = |entry_point, worktree_new: bool| DraftConfig {
         entry_point,
+        vibe_id: None,
         mode_id: Some("cursor-mode".to_string()),
+        cli: None,
+        dir: None,
+        model: None,
         channel: Some(Channel::Json),
         channel_explicit: None,
         worktree_choice: worktree_new.then_some(WorktreeChoice::New),
@@ -222,6 +230,7 @@ async fn fixture() -> Fixture {
         base_branch: worktree_new.then(|| "main".to_string()),
         use_tmux: None,
         account_id: None,
+        space_id: None,
         use_worktree: Some(worktree_new),
         // The human's draft asks for Auto-approve.
         permission_choice: Some(PermissionChoice::AutoApprove),
@@ -272,8 +281,42 @@ async fn fixture() -> Fixture {
         next_worktree_num: Some(1),
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     };
     store.add_project(proj).await.unwrap();
+
+    let vibe_dir = tmp.path().join("vibe-1");
+    std::fs::create_dir_all(&vibe_dir).unwrap();
+    let mut vibe_ask = direct("vibe-ask-chat", "claude-mode", false);
+    vibe_ask.home = vst_types::HomeId::Vibe("vibe-1".to_string());
+    let mut vibe_cursor_ask = direct("vibe-cursor-ask", "cursor-mode", true);
+    vibe_cursor_ask.home = vst_types::HomeId::Vibe("vibe-1".to_string());
+    store
+        .add_vibe(vst_types::VibeRecord {
+            id: "vibe-1".to_string(),
+            name: "Vibe 1".to_string(),
+            icon: "sparkles".to_string(),
+            folder: vibe_dir.to_string_lossy().to_string(),
+            default_cli: CliId::Claude,
+            default_mode_id: Some("claude-mode".to_string()),
+            default_model: None,
+            pinned_at: None,
+            created_at: "2026-01-01T00:00:00.000Z".to_string(),
+            last_activity_at: None,
+            chats: vec![vibe_ask, vibe_cursor_ask],
+        })
+        .await
+        .unwrap();
+    store
+        .set_session_permission_choice("vibe-ask-chat", PermissionChoice::Ask)
+        .await
+        .unwrap();
+    store
+        .set_session_permission_choice("vibe-cursor-ask", PermissionChoice::Ask)
+        .await
+        .unwrap();
 
     store
         .set_session_permission_choice("caller-ask", PermissionChoice::Ask)
@@ -684,4 +727,134 @@ async fn deleted_mode_explicit_ask_is_refused_with_a_message_before_teardown() {
             "{uri}"
         );
     }
+}
+
+#[tokio::test]
+async fn ask_caller_clamps_vibe_chat_create() {
+    let f = fixture().await;
+    let (status, resp) = send_req(
+        &f.app,
+        Method::POST,
+        "/api/sessions",
+        Some("caller-ask"),
+        Some(serde_json::json!({
+            "target": "vibe",
+            "vibeId": "vibe-1",
+            "type": "agent",
+            "modeId": "claude-mode",
+            "channel": "json",
+            "skipAutoTurn": true,
+            "permissionChoice": "auto_approve",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{resp}");
+    assert_eq!(resp["permissionClamped"], true, "{resp}");
+    let created_id = resp["id"].as_str().unwrap();
+    assert_eq!(
+        f.store
+            .get_session_permission_choice(created_id)
+            .await
+            .unwrap(),
+        PermissionChoice::Ask
+    );
+
+    // Can't-ask Vibe chat from an Ask caller is refused before creating anything.
+    let before = f.store.get_vibe("vibe-1").await.unwrap().chats.len();
+    let (status, resp) = send_req(
+        &f.app,
+        Method::POST,
+        "/api/sessions",
+        Some("caller-ask"),
+        Some(serde_json::json!({
+            "target": "vibe",
+            "vibeId": "vibe-1",
+            "type": "agent",
+            "modeId": "cursor-mode",
+            "channel": "json",
+            "skipAutoTurn": true,
+            "permissionChoice": "auto_approve",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{resp}");
+    assert_eq!(resp["code"], "PERMISSION_ASK_UNSUPPORTED");
+    assert_eq!(
+        f.store.get_vibe("vibe-1").await.unwrap().chats.len(),
+        before
+    );
+}
+
+#[tokio::test]
+async fn reset_vibe_chat_keeps_ask_choice() {
+    let f = fixture().await;
+    let (status, resp) = send_req(
+        &f.app,
+        Method::POST,
+        "/api/sessions/vibe-ask-chat/reset",
+        None,
+        Some(serde_json::json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{resp}");
+    let new_id = resp["newSessionId"].as_str().unwrap();
+    assert_eq!(
+        f.store.get_session_permission_choice(new_id).await.unwrap(),
+        PermissionChoice::Ask
+    );
+}
+
+#[tokio::test]
+async fn ask_caller_cannot_patch_mode_on_auto_target() {
+    let f = fixture().await;
+    let (status, resp) = send_req(
+        &f.app,
+        Method::PATCH,
+        "/api/sessions/target-auto/mode",
+        Some("caller-ask"),
+        Some(serde_json::json!({ "modeId": "claude-mode" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{resp}");
+    assert_eq!(resp["code"], "PERMISSION_AGENT_CALLER");
+}
+
+#[tokio::test]
+async fn vibe_channel_switch_refuses_ask_unsupported() {
+    let f = fixture().await;
+    let (status, resp) = send_req(
+        &f.app,
+        Method::PATCH,
+        "/api/sessions/vibe-cursor-ask/channel",
+        None,
+        Some(serde_json::json!({ "channel": "json" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{resp}");
+    assert_eq!(resp["code"], "PERMISSION_ASK_UNSUPPORTED");
+}
+
+#[tokio::test]
+async fn ask_caller_cannot_attach_child_to_auto_parent() {
+    let f = fixture().await;
+    let (status, resp) = send_req(
+        &f.app,
+        Method::PATCH,
+        "/api/sessions/json-inherits-ask-cant-ask/parent",
+        Some("caller-ask"),
+        Some(serde_json::json!({ "parentSessionId": "target-auto" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{resp}");
+    assert_eq!(resp["code"], "PERMISSION_AGENT_CALLER");
+
+    let (status, resp) = send_req(
+        &f.app,
+        Method::PATCH,
+        "/api/sessions/json-inherits-ask-cant-ask/parent",
+        Some("caller-ask"),
+        Some(serde_json::json!({ "parentSessionId": null })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{resp}");
 }

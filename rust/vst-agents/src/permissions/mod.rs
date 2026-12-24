@@ -62,11 +62,25 @@ pub async fn resolve_launch_level(
 pub async fn resolve_plugin_for_mode_id(
     mode_id: &str,
 ) -> Option<Box<dyn crate::plugin::AgentPlugin>> {
-    let modes_path = crate::paths::Paths::default().vst_home().join("modes.json");
-    let text = tokio::fs::read_to_string(&modes_path).await.ok()?;
-    let modes = serde_json::from_str::<Vec<vst_types::rest::shared::Mode>>(&text).ok()?;
+    let modes = crate::agent_setup::load_modes().await.ok()?;
     let mode = modes.into_iter().find(|m| m.id == mode_id)?;
     Some(crate::registry::resolve_plugin(mode.cli))
+}
+
+/// Resolve the [`AgentPlugin`] for a session via [`crate::agent_setup::resolve_agent_setup`].
+/// Prefers `session.cli`, falling back to `modes.json` if `session.cli` is absent.
+/// Returns `None` when the harness is unknown (modeless/deleted mode without `session.cli`).
+pub async fn resolve_plugin_for_session(
+    session: &vst_types::SessionRecord,
+) -> Option<Box<dyn crate::plugin::AgentPlugin>> {
+    if let Some(cli) = session.cli {
+        return Some(crate::registry::resolve_plugin(cli));
+    }
+    let modes = crate::agent_setup::load_modes().await.ok()?;
+    let setup = crate::agent_setup::resolve_agent_setup(session, &modes, None);
+    setup
+        .harness_known
+        .then(|| crate::registry::resolve_plugin(setup.cli))
 }
 
 /// Build a full `SessionPermissions` snapshot and advance the session's

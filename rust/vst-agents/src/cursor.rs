@@ -647,6 +647,12 @@ fn cursor_terminal_readiness(pane: &PaneSnapshot) -> TerminalReadiness {
 
 /// Ensure a gitignore entry is present (best-effort, mirrors `ensureGitignoreEntry`).
 async fn ensure_gitignore_entry(gitignore_path: PathBuf, entry: &str) {
+    let Some(root) = gitignore_path.parent() else {
+        return;
+    };
+    if !root.join(".git").exists() {
+        return;
+    }
     let content = fs::read_to_string(&gitignore_path)
         .await
         .unwrap_or_default();

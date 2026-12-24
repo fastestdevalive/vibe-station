@@ -13,11 +13,11 @@ use tempfile::tempdir;
 use vst_agents::home::with_home;
 use vst_agents::json_agent_registry::JsonAgentRegistry;
 use vst_lifecycle::lifecycle::LifecyclePollerHandle;
-use vst_lifecycle::subagent_notify::SubagentNotifyHandle;
 use vst_proc::tmux::{NewSessionOptions, Tmux};
 use vst_routes::sessions::SessionRoutes;
 use vst_store::StoreHandle;
 use vst_types::events::Broadcaster;
+use vst_types::rest::sessions::PatchChannelBody;
 use vst_types::{
     Channel, LifecycleState, ProjectRecord, SessionLifecycle, SessionNameSource, SessionRecord,
     SessionType,
@@ -59,12 +59,10 @@ fn routes(store: StoreHandle, tmux: Tmux) -> SessionRoutes {
         store: store.clone(),
         broadcaster: Broadcaster::new(64),
         json_registry: Arc::new(JsonAgentRegistry::new()),
-        direct_ptys: std::sync::RwLock::new(std::collections::HashMap::new()),
-        direct_streams: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+        live: Default::default(),
         tmux: tmux.clone(),
         daemon_port: 3999,
         json_unsupported: Arc::new(|_| None),
-        subagent_notify: SubagentNotifyHandle::new(),
         attachment_registry: AttachmentRegistry::new(),
         model_catalog: Default::default(),
         handoff_timeout: Duration::from_secs(120),
@@ -83,7 +81,7 @@ fn session(id: &str, project_id: &str) -> SessionRecord {
     SessionRecord {
         id: id.into(),
         worktree_id: None,
-        project_id: project_id.into(),
+        home: vst_types::HomeId::Project(project_id.into()),
         is_main: false,
         sort_order: 1.0,
         r#type: SessionType::Agent,
@@ -117,6 +115,10 @@ fn session(id: &str, project_id: &str) -> SessionRecord {
         last_activity_at: None,
         last_line: None,
         last_tool: None,
+        dir: String::new(),
+        cli: None,
+        last_turn_ended_at: None,
+        last_viewed_at: None,
     }
 }
 
@@ -135,6 +137,9 @@ fn project(id: &str, path: &std::path::Path) -> ProjectRecord {
         next_worktree_num: Some(1),
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     }
 }
 
@@ -172,6 +177,8 @@ async fn resume_brings_back_a_terminal_agent_after_the_user_quit_the_cli() {
     let tmux = guard.tmux();
     let home = tempdir().unwrap();
     seed_home(home.path());
+    // Process-wide lock, taken before `PATH` changes so tests cannot overlap.
+    let _home = with_home(home.path().to_path_buf());
     // tmux takes a new pane's PATH from the CLIENT (this process), not from
     // `-e PATH=` — the daemon sets its own PATH at boot for the same reason.
     let stub_dir = home.path().join(".vibe-station/bin");
@@ -186,7 +193,6 @@ async fn resume_brings_back_a_terminal_agent_after_the_user_quit_the_cli() {
         stub_dir.join("claude").to_string_lossy(),
         "the stub must win on PATH"
     );
-    let _home = with_home(home.path().to_path_buf());
     let cwd = tempdir().unwrap();
     let cwd_str = cwd.path().to_string_lossy().into_owned();
     // This session's own conversation (recorded by its SessionStart hook), and a
@@ -256,5 +262,96 @@ async fn resume_brings_back_a_terminal_agent_after_the_user_quit_the_cli() {
     assert!(
         argv.contains("--resume own-conversation"),
         "must resume this session's own conversation, got: {argv}"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires a real tmux binary; run with --ignored"]
+async fn vibe_switch_and_resume_launch_in_tmux() {
+    if !tmux_available() {
+        eprintln!("tmux not available; skipping");
+        return;
+    }
+    let guard = vst_proc::test_support::TmuxGuard::new();
+    let tmux = guard.tmux();
+    let home = tempdir().unwrap();
+    seed_home(home.path());
+    let _home = with_home(home.path().to_path_buf());
+    let stub_dir = home.path().join(".vibe-station/bin");
+    let _path = PathGuard::prepend(&stub_dir);
+    let resolved = std::process::Command::new("sh")
+        .args(["-c", "command -v claude"])
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&resolved.stdout).trim(),
+        stub_dir.join("claude").to_string_lossy(),
+        "the stub must win on PATH"
+    );
+
+    let folder = tempdir().unwrap();
+    let dbdir = tempdir().unwrap();
+    let store = StoreHandle::open(dbdir.path().join("vibe-station.db")).unwrap();
+    let mut chat = session("s1", "v1");
+    chat.home = vst_types::HomeId::Vibe("v1".into());
+    chat.channel = Some(Channel::Json);
+    chat.use_tmux = false;
+    chat.tmux_name = "__direct__-s1".into();
+    chat.initial_prompt = None;
+    store
+        .add_vibe(vst_types::VibeRecord {
+            id: "v1".into(),
+            name: "Vibe".into(),
+            icon: "v".into(),
+            folder: folder.path().to_string_lossy().into_owned(),
+            default_cli: vst_types::CliId::Claude,
+            default_mode_id: None,
+            default_model: None,
+            pinned_at: None,
+            created_at: "2026-01-01T00:00:00.000Z".into(),
+            last_activity_at: None,
+            chats: vec![chat],
+        })
+        .await
+        .unwrap();
+    let r = routes(store.clone(), tmux.clone());
+
+    let out = r
+        .patch_session_channel(
+            "s1",
+            PatchChannelBody {
+                channel: Channel::Tmux,
+                mode_id: None,
+            },
+        )
+        .await;
+    assert!(out.is_ok(), "switch failed: {:?}", out.err());
+    let (_, rec) = store.find_session("s1").await.unwrap();
+    assert_eq!(rec.channel, Some(Channel::Tmux));
+    assert_eq!(rec.lifecycle.state, LifecycleState::Working);
+    assert!(tmux.pane_is_alive(&rec.tmux_name), "switch must spawn");
+
+    store
+        .mutate_vibe("v1", |v| {
+            for s in &mut v.chats {
+                s.initial_prompt = Some("original prompt".into());
+                s.agent_chat_id = None;
+            }
+            Ok(v.clone())
+        })
+        .await
+        .unwrap();
+    let _ = tmux.kill_session(&rec.tmux_name);
+
+    let out = r.resume_session("s1").await;
+    assert!(out.is_ok(), "resume failed: {:?}", out.err());
+    assert!(tmux.pane_is_alive(&rec.tmux_name));
+    let argv = std::fs::read_to_string(home.path().join("claude-argv.log")).unwrap_or_default();
+    let pane = tmux
+        .capture_pane(&rec.tmux_name, &Default::default())
+        .unwrap_or_default();
+    assert!(
+        argv.contains("original prompt") || pane.contains("original prompt"),
+        "the create prompt must be replayed"
     );
 }

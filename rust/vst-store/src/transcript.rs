@@ -41,6 +41,15 @@ pub struct ImportOptions {
     pub cursor: String,
 }
 
+/// A span of a CLI's native store that Rich Chat wrote, in the importer's own
+/// cursor coordinate. `to` is `None` while the Rich Chat phase is still open.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct NativeSkipSpan {
+    pub from: String,
+    #[serde(default)]
+    pub to: Option<String>,
+}
+
 /// The native cursor watermark persisted for a session.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NativeWatermark {
@@ -353,6 +362,10 @@ impl TranscriptStore {
               session_id TEXT PRIMARY KEY,
               cli TEXT,
               cursor TEXT
+            );
+            CREATE TABLE IF NOT EXISTS native_import_retry (
+              session_id TEXT PRIMARY KEY,
+              skip TEXT NOT NULL
             );
         ",
         )?;
@@ -1128,6 +1141,43 @@ impl TranscriptStore {
         ) {
             tracing::warn!(
                 "[native-import] seal failed for session={}: {e}",
+                self.session_id
+            );
+        }
+    }
+
+    /// Set while a native import is owed a retry: the spans of the native store
+    /// that retry must leave out. `None` = nothing is owed.
+    pub fn get_native_import_retry(&self) -> Option<Vec<NativeSkipSpan>> {
+        let skip: String = self
+            .conn
+            .query_row(
+                "SELECT skip FROM native_import_retry WHERE session_id = ?1",
+                [&self.session_id],
+                |r| r.get(0),
+            )
+            .ok()?;
+        // An unreadable list still means a retry is owed.
+        Some(serde_json::from_str(&skip).unwrap_or_default())
+    }
+
+    /// Persist (`Some`) or clear (`None`) the owed retry.
+    pub fn set_native_import_retry(&mut self, skip: Option<&[NativeSkipSpan]>) {
+        let written = match skip.map(serde_json::to_string) {
+            Some(Ok(json)) => self.conn.execute(
+                "INSERT INTO native_import_retry (session_id, skip) VALUES (?1, ?2)
+                 ON CONFLICT(session_id) DO UPDATE SET skip = excluded.skip",
+                params![self.session_id, json],
+            ),
+            Some(Err(_)) => return,
+            None => self.conn.execute(
+                "DELETE FROM native_import_retry WHERE session_id = ?1",
+                [&self.session_id],
+            ),
+        };
+        if let Err(e) = written {
+            tracing::warn!(
+                "[native-import] retry state not saved for session={}: {e}",
                 self.session_id
             );
         }

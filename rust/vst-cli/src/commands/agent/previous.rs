@@ -207,11 +207,15 @@ pub async fn run_session_previous(opts: SessionPreviousOptions) -> Result<(), (S
     Ok(())
 }
 
-/// Epoch milliseconds (the wire value) as `YYYY-MM-DD HH:MM` UTC for the
-/// table; anything unparseable is shown as-is. `--json` keeps the raw value.
+/// The wire value (ISO8601, or epoch milliseconds from an older daemon) as
+/// `YYYY-MM-DD HH:MM` UTC for the table; anything else is shown as-is.
+/// `--json` keeps the raw value.
 fn format_archived_at(raw: &str) -> String {
     let Ok(ms) = raw.parse::<i64>() else {
-        return raw.to_string();
+        return match (raw.get(0..10), raw.get(10..11), raw.get(11..16)) {
+            (Some(date), Some("T"), Some(time)) => format!("{date} {time}"),
+            _ => raw.to_string(),
+        };
     };
     let secs = ms.div_euclid(1000);
     let days = secs.div_euclid(86_400);
@@ -242,5 +246,9 @@ mod format_tests {
         assert_eq!(format_archived_at("0"), "1970-01-01 00:00");
         assert_eq!(format_archived_at("1792985702742"), "2026-10-26 03:35");
         assert_eq!(format_archived_at("not-a-number"), "not-a-number");
+        assert_eq!(
+            format_archived_at("2026-10-26T03:35:02.742Z"),
+            "2026-10-26 03:35"
+        );
     }
 }

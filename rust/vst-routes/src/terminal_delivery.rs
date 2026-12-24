@@ -12,7 +12,7 @@
 
 use std::sync::Arc;
 
-use crate::modes::find_mode;
+use vst_agents::agent_setup::resolve_agent_setup;
 use vst_agents::json_agent_chat::broadcast_scheduled_meta;
 use vst_agents::{resolve_plugin, AgentPlugin};
 use vst_lifecycle::channel::session_channel;
@@ -34,19 +34,23 @@ impl TargetResolver for StoreTargetResolver {
     fn resolve(&self, session_id: &str) -> BoxFuture<'_, Option<TerminalTarget>> {
         let id = session_id.to_string();
         Box::pin(async move {
-            let (project, session) = self.store.find_session(&id).await?;
-            let worktree_hidden = session
-                .worktree_id
-                .as_deref()
-                .and_then(|wid| project.worktrees.iter().find(|w| w.id == wid))
-                .is_some_and(|w| w.hidden_at.is_some());
+            let (home, session) = self.store.find_session(&id).await?;
+            let worktree_hidden = match &home {
+                vst_types::SessionHome::Project(project) => session
+                    .worktree_id
+                    .as_deref()
+                    .and_then(|wid| project.worktrees.iter().find(|w| w.id == wid))
+                    .is_some_and(|w| w.hidden_at.is_some()),
+                vst_types::SessionHome::Vibe(_) => false,
+            };
             let channel = session_channel(session.channel, Some(session.use_tmux));
-            // The session's mode may have been deleted: no plugin, no delivery.
-            let plugin: Option<Arc<dyn AgentPlugin>> = session
-                .mode_id
-                .as_deref()
-                .and_then(find_mode)
-                .map(|m| Arc::from(resolve_plugin(m.cli)));
+            // Resolve the session's harness via the unified resolver (works for
+            // modeless sessions and deleted modes when `session.cli` is set).
+            let modes = crate::modes::load_modes();
+            let setup = resolve_agent_setup(&session, &modes, None);
+            let plugin: Option<Arc<dyn AgentPlugin>> =
+                (session.r#type == vst_types::SessionType::Agent && setup.harness_known)
+                    .then(|| Arc::from(resolve_plugin(setup.cli)));
             let caps = plugin.as_ref().and_then(|p| p.terminal_delivery());
             let probe: Arc<dyn Fn(&PaneSnapshot) -> TerminalReadiness + Send + Sync> = match plugin
             {

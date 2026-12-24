@@ -2,7 +2,8 @@
 //! (`.vibekit/feature-plans/wip/draft-text-sync`).
 //!
 //! One row per scope (`global-new`, a session id, `schedule:<session id>`,
-//! `review-picker:<kind>:<id>`), pushed live to every client as
+//! `review-picker:<kind>:<id>`, `vibe:<vibe id>[:<draft id>]`,
+//! `subagent:<parent session id>`), pushed live to every client as
 //! `ServerEvent::DraftTextChanged`. The server
 //! stores the text opaquely (draft-form mentions/skills included); only the
 //! owner module (`vst-daemon/src/draft_text`) validates scopes and enforces the

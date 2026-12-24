@@ -49,7 +49,7 @@ fn session(
     SessionRecord {
         id: id.into(),
         worktree_id: Some("wt-r".into()),
-        project_id: "proj-r".into(),
+        home: vst_types::HomeId::Project("proj-r".into()),
         is_main: false,
         sort_order: 0.0,
         r#type: SessionType::Agent,
@@ -79,6 +79,10 @@ fn session(
         last_activity_at: None,
         last_line: None,
         last_tool: None,
+        dir: String::new(),
+        cli: None,
+        last_turn_ended_at: None,
+        last_viewed_at: None,
     }
 }
 
@@ -150,6 +154,9 @@ fn make_record() -> ProjectRecord {
         next_worktree_num: None,
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     }
 }
 

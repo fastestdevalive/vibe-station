@@ -31,8 +31,8 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use vst_types::{
     rest::modes::AccountSwitchSupport, AccountHandover, AccountIdentity, AccountLinkMeta,
-    AskSupport, Channel, HandoverArgs, LimitSignal, LimitsResult, NormalizedEvent, PaneSnapshot,
-    PermissionLevel, ProjectRecord, ResolvedAccount, SessionRecord, SharedEntries,
+    AskSupport, Channel, HandoverArgs, HomeId, LimitSignal, LimitsResult, NormalizedEvent,
+    PaneSnapshot, PermissionLevel, ResolvedAccount, SessionHome, SessionRecord, SharedEntries,
     TerminalDeliveryCaps, TerminalReadiness, ToolKind, WorktreeRecord,
 };
 
@@ -76,19 +76,20 @@ pub struct VersionFloor {
 /// whether it is a worktree or direct session.
 #[derive(Clone, Debug)]
 pub struct PluginContext {
-    /// The worktree checkout path, or the project's absolute path for a direct
-    /// session. Plugins derive paths from this, never from a worktree id.
+    /// Root of the scope (worktree checkout, project dir, or Vibe folder).
+    pub scope_root: PathBuf,
+    /// The working directory (`scope_root` joined with `dir`).
     pub cwd: PathBuf,
-    pub project_id: String,
-    /// `Some` iff a worktree context; `None` for a direct (project) session.
+    pub home: HomeId,
+    /// `Some` iff a worktree context; `None` for a direct (project) session or Vibe chat.
     pub worktree: Option<WorktreeRecord>,
 }
 
-/// Everything a plugin needs to spawn / compose for a worktree OR direct
-/// session — ports `LaunchConfig` from `spawn.ts`.
+/// Everything a plugin needs to spawn / compose for a worktree, direct, or
+/// Vibe session — ports `LaunchConfig` from `spawn.ts`.
 #[derive(Clone, Debug)]
 pub struct LaunchConfig {
-    pub project: ProjectRecord,
+    pub home: SessionHome,
     pub ctx: PluginContext,
     pub session: SessionRecord,
     pub daemon_port: u16,
@@ -154,8 +155,10 @@ pub struct StarterBundleEntry {
 #[derive(Clone, Debug)]
 pub struct CaptureArgs<'a> {
     pub session: &'a SessionRecord,
-    pub project: &'a ProjectRecord,
-    /// The session's working directory (worktree checkout, or project path).
+    pub home: &'a SessionHome,
+    /// Root of the scope (worktree checkout, project path, or Vibe folder).
+    pub scope_root: &'a str,
+    /// The session's working directory (`scope_root` joined with `dir`).
     pub cwd: &'a str,
     /// Only present for `refresh_chat_id_on_toggle` (a worktree session's record).
     pub worktree: Option<&'a WorktreeRecord>,
@@ -168,7 +171,7 @@ pub struct CaptureArgs<'a> {
 #[derive(Clone, Debug)]
 pub struct CaptureNativeChatIdArgs<'a> {
     pub session: &'a SessionRecord,
-    pub project: &'a ProjectRecord,
+    pub home: &'a SessionHome,
     pub cwd: &'a str,
     pub acp_session_id: &'a str,
     /// The session's account folder, or `None` for the System login (Decision 6).
@@ -179,7 +182,8 @@ pub struct CaptureNativeChatIdArgs<'a> {
 #[derive(Clone, Debug)]
 pub struct RestoreArgs<'a> {
     pub session: &'a SessionRecord,
-    pub project: &'a ProjectRecord,
+    pub home: &'a SessionHome,
+    pub scope_root: &'a str,
     pub cwd: &'a str,
     pub model: Option<&'a str>,
     /// The session's account folder, or `None` for the System login (Decision 6).
@@ -237,8 +241,9 @@ pub type GetAcpConnection = Arc<
 /// direct session — ports `TurnContext` from `spawn.ts`. `cwd` is the worktree
 /// path OR the project path (direct). `chatId` is reused across turns.
 pub struct TurnContext {
+    pub scope_root: PathBuf,
     pub cwd: PathBuf,
-    pub project: ProjectRecord,
+    pub home: SessionHome,
     pub worktree: Option<WorktreeRecord>,
     pub session: SessionRecord,
     /// Harness chat/session id, when captured (turn ≥ 2).

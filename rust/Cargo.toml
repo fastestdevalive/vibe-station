@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "vst-types",
     "vst-accounts",
+    "vst-machine",
     "vst-diff",
     "vst-testkit",
     "vst-store",
@@ -20,6 +21,8 @@ members = [
     "vst-diffstat",
     "vst-harness-limits",
     "vst-wallpapers",
+    "vst-vibes",
+    "vst-spaces",
     "vst-ws",
     "vst-routes",
     "vst-daemon",
@@ -52,6 +55,7 @@ similar = "2"
 # workspace internal crates
 vst-types = { path = "vst-types" }
 vst-accounts = { path = "vst-accounts" }
+vst-machine = { path = "vst-machine" }
 vst-diff = { path = "vst-diff" }
 vst-testkit = { path = "vst-testkit", default-features = false }
 vst-store = { path = "vst-store" }
@@ -69,6 +73,8 @@ vst-lifecycle = { path = "vst-lifecycle" }
 vst-diffstat = { path = "vst-diffstat" }
 vst-harness-limits = { path = "vst-harness-limits" }
 vst-wallpapers = { path = "vst-wallpapers" }
+vst-vibes = { path = "vst-vibes" }
+vst-spaces = { path = "vst-spaces" }
 vst-ws = { path = "vst-ws" }
 vst-routes = { path = "vst-routes" }
 vst-daemon = { path = "vst-daemon" }

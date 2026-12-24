@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use ring::rand::{SecureRandom, SystemRandom};
 use vst_lifecycle::cloudflared;
+use vst_machine::MachineHandle;
 use vst_store::StoreHandle;
 use vst_types::domain::TokenScope;
 use vst_types::rest::doctor_hints;
@@ -21,6 +22,7 @@ use vst_types::ws::{RemoteSession, ServerMessage};
 use vst_ws::broadcaster::WsHub;
 
 use crate::auth::{mint_token, AuthState, BrowserSession, BROWSER_MAX_AGE_SECONDS, COOKIE_NAME};
+use crate::client_info::{client_from_user_agent, default_name, explicit_client, ClientHints};
 
 const RATE_LIMIT_WINDOW_MS: u64 = 60 * 1000;
 const MOBILE_RATE_LIMIT_MAX: u32 = 20;
@@ -102,7 +104,8 @@ pub fn log_redeem_request(
         h("sec-fetch-user"),
         h("purpose"),
         h("sec-purpose"),
-        h("referer"),
+        // The query can carry the code and the machine name.
+        h("referer").split('?').next().unwrap_or_default(),
     );
 }
 
@@ -237,43 +240,6 @@ pub fn mint_one_time_code(store: &OneTimeCodeStore, origin: &str) -> (String, i6
     store.mint_one_time_code(origin)
 }
 
-/// Extract short device name from User-Agent string.
-pub fn parse_device_name(ua: &str) -> String {
-    if ua.contains("iPhone") {
-        return "iPhone".to_string();
-    }
-    if ua.contains("iPad") {
-        return "iPad".to_string();
-    }
-    if let Some(idx) = ua.find("Android") {
-        let rest = &ua[idx..];
-        if let Some(semi) = rest.find(';') {
-            let after = &rest[semi + 1..];
-            if let Some(end) = after.find(')') {
-                let model = after[..end].trim();
-                let parts: Vec<&str> = model.split_whitespace().take(2).collect();
-                let model_str = parts.join(" ");
-                if model_str.len() <= 2 {
-                    return "Android".to_string();
-                } else {
-                    return model_str;
-                }
-            }
-        }
-        return "Android".to_string();
-    }
-    if ua.contains("Macintosh") {
-        return "Mac".to_string();
-    }
-    if ua.contains("Windows") {
-        return "Windows PC".to_string();
-    }
-    if ua.contains("Linux") {
-        return "Linux".to_string();
-    }
-    "Browser".to_string()
-}
-
 /// Response from `/mobile-auth` endpoint (HTML or JSON error).
 #[derive(Debug, Clone)]
 pub struct MobileAuthRedeemResponse {
@@ -352,6 +318,7 @@ pub struct MobileAuthRoutes {
     network_access: Arc<AtomicBool>,
     store: Option<StoreHandle>,
     ws_hub: Option<Arc<WsHub>>,
+    machine: Option<MachineHandle>,
 }
 
 impl MobileAuthRoutes {
@@ -369,7 +336,21 @@ impl MobileAuthRoutes {
             network_access: Arc::new(AtomicBool::new(true)),
             store: None,
             ws_hub: None,
+            machine: None,
         }
+    }
+
+    /// Adds this machine's identity to the pairing QR URLs.
+    pub fn with_machine(mut self, machine: MachineHandle) -> Self {
+        self.machine = Some(machine);
+        self
+    }
+
+    fn pairing_params(&self) -> String {
+        self.machine
+            .as_ref()
+            .map(MachineHandle::pairing_params)
+            .unwrap_or_default()
     }
 
     /// Lets a successful `/mobile-auth` redemption announce the newly paired
@@ -539,7 +520,13 @@ impl MobileAuthRoutes {
             pick_best_network_ip().ok_or(MobileAuthRouteError::NoNetworkInterface)?;
 
         let (code, expires_at) = self.code_store.mint_one_time_code("local");
-        let qr_url = format!("http://{}:{}/mobile-auth?code={}", ip, self.port, code);
+        let qr_url = format!(
+            "http://{}:{}/mobile-auth?code={}{}",
+            ip,
+            self.port,
+            code,
+            self.pairing_params()
+        );
 
         Ok(LocalQrResult {
             qr_url,
@@ -569,7 +556,12 @@ impl MobileAuthRoutes {
 
         let tunnel_url = state.url.unwrap();
         let (code, expires_at) = self.code_store.mint_one_time_code("tunnel");
-        let qr_url = format!("{}/mobile-auth?code={}", tunnel_url, code);
+        let qr_url = format!(
+            "{}/mobile-auth?code={}{}",
+            tunnel_url,
+            code,
+            self.pairing_params()
+        );
 
         Ok(MobileQrResult { qr_url, expires_at })
     }
@@ -580,17 +572,11 @@ impl MobileAuthRoutes {
         code_param: Option<String>,
         client_ip: Option<&str>,
         via_tunnel: bool,
-        user_agent: &str,
+        hints: ClientHints<'_>,
     ) -> MobileAuthRedeemResponse {
         let expected_origin = if via_tunnel { "tunnel" } else { "local" };
         match self
-            .redeem_common(
-                code_param,
-                client_ip,
-                expected_origin,
-                via_tunnel,
-                user_agent,
-            )
+            .redeem_common(code_param, client_ip, expected_origin, via_tunnel, hints)
             .await
         {
             Ok(s) => {
@@ -640,7 +626,7 @@ impl MobileAuthRoutes {
         &self,
         code_param: Option<String>,
         client_ip: Option<&str>,
-        user_agent: &str,
+        hints: ClientHints<'_>,
     ) -> ContinueRedeemResponse {
         // No-auth mode: redeem_common's AuthNotConfigured path (503) is fine
         // for the rare /mobile-auth case, but would be the GUARANTEED outcome
@@ -657,7 +643,7 @@ impl MobileAuthRoutes {
         }
 
         match self
-            .redeem_common(code_param, client_ip, "local-cli", false, user_agent)
+            .redeem_common(code_param, client_ip, "local-cli", false, hints)
             .await
         {
             Ok(s) => ContinueRedeemResponse {
@@ -717,7 +703,7 @@ impl MobileAuthRoutes {
         client_ip: Option<&str>,
         expected_origin: &str,
         secure_cookie: bool,
-        user_agent: &str,
+        hints: ClientHints<'_>,
     ) -> Result<RedeemSuccess, RedeemError> {
         let ip_to_check = client_ip.unwrap_or("unknown");
         if !check_mobile_auth_rate_limit(ip_to_check) {
@@ -782,7 +768,11 @@ impl MobileAuthRoutes {
         let dot = token_val.rfind('.').unwrap_or(0);
         let token_id = token_val[..dot].to_string();
 
-        let dev_name = parse_device_name(user_agent);
+        let explicit = explicit_client(&hints);
+        let client_explicit = explicit.is_some();
+        let client = explicit
+            .unwrap_or_else(|| client_from_user_agent(hints.user_agent.unwrap_or_default()));
+        let dev_name = default_name(&client);
         let expires_at = Some(now + BROWSER_MAX_AGE_SECONDS * 1000);
         auth_state.record_browser_session(BrowserSession {
             token_id: token_id.clone(),
@@ -791,6 +781,9 @@ impl MobileAuthRoutes {
             expires_at,
             epoch: auth_state.browser_epoch(),
             device_name: Some(dev_name.clone()),
+            client: Some(client.clone()),
+            label: None,
+            client_explicit,
         });
         let session = RemoteSession {
             token_id,
@@ -800,6 +793,8 @@ impl MobileAuthRoutes {
             last_seen_at: now,
             expires_at,
             device_name: Some(dev_name),
+            client: Some(client),
+            label: None,
         };
 
         let secure_attr = if secure_cookie { " Secure;" } else { "" };

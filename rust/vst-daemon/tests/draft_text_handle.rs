@@ -68,7 +68,7 @@ fn session(id: &str, worktree: Option<&str>) -> SessionRecord {
     SessionRecord {
         id: id.into(),
         worktree_id: worktree.map(Into::into),
-        project_id: "p1".into(),
+        home: vst_types::HomeId::Project("p1".into()),
         is_main: false,
         sort_order: 0.0,
         r#type: SessionType::Agent,
@@ -102,6 +102,10 @@ fn session(id: &str, worktree: Option<&str>) -> SessionRecord {
         last_activity_at: None,
         last_line: None,
         last_tool: None,
+        dir: String::new(),
+        cli: None,
+        last_turn_ended_at: None,
+        last_viewed_at: None,
     }
 }
 
@@ -141,6 +145,9 @@ fn project() -> ProjectRecord {
         next_worktree_num: Some(2),
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     }
 }
 
@@ -373,7 +380,7 @@ async fn session_deleted_removes_schedule_row() {
         .unwrap();
     assert_eq!(h.handle.get("schedule:s1").await.unwrap().revision, 1);
 
-    let subscriber = h.handle.spawn_session_deleted_subscriber();
+    let subscriber = h.handle.spawn_deletion_subscriber();
     h.broadcaster.send(ServerEvent::SessionDeleted {
         session_id: "s1".into(),
     });
@@ -478,7 +485,7 @@ async fn session_deleted_removes_row() {
     h.handle.put("s1", "draft", CLIENT).await.unwrap();
     assert_eq!(h.handle.get("s1").await.unwrap().revision, 1);
 
-    let subscriber = h.handle.spawn_session_deleted_subscriber();
+    let subscriber = h.handle.spawn_deletion_subscriber();
     h.broadcaster.send(ServerEvent::SessionDeleted {
         session_id: "s1".into(),
     });
@@ -497,6 +504,89 @@ async fn session_deleted_removes_row() {
     let doc = h.handle.get("s1").await.unwrap();
     assert_eq!(doc.revision, 0);
     assert_eq!(doc.text, "");
+}
+
+fn vibe(id: &str) -> vst_types::VibeRecord {
+    vst_types::VibeRecord {
+        id: id.into(),
+        name: "Scout".into(),
+        icon: "bot".into(),
+        folder: format!("/tmp/{id}"),
+        default_cli: vst_types::CliId::Claude,
+        default_mode_id: None,
+        default_model: None,
+        pinned_at: None,
+        created_at: ISO.into(),
+        last_activity_at: None,
+        chats: vec![],
+    }
+}
+
+#[tokio::test]
+async fn vibe_and_subagent_scopes_check_grammar_and_existence() {
+    let h = H::with_project().await;
+    h.store.add_vibe(vibe("v_1")).await.unwrap();
+
+    let long_draft = format!("vibe:v_1:{}", "d".repeat(64));
+    for scope in ["vibe:v_1", "vibe:v_1:ab12_-", &long_draft, "subagent:s1"] {
+        let doc = h.handle.put(scope, "draft", CLIENT).await;
+        assert_eq!(doc.unwrap().revision, 1, "{scope}");
+    }
+    let too_long = format!("vibe:v_1:{}", "d".repeat(65));
+    for scope in [
+        "vibe:",
+        "vibe::d",
+        "vibe:v_1:",
+        "vibe:v_1:a:b",
+        "vibe:v_1:a.b",
+        &too_long,
+        "subagent:",
+        "subagent:s1:x",
+    ] {
+        let err = h.handle.put(scope, "draft", CLIENT).await.unwrap_err();
+        assert!(matches!(err, DraftTextError::BadScope), "{scope}: {err:?}");
+    }
+    for scope in ["vibe:nope", "vibe:nope:d1", "subagent:nope"] {
+        let err = h.handle.put(scope, "draft", CLIENT).await.unwrap_err();
+        assert!(matches!(err, DraftTextError::NotFound), "{scope}: {err:?}");
+    }
+}
+
+#[tokio::test]
+async fn vibe_and_parent_deletion_remove_their_drafts() {
+    let h = H::with_project().await;
+    // `v_1` and `vx1`: an `_` must not act as a wildcard.
+    h.store.add_vibe(vibe("v_1")).await.unwrap();
+    h.store.add_vibe(vibe("vx1")).await.unwrap();
+    for scope in [
+        "vibe:v_1",
+        "vibe:v_1:d1",
+        "vibe:vx1:d1",
+        "subagent:s1",
+        "subagent:sd1",
+    ] {
+        h.handle.put(scope, "draft", CLIENT).await.unwrap();
+    }
+
+    let subscriber = h.handle.spawn_deletion_subscriber();
+    h.broadcaster.send(ServerEvent::VibeDeleted {
+        vibe_id: "v_1".into(),
+    });
+    h.broadcaster.send(ServerEvent::SessionDeleted {
+        session_id: "s1".into(),
+    });
+
+    let mut left = Vec::new();
+    for _ in 0..200 {
+        left = h.store.list_draft_texts().await.unwrap();
+        if left.len() == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    subscriber.abort();
+    let scopes: Vec<_> = left.iter().map(|r| r.scope.as_str()).collect();
+    assert_eq!(scopes, ["subagent:sd1", "vibe:vx1:d1"]);
 }
 
 /// R8: the write path logs `scope` and byte length only — never the body. A

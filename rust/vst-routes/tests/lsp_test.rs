@@ -52,11 +52,19 @@ async fn test_lsp_root_matches_get_file_exactly() {
         tmux.clone(),
         4000,
         Arc::new(vst_scm::Multi::with_providers(Vec::new())),
+        Default::default(),
     );
     worktree_routes.paths = paths.clone();
 
-    let project_routes = ProjectRoutes::new(store.clone(), broadcaster, json_registry, tmux, 4000)
-        .with_paths(paths.clone());
+    let project_routes = ProjectRoutes::new(
+        store.clone(),
+        broadcaster,
+        json_registry,
+        tmux,
+        4000,
+        Default::default(),
+    )
+    .with_paths(paths.clone());
 
     let lsp_manager = LspManager::new(paths.vst_home().clone());
     let lsp_routes = LspRoutes::new(store.clone(), paths.clone(), lsp_manager);
@@ -112,6 +120,9 @@ async fn test_lsp_root_matches_get_file_exactly() {
         next_worktree_num: Some(1),
         lsp_enabled: Some(true),
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     };
 
     store.add_project(project_record).await.unwrap();
@@ -269,6 +280,9 @@ async fn test_4_t1_token_minting() {
         next_worktree_num: Some(1),
         lsp_enabled: Some(true),
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     };
     store.add_project(project_record).await.unwrap();
 
@@ -429,6 +443,9 @@ async fn test_4_t2_external_file_serving_and_bogus_token() {
         next_worktree_num: Some(1),
         lsp_enabled: Some(true),
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     };
     store.add_project(project_record).await.unwrap();
 
@@ -520,6 +537,9 @@ async fn test_4_t3_security_percent_encoded_path_traversal_is_opaque_token() {
         next_worktree_num: Some(1),
         lsp_enabled: Some(true),
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     };
     store.add_project(project_record).await.unwrap();
 
@@ -595,6 +615,9 @@ async fn test_4_t4_security_symlink_to_deny_listed_prefix_rejected() {
         next_worktree_num: Some(1),
         lsp_enabled: Some(true),
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     };
     store.add_project(project_record).await.unwrap();
 
@@ -695,6 +718,9 @@ async fn test_5_t1_references_pagination() {
         next_worktree_num: Some(1),
         lsp_enabled: Some(true),
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     };
     store.add_project(project_record).await.unwrap();
 
@@ -875,6 +901,9 @@ async fn test_5_hover_signature_and_doc() {
         next_worktree_num: Some(1),
         lsp_enabled: Some(true),
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     };
     store.add_project(project_record).await.unwrap();
 
@@ -997,6 +1026,9 @@ async fn test_outline_unsupported_file() {
         next_worktree_num: Some(1),
         lsp_enabled: Some(true),
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     };
 
     store.add_project(project_record).await.unwrap();
@@ -1188,6 +1220,9 @@ async fn test_lsp_disabled_worktree_status_and_definition() {
         next_worktree_num: Some(1),
         lsp_enabled: Some(true),
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     };
     store.add_project(project_record).await.unwrap();
 
@@ -1282,6 +1317,9 @@ async fn test_3_t3_definition_fallback_while_starting_then_lsp_when_ready() {
         next_worktree_num: Some(1),
         lsp_enabled: Some(true),
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     };
     store.add_project(project_record).await.unwrap();
 
@@ -1444,6 +1482,9 @@ async fn test_3_t4_definition_fallback_when_disabled() {
         next_worktree_num: Some(1),
         lsp_enabled: Some(false),
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     };
     store.add_project(project_record).await.unwrap();
 
@@ -1598,6 +1639,9 @@ async fn test_statuses_route_lists_only_languages_detected_in_the_file_tree() {
         next_worktree_num: Some(1),
         lsp_enabled: Some(true),
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     };
     store.add_project(project_record).await.unwrap();
 

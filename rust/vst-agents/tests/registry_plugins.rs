@@ -323,7 +323,8 @@ mod claude_plugin {
         let result = plugin
             .get_restore_command(RestoreArgs {
                 session: &session,
-                project: &make_project("p1"),
+                home: &vst_types::SessionHome::Project(make_project("p1")),
+                scope_root: "/tmp/vst-test-cwd",
                 cwd: "/tmp/vst-test-cwd",
                 model: None,
                 account_dir: None,
@@ -359,7 +360,8 @@ mod claude_plugin {
         let result = plugin
             .get_restore_command(RestoreArgs {
                 session: &session,
-                project: &make_project("p1"),
+                home: &vst_types::SessionHome::Project(make_project("p1")),
+                scope_root: "/tmp/vst-test-cwd",
                 cwd: "/tmp/vst-test-cwd",
                 model: None,
                 account_dir: None,
@@ -374,6 +376,8 @@ mod claude_plugin {
                 "known-uuid".into(),
                 "--dangerously-skip-permissions".into(),
                 "--chrome".into(),
+                "--settings".into(),
+                "/tmp/vst-test-cwd/.claude/vst-hooks.json".into(),
             ])
         );
     }
@@ -402,7 +406,8 @@ mod claude_plugin {
                 plugin
                     .get_restore_command(RestoreArgs {
                         session: &session,
-                        project: &make_project("p1"),
+                        home: &vst_types::SessionHome::Project(make_project("p1")),
+                        scope_root: cwd,
                         cwd,
                         model: None,
                         account_dir: None,
@@ -446,7 +451,8 @@ mod claude_plugin {
                 plugin
                     .get_restore_command(RestoreArgs {
                         session: &session,
-                        project,
+                        home: &vst_types::SessionHome::Project(project.clone()),
+                        scope_root: cwd,
                         cwd,
                         model: None,
                         account_dir: None,
@@ -476,7 +482,8 @@ mod claude_plugin {
         let result = create_claude_plugin()
             .get_restore_command(RestoreArgs {
                 session: &session,
-                project: &make_project("p1"),
+                home: &vst_types::SessionHome::Project(make_project("p1")),
+                scope_root: "/tmp/my_project wt",
                 cwd: "/tmp/my_project wt",
                 model: None,
                 account_dir: None,
@@ -506,7 +513,8 @@ mod claude_plugin {
                 create_claude_plugin()
                     .get_restore_command(RestoreArgs {
                         session: &session,
-                        project: &make_project("p1"),
+                        home: &vst_types::SessionHome::Project(make_project("p1")),
+                        scope_root: cwd,
                         cwd,
                         model: None,
                         account_dir: None,
@@ -566,20 +574,25 @@ mod claude_hooks {
             assert_ne!(mode & 0o111, 0);
         }
         let settings_raw =
-            std::fs::read_to_string(dir.path().join(".claude").join("settings.json")).unwrap();
+            std::fs::read_to_string(dir.path().join(".claude").join("vst-hooks.json")).unwrap();
         let settings: serde_json::Value = serde_json::from_str(&settings_raw).unwrap();
         let session_start = settings
             .pointer("/hooks/SessionStart")
             .unwrap()
             .as_array()
             .unwrap();
+        let expected_cmd = dir
+            .path()
+            .join(".claude")
+            .join("vibe-recorder.sh")
+            .to_string_lossy()
+            .into_owned();
         let has_recorder = session_start.iter().any(|e| {
             e.get("hooks")
                 .and_then(|h| h.as_array())
                 .map(|hs| {
                     hs.iter().any(|h| {
-                        h.get("command").and_then(|c| c.as_str())
-                            == Some(".claude/vibe-recorder.sh")
+                        h.get("command").and_then(|c| c.as_str()) == Some(expected_cmd.as_str())
                     })
                 })
                 .unwrap_or(false)
@@ -603,7 +616,7 @@ mod claude_hooks {
             .unwrap()
             .as_array()
             .unwrap();
-        assert_eq!(hooks.len(), 2);
+        assert_eq!(hooks.len(), 1);
         let has_mine = hooks.iter().any(|e| {
             e.get("hooks")
                 .and_then(|h| h.as_array())
@@ -613,18 +626,8 @@ mod claude_hooks {
                 })
                 .unwrap_or(false)
         });
-        let has_recorder = hooks.iter().any(|e| {
-            e.get("hooks")
-                .and_then(|h| h.as_array())
-                .map(|hs| {
-                    hs.iter().any(|h| {
-                        h.get("command").and_then(|c| c.as_str())
-                            == Some(".claude/vibe-recorder.sh")
-                    })
-                })
-                .unwrap_or(false)
-        });
-        assert!(has_mine && has_recorder);
+        assert!(has_mine);
+        assert!(claude_dir.join("vst-hooks.json").exists());
     }
 
     #[tokio::test]
@@ -633,13 +636,19 @@ mod claude_hooks {
         run_hooks(dir.path()).await;
         run_hooks(dir.path()).await;
         let raw =
-            std::fs::read_to_string(dir.path().join(".claude").join("settings.json")).unwrap();
+            std::fs::read_to_string(dir.path().join(".claude").join("vst-hooks.json")).unwrap();
         let settings: serde_json::Value = serde_json::from_str(&raw).unwrap();
         let hooks = settings
             .pointer("/hooks/SessionStart")
             .unwrap()
             .as_array()
             .unwrap();
+        let expected_cmd = dir
+            .path()
+            .join(".claude")
+            .join("vibe-recorder.sh")
+            .to_string_lossy()
+            .into_owned();
         let ours = hooks
             .iter()
             .filter(|e| {
@@ -647,8 +656,7 @@ mod claude_hooks {
                     .and_then(|h| h.as_array())
                     .map(|hs| {
                         hs.iter().any(|h| {
-                            h.get("command").and_then(|c| c.as_str())
-                                == Some(".claude/vibe-recorder.sh")
+                            h.get("command").and_then(|c| c.as_str()) == Some(expected_cmd.as_str())
                         })
                     })
                     .unwrap_or(false)
@@ -748,7 +756,8 @@ mod cursor_plugin {
         let result = plugin
             .get_restore_command(RestoreArgs {
                 session: &session,
-                project: &make_project("p1"),
+                home: &vst_types::SessionHome::Project(make_project("p1")),
+                scope_root: "/repos/p1",
                 cwd: "/repos/p1",
                 model: None,
                 account_dir: None,
@@ -771,7 +780,8 @@ mod cursor_plugin {
         let result = plugin
             .get_restore_command(RestoreArgs {
                 session: &session,
-                project: &make_project("p1"),
+                home: &vst_types::SessionHome::Project(make_project("p1")),
+                scope_root: "/tmp/vst-test-cwd-no-chats",
                 cwd: "/tmp/vst-test-cwd-no-chats",
                 model: None,
                 account_dir: None,
@@ -806,7 +816,8 @@ mod cursor_plugin {
         let argv = create_cursor_plugin()
             .get_restore_command(RestoreArgs {
                 session,
-                project: &make_project("p1"),
+                home: &vst_types::SessionHome::Project(make_project("p1")),
+                scope_root: cwd,
                 cwd,
                 model: None,
                 account_dir: None,
@@ -930,6 +941,7 @@ mod cursor_hooks {
     #[tokio::test]
     async fn adds_cursor_to_gitignore() {
         let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(".git")).unwrap();
         create_cursor_plugin()
             .setup_workspace_hooks(dir.path().to_str().unwrap())
             .await;
@@ -940,6 +952,7 @@ mod cursor_hooks {
     #[tokio::test]
     async fn gitignore_not_duplicated() {
         let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(".git")).unwrap();
         let plugin = create_cursor_plugin();
         plugin
             .setup_workspace_hooks(dir.path().to_str().unwrap())
@@ -978,7 +991,8 @@ mod opencode_plugin {
         let argv = plugin
             .get_restore_command(RestoreArgs {
                 session: &session,
-                project: &make_project("p1"),
+                home: &vst_types::SessionHome::Project(make_project("p1")),
+                scope_root: "/repos/p1",
                 cwd: "/repos/p1",
                 model: None,
                 account_dir: None,
@@ -1023,7 +1037,8 @@ mod opencode_plugin {
         let argv = plugin
             .get_restore_command(RestoreArgs {
                 session: &session,
-                project: &make_project("p1"),
+                home: &vst_types::SessionHome::Project(make_project("p1")),
+                scope_root: "/repos/p1",
                 cwd: "/repos/p1",
                 model: Some(model),
                 account_dir: None,
@@ -1055,7 +1070,8 @@ mod opencode_plugin {
         let result = plugin
             .get_restore_command(RestoreArgs {
                 session: &session,
-                project: &make_project("p1"),
+                home: &vst_types::SessionHome::Project(make_project("p1")),
+                scope_root: "/repos/p1",
                 cwd: "/repos/p1",
                 model: None,
                 account_dir: None,
@@ -1109,6 +1125,73 @@ mod opencode_ask_env {
 mod opencode_hooks {
     use super::*;
 
+    /// A terminal-born chat the recorder never saw is found in the account's
+    /// store by its launch marker, without waiting out the poll.
+    #[tokio::test]
+    async fn captures_chat_id_from_the_store_without_a_token_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_str().unwrap().to_string();
+        std::fs::create_dir(dir.path().join("opencode")).unwrap();
+        let db = rusqlite::Connection::open(dir.path().join("opencode/opencode.db")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE session_v2 (id TEXT, parent_id TEXT, fork_session_id TEXT, directory TEXT);
+             CREATE TABLE session_message (id TEXT, session_id TEXT, type TEXT, seq INTEGER,
+                 time_created INTEGER, data TEXT);",
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO session_v2 (id, directory) VALUES ('ses_1', ?1)",
+            [&root],
+        )
+        .unwrap();
+        let data = serde_json::json!({ "text": "task\n\n<!-- VSTPRMT:s-oc -->" }).to_string();
+        db.execute(
+            "INSERT INTO session_message VALUES ('m1', 'ses_1', 'user', 0, 1, ?1)",
+            [data],
+        )
+        .unwrap();
+
+        let session = make_session("s-oc");
+        let home = vst_types::SessionHome::Project(make_project("p1"));
+        let captured = create_opencode_plugin()
+            .capture_chat_id(CaptureArgs {
+                session: &session,
+                home: &home,
+                scope_root: &root,
+                cwd: &root,
+                worktree: None,
+                account_dir: Some(dir.path().to_path_buf()),
+            })
+            .await;
+        assert_eq!(captured.as_deref(), Some("ses_1"));
+
+        // A relaunch that lost the id resumes that chat: a fresh TUI would
+        // start a second one while the capture still found this one.
+        let restore = || {
+            create_opencode_plugin().get_restore_command(RestoreArgs {
+                session: &session,
+                home: &home,
+                scope_root: &root,
+                cwd: &root,
+                model: None,
+                account_dir: Some(dir.path().to_path_buf()),
+                permission: vst_types::PermissionLevel::AutoApprove,
+            })
+        };
+        let argv = restore().await.expect("restore argv");
+        assert!(argv.ends_with(&["--session".to_string(), "ses_1".to_string()]));
+
+        // With the store unreadable an unread token still wins: the capture
+        // will read it, so the terminal must resume that chat.
+        drop(db);
+        std::fs::write(dir.path().join("opencode/opencode.db"), "not a database").unwrap();
+        let tokens = dir.path().join(".vibe-station/agent-chat-ids");
+        std::fs::create_dir_all(&tokens).unwrap();
+        std::fs::write(tokens.join("s-oc"), "ses_token").unwrap();
+        let argv = restore().await.expect("restore argv");
+        assert!(argv.ends_with(&["--session".to_string(), "ses_token".to_string()]));
+    }
+
     #[tokio::test]
     async fn writes_vst_recorder_plugin() {
         let dir = tempfile::tempdir().unwrap();
@@ -1122,7 +1205,7 @@ mod opencode_hooks {
                 .join("vst-recorder.ts"),
         )
         .unwrap();
-        assert!(content.contains("VstRecorder"));
+        assert!(content.contains("vst-recorder"));
         assert!(content.contains("session.created"));
         assert!(content.contains("VST_SPAWN_TOKEN"));
     }
@@ -1195,6 +1278,7 @@ mod opencode_hooks {
     #[tokio::test]
     async fn adds_opencode_to_gitignore() {
         let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(".git")).unwrap();
         create_opencode_plugin()
             .setup_workspace_hooks(dir.path().to_str().unwrap())
             .await;
@@ -1205,6 +1289,7 @@ mod opencode_hooks {
     #[tokio::test]
     async fn gitignore_not_duplicated() {
         let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(".git")).unwrap();
         let plugin = create_opencode_plugin();
         plugin
             .setup_workspace_hooks(dir.path().to_str().unwrap())
@@ -1329,7 +1414,8 @@ mod codex_plugin {
         let result = plugin
             .get_restore_command(RestoreArgs {
                 session: &session,
-                project: &make_project("p1"),
+                home: &vst_types::SessionHome::Project(make_project("p1")),
+                scope_root: "/tmp/vst-test-cwd",
                 cwd: "/tmp/vst-test-cwd",
                 model: None,
                 account_dir: None,
@@ -1369,7 +1455,8 @@ mod codex_plugin {
         let result = plugin
             .get_restore_command(RestoreArgs {
                 session: &session,
-                project: &make_project("p1"),
+                home: &vst_types::SessionHome::Project(make_project("p1")),
+                scope_root: "/tmp/vst-test-cwd",
                 cwd: "/tmp/vst-test-cwd",
                 model: None,
                 account_dir: None,
@@ -1394,7 +1481,8 @@ mod codex_plugin {
         let id = plugin
             .capture_chat_id(CaptureArgs {
                 session: &s1,
-                project: &p1,
+                home: &vst_types::SessionHome::Project(p1.clone()),
+                scope_root: cwd,
                 cwd,
                 worktree: None,
                 account_dir: None,
@@ -1408,7 +1496,8 @@ mod codex_plugin {
         let id2 = plugin
             .capture_chat_id(CaptureArgs {
                 session: &s2,
-                project: &p2,
+                home: &vst_types::SessionHome::Project(p2.clone()),
+                scope_root: cwd,
                 cwd,
                 worktree: None,
                 account_dir: None,
@@ -1421,7 +1510,8 @@ mod codex_plugin {
             plugin
                 .capture_chat_id(CaptureArgs {
                     session: &s3,
-                    project: &p3,
+                    home: &vst_types::SessionHome::Project(p3.clone()),
+                    scope_root: cwd,
                     cwd,
                     worktree: None,
                     account_dir: None,
@@ -1445,7 +1535,8 @@ mod codex_plugin {
         let argv = create_codex_plugin()
             .get_restore_command(RestoreArgs {
                 session: &session,
-                project: &make_project("p1"),
+                home: &vst_types::SessionHome::Project(make_project("p1")),
+                scope_root: dir.path().to_str().unwrap(),
                 cwd: dir.path().to_str().unwrap(),
                 model: None,
                 account_dir: None,
@@ -1474,7 +1565,8 @@ mod codex_plugin {
                 create_codex_plugin()
                     .refresh_chat_id_on_toggle(CaptureArgs {
                         session: &session,
-                        project: &make_project("p1"),
+                        home: &vst_types::SessionHome::Project(make_project("p1")),
+                        scope_root: &cwd,
                         cwd: &cwd,
                         worktree: None,
                         account_dir: None,
@@ -1498,7 +1590,8 @@ mod codex_plugin {
         let result = create_codex_plugin()
             .get_restore_command(RestoreArgs {
                 session: &session,
-                project: &make_project("p1"),
+                home: &vst_types::SessionHome::Project(make_project("p1")),
+                scope_root: "/tmp/vst-test-cwd",
                 cwd: "/tmp/vst-test-cwd",
                 model: None,
                 account_dir: None,
@@ -1528,7 +1621,8 @@ mod codex_plugin {
                 plugin
                     .get_restore_command(RestoreArgs {
                         session: &session,
-                        project: &make_project("p1"),
+                        home: &vst_types::SessionHome::Project(make_project("p1")),
+                        scope_root: cwd,
                         cwd,
                         model: None,
                         account_dir: None,
@@ -1599,7 +1693,7 @@ mod codex_plugin {
         let result = plugin
             .capture_native_chat_id(CaptureNativeChatIdArgs {
                 session: &session,
-                project: &project,
+                home: &vst_types::SessionHome::Project(project.clone()),
                 cwd: "/tmp/vst-test-cwd",
                 acp_session_id: "other-acp-id",
                 account_dir: None,
@@ -1616,7 +1710,7 @@ mod codex_plugin {
         let result = plugin
             .capture_native_chat_id(CaptureNativeChatIdArgs {
                 session: &session,
-                project: &project,
+                home: &vst_types::SessionHome::Project(project.clone()),
                 cwd: "/tmp/vst-test-cwd",
                 acp_session_id: "acp-abc",
                 account_dir: None,
@@ -1654,6 +1748,7 @@ mod codex_plugin {
     #[tokio::test]
     async fn setup_workspace_hooks_gitignores_dirs_once() {
         let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(".git")).unwrap();
         let root = dir.path().to_str().unwrap();
         let plugin = create_codex_plugin();
         plugin.setup_workspace_hooks(root).await;
@@ -1830,6 +1925,7 @@ mod pi_plugin {
     #[tokio::test]
     async fn setup_workspace_hooks_gitignores_vibe_station_dir() {
         let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(".git")).unwrap();
         create_pi_plugin()
             .setup_workspace_hooks(dir.path().to_str().unwrap())
             .await;
@@ -1882,7 +1978,8 @@ mod pi_plugin {
             create_pi_plugin()
                 .get_restore_command(RestoreArgs {
                     session: &session,
-                    project: &make_project("p1"),
+                    home: &vst_types::SessionHome::Project(make_project("p1")),
+                    scope_root: cwd,
                     cwd,
                     model: None,
                     account_dir: None,
@@ -1958,7 +2055,8 @@ mod pi_plugin {
         let id = create_pi_plugin()
             .capture_chat_id(CaptureArgs {
                 session: &session,
-                project: &make_project("p1"),
+                home: &vst_types::SessionHome::Project(make_project("p1")),
+                scope_root: "/tmp/vst-test-cwd",
                 cwd: "/tmp/vst-test-cwd",
                 worktree: None,
                 account_dir: None,
@@ -1978,7 +2076,8 @@ mod pi_plugin {
                 plugin
                     .get_restore_command(RestoreArgs {
                         session: &session,
-                        project: &make_project("p1"),
+                        home: &vst_types::SessionHome::Project(make_project("p1")),
+                        scope_root: "/tmp/vst-test-cwd",
                         cwd: "/tmp/vst-test-cwd",
                         model,
                         account_dir: None,
@@ -2126,7 +2225,8 @@ mod omp_plugin {
         let result = create_omp_plugin()
             .get_restore_command(RestoreArgs {
                 session: &session,
-                project: &make_project("p1"),
+                home: &vst_types::SessionHome::Project(make_project("p1")),
+                scope_root: cwd.to_str().unwrap(),
                 cwd: cwd.to_str().unwrap(),
                 model: None,
                 account_dir: None,
@@ -2147,7 +2247,8 @@ mod omp_plugin {
         let argv = create_omp_plugin()
             .get_restore_command(RestoreArgs {
                 session: &session,
-                project: &make_project("p1"),
+                home: &vst_types::SessionHome::Project(make_project("p1")),
+                scope_root: cwd.to_str().unwrap(),
                 cwd: cwd.to_str().unwrap(),
                 model: Some("anthropic/claude"),
                 account_dir: None,
@@ -2184,7 +2285,8 @@ mod omp_plugin {
         let argv = create_omp_plugin()
             .get_restore_command(RestoreArgs {
                 session: &session,
-                project: &make_project("p1"),
+                home: &vst_types::SessionHome::Project(make_project("p1")),
+                scope_root: cwd.to_str().unwrap(),
                 cwd: cwd.to_str().unwrap(),
                 model: None,
                 account_dir: None,
@@ -2212,7 +2314,8 @@ mod omp_plugin {
         let refreshed = create_omp_plugin()
             .refresh_chat_id_on_toggle(CaptureArgs {
                 session: &session,
-                project: &make_project("p1"),
+                home: &vst_types::SessionHome::Project(make_project("p1")),
+                scope_root: cwd.to_str().unwrap(),
                 cwd: cwd.to_str().unwrap(),
                 worktree: None,
                 account_dir: None,
@@ -2258,7 +2361,8 @@ mod chat_id_capture {
         let id = plugin
             .capture_chat_id(CaptureArgs {
                 session: &session,
-                project: &make_project("p1"),
+                home: &vst_types::SessionHome::Project(make_project("p1")),
+                scope_root: dir.path().to_str().unwrap(),
                 cwd: dir.path().to_str().unwrap(),
                 worktree: None,
                 account_dir: None,
@@ -2276,12 +2380,113 @@ mod chat_id_capture {
         let id = plugin
             .capture_chat_id(CaptureArgs {
                 session: &session,
-                project: &make_project("p1"),
+                home: &vst_types::SessionHome::Project(make_project("p1")),
+                scope_root: dir.path().to_str().unwrap(),
                 cwd: dir.path().to_str().unwrap(),
                 worktree: None,
                 account_dir: None,
             })
             .await;
         assert_eq!(id, None);
+    }
+
+    #[tokio::test]
+    async fn claude_setup_writes_vst_hooks_json_and_removes_legacy_settings_idempotently() {
+        let dir = tempfile::tempdir().unwrap();
+        let claude_dir = dir.path().join(".claude");
+        std::fs::create_dir_all(&claude_dir).unwrap();
+        let settings_path = claude_dir.join("settings.json");
+        std::fs::write(
+            &settings_path,
+            serde_json::to_string_pretty(&serde_json::json!({
+                "hooks": {
+                    "SessionStart": [
+                        { "hooks": [{ "type": "command", "command": ".claude/vibe-recorder.sh" }] },
+                        { "hooks": [{ "type": "command", "command": "echo user-hook" }] }
+                    ],
+                    "UserPromptSubmit": [
+                        { "hooks": [{ "type": "command", "command": ".claude/vibe-uploads.sh" }] }
+                    ]
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let plugin = create_claude_plugin();
+        let root = dir.path().to_str().unwrap();
+        plugin.setup_workspace_hooks(root).await;
+        // Second call is idempotent
+        plugin.setup_workspace_hooks(root).await;
+
+        let vst_hooks: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(claude_dir.join("vst-hooks.json")).unwrap(),
+        )
+        .unwrap();
+        let rec_cmd = vst_hooks["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+            .as_str()
+            .unwrap();
+        assert_eq!(
+            rec_cmd,
+            claude_dir.join("vibe-recorder.sh").to_string_lossy()
+        );
+
+        let settings: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&settings_path).unwrap()).unwrap();
+        let ss = settings["hooks"]["SessionStart"].as_array().unwrap();
+        assert_eq!(ss.len(), 1);
+        assert_eq!(ss[0]["hooks"][0]["command"], "echo user-hook");
+        assert!(settings["hooks"].get("UserPromptSubmit").is_none());
+
+        // Non-git scope must NOT create .gitignore
+        assert!(!dir.path().join(".gitignore").exists());
+    }
+
+    #[tokio::test]
+    async fn hook_configs_and_capture_use_scope_root_not_cwd() {
+        let mut cfg = wt_launch("p1", make_session("s1"), "/scope/root/apps/web");
+        cfg.ctx.scope_root = std::path::PathBuf::from("/scope/root");
+
+        let claude = create_claude_plugin();
+        let launch = claude.get_launch_command(&cfg);
+        assert!(launch.contains(&"/scope/root/.claude/vst-hooks.json".to_string()));
+        let composed = claude.compose_launch_prompt(ComposePromptInput {
+            system_prompt: "sys".into(),
+            task_prompt: None,
+            session_id: "s1".into(),
+            system_prompt_file: "/tmp/sp.md".into(),
+            launch_cfg: cfg.clone(),
+        });
+        assert!(composed
+            .shell_line
+            .unwrap()
+            .contains("/scope/root/.claude/vst-hooks.json"));
+
+        let codex = create_codex_plugin();
+        let codex_launch = codex.get_launch_command(&cfg);
+        assert!(codex_launch
+            .iter()
+            .any(|a| a.contains("/scope/root/.codex/vibe-recorder.sh")));
+
+        let scope_root = tempfile::tempdir().unwrap();
+        let subdir = scope_root.path().join("apps/web");
+        std::fs::create_dir_all(&subdir).unwrap();
+        let token_dir = scope_root.path().join(".vibe-station/agent-chat-ids");
+        std::fs::create_dir_all(&token_dir).unwrap();
+        std::fs::write(token_dir.join("s1"), "oc-chat-123\n").unwrap();
+
+        let plugin = create_opencode_plugin();
+        let session = make_session("s1");
+        let id = plugin
+            .capture_chat_id(CaptureArgs {
+                session: &session,
+                home: &vst_types::SessionHome::Project(make_project("p1")),
+                scope_root: scope_root.path().to_str().unwrap(),
+                cwd: subdir.to_str().unwrap(),
+                worktree: None,
+                account_dir: None,
+            })
+            .await;
+        assert_eq!(id.as_deref(), Some("oc-chat-123"));
     }
 }

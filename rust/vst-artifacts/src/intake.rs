@@ -51,12 +51,15 @@ pub struct Intake {
 }
 
 fn scope_of(ctx: &WriteContext) -> ScopeKey {
-    match &ctx.worktree_id {
-        Some(w) => ScopeKey {
-            scope_kind: ScopeKind::Worktree,
-            scope_id: w.clone(),
+    match &ctx.home {
+        vst_types::HomeId::Project(pid) => match &ctx.worktree_id {
+            Some(w) => ScopeKey {
+                scope_kind: ScopeKind::Worktree,
+                scope_id: w.clone(),
+            },
+            None => ScopeKey::project(pid.clone()),
         },
-        None => ScopeKey::project(ctx.project_id.clone()),
+        vst_types::HomeId::Vibe(vid) => ScopeKey::vibe(vid.clone()),
     }
 }
 
@@ -160,7 +163,7 @@ mod tests {
 
     fn ctx() -> WriteContext {
         WriteContext {
-            project_id: "p".into(),
+            home: vst_types::HomeId::Project("p".into()),
             worktree_id: None,
             session_id: "s".into(),
             cwd: PathBuf::from("/w"),

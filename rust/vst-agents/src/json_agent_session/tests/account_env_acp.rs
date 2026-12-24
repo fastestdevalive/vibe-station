@@ -18,7 +18,7 @@ use vst_types::{AccountPort, AccountResolveError, Channel, ResolvedAccount};
 const ACCOUNT_DIR_VAR: &str = "FAKE_ACCOUNT_DIR";
 
 /// A plugin whose only account fact is the dir env var.
-struct AccountPlugin;
+pub(super) struct AccountPlugin;
 
 impl AgentPlugin for AccountPlugin {
     fn name(&self) -> &str {
@@ -92,7 +92,7 @@ fn session_under(account_id: Option<&str>, dir: &Path) -> JsonAgentSession {
     let record = SessionRecord {
         id: "s-account".into(),
         worktree_id: None,
-        project_id: "p1".into(),
+        home: vst_types::HomeId::Project("p1".into()),
         is_main: false,
         sort_order: 0.0,
         r#type: vst_types::SessionType::Agent,
@@ -126,8 +126,12 @@ fn session_under(account_id: Option<&str>, dir: &Path) -> JsonAgentSession {
         last_activity_at: None,
         last_line: None,
         last_tool: None,
+        dir: String::new(),
+        cli: None,
+        last_turn_ended_at: None,
+        last_viewed_at: None,
     };
-    let project = ProjectRecord {
+    let project = vst_types::ProjectRecord {
         id: "p1".into(),
         absolute_path: dir.join("repos").display().to_string(),
         prefix: "vs".into(),
@@ -141,9 +145,12 @@ fn session_under(account_id: Option<&str>, dir: &Path) -> JsonAgentSession {
         next_worktree_num: None,
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     };
     JsonAgentSession::new(JsonAgentSessionOptions {
-        project,
+        home: vst_types::SessionHome::Project(project),
         worktree: None,
         session: record,
         plugin: Arc::new(AccountPlugin),
@@ -158,7 +165,7 @@ fn session_under(account_id: Option<&str>, dir: &Path) -> JsonAgentSession {
 }
 
 /// Fake-adapter spec that echoes `ACCOUNT_DIR_VAR` into `out`.
-fn spec(out: &Path) -> AcpLaunchSpec {
+pub(super) fn spec(out: &Path) -> AcpLaunchSpec {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     AcpLaunchSpec {
         command: "node".to_string(),

@@ -207,6 +207,7 @@ pub fn server_event_to_message(e: ServerEvent) -> ServerMessage {
             session_id,
             worktree_id,
             project_id,
+            vibe_id,
             session_type,
             mode,
             snapshot,
@@ -215,6 +216,7 @@ pub fn server_event_to_message(e: ServerEvent) -> ServerMessage {
             session_id,
             worktree_id,
             project_id,
+            vibe_id,
             session_type,
             mode,
             snapshot,
@@ -225,11 +227,20 @@ pub fn server_event_to_message(e: ServerEvent) -> ServerMessage {
             last_activity_at,
             last_line,
             last_tool,
+            last_turn_ended_at,
         } => ServerMessage::SessionActivity {
             session_id,
             last_activity_at,
             last_line,
             last_tool,
+            last_turn_ended_at,
+        },
+        ServerEvent::SessionViewed {
+            session_id,
+            last_viewed_at,
+        } => ServerMessage::SessionViewed {
+            session_id,
+            last_viewed_at,
         },
         ServerEvent::SessionState {
             session_id,
@@ -318,6 +329,20 @@ pub fn server_event_to_message(e: ServerEvent) -> ServerMessage {
             item_ids,
             updated_at,
         },
+        ServerEvent::FolderChanged { folder } => ServerMessage::FolderChanged { folder },
+        ServerEvent::BaseLayout {
+            base_kind,
+            base_id,
+            dir,
+            rev,
+            client_id,
+        } => ServerMessage::BaseLayout {
+            base_kind,
+            base_id,
+            dir,
+            rev,
+            client_id,
+        },
         ServerEvent::ModeCreated { mode } => ServerMessage::ModeCreated { mode },
         ServerEvent::ModeUpdated { mode } => ServerMessage::ModeUpdated { mode },
         ServerEvent::ModeDeleted { mode_id } => ServerMessage::ModeDeleted { mode_id },
@@ -326,19 +351,27 @@ pub fn server_event_to_message(e: ServerEvent) -> ServerMessage {
         }
         ServerEvent::Navigate {
             project_id,
+            worktree_id,
+            dir,
+            space_id,
             new_window,
         } => ServerMessage::Navigate {
             project_id,
+            worktree_id,
+            dir,
+            space_id,
             new_window,
         },
         ServerEvent::OpenFilesChanged {
             worktree_id,
             project_id,
             paths,
+            client_id,
         } => ServerMessage::OpenFilesChanged {
             worktree_id,
             project_id,
             paths,
+            client_id,
         },
         ServerEvent::SettingsThemeUpdated {
             theme_id,
@@ -490,6 +523,30 @@ pub fn server_event_to_message(e: ServerEvent) -> ServerMessage {
             email,
             plan,
             message,
+        },
+        ServerEvent::VibeUpserted { vibe } => ServerMessage::VibeUpserted { vibe },
+        ServerEvent::VibeDeleted { vibe_id } => ServerMessage::VibeDeleted { vibe_id },
+        ServerEvent::VibeExternal {
+            vibe_id,
+            file,
+            changed_lines,
+            previous,
+        } => ServerMessage::VibeExternal {
+            vibe_id,
+            file,
+            changed_lines,
+            previous,
+        },
+        ServerEvent::SpaceUpserted { space } => ServerMessage::SpaceUpserted { space },
+        ServerEvent::SpaceDeleted { space_id } => ServerMessage::SpaceDeleted { space_id },
+        ServerEvent::SpaceMembers {
+            space_id,
+            rev,
+            members,
+        } => ServerMessage::SpaceMembers {
+            space_id,
+            rev,
+            members,
         },
     }
 }

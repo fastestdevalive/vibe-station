@@ -18,7 +18,6 @@ use vst_agents::home::with_home;
 use vst_agents::json_agent_registry::JsonAgentRegistry;
 use vst_agents::json_agent_session::read_transcript_from_data_dir;
 use vst_agents::paths::Paths as AgentPaths;
-use vst_lifecycle::subagent_notify::SubagentNotifyHandle;
 use vst_routes::account_sessions::AccountProblem;
 use vst_routes::projects::{ProjectRouteError, ProjectRoutes};
 use vst_routes::sessions::{ResetError, ResumeError, SessionRoutes};
@@ -109,12 +108,10 @@ fn routes(store: &StoreHandle, accounts: Option<AccountsHandle>) -> SessionRoute
         store: store.clone(),
         broadcaster: Broadcaster::new(64),
         json_registry: Arc::new(JsonAgentRegistry::new()),
-        direct_ptys: std::sync::RwLock::new(std::collections::HashMap::new()),
-        direct_streams: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+        live: Default::default(),
         tmux: vst_proc::test_support::isolated_tmux(),
         daemon_port: 3999,
         json_unsupported: Arc::new(|_| None),
-        subagent_notify: SubagentNotifyHandle::new(),
         attachment_registry: AttachmentRegistry::new(),
         model_catalog: vst_routes::model_catalog::ModelCatalog::default(),
         handoff_timeout: Duration::from_secs(5),
@@ -144,6 +141,9 @@ fn make_project(id: &str) -> ProjectRecord {
         next_worktree_num: Some(1),
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     }
 }
 
@@ -180,7 +180,7 @@ fn session(
     SessionRecord {
         id: id.into(),
         worktree_id: worktree_id.map(str::to_string),
-        project_id: project_id.into(),
+        home: vst_types::HomeId::Project(project_id.into()),
         is_main: false,
         sort_order: 1.0,
         r#type: SessionType::Agent,
@@ -214,6 +214,10 @@ fn session(
         last_activity_at: None,
         last_line: None,
         last_tool: None,
+        dir: String::new(),
+        cli: None,
+        last_turn_ended_at: None,
+        last_viewed_at: None,
     }
 }
 
@@ -227,6 +231,8 @@ fn reset_body() -> ResetBody {
         prompt: None,
         handoff_text: None,
         mode_id: None,
+        cli: None,
+        model: None,
         channel: None,
         carry_over: None,
         when_busy: Some(WhenBusy::Stop),
@@ -365,6 +371,9 @@ async fn create_session_account_cli_mismatch_400() {
         "channel": "json",
         "skipAutoTurn": true,
         "accountId": cursor_account,
+        // Folder work would fail here (no checkout), so the account is
+        // refused only if it is checked before any folder is made.
+        "dir": "new/dir",
     });
     let err = r.create_session(&body).await.unwrap_err();
     match err {
@@ -962,6 +971,7 @@ fn worktree_routes(store: &StoreHandle, accounts: Option<AccountsHandle>) -> Wor
         vst_proc::test_support::isolated_tmux(),
         3999,
         Arc::new(vst_scm::Multi::with_providers(Vec::new())),
+        Default::default(),
     )
     .with_accounts(accounts)
 }
@@ -985,7 +995,10 @@ async fn worktree_main_session_uses_cli_default() {
     let wt = routes
         .create_worktree(CreateWorktreeBody {
             project_id: "p1".into(),
-            mode_id: "cursor-mode".into(),
+            mode_id: Some("cursor-mode".into()),
+            cli: None,
+            dir: None,
+            model: None,
             branch: Some("feature/accounts".into()),
             base_branch: None,
             prompt: Some("do the thing".into()),
@@ -996,6 +1009,7 @@ async fn worktree_main_session_uses_cli_default() {
             skip_auto_turn: Some(true),
             account_id: None,
             permission_choice: None,
+            space_id: None,
         })
         .await
         .expect("worktree created");
@@ -1030,7 +1044,10 @@ async fn worktree_create_with_account_sets_main_session_account() {
     let wt = routes
         .create_worktree(CreateWorktreeBody {
             project_id: "p1".into(),
-            mode_id: "cursor-mode".into(),
+            mode_id: Some("cursor-mode".into()),
+            cli: None,
+            dir: None,
+            model: None,
             branch: Some("feature/picked".into()),
             base_branch: None,
             prompt: Some("picked account".into()),
@@ -1041,6 +1058,7 @@ async fn worktree_create_with_account_sets_main_session_account() {
             skip_auto_turn: Some(true),
             account_id: Some(picked.clone()),
             permission_choice: None,
+            space_id: None,
         })
         .await
         .expect("worktree created");
@@ -1078,7 +1096,10 @@ async fn worktree_create_with_signed_out_default_409() {
     let err = routes
         .create_worktree(CreateWorktreeBody {
             project_id: "p1".into(),
-            mode_id: "cursor-mode".into(),
+            mode_id: Some("cursor-mode".into()),
+            cli: None,
+            dir: None,
+            model: None,
             branch: Some("feature/nope".into()),
             base_branch: None,
             prompt: None,
@@ -1089,6 +1110,7 @@ async fn worktree_create_with_signed_out_default_409() {
             skip_auto_turn: Some(true),
             account_id: None,
             permission_choice: None,
+            space_id: None,
         })
         .await
         .unwrap_err();
@@ -1105,6 +1127,7 @@ fn project_routes(store: &StoreHandle, accounts: Option<AccountsHandle>) -> Proj
         Arc::new(JsonAgentRegistry::new()),
         vst_proc::test_support::isolated_tmux(),
         3999,
+        Default::default(),
     )
     .with_accounts(accounts)
 }
@@ -1341,8 +1364,12 @@ async fn start_draft_returns_resolved_account() {
         draft_prompt: "do the thing".into(),
         draft_config: DraftConfig {
             entry_point: DraftEntryPoint::Direct,
+            vibe_id: None,
             account_id: None,
             mode_id: Some("claude-mode".into()),
+            cli: None,
+            dir: None,
+            model: None,
             channel: Some(Channel::Json),
             channel_explicit: None,
             worktree_choice: None,
@@ -1352,6 +1379,7 @@ async fn start_draft_returns_resolved_account() {
             use_tmux: None,
             use_worktree: None,
             permission_choice: None,
+            space_id: None,
         },
         skip_auto_turn: Some(true),
         review_comment_ids: None,

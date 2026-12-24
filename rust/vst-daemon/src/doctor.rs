@@ -18,6 +18,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use vst_agents::registry::SUPPORTED_CLIS;
 use vst_git::paths::Paths;
+pub use vst_machine::resolve_hostname;
 use vst_proc::tmux::Tmux;
 use vst_scm::{Multi, ToolCheck};
 use vst_store::StoreHandle;
@@ -315,6 +316,11 @@ pub async fn list_orphan_session_names(store: &StoreHandle, tmux: &Tmux) -> Vec<
             known_tmux_names.insert(s.tmux_name);
         }
     }
+    for v in store.get_all_vibes().await {
+        for s in v.chats {
+            known_tmux_names.insert(s.tmux_name);
+        }
+    }
 
     vr_sessions
         .into_iter()
@@ -444,17 +450,6 @@ pub async fn check_orphan_worktrees(store: &StoreHandle, paths: &Paths) -> Docto
             ..Default::default()
         }
     }
-}
-
-pub fn resolve_hostname() -> String {
-    std::process::Command::new("hostname")
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| String::from_utf8(o.stdout).ok())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "unknown".to_string())
 }
 
 // A per-check timeout can NEVER itself count as a blocking required
@@ -1234,6 +1229,9 @@ mod tests {
                 next_worktree_num: None,
                 lsp_enabled: None,
                 open_files: vec![],
+                icon: None,
+                icon_placeholder: None,
+                pinned_at: None,
             })
             .await
             .unwrap();

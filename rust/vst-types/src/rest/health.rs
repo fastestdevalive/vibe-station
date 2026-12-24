@@ -14,4 +14,7 @@ pub struct Health {
     /// Per-boot id; old-daemon replies that omit it still parse via `default`.
     #[serde(default)]
     pub boot_id: String,
+    /// Stable machine id. Public, and not proof of identity.
+    #[serde(default)]
+    pub machine_id: String,
 }

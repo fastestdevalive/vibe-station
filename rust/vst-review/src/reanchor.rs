@@ -100,6 +100,7 @@ fn git_key(scope: &ScopeKey) -> String {
     match scope.scope_kind {
         ScopeKind::Worktree => scope.scope_id.clone(),
         ScopeKind::Project => format!("project:{}", scope.scope_id),
+        ScopeKind::Vibe => format!("vibe:{}", scope.scope_id),
     }
 }
 
@@ -780,7 +781,7 @@ impl ReviewHandle {
                     .find(|wt| wt.id == ctx.scope.scope_id)
                     .map(|wt| wt.base_sha)
                     .filter(|s| !s.is_empty()),
-                ScopeKind::Project => None,
+                ScopeKind::Project | ScopeKind::Vibe => None,
             };
             ctx.worktree_base = Some(sha);
         }

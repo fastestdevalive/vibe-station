@@ -95,13 +95,63 @@ pub struct OpenFilesBody {
     pub replaces: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub all: bool,
+    /// The UI client making the change, echoed on `openFiles:changed`. The CLI sends none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
+}
+
+/// Allowed placeholder glyph keys for `Project.iconPlaceholder` (`PATCH /projects/:id`,
+/// `POST /projects/:id/icon`), from Prototype `iconDlg` / `PROJECT_ICONS`.
+/// Mirrored in `web-ui/src/api/types.ts`.
+pub const PROJECT_ICON_PLACEHOLDERS: &[&str] = &[
+    "term", "code", "globe", "phone", "box", "rocket", "flask", "book", "pen", "palette", "film",
+    "terminal",
+];
+
+/// Legacy placeholder glyph keys still accepted for existing rows.
+pub const LEGACY_PROJECT_ICON_PLACEHOLDERS: &[&str] = &["folder", "grid"];
+
+/// Returns `true` if `key` is a valid project icon placeholder glyph (or legacy key).
+#[must_use]
+pub fn is_valid_project_icon_placeholder(key: &str) -> bool {
+    PROJECT_ICON_PLACEHOLDERS.contains(&key) || LEGACY_PROJECT_ICON_PLACEHOLDERS.contains(&key)
 }
 
 /// `PATCH /projects/:id` request body.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+///
+/// All fields are optional: absent keeps the current value; `null` on `icon`
+/// or `iconPlaceholder` clears it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PatchProjectBody {
-    pub hidden: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "::serde_with::rust::double_option"
+    )]
+    pub icon: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "::serde_with::rust::double_option"
+    )]
+    pub icon_placeholder: Option<Option<String>>,
+}
+
+/// `POST /projects/:id/icon` request body.
+///
+/// `path` and `placeholder` are mutually exclusive (exactly one must be set).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PostProjectIconBody {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placeholder: Option<String>,
+    #[serde(default)]
+    pub if_unset: bool,
 }
 
 /// `PATCH /projects/:id` success.

@@ -7,7 +7,7 @@ fn session(id: &str, project_id: &str, worktree_id: Option<&str>) -> SessionReco
     SessionRecord {
         id: id.into(),
         worktree_id: worktree_id.map(|w| w.into()),
-        project_id: project_id.into(),
+        home: vst_types::HomeId::Project(project_id.into()),
         is_main: worktree_id.is_some(),
         sort_order: 0.0,
         r#type: SessionType::Agent,
@@ -41,6 +41,10 @@ fn session(id: &str, project_id: &str, worktree_id: Option<&str>) -> SessionReco
         last_activity_at: None,
         last_line: None,
         last_tool: None,
+        dir: String::new(),
+        cli: None,
+        last_turn_ended_at: None,
+        last_viewed_at: None,
     }
 }
 
@@ -86,6 +90,9 @@ fn project(id: &str, worktree_sessions: &[&str], direct_sessions: &[&str]) -> Pr
         next_worktree_num: None,
         lsp_enabled: None,
         open_files: vec![],
+        icon: None,
+        icon_placeholder: None,
+        pinned_at: None,
     }
 }
 

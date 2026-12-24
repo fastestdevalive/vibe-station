@@ -4,7 +4,7 @@
 //! - `GET /user/ordered-lists/:scopeKey`
 //! - `PUT /user/ordered-lists/:scopeKey`
 //!
-//! Scope key is allowlisted to `pinned-all` and `projects` (ORDERED_LIST_SCOPES).
+//! Scope key is allowlisted to `pinned-all`, `projects`, `spaces`, and `vibes` (ORDERED_LIST_SCOPES).
 //! Item IDs in PUT is capped at 500 items.
 
 use std::collections::HashSet;
@@ -22,7 +22,7 @@ pub const MAX_ORDERED_LIST_ITEMS: usize = 500;
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum OrderedListsRouteError {
     #[error(
-        "validation_error: invalid scope key '{0}' (expected one of 'pinned-all', 'projects')"
+        "validation_error: invalid scope key '{0}' (expected one of 'pinned-all', 'projects', 'spaces', 'vibes')"
     )]
     InvalidScopeKey(String),
     #[error("validation_error: itemIds length exceeds maximum of {MAX_ORDERED_LIST_ITEMS}")]
@@ -147,14 +147,48 @@ pub fn remove_id(ids: &[String], id: &str) -> Option<Vec<String>> {
         .then(|| ids.iter().filter(|i| *i != id).cloned().collect())
 }
 
-/// Build the [`PinnedSnapshot`]. Pinned = pinned worktrees (hidden ones
-/// included) plus pinned DIRECT agent sessions that are not superseded (a
-/// `superseded_by` resolving to a row in the same project; a dangling one does
-/// not count), ordered like the sidebar: `pinnedAt` string DESC.
+/// Build the [`PinnedSnapshot`] across projects, Vibes, and pinned folders.
+/// Pinned = pinned projects (`project:<id>`), pinned worktrees (bare id),
+/// pinned agent sessions across all homes (bare id, not superseded in their
+/// home), pinned Vibes (`vibe:<id>`), and pinned folders
+/// (`folder:<scopeKind>:<scopeId>:<dir>`), ordered like the sidebar:
+/// `pinnedAt` string DESC (tie-broken by key ASC).
 pub fn pinned_snapshot(projects: &[ProjectRecord]) -> PinnedSnapshot {
+    pinned_snapshot_all(projects, &[], &[])
+}
+
+/// Same as [`pinned_snapshot`], also including Vibes and their chats.
+pub fn pinned_snapshot_with_vibes(
+    projects: &[ProjectRecord],
+    vibes: &[vst_types::VibeRecord],
+) -> PinnedSnapshot {
+    pinned_snapshot_all(projects, vibes, &[])
+}
+
+/// Same as [`pinned_snapshot_with_vibes`], also including pinned folders.
+pub fn pinned_snapshot_all(
+    projects: &[ProjectRecord],
+    vibes: &[vst_types::VibeRecord],
+    pinned_folders: &[vst_store::folders::FolderRow],
+) -> PinnedSnapshot {
+    pinned_snapshot_full(projects, vibes, pinned_folders, &[])
+}
+
+/// Same as [`pinned_snapshot_all`], also including pinned Spaces (`space:<id>`).
+pub fn pinned_snapshot_full(
+    projects: &[ProjectRecord],
+    vibes: &[vst_types::VibeRecord],
+    pinned_folders: &[vst_store::folders::FolderRow],
+    spaces: &[vst_store::spaces::SpaceRow],
+) -> PinnedSnapshot {
     let mut out: Vec<(String, String)> = Vec::new();
     let mut live: HashSet<String> = HashSet::new();
     for p in projects {
+        let proj_key = format!("project:{}", p.id);
+        live.insert(proj_key.clone());
+        if let Some(at) = &p.pinned_at {
+            out.push((at.clone(), proj_key));
+        }
         for w in &p.worktrees {
             live.insert(w.id.clone());
             if let Some(at) = &w.pinned_at {
@@ -169,9 +203,14 @@ pub fn pinned_snapshot(projects: &[ProjectRecord]) -> PinnedSnapshot {
             .map(|s| s.id.as_str())
             .collect();
         live.extend(all_ids.iter().map(|s| (*s).to_string()));
-        for s in &p.direct_sessions {
+        for s in p
+            .worktrees
+            .iter()
+            .flat_map(|w| w.sessions.iter())
+            .chain(p.direct_sessions.iter())
+        {
             let Some(at) = &s.pinned_at else { continue };
-            if s.worktree_id.is_some() || s.r#type != SessionType::Agent {
+            if s.r#type != SessionType::Agent {
                 continue;
             }
             if s.superseded_by
@@ -181,6 +220,42 @@ pub fn pinned_snapshot(projects: &[ProjectRecord]) -> PinnedSnapshot {
                 continue;
             }
             out.push((at.clone(), s.id.clone()));
+        }
+    }
+    for v in vibes {
+        let vibe_key = format!("vibe:{}", v.id);
+        live.insert(vibe_key.clone());
+        if let Some(at) = &v.pinned_at {
+            out.push((at.clone(), vibe_key));
+        }
+        let vibe_ids: HashSet<&str> = v.chats.iter().map(|s| s.id.as_str()).collect();
+        for s in &v.chats {
+            live.insert(s.id.clone());
+            let Some(at) = &s.pinned_at else { continue };
+            if s.r#type != SessionType::Agent {
+                continue;
+            }
+            if s.superseded_by
+                .as_deref()
+                .is_some_and(|n| vibe_ids.contains(n))
+            {
+                continue;
+            }
+            out.push((at.clone(), s.id.clone()));
+        }
+    }
+    for f in pinned_folders {
+        if let Some(at) = &f.pinned_at {
+            let fkey = format!("folder:{}:{}:{}", f.base_kind, f.base_id, f.dir);
+            live.insert(fkey.clone());
+            out.push((at.clone(), fkey));
+        }
+    }
+    for sp in spaces {
+        let skey = format!("space:{}", sp.id);
+        live.insert(skey.clone());
+        if let Some(at) = &sp.pinned_at {
+            out.push((at.clone(), skey));
         }
     }
     out.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
@@ -212,8 +287,19 @@ pub fn announce_pinned_all(
 /// Put `id` at the top of `pinned-all` (complete list, one atomic mutation)
 /// and broadcast when it changed. Best effort: never fails the pin.
 pub async fn pin_to_top(store: &StoreHandle, b: &Broadcaster, id: &str) {
-    // Project lock first and released; the list closure never touches projects.
-    let snap = pinned_snapshot(&store.get_all_projects().await);
+    // Project/vibe/folder reads first and released; the list closure never touches them.
+    let (projects, vibes, pinned_folders, spaces) = tokio::join!(
+        store.get_all_projects(),
+        store.get_all_vibes(),
+        store.list_pinned_folders(),
+        store.list_spaces(),
+    );
+    let snap = pinned_snapshot_full(
+        &projects,
+        &vibes,
+        &pinned_folders.unwrap_or_default(),
+        &spaces.unwrap_or_default(),
+    );
     let id_owned = id.to_string();
     let outcome = store
         .update_ordered_list(PINNED_ALL, move |stored| {
@@ -230,6 +316,69 @@ pub async fn unpin_remove(store: &StoreHandle, b: &Broadcaster, id: &str) {
         .update_ordered_list(PINNED_ALL, move |stored| remove_id(stored, &id_owned))
         .await;
     announce_pinned_all(b, outcome, id);
+}
+
+/// Remove every id in `exact_ids` or matching any prefix in `prefixes` from
+/// `pinned-all` in one atomic mutation, broadcasting when anything changed.
+pub async fn unpin_remove_batch(
+    store: &StoreHandle,
+    b: &Broadcaster,
+    exact_ids: HashSet<String>,
+    prefixes: Vec<String>,
+    context: &str,
+) {
+    if exact_ids.is_empty() && prefixes.is_empty() {
+        return;
+    }
+    let outcome = store
+        .update_ordered_list(PINNED_ALL, move |stored| {
+            let matches = |item: &str| {
+                exact_ids.contains(item) || prefixes.iter().any(|pfx| item.starts_with(pfx))
+            };
+            if !stored.iter().any(|item| matches(item)) {
+                return None;
+            }
+            Some(
+                stored
+                    .iter()
+                    .filter(|item| !matches(item))
+                    .cloned()
+                    .collect(),
+            )
+        })
+        .await;
+    announce_pinned_all(b, outcome, context);
+}
+
+/// Remove `item_id` from a non-`pinned-all` ordered list (`"vibes"` or `"spaces"`)
+/// and broadcast `OrderedListUpdated` if it was present.
+pub async fn ordered_list_remove(
+    store: &StoreHandle,
+    b: &Broadcaster,
+    scope_key: &str,
+    item_id: &str,
+    context: &str,
+) {
+    let target = item_id.to_string();
+    let outcome = store
+        .update_ordered_list(scope_key, move |stored| {
+            if !stored.iter().any(|i| i == &target) {
+                return None;
+            }
+            Some(stored.iter().filter(|i| *i != &target).cloned().collect())
+        })
+        .await;
+    match outcome {
+        Ok(Some(list)) => {
+            b.send(ServerEvent::OrderedListUpdated {
+                scope_key: scope_key.to_string(),
+                item_ids: list.item_ids,
+                updated_at: list.updated_at.unwrap_or_default(),
+            });
+        }
+        Ok(None) => {}
+        Err(e) => tracing::warn!(scope_key, context, error = %e, "ordered list remove failed"),
+    }
 }
 
 /// Replace `old_id` with `new_id` in a `pinned-all` id list. `None` when

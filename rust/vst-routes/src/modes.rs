@@ -197,19 +197,34 @@ pub fn resolve_effective_default_channel(
     }
 }
 
+/// Create-time JSON-capability gate for a resolved `CliId`.
+pub fn json_unsupported_for_cli(cli: CliId) -> Option<CliId> {
+    let plugin = resolve_plugin(cli);
+    if plugin.supports_json() {
+        None
+    } else {
+        Some(cli)
+    }
+}
+
 /// Create-time JSON-capability gate: given a resolved `modeId`, return the
 /// mode's CLI id when that CLI's plugin does NOT support the JSON channel
 /// (so the caller can reject with 400), or `None` when it's supported or the
 /// mode is missing. Mirrors the TS `jsonUnsupportedCli`.
 pub fn json_unsupported_cli(mode_id: &str) -> Option<CliId> {
     let modes = load_modes();
-    let mode = modes.iter().find(|m| m.id == mode_id)?;
-    let plugin = resolve_plugin(mode.cli);
-    if plugin.supports_json() {
-        None
-    } else {
-        Some(mode.cli)
-    }
+    let setup =
+        vst_agents::agent_setup::resolve_create_setup(&modes, Some(mode_id), None, None).ok()?;
+    json_unsupported_for_cli(setup.cli)
+}
+
+/// Resolve an agent session's setup via `vst_agents::agent_setup::resolve_agent_setup`.
+pub fn resolve_session_setup(
+    session: &vst_types::SessionRecord,
+    live_cli: Option<CliId>,
+) -> vst_agents::agent_setup::AgentSetup {
+    let modes = load_modes();
+    vst_agents::agent_setup::resolve_agent_setup(session, &modes, live_cli)
 }
 
 /// Find a mode by canonical id.
@@ -269,6 +284,28 @@ pub async fn backfill_session_mode_icons(store: &StoreHandle) -> Vec<String> {
             .await;
         if let Err(e) = result {
             failures.push(format!("{}: {e}", project.id));
+        }
+    }
+    for vibe in store.get_all_vibes().await {
+        let needs = |s: &vst_types::SessionRecord| {
+            s.mode_icon.is_none() && s.mode_id.as_ref().is_some_and(|id| icons.contains_key(id))
+        };
+        if !vibe.chats.iter().any(needs) {
+            continue;
+        }
+        let icons = icons.clone();
+        let result = store
+            .mutate_vibe(&vibe.id, move |v| {
+                for s in &mut v.chats {
+                    if s.mode_icon.is_none() {
+                        s.mode_icon = s.mode_id.as_ref().and_then(|id| icons.get(id)).cloned();
+                    }
+                }
+                Ok(v.clone())
+            })
+            .await;
+        if let Err(e) = result {
+            failures.push(format!("vibe:{}: {e}", vibe.id));
         }
     }
     failures
@@ -783,6 +820,14 @@ impl ModeRoutes {
                 }
             }
             for session in &project.direct_sessions {
+                if session.mode_id.as_deref() == Some(mode_id) && is_active(session.lifecycle.state)
+                {
+                    count += 1;
+                }
+            }
+        }
+        for vibe in self.store.get_all_vibes().await {
+            for session in &vibe.chats {
                 if session.mode_id.as_deref() == Some(mode_id) && is_active(session.lifecycle.state)
                 {
                     count += 1;
