@@ -100,8 +100,8 @@ export function VibesList({ vibes }: { vibes: Vibe[] }) {
                 aria-expanded={expanded}
                 onClick={() => setOpen((o) => ({ ...o, [vibe.id]: !expanded }))}
               >
-                <StatusBadge status={needsYou ? "waiting_for_human" : "none"} size={16} surface="sidebar">
-                  <VibeAvatar vibe={vibe} size={16} />
+                <StatusBadge status={needsYou ? "waiting_for_human" : "none"} size={20} surface="sidebar">
+                  <VibeAvatar vibe={vibe} size={20} disc />
                 </StatusBadge>
               </button>
               <span className="tree-row__label">{vibe.name}</span>

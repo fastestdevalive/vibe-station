@@ -241,7 +241,7 @@ export function CollapsedProjectRail({
               }}
             >
               <StatusBadge status={needs ? "waiting_for_human" : "none"} size={28} surface="rail">
-                <VibeAvatar vibe={vibe} size={28} />
+                <VibeAvatar vibe={vibe} size={28} disc />
               </StatusBadge>
             </Link>
           );
