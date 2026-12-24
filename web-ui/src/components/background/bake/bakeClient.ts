@@ -1,3 +1,4 @@
+import { withTimeout } from "@/lib/withTimeout";
 import type { BakeRequest, BakeResponse, BakedTextureId } from "./protocol";
 import { bakeKey } from "./bakeKey";
 import { putBaked } from "./bakeCache";
@@ -139,22 +140,6 @@ function drawInWorker(req: Omit<BakeRequest, "reqId">): Promise<Blob> {
   });
 }
 
-function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`wallpaper bake timed out after ${ms} ms`)), ms);
-    promise.then(
-      (value) => {
-        clearTimeout(timer);
-        resolve(value);
-      },
-      (err: unknown) => {
-        clearTimeout(timer);
-        reject(err);
-      },
-    );
-  });
-}
-
 async function runBake(input: BakeInput, key: string): Promise<Blob> {
   const size = bakeSize(input.width, input.height);
   const bitmap = await cropBitmap(input.id, size.width, size.height);
@@ -181,7 +166,7 @@ export function bake(input: BakeInput): Promise<Blob> {
   if (running !== undefined) return running;
 
   const entry: { promise: Promise<Blob> } = { promise: Promise.resolve(new Blob()) };
-  entry.promise = withTimeout(runBake(input, key), REQUEST_TIMEOUT_MS).finally(() => {
+  entry.promise = withTimeout(runBake(input, key), REQUEST_TIMEOUT_MS, "wallpaper bake").finally(() => {
     if (inFlight.get(key) === entry.promise) inFlight.delete(key);
   });
   inFlight.set(key, entry.promise);

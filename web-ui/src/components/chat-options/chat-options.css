@@ -13,6 +13,9 @@
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-md);
   padding: var(--space-1) 0;
+  /* The agent actions make the menu long: it scrolls rather than leaving the window. */
+  max-height: calc(100vh - 80px);
+  overflow-y: auto;
   color: var(--fg-primary);
   /* The menu is portaled out of the pane: ChatOptionsMenu sets the scaled --font-size-* tokens on it. */
   font-size: var(--font-size-code);
@@ -95,6 +98,14 @@
   align-items: center;
   gap: var(--space-1);
   color: var(--fg-muted);
+}
+.chat-options__caption {
+  padding: var(--space-1) var(--space-3);
+  color: var(--fg-muted);
+  font-size: var(--font-size-sm);
+}
+.chat-options__item--danger {
+  color: var(--fg-danger);
 }
 .chat-options__sep {
   border: 0;

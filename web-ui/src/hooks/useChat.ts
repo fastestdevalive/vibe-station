@@ -6,6 +6,10 @@ import { createChatRepository } from "@/api/repositories/chatRepository";
 import { ensureTaskSubscription } from "@/hooks/useTaskStore";
 import { fromWire, toWire } from "@/lib/mentions";
 import { apiErrorText } from "@/lib/apiErrorText";
+import { sessionLabel } from "@/lib/sessionLabel";
+import { showToast } from "@/lib/toast";
+import { useServerStore } from "@/hooks/useServerStore";
+import { useWorkspaceStore } from "@/hooks/useStore";
 import { ApiError } from "@/api/errors";
 import { randomId } from "@/lib/uuid";
 import * as chatSnapshotCache from "./chatSnapshotCache";
@@ -848,6 +852,9 @@ export function useChat(
       const clientMessageId =
         attemptRef.current?.key === attemptKey ? attemptRef.current.id : randomId();
       attemptRef.current = { key: attemptKey, id: clientMessageId };
+      // A message resumes a done agent; read before the send, the state flips as soon as it lands.
+      const target = useServerStore.getState().sessions.find((s) => s.id === sessionId);
+      const wasDone = (useWorkspaceStore.getState().sessionStates[sessionId] ?? target?.state) === "done";
       // A turn carrying comments always queues (the daemon never steers it); the ids ride as the 6th argument.
       const res = review
         ? await chatRepo.sendChat(sessionId, w.text, attachmentIds, true, w.mentions.length ? w.mentions : undefined, review.ids, clientMessageId)
@@ -872,6 +879,7 @@ export function useChat(
               clientMessageId,
             );
       attemptRef.current = null;
+      if (wasDone && target) showToast(`${sessionLabel(target)} resumed: it's live again.`);
       // Dedupe: only add the optimistic bubble if the authoritative `user` event
       // for this turnId hasn't already landed (Decision 12).
       setPending((prev) => {

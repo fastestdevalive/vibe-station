@@ -2,12 +2,14 @@
   --tools-rail-col-w: 36px;
   /* Shared sizes, declared ONCE (JS twins: lib/layoutSizes.ts; anchorCss.test.ts pins them equal). */
   --pane-row-h: 35px; /* every pane top row: Files bar, tool-panel bar, rail head, actions group */
-  --tools-toggle-size: 28px; /* Search/"…"/tools-toggle buttons */
-  /* Tools toggle centred in the rail column; Search/"…" keep the same inset left of it. */
+  --tools-toggle-size: 28px; /* "…"/tools-toggle buttons */
+  /* Tools toggle centred in the rail column; "…" keeps the same inset left of it. */
   --tools-toggle-inset: calc((var(--tools-rail-col-w) - var(--tools-toggle-size)) / 2);
-  /* Actions chip (Search, "…", toggle): main's floating chrome, width from tokens (no measurement). */
-  --top-actions-w: calc(var(--border-width) + var(--space-2) + 3 * var(--tools-toggle-size) + 2 * var(--space-1) + var(--tools-toggle-inset));
-  --conn-pill-max: 72px;
+  /* Actions chip ("…", toggle): main's floating chrome, width from tokens (no measurement). */
+  /* Border, padding, the connection dot, two buttons, their gaps, padding. */
+  --conn-dot-w: 15px;
+  --top-actions-w: calc(var(--border-width) + var(--space-2) + var(--conn-dot-w) + 2 * var(--tools-toggle-size) + 2 * var(--space-1) + var(--tools-toggle-inset));
+  --conn-pill-max: 120px;
   --global-status-bar-h: 24px;
   display: flex;
   flex-direction: column;
@@ -570,6 +572,12 @@
 .pane-left:not(.pane-left--mobile)[data-dragging="true"] {
   transition: none;
 }
+@media (prefers-reduced-motion: reduce) {
+  .pane-left:not(.pane-left--mobile),
+  .pane-left--mobile {
+    transition: none;
+  }
+}
 
 /* Tool pane + terminal dock collapse/expand animation. react-resizable-panels
    sizes these Panels inline via the `flex` shorthand (flex-grow 0..100 with
@@ -588,6 +596,11 @@
 }
 [data-panel-group][data-animate-collapse]:has(.resize-handle[data-resize-handle-active]) [data-panel] {
   transition: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-panel-group][data-animate-collapse] [data-panel]:not(.tools-split-panel) {
+    transition: none;
+  }
 }
 
 /* Tools pane slide (MINIMAL-UI M12, components/layout/useToolsSlide.ts): while a toggled open/close runs, the
@@ -673,6 +686,15 @@
    so the whole heading row is the click target, and center its own content
    within that taller box (`.tree-row__project-expand` already sets
    `align-items: center`). */
+.sidebar-projects-heading:has(> .tree-row__project-expand) {
+  position: relative;
+  border-radius: var(--radius-sm);
+}
+
+.sidebar-projects-heading:has(> .tree-row__project-expand):hover {
+  background: var(--bg-hover);
+}
+
 .sidebar-projects-heading .tree-row__project-expand {
   align-self: stretch;
   padding: 0 var(--space-1);
@@ -680,8 +702,20 @@
   border-radius: var(--radius-sm);
 }
 
-.sidebar-projects-heading .tree-row__project-expand:hover {
-  background: var(--bg-hover);
+.sidebar-projects-heading .tree-row__project-expand:hover,
+.sidebar-projects-heading .tree-row__project-expand:focus {
+  background: transparent;
+}
+
+.sidebar-projects-heading > .tree-row__project-expand::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+.sidebar-projects-heading:has(> .tree-row__project-expand) > :not(.tree-row__project-expand) {
+  position: relative;
+  z-index: 1;
 }
 
 .sidebar-projects-heading__gutter {
@@ -866,8 +900,12 @@
   display: flex;
   align-items: center;
   justify-content: flex-start;
-  /* Left inset matches .left-sidebar__nav-item so the brand lines up with the icons below. */
-  padding: var(--space-1) var(--space-2) var(--space-4);
+  gap: var(--space-2);
+  min-height: 40px;
+  box-sizing: border-box;
+  /* Left inset matches .sb-crumb so Home aligns across modes. */
+  padding: var(--space-1) var(--space-2) var(--space-3);
+  font-size: var(--font-size-sm);
   user-select: none;
 }
 
@@ -880,6 +918,8 @@
   display: flex;
   align-items: center;
   gap: 4px;
+  margin-left: auto;
+  flex-shrink: 0;
 }
 
 .left-sidebar__brand-name {
@@ -1330,6 +1370,11 @@
   display: flex;
   align-items: center;
   justify-content: flex-end;
+  pointer-events: none;
+}
+
+.wt-row__trail > :is(button, a) {
+  pointer-events: auto;
 }
 
 .wt-row__stretch-link {
@@ -1595,6 +1640,10 @@
   font-weight: var(--font-weight-normal);
 }
 
+.tree-row.draft-row {
+  border-bottom: none;
+}
+
 .tree-row--group-header {
   display: flex;
   align-items: center;
@@ -1827,7 +1876,10 @@
 }
 
 .pinned-section__heading {
-  margin-bottom: var(--space-1);
+  /* Padding, not margin: a margin would merge with the next divider's once the group below unmounts (4px jump). */
+  margin-bottom: 0;
+  padding-bottom: var(--space-1);
+  min-height: calc(32px + var(--space-1));
 }
 
 /* Mirror the flex layout that `.tree-row` already uses for the project-tree
@@ -2563,8 +2615,15 @@
 .top-bar-floating-actions .conn-pill__retry {
   padding: 2px 6px;
 }
-/* Inside the chip the pill is dot + Retry; the label stays for AT (role=status) and on hover (title). */
-.top-bar-floating-actions .conn-pill__label {
+.top-bar-floating-actions .conn-dot {
+  width: var(--conn-dot-w);
+  box-sizing: border-box;
+}
+.top-bar__overflow-item--separated {
+  border-top: var(--border-width) solid var(--border-default);
+}
+/* Disconnected: the pill is dot + Retry; the label stays for AT (role=status) and on hover (title). */
+.top-bar-floating-actions .conn-pill--disconnected .conn-pill__label {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -2622,6 +2681,7 @@
   font-size: var(--fs-body);
   cursor: pointer;
   border-radius: var(--radius-sm);
+  scroll-margin-block: 8px;
 }
 
 [role="tree"] .tree-row:focus {
@@ -2635,6 +2695,20 @@
   font-size: var(--fs-body);
   min-height: 30px;
   margin-left: 22px;
+}
+
+.left-sidebar[data-sidebar-mode="focus"]:not(.left-sidebar--collapsed) .tree-row.tree-row--worktree,
+.left-sidebar[data-sidebar-mode="focus"]:not(.left-sidebar--collapsed) .direct-sessions-group,
+.left-sidebar[data-sidebar-mode="focus"]:not(.left-sidebar--collapsed) .tree-row--direct-agents-header {
+  margin-left: 0;
+}
+
+.left-sidebar[data-sidebar-mode="focus"]:not(.left-sidebar--collapsed) .worktree-sessions-group {
+  margin-left: 13px;
+}
+
+.left-sidebar[data-sidebar-mode="focus"]:not(.left-sidebar--collapsed) .tree-row--worktree-agents-header {
+  margin-left: 16px;
 }
 
 .left-sidebar .tree-row--project {
@@ -3116,51 +3190,12 @@
   background-color: transparent;
 }
 
-.terminal-resume-banner {
-  padding: var(--space-2) var(--space-3);
-  background: var(--bg-elevated);
-  border-bottom: var(--border-width) solid var(--border-default);
-  font-size: var(--font-size-sm);
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-3);
-}
 
 /* Resume failure: its own row under the message + button. */
-.terminal-resume-banner__error {
-  order: 3;
-  flex-basis: 100%;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
 
-.terminal-resume-banner__msg {
-  flex: 1;
-  min-width: 0;
-  color: var(--fg-secondary);
-}
 
-.terminal-resume-banner__action {
-  flex-shrink: 0;
-  min-height: 28px;
-  display: inline-flex;
-  align-items: center;
-}
 
-.terminal-resume-banner__btn {
-  padding: var(--space-1) var(--space-3);
-  border-radius: var(--radius-sm);
-  border: none;
-  background: var(--accent);
-  color: var(--bg-primary);
-  font-size: var(--font-size-sm);
-  cursor: pointer;
-}
 
-.terminal-resume-banner__btn:hover {
-  opacity: 0.85;
-}
 
 .terminal-resume-busy {
   display: inline-flex;
@@ -3497,9 +3532,15 @@
   height: 10px;
   flex-shrink: 0;
   border-radius: 50%;
-  border: 1.5px solid color-mix(in srgb, var(--status-working) 30%, transparent);
-  border-top-color: var(--status-working);
+  border: 1.5px solid var(--border-strong);
+  border-top-color: var(--fg-primary);
   animation: status-spin 0.75s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .status-spinner {
+    animation: none;
+  }
 }
 
 @keyframes status-spin {
@@ -5753,11 +5794,20 @@
 /* Dialog buttons — layered on the global `button` element style. Without
    these, primary and secondary actions rendered identically. */
 .btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
   font-size: var(--fs-body);
   font-weight: var(--font-weight-medium);
   line-height: var(--line-height-tight);
   padding: var(--space-2) var(--space-4);
   border-radius: var(--radius-md);
+}
+
+/* A wrapped label must not squeeze the icon. */
+.btn svg {
+  flex-shrink: 0;
 }
 
 .btn:disabled {
@@ -5809,28 +5859,6 @@ textarea.input {
 }
 
 .input:focus {
-  border-color: var(--accent, var(--border-strong));
-}
-
-/* Skill-integrated "Initial prompt" editor inside NewAgentDialog — the
-   `.chat-composer__textarea` inner shell gets `.input`-like chrome here
-   because it sits outside the chat composer's bordered field. Applied to the
-   SAME element as `.chat-composer__textarea` (SkillEditor puts `className`
-   on that inner scroll div), so it only adds border/bg/radius. */
-.chat-composer__textarea--dialog {
-  background: var(--bg-input);
-  border: var(--border-width) solid var(--border-default);
-  border-radius: var(--radius-sm);
-}
-
-/* Dialog editors sit outside `.chat-pane` (global 13px `--font-size-base`):
-   use the body size, like the chat composer. */
-.chat-composer__textarea--dialog .chat-skill-editor__content,
-.chat-composer__textarea--dialog .chat-skill-editor__placeholder {
-  font-size: var(--fs-body-sans);
-}
-
-.chat-composer__textarea--dialog:focus-within {
   border-color: var(--accent, var(--border-strong));
 }
 
@@ -6233,6 +6261,7 @@ textarea.input {
 
 .quick-open-hint {
   display: inline-flex;
+  white-space: nowrap;
   align-items: center;
   gap: 6px;
   background: none;
@@ -10113,6 +10142,30 @@ body[data-tauri-os="macos"] .sidebar-header {
   color: var(--fg-muted);
 }
 
+.collapsed-rail__flyout-trail {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin-left: auto;
+  padding-left: var(--space-2);
+  flex-shrink: 0;
+}
+
+.collapsed-rail__flyout-trail .collapsed-rail__flyout-hint {
+  margin-left: 0;
+  padding-left: 0;
+}
+
+.collapsed-rail__flyout-action {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  justify-content: center;
+  border-radius: var(--radius-sm);
+}
+
 /* Collapsed rail has no Projects heading (the tiles are self-explanatory). */
 .left-sidebar--collapsed .sidebar-projects-heading {
   display: none;
@@ -10168,7 +10221,8 @@ body[data-tauri-os="macos"] .sidebar-header {
   --top-actions-under: var(--tools-rail-col-w);
 }
 #workspace-layout:has(> .top-actions-anchor .conn-pill) {
-  --top-actions-pill: calc(var(--conn-pill-max) + var(--space-1));
+  /* The pill takes the dot's place. */
+  --top-actions-pill: calc(var(--conn-pill-max) - var(--conn-dot-w));
 }
 
 /* Host bar of a ToolPanel surface that has no top row of its own (empty state, non-Files/VCS tabs). */
@@ -10237,12 +10291,17 @@ body[data-tauri-os="macos"] .sidebar-header {
 /* List-row sizes from the UI spec. Desktop only: the phone drawer keeps its own sizes. */
 @media (hover: hover) and (pointer: fine) {
   .left-sidebar:not(.left-sidebar--collapsed) :is(.pinned-row__primary, .direct-session__label),
+  .left-sidebar:not(.left-sidebar--collapsed) :is(.draft-row__label, .sb-folder .wt-row__label, .sb-space .tree-row__label),
+  .left-sidebar:not(.left-sidebar--collapsed) .tree-row__group-title,
   .left-sidebar:not(.left-sidebar--collapsed) .tree-row:has(.row-wt-icon--tree) .wt-row__label {
     font-size: var(--fs-ui);
   }
   .left-sidebar:not(.left-sidebar--collapsed) .tree-row--project:not(.draft-row) .tree-row__label {
     font-size: var(--fs-ui);
     font-weight: var(--font-weight-normal);
+  }
+  .left-sidebar:not(.left-sidebar--collapsed) .draft-row__label {
+    font-weight: var(--font-weight-light);
   }
   .left-sidebar:not(.left-sidebar--collapsed) .pinned-row__subhead {
     font-size: 11px;
@@ -10260,4 +10319,317 @@ body[data-tauri-os="macos"] .sidebar-header {
     height: 14px;
     font-size: 8px;
   }
+}
+
+/* ---- Base views (desktop): nested splits of tabs ---- */
+
+.base-workspace {
+  display: flex;
+  flex: 1;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  position: relative;
+}
+
+.split {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.split--column {
+  flex-direction: column;
+}
+
+.split__cell {
+  display: flex;
+  flex-basis: 0;
+  min-width: 0;
+  min-height: 0;
+}
+
+.split__sash {
+  flex: 0 0 4px;
+  background: var(--border-default);
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.split--column > .split__sash {
+  cursor: row-resize;
+}
+
+.split__sash:hover,
+.split[data-dragging] > .split__sash {
+  background: var(--border-strong);
+}
+
+.base-group {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.base-group__body {
+  overflow: hidden;
+}
+
+/* Dashboards and lists scroll themselves; a pane fills the body. */
+.base-group__body > :not([style]) {
+  min-height: 0;
+}
+
+.base-strip[data-drop="true"] {
+  background: var(--bg-hover);
+}
+
+.base-strip__tabs {
+  display: flex;
+  align-items: stretch;
+}
+
+.base-strip[data-focused="true"] .tab[data-active="true"] {
+  border-bottom-color: var(--fg-primary);
+}
+
+.base-tab--dragging {
+  opacity: 0.5;
+}
+
+.base-tab[data-preview="true"] .tab__label {
+  font-style: italic;
+}
+
+.base-tab[data-insert="before"] {
+  box-shadow: inset 2px 0 0 var(--fg-primary);
+}
+
+.base-tab[data-insert="after"] {
+  box-shadow: inset -2px 0 0 var(--fg-primary);
+}
+
+.base-strip__more {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  align-self: center;
+  flex-shrink: 0;
+  padding: 0 var(--space-2);
+  border: none;
+  background: transparent;
+  color: var(--fg-muted);
+  font-size: var(--fs-meta);
+  cursor: pointer;
+}
+
+.base-strip__more:hover {
+  color: var(--fg-primary);
+}
+
+.base-strip__needs {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-full);
+  background: var(--status-waiting);
+}
+
+.base-strip__folded {
+  align-self: center;
+  padding: 0 var(--space-2);
+  color: var(--fg-muted);
+  font-size: var(--fs-meta);
+  white-space: nowrap;
+}
+
+.base-menu {
+  z-index: var(--z-popover);
+}
+
+.base-drag-ghost {
+  padding: var(--space-1) var(--space-2);
+  border: var(--border-width) solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  font-size: var(--fs-meta);
+}
+
+.base-drop {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-hover);
+  border: var(--border-width-2) solid var(--border-strong);
+  opacity: 0.85;
+  pointer-events: none;
+}
+
+.base-drop[data-side="left"] {
+  right: 50%;
+}
+
+.base-drop[data-side="right"] {
+  left: 50%;
+}
+
+.base-drop[data-side="top"] {
+  bottom: 50%;
+}
+
+.base-drop[data-side="bottom"] {
+  top: 50%;
+}
+
+.new-tab-page {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  align-content: start;
+  gap: var(--space-6);
+  padding: var(--space-6);
+  overflow-y: auto;
+}
+
+.new-tab-page__none {
+  color: var(--fg-muted);
+  font-size: var(--fs-meta);
+}
+
+.new-tab-page__row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  padding: var(--space-1) var(--space-2);
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--fg-primary);
+  text-align: left;
+  cursor: pointer;
+}
+
+.new-tab-page__row:hover {
+  background: var(--bg-hover);
+}
+
+.new-tab-page__status {
+  width: 1.5em;
+  color: var(--fg-muted);
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
+}
+
+.new-tab-page__name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.new-tab-page__kbd {
+  color: var(--fg-muted);
+  font-size: var(--fs-meta);
+}
+
+/* Daemon unreachable: one overlay over the main column, the sidebar dimmed (its spaces, layouts and unread are stale). */
+.reconnect-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--bg-primary) 70%, transparent);
+  backdrop-filter: blur(1px);
+}
+.reconnect-overlay__card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: 320px;
+  padding: var(--space-4) var(--space-5);
+  border: var(--border-width) solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  text-align: center;
+  font-size: var(--font-size-xs);
+  color: var(--fg-secondary, var(--fg-muted));
+}
+.reconnect-overlay__card b {
+  color: var(--fg-primary);
+  font-size: var(--font-size-sm);
+}
+.reconnect-overlay__card svg {
+  color: var(--fg-warning);
+}
+.reconnect-overlay__retry {
+  padding: 2px var(--space-3);
+  border: var(--border-width) solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+  color: var(--fg-primary);
+  font: inherit;
+  cursor: pointer;
+}
+/* Never two overlays: the column's hides the panes' own, except in pane fullscreen (which covers the column). */
+#workspace-layout:not([data-pane-fullscreen]) :has(> .reconnect-overlay) .terminal-offline-layer {
+  display: none;
+}
+.pane-left[data-offline] .left-sidebar__scroll {
+  opacity: 0.55;
+}
+
+/* Status bar crumbs. */
+.global-status-bar__crumb-seg > svg,
+.global-status-bar__crumb-seg > .space-icon {
+  margin-right: 4px;
+  vertical-align: -2px;
+}
+.global-status-bar__crumb-seg svg {
+  color: var(--fg-muted);
+}
+.global-status-bar__crumb-seg--off {
+  color: var(--fg-warning);
+  font-family: var(--font-mono);
+}
+.global-status-bar__crumb-seg--folder {
+  border: none;
+  background: none;
+  padding: 0 3px;
+  margin: 0 -3px;
+  border-radius: 3px;
+  font-family: var(--font-mono);
+  font-size: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+button.global-status-bar__crumb-seg--highlight {
+  color: var(--fg-primary);
+}
+.global-status-bar__crumb-seg--folder:hover {
+  background: var(--bg-hover);
+}
+
+/* Quick open groups. */
+.quick-open-group {
+  padding: var(--space-2) var(--space-3) 2px;
+  font-size: var(--font-size-xs);
+  color: var(--fg-muted);
+}
+.quick-open-item mark {
+  background: none;
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.quick-open-item .quick-open-file-icon {
+  display: inline-flex;
 }

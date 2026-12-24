@@ -1,6 +1,9 @@
 import { useServerStore } from "../../hooks/useServerStore";
 import { useWorkspaceStore, type TileSpec } from "../../hooks/useStore";
+import { commitTab } from "../baseLayout";
+import { openContent } from "../openContent";
 import { openSubagentSession, routeForSession } from "../openSession";
+import { isSplitContent, useToolsBaseStore } from "../toolsPaneView";
 import { beginOpen, focusContext } from "./focusContext";
 import { navigateTo } from "./linkNavigator";
 import { emitLinkNotice } from "./linkNotice";
@@ -43,6 +46,17 @@ function openCommit(sha: string, ctx: LinkContext): void {
   }
   const id = ctx.contextId;
   const full = confirmedCommit(ctx.scope, id, sha) ?? sha;
+  const currentBase = useToolsBaseStore.getState().base;
+  const canOpenSplit =
+    isSplitContent() &&
+    (!currentBase ||
+      currentBase.kind === "space" ||
+      currentBase.kind === "vibe" ||
+      (currentBase.kind === ctx.scope && currentBase.id === id));
+  if (canOpenSplit) {
+    openContent(commitTab({ kind: ctx.scope, id }, full), { pin: true });
+    return;
+  }
   void focusContext({
     id,
     scope: ctx.scope,

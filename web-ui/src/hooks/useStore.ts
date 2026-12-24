@@ -7,6 +7,31 @@ import { findLeafId, insertPane, removePane, type LayoutNode } from "@/lib/tilin
 import { pickFirstDirectAgent, pickNextDirectAgent, pickWorktreeAgent, projectTabIds } from "@/lib/sessionVisibility";
 import { randomId } from "@/lib/uuid";
 import { LAYOUT_TRANSITION_HINT_MS } from "@/lib/layoutTransition";
+import type { Machine } from "@/api/types";
+import type { AppDialogRequest } from "@/lib/appDialogs";
+import type { CommandId } from "@/lib/commands";
+import type { Chord } from "@/lib/shortcuts";
+
+/** sessionStorage keys of the per-window sidebar state (M10). */
+const SIDEBAR_FOCUS_KEY = "vst:sidebarFocusProject";
+const SIDEBAR_FOLD_KEY = "vst:sidebarNarrowFolded";
+
+function readWindowValue(key: string): string | null {
+  try {
+    return typeof sessionStorage === "undefined" ? null : sessionStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function writeWindowValue(key: string, value: string | null): void {
+  try {
+    if (value === null) sessionStorage.removeItem(key);
+    else sessionStorage.setItem(key, value);
+  } catch {
+    // Storage blocked: the value stays in memory for this window.
+  }
+}
 
 /** Tools hosted by the right-side tool panel (one visible at a time). */
 export type ToolTab = "files" | "devices" | "artifacts" | "vcs" | "search";
@@ -396,6 +421,32 @@ export interface WorkspaceState {
   leftSidebarWidthPx: number;
   /** Hide worktrees whose agent sessions are all explicitly marked done (not exited) */
   hideInactiveWorktrees: boolean;
+  /** SIDEBAR reads, DATA's settings write (persisted): what clicking a project row in Home does. */
+  projectClickBehaviour: "dashboard" | "focus";
+  setProjectClickBehaviour: (v: "dashboard" | "focus") => void;
+  /** CHROME reads, DATA's settings write (persisted): where `vst .` opens. */
+  cliOpenTarget: "new" | "this";
+  setCliOpenTarget: (v: "new" | "this") => void;
+  /** SIDEBAR (persisted): Recent section length, and whether it is hidden. */
+  recentCount: 5 | 10 | "all";
+  setRecentCount: (v: 5 | 10 | "all") => void;
+  recentHidden: boolean;
+  setRecentHidden: (v: boolean) => void;
+  /** DATA (persisted): rebound chords; read by `lib/shortcuts.ts`. null resets to the default. */
+  shortcutOverrides: Partial<Record<CommandId, Chord>>;
+  setShortcutOverride: (id: CommandId, chord: Chord | null) => void;
+  /** SIDEBAR (per window, sessionStorage): project the sidebar is focused on; null = Home. */
+  sidebarFocusProjectId: string | null;
+  setSidebarFocusProject: (projectId: string | null) => void;
+  /** CHROME (per window, sessionStorage): sidebar folded because the window is narrow. */
+  sidebarNarrowFolded: boolean;
+  setSidebarNarrowFolded: (v: boolean) => void;
+  /** The daemon machine's identity (server sync; not persisted). null until known / old daemon. */
+  machine: Machine | null;
+  setMachine: (machine: Machine | null) => void;
+  /** COMPOSER / SPACES / VIBES: the open app dialog (not persisted); use `lib/appDialogs.ts`. */
+  appDialog: AppDialogRequest | null;
+  setAppDialog: (dialog: AppDialogRequest | null) => void;
   /** Show the colored border around agent panes/workspace tiles keyed to
    *  interaction state (waiting_for_human red) plus the orthogonal PR axis
    *  (open blue, merged green — see resolveStatusClass in statusColor.ts).
@@ -954,6 +1005,15 @@ const initial = {
   leftSidebarCollapsed: false,
   leftSidebarWidthPx: 220,
   hideInactiveWorktrees: true,
+  projectClickBehaviour: "dashboard" as "dashboard" | "focus",
+  cliOpenTarget: "new" as "new" | "this",
+  recentCount: 5 as 5 | 10 | "all",
+  recentHidden: false,
+  shortcutOverrides: {} as Partial<Record<CommandId, Chord>>,
+  sidebarFocusProjectId: readWindowValue(SIDEBAR_FOCUS_KEY),
+  sidebarNarrowFolded: readWindowValue(SIDEBAR_FOLD_KEY) === "1",
+  appDialog: null as AppDialogRequest | null,
+  machine: null as Machine | null,
   showAgentStatusBorders: false,
   themeAgentTerminals: true,
   mobileSidebarOpen: false,
@@ -995,6 +1055,15 @@ function enqueueDurable(key: string, fn: () => Promise<unknown>): void {
   void tail.then(() => {
     if (durableChains.get(key) === tail) durableChains.delete(key);
   });
+}
+
+/** The open-files entry a preview open may overwrite, or -1 to append. */
+type PreviewSlot = (contextId: string, tabs: string[], activeIdx: number) => number;
+const activeSlot: PreviewSlot = (_contextId, tabs, idx) => (idx >= 0 && idx < tabs.length ? idx : -1);
+let previewSlot = activeSlot;
+/** `contentBridge` narrows it for split layouts, so a preview never overwrites a pinned file's entry. */
+export function setPreviewSlot(next: PreviewSlot | null): void {
+  previewSlot = next ?? activeSlot;
 }
 
 /**
@@ -1442,10 +1511,11 @@ export const useWorkspaceStore = create<WorkspaceState>()(
             let nextTabs: string[];
             let nextIdx: number;
             let replaced: string | undefined;
-            if (idx >= 0 && idx < tabs.length) {
-              replaced = tabs[idx];
-              nextTabs = tabs.map((t, i) => (i === idx ? path : t));
-              nextIdx = idx;
+            const slot = previewSlot(key, tabs, idx);
+            if (slot >= 0) {
+              replaced = tabs[slot];
+              nextTabs = tabs.map((t, i) => (i === slot ? path : t));
+              nextIdx = slot;
             } else {
               nextTabs = [...tabs, path];
               nextIdx = nextTabs.length - 1;
@@ -1972,6 +2042,27 @@ export const useWorkspaceStore = create<WorkspaceState>()(
         toggleLeftSidebarCollapsed: () =>
           set((s) => ({ leftSidebarCollapsed: !s.leftSidebarCollapsed })),
         setLeftSidebarWidthPx: (px) => set({ leftSidebarWidthPx: clampLeftSidebarWidth(px) }),
+        setProjectClickBehaviour: (v) => set({ projectClickBehaviour: v }),
+        setCliOpenTarget: (v) => set({ cliOpenTarget: v }),
+        setRecentCount: (v) => set({ recentCount: v }),
+        setRecentHidden: (v) => set({ recentHidden: v }),
+        setShortcutOverride: (id, chord) =>
+          set((s) => {
+            const next = { ...s.shortcutOverrides };
+            if (chord) next[id] = chord;
+            else delete next[id];
+            return { shortcutOverrides: next };
+          }),
+        setSidebarFocusProject: (projectId) => {
+          writeWindowValue(SIDEBAR_FOCUS_KEY, projectId);
+          set({ sidebarFocusProjectId: projectId });
+        },
+        setSidebarNarrowFolded: (v) => {
+          writeWindowValue(SIDEBAR_FOLD_KEY, v ? "1" : null);
+          set({ sidebarNarrowFolded: v });
+        },
+        setAppDialog: (dialog) => set({ appDialog: dialog }),
+        setMachine: (machine) => set({ machine }),
         setMobileSidebarOpen: (open) => set({ mobileSidebarOpen: open }),
         toggleInactiveWorktreesFilter: () =>
           set((s) => ({ hideInactiveWorktrees: !s.hideInactiveWorktrees })),
@@ -2624,6 +2715,11 @@ export const useWorkspaceStore = create<WorkspaceState>()(
         leftSidebarCollapsed: s.leftSidebarCollapsed,
         leftSidebarWidthPx: s.leftSidebarWidthPx,
         hideInactiveWorktrees: s.hideInactiveWorktrees,
+        projectClickBehaviour: s.projectClickBehaviour,
+        cliOpenTarget: s.cliOpenTarget,
+        recentCount: s.recentCount,
+        recentHidden: s.recentHidden,
+        shortcutOverrides: s.shortcutOverrides,
         showAgentStatusBorders: s.showAgentStatusBorders,
         themeAgentTerminals: s.themeAgentTerminals,
         sortOrders: s.sortOrders,

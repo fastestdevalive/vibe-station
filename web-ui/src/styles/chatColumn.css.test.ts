@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 const css = readFileSync(resolve(__dirname, "chat.css"), "utf8");
+const tokens = readFileSync(resolve(__dirname, "tokens.css"), "utf8");
 const outline = readFileSync(resolve(__dirname, "../components/chat/outline/outline.css"), "utf8");
 
 /** Body of the first rule whose selector list is exactly `selector`. */
@@ -28,9 +29,11 @@ describe("chat column (Decision 9)", () => {
   });
 
   it("one width token, fixed px, pane-width based (cqw) so a scrollbar cannot shift the edges", () => {
+    const root = rule(tokens, ":root");
     const pane = rule(css, ".chat-pane");
-    const w = /--chat-col-w:\s*([^;]+);/.exec(pane)![1]!;
+    const w = /--chat-col-w:\s*([^;]+);/.exec(root)![1]!;
     expect(w).toMatch(/^\d+px$/);
+    expect(pane).not.toMatch(/--chat-col-w:/);
     expect(pane).toMatch(/--chat-col-l:\s*max\(var\(--chat-gutter-left\),\s*calc\(\(100cqw - var\(--chat-col-w\)\) \/ 2\)\)/);
     expect(pane).toContain("--chat-col-vis: min(var(--chat-col-w)");
     expect(css).not.toContain("--chat-font-scale");
@@ -38,10 +41,17 @@ describe("chat column (Decision 9)", () => {
   });
 
   it("side gutters are an equal 16px (the turn chain is an overlay and reserves no space)", () => {
-    const pane = rule(css, ".chat-pane");
-    expect(pane).toMatch(/--chat-gutter-left:\s*16px/);
-    expect(pane).toMatch(/--chat-gutter-right:\s*16px/);
+    const root = rule(tokens, ":root");
+    expect(root).toMatch(/--chat-gutter-left:\s*16px/);
+    expect(root).toMatch(/--chat-gutter-right:\s*16px/);
     expect(css).not.toMatch(/--chat-gutter-left:\s*(clamp|[2-9]\d)/);
+  });
+
+  it("terminal agent column shares --chat-col-w and side gutters with Rich Chat (no --term-col-w)", () => {
+    const capped = rule(css, ".terminal-host.terminal-host--capped");
+    expect(capped).toContain("align-self: center");
+    expect(capped).toContain("width: min(var(--chat-col-w), calc(100% - var(--chat-gutter-left) - var(--chat-gutter-right)))");
+    expect(css).not.toContain("--term-col-w");
   });
 
   it("no second width token anywhere (old --chat-col / --chat-composer-w are gone)", () => {
@@ -107,9 +117,10 @@ describe("chat column (Decision 9)", () => {
 
   it("the draft composer box is exactly the chat composer's width (draft -> live morph)", () => {
     const draft = readFileSync(resolve(__dirname, "../components/draft/DraftComposer.css"), "utf8");
-    const colW = /--chat-col-w:\s*([^;]+);/.exec(rule(css, ".chat-pane"))![1]!.trim();
+    const root = rule(tokens, ":root");
+    const colW = /--chat-col-w:\s*([^;]+);/.exec(root)![1]!.trim();
     expect(rule(draft, ".draft-composer__stage-inner")).toContain(`width: min(${colW}, 100%)`);
-    const gutter = /--chat-gutter-left:\s*([^;]+);/.exec(rule(css, ".chat-pane"))![1]!.trim();
+    const gutter = /--chat-gutter-left:\s*([^;]+);/.exec(root)![1]!.trim();
     // The chat gutter plus the slot border the chat column sits inside (no draft is rendered in a slot).
     expect(rule(draft, ".draft-composer__body")).toMatch(
       new RegExp(`padding:\\s*var\\(--space-6\\) calc\\(${gutter} \\+ var\\(--agent-slot-border-w\\)\\)`),

@@ -118,7 +118,7 @@ const CAPABILITIES: Record<string, MockAccountCapabilities> = {
     supportsAccounts: false,
     accountSwitch: "none",
     accountsNote:
-      "agy keeps its login under the whole home directory; a separate login would hide your ssh and git setup from the agent, so multiple agy accounts are not supported yet.",
+      "agy keeps its login under the whole home folder; a separate login would hide your ssh and git setup from the agent, so multiple agy accounts are not supported yet.",
     accountLink: null,
   },
 };

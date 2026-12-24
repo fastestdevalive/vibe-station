@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
+import { sessionDirSearch } from "@/lib/baseRoutes";
 import type { Session, Worktree } from "@/api/types";
 import { reconcileActiveFileForContext, useWorkspaceStore } from "@/hooks/useStore";
 import { isTabVisibleAgent, pickWorktreeAgent, resolveSupersededChain } from "@/lib/sessionVisibility";
@@ -152,10 +153,11 @@ export function useWorkspaceUrlSync(ready: boolean, worktrees: Worktree[], sessi
       }
     }
 
-    // Guard: only navigate if path changed
-    if (location.pathname !== targetPath) {
+    const targetSearch = sessionDirSearch(sessions.find((s) => s.id === sessId));
+    // Guard: only navigate if path changed, or if the active session has a ?dir= not yet reflected in the URL
+    if (location.pathname !== targetPath || (targetSearch && location.search !== targetSearch)) {
       lastParamsRef.current = { wtId: wtId ?? undefined, sessionId: targetSessionParam };
-      navigate(targetPath, { replace: true });
+      navigate(targetPath + targetSearch, { replace: true });
     }
-  }, [ready, activeWorktreeId, activeSessionId, sessions, navigate, location.pathname]);
+  }, [ready, activeWorktreeId, activeSessionId, sessions, navigate, location.pathname, location.search]);
 }

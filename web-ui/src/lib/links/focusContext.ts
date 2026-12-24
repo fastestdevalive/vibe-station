@@ -1,5 +1,8 @@
 import type { FileScope } from "../../api/types";
+import { useServerStore } from "../../hooks/useServerStore";
 import { useWorkspaceStore, type ToolTab } from "../../hooks/useStore";
+import { baseOfSession, pathForBase } from "../baseRoutes";
+import { isSplitContent, isToolPanelShown } from "../toolsPaneView";
 import { navigateTo } from "./linkNavigator";
 import { emitLinkNotice } from "./linkNotice";
 
@@ -64,8 +67,18 @@ export interface FocusRequest {
 export async function focusContext(r: FocusRequest): Promise<void> {
   const { id, scope, sessionId, token, tab, write } = r;
   const activate = () => {
+    const treeBefore = useWorkspaceStore.getState().pendingTreeReveal;
     write({ activate: true });
-    useWorkspaceStore.getState().revealToolsPane(id, tab);
+    const s = useWorkspaceStore.getState();
+    // A file link in a split layout opens as a tab: a closed tools pane stays closed. A folder link (it asked the
+    // tree to reveal) and other tools still open it.
+    const file = tab === "files" && s.pendingTreeReveal === treeBefore;
+    if (file && isSplitContent() && !isToolPanelShown(s)) {
+      useWorkspaceStore.setState({
+        workspacePaneFullscreen: s.workspacePaneFullscreen === "tools" ? "tools" : null,
+        mobileSidebarOpen: false,
+      });
+    } else s.revealToolsPane(id, tab);
   };
   const background = (notice: boolean) => {
     write({ activate: false });
@@ -78,9 +91,13 @@ export async function focusContext(r: FocusRequest): Promise<void> {
   if (window.location.pathname.startsWith("/workspaces/")) return background(true);
   if (!sessionId) return background(true);
 
-  const route = scope === "worktree" ? `/worktree/${id}/${sessionId}` : `/project/${id}/${sessionId}`;
+  // The session's own folder (`?dir=`) when it lives in the link's context.
+  const session = useServerStore.getState().sessions.find((s) => s.id === sessionId);
+  const home = session ? baseOfSession(session) : null;
+  const base = home && home.kind === scope && home.id === id ? home : { kind: scope, id, dir: "" };
+  const route = pathForBase(base, sessionId);
   let navigated = true;
-  if (window.location.pathname !== route) navigated = navigateTo(route);
+  if (window.location.pathname !== route.split("?")[0]) navigated = navigateTo(route);
   if (!navigated) return background(true);
 
   const ok = await waitForActiveContext(id, scope, 3000);

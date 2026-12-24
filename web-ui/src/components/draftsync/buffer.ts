@@ -7,6 +7,12 @@
  * buffer, never the draft (which lives in the editor until the tab closes).
  */
 
+/**
+ * The base revision of an edit that replaces whatever the server holds: a clear made before the server's doc was
+ * known (a draft discarded before the first list), and anything typed after it.
+ */
+export const REPLACES_ANY = -1;
+
 export interface DraftBuffer {
   text: string;
   baseRevision: number;

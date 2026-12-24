@@ -22,3 +22,9 @@ export const pickerScope = (scopeKey: string) => `review-picker:${scopeKey}`;
 
 /** Terminal agent "Schedule message" draft scope (one per session). */
 export const scheduleScope = (sessionId: string) => `schedule:${sessionId}`;
+
+/** A Vibe's "New chat" draft: the Vibe page's own box, or one of its draft tabs. */
+export const vibeDraftScope = (vibeId: string, draftId?: string) => `vibe:${vibeId}${draftId ? `:${draftId}` : ""}`;
+
+/** The "New subagent" draft of one parent agent. */
+export const subagentDraftScope = (parentSessionId: string) => `subagent:${parentSessionId}`;

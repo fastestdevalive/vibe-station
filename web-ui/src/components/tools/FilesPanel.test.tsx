@@ -458,9 +458,9 @@ describe("FilesPanel (post docked-list extraction)", () => {
       const handle = screen.getByRole("separator", { name: "Resize files side panel" });
       expect(handle).toBeInTheDocument();
       expect(handle).toHaveAttribute("aria-orientation", "vertical");
-      expect(handle).toHaveAttribute("aria-valuenow", "240");
-      // Desktop floor 224 = the chip reserve with the offline pill (145px) + room for the list header's own items.
-      expect(handle).toHaveAttribute("aria-valuemin", "224");
+      expect(handle).toHaveAttribute("aria-valuenow", "372");
+      // Desktop floor 360 = the chip reserve + room for the list header's own items.
+      expect(handle).toHaveAttribute("aria-valuemin", "360");
       expect(handle).toHaveAttribute("aria-valuemax", "600");
     });
 
@@ -468,7 +468,7 @@ describe("FilesPanel (post docked-list extraction)", () => {
       useWorkspaceStore.setState({ filesLeftPaneWidthByWorktree: { "wt-1": 160 } });
       render(<FilesPanel api={api} worktreeId="wt-1" />);
       await screen.findByText("README.md");
-      expect(screen.getByRole("separator", { name: "Resize files side panel" })).toHaveAttribute("aria-valuenow", "224");
+      expect(screen.getByRole("separator", { name: "Resize files side panel" })).toHaveAttribute("aria-valuenow", "360");
     });
 
     it("§4a — dragging resize handle adjusts width and persists to store on pointerup", async () => {
@@ -478,17 +478,17 @@ describe("FilesPanel (post docked-list extraction)", () => {
 
       const handle = screen.getByRole("separator", { name: "Resize files side panel" });
 
-      // Handle is on the LEFT edge: start at x = 250, drag 50px LEFT -> 240 + 50 = 290
+      // Handle is on the LEFT edge: start at x = 250, drag 50px LEFT -> 372 + 50 = 422
       drag(handle, { clientX: 250 }, { clientX: 200 });
 
-      expect(useWorkspaceStore.getState().filesLeftPaneWidthByWorktree["wt-1"]).toBe(290);
+      expect(useWorkspaceStore.getState().filesLeftPaneWidthByWorktree["wt-1"]).toBe(422);
 
-      // Dragging RIGHT shrinks: 290 - 30 = 260
+      // Dragging RIGHT shrinks: 422 - 30 = 392
       drag(handle, { clientX: 200 }, { clientX: 230 });
-      expect(useWorkspaceStore.getState().filesLeftPaneWidthByWorktree["wt-1"]).toBe(260);
+      expect(useWorkspaceStore.getState().filesLeftPaneWidthByWorktree["wt-1"]).toBe(392);
     });
 
-    it("§4a — dragging clamps to the desktop min (224) and max (600)", async () => {
+    it("§4a — dragging clamps to the desktop min (360) and max (600)", async () => {
       render(<FilesPanel api={api} worktreeId="wt-1" />);
       await screen.findByText("README.md");
       // Wide pane: max = min(600, 800 - 80) = 600, so the absolute max applies.
@@ -496,9 +496,9 @@ describe("FilesPanel (post docked-list extraction)", () => {
 
       const handle = screen.getByRole("separator", { name: "Resize files side panel" });
 
-      // Drag way to the right (+400px shrinks) -> clamp to min 224
+      // Drag way to the right (+400px shrinks) -> clamp to min 360
       drag(handle, { clientX: 100 }, { clientX: 500 });
-      expect(useWorkspaceStore.getState().filesLeftPaneWidthByWorktree["wt-1"]).toBe(224);
+      expect(useWorkspaceStore.getState().filesLeftPaneWidthByWorktree["wt-1"]).toBe(360);
 
       // Drag way to the left (-800px grows) -> clamp to max 600
       drag(handle, { clientX: 900 }, { clientX: 100 });
@@ -531,10 +531,10 @@ describe("FilesPanel (post docked-list extraction)", () => {
 
       // Left-edge handle: ArrowLeft grows, ArrowRight shrinks.
       await user.keyboard("{ArrowLeft}");
-      expect(useWorkspaceStore.getState().filesLeftPaneWidthByWorktree["wt-1"]).toBe(250);
+      expect(useWorkspaceStore.getState().filesLeftPaneWidthByWorktree["wt-1"]).toBe(382);
 
       await user.keyboard("{ArrowRight}");
-      expect(useWorkspaceStore.getState().filesLeftPaneWidthByWorktree["wt-1"]).toBe(240);
+      expect(useWorkspaceStore.getState().filesLeftPaneWidthByWorktree["wt-1"]).toBe(372);
     });
 
     it("§4b — side-by-side overlay docks on the right edge, and content padding-right reflects open/closed state", async () => {
@@ -544,7 +544,7 @@ describe("FilesPanel (post docked-list extraction)", () => {
       const overlay = container.querySelector(".files-left-pane-overlay") as HTMLElement;
       expect(overlay.style.right).toBe("0px");
       expect(overlay.style.left).toBe("");
-      expect(overlay.style.width).toBe("var(--list-pane-w, 240px)");
+      expect(overlay.style.width).toBe("var(--list-pane-w, 372px)");
       expect(overlay.classList.contains("files-left-pane-overlay--open")).toBe(true);
       expect(overlay.style.borderRight).toBe("");
 
@@ -552,7 +552,7 @@ describe("FilesPanel (post docked-list extraction)", () => {
       const topbar = container.querySelector(".files-topbar") as HTMLElement;
 
       // Open state: content padded on the right by the panel width; no rail-based left padding.
-      expect(content.style.paddingRight).toBe("var(--list-pane-w, 240px)");
+      expect(content.style.paddingRight).toBe("var(--list-pane-w, 372px)");
       expect(content.style.paddingLeft).toBe("");
       expect(topbar.style.paddingLeft).toBe("");
 
@@ -621,7 +621,7 @@ describe("FilesPanel (post docked-list extraction)", () => {
         expect(overlay.style.bottom).toBe("0px");
         expect(overlay.style.right).toBe("0px");
         expect(overlay.style.left).toBe("");
-        expect(overlay.style.width).toBe("var(--list-pane-w, 240px)");
+        expect(overlay.style.width).toBe("var(--list-pane-w, 372px)");
         expect(panel.style.getPropertyValue("--list-pane-w")).toBe("173px");
         expect(screen.getByRole("separator", { name: "Resize files side panel" })).toHaveAttribute("aria-valuenow", "173");
         // The handle sits on the full-height list's left edge, so it spans the tab-bar row too.
@@ -629,7 +629,7 @@ describe("FilesPanel (post docked-list extraction)", () => {
 
         const content = container.querySelector(".files-panel__content") as HTMLElement;
         // Same as desktop: the content column (tab bar + preview) is padded by the list width.
-        expect(content.style.paddingRight).toBe("var(--list-pane-w, 240px)");
+        expect(content.style.paddingRight).toBe("var(--list-pane-w, 372px)");
         const previewWrap = content.querySelector(":scope > div:last-child") as HTMLElement;
         expect(previewWrap.style.paddingRight).toBe("");
         // The tab bar lives inside the content column, not under/over the overlay; it precedes it.
@@ -727,7 +727,7 @@ describe("FilesPanel (post docked-list extraction)", () => {
         const { container } = render(<FilesPanel api={api} worktreeId="wt-1" />);
         await screen.findByText("README.md");
         const panel = container.querySelector(".files-panel") as HTMLElement;
-        expect(panel.style.getPropertyValue("--list-pane-w")).toBe("240px");
+        expect(panel.style.getPropertyValue("--list-pane-w")).toBe("372px");
         expect(panel.style.getPropertyValue("--list-pane-h")).toBe("240px");
       });
     });

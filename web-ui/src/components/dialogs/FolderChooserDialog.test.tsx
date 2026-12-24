@@ -93,7 +93,7 @@ describe("FolderChooserDialog", () => {
       <FolderChooserDialog open onClose={() => {}} onSelect={() => {}} api={api} initialPath="/" />,
     );
     // Accessible name comes from the button's text content ("↱ Up") — the
-    // "Go to parent directory" string is only the `title` tooltip.
+    // "Go to parent folder" string is only the `title` tooltip.
     await waitFor(() => expect(screen.getByRole("button", { name: /Up/i })).toBeDisabled());
   });
 
@@ -366,7 +366,7 @@ describe("FolderChooserDialog", () => {
     await user.clear(inputOf());
     await user.type(inputOf(), "/home/user/pro");
     expect(screen.getByText("projects")).toBeInTheDocument();
-    expect(screen.queryByText("Loading directories...")).toBeNull();
+    expect(screen.queryByText("Loading folders…")).toBeNull();
   });
 
   it("more_row_when_truncated", async () => {

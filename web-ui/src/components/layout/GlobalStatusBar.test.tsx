@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
-import { GlobalStatusBar } from "./GlobalStatusBar";
+import { GlobalStatusBar, offDefaultHead } from "./GlobalStatusBar";
 import { useWorkspaceStore } from "@/hooks/useStore";
 import * as lspApi from "@/lib/lspApi";
 
@@ -93,10 +93,26 @@ describe("GlobalStatusBar", () => {
     vi.restoreAllMocks();
   });
 
-  it("shows the active project name and worktree branch", () => {
-    render(<GlobalStatusBar api={{}} projects={projects} worktrees={worktrees} />);
+  it("shows project › worktree › folder, with the branch in the worktree's tooltip", () => {
+    render(
+      <GlobalStatusBar api={{}} projects={projects} worktrees={worktrees} base={{ kind: "worktree", id: "wt-1", dir: "web/src" }} />,
+    );
     expect(screen.getByText("My Project")).toBeInTheDocument();
-    expect(screen.getByText("feat/foo")).toBeInTheDocument();
+    expect(screen.getByText("wt-1")).toHaveAttribute("title", "wt-1 worktree · feat/foo");
+    expect(screen.queryByText("feat/foo")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "/web/src" }));
+    expect(useWorkspaceStore.getState().pendingTreeReveal).toMatchObject({ contextId: "wt-1", path: "web/src" });
+  });
+
+  it("names the project root's branch only when it is not the default one", async () => {
+    useWorkspaceStore.setState({ activeWorktreeId: null });
+    const gitProjects = [{ ...projects[0]!, defaultBranch: "main" }];
+    const api = { getFile: vi.fn().mockResolvedValue("ref: refs/heads/hotfix\n") };
+    const base = { kind: "project" as const, id: "proj-1", dir: "" };
+    render(<GlobalStatusBar api={api} projects={gitProjects} worktrees={[]} base={base} />);
+    expect(await screen.findByText("hotfix")).toHaveClass("global-status-bar__crumb-seg--off");
+    expect(offDefaultHead("ref: refs/heads/main\n", "main")).toBeNull();
+    expect(offDefaultHead("a".repeat(40), "main")).toBe("aaaaaaa");
   });
 
   it("shows a dash when no project or worktree is active", () => {

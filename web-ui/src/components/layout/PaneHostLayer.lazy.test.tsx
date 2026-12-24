@@ -16,18 +16,10 @@ import { PaneHostLayer, type PaneKey } from "./PaneHostLayer";
  *
  * WHAT THESE TESTS ASSERT ON. The thing item 5b changes is the *mount decision*
  * — which keys `PaneHostLayer` renders at all — so that is what is asserted,
- * via the `renderPane` calls it makes. Deliberately NOT asserted: that a pane's
- * mount effect runs exactly once across an outlet swap. React re-creates a
- * portal's children when its container node changes (`updatePortal` compares
- * `containerInfo`), so moving a pane between its outlet and the offscreen
- * holder already remounted it before this change and still does — the
- * separately-tracked "terminal re-inits on remount" bug
- * (`.feature-plans/pending/terminal-remount-and-tmux-leak-fixes.md`, "Fix C —
- * stopping the remount entirely (Layout refactor). Tracked as a follow-up").
- * Lazy mounting neither causes nor worsens it; it strictly reduces the number
- * of panes exposed to it. What IS asserted per pane is that exactly one live
- * instance survives — a second one would be the duplicate-stream/double-echo
- * class of bug.
+ * via the `renderPane` calls it makes, plus that exactly one live instance of
+ * each pane survives (a second one would be the duplicate-stream/double-echo
+ * class of bug). That a pane's mount effect runs once across outlet moves is
+ * covered in `PaneHostLayer.stable.test.tsx`.
  */
 
 /** Keys `PaneHostLayer` asked to render, per render pass (latest last). */

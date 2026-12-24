@@ -133,14 +133,14 @@ async function main() {
     await waitForApp(page, 800);
   }
 
-  // ── Item 4: sidebar '+' -> "Agent in project dir" matches the tab '+' ───
+  // ── Item 4: sidebar '+' -> "Agent in project folder" matches the tab '+' ───
   console.log("STEP 6: item 4 — sidebar '+' menu 'Agent in project dir'");
   await pinnedTab.click();
   await waitForApp(page);
   const sidebarPlus = page.locator('button[aria-label="New session in northstar-api"]');
   await sidebarPlus.click();
   await waitForApp(page, 500);
-  const menuItem = page.locator('[role="menuitem"]', { hasText: "Agent in project dir" });
+  const menuItem = page.locator('[role="menuitem"]', { hasText: "Agent in project folder" });
   const menuItemExists = await menuItem.count();
   console.log("  'Agent in project dir' menu item found:", menuItemExists > 0);
   if (menuItemExists > 0) {

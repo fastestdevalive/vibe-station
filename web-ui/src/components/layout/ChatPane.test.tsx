@@ -204,7 +204,7 @@ describe("ChatPane (4.T2)", () => {
     // Exact copy from the original F5 mockup (Decision 4 / CUJ 3) — no
     // paraphrasing, and no live textarea/send control in its place.
     expect(
-      await screen.findByText("This session has been archived. Start a new agent to continue."),
+      await screen.findByText("This session has been archived: it's read-only."),
     ).toBeTruthy();
     expect(screen.queryByRole("textbox", { name: /message/i })).toBeNull();
     expect(screen.queryByRole("button", { name: /send message/i })).toBeNull();
@@ -351,7 +351,7 @@ describe("ChatPane (4.T2)", () => {
     render(<ChatPane api={api} session={jsonSession("js-live")} visible />);
     expect(await screen.findByRole("textbox", { name: /message/i })).toBeTruthy();
     expect(
-      screen.queryByText("This session has been archived. Start a new agent to continue."),
+      screen.queryByText("This session has been archived: it's read-only."),
     ).toBeNull();
   });
 
@@ -367,7 +367,7 @@ describe("ChatPane (4.T2)", () => {
 
     const archived: Session = { ...jsonSession("js-archived-no-subagents"), archivedAt: new Date().toISOString() };
     const { container: archivedContainer } = render(<ChatPane api={api} session={archived} visible />);
-    await screen.findByText("This session has been archived. Start a new agent to continue.");
+    await screen.findByText("This session has been archived: it's read-only.");
     expect(archivedContainer.querySelector(".chat-subagent-row")).toBeNull();
   });
 });
@@ -735,7 +735,7 @@ describe("ChatPane scheduled strip", () => {
     expect(dismiss).toHaveBeenCalledWith("js-fail2", "f1");
   });
 
-  it("8.T4 — DOM order is StatusBar, then the dock (SubagentRow, QueuedTray, then the non-row ScheduleStrip after the bar), then the composer block", async () => {
+  it("8.T4 — DOM order is the agent bar, then the dock (QueuedTray, then the non-row ScheduleStrip after the bar), then the composer block", async () => {
     const api = createMockApi();
     const session: Session = { ...jsonSession("js-order"), parentSessionId: "parent-x" };
     const parent: Session = { ...jsonSession("parent-x"), id: "parent-x" };
@@ -756,9 +756,8 @@ describe("ChatPane scheduled strip", () => {
     });
     await screen.findByRole("list", { name: "Scheduled messages" });
     const sel = [
-      ".chat-statusbar",
+      ".agent-bar",
       ".chat-dock",
-      ".chat-subagent-row",
       ".chat-queued-tray",
       ".sched-strip",
       ".chat-pane__composer",
@@ -973,7 +972,7 @@ describe("ChatPane in-progress reset bar (2.T5)", () => {
     expect(screen.getByText("Writing the summary… up to 2 min")).toBeTruthy();
     expect((screen.getByRole("button", { name: "Attach files" }) as HTMLButtonElement).disabled).toBe(true);
 
-    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await userEvent.click(screen.getByText("Writing the summary… up to 2 min"));
     expect(cancelSpy).toHaveBeenCalledWith("js1");
 
     act(() => useResetProgress.getState().finish("js1"));
@@ -1024,13 +1023,13 @@ describe("ChatPane 'started as' mode chip (2.T3)", () => {
 });
 
 describe("ChatPane find-in-chat integration", () => {
-  it("puts Chat options immediately left of the Find button, inside the chat pane", async () => {
+  it("puts Find immediately before Chat options in the agent bar, inside the chat pane", async () => {
     const { container } = render(<ChatPane api={createMockApi()} session={jsonSession("js1")} visible />);
     await screen.findByRole("button", { name: "Attach files" });
     const opts = screen.getByRole("button", { name: "Chat options" });
     const find = screen.getByRole("button", { name: /^Find in chat/ });
-    expect(opts.nextElementSibling).toBe(find);
-    expect(container.querySelector(".chat-font-overlay")).toContainElement(opts);
+    expect(find.nextElementSibling).toBe(opts);
+    expect(container.querySelector(".agent-bar")).toContainElement(opts);
   });
 
   it("Ctrl+F inside the pane opens the bar and prevents default; outside does nothing; Esc focuses composer; Enter in field does not send; footer stays in DOM", async () => {
@@ -1073,8 +1072,7 @@ describe("ChatPane find-in-chat integration", () => {
     const footer = container.querySelector(".chat-pane__footer");
     expect(footer).not.toBeNull();
     expect(footer?.getAttribute("inert")).toBeNull();
-    const statusBar = container.querySelector(".chat-statusbar");
-    expect(statusBar).not.toBeNull();
+    expect(container.querySelector(".chat-pane__bar[data-find]")).not.toBeNull();
     const editor = container.querySelector(".chat-skill-editor__content") as HTMLElement;
     expect(editor).not.toBeNull();
     expect(editor?.getAttribute("contenteditable")).toBe("true");
@@ -1188,7 +1186,7 @@ describe("ChatPane find keys from the footer", () => {
     await screen.findByRole("search", { name: "Find in chat" });
 
     // Esc from any footer element (a menu, the queued tray, the composer) is the footer's own.
-    const footerTargets = [editor, container.querySelector(".chat-statusbar") as HTMLElement];
+    const footerTargets = [editor, container.querySelector(".chat-pane__footer") as HTMLElement];
     for (const target of footerTargets) {
       expect(target).not.toBeNull();
       act(() => {

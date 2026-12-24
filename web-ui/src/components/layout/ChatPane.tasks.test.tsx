@@ -85,11 +85,6 @@ describe("ChatPane task view (2.T5)", () => {
     expect(screen.getByTestId("task-view")).toBe(view);
   });
 
-  it("hides the chat font overlay under the task view via CSS (R1F-01)", () => {
-    const css = readFileSync(join(__dirname, "../../styles/tasks.css"), "utf8");
-    expect(css).toMatch(/\.chat-pane__footer\[inert\] \.chat-font-overlay\s*\{\s*visibility:\s*hidden;/);
-  });
-
   it("after close, focus returns to the originating row", async () => {
     const api = createMockApi();
     render(<ChatPane api={api} session={session("c2")} visible />);

@@ -67,7 +67,7 @@ describe("useDirSuggestions", () => {
     await act(async () => {
       await result.current.fetchSuggestions("/x");
     });
-    expect(result.current.error).toBe("Failed to fetch directory suggestions");
+    expect(result.current.error).toBe("Failed to fetch folder suggestions");
     expect(result.current.settled).toBe(true);
     expect(result.current.suggestions).toEqual([]);
   });

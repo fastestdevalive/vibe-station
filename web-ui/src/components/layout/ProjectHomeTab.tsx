@@ -8,7 +8,7 @@ import { DashboardFilterMenu } from "@/components/dashboard/DashboardFilterMenu"
 import { DashboardPrefsToast } from "@/components/dashboard/DashboardPrefsToast";
 import { useDashboardViewState } from "@/components/dashboard/useDashboardViewState";
 import { useDashboardLayout } from "@/hooks/useDashboardLayout";
-import { useNarrowContainer } from "@/components/dashboard/useNarrowContainer";
+import { OVERVIEW_KANBAN_MIN_PX, useNarrowContainer } from "@/components/dashboard/useNarrowContainer";
 import { WorktreeDashboardBody } from "@/components/dashboard/WorktreeDashboardBody";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { useServerStore } from "@/hooks/useServerStore";
@@ -23,8 +23,7 @@ export interface ProjectHomeTabProps {
   worktrees: Worktree[];
 }
 
-/** Below this content width the Overview forces the list: four kanban columns no longer fit. */
-const OVERVIEW_KANBAN_MIN_PX = 640;
+/** Below OVERVIEW_KANBAN_MIN_PX the Overview forces the list: four kanban columns no longer fit. */
 
 /**
  * The pinned "Overview" tab of the project workspace. Shows the project's
@@ -255,7 +254,7 @@ export function ProjectHomeTab({
           <div className="project-home__empty">
             <p className="project-home__empty-text">
               This project has no worktrees or direct agents yet. Create a worktree to start on a branch, or spin up a
-              direct agent in this directory.
+              direct agent in this folder.
             </p>
           </div>
         ) : (

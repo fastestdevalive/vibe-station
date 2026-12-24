@@ -121,4 +121,31 @@ describe("ModelSwitch", () => {
     expect(fresh).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("menu")).toBeNull();
   });
+
+  it("clearing a mode pins the current model before dropping the mode", async () => {
+    const api = createMockApi();
+    const calls: unknown[] = [];
+    vi.spyOn(api, "setSessionModel").mockImplementation(async (_id, model) => {
+      calls.push(["model", model]);
+      return { ok: true, model };
+    });
+    vi.spyOn(api, "patchSessionMode").mockImplementation(async (_id, body) => {
+      calls.push(["mode", body.modeId]);
+      return { ok: true } as never;
+    });
+    const mode = (await api.listModes())[0]!;
+    render(
+      <ModelSwitch
+        api={api}
+        sessionId="s1"
+        cli={mode.cli}
+        model="opus"
+        modeMenu={{ name: "main", modeId: mode.id, modelOverride: null, onSwitchHarness: () => {} }}
+      />,
+    );
+    await userEvent.click(await screen.findByRole("button", { name: /Mode and model/i }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: /^Mode/ }));
+    await userEvent.click(await screen.findByRole("menuitemradio", { name: /No mode/ }));
+    await waitFor(() => expect(calls).toEqual([["model", "opus"], ["mode", null]]));
+  });
 });

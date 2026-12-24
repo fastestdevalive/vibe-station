@@ -123,6 +123,11 @@
      in workspace.css, chips in chat.css) share one value. */
   --agent-surface-max-width: 18rem;
 
+  /* Centred agent column width and side gutters (shared by Rich Chat and terminal agents). */
+  --chat-col-w: 744px;
+  --chat-gutter-left: 16px;
+  --chat-gutter-right: 16px;
+
   /* Settings content column. 800px is the design's BackgroundDialog width; it also
      fits Markdown's 400px editor column beside its preview and Appearance's 11
      theme swatches on one row, while keeping a row's description close enough to
@@ -143,6 +148,18 @@
   /* Docked list edge: lifts the dock off the content column (right dock / stacked). Light override under [data-appearance="light"]. */
   --shadow-dock: -12px 0 24px -14px rgba(0, 0, 0, 0.55);
   --shadow-dock-stacked: 0 12px 24px -14px rgba(0, 0, 0, 0.55);
+
+  /* Sidebar tree motion (components/sidebar): grow/shrink, chevrons, level change, new row. */
+  --sb-ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --sb-ease-exit: cubic-bezier(0.4, 0, 0.2, 1);
+  --sb-dur-open: 250ms;
+  --sb-dur-close: 170ms;
+  --sb-dur-row: 180ms;
+  --sb-dur-row-exit: 110ms;
+  --sb-dur-chevron: 170ms;
+  --sb-dur-nav: 280ms;
+  --sb-dur-drop: 100ms;
+  --sb-dur-flash: 1400ms;
 
   /* Sidebar level motion: one easing, one duration family (same in every theme). Back is a faster mirror of the push. */
   --ease-out: cubic-bezier(0.2, 0, 0, 1);
@@ -363,6 +380,7 @@
   --pr-merged: #a371f7;
   --pr-draft: #8a8a8a;
   --pr-closed: #7f7f7f;
+  --on-status: var(--fg-primary); /* glyph on a status badge disc */
   --ref-match-bg: rgba(234, 179, 8, 0.3);
 
   --kind-fn: #a78bfa;
@@ -460,6 +478,7 @@
   --pr-merged: #6e40c9;
   --pr-draft: #737373;
   --pr-closed: #737373;
+  --on-status: var(--fg-inverse);
   --ref-match-bg: rgba(202, 138, 4, 0.25);
 
   --kind-fn: #7c3aed;

@@ -3,6 +3,10 @@ import { ApiError } from "../../api/errors";
 import type { ApiInstance } from "@/api";
 import type { ResolveLinkResult } from "../../api/types";
 import { DEFAULT_WORKTREE_LAYOUT, useWorkspaceStore } from "../../hooks/useStore";
+import { installContentBridge } from "../../hooks/contentBridge";
+import { fileTab } from "../baseLayout";
+import { registerContentOpener } from "../openContent";
+import { setToolsBase } from "../toolsPaneView";
 import { setLinkNavigator } from "./linkNavigator";
 import { subscribeLinkNotice } from "./linkNotice";
 import { openFileLink } from "./openFileLink";
@@ -49,6 +53,7 @@ describe("openFileLink", () => {
   afterEach(() => {
     unsubNotice();
     setLinkNavigator(null);
+    setToolsBase(null);
     vi.useRealTimers();
     vi.restoreAllMocks();
   });
@@ -192,5 +197,46 @@ describe("openFileLink", () => {
     expect(notices).toEqual(["Opened in w1's files"]);
     expect(store().activeFilePath).toBeNull();
     expectBackgroundTab("w1", "src/main.rs");
+  });
+
+  describe("in a desktop split layout (isSplitContent)", () => {
+    let opened: { tab: unknown; pin: boolean }[];
+    let unregisterOpener: () => void;
+
+    beforeEach(() => {
+      opened = [];
+      setToolsBase({ kind: "worktree", id: "w1", dir: "" });
+      unregisterOpener = registerContentOpener({
+        openContent: (tab, opts) => opened.push({ tab, pin: opts.pin }),
+        focusedContentTab: () => null,
+      });
+      useWorkspaceStore.setState({
+        layoutByWorktree: { w1: { ...DEFAULT_WORKTREE_LAYOUT, toolPanelVisible: false } },
+      });
+    });
+
+    afterEach(() => {
+      unregisterOpener();
+    });
+
+    it("opens a file tab directly via openContent without revealing the right side panel or double-opening", async () => {
+      const unsubBridge = installContentBridge();
+      useWorkspaceStore.setState({ diffScopeByWorktree: { w1: "local" } });
+      try {
+        await openFileLink({ kind: "file", path: "main.rs", line: 12, endLine: 15 }, ctx);
+      } finally {
+        unsubBridge();
+      }
+      expect(opened).toEqual([{ tab: fileTab({ kind: "worktree", id: "w1" }, "src/main.rs"), pin: true }]);
+      expect(store().pendingLineTarget).toMatchObject({ path: "src/main.rs", line: 12, endLine: 15 });
+      expect(store().layoutByWorktree["w1"]?.toolPanelVisible).toBe(false);
+    });
+
+    it("opens a folder link by navigating to its folder base without opening the right side panel", async () => {
+      resolveLink.mockResolvedValueOnce(found("src/api", "dir"));
+      await openFileLink({ kind: "file", path: "src/api/" }, ctx);
+      expect(navigate).toHaveBeenCalledWith("/worktree/w1?dir=src%2Fapi");
+      expect(store().layoutByWorktree["w1"]?.toolPanelVisible).toBe(false);
+    });
   });
 });

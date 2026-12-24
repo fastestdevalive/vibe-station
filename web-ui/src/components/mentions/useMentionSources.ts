@@ -90,6 +90,7 @@ export function useAgentMentions(
     if (!open) return EMPTY_ITEMS;
     const worktreesById = new Map(worktrees.map((w) => [w.id, w] as const));
     const list: MentionItem[] = [];
+    const selfVibeId = sessions.find((s) => s.id === cfg.selfSessionId)?.vibeId ?? null;
     for (const session of sessions) {
       if (session.type !== "agent") continue;
       if (session.archivedAt != null) continue;
@@ -118,6 +119,8 @@ export function useAgentMentions(
           const wt = worktreesById.get(session.worktreeId);
           if (wt) contextLabel = worktreeLabel(wt);
         }
+      } else if (session.vibeId) {
+        contextLabel = session.vibeId === selfVibeId ? "this Vibe" : "Vibe chat";
       } else {
         contextLabel = "direct";
       }
@@ -143,9 +146,10 @@ export function useAgentMentions(
     const sameContext = (id: string): boolean => {
       const sess = byId.get(id);
       if (!sess) return false;
+      if (selfVibeId) return sess.vibeId === selfVibeId;
       return cfg.worktreeId !== null
         ? sess.worktreeId === cfg.worktreeId
-        : !sess.worktreeId;
+        : !sess.worktreeId && !sess.vibeId;
     };
     list.sort((a, b) => {
       const sa = sameContext(a.id);

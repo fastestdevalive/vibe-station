@@ -1,5 +1,5 @@
 import { forwardRef, useEffect, useImperativeHandle, type ReactNode } from "react";
-import { render, act, screen, fireEvent, within } from "@testing-library/react";
+import { render, act, screen, fireEvent } from "@testing-library/react";
 import { DemoEnvProvider } from "@/context/DemoEnv";
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { useWorkspaceStore } from "@/hooks/useStore";
@@ -719,7 +719,6 @@ describe("actions chip never remounts or moves", () => {
   const TOGGLE = "Toggle tool panel";
   const stub = (
     <div data-testid="group">
-      <button type="button" aria-label="Search files" />
       <button type="button" aria-label="More options" />
       <button type="button" aria-label={TOGGLE} />
     </div>
@@ -784,19 +783,16 @@ describe("actions chip never remounts or moves", () => {
 
   const layoutOf = (c: HTMLElement) => c.querySelector("#workspace-layout") as HTMLElement;
 
-  it("(a) the chip, Search, '...' and the toggle keep node identity and parent through every layout step", () => {
+  it("(a) the chip, '...' and the toggle keep node identity and parent through every layout step", () => {
     const { container } = render(ui());
     const layout = layoutOf(container);
     const chip = container.querySelector(".top-actions-anchor") as HTMLElement;
-    // The rail also has a "Search files" mode button: scope Search to the chip.
-    const search = () => within(chip).getByLabelText("Search files");
-    const nodes = [chip, search(), screen.getByLabelText("More options"), screen.getByLabelText(TOGGLE)];
+    const nodes = [chip, screen.getByLabelText("More options"), screen.getByLabelText(TOGGLE)];
     const check = (label: string) => {
       expect(container.querySelectorAll(".top-actions-anchor"), label).toHaveLength(1);
       expect(container.querySelector(".top-actions-anchor"), label).toBe(chip);
-      expect(search(), label).toBe(nodes[1]);
-      expect(screen.getByLabelText("More options"), label).toBe(nodes[2]);
-      expect(screen.getByLabelText(TOGGLE), label).toBe(nodes[3]);
+      expect(screen.getByLabelText("More options"), label).toBe(nodes[1]);
+      expect(screen.getByLabelText(TOGGLE), label).toBe(nodes[2]);
       expect(chip.parentElement, label).toBe(layout);
       expect(layout.lastElementChild, label).toBe(chip);
       // (d) data-rail is present iff the rail is rendered.

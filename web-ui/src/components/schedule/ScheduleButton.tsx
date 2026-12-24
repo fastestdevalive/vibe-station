@@ -3,7 +3,6 @@ import { useSupportedClis } from "@/hooks/useSupportedClis";
 import { Clock } from "lucide-react";
 import type { ApiInstance } from "@/api";
 import type { Session } from "@/api/types";
-import { isSessionModeMissing } from "@/lib/modeIcon";
 import { sessionLabel } from "@/lib/sessionLabel";
 import { ensureLoaded, retainSubscription, useModesStore } from "@/store/modesStore";
 import { SCHEDULE_COPY } from "./scheduleCopy";
@@ -27,8 +26,7 @@ export function scheduledBadgeCount(rows: ScheduleRowData[]): number {
 
 /**
  * Terminal header "Schedule message" button + its compose popover. Hidden unless
- * the session is a tmux agent whose mode still exists (same gate as
- * `ChatOptionsButton`); shown disabled with a reason when its CLI can't take
+ * the session is a tmux agent with a known CLI (its own, else its mode's); shown disabled with a reason when its CLI can't take
  * a Terminal delivery (`supportsTerminalDelivery`, the daemon's plugin capability).
  */
 export function ScheduleButton({ api, session, rows }: ScheduleButtonProps) {
@@ -48,9 +46,9 @@ export function ScheduleButton({ api, session, rows }: ScheduleButtonProps) {
 
   const { clis } = useSupportedClis(api, structurallyEligible);
 
-  if (!structurallyEligible || !modesLoaded || !clis || isSessionModeMissing(session, modes)) return null;
+  const cli = session.cli ?? (session.modeId ? modes.get(session.modeId)?.cli : undefined);
+  if (!structurallyEligible || !modesLoaded || !clis || !cli) return null;
 
-  const cli = modes.get(session.modeId!)!.cli;
   const supported = clis.find((c) => c.id === cli)?.supportsTerminalDelivery === true;
   const count = scheduledBadgeCount(rows);
 

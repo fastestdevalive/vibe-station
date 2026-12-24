@@ -30,7 +30,7 @@ interface TerminalAttachmentUploadProps {
  * wired to the `DELETE /sessions/:id/attachments/:uploadId` route.
  */
 export function TerminalAttachmentUpload({ api, session }: TerminalAttachmentUploadProps) {
-  const [cli, setCli] = useState<CliId | null>(null);
+  const [modeCli, setModeCli] = useState<CliId | null>(null);
   const [pending, setPending] = useState<Attachment[]>([]);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -40,28 +40,29 @@ export function TerminalAttachmentUpload({ api, session }: TerminalAttachmentUpl
   // Agent sessions only (a plain terminal has no CLI to read the file);
   // terminal (non-json) channel only — JSON sessions keep their own composer
   // attachment flow untouched.
-  const eligible = session.type === "agent" && channel !== "json" && session.modeId != null;
+  const eligible = session.type === "agent" && channel !== "json";
 
-  // Session carries only `modeId`; the upload gate is per-CLI, so resolve the
-  // mode's CLI. Skipped entirely when structurally ineligible.
+  // The upload gate is per-CLI. Sessions carry their CLI (a no-mode agent has nothing else); older records
+  // fall back to the mode's.
+  const needsMode = eligible && !session.cli && session.modeId != null;
   useEffect(() => {
-    if (!eligible) return undefined;
+    if (!needsMode) return undefined;
     // Reset immediately, before the fetch resolves. This pane slot isn't keyed
-    // by session id, so on a tab switch the previous session's modeId could be
-    // momentarily resolved against the new session's CLI list — clearing first
-    // prevents a stale CLI from gating the upload against the wrong mode.
-    setCli(null);
+    // by session id, so on a tab switch the previous session's mode CLI would
+    // otherwise gate the upload against the wrong session.
+    setModeCli(null);
     let live = true;
     void api.listModes().then((modes) => {
       if (!live) return;
       const mode = modes.find((m) => m.id === session.modeId);
-      setCli(mode?.cli ?? null);
+      setModeCli(mode?.cli ?? null);
     });
     return () => {
       live = false;
     };
-  }, [api, session.modeId, eligible]);
+  }, [api, session.modeId, needsMode]);
 
+  const cli = session.cli ?? (session.modeId != null ? modeCli : null);
   if (!eligible || !cli || !TERMINAL_UPLOAD_CLIS.has(cli)) return null;
 
   async function upload(files: File[]) {

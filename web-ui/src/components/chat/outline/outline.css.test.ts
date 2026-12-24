@@ -40,18 +40,6 @@ describe("outline.css", () => {
     expect(rule(".olp__scroll")).toMatch(/flex:\s*0 1 auto/);
     expect(rule(".olp__head")).toMatch(/height:\s*40px/);
     expect(rule(".chat-pane[data-find-open] .olp")).toMatch(/top:\s*calc\(var\(--find-bar-h, 44px\) \+ 12px\)/);
-    // The normal panel never hides the pane controls: it starts below them (the compact
-    // variant does reach them and hides the overlay instead; see the test below).
-  });
-
-  it("the compact panel hides the pane's floating controls, which paint above the viewport's stacking context", () => {
-    const sel = ".chat-pane:not([data-find-open]):has(.olp--compact) .chat-font-overlay";
-    const body = rule(sel);
-    expect(body).toMatch(/visibility:\s*hidden/);
-    // visibility, not display: no layout change, and hidden buttons leave the tab order.
-    expect(body).not.toMatch(/display:\s*none/);
-    // Declared after the compact rule it depends on; the find bar's own overlay rules stay untouched.
-    expect(cssContent.indexOf(sel)).toBeGreaterThan(cssContent.indexOf(".olp--compact"));
   });
 
   it("row heights match the virtualizer's constants: 32 / 26 on desktop, 44 by touch and under the narrow query", () => {

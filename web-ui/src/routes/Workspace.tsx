@@ -2,7 +2,7 @@ import { useArtifactsSync } from "@/components/artifacts/useArtifactsSync";
 import { useCommentsSync } from "@/components/comments/useCommentsSync";
 import { useVcsSync } from "@/components/vcs/useVcsSync";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { useLocation, useNavigate, useParams } from "react-router-dom";
+import { useLocation, useMatch, useNavigate, useParams } from "react-router-dom";
 import { useDemoEnv } from "../context/DemoEnv";
 import { api } from "@/api";
 import { Layout } from "@/components/layout/Layout";
@@ -11,6 +11,7 @@ import { TopBar } from "@/components/layout/TopBar";
 import { useCommentCount } from "@/components/comments/commentSelectors";
 import { LeftSidebar } from "@/components/layout/LeftSidebar";
 import { KeyboardShortcutsDialog } from "@/components/layout/KeyboardShortcutsDialog";
+import { AppDialogs } from "@/components/AppDialogs";
 import { TabsStrip } from "@/components/layout/TabsStrip";
 import { TerminalPane } from "@/components/layout/TerminalPane";
 import { AgentPaneSlot } from "@/components/layout/AgentPaneSlot";
@@ -27,6 +28,12 @@ import { useServerStore } from "@/hooks/useServerStore";
 import { useServerSync } from "@/hooks/useServerSync";
 import { useDashboardLayoutSync } from "@/hooks/useDashboardLayoutSync";
 import { useIsMobile } from "@/hooks/useIsMobile";
+import { useMediaQuery } from "@/hooks/useMediaQuery";
+import { useEventTargets } from "@/context/DemoEnv";
+import { sessionDir } from "@/lib/sessionDir";
+import { registerCommand, runCommand } from "@/lib/commands";
+import { SIDEBAR_RAIL_W } from "@/lib/layoutSizes";
+import { matchShortcut } from "@/lib/shortcuts";
 import { useWorkspaceUrlSync } from "@/hooks/useWorkspaceUrlSync";
 import { useProjectWorkspaceUrlSync } from "@/hooks/useProjectWorkspaceUrlSync";
 import { useWorkspaceKeyboardShortcuts } from "@/hooks/useWorkspaceKeyboardShortcuts";
@@ -34,9 +41,27 @@ import { worktreePrStatus } from "@/lib/statusColor";
 import { sessionLabel } from "@/lib/sessionLabel";
 import { projectTabIds } from "@/lib/sessionVisibility";
 import { QuickOpen } from "@/components/dialogs/QuickOpen";
+import { AppDndProvider } from "@/components/dnd/AppDndProvider";
 import { DraftComposer } from "@/components/draft/DraftComposer";
 import { navigateWithPromotion, usePromotionHold } from "@/components/draft/promotionTransition";
 import { UpdateLayer } from "@/components/update/UpdateLayer";
+import { BaseWorkspace, basePaneKeys } from "@/components/layout/BaseWorkspace";
+import { BaseDashboard } from "@/components/dashboard/BaseDashboard";
+import { useBaseBridge, useBaseGuard } from "@/components/layout/useBaseBridge";
+import { SpaceDashboard } from "@/components/spaces/SpaceDashboard";
+import { useSpaceIntegration } from "@/components/spaces/useSpaceIntegration";
+import { VibePage } from "@/components/vibes/VibePage";
+import { VibesPage } from "@/components/vibes/VibesPage";
+import { useBaseLayoutSync } from "@/hooks/useBaseLayoutSync";
+import { openNewAgentDraft } from "@/lib/projectDraft";
+import { showToast } from "@/lib/toast";
+import { baseKey, isSessionTab } from "@/lib/baseLayout";
+import { toolsContextFor } from "@/lib/toolsContext";
+import { baseOfSession, openSession, parseBasePath, pathForBase } from "@/lib/baseRoutes";
+import { setToolsBase } from "@/lib/toolsPaneView";
+import { activeTabOf, focusedGroupId, useBaseView, useBaseWindow } from "@/store/baseLayoutStore";
+import { useSpacesStore } from "@/store/spacesStore";
+import { useVibesStore } from "@/store/vibesStore";
 import { settingsSectionLabelFor } from "@/components/settings/settingsSections";
 
 export function Workspace() {
@@ -44,6 +69,7 @@ export function Workspace() {
   const location = useLocation();
   const navigate = useNavigate();
   const params = useParams<{ projectId?: string; sessionId?: string; directSessionId?: string; workspaceId?: string; draftSessionId?: string }>();
+  const isMobile = useIsMobile();
   const isDashboard = location.pathname === "/";
   const isProjectView = location.pathname.startsWith("/project/");
   const projectId = isProjectView ? (params.projectId ?? null) : null;
@@ -51,7 +77,9 @@ export function Workspace() {
   // Draft route — /draft/new (Tier 2, no server record yet) or /draft/:id
   // (Tier 1, a server-persisted drafting session).
   const isDraft = location.pathname.startsWith("/draft/");
-  const draftSessionId = isDraft ? (params.draftSessionId ?? null) : null;
+  const subagentMatch = useMatch("/draft/subagent/:parentSessionId");
+  const subagentParentId = subagentMatch?.params.parentSessionId ?? null;
+  const draftSessionId = isDraft && !subagentParentId ? (params.draftSessionId ?? null) : null;
   const settingsSectionId = isSettings ? (location.pathname.split("/")[2] ?? null) : null;
   const settingsSectionLabel = settingsSectionId ? settingsSectionLabelFor(settingsSectionId) : undefined;
   const isDirectSession = location.pathname.startsWith("/session/");
@@ -61,7 +89,19 @@ export function Workspace() {
   // `/session/:id` is now a pure redirect (R4 / 4.9) to the project workspace, so
   // it is treated as a full-width pane — a benign transient render before the
   // redirect effect fires — never the old standalone direct-session layout.
-  const isFullWidthPane = isDashboard || isSettings || isDraft || isDirectSession;
+  // The place on screen (project, worktree, folder, space or Vibe), from the URL.
+  const parsedBase = parseBasePath(location.pathname, location.search);
+  const parsedBaseKey = parsedBase ? baseKey(parsedBase) : "";
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const base = useMemo(() => parsedBase, [parsedBaseKey]);
+  const baseSessionId = base ? decodeURIComponent(location.pathname.split("/")[3] ?? "") || null : null;
+  const isVibeList = location.pathname === "/vibes";
+  const vibeId = base?.kind === "vibe" ? base.id : null;
+  const spaceId = base?.kind === "space" ? base.id : null;
+  /** Desktop views of a base are splits of tabs; phones keep their layout. */
+  const desktopBase = !isMobile && base ? base : null;
+  const isFullWidthPane =
+    isDashboard || isSettings || isDraft || isDirectSession || isVibeList || (!!vibeId && isMobile) || (!!spaceId && isMobile);
 
   // Server data lives in `useServerStore`, populated and refreshed by
   // `useServerSync` (initial fetch + ws:open + WS patch reducers). Reading
@@ -94,8 +134,39 @@ export function Workspace() {
   useEffect(() => {
     if (activeSessionLeftDrafting && activeSessionId) navigateWithPromotion(activeSessionId, () => {}, "flip");
   }, [activeSessionLeftDrafting, activeSessionId]);
-  const leftSidebarCollapsed = useWorkspaceStore((s) => s.leftSidebarCollapsed);
-  const toggleLeftSidebarCollapsed = useWorkspaceStore((s) => s.toggleLeftSidebarCollapsed);
+  const collapsedByUser = useWorkspaceStore((s) => s.leftSidebarCollapsed);
+  // A narrow window folds the panel to the rail for this window only; the saved choice is left alone.
+  const narrowWindow = useMediaQuery("(max-width: 1099px)") && !isMobile;
+  const sidebarNarrowFolded = useWorkspaceStore((s) => s.sidebarNarrowFolded);
+  const setSidebarNarrowFolded = useWorkspaceStore((s) => s.setSidebarNarrowFolded);
+  useEffect(() => {
+    setSidebarNarrowFolded(narrowWindow);
+  }, [narrowWindow, setSidebarNarrowFolded]);
+  const leftSidebarCollapsed = narrowWindow ? sidebarNarrowFolded : collapsedByUser;
+  const toggleLeftSidebarCollapsed = useCallback(() => {
+    const s = useWorkspaceStore.getState();
+    if (narrowWindow) s.setSidebarNarrowFolded(!s.sidebarNarrowFolded);
+    else s.toggleLeftSidebarCollapsed();
+  }, [narrowWindow]);
+  useEffect(() => registerCommand("hidePanel", { run: toggleLeftSidebarCollapsed }), [toggleLeftSidebarCollapsed]);
+  useEffect(() => {
+    if (!narrowWindow || sidebarNarrowFolded) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      // Do not steal Esc from open menus, popovers, or dialogs.
+      if (
+        document.querySelector(
+          "[role='menu'], [role='dialog'], [role='alertdialog'], [role='listbox'], .menu-pop, [data-project-plus-menu], [data-sess-menu-panel], [data-wt-menu-panel]",
+        )
+      ) {
+        return;
+      }
+      e.preventDefault();
+      setSidebarNarrowFolded(true);
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [narrowWindow, sidebarNarrowFolded, setSidebarNarrowFolded]);
   const leftSidebarWidthPx = useWorkspaceStore((s) => s.leftSidebarWidthPx);
   const setLeftSidebarWidthPx = useWorkspaceStore((s) => s.setLeftSidebarWidthPx);
   const mobileSidebarOpen = useWorkspaceStore((s) => s.mobileSidebarOpen);
@@ -107,10 +178,20 @@ export function Workspace() {
   // workspace-canvas tile (see `hidePanelControls`).
   const { layoutMode: paneLayoutMode, canvasToolbarVisible } = useLayout();
 
-  const [quickOpen, setQuickOpen] = useState(false);
+  // Quick Open: null = closed, else what it opens with ("" or ">").
+  const [quickOpen, setQuickOpenQuery] = useState<string | null>(null);
+  const setQuickOpen = useCallback((v: boolean | ((open: boolean) => boolean)) => {
+    setQuickOpenQuery((cur) => ((typeof v === "function" ? v(cur !== null) : v) ? (cur ?? "") : null));
+  }, []);
+  useEffect(() => {
+    const offs = [
+      registerCommand("quickOpen", { run: () => setQuickOpen((open) => !open) }),
+      registerCommand("commandPalette", { run: () => setQuickOpenQuery(">") }),
+    ];
+    return () => offs.forEach((off) => off());
+  }, [setQuickOpen]);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
-
-  const isMobile = useIsMobile();
+  const goTo = useCallback((to: string) => navigate(to), [navigate]);
 
   // Derive direct session context from URL
   const directSession = useMemo(() => {
@@ -192,11 +273,15 @@ export function Workspace() {
   // already registered the session, so we navigate straight to the project
   // workspace tab (`/project/:projectId/:id`).
   const handleAgentCreated = useCallback(
-    (result: { worktreeId?: string; sessionId?: string }) => {
+    (result: { worktreeId?: string; sessionId?: string; spaceId?: string }) => {
       // A promoted draft can already be on its target (the stale-draft redirect ran first, inside the same
       // promotion transition): replace instead of pushing a duplicate history entry. Read at call time, not from a
       // render-time `location`, since this can run queued behind that redirect.
       const go = (path: string) => navigate(path, window.location.pathname === path ? { replace: true } : undefined);
+      if (result.spaceId && result.sessionId && useServerStore.getState().sessions.some((s) => s.id === result.sessionId)) {
+        go(pathForBase({ kind: "space", id: result.spaceId, dir: "" }, result.sessionId));
+        return;
+      }
       if (result.worktreeId) {
         const serverStore = useServerStore.getState();
         const wt = serverStore.worktrees.find((w) => w.id === result.worktreeId);
@@ -216,15 +301,13 @@ export function Workspace() {
             useWorkspaceStore.getState().setActiveSession(result.sessionId);
           }
         } else {
-          // Not in the store yet (e.g. Tier 1 `startDraft` relies on the
-          // daemon's `worktree:created` WS broadcast, which can lose the race
-          // to this HTTP reply). URL sync can't select a worktree it can't
-          // see, so this would otherwise regress to the original bare
-          // `/worktree` bug; the WS event / TabsStrip fetch recovers once it
-          // lands. Log so it's visible if this becomes common.
+          // Every start path applies the response's worktree before calling this, so this is unexpected: URL sync
+          // can't select a worktree it can't see. Log so it's visible.
           console.warn(`[workspace] created worktree ${result.worktreeId} not yet in store`);
         }
-        go(`/worktree/${result.worktreeId}`);
+        const started = useServerStore.getState().sessions.find((s) => s.id === result.sessionId);
+        const dir = started?.worktreeId === result.worktreeId ? sessionDir(started) : "";
+        go(pathForBase({ kind: "worktree", id: result.worktreeId, dir }));
       } else if (result.sessionId) {
         // A direct (worktree-less) session — land it in the project workspace.
         // `createDirectSession` has already registered it in the server store,
@@ -236,8 +319,9 @@ export function Workspace() {
         const created = useServerStore.getState().sessions.find(
           (s) => s.id === result.sessionId,
         );
-        if (created && created.projectId) {
-          go(`/project/${created.projectId}/${created.id}`);
+        const home = created ? baseOfSession(created) : null;
+        if (created && home) {
+          go(pathForBase(home, created.id));
         } else {
           go(`/session/${result.sessionId}`);
         }
@@ -246,18 +330,48 @@ export function Workspace() {
     [navigate],
   );
 
-  useWorkspaceUrlSync(bundleLoaded, worktrees, sessions);
-  useProjectWorkspaceUrlSync(isProjectView, bundleLoaded, sessions, projects);
+  // Desktop base views map URL <-> store <-> tabs in `useBaseBridge` (Dashboard first: no agent is auto-picked).
+  useWorkspaceUrlSync(bundleLoaded && !desktopBase, worktrees, sessions);
+  useProjectWorkspaceUrlSync(isProjectView && isMobile, bundleLoaded, sessions, projects);
+  useBaseLayoutSync(api, desktopBase);
+  useSpaceIntegration(api);
+  const { peek } = useBaseBridge(api, desktopBase, baseSessionId, bundleLoaded && !isMobile);
+  useBaseGuard(base);
+  useEffect(() => {
+    setToolsBase(desktopBase);
+    return () => setToolsBase(null);
+  }, [desktopBase]);
+  const baseView = useBaseView(desktopBase);
+  const baseWindow = useBaseWindow(desktopBase);
+  const focusedTab = baseView ? activeTabOf(baseView, baseWindow, focusedGroupId(baseView, baseWindow)) : null;
+  const focusedPaneKey = isSessionTab(focusedTab) ? focusedTab.id : null;
+  const toolsCtx = desktopBase ? (toolsContextFor(desktopBase, focusedTab, sessions)?.id ?? null) : null;
   // Quick Open + pane shortcuts work in both worktree and direct-session modes
   // (direct sessions browse the project base dir); only full-width panes (and
   // the detached workspace view, which has no single owning worktree/project
   // to scope a file search to) opt out.
+  const shortcutsEnabled = !isFullWidthPane && !isWorkspaceView;
+  // ⌘P / ⇧⌘P work on every page; the other chords only where there is a layout to act on.
+  const { win } = useEventTargets();
+  useEffect(() => {
+    if (shortcutsEnabled) return;
+    const onKey = (e: KeyboardEvent) => {
+      const id = matchShortcut(e);
+      if ((id === "quickOpen" || id === "commandPalette") && runCommand(id)) e.preventDefault();
+    };
+    win.addEventListener("keydown", onKey);
+    return () => win.removeEventListener("keydown", onKey);
+  }, [win, shortcutsEnabled]);
   useWorkspaceKeyboardShortcuts(
     setQuickOpen,
-    !isFullWidthPane && !isWorkspaceView,
-    paneLayoutMode === "workspace",
+    shortcutsEnabled,
+    paneLayoutMode === "workspace" && !desktopBase,
     activeWorktreeProject ? openNewWorktreeShortcut : undefined,
-    activeWorktree ? openNewAgentShortcut : undefined,
+    desktopBase
+      ? () => void openNewAgentDraft(api, { base: desktopBase, ...(spaceId ? { spaceId } : {}) })
+      : activeWorktree
+        ? openNewAgentShortcut
+        : undefined,
   );
 
   // Clear worktree context when entering direct session mode (mutual exclusion)
@@ -295,12 +409,12 @@ export function Workspace() {
   // off here, but keep `isProjectView` in deps so leaving project view (to `/`
   // or `/settings`) still re-triggers the effect and clears the stale context.
   useEffect(() => {
-    if (isProjectView) return;
+    if (isProjectView || spaceId) return;
     const pid = isDirectSession ? (directSessionProject?.id ?? null) : null;
     if (useWorkspaceStore.getState().activeDirectContextId !== pid) {
       useWorkspaceStore.getState().setActiveDirectContext(pid);
     }
-  }, [isDirectSession, directSessionProject, isProjectView]);
+  }, [isDirectSession, directSessionProject, isProjectView, spaceId]);
 
   // R4 / 4.9 — `/session/:id` is now a pure redirect into the project workspace.
   // When `bundleLoaded` and `params.directSessionId` resolves to a direct agent
@@ -311,8 +425,11 @@ export function Workspace() {
     const id = params.directSessionId;
     if (!id) return;
     const s = sessions.find((x) => x.id === id);
-    if (s && s.worktreeId === null && s.type === "agent" && s.projectId) {
-      navigate(`/project/${s.projectId}/${s.id}`, { replace: true });
+    const home = s ? baseOfSession(s) : null;
+    if (s && home?.kind === "vibe") {
+      navigate(pathForBase(home, s.id), { replace: true });
+    } else if (s && s.worktreeId === null && s.type === "agent" && s.projectId) {
+      navigate(pathForBase(home!, s.id), { replace: true });
     } else {
       navigate("/", { replace: true });
     }
@@ -355,13 +472,12 @@ export function Workspace() {
     // `.lifecycleState` is only set on the initial fetch, never patched live.
     if (s.state === "drafting") return;
     // A draft this tab just started lands through the promotion transition (same target, same order).
-    const wtId = s.worktreeId;
-    const projId = s.projectId;
+    const home = baseOfSession(s);
     navigateWithPromotion(
       s.id,
       () => {
-        if (wtId) navigate(`/worktree/${wtId}`, { replace: true });
-        else if (projId) navigate(`/project/${projId}/${s.id}`, { replace: true });
+        // A worktree opens on the tab the window left it on, so only the folder is named.
+        if (home) navigate(pathForBase(home, home.kind === "worktree" ? undefined : s.id), { replace: true });
         else navigate("/", { replace: true });
       },
       "redirect",
@@ -372,12 +488,19 @@ export function Workspace() {
     return () => { if (notFoundTimerRef.current) clearTimeout(notFoundTimerRef.current); };
   }, []);
 
+  // Subscribed, not read once: the name arrives after a hard reload and changes on rename.
+  const titleVibeName = useVibesStore((s) => s.vibes.find((v) => v.id === vibeId)?.name);
+  const titleSpaceName = useSpacesStore((s) => s.spaces.find((sp) => sp.id === spaceId)?.name);
+
   // Update browser tab title to reflect current context
   useEffect(() => {
     if (isSettings) {
       if (!env.demo) document.title = "Settings — Vibe Station";
     } else if (isWorkspaceView && viewedWorkspace) {
       if (!env.demo) document.title = `${viewedWorkspace.name} — Vibe Station`;
+    } else if (isVibeList || vibeId || spaceId) {
+      const name = vibeId ? titleVibeName : spaceId ? titleSpaceName : "Vibes";
+      if (!env.demo) document.title = name ? `${name} — Vibe Station` : "Vibe Station";
     } else if (isProjectView) {
       // Project workspace — title shows the project's name regardless of which
       // tab (Project or a direct agent) is active (R3).
@@ -400,6 +523,11 @@ export function Workspace() {
     isProjectView,
     projectId,
     projects,
+    isVibeList,
+    vibeId,
+    spaceId,
+    titleVibeName,
+    titleSpaceName,
   ]);
 
   // Open the WS eagerly so the ConnectionStatus pill reflects daemon health
@@ -423,7 +551,8 @@ export function Workspace() {
   // owned by the redirect effect above ("Redirect to dashboard if direct session
   // not found"), so there is nothing for this effect to validate here.
   useEffect(() => {
-    if (!bundleLoaded || isDirectSession || isProjectView) return;
+    // A space or Vibe may focus an agent with no worktree: nothing here to validate.
+    if (!bundleLoaded || isDirectSession || isProjectView || spaceId || vibeId) return;
     const s = useWorkspaceStore.getState();
     const activeWt = s.activeWorktreeId
       ? worktrees.find((w) => w.id === s.activeWorktreeId)
@@ -451,7 +580,7 @@ export function Workspace() {
     } else if (!sessStillExists) {
       useWorkspaceStore.setState({ activeSessionId: null });
     }
-  }, [bundleLoaded, isDirectSession, isProjectView, worktrees, sessions, projects, location.pathname, navigate]);
+  }, [bundleLoaded, isDirectSession, isProjectView, spaceId, vibeId, worktrees, sessions, projects, location.pathname, navigate]);
 
   useEffect(() => {
     if (!isMobile && mobileSidebarOpen) {
@@ -461,16 +590,12 @@ export function Workspace() {
 
 
   const activeTerminalSessionId = useWorkspaceStore((s) => s.activeTerminalSessionId);
-  const activeTerminalSession = activeTerminalSessionId
-    ? sessions.find((s) => s.id === activeTerminalSessionId)
-    : undefined;
 
-  // Every live pane (agent/terminal/tools) for the active worktree — mounted
-  // ONCE via a single, always-mounted <PaneHostLayer> below, regardless of
-  // classic vs. workspace mode, so a mode toggle (or a tab switch) never
-  // remounts a live TerminalPane/AgentPaneSlot (ghost-PTY-stream bug, see
-  // docs/agent-guide/workspace-layout.md). Direct sessions are exempt — they keep their own direct
-  // rendering untouched (workspace mode is worktree-only).
+  // Every live pane (agent/terminal/tools) of the page on screen is mounted
+  // ONCE via the single <PaneHostLayer> below, whatever the page kind and
+  // whether classic or workspace mode is on, so a mode toggle or a tab switch
+  // never remounts a live TerminalPane/AgentPaneSlot (ghost-PTY-stream bug, see
+  // docs/agent-guide/workspace-layout.md).
   const worktreeAgentSessions = useMemo(
     () => sessions.filter((s) => s.worktreeId === activeWorktreeId && s.type === "agent"),
     [sessions, activeWorktreeId],
@@ -514,7 +639,10 @@ export function Workspace() {
       seen.add(k);
       keys.push(k);
     };
-    for (const s of worktreeAgentSessions) push(`agent:${s.id}`);
+    for (const s of worktreeAgentSessions) {
+      // A draft renders its composer, not a pane. A canvas tile does show one, so it stays a candidate there.
+      if (s.state !== "drafting" || paneLayoutMode === "workspace") push(`agent:${s.id}`);
+    }
     for (const s of worktreeTerminalSessions) push(`terminal:${s.id}`);
     push(`tools:${activeWorktreeId}`);
     for (const tile of activeScratchCanvasTiles ?? []) {
@@ -532,28 +660,31 @@ export function Workspace() {
     worktreeAgentSessions,
     worktreeTerminalSessions,
     activeScratchCanvasTiles,
+    paneLayoutMode,
     sessions,
     worktrees,
   ]);
   // Whether ToolPanel instances rendered via this pane-key registry are
   // CURRENTLY live inside a workspace-canvas tile (either the classic
   // per-worktree canvas, or the detached /workspaces/:id view — both use
-  // this same `renderWorktreePane`) rather than the classic docked tool
-  // panel — see `ToolPanel`'s `hidePanelControls` prop.
-  const inWorkspaceCanvas = isWorkspaceView || paneLayoutMode === "workspace";
-  const renderWorktreePane = useCallback(
+  // this same `renderPane`) rather than the classic docked tool
+  // panel — see `ToolPanel`'s `hidePanelControls` prop. The project workspace has no canvas.
+  // Desktop base views have no canvas whatever `layoutMode` says.
+  const inWorkspaceCanvas = isWorkspaceView || (!isProjectView && !desktopBase && paneLayoutMode === "workspace");
+  const renderPane = useCallback(
     (key: PaneKey): ReactNode => {
       if (key.startsWith("agent:")) {
         const id = key.slice("agent:".length);
         const paneSession = sessions.find((s) => s.id === id);
         // D20 — resolve the branch from the SESSION's own worktree, not the
-        // route's `activeWorktreeId`: `renderWorktreePane` is also reused for
+        // route's `activeWorktreeId`: `renderPane` also serves
         // a detached workspace doc's cross-worktree pane set (see
         // `detachedWorkspacePaneKeys` below), so a pane's session can belong
         // to a different worktree than whatever is "active".
         const paneBranch = paneSession?.worktreeId
           ? worktrees.find((w) => w.id === paneSession.worktreeId)?.branch ?? null
           : null;
+        // A direct agent has no worktree, so both are null (it can never show a PR).
         // BLOCKING-2 — resolve the PR from the pane SESSION's own worktree
         // (its `isMain` session), not `paneSession.pr` directly: the daemon
         // only ever writes `pr` to a worktree's `isMain` session, so a
@@ -571,7 +702,7 @@ export function Workspace() {
             session={paneSession}
             branch={paneBranch}
             pr={panePr}
-            canvasMode={inWorkspaceCanvas}
+            canvasMode={inWorkspaceCanvas || (!!desktopBase && key !== focusedPaneKey)}
           />
         );
       }
@@ -587,12 +718,15 @@ export function Workspace() {
             api={api}
             sessionId={id}
             session={sessions.find((s) => s.id === id)}
-            focusOnMount={!inWorkspaceCanvas}
+            focusOnMount={!inWorkspaceCanvas && (!desktopBase || key === focusedPaneKey)}
             themed={false}
           />
         );
       }
       const wtId = key.slice("tools:".length);
+      if (projects.some((p) => p.id === wtId) || wtId === projectId) {
+        return <ToolPanel api={api} worktreeId={wtId} scope="project" onOpenQuickOpen={() => setQuickOpen(true)} />;
+      }
       const onCloseToolsTile = inWorkspaceCanvas
         ? () => {
             const store = useWorkspaceStore.getState();
@@ -628,18 +762,15 @@ export function Workspace() {
         />
       );
     },
-    [sessions, worktrees, inWorkspaceCanvas, isWorkspaceView, viewedWorkspace],
-  );
-  const worktreePaneHostLayer = (
-    <PaneHostLayer paneKeys={worktreePaneKeys} renderPane={renderWorktreePane} />
+    [sessions, worktrees, projects, projectId, inWorkspaceCanvas, isWorkspaceView, viewedWorkspace, desktopBase, focusedPaneKey],
   );
 
   // Detached workspace view (Phase 3c): the viewed doc's own pane set, derived
   // straight from its tiles, WITHOUT requiring an `activeWorktreeId` (there
   // isn't one — this route has no owning worktree; a worktree's own classic
   // canvas placement is always its own scratch canvas, never a saved doc —
-  // see WorkspaceCanvas.tsx's module doc). Reuses `renderWorktreePane`, which
-  // is already generic over the `agent:`/`terminal:`/`tools:` key prefixes.
+  // see WorkspaceCanvas.tsx's module doc). Drawn by `renderPane`, which
+  // is generic over the `agent:`/`terminal:`/`tools:` key prefixes.
   const detachedWorkspacePaneKeys = useMemo<PaneKey[]>(() => {
     if (!viewedWorkspace) return [];
     const keys: PaneKey[] = [];
@@ -659,9 +790,6 @@ export function Workspace() {
     }
     return keys;
   }, [viewedWorkspace, sessions, worktrees]);
-  const detachedWorkspacePaneHostLayer = (
-    <PaneHostLayer paneKeys={detachedWorkspacePaneKeys} renderPane={renderWorktreePane} />
-  );
   const detachedWorkspaceCanvas = viewedWorkspace ? (
     <WorkspaceCanvas
       worktreeId={viewedWorkspace.contextKey}
@@ -753,11 +881,8 @@ export function Workspace() {
 
   // Project workspace (Decision 2): the project's own pane set — one
   // `agent:<id>` per OPEN direct-agent tab (that still exists — a session
-  // terminated elsewhere must not leave a stale pane key), plus one shared
-  // `tools:<projectId>`. Terminal session keys are deliberately excluded:
-  // the terminal dock's TerminalPane renders directly in `terminalDock`
-  // below, keyed only by `activeTerminalSessionId`, so it never remounts on a
-  // Project↔agent switch (docs/agent-guide/workspace-layout.md TerminalPane invariant).
+  // terminated elsewhere must not leave a stale pane key), one
+  // `terminal:<id>` per project terminal, plus one shared `tools:<projectId>`.
   const projectPaneKeys = useMemo<PaneKey[]>(() => {
     if (!isProjectView || !projectId) return [];
     const keys: PaneKey[] = [];
@@ -774,39 +899,29 @@ export function Workspace() {
       const s = sessions.find((sess) => sess.id === id);
       if (s && s.state !== "drafting") push(`agent:${id}`);
     }
+    for (const s of sessions) {
+      if (s.type === "terminal" && s.projectId === projectId && s.worktreeId === null) push(`terminal:${s.id}`);
+    }
     push(`tools:${projectId}`);
     return keys;
   }, [isProjectView, projectId, sessions]);
-  const renderProjectPane = useCallback(
-    (key: PaneKey): ReactNode => {
-      if (key.startsWith("agent:")) {
-        const id = key.slice("agent:".length);
-        // A direct agent has no worktree, so branch/pr are always null (a
-        // direct session can never show a PR).
-        return (
-          <AgentPaneSlot
-            api={api}
-            sessionId={id}
-            session={sessions.find((s) => s.id === id)}
-            branch={null}
-            pr={null}
-          />
-        );
+
+  // The ONE host layer, for every page kind. Both `Layout` returns keep it at the same child index.
+  const paneHostLayer = (
+    <PaneHostLayer
+      paneKeys={
+        isWorkspaceView
+          ? detachedWorkspacePaneKeys
+          : desktopBase && baseView
+            ? basePaneKeys(baseView, sessions, toolsCtx, peek)
+            : isProjectView
+              ? projectPaneKeys
+              : worktreePaneKeys
       }
-      const pid = key.slice("tools:".length);
-      return (
-        <ToolPanel
-          api={api}
-          worktreeId={pid}
-          scope="project"
-          onOpenQuickOpen={() => setQuickOpen(true)}
-        />
-      );
-    },
-    [sessions],
-  );
-  const projectPaneHostLayer = (
-    <PaneHostLayer paneKeys={projectPaneKeys} renderPane={renderProjectPane} />
+      renderPane={renderPane}
+      // Panes no longer remount on a tab switch, so their focus-on-mount has to be asked for. Canvas tiles never take it.
+      refocusOnShow={desktopBase ? (key) => key === focusedPaneKey : !inWorkspaceCanvas}
+    />
   );
 
   // Project workspace pane: the project-scoped agent TabsStrip (which itself
@@ -854,6 +969,7 @@ export function Workspace() {
         (() => {
           const project = projects.find((p) => p.id === projectId);
           if (!project) return <div className="empty-state">Project not found</div>;
+          if (base?.kind === "project" && base.dir) return <BaseDashboard api={api} base={base} />;
           return (
             <ProjectHomeTab
               key={project.id}
@@ -873,14 +989,32 @@ export function Workspace() {
   const projectTerminalDock = isProjectView && projectId ? (
     <div className="pane-stack">
       <TabsStrip api={api} worktreeId={projectId} kind="terminal" scope="project" />
-      <TerminalPane api={api} sessionId={activeTerminalSessionId} session={activeTerminalSession} themed={false} />
+      {activeTerminalSessionId ? (
+        <PaneOutlet paneKey={`terminal:${activeTerminalSessionId}`} />
+      ) : (
+        <TerminalPane api={api} sessionId={null} themed={false} />
+      )}
     </div>
   ) : null;
+
+  // Title of the pages drawn with the dashboard bar (default "Dashboard").
+  const vibeName = useVibesStore((s) => s.vibes.find((v) => v.id === vibeId)?.name);
+  const spaceName = useSpacesStore((s) => s.spaces.find((sp) => sp.id === spaceId)?.name);
+  const placeName = vibeId ? (vibeName ?? "Vibe") : spaceId ? (spaceName ?? "Space") : undefined;
+  const pageTitle = isDraft
+    ? subagentParentId
+      ? "New subagent"
+      : "New agent"
+    : isVibeList
+      ? "Vibes"
+      : (vibeId || spaceId) && isMobile
+        ? placeName
+        : undefined;
 
   // Compute layout mode for TopBar
   const layoutMode = isSettings
     ? "settings"
-    : isDashboard || isDraft || isDirectSession
+    : isDashboard || isDraft || isDirectSession || isVibeList || (vibeId && isMobile) || (spaceId && isMobile)
       ? "dashboard"
       : isProjectView
         ? "project-workspace"
@@ -894,27 +1028,30 @@ export function Workspace() {
   // still show the toggle to their right (78 + 28 button + 8 padding).
   const isMacTauri = typeof document !== "undefined" && document.body?.dataset.tauriOs === "macos";
   const collapsedPx = isMacTauri && isClassicLayout ? 114 : 52;
-  const leftColumnPx = isMobile ? 280 : leftSidebarCollapsed ? collapsedPx : leftSidebarWidthPx;
+  // The stored width is the panel's; the column also holds the always-visible rail.
+  const leftColumnPx = isMobile ? 280 : leftSidebarCollapsed ? collapsedPx : leftSidebarWidthPx + SIDEBAR_RAIL_W;
+  // One Quick Open for the whole route, searching the files of whatever is on screen.
+  const quickOpenContext = desktopBase ? toolsCtx : isProjectView ? projectId : isFullWidthPane || isWorkspaceView ? null : activeWorktreeId;
+  const hasTools = !desktopBase || toolsCtx !== null;
+  const focusedSession = isSessionTab(focusedTab) ? (sessions.find((s) => s.id === focusedTab.sessionId) ?? null) : null;
 
 
   return (
     <PaneOutletProvider>
     <div className="workspace-route">
-      {!isFullWidthPane && !isWorkspaceView ? (
-        isProjectView && projectId ? (
-          // Project workspace: file search scopes to the project base dir.
-          <QuickOpen
-            api={api}
-            worktreeId={projectId}
-            scope="project"
-            open={quickOpen}
-            onClose={() => setQuickOpen(false)}
-          />
-        ) : (
-          <QuickOpen api={api} worktreeId={activeWorktreeId} open={quickOpen} onClose={() => setQuickOpen(false)} />
-        )
-      ) : null}
+      <QuickOpen
+        api={api}
+        worktreeId={quickOpenContext}
+        scope={projects.some((p) => p.id === quickOpenContext) ? "project" : "worktree"}
+        base={desktopBase}
+        open={quickOpen !== null}
+        initialQuery={quickOpen ?? ""}
+        onClose={() => setQuickOpen(false)}
+        onNavigate={goTo}
+      />
       <KeyboardShortcutsDialog open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+      <AppDialogs api={api} />
+      <AppDndProvider>
       <Layout
         isClassicLayout={isClassicLayout}
         actionsGroup={
@@ -924,7 +1061,9 @@ export function Workspace() {
               layoutMode={layoutMode}
               projects={projects}
               viewedWorkspaceName={viewedWorkspace?.name}
-              dashboardTitle={isDraft ? "New agent" : undefined}
+              dashboardTitle={pageTitle}
+              placeName={placeName}
+              hasTools={hasTools}
               isMobile={isMobile}
               onToggleLeftSidebar={() => {
                 if (isMobile) setMobileSidebarOpen(!mobileSidebarOpen);
@@ -944,7 +1083,9 @@ export function Workspace() {
               layoutMode={layoutMode}
               projects={projects}
               viewedWorkspaceName={viewedWorkspace?.name}
-              dashboardTitle={isDraft ? "New agent" : undefined}
+              dashboardTitle={pageTitle}
+              placeName={placeName}
+              hasTools={hasTools}
               isMobile={isMobile}
               onToggleLeftSidebar={() => {
                 if (isMobile) setMobileSidebarOpen(!mobileSidebarOpen);
@@ -960,7 +1101,16 @@ export function Workspace() {
             />
           ) : undefined
         }
-        globalStatusBar={<GlobalStatusBar api={api} projects={projects} worktrees={worktrees} />}
+        globalStatusBar={
+          <GlobalStatusBar
+            api={api}
+            projects={projects}
+            worktrees={worktrees}
+            base={base}
+            focused={focusedSession}
+            vibeList={isVibeList}
+          />
+        }
         leftSidebar={
           <LeftSidebar
             api={api}
@@ -973,7 +1123,8 @@ export function Workspace() {
                   layoutMode={layoutMode}
                   projects={projects}
                   viewedWorkspaceName={viewedWorkspace?.name}
-                  dashboardTitle={isDraft ? "New agent" : undefined}
+                  dashboardTitle={pageTitle}
+                  placeName={placeName}
                   isMobile={isMobile}
                   onToggleLeftSidebar={() => {
                     if (isMobile) setMobileSidebarOpen(!mobileSidebarOpen);
@@ -987,7 +1138,9 @@ export function Workspace() {
             }
             onWorktreeSelected={(wtId) => {
               if (isMobile) setMobileSidebarOpen(false);
-              if (isDashboard || isSettings || isDirectSession || isWorkspaceView || isDraft || isProjectView) navigate(`/worktree/${wtId}`);
+              const elsewhere = isDashboard || isSettings || isDirectSession || isWorkspaceView || isDraft || isProjectView;
+              const otherBase = !!base && !(base.kind === "worktree" && base.id === wtId);
+              if (elsewhere || isVibeList || otherBase) navigate(`/worktree/${wtId}`);
             }}
           />
         }
@@ -996,19 +1149,39 @@ export function Workspace() {
             <DashboardPanel api={api} />
           ) : isSettings ? (
             <SettingsPanel api={api} />
+          ) : isVibeList ? (
+            <VibesPage api={api} />
+          ) : vibeId && isMobile ? (
+            <VibePage api={api} vibeId={vibeId} {...(baseSessionId ? { sessionId: baseSessionId } : {})} />
+          ) : spaceId && isMobile ? (
+            <SpaceDashboard api={api} spaceId={spaceId} />
           ) : isDraft ? (
             // Full-pane DraftComposer for /draft/* routes — rendered directly
             // (not via the pane portal system): a draft is a config form with
             // no live agent stream, so portaling it adds complexity with zero
             // benefit (Decision 4).
             <DraftComposer
-              key={draftSessionId ?? `new:${location.key}`}
+              key={subagentParentId ? `subagent:${subagentParentId}` : (draftSessionId ?? `new:${location.key}`)}
               api={api}
               draftSessionId={draftSessionId}
+              {...(subagentParentId ? { target: { kind: "subagent" as const, parentSessionId: subagentParentId } } : {})}
               onStarted={(result) => {
+                if (subagentParentId && result.sessionId) {
+                  const parent = useServerStore.getState().sessions.find((x) => x.id === subagentParentId);
+                  const created = useServerStore.getState().sessions.find((x) => x.id === result.sessionId);
+                  if (created && parent) {
+                    showToast(`Started ${sessionLabel(created)} under ${sessionLabel(parent)}.`);
+                  }
+                  openSession(result.sessionId);
+                  return;
+                }
                 handleAgentCreated(result);
               }}
               onDiscard={async () => {
+                if (subagentParentId) {
+                  openSession(subagentParentId);
+                  return;
+                }
                 if (draftSessionId) {
                   try {
                     await api.terminateSession(draftSessionId);
@@ -1034,7 +1207,8 @@ export function Workspace() {
         }
         leftColumnPx={leftColumnPx}
         leftSidebarCollapsed={leftSidebarCollapsed}
-        onLeftSidebarResize={setLeftSidebarWidthPx}
+        onOverlaySidebarClose={() => setSidebarNarrowFolded(true)}
+        onLeftSidebarResize={(px) => setLeftSidebarWidthPx(px - SIDEBAR_RAIL_W)}
         isMobile={isMobile}
         mobileSidebarOpen={mobileSidebarOpen}
         onMobileSidebarClose={() => setMobileSidebarOpen(false)}
@@ -1045,10 +1219,30 @@ export function Workspace() {
             // only prop that branch still needs from here is `paneHostLayer`,
             // so the viewed doc's tiles have somewhere to portal their live
             // panes into.
-            { paneHostLayer: detachedWorkspacePaneHostLayer }
+            { paneHostLayer }
           : isFullWidthPane
             ? {}
-            : isProjectView
+            : desktopBase
+              ? {
+                  agentPane: (
+                    <BaseWorkspace
+                      key={baseKey(desktopBase)}
+                      api={api}
+                      base={desktopBase}
+                      peek={peek}
+                      onAgentCreated={handleAgentCreated}
+                    />
+                  ),
+                  toolPanel: toolsCtx ? (
+                    <PaneOutlet paneKey={`tools:${toolsCtx}`} />
+                  ) : (
+                    <ToolPanel api={api} worktreeId={null} />
+                  ),
+                  // The terminal is one of the splits.
+                  terminalDock: null,
+                  paneHostLayer,
+                }
+              : isProjectView
               ? {
                   // Project workspace (Decision 7): routed through the classic
                   // agentPane/toolPanel/terminalDock/paneHostLayer machinery —
@@ -1058,16 +1252,17 @@ export function Workspace() {
                   agentPane: projectAgentPane,
                   toolPanel: projectToolPanel,
                   terminalDock: projectTerminalDock,
-                  paneHostLayer: projectPaneHostLayer,
+                  paneHostLayer,
                 }
               : {
                   agentPane,
                   toolPanel: worktreeToolPanel,
                   terminalDock,
                   workspaceCanvas,
-                  paneHostLayer: worktreePaneHostLayer,
+                  paneHostLayer,
                 })}
       />
+      </AppDndProvider>
       <UpdateLayer api={api} />
     </div>
     </PaneOutletProvider>

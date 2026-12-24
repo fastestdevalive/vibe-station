@@ -3,19 +3,17 @@ import { ChevronDown, ChevronRight, Shield } from "lucide-react";
 import type { ApiInstance } from "@/api";
 import type { Session, SessionState } from "@/api/types";
 import { AccountBadge } from "@/components/accounts/AccountBadge";
-import { ModeIcon } from "@/components/agent/ModeIcon";
+import { SessionHarnessIcon } from "@/components/agent/SessionHarnessIcon";
 import { ActivityBand } from "@/components/layout/ActivityBand";
 import { RelativeTime } from "@/components/layout/RelativeTime";
-import { StatusDot } from "@/components/layout/StatusDot";
-import { sessionModeId } from "@/lib/modeIcon";
+import { DoneTag, StatusBadge } from "@/components/layout/StatusBadge";
 import { sessionActivityAt } from "@/lib/sessionActivity";
 import { sessionLabel } from "@/lib/sessionLabel";
 import { toolActivityLabel } from "@/lib/toolActivityLabel";
 import type { WorktreeCardModel } from "@/lib/worktreeCards";
-import { sessionStatus } from "@/lib/worktreeStatus";
+import { sessionNeedsYou, sessionStatus } from "@/lib/worktreeStatus";
 import { useWorkspaceStore } from "@/hooks/useStore";
 import { useApprovalPreview } from "@/components/permissions/useSessionPermissions";
-import { useModeIcon } from "@/store/modesStore";
 import { WorktreeIcon } from "@/components/shared/WorktreeIcon";
 import "./worktreeCard.css";
 
@@ -88,16 +86,19 @@ export function AgentRow({
   session,
   api,
   onClick,
+  where,
 }: {
   session: Session;
   api: ApiInstance;
   onClick: () => void;
+  /** Where the agent runs, or who started it; drawn after the name. */
+  where?: string;
 }) {
-  const modeIconKey = useModeIcon(sessionModeId(session), api, session.modeIcon);
   const liveState = useWorkspaceStore((st) => st.sessionStates[session.id]) ?? session.state;
   const { needsApproval, preview: approvalPreview } = useApprovalPreview(api, session);
   const word = rowWord(session, liveState, needsApproval, approvalPreview);
   const label = sessionLabel(session);
+  const status = sessionStatus(liveState, session.pendingApprovals, session.stateReason);
   return (
     <li className="wcard__li">
       <button
@@ -109,11 +110,14 @@ export function AgentRow({
         onClick={onClick}
       >
         {/* Lifecycle only: the card's PR rides on the chip. */}
-        <StatusDot status={sessionStatus(liveState, session.pendingApprovals, session.stateReason)} pr={null} />
-        <span className={`wcard__agent${session.channel !== "json" ? " wcard__agent--tty" : ""}`}>
-          <ModeIcon iconKey={modeIconKey ?? undefined} channel={session.channel} size={14} />
+        <span className="wcard__agent">
+          <StatusBadge status={status} size={14} surface="card">
+            <SessionHarnessIcon session={session} />
+          </StatusBadge>
         </span>
         <span className="wcard__label">{label}</span>
+        {where ? <span className="wcard__where">{where}</span> : null}
+        {status === "done" ? <DoneTag /> : null}
         <AccountBadge session={session} api={api} />
         {needsApproval ? (
           <Shield size={12} className="wcard__appr" aria-label="Needs approval" />
@@ -174,11 +178,12 @@ export function WorktreeCard({
 
   const shown = card.agents.slice(0, WORKTREE_CARD_ROW_CAP);
   const hidden = card.agents.length - shown.length;
-  const needsYou = card.agents.filter((a) => a.state === "waiting_for_human").length;
+  const needsYou = card.agents.filter((a) => sessionNeedsYou(a)).length;
   // The band speaks for the main agent; `agents` carries live state.
   const mainAgent = card.agents.find((a) => a.isMain);
   // "N needs you" shows in Working and PR created (any bucket except Needs you).
   const showNeedsYou = card.bucket !== "needs-you" && needsYou > 0;
+  const needsYouText = `${needsYou} ${needsYou === 1 ? "needs" : "need"} you`;
   const wtId = card.worktree?.id ?? "";
   const href = `/worktree/${wtId}`;
   // The branch is never drawn in the card; it stays reachable in the title's tooltip.
@@ -194,7 +199,11 @@ export function WorktreeCard({
     >
       <div className="wcard__head">
         <div className="wcard__l1">
-          <WorktreeIcon size={14} className="wcard__icon" />
+          <span className="wcard__icon">
+            <StatusBadge status={card.rolled} pr={card.pr} size={14} surface="card">
+              <WorktreeIcon size={14} />
+            </StatusBadge>
+          </span>
           <a
             className="wcard__title"
             href={href}
@@ -207,9 +216,7 @@ export function WorktreeCard({
           >
             {card.title}
           </a>
-          <span className="wcard__status">
-            <StatusDot status={card.rolled} pr={card.pr} />
-          </span>
+          {card.rolled === "done" ? <DoneTag /> : null}
           <RelativeTime at={card.activityAt} className="wcard__time" />
           {showChevron && wtId ? (
             <button
@@ -231,7 +238,7 @@ export function WorktreeCard({
           <div className="wcard__path">
             {showProject ? <span className="wcard__path-text">{card.subtitle}</span> : null}
             {collapsed && showNeedsYou ? (
-              <span className="wcard__needs">{needsYou} needs you</span>
+              <span className="wcard__needs">{needsYouText}</span>
             ) : null}
           </div>
         ) : null}
@@ -269,7 +276,7 @@ export function WorktreeCard({
           ) : null}
           {showNeedsYou ? (
             <div className="wcard__foot">
-              <span className="wcard__needs">{needsYou} needs you</span>
+              <span className="wcard__needs">{needsYouText}</span>
             </div>
           ) : null}
         </div>

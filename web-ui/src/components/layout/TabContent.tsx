@@ -1,0 +1,58 @@
+import type { ApiInstance } from "@/api";
+import type { FileScope } from "@/api/types";
+import { useArtifactsStore } from "@/components/artifacts/artifactsStore";
+import { useArtifactScope } from "@/components/artifacts/useArtifactsSync";
+import { FilePreviewPane } from "@/components/layout/FilePreviewPane";
+import { CommitTabBody } from "@/components/tools/CommitTabBody";
+import type { BaseRef, CheckoutRef, TabDescriptor } from "@/lib/baseLayout";
+import "@/styles/tools.css";
+
+type ContentTab = Extract<TabDescriptor, { kind: "file" | "diff" | "commit" | "artifact" }>;
+
+const isContentTab = (t: TabDescriptor): t is ContentTab =>
+  "checkout" in t && (t.kind === "file" || t.kind === "diff" || t.kind === "commit" || t.kind === "artifact");
+
+function ArtifactBody({ api, checkout, scope, artifactId }: { api: ApiInstance; checkout: CheckoutRef; scope: FileScope; artifactId: string }) {
+  useArtifactScope(api, scope, checkout.id);
+  const row = useArtifactsStore((s) => s.byScope[checkout.id]?.rows.find((r) => r.id === artifactId));
+  const ready = useArtifactsStore((s) => s.byScope[checkout.id]?.status === "ready");
+  if (!row) return <div className="empty-state">{ready ? "No longer an artifact" : "Loading…"}</div>;
+  return <FilePreviewPane api={api} worktreeId={checkout.id} scope={scope} target={{ path: row.inRepo ? row.displayPath : row.path }} />;
+}
+
+/** The body of a file, diff, commit or artifact tab in a split. Other kinds are the layout's. */
+export function TabContent({ api, tab }: { api: ApiInstance; base: BaseRef; tab: TabDescriptor }) {
+  if (!isContentTab(tab)) return null;
+  const { checkout } = tab;
+  // The daemon serves files for projects and worktrees only.
+  if (checkout.kind === "vibe") return <div className="empty-state">Files of a Vibe can’t be shown yet</div>;
+  const scope: FileScope = checkout.kind;
+  switch (tab.kind) {
+    case "artifact":
+      return <ArtifactBody key={tab.id} api={api} checkout={checkout} scope={scope} artifactId={tab.artifactId} />;
+    case "commit":
+      return (
+        <CommitTabBody
+          key={tab.id}
+          api={api}
+          id={checkout.id}
+          scope={scope}
+          sha={tab.sha}
+          submodule={(tab as { submodule?: string }).submodule}
+        />
+      );
+    default:
+      return (
+        <FilePreviewPane
+          key={tab.id}
+          api={api}
+          worktreeId={checkout.id}
+          scope={scope}
+          target={{
+            path: tab.path,
+            scope: tab.kind === "diff" ? (tab.from === "branch" ? "branch" : "local") : "none",
+          }}
+        />
+      );
+  }
+}

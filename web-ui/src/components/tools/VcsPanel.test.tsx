@@ -672,8 +672,9 @@ describe("VcsPanel — always-docked shell", () => {
       await waitFor(() => expect(document.querySelector(".vcs-commit-detail__chip")).toBeTruthy());
       scrolled.length = 0;
       fireEvent.click(screen.getByRole("button", { name: /^Commits/ }));
-      await waitFor(() => expect(document.activeElement).toHaveClass("vcs-row__btn"));
-      expect(document.activeElement).toHaveAttribute("aria-current", "true");
+      // A row already has focus from the first mount; wait for it to move to the open one.
+      await waitFor(() => expect(document.activeElement).toHaveAttribute("aria-current", "true"));
+      expect(document.activeElement).toHaveClass("vcs-row__btn");
       expect(document.activeElement).toHaveTextContent("sub commit 0");
       await waitFor(() => expect(scrolled.some((el) => el.classList.contains("vcs-row__btn"))).toBe(true));
       expect(scrolled.some((el) => el.classList.contains("vcs-submodules__toggle"))).toBe(false);

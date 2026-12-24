@@ -147,7 +147,6 @@ describe("ToolPanel", () => {
         const overlay = container.querySelector(".files-left-pane-overlay") as HTMLElement;
         expect(overlay.contains(header)).toBe(true);
         expect(header.contains(screen.getByLabelText("Switch to stacked layout"))).toBe(true);
-        expect(header.contains(screen.getByRole("button", { name: /fullscreen/i }))).toBe(true);
         expect(bar.querySelector(".tab--icon")).toBeNull();
         expect(screen.getAllByLabelText(toggleName)).toHaveLength(1);
       });
@@ -161,7 +160,6 @@ describe("ToolPanel", () => {
         const { container } = renderHosted([{ api, worktreeId: "wt-1", scope: "worktree" }]);
         const bar = container.querySelector(".files-topbar") as HTMLElement;
         expect(bar.contains(screen.getByLabelText("Switch to stacked layout"))).toBe(true);
-        expect(bar.contains(screen.getByRole("button", { name: /fullscreen/i }))).toBe(true);
       });
 
       it("phone, VCS commit open: the changed-file list header carries the controls; the bar has none", async () => {
@@ -174,7 +172,6 @@ describe("ToolPanel", () => {
         await screen.findByText("Commit abc1234", { selector: ".vcs-commit-detail__subject" });
         const head = container.querySelector(".vcs-commit-detail__head") as HTMLElement;
         expect(head.contains(screen.getByLabelText("Switch to stacked layout"))).toBe(true);
-        expect(head.contains(screen.getByRole("button", { name: /fullscreen/i }))).toBe(true);
         expect(container.querySelector(".vcs-topbar")!.querySelector(".tab--icon")).toBeNull();
         expect(screen.getAllByLabelText(toggleName)).toHaveLength(1);
         useWorkspaceStore.setState({ vcsSelectedCommitByWorktree: {} } as never);
@@ -243,9 +240,9 @@ describe("ToolPanel", () => {
     expect(useWorkspaceStore.getState().layoutByWorktree["wt-1"]?.toolPanelTab).toBe("vcs");
   });
 
-  it("R6 — renders relocated ToolFullscreenButton", () => {
+  it("R6 — does not render ToolFullscreenButton", () => {
     renderHosted([{ api, worktreeId: "wt-1", scope: "worktree" }]);
-    expect(screen.getByRole("button", { name: /fullscreen/i })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /fullscreen/i })).toBeNull();
   });
 
   it("without a provider no pane controls render (hosts are null) and nothing throws", () => {
@@ -266,12 +263,12 @@ describe("ToolPanel", () => {
 
   it("§4a — the list size var follows persisted filesLeftPaneWidthByWorktree (set by DockedListLayout, the one owner)", () => {
     useWorkspaceStore.setState({
-      filesLeftPaneWidthByWorktree: { "wt-1": 320 },
+      filesLeftPaneWidthByWorktree: { "wt-1": 420 },
     });
     const { container } = render(<ToolPanel api={api} worktreeId="wt-1" scope="worktree" />);
     expect((container.querySelector(".tool-panel") as HTMLElement).style.getPropertyValue("--list-pane-w")).toBe("");
     const panel = container.querySelector(".files-panel") as HTMLElement;
-    expect(panel.style.getPropertyValue("--list-pane-w")).toBe("320px");
+    expect(panel.style.getPropertyValue("--list-pane-w")).toBe("420px");
   });
 
   it("§3.f — renders split-orientation toggle in top actions and toggles masterDetailVertical in store", async () => {
@@ -454,7 +451,7 @@ describe("ToolPanel", () => {
       "wt-1": { ...DEFAULT_WORKTREE_LAYOUT, toolPanelTab: "files" as const, ...extra },
     });
 
-    it("R1F-05 — tools fullscreen hides the layout toggle and shows only Exit fullscreen", () => {
+    it("R1F-05 — tools fullscreen hides the layout toggle", () => {
       useWorkspaceStore.setState({
         activeWorktreeId: "wt-1",
         layoutByWorktree: filesLayout(),
@@ -463,23 +460,20 @@ describe("ToolPanel", () => {
       });
       renderHosted([{ api, worktreeId: "wt-1", scope: "worktree" }]);
       expect(screen.queryByLabelText(/Switch to (stacked|side-by-side) layout/)).toBeNull();
-      expect(screen.getAllByRole("button", { name: /exit fullscreen/i })).toHaveLength(1);
+      expect(screen.queryByRole("button", { name: /fullscreen/i })).toBeNull();
       act(() => useWorkspaceStore.getState().setWorkspacePaneFullscreen(null));
       expect(screen.getAllByLabelText(/Switch to (stacked|side-by-side) layout/)).toHaveLength(1);
-      expect(screen.getAllByRole("button", { name: "Fullscreen" })).toHaveLength(1);
     });
 
-    it("5.T1 — Files tab, list closed: one fullscreen, one layout toggle, one chip; the Files bar holds the reserve and the pane controls", async () => {
+    it("5.T1 — Files tab, list closed: one layout toggle, one chip; the Files bar holds the reserve and the pane controls", async () => {
       useWorkspaceStore.setState({ layoutByWorktree: filesLayout(), fileTreeVisible: false });
       const { container } = renderHosted([{ api, worktreeId: "wt-1", scope: "worktree" }]);
       const bar = container.querySelector(".files-topbar") as HTMLElement;
       expect(screen.getAllByLabelText("Search files")).toHaveLength(1);
-      expect(screen.getAllByRole("button", { name: /fullscreen/i })).toHaveLength(1);
       expect(screen.getAllByLabelText("Switch to stacked layout")).toHaveLength(1);
       // The chip is outside every row; the Files bar holds the active reserve.
       expect(bar.contains(screen.getByLabelText("Search files"))).toBe(false);
       expect(bar.contains(activeReserve(container))).toBe(true);
-      expect(bar.contains(screen.getByRole("button", { name: /fullscreen/i }))).toBe(true);
       expect(bar.contains(screen.getByLabelText("Switch to stacked layout"))).toBe(true);
     });
 
@@ -497,7 +491,6 @@ describe("ToolPanel", () => {
       const { container } = renderHosted([{ api, worktreeId: "wt-1", scope: "worktree" }]);
       await screen.findByText("README.md").catch(() => undefined);
       expect(screen.getAllByLabelText("Search files")).toHaveLength(1);
-      expect(screen.getAllByRole("button", { name: /fullscreen/i })).toHaveLength(1);
       expect(screen.getAllByLabelText("Switch to side-by-side layout")).toHaveLength(1);
       const headers = Array.from(container.querySelectorAll(sel));
       expect(headers.length).toBeGreaterThan(0);
@@ -532,9 +525,7 @@ describe("ToolPanel", () => {
         const bar = container.querySelector(".files-topbar") as HTMLElement;
         expect(bar.contains(reserve)).toBe(false);
         expect(bar.contains(screen.getByLabelText("Switch to stacked layout"))).toBe(true);
-        expect(bar.contains(screen.getByRole("button", { name: /fullscreen/i }))).toBe(true);
         expect(header.contains(screen.getByLabelText("Switch to stacked layout"))).toBe(false);
-        expect(header.contains(screen.getByRole("button", { name: /fullscreen/i }))).toBe(false);
       },
     );
 
@@ -576,8 +567,6 @@ describe("ToolPanel", () => {
       expect(screen.getAllByLabelText("Search files")).toHaveLength(1);
       expect(head.contains(activeReserve(container))).toBe(true);
       expect(bar.contains(activeReserve(container))).toBe(false);
-      // Other panes in this file may leave their own fullscreen control mounted; the VCS bar must hold one.
-      expect(screen.getAllByRole("button", { name: /fullscreen/i }).some((b) => bar.contains(b))).toBe(true);
       unmount();
 
       useWorkspaceStore.setState({ vcsSelectedCommitByWorktree: { "wt-1": { sha: "abc1234" } } } as never);
@@ -590,8 +579,6 @@ describe("ToolPanel", () => {
       expect(head).toHaveClass("actions-row");
       expect(head.contains(activeReserve(second.container))).toBe(true);
       expect(bar.contains(activeReserve(second.container))).toBe(false);
-      // Other panes in this file may leave their own fullscreen control mounted; the VCS bar must hold one.
-      expect(screen.getAllByRole("button", { name: /fullscreen/i }).some((b) => bar.contains(b))).toBe(true);
       second.unmount();
 
       // List closed (VCS rail icon): the reserve is back in the bar.
@@ -618,8 +605,6 @@ describe("ToolPanel", () => {
       expect(bar).toHaveClass("actions-row");
       expect(bar).not.toBeNull();
       expect(bar.contains(activeReserve(container))).toBe(true);
-      // Other panes in this file may leave their own fullscreen control mounted; the VCS bar must hold one.
-      expect(screen.getAllByRole("button", { name: /fullscreen/i }).some((b) => bar.contains(b))).toBe(true);
       expect(screen.getByText("Select a worktree to use tools")).toBeInTheDocument();
     });
 
@@ -648,7 +633,6 @@ describe("ToolPanel", () => {
       ]);
       expect(screen.getAllByLabelText("Search files")).toHaveLength(1);
       expect(container.querySelectorAll("#tools-pane")).toHaveLength(1);
-      expect(screen.getAllByRole("button", { name: /fullscreen/i })).toHaveLength(2);
     });
   });
 
@@ -683,27 +667,26 @@ describe("ToolPanel", () => {
           layoutByWorktree: filesLayout({ masterDetailVertical: false }),
           fileTreeVisible: true,
           filesLeftPaneMode: { "wt-1": mode },
-          filesLeftPaneWidthByWorktree: { "wt-1": 300 },
+          filesLeftPaneWidthByWorktree: { "wt-1": 400 },
           openFileTabsByWorktree: {},
           peekFile: null,
         } as never);
         const { container, unmount, last } = renderFit();
         expect(container.querySelector(".files-panel__content")).toHaveAttribute("hidden");
-        // Its normal width (the persisted 300px), docked right, never stretched over the pane.
-        expect(listVar(container)).toBe("300px");
-        expect(listOverlay(container).style.width).toBe("var(--list-pane-w, 240px)");
+        // Its normal width (the persisted 400px), docked right, never stretched over the pane.
+        expect(listVar(container)).toBe("400px");
+        expect(listOverlay(container).style.width).toBe("var(--list-pane-w, 372px)");
         expect(listOverlay(container).style.left).toBe("");
-        expect(last()).toBe(300);
+        expect(last()).toBe(400);
         // The list's own handle still resizes it (and so the pane).
         expect(container.querySelector(".files-left-pane-resize-handle")).not.toBeNull();
-        // No split to orient: the layout toggle hides; Fullscreen and the reserve sit in the list (not the hidden bar).
+        // No split to orient: the layout toggle hides; the reserve sits in the list (not the hidden bar).
         expect(screen.queryByRole("button", { name: /Switch to (stacked|side-by-side) layout/ })).toBeNull();
         const bar = container.querySelector(".files-topbar") as HTMLElement;
         const reserve = activeReserve(container);
         expect(reserve).not.toBeNull();
         expect(bar.contains(reserve)).toBe(false);
-        const fs = screen.getAllByRole("button", { name: /fullscreen/i });
-        expect(fs.some((b) => bar.contains(b))).toBe(false);
+        expect(screen.queryByRole("button", { name: /fullscreen/i })).toBeNull();
         unmount();
       });
     }
@@ -714,7 +697,7 @@ describe("ToolPanel", () => {
         layoutByWorktree: filesLayout({ masterDetailVertical: false }),
         fileTreeVisible: true,
         filesLeftPaneMode: { "wt-1": "tree" },
-        filesLeftPaneWidthByWorktree: { "wt-1": 300 },
+        filesLeftPaneWidthByWorktree: { "wt-1": 400 },
         openFileTabsByWorktree: {},
       } as never);
       const { container, last } = renderFit();
@@ -722,7 +705,7 @@ describe("ToolPanel", () => {
       act(() => {
         handle.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
       });
-      expect(last()).toBe(310);
+      expect(last()).toBe(410);
     });
 
     it("vertical Layout (tools above the agent): the list docks on top at its own height and the pane fits that height", () => {
@@ -758,17 +741,17 @@ describe("ToolPanel", () => {
         layoutByWorktree: filesLayout({ masterDetailVertical: false }),
         fileTreeVisible: true,
         filesLeftPaneMode: { "wt-1": "tree" },
-        filesLeftPaneWidthByWorktree: { "wt-1": 300 },
+        filesLeftPaneWidthByWorktree: { "wt-1": 400 },
         openFileTabsByWorktree: {},
       } as never);
       const { container, last } = renderFit();
-      expect(last()).toBe(300);
+      expect(last()).toBe(400);
       act(() => useWorkspaceStore.setState({ openFileTabsByWorktree: { "wt-1": ["README.md"] } } as never));
       expect(last()).toBeNull();
       expect(container.querySelector(".files-panel__content")).not.toHaveAttribute("hidden");
       expect(screen.getByRole("button", { name: /Switch to stacked layout/ })).toBeInTheDocument();
       act(() => useWorkspaceStore.setState({ openFileTabsByWorktree: { "wt-1": [] } } as never));
-      expect(last()).toBe(300);
+      expect(last()).toBe(400);
       expect(container.querySelector(".files-panel__content")).toHaveAttribute("hidden");
     });
 
@@ -782,7 +765,6 @@ describe("ToolPanel", () => {
       expect(container.querySelector(".files-panel__content")).toHaveAttribute("hidden");
       const head = container.querySelector(".vcs-list-pane > .vcs-list__head") as HTMLElement;
       expect(head.contains(activeReserve(container))).toBe(true);
-      expect(screen.getAllByRole("button", { name: /fullscreen/i }).some((b) => head.contains(b))).toBe(true);
       expect(typeof last()).toBe("number");
       act(() => useWorkspaceStore.setState({ vcsSelectedCommitByWorktree: { "wt-1": { sha: "abc1234" } } } as never));
       expect(last()).toBeNull();

@@ -25,6 +25,8 @@ export interface ChannelSwitch {
   label: string;
   /** Why the row is off (shown on screen under it), or null when it can be used. */
   disabledReason: string | null;
+  /** Short form of the reason, shown at the row's right end instead ("after this turn"). */
+  meta?: string;
   toggleProps: ChannelSwitchToggleProps;
 }
 
@@ -90,7 +92,8 @@ export function useChannelSwitch({ api, session, state, online, viewingEarlier, 
           : null,
       ].filter((w): w is string => w !== null);
       return {
-        label: "Switch to Terminal",
+        label: "Switch to terminal",
+        ...(online && !viewingEarlier && busy && !pendingApproval ? { meta: "after this turn" } : {}),
         disabledReason: !online
           ? "You are offline."
           : viewingEarlier
@@ -114,7 +117,10 @@ export function useChannelSwitch({ api, session, state, online, viewingEarlier, 
     }
 
     const modeMissing = isSessionModeMissing(session, modes);
-    const importsHistory = modeMissing || (cap?.importsNativeHistory ?? true);
+    // An agent with "No mode" (or a deleted mode) still knows its CLI when `session.cli` is set,
+    // and the daemon accepts the Rich Chat switch without a mode in that case.
+    const needsMode = modeMissing && !session.cli;
+    const importsHistory = needsMode || (cap?.importsNativeHistory ?? true);
     const awaitingApproval =
       state !== undefined && isNeedsApproval(state as Session["state"], session.pendingApprovals, session.stateReason);
     return {
@@ -127,19 +133,19 @@ export function useChannelSwitch({ api, session, state, online, viewingEarlier, 
             ? "Waiting for approval in the terminal."
             : !modesLoaded || !clis
               ? "Loading agent details…"
-              : !modeMissing && cap?.supportsJson === false
+              : !needsMode && cap?.supportsJson === false
                 ? "This agent has no Rich Chat."
                 : null,
       toggleProps: {
         ...base,
         direction: "toJson",
-        needsMode: modeMissing,
+        needsMode,
         importsHistory,
         confirmBlocked: awaitingApproval,
         ...(awaitingApproval
           ? { blockedMessage: "Waiting for approval in the terminal." }
           : {}),
-        ...(!modeMissing && !importsHistory
+        ...(!needsMode && !importsHistory
           ? { warning: "⚠ your terminal turns won't be imported into Rich Chat yet — the agent still remembers them." }
           : {}),
       },

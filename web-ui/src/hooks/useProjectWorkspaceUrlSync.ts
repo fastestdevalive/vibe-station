@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
+import { sessionDirSearch } from "@/lib/baseRoutes";
 import type { Project, Session } from "@/api/types";
 import { useWorkspaceStore } from "@/hooks/useStore";
 import {
@@ -184,7 +185,10 @@ export function useProjectWorkspaceUrlSync(
     const { activeDirectContextId: pid, activeSessionId: sid } = useWorkspaceStore.getState();
     if (!pid) return;
     const target = sid ? `/project/${pid}/${sid}` : `/project/${pid}`;
+    const targetSearch = sessionDirSearch(sessions.find((s) => s.id === sid));
     lastAppliedRef.current = { pid, sid };
-    if (location.pathname !== target) navigate(target, { replace: true });
-  }, [enabled, activeDirectContextId, activeSessionId, location.pathname, navigate]);
+    if (location.pathname !== target || (targetSearch && location.search !== targetSearch)) {
+      navigate(target + targetSearch, { replace: true });
+    }
+  }, [enabled, activeDirectContextId, activeSessionId, location.pathname, location.search, sessions, navigate]);
 }

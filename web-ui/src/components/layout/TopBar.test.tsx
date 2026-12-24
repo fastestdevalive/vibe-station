@@ -32,13 +32,14 @@ const worktrees: Worktree[] = [
 
 const emptyCanvas: CanvasGeometry = { mode: "free", tiles: [], tree: null, freeRects: {} };
 
-function renderTopBar() {
+/** The canvas entries are phone-only, so the canvas tests render the phone bar. */
+function renderTopBar(isMobile = true) {
   return render(
     <MemoryRouter>
       <PaneOutletProvider>
         <TopBar
           projects={projects}
-          isMobile={false}
+          isMobile={isMobile}
           onToggleLeftSidebar={() => {}}
           leftSidebarCollapsed={false}
           mobileSidebarOpen={false}
@@ -95,6 +96,16 @@ describe("TopBar - canvas mode pane toggles", () => {
     expect(screen.getByText("Terminal").closest("button")).toBeEnabled();
   });
 
+  it("desktop has no canvas entries, even for a worktree stored in canvas mode", async () => {
+    const user = userEvent.setup();
+    setCanvasMode();
+    renderTopBar(false);
+    await user.click(screen.getByLabelText("More options"));
+    expect(screen.queryByText(/Canvas layout/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Split:/)).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Toggle tool panel")).toBeInTheDocument();
+  });
+
   it("Tools button adds/removes a canvas tile (not content visibility) in canvas mode", async () => {
     const user = userEvent.setup();
     setCanvasMode();
@@ -135,7 +146,7 @@ describe("TopBar - canvas mode pane toggles", () => {
     const { container } = renderVariant({ variant: "floating" });
     const group = container.querySelector(".top-bar-floating-actions") as HTMLElement;
     const buttons = group.querySelectorAll("button");
-    expect(buttons, "chip width is --top-actions-w (3 buttons): bump it in workspace.css and CHIP_W").toHaveLength(3);
+    expect(buttons, "chip width is --top-actions-w (2 buttons): bump it in workspace.css and CHIP_W").toHaveLength(2);
     const last = buttons[buttons.length - 1] as HTMLElement;
     expect(last).toHaveAccessibleName("Toggle tool panel");
     expect(screen.getAllByLabelText("Toggle tool panel")).toHaveLength(1);
@@ -207,7 +218,7 @@ describe("TopBar - canvas mode pane toggles", () => {
 
   it("canvas mode: exactly one .top-bar__pane-btn, the Add/Remove Tools tile", () => {
     setCanvasMode();
-    const { container } = renderVariant({ variant: "floating" });
+    const { container } = renderVariant({ variant: "floating", isMobile: true });
     expect(container.querySelectorAll(".top-bar__pane-btn")).toHaveLength(1);
     expect(screen.getByLabelText("Add Tools tile to canvas")).toBeInTheDocument();
     expect(screen.queryByLabelText("Toggle tool panel")).not.toBeInTheDocument();
@@ -233,7 +244,7 @@ describe("TopBar - canvas mode pane toggles", () => {
     second.unmount();
 
     setCanvasMode();
-    const canvas = renderVariant({ variant: "floating", toolsToggleCount: 3 });
+    const canvas = renderVariant({ variant: "floating", isMobile: true, toolsToggleCount: 3 });
     expect(canvas.container.querySelector(".top-bar__pane-badge")).toBeNull();
   });
 
@@ -323,8 +334,7 @@ describe("TopBar - project workspace", () => {
     expect(screen.getByText("Proj A")).toBeInTheDocument();
     expect(screen.queryByText("Dashboard")).not.toBeInTheDocument();
 
-    // The pane-toggle buttons (Files search, More options) are present
-    expect(screen.getByLabelText("Search files")).toBeInTheDocument();
+    // The actions group is present
     expect(screen.getByLabelText("More options")).toBeInTheDocument();
   });
 
@@ -590,5 +600,28 @@ describe("TopBar - portaled overflow menu (7.T4)", () => {
       await new Promise((r) => requestAnimationFrame(() => r(null)));
     });
     expect(screen.queryByRole("menu")).toBeNull();
+  });
+});
+
+describe("TopBar - Vibe and space pages", () => {
+  it("names the place instead of the last active project", () => {
+    useWorkspaceStore.setState({ activeProjectId: "proj-1", activeWorktreeId: null, workspaceDocs: {} });
+    render(
+      <MemoryRouter>
+        <PaneOutletProvider>
+          <TopBar
+            projects={projects}
+            placeName="Research"
+            isMobile={false}
+            onToggleLeftSidebar={() => {}}
+            leftSidebarCollapsed={false}
+            mobileSidebarOpen={false}
+            onOpenQuickOpen={() => {}}
+          />
+        </PaneOutletProvider>
+      </MemoryRouter>,
+    );
+    expect(screen.getByText("Research")).toBeInTheDocument();
+    expect(screen.queryByText("Proj A")).not.toBeInTheDocument();
   });
 });

@@ -1,0 +1,120 @@
+.bdash {
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+  overflow: auto;
+  padding: var(--space-5) max(var(--space-6), calc((100% - 760px) / 2)) var(--space-6);
+}
+.bdash--wide {
+  padding: var(--space-5) var(--space-6) var(--space-6);
+}
+.bdash__toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  margin-top: var(--space-4);
+}
+.bdash__after-cards {
+  margin-top: var(--space-2);
+}
+.bdash__subdirs {
+  margin-top: var(--space-5);
+}
+.bdash .wbody {
+  margin-top: var(--space-4);
+}
+.bdash__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+}
+.bdash__title {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+.bdash__name {
+  margin: 0;
+  font-size: var(--font-size-xl);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.bdash__name--mono,
+.bdash__mono {
+  font-family: var(--font-mono);
+}
+.bdash__meta {
+  margin-top: var(--space-1);
+  color: var(--fg-muted);
+  font-size: var(--font-size-xs);
+}
+.bdash__git {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+.bdash__section {
+  margin: var(--space-6) 0 var(--space-2);
+  color: var(--fg-muted);
+  font-size: var(--font-size-xs);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.bdash__card {
+  min-width: 0;
+  padding: var(--space-2) 0 var(--space-1);
+  border: var(--border-width) solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--bg-secondary);
+  /* Status badges on rows cut out against the card. */
+  --cut: var(--bg-secondary);
+}
+.bdash__card ul {
+  padding: 0;
+}
+.bdash__row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  min-width: 0;
+  min-height: 30px;
+  padding: 0 var(--space-3);
+  border: 0;
+  background: none;
+  color: var(--fg-primary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.bdash__row:hover {
+  background: var(--bg-hover);
+}
+.bdash__grow {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bdash__side,
+.bdash__card .wcard__where {
+  flex: none;
+  color: var(--fg-muted);
+  font-size: var(--font-size-xs);
+  font-weight: 400;
+  white-space: nowrap;
+}
+.bdash__empty {
+  padding: var(--space-1) var(--space-3);
+  color: var(--fg-muted);
+  font-size: var(--font-size-xs);
+}
+.bdash__note {
+  margin-top: var(--space-5);
+  color: var(--fg-muted);
+  font-size: var(--font-size-xs);
+}

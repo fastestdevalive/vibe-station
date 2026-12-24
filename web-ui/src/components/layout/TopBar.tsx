@@ -1,5 +1,7 @@
 import { ArrowLeft, Keyboard, PanelLeft, Settings } from "lucide-react";
-import { useNavigate } from "react-router-dom";
+import { useMemo } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
+import { currentBase } from "@/components/spaces/useSpaceIntegration";
 import { useLayout } from "@/hooks/useLayout";
 import type { Project } from "@/api/types";
 import { ConnectionStatus } from "@/components/layout/ConnectionStatus";
@@ -30,6 +32,10 @@ interface TopBarProps {
   settingsSectionLabel?: string;
   /** Title shown for `layoutMode="dashboard"` (default "Dashboard"); drafts pass "New agent". */
   dashboardTitle?: string;
+  /** The Vibe or space on screen: named instead of the last active project. */
+  placeName?: string;
+  /** False hides the tools toggle: the place on screen has no tools pane. */
+  hasTools?: boolean;
   /** Mobile settings drill-in: back to section list */
   onSettingsBack?: () => void;
   /** Opens the keyboard-shortcuts reference dialog (rendered once by the parent). */
@@ -63,10 +69,16 @@ export function TopBar({
   onOpenShortcuts,
   variant = "bar",
   toolsToggleCount,
+  placeName,
+  hasTools,
 }: TopBarProps) {
   const navigate = useNavigate();
+  const { pathname, search } = useLocation();
+  const base = useMemo(() => currentBase({ pathname, search }), [pathname, search]);
   const { activeProjectId, activeWorktreeId } = useLayout();
   const project = projects.find((p) => p.id === activeProjectId);
+
+  const label = placeName ?? project?.name;
 
   const sidebarExpanded = isMobile ? mobileSidebarOpen : !leftSidebarCollapsed;
 
@@ -79,9 +91,9 @@ export function TopBar({
   } else if (layoutMode === "workspace-view") {
     crumbParts.push({ label: viewedWorkspaceName ?? "Workspace", highlight: true });
   } else {
-    // Project name only — the branch/worktree name is already shown in the
-    // global bottom bar, so repeating it here would be redundant.
-    if (project) crumbParts.push({ label: project.name });
+    // Project (or Vibe / space) name only — the branch/worktree name is already
+    // shown in the global bottom bar, so repeating it here would be redundant.
+    if (label) crumbParts.push({ label });
   }
 
   const crumbTitle = crumbParts.map((p) => p.label).join(" › ") || undefined;
@@ -93,7 +105,7 @@ export function TopBar({
         ? (settingsSectionLabel ?? "Settings")
         : layoutMode === "workspace-view"
           ? (viewedWorkspaceName ?? "Workspace")
-          : project?.name;
+          : label;
 
   const crumbNode =
     crumbParts.length === 0 ? null : (
@@ -174,7 +186,9 @@ export function TopBar({
             isMobile={isMobile}
             onOpenQuickOpen={onOpenQuickOpen}
             canvasWorktreeId={canvasChipWorktreeId}
+            base={base}
             toggleBadgeCount={toolsToggleCount}
+            hasTools={hasTools}
           />
         ) : null}
       </div>
@@ -237,7 +251,7 @@ export function TopBar({
               {viewedWorkspaceName ?? "Workspace"}
             </span>
           ) : (
-            <span className="top-bar__crumb-seg top-bar__mobile-line">{project?.name ?? "—"}</span>
+            <span className="top-bar__crumb-seg top-bar__mobile-line">{label ?? "—"}</span>
           )}
         </div>
       )}
@@ -278,7 +292,9 @@ export function TopBar({
             isMobile={isMobile}
             onOpenQuickOpen={onOpenQuickOpen}
             canvasWorktreeId={canvasChipWorktreeId}
+            base={base}
             toggleBadgeCount={toolsToggleCount}
+            hasTools={hasTools}
           />
         ) : null}
       </div>

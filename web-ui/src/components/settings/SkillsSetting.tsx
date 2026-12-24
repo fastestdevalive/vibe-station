@@ -48,7 +48,7 @@ export function SkillsSetting({ api }: SkillsSettingProps) {
       return;
     }
     if (skillPaths.includes(path)) {
-      setError("Directory already added");
+      setError("Folder already added");
       return;
     }
     setError(null);
@@ -85,7 +85,7 @@ export function SkillsSetting({ api }: SkillsSettingProps) {
   return (
     <div>
       <SectionHeader
-        description="Directories scanned for user skills (<directory>/<name>/SKILL.md). Skills found here are merged with your agent's own catalog in the chat composer's / popover."
+        description="Folders scanned for user skills (<folder>/<name>/SKILL.md). Skills found here are merged with your agent's own catalog in the chat composer's / popover."
       />
 
       {loadFailed ? (
@@ -106,7 +106,7 @@ export function SkillsSetting({ api }: SkillsSettingProps) {
             padding: "var(--space-3) 0",
           }}
         >
-          No skill directories configured.
+          No skill folders configured.
         </div>
       ) : (
         <div>
@@ -153,7 +153,7 @@ export function SkillsSetting({ api }: SkillsSettingProps) {
                 <button
                   type="button"
                   disabled={busy}
-                  aria-label={`Remove skill directory ${path}`}
+                  aria-label={`Remove skill folder ${path}`}
                   onClick={() => void removePath(path)}
                   style={{
                     flexShrink: 0,

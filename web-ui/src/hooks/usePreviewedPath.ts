@@ -12,6 +12,13 @@ export interface FilePreviewControlled {
   deleted?: boolean;
 }
 
+/** The file a split's file / diff tab shows, so two tabs can show different files. */
+export interface FilePreviewTarget {
+  path: string;
+  /** "none" (default) = plain file view. */
+  scope?: DiffScope;
+}
+
 export interface PreviewedPathInfo {
   path: string | null;
   scope: DiffScope;
@@ -29,6 +36,7 @@ export function usePreviewedPath(
   worktreeId: string | null,
   fileScope: FileScope = "worktree",
   controlled?: FilePreviewControlled,
+  target?: FilePreviewTarget,
 ): PreviewedPathInfo {
   const storePath = useWorkspaceStore((s) => s.activeFilePath);
   const peekFile = useWorkspaceStore((s) => s.peekFile);
@@ -39,15 +47,11 @@ export function usePreviewedPath(
   // Peek wins over the committed activeFilePath ONLY when set AND context-matched
   // (B3): peekFile.worktreeId is the same resolved context id as this pane's
   // `worktreeId` prop (worktree id OR direct-session project id).
-  const path = controlled
-    ? controlled.path
-    : peekFile && peekFile.worktreeId === worktreeId
-      ? peekFile.path
-      : storePath;
+  const peekHere = !!peekFile && peekFile.worktreeId === worktreeId && (!target || peekFile.path === target.path);
 
-  const isExternalPeek =
-    !controlled &&
-    Boolean(peekFile && peekFile.worktreeId === worktreeId && peekFile.external);
+  const path = controlled ? controlled.path : target ? target.path : peekHere ? peekFile.path : storePath;
+
+  const isExternalPeek = !controlled && peekHere && Boolean(peekFile.external);
 
   // Memoize the external object so its identity is stable across renders while
   // the underlying token/displayPath are unchanged — OutlinePanel's effects key
@@ -67,7 +71,7 @@ export function usePreviewedPath(
   // Project scope (direct sessions) can enter diff mode too, via the Files
   // header's "Changes" toggle — it's always "local" there (no branch
   // concept), same source (`diffScopeByWorktree`) as worktree scope.
-  const scope: DiffScope = controlled ? controlled.scope : (scopeFromStore ?? "none");
+  const scope: DiffScope = controlled ? controlled.scope : target ? (target.scope ?? "none") : (scopeFromStore ?? "none");
 
   const commitSha = controlled?.commitSha;
 

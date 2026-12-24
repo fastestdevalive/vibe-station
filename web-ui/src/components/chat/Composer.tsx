@@ -11,7 +11,7 @@ import { migrateV1Draft } from "@/lib/skillInvocation";
 import { toWire } from "@/lib/mentions";
 import { ContextMeter } from "./ContextMeter";
 import { ComposerHint, ComposerShell, type HintItem } from "./ComposerShell";
-import { ModelSwitch, type ModelAction } from "./ModelSwitch";
+import { ModelSwitch, type ModeMenuData, type ModelAction } from "./ModelSwitch";
 import { SendStopControls } from "./SendStopControls";
 import { sendStopState } from "./sendStopModel";
 import { PermissionChip } from "@/components/permissions/PermissionChip";
@@ -19,6 +19,8 @@ import { useSessionPermissions } from "@/components/permissions/useSessionPermis
 import { inheritOptionProps } from "@/components/permissions/permissionLabels";
 import { usePermissionsStore } from "@/store/permissionsStore";
 import { useServerStore } from "@/hooks/useServerStore";
+import { useWorkspaceStore } from "@/hooks/useStore";
+import { sessionLabel } from "@/lib/sessionLabel";
 import { ScheduleSendPopover } from "./ScheduleSendPopover";
 import { SkillEditor, useSoftKeyboardVisible, type SkillEditorHandle } from "./SkillEditor";
 import { useMentionConfig } from "@/components/mentions/useMentionConfig";
@@ -88,6 +90,8 @@ interface ComposerProps {
   modeIconKey?: string | null;
   /** Extra dropdown rows below the models (Start fresh… / Switch… / Previous sessions). */
   actions?: ModelAction[];
+  /** Mode + model data from `useModelMenu`; adds the Mode submenu to the dropdown. */
+  modeMenu?: ModeMenuData;
   /** The chat's ROOT mode differs from this session's mode — show a dimmed
    *  "started as <mode>" beside the dropdown (not for a model-only change). */
   startedAsMode?: string;
@@ -130,6 +134,7 @@ export function Composer({
   modeName,
   modeIconKey,
   actions,
+  modeMenu,
   startedAsMode,
   accountControl,
   usage,
@@ -139,6 +144,12 @@ export function Composer({
 }: ComposerProps) {
   const mentions = useMentionConfig(api, sessionId);
   const [enterIsSendNow] = useEnterIsSendNow(api);
+  // A done agent is stopped: sending a message resumes it.
+  const liveState = useWorkspaceStore((s) => s.sessionStates[sessionId]);
+  const donePlaceholder = useServerStore((s) => {
+    const session = s.sessions.find((x) => x.id === sessionId);
+    return session && (liveState ?? session.state) === "done" ? `Message ${sessionLabel(session)} to resume it…` : null;
+  });
   const commandNames = (commands ?? []).map((c) => c.name);
   // Injected ONLY once the catalog has loaded: `undefined` must keep the
   // no-popover "skills loading" state (requirement 11), and the injected names
@@ -399,6 +410,7 @@ export function Composer({
               {...(modeName ? { title: modeName } : {})}
               {...(modeIconKey ? { modeIconKey } : {})}
               {...(actions ? { actions } : {})}
+              {...(modeMenu ? { modeMenu } : {})}
               hideModels={cli === "cursor"}
             />
           ) : model ? (
@@ -496,7 +508,7 @@ export function Composer({
           </>
         }
         ariaLabel="Message"
-        placeholder={CHAT_COMPOSER_PLACEHOLDER}
+        placeholder={donePlaceholder ?? CHAT_COMPOSER_PLACEHOLDER}
         className="chat-composer__textarea"
         onChangeText={(next, content) => {
           const echo = appliedRemote.current === next;

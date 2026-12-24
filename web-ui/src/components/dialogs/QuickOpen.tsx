@@ -1,9 +1,20 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Crosshair, File, Search } from "lucide-react";
 import type { ApiInstance } from "@/api";
 import type { ChangedPathEntry, FileScope } from "@/api/types";
 import { useFileSearch } from "@/hooks/useFileSearch";
 import { useTreeWatch } from "@/hooks/useSubscription";
 import { useWorkspaceStore } from "@/hooks/useStore";
+import { showFilesTool } from "@/lib/toolsPaneView";
+import { useServerStore } from "@/hooks/useServerStore";
+import type { BaseRef } from "@/lib/baseLayout";
+import { fileTab } from "@/lib/baseLayout";
+import { openContent } from "@/lib/openContent";
+import { worktreeLabel } from "@/lib/sessionLabel";
+import { spaceSessionIds } from "@/lib/spaceMembership";
+import { useSpacesStore } from "@/store/spacesStore";
+import { agentItems, baseItems, commandItems, take, type QuickItem } from "./quickOpenItems";
+import { useSpaceFileSearch, type Checkout } from "./useSpaceFileSearch";
 
 interface QuickOpenProps {
   api: ApiInstance;
@@ -12,6 +23,12 @@ interface QuickOpenProps {
   open: boolean;
   onClose: () => void;
   scope?: FileScope;
+  /** What the box starts with when it opens: ">" for the command palette. */
+  initialQuery?: string;
+  /** The place on screen: names the file group, and a space searches all its checkouts. */
+  base?: BaseRef | null;
+  /** For the commands that go to a page. */
+  onNavigate?: (to: string) => void;
 }
 
 function basename(path: string): string {
@@ -20,7 +37,6 @@ function basename(path: string): string {
 }
 
 const NO_TABS: string[] = [];
-const NO_ROWS: Row[] = [];
 
 const CHANGE_LABEL: Record<string, string> = {
   M: "modified",
@@ -51,13 +67,43 @@ function toRow(path: string, isOpen: boolean, meta?: string): Row {
   };
 }
 
-export function QuickOpen({ api, worktreeId, open, onClose, scope = "worktree" }: QuickOpenProps) {
+type Mode = "all" | "nav" | "cmd" | "line";
+
+interface Group {
+  title: string;
+  items: (QuickItem & { dir?: string; meta?: string; isOpen?: boolean; title?: string })[];
+}
+
+const PLACEHOLDER: Record<Mode, string> = {
+  all: "Search bases, files and commands…",
+  nav: "Jump to an agent, project, worktree, folder, space or Vibe…",
+  cmd: "Run a command…",
+  line: "Line number, e.g. :42",
+};
+const CHIP: Partial<Record<Mode, string>> = { nav: "Agents and bases", cmd: "Commands", line: "Go to line" };
+
+function highlight(text: string, q: string): ReactNode {
+  const i = q ? text.toLowerCase().indexOf(q) : -1;
+  if (i < 0) return text;
+  return (
+    <>
+      {text.slice(0, i)}
+      <mark>{text.slice(i, i + q.length)}</mark>
+      {text.slice(i + q.length)}
+    </>
+  );
+}
+
+/**
+ * ⌘P: jump to anything. With no prefix: bases, files of the current place and commands;
+ * `@` agents and bases, `>` commands, `:` go to a line of an open file. Empty: this place's files.
+ */
+export function QuickOpen({ api, worktreeId, open, onClose, scope = "worktree", initialQuery = "", base = null, onNavigate }: QuickOpenProps) {
   const wt = worktreeId ?? "";
   const openTabs = useWorkspaceStore((s) => s.openFileTabsByWorktree[wt] ?? NO_TABS);
   const activeTabIdx = useWorkspaceStore((s) => s.activeFileTabIdxByWorktree[wt]);
   const openFileTabNew = useWorkspaceStore((s) => s.openFileTabNew);
   const setActiveFileTabIdx = useWorkspaceStore((s) => s.setActiveFileTabIdx);
-  const setToolPanelTab = useWorkspaceStore((s) => s.setToolPanelTab);
   const activeFilePath = useWorkspaceStore((s) => s.activeFilePath);
   const setActiveFilePathAtLine = useWorkspaceStore((s) => s.setActiveFilePathAtLine);
 
@@ -70,14 +116,34 @@ export function QuickOpen({ api, worktreeId, open, onClose, scope = "worktree" }
   const [changed, setChanged] = useState<ChangedPathEntry[]>([]);
 
   // Modes are chosen by the first character: `:` → go to line (across open
-  // tabs), `>` → commands (placeholder), anything else → filename search.
+  // tabs), `>` → commands, `@` → agents and bases, anything else → all.
   // Only filename search hits the server: pass `null` so useFileSearch issues
   // no request in the other modes (Decision 7).
   const lineMatch = LINE_MODE_RE.exec(query);
   const isLineMode = lineMatch !== null;
   const lineTarget = lineMatch && lineMatch[1] ? Number(lineMatch[1]) : null;
-  const isCommandMode = query.startsWith(">");
-  const effectiveWorktreeId = open && !isLineMode && !isCommandMode ? worktreeId : null;
+  const mode: Mode = isLineMode ? "line" : query.startsWith(">") ? "cmd" : query.startsWith("@") ? "nav" : "all";
+  const needle = (mode === "all" ? query : query.slice(1)).trim().toLowerCase();
+  const sessions = useServerStore((s) => s.sessions);
+  const projects = useServerStore((s) => s.projects);
+  const worktrees = useServerStore((s) => s.worktrees);
+  const live = useWorkspaceStore((s) => s.sessionStates);
+  const space = useSpacesStore((s) => (base?.kind === "space" ? s.spaces.find((x) => x.id === base.id) : undefined));
+  const checkouts = useMemo<Checkout[]>(() => {
+    if (!open || !space || mode !== "all") return [];
+    const ids = new Set(spaceSessionIds(space, sessions));
+    const found = new Map<string, Checkout>();
+    for (const s of sessions) {
+      if (!ids.has(s.id)) continue;
+      const wt = worktrees.find((w) => w.id === s.worktreeId);
+      const project = projects.find((p) => p.id === s.projectId);
+      if (wt) found.set(wt.id, { id: wt.id, scope: "worktree", name: worktreeLabel(wt) });
+      else if (project && !s.worktreeId) found.set(project.id, { id: project.id, scope: "project", name: project.name });
+    }
+    return [...found.values()];
+  }, [open, space, mode, sessions, worktrees, projects]);
+  const spaceFiles = useSpaceFileSearch(api, checkouts, needle);
+  const effectiveWorktreeId = open && mode === "all" && !space ? worktreeId : null;
 
   const { files, loading, error, truncated, indexing, slowIndexing } = useFileSearch(
     api,
@@ -147,13 +213,13 @@ export function QuickOpen({ api, worktreeId, open, onClose, scope = "worktree" }
 
   useEffect(() => {
     if (open) {
-      setQuery("");
+      setQuery(initialQuery);
       setSelectedIndex(0);
       setLineCounts({});
       requestedCounts.current.clear();
       requestAnimationFrame(() => inputRef.current?.focus());
     }
-  }, [open]);
+  }, [open, initialQuery]);
 
   // Empty query: changed files on top (most recently touched first), then
   // the rest of the server's default listing.
@@ -203,22 +269,6 @@ export function QuickOpen({ api, worktreeId, open, onClose, scope = "worktree" }
     return rows;
   }, [orderedOpen, lineCounts, lineTarget, activePath]);
 
-  const rows = useMemo(
-    () => (isLineMode ? lineRows : isCommandMode ? NO_ROWS : searchRows),
-    [isLineMode, isCommandMode, lineRows, searchRows],
-  );
-
-  useEffect(() => {
-    const list = listRef.current;
-    if (!list) return;
-    const item = list.children[selectedIndex] as HTMLElement | undefined;
-    item?.scrollIntoView({ block: "nearest" });
-  }, [selectedIndex]);
-
-  useEffect(() => {
-    setSelectedIndex(0);
-  }, [query]);
-
   const selectFile = useCallback(
     (path: string) => {
       if (!wt) return;
@@ -228,27 +278,114 @@ export function QuickOpen({ api, worktreeId, open, onClose, scope = "worktree" }
       } else {
         openFileTabNew(wt, path);
       }
-      setToolPanelTab("files");
-      onClose();
+      showFilesTool();
     },
-    [wt, openTabs, openFileTabNew, setActiveFileTabIdx, setToolPanelTab, onClose],
+    [wt, openTabs, openFileTabNew, setActiveFileTabIdx],
   );
 
   const jumpToLine = useCallback(
     (path: string) => {
-      if (!wt || lineTarget === null || lineTarget < 1) return;
+      if (!wt || lineTarget === null || lineTarget < 1) return false;
       const loc = lineCounts[path];
       const line = loc !== undefined ? Math.min(lineTarget, loc) : lineTarget;
       setActiveFilePathAtLine(wt, path, line);
-      setToolPanelTab("files");
-      onClose();
+      showFilesTool();
+      return true;
     },
-    [wt, lineTarget, lineCounts, setActiveFilePathAtLine, setToolPanelTab, onClose],
+    [wt, lineTarget, lineCounts, setActiveFilePathAtLine],
   );
 
+  const folder = base?.kind === "project" || base?.kind === "worktree" ? base.dir : "";
+  const placeWorktree = worktrees.find((w) => w.id === worktreeId);
+  const placeName = folder ? `/${folder}` : placeWorktree ? worktreeLabel(placeWorktree) : projects.find((p) => p.id === worktreeId)?.name;
+
+  const groups = useMemo<Group[]>(() => {
+    if (!open) return [];
+    const fileItem = (row: Row) => ({
+      key: `file:${row.path}`,
+      icon: <File size={14} />,
+      name: row.name,
+      title: row.path,
+      dir: row.dir,
+      meta: row.meta,
+      isOpen: row.isOpen,
+      run: () => selectFile(row.path),
+    });
+    let out: Group[];
+    if (mode === "line") {
+      out = [
+        {
+          title: lineTarget ? `Go to line ${lineTarget}` : "Go to line",
+          items: lineRows.map((row) => ({
+            key: `line:${row.path}`,
+            icon: <Crosshair size={14} />,
+            name: row.name,
+            dir: row.dir,
+            meta: row.meta,
+            run: () => void jumpToLine(row.path),
+          })),
+        },
+      ];
+    } else if (mode === "cmd") {
+      out = [{ title: "Commands", items: take(commandItems(onNavigate), needle, 40) }];
+    } else if (mode === "nav") {
+      out = [
+        { title: "Agents", items: take(agentItems(live, base), needle, 8) },
+        { title: "Bases", items: take(baseItems(), needle, 8) },
+      ];
+    } else {
+      const limit = needle ? 6 : 5;
+      const fileGroups: Group[] = space
+        ? spaceFiles.map(({ checkout, files: found }) => ({
+            title: `Files in ${checkout.name}`,
+            items: found.slice(0, limit).map((path) => ({
+              ...fileItem(toRow(path, false)),
+              key: `file:${checkout.id}:${path}`,
+              run: () => openContent(fileTab({ kind: checkout.scope, id: checkout.id }, path), { pin: true }),
+            })),
+          }))
+        : [
+            {
+              title: needle ? "Files" : placeName ? `Files in ${placeName}` : "Files",
+              // A folder place lists its own files first-hand, not the whole checkout's.
+              items: searchRows
+                .filter((r) => !folder || needle || r.path.startsWith(`${folder}/`))
+                .slice(0, limit)
+                .map(fileItem),
+            },
+          ];
+      out = needle
+        ? [
+            { title: "Bases", items: take(baseItems(), needle, 4) },
+            ...fileGroups,
+            { title: "Commands", items: take(commandItems(onNavigate), needle, 3) },
+          ]
+        : fileGroups;
+    }
+    return out.filter((g) => g.items.length > 0);
+    // `sessions`, `projects` and `worktrees` are what the item builders read from the store.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, mode, needle, lineTarget, lineRows, searchRows, spaceFiles, space, base, folder, placeName, live, sessions, projects, worktrees, selectFile, jumpToLine, onNavigate]);
+
+  const rows = useMemo(() => groups.flatMap((g) => g.items), [groups]);
+
+  useEffect(() => {
+    listRef.current?.querySelector("[data-selected]")?.scrollIntoView?.({ block: "nearest" });
+  }, [selectedIndex]);
+
+  useEffect(() => {
+    setSelectedIndex(0);
+  }, [query]);
+
   const activate = useCallback(
-    (path: string) => (isLineMode ? jumpToLine(path) : selectFile(path)),
-    [isLineMode, jumpToLine, selectFile],
+    (item: QuickItem | undefined) => {
+      if (!item) return;
+      // A line that is not a line number yet leaves the box open.
+      if (isLineMode && (lineTarget === null || lineTarget < 1)) return;
+      onClose();
+      item.run();
+    },
+    [isLineMode, lineTarget, onClose],
   );
 
   const handleKeyDown = useCallback(
@@ -264,8 +401,7 @@ export function QuickOpen({ api, worktreeId, open, onClose, scope = "worktree" }
           break;
         case "Enter":
           e.preventDefault();
-          if (isCommandMode) break;
-          if (rows[selectedIndex]) activate(rows[selectedIndex].path);
+          activate(rows[selectedIndex]);
           break;
         case "Escape":
           e.preventDefault();
@@ -273,7 +409,7 @@ export function QuickOpen({ api, worktreeId, open, onClose, scope = "worktree" }
           break;
       }
     },
-    [rows, selectedIndex, activate, onClose, isCommandMode],
+    [rows, selectedIndex, activate, onClose],
   );
 
   const setMode = (prefix: string) => {
@@ -283,40 +419,44 @@ export function QuickOpen({ api, worktreeId, open, onClose, scope = "worktree" }
 
   if (!open) return null;
 
-  if (!worktreeId) {
-    return (
-      <div className="quick-open-overlay" role="dialog" aria-modal aria-labelledby="quick-open-need-session">
-        <button type="button" className="quick-open-backdrop" aria-label="Close" onClick={onClose} />
-        <div className="quick-open-dialog" style={{ padding: "var(--space-4)" }}>
-          <h2 id="quick-open-need-session" className="quick-open-title" style={{ padding: 0, marginBottom: "var(--space-2)" }}>
-            Open file
-          </h2>
-          <p className="quick-open-empty" style={{ padding: 0 }}>
-            Select a worktree first.
-          </p>
-        </div>
-      </div>
-    );
-  }
+  const emptyText =
+    mode === "line"
+      ? orderedOpen.length === 0
+        ? "No open files. Open one first, then use :line."
+        : `No open file has ${lineTarget} lines`
+      : mode === "all" && error
+        ? error
+        : mode === "all" && indexing
+          ? slowIndexing
+            ? "Indexing files… (taking longer than usual)"
+            : "Indexing files…"
+          : mode === "all" && loading && files.length === 0
+            ? "Loading files…"
+            : mode === "all" && !needle
+              ? "Type to find places and commands. For agents, type @."
+              : "Nothing matches. Code inside files: Search in files (⇧⌘F).";
+  // Bases and commands may match while the file index is still building: keep saying so.
+  const indexingNote = mode === "all" && indexing && rows.length > 0 ? "Indexing files…" : null;
+  let index = -1;
 
   return (
-    <div className="quick-open-overlay" role="dialog" aria-modal aria-labelledby="quick-open-input">
+    <div className="quick-open-overlay" role="dialog" aria-modal aria-label="Quick open">
       <button type="button" className="quick-open-backdrop" aria-label="Close" onClick={onClose} />
       <div className="quick-open-dialog">
         <div className="quick-open-row">
           <span className="quick-open-search-icon" aria-hidden>
-            ⌕
+            <Search size={14} />
           </span>
-          {isLineMode ? <span className="quick-open-chip quick-open-chip--line">Go to line</span> : null}
-          {isCommandMode ? <span className="quick-open-chip quick-open-chip--cmd">Commands</span> : null}
+          {CHIP[mode] ? <span className="quick-open-chip">{CHIP[mode]}</span> : null}
           <input
             ref={inputRef}
             id="quick-open-input"
             type="search"
+            aria-label="Quick open"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={handleKeyDown}
-            placeholder={truncated ? "Search files by name (list truncated)…" : "Search files by name…"}
+            placeholder={truncated && mode === "all" ? "Search files by name (list truncated)…" : PLACEHOLDER[mode]}
             className="quick-open-input"
             autoComplete="off"
             spellCheck={false}
@@ -324,54 +464,44 @@ export function QuickOpen({ api, worktreeId, open, onClose, scope = "worktree" }
           <kbd className="quick-open-kbd">esc</kbd>
         </div>
         <div ref={listRef} className="quick-open-list">
-          {isCommandMode ? (
-            <div className="quick-open-empty">No commands yet</div>
-          ) : rows.length === 0 ? (
-            <div className="quick-open-empty">
-              {isLineMode
-                ? orderedOpen.length === 0
-                  ? "No open files — open a file, then use :line to jump within it"
-                  : `No open file has ${lineTarget} lines`
-                : error
-                  ? error
-                  : indexing
-                    ? slowIndexing
-                      ? "Indexing files… (taking longer than usual)"
-                      : "Indexing files…"
-                  : loading && files.length === 0
-                    ? "Loading files…"
-                    : "No files found"}
+          {rows.length === 0 ? <div className="quick-open-empty">{emptyText}</div> : null}
+          {groups.map((group) => (
+            <div key={group.title} role="group" aria-label={group.title}>
+              <div className="quick-open-group">{group.title}</div>
+              {group.items.map((item) => {
+                const i = ++index;
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    className={`quick-open-item ${i === selectedIndex ? "quick-open-item--selected" : ""}`}
+                    data-selected={i === selectedIndex || undefined}
+                    title={item.title}
+                    onClick={() => activate(item)}
+                    onMouseEnter={() => setSelectedIndex(i)}
+                  >
+                    <span className="quick-open-file-icon" aria-hidden>
+                      {item.icon}
+                    </span>
+                    <span className="quick-open-file-name">{highlight(item.name, needle)}</span>
+                    {item.sub || item.dir ? (
+                      <span className="quick-open-file-dir">{highlight(item.sub ?? item.dir!, needle)}</span>
+                    ) : null}
+                    {item.meta || item.kind ? <span className="quick-open-file-meta">{item.meta ?? item.kind}</span> : null}
+                    {item.isOpen ? (
+                      <span className="quick-open-file-open-badge" aria-label="already open">
+                        open
+                      </span>
+                    ) : null}
+                  </button>
+                );
+              })}
             </div>
-          ) : (
-            rows.map((row, i) => (
-              <button
-                key={row.path}
-                type="button"
-                className={`quick-open-item ${i === selectedIndex ? "quick-open-item--selected" : ""}`}
-                onClick={() => activate(row.path)}
-                onMouseEnter={() => setSelectedIndex(i)}
-              >
-                <span className="quick-open-file-icon" aria-hidden>
-                  {isLineMode ? "⌖" : "📄"}
-                </span>
-                <span className="quick-open-file-name">{row.name}</span>
-                {row.dir ? (
-                  <span className="quick-open-file-dir" title={row.dir}>
-                    {row.dir}
-                  </span>
-                ) : null}
-                {row.meta ? <span className="quick-open-file-meta">{row.meta}</span> : null}
-                {!isLineMode && row.isOpen ? (
-                  <span className="quick-open-file-open-badge" aria-label="already open">
-                    open
-                  </span>
-                ) : null}
-              </button>
-            ))
-          )}
+          ))}
+          {indexingNote ? <div className="quick-open-empty">{indexingNote}</div> : null}
         </div>
         <div className="quick-open-hints" data-testid="quick-open-hints">
-          {isLineMode ? (
+          {mode === "line" ? (
             <>
               <span className="quick-open-hint">
                 <kbd>↵</kbd> jump to line
@@ -380,16 +510,25 @@ export function QuickOpen({ api, worktreeId, open, onClose, scope = "worktree" }
                 <kbd>↑↓</kbd> choose file
               </span>
             </>
-          ) : isCommandMode ? (
-            <span className="quick-open-hint">Commands are coming soon</span>
           ) : (
             <>
-              <button type="button" className="quick-open-hint quick-open-hint--action" onMouseDown={(e) => e.preventDefault()} onClick={() => setMode(":")}>
-                <kbd>:</kbd> go to line in an open file
-              </button>
-              <button type="button" className="quick-open-hint quick-open-hint--action" onMouseDown={(e) => e.preventDefault()} onClick={() => setMode(">")}>
-                <kbd>&gt;</kbd> commands
-              </button>
+              {(
+                [
+                  ["@", "agents and bases"],
+                  [">", "commands"],
+                  [":", "go to line in an open file"],
+                ] as const
+              ).map(([prefix, label]) => (
+                <button
+                  key={prefix}
+                  type="button"
+                  className="quick-open-hint quick-open-hint--action"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => setMode(prefix)}
+                >
+                  <kbd>{prefix}</kbd> {label}
+                </button>
+              ))}
               <span className="quick-open-hint">
                 <kbd>↑↓</kbd> navigate
               </span>

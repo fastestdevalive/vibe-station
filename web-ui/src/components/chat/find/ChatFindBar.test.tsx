@@ -23,14 +23,12 @@ describe("ChatFindBar", () => {
     detached: false,
     currentStyleKey: "10/0",
     announcement: "",
-    moreOpen: false,
     onSetQuery: vi.fn(),
     onToggleScope: vi.fn(),
     onToggleList: vi.fn(),
     onNext: vi.fn(),
     onPrev: vi.fn(),
     onClose: vi.fn(),
-    onToggleMore: vi.fn(),
     onRetry: vi.fn(),
   };
 

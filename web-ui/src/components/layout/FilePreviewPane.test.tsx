@@ -1032,6 +1032,8 @@ describe("FilePreviewPane — file-watch leak fix Phase 4 (ws:open catch-up refe
     const api = createMockApi();
     const getFileSpy = vi.spyOn(api, "getFile").mockResolvedValue("content");
     const onSpy = vi.spyOn(api, "on");
+    // A cold load: the socket is not up yet, so the first ws:open is the initial connect.
+    api.mockSetConnectionState("connecting");
     useWorkspaceStore.setState({
       activeWorktreeId: "wt-1",
       activeFilePath: "src/App.tsx",
@@ -1041,9 +1043,9 @@ describe("FilePreviewPane — file-watch leak fix Phase 4 (ws:open catch-up refe
     render(<FilePreviewPane api={api} worktreeId="wt-1" />);
     await waitFor(() => expect(getFileSpy).toHaveBeenCalledTimes(1));
 
-    const wsOpenCall = onSpy.mock.calls.find(([type]) => type === "ws:open");
-    expect(wsOpenCall, "FilePreviewPane must subscribe to ws:open").toBeTruthy();
-    const handler = wsOpenCall![1];
+    const handlers = onSpy.mock.calls.filter(([type]) => type === "ws:open").map(([, h]) => h);
+    expect(handlers.length, "FilePreviewPane must subscribe to ws:open").toBeGreaterThan(0);
+    const handler = (ev: { type: "ws:open" }) => handlers.forEach((h) => h(ev));
 
     // First ws:open — the initial connect. Already covered by the mount
     // fetch above; must NOT trigger a redundant extra fetch.

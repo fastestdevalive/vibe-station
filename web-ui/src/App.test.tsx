@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { createMockApi, type MockApi } from "@/api/mock";
-import { App, resolveNavigateAction } from "./App";
+import { App, buildNavigatePath, resolveNavigateAction } from "./App";
 
 // Workspace mounts the full app shell (Layout, TopBar, LeftSidebar, terminal
 // panes, ...). Stub the libraries that need real DOM/canvas layout (which
@@ -119,6 +119,38 @@ describe("resolveNavigateAction - navigate WS decision", () => {
     expect(
       resolveNavigateAction({ projectId: "p1", newWindow: true, isTauri: true, label: undefined }),
     ).toBe("none");
+  });
+
+  it("focused project-<id> and main/space window navigation", () => {
+    expect(
+      resolveNavigateAction({ projectId: "p1", newWindow: true, isTauri: true, label: "project-p1" }),
+    ).toBe("navigate");
+    expect(
+      resolveNavigateAction({ projectId: "p1", newWindow: false, isTauri: true, label: "project-p1" }),
+    ).toBe("none");
+    expect(
+      resolveNavigateAction({ projectId: "p2", newWindow: true, isTauri: true, label: "project-p1" }),
+    ).toBe("none");
+    expect(
+      resolveNavigateAction({ newWindow: true, isTauri: true, label: "main" }),
+    ).toBe("spawn");
+    expect(
+      resolveNavigateAction({ newWindow: false, isTauri: true, label: "main" }),
+    ).toBe("navigate");
+    expect(
+      resolveNavigateAction({ newWindow: true, isTauri: true, label: "space-s1" }),
+    ).toBe("none");
+  });
+});
+
+describe("buildNavigatePath", () => {
+  it("builds paths for project, worktree, folder dir, and space", () => {
+    expect(buildNavigatePath({ projectId: "p1" })).toBe("/project/p1");
+    expect(buildNavigatePath({ projectId: "p1", dir: "apps/web" })).toBe("/project/p1?dir=apps%2Fweb");
+    expect(buildNavigatePath({ projectId: "p1", worktreeId: "wt1" })).toBe("/worktree/wt1");
+    expect(buildNavigatePath({ projectId: "p1", worktreeId: "wt1", dir: "src" })).toBe("/worktree/wt1?dir=src");
+    expect(buildNavigatePath({ spaceId: "sp1" })).toBe("/spaces/sp1");
+    expect(buildNavigatePath({})).toBeNull();
   });
 });
 

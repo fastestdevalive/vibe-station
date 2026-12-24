@@ -36,7 +36,7 @@ describe("DockedListLayout on a narrow desktop pane (W1-02)", () => {
   beforeEach(() => {
     useWorkspaceStore.setState({
       layoutByWorktree: { "wt-1": { ...DEFAULT_WORKTREE_LAYOUT, masterDetailVertical: false } },
-      filesLeftPaneWidthByWorktree: { "wt-1": 300 },
+      filesLeftPaneWidthByWorktree: { "wt-1": 420 },
     });
   });
   afterEach(() => vi.restoreAllMocks());
@@ -52,11 +52,11 @@ describe("DockedListLayout on a narrow desktop pane (W1-02)", () => {
     expect(250 - Number(handle.getAttribute("aria-valuenow"))).toBeGreaterThanOrEqual(120);
   });
 
-  it("a roomy pane keeps the stored width (and the 224 floor)", () => {
+  it("a roomy pane keeps the stored width (above the 360 floor)", () => {
     mockPaneRect(1000);
     const { container } = renderLayout();
     const pane = container.querySelector(".files-panel") as HTMLElement;
-    expect(pane.style.getPropertyValue("--list-pane-w")).toBe("300px");
+    expect(pane.style.getPropertyValue("--list-pane-w")).toBe("420px");
   });
 });
 
@@ -84,7 +84,7 @@ describe("DockedListLayout sizeKey", () => {
         list={<span>list</span>}
         handleLabel="commits"
         sizeKey={sizeKey}
-        defaultWidth={sizeKey ? 280 : undefined}
+        defaultWidth={sizeKey ? 400 : undefined}
         defaultHeight={sizeKey ? 200 : undefined}
       >
         <span>content</span>
@@ -99,28 +99,28 @@ describe("DockedListLayout sizeKey", () => {
   it("omitted key reads the Files default and writes the Files fields", () => {
     mockPaneRect(1000);
     const { container } = renderKeyed();
-    expect(widthVar(container)).toBe("240px");
+    expect(widthVar(container)).toBe("372px");
     fireEvent.keyDown(screen.getByRole("separator"), { key: "ArrowLeft" });
     const st = useWorkspaceStore.getState();
-    expect(st.filesLeftPaneWidthByWorktree["wt-1"]).toBe(250);
+    expect(st.filesLeftPaneWidthByWorktree["wt-1"]).toBe(382);
     expect(st.listSizeByContext).toEqual({});
   });
 
   it("sizeKey=vcs uses its own default, persists in listSizeByContext and leaves Files alone", () => {
     mockPaneRect(1000);
     const { container } = renderKeyed("vcs");
-    expect(widthVar(container)).toBe("280px");
+    expect(widthVar(container)).toBe("400px");
     fireEvent.keyDown(screen.getByRole("separator"), { key: "ArrowLeft" });
     const st = useWorkspaceStore.getState();
-    expect(st.listSizeByContext["wt-1|vcs"]).toEqual({ w: 290 });
+    expect(st.listSizeByContext["wt-1|vcs"]).toEqual({ w: 410 });
     expect(st.filesLeftPaneWidthByWorktree).toEqual({});
   });
 
   it("a stored Files width never leaks into the vcs dock", () => {
     mockPaneRect(1000);
-    useWorkspaceStore.setState({ filesLeftPaneWidthByWorktree: { "wt-1": 400 } });
+    useWorkspaceStore.setState({ filesLeftPaneWidthByWorktree: { "wt-1": 500 } });
     const { container } = renderKeyed("vcs");
-    expect(widthVar(container)).toBe("280px");
+    expect(widthVar(container)).toBe("400px");
   });
 
   it("width and height persist independently (stacked writes h only)", () => {

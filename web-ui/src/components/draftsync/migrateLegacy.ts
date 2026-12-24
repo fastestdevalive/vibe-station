@@ -15,6 +15,9 @@ const CHAT_PREFIX = "vst-chat-draft-";
 const PICKER_PREFIX = "vst-review-picker-draft:";
 const PICKER_SCOPE_PREFIX = "review-picker:";
 const GLOBAL_DRAFT_KEY = "vst-global-draft";
+/** Vibe and subagent drafts used to live only here, keyed `vst:localDraft:<scope>`. */
+const LOCAL_PREFIX = "vst:localDraft:";
+const LOCAL_SCOPE = /^(vibe|subagent):/;
 
 /** What `migrateLegacy` needs from the engine (kept narrow so it can be faked). */
 export interface LegacyImportTarget {
@@ -47,6 +50,7 @@ function removeKey(key: string): void {
 export function legacyTextFor(scope: string): string {
   if (scope === GLOBAL_NEW_SCOPE) return readGlobalPrompt();
   if (scope.startsWith(PICKER_SCOPE_PREFIX)) return readKey(PICKER_PREFIX + scope.slice(PICKER_SCOPE_PREFIX.length));
+  if (LOCAL_SCOPE.test(scope)) return readKey(LOCAL_PREFIX + scope);
   return readKey(CHAT_PREFIX + scope);
 }
 
@@ -127,5 +131,33 @@ export function migrateLegacy(target: LegacyImportTarget): void {
   } catch {
     // No marker means the import runs again next load; every key is empty now,
     // so a re-run imports nothing.
+  }
+}
+
+/** Forget a Vibe or subagent draft's old local copy, so a discarded draft cannot be imported again. */
+export function removeLocalDraft(scope: string): void {
+  if (LOCAL_SCOPE.test(scope)) removeKey(LOCAL_PREFIX + scope);
+}
+
+/**
+ * Move the local-only Vibe and subagent drafts into their scopes, after the first successful bulk fetch. No marker:
+ * a key is removed once moved, or dropped when the server already has text.
+ */
+export function migrateLocalDrafts(target: LegacyImportTarget): void {
+  if (typeof localStorage === "undefined") return;
+  const scopes: string[] = [];
+  try {
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i);
+      if (key?.startsWith(LOCAL_PREFIX)) scopes.push(key.slice(LOCAL_PREFIX.length));
+    }
+  } catch {
+    return;
+  }
+  for (const scope of scopes) {
+    const text = readKey(LOCAL_PREFIX + scope);
+    // `importLocal` buffers the text before it sends, so removing the key cannot lose it.
+    if (text.trim() !== "" && target.serverText(scope) === "") target.importLocal(scope, text);
+    removeLocalDraft(scope);
   }
 }

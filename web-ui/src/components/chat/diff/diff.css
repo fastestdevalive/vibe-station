@@ -23,7 +23,8 @@
 }
 .file-edit--open.file-edit--long .file-edit__header-row {
   position: sticky;
-  top: 0;
+  /* Below the transcript's top fade (chat.css `.chat-pane__body`). */
+  top: var(--chat-fade-h, 0);
   z-index: 2;
 }
 /* One fill for the whole row, both icons included (title bar). */

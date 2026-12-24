@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Check, ChevronDown, Plus } from "lucide-react";
 import type { Mode } from "@/api/types";
+import { cliDisplayName } from "@/lib/cliNames";
 import { ModeIcon } from "../agent/ModeIcon";
 import { useEventTargets } from "@/context/DemoEnv";
 
@@ -9,6 +10,8 @@ const POPOVER_EDGE_PX = 8;
 // Floor: pinned row + label + about one mode row, so a short pane keeps the
 // pinned "New mode…" and "Modes" label reachable even when space is tiny.
 const POPOVER_MIN_PX = 120;
+// The list opens downward when it has this much room there, else toward the larger side.
+const POPOVER_DOWN_PX = 300;
 
 interface ModePopoverProps {
   modes: Mode[];
@@ -26,18 +29,28 @@ export function ModePopover({ modes, modeId, channel, disabled, onSelect, onNewM
   const [open, setOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
   const [maxHeight, setMaxHeight] = useState<number | null>(null);
+  const [down, setDown] = useState(false);
   const anchorRef = useRef<HTMLDivElement>(null);
   const chipRef = useRef<HTMLButtonElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
   const uid = useId();
 
   const current = modes.find((m) => m.id === modeId);
-  // activeIndex 0 = "New mode…", 1..n = modes.
-  const items = [{ kind: "new-mode" as const }, ...modes.map((m) => ({ kind: "mode" as const, mode: m }))];
+  // activeIndex 0 = "New mode…", 1 = "No mode", 2..n+1 = modes.
+  type PopoverItem =
+    | { kind: "new-mode" }
+    | { kind: "no-mode" }
+    | { kind: "mode"; mode: Mode };
+  const items: PopoverItem[] = [
+    { kind: "new-mode" },
+    { kind: "no-mode" },
+    ...modes.map((m) => ({ kind: "mode" as const, mode: m })),
+  ];
   const activeItem = items[activeIndex];
   // Where the keyboard cursor should start on open: the currently selected
-  // mode (R1F-10, owner #6). +1 skips the pinned "New mode…"; 0 when absent.
-  const selectedIndex = modes.findIndex((m) => m.id === modeId) + 1;
+  // mode (or "No mode" at index 1 when modeId === "").
+  const modeIdx = modes.findIndex((m) => m.id === modeId);
+  const selectedIndex = modeIdx >= 0 ? modeIdx + 2 : 1;
 
   function closeAndRefocus() {
     setOpen(false);
@@ -50,10 +63,14 @@ export function ModePopover({ modes, modeId, channel, disabled, onSelect, onNewM
     setOpen(true);
   }
 
-  function activate(item: { kind: "new-mode" } | { kind: "mode"; mode: Mode }) {
+  function activate(item: PopoverItem) {
     if (item.kind === "new-mode") {
       setOpen(false);
       onNewMode();
+    } else if (item.kind === "no-mode") {
+      onSelect("");
+      setOpen(false);
+      chipRef.current?.focus();
     } else {
       onSelect(item.mode.id);
       setOpen(false);
@@ -108,19 +125,26 @@ export function ModePopover({ modes, modeId, channel, disabled, onSelect, onNewM
     return () => doc.removeEventListener("mousedown", onDocMouseDown);
   }, [open, doc]);
 
-  // Bound the popover to the space above it in short panes (R4F-01). The --up
-  // popover is anchored by its bottom edge, so its bottom does not depend on
-  // its height; only the mode list is allowed to shrink/scroll, keeping the
-  // pinned "New mode…" and "Modes" label visible.
+  // Bound the popover to the space beside its chip (R4F-01): downward when there is room, so it covers the prompt
+  // rather than the fields above; upward when the row sits near the bottom. Only the mode list shrinks and scrolls, so the pinned "New mode…" and
+  // "Modes" label stay reachable.
   useLayoutEffect(() => {
     if (!open) return;
     function measure() {
       const pop = popoverRef.current;
-      if (!pop) return;
-      const bottom = pop.getBoundingClientRect().bottom;
+      const anchor = anchorRef.current;
+      if (!pop || !anchor) return;
+      const rect = anchor.getBoundingClientRect();
+      // A dialog's body does not clip (its overlay scrolls), so only the window bounds it there.
       const scroller = pop.closest(".draft-composer__body");
-      const top = Math.max(0, scroller ? scroller.getBoundingClientRect().top : 0);
-      setMaxHeight(Math.max(POPOVER_MIN_PX, Math.floor(bottom - top - POPOVER_EDGE_PX)));
+      const clipTop = Math.max(0, scroller ? scroller.getBoundingClientRect().top : 0);
+      const upBottom = pop.classList.contains("draft-popover--below") ? rect.top : pop.getBoundingClientRect().bottom;
+      const above = upBottom - clipTop - POPOVER_EDGE_PX;
+      const below = (anchor.ownerDocument.defaultView?.innerHeight ?? 0) - rect.bottom - POPOVER_EDGE_PX;
+      // An anchor with no box (not laid out) has nothing to compare: keep the list above.
+      const openDown = rect.height > 0 && (below >= POPOVER_DOWN_PX || below > above);
+      setDown(openDown);
+      setMaxHeight(Math.max(POPOVER_MIN_PX, Math.floor(openDown ? below : above)));
     }
     measure();
     win.addEventListener("resize", measure);
@@ -151,17 +175,14 @@ export function ModePopover({ modes, modeId, channel, disabled, onSelect, onNewM
         onClick={() => (open ? setOpen(false) : openPopover())}
         onKeyDown={onKeyDown}
       >
-        <span data-testid="draft-mode-icon" aria-hidden="true">
-          <ModeIcon iconKey={current?.icon} channel={channel} size={14} />
-        </span>
-        <span className="draft-mode-chip__name">{current?.name ?? "Mode"}</span>
+        <span className={"draft-mode-chip__name" + (current ? "" : " draft-mode-chip__name--none")}>{current?.name ?? "No mode"}</span>
         <ChevronDown size={12} aria-hidden />
       </button>
 
       {open ? (
         <div
           ref={popoverRef}
-          className="draft-popover draft-popover--up"
+          className={"draft-popover draft-popover--up" + (down ? " draft-popover--below" : "")}
           role="listbox"
           aria-label="Modes"
           style={maxHeight != null ? { maxHeight } : undefined}
@@ -184,8 +205,24 @@ export function ModePopover({ modes, modeId, channel, disabled, onSelect, onNewM
           </div>
           <div className="draft-popover__label">Modes</div>
           <div className="draft-popover__list">
+            <button
+              type="button"
+              className={`draft-popover__item${activeIndex === 1 ? " draft-popover__item--active" : ""}`}
+              role="option"
+              tabIndex={-1}
+              aria-selected={modeId === ""}
+              id={`${uid}-1`}
+              onClick={() => activate({ kind: "no-mode" })}
+              onMouseEnter={() => setActiveIndex(1)}
+            >
+              <span className="draft-popover__text">
+                <span>No mode</span>
+                <span className="draft-popover__sub">Pick harness &amp; model directly</span>
+              </span>
+              {modeId === "" ? <Check size={14} aria-hidden /> : null}
+            </button>
             {modes.map((m, i) => {
-              const idx = i + 1;
+              const idx = i + 2;
               const selected = m.id === modeId;
               return (
                 <button
@@ -205,7 +242,7 @@ export function ModePopover({ modes, modeId, channel, disabled, onSelect, onNewM
                   <span className="draft-popover__text">
                     <span>{m.name}</span>
                     <span className="draft-popover__sub">
-                      {m.cli}
+                      {cliDisplayName(m.cli)}
                       {m.model ? " · " + m.model : ""}
                     </span>
                   </span>

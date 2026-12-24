@@ -27,6 +27,8 @@ export interface UseVcsCommitsOptions {
   id: string;
   scope: FileScope;
   submodule?: string;
+  /** Only commits touching this folder. */
+  dir?: string;
   compareBase?: CompareBase;
   pageLimit?: number;
 }
@@ -49,7 +51,7 @@ export interface UseVcsCommitsResult {
  * Starts one revalidation for a cache key. It fills the module-level store even after the list unmounts, so a
  * warm reopen paints from the cache. A cold entry (no ready rows) starts in `loading`.
  */
-function revalidate(api: ApiInstance, key: string, id: string, scope: FileScope, submodule: string | undefined, compareBase: CompareBase, limit: number, join = false): void {
+function revalidate(api: ApiInstance, key: string, id: string, scope: FileScope, submodule: string | undefined, compareBase: CompareBase, limit: number, join = false, dir?: string): void {
   const store = useVcsCacheStore.getState();
   const cur = store.entries[key];
   const seqNow = cur?.staleSeq ?? 0;
@@ -62,7 +64,7 @@ function revalidate(api: ApiInstance, key: string, id: string, scope: FileScope,
   inflight.set(key, { controller, limit, seqAtStart: seqNow });
   store.beginLoad(key, { cold: cur?.status !== "ready", pageLimit: limit });
   api
-    .listCommits(id, limit + 1, scope, submodule, compareBase)
+    .listCommits(id, limit + 1, scope, submodule, compareBase, ...(dir ? [dir] : []))
     .then((list) => {
       if (controller.signal.aborted) return;
       inflight.delete(key);
@@ -87,8 +89,8 @@ export function resetVcsRevalidation(): void {
  * entry turns stale (`useVcsSync`), and on `refresh()`. The first mount per worktree, and every `refresh()`, also
  * calls `focusWorktree` so the daemon refreshes `origin/<base>` in the background (worktree scope only).
  */
-export function useVcsCommits({ api, id, scope, submodule, compareBase = "base", pageLimit = VCS_PAGE_SIZE }: UseVcsCommitsOptions): UseVcsCommitsResult {
-  const key = vcsListKey(scope, id, submodule, compareBase);
+export function useVcsCommits({ api, id, scope, submodule, dir, compareBase = "base", pageLimit = VCS_PAGE_SIZE }: UseVcsCommitsOptions): UseVcsCommitsResult {
+  const key = dir ? `${vcsListKey(scope, id, submodule, compareBase)}\u0000dir:${dir}` : vcsListKey(scope, id, submodule, compareBase);
   const entry = useVcsCacheStore((s) => s.entries[key]);
   const limit = entry && entry.pageLimit > 0 ? entry.pageLimit : pageLimit;
   const refreshingNow = entry?.refreshing ?? false;
@@ -103,7 +105,7 @@ export function useVcsCommits({ api, id, scope, submodule, compareBase = "base",
       void api.focusWorktree(id).catch(() => undefined);
     }
     const e = useVcsCacheStore.getState().entries[key];
-    revalidate(api, key, id, scope, submodule, compareBase, e && e.pageLimit > 0 ? e.pageLimit : pageLimit, true);
+    revalidate(api, key, id, scope, submodule, compareBase, e && e.pageLimit > 0 ? e.pageLimit : pageLimit, true, dir);
     // The cache fill is intentionally not aborted on unmount: a warm reopen paints from it.
   }, [api, key]);
 
@@ -111,7 +113,7 @@ export function useVcsCommits({ api, id, scope, submodule, compareBase = "base",
   useEffect(() => {
     if (!stale) return;
     const e = useVcsCacheStore.getState().entries[key];
-    revalidate(api, key, id, scope, submodule, compareBase, e && e.pageLimit > 0 ? e.pageLimit : pageLimit, true);
+    revalidate(api, key, id, scope, submodule, compareBase, e && e.pageLimit > 0 ? e.pageLimit : pageLimit, true, dir);
   }, [stale, staleSeq]);
 
   // Spinner delay: visible only after REFRESHING_DELAY_MS of a revalidation.
@@ -131,14 +133,14 @@ export function useVcsCommits({ api, id, scope, submodule, compareBase = "base",
   const refresh = useCallback(() => {
     if (scope === "worktree") void api.focusWorktree(id).catch(() => undefined);
     const e = useVcsCacheStore.getState().entries[key];
-    revalidate(api, key, id, scope, submodule, compareBase, e && e.pageLimit > 0 ? e.pageLimit : pageLimit);
-  }, [api, key, id, scope, submodule, compareBase, pageLimit]);
+    revalidate(api, key, id, scope, submodule, compareBase, e && e.pageLimit > 0 ? e.pageLimit : pageLimit, false, dir);
+  }, [api, key, id, scope, submodule, dir, compareBase, pageLimit]);
 
   const loadMore = useCallback(() => {
     const e = useVcsCacheStore.getState().entries[key];
     const current = e && e.pageLimit > 0 ? e.pageLimit : pageLimit;
-    revalidate(api, key, id, scope, submodule, compareBase, Math.min(current + VCS_PAGE_SIZE, VCS_SERVER_MAX_LIMIT));
-  }, [api, key, id, scope, submodule, compareBase, pageLimit]);
+    revalidate(api, key, id, scope, submodule, compareBase, Math.min(current + VCS_PAGE_SIZE, VCS_SERVER_MAX_LIMIT), false, dir);
+  }, [api, key, id, scope, submodule, dir, compareBase, pageLimit]);
 
   return {
     commits,

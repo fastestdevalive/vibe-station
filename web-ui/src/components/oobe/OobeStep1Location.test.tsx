@@ -11,7 +11,7 @@ describe("OobeStep1Location", () => {
       <OobeStep1Location api={api} defaultProjectsDir="/mock/projects" vstHome="/mock/home/.vibe-station" onConfirmed={onConfirmed} />,
     );
 
-    fireEvent.change(screen.getByLabelText("Default projects directory"), {
+    fireEvent.change(screen.getByLabelText("Default projects folder"), {
       target: { value: "relative/path" },
     });
     fireEvent.click(screen.getByText("Next"));
@@ -29,7 +29,7 @@ describe("OobeStep1Location", () => {
       <OobeStep1Location api={api} defaultProjectsDir="/mock/projects" vstHome="/mock/home/.vibe-station" onConfirmed={onConfirmed} />,
     );
 
-    fireEvent.change(screen.getByLabelText("Default projects directory"), {
+    fireEvent.change(screen.getByLabelText("Default projects folder"), {
       target: { value: "/home/user/projects" },
     });
     fireEvent.click(screen.getByText("Next"));
@@ -48,7 +48,7 @@ describe("OobeStep1Location", () => {
       render(
         <OobeStep1Location api={api} defaultProjectsDir="" vstHome="" onConfirmed={vi.fn()} />,
       );
-      return screen.getByLabelText("Default projects directory") as HTMLInputElement;
+      return screen.getByLabelText("Default projects folder") as HTMLInputElement;
     }
     const ok = async () => ({ base: "/mock/", entries, truncated: false });
 

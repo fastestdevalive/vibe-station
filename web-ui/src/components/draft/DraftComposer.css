@@ -163,6 +163,7 @@
 .draft-composer__caption,
 .draft-composer__summary,
 .draft-composer__rows,
+.draft-agent-row,
 .draft-quote-line {
   --fg-primary: var(--fg-primary-strong);
   --fg-secondary: var(--fg-secondary-strong);
@@ -261,7 +262,7 @@
 /* Fields: one width, height and font size; a neutral focus line in place of
    the browser's blue ring. `outline`, because `ui/Input` sets `border` inline. */
 .draft-composer {
-  --draft-field-w: 260px;
+  --draft-field-w: 360px;
   --draft-label-w: 84px;
 }
 
@@ -531,6 +532,11 @@
 .draft-popover--up {
   bottom: calc(100% + 6px);
   right: 0;
+}
+
+.draft-popover--up.draft-popover--below {
+  bottom: auto;
+  top: calc(100% + 6px);
 }
 
 /* R4F-01: bounded by ModePopover's inline max-height in short panes (W9),
@@ -918,6 +924,10 @@
   .draft-composer--short .draft-composer__body {
     padding-inline: calc(8px + var(--agent-slot-border-w));
   }
+  /* The ✕ is 44px on phones: its band is 8 + 44. */
+  .draft-composer--short .draft-composer__body {
+    padding-top: 52px;
+  }
   .draft-composer .chat-skill-editor__content,
   .draft-composer .chat-skill-editor__placeholder {
     font-size: var(--fs-input);
@@ -1004,4 +1014,314 @@
    cross-fade, discrete swaps only; inherited sizes such as em-sized icons must not differ). */
 .draft-composer .chat-composer__shell {
   font-size: var(--font-size-base);
+}
+
+/* ── Join-space checkbox and subagent hint under the draft box ────────────── */
+.draft-dialog__join {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.draft-dialog__hint {
+  margin: 0;
+  font-size: var(--font-size-sm);
+  color: var(--fg-muted);
+}
+
+/* The "Folder" row's typed path, under its select. */
+.draft-folder {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  /* The control column: never wider than the row less its label. */
+  width: min(var(--draft-field-w), 100% - var(--draft-label-w) - var(--space-3));
+  margin-left: auto;
+}
+
+.draft-folder input {
+  width: 100% !important;
+  font-family: inherit;
+  font-size: var(--font-size-sm) !important;
+}
+
+.draft-folder__list {
+  max-height: 200px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+}
+
+.draft-folder__item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  min-height: 28px;
+  padding: 0 var(--space-2);
+  border: 0;
+  background: transparent;
+  color: var(--fg-primary);
+  font: inherit;
+  font-size: var(--font-size-sm);
+  text-align: left;
+  cursor: pointer;
+}
+
+.draft-folder__item svg {
+  flex: none;
+  color: var(--fg-muted);
+}
+
+.draft-folder__item--up {
+  color: var(--fg-muted);
+}
+
+.draft-folder__item:hover,
+.draft-folder__item[aria-selected="true"] {
+  background: var(--bg-hover);
+}
+
+.draft-folder__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.draft-folder__note {
+  overflow-wrap: anywhere;
+}
+
+.draft-composer .draft-row--folder .draft-row__msg {
+  padding-left: 14px;
+}
+
+/* ── Harness · Model · Mode: one row, the same column as every other field, three equal-height chips. ── */
+.draft-agent-row {
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.draft-agent-row__note {
+  display: block;
+  font-size: var(--font-size-xs);
+  color: var(--fg-secondary);
+}
+
+.draft-agent-row--sourced .draft-row__line {
+  padding-block: var(--space-2);
+}
+
+/* Three quiet words, not three boxes: each as wide as its value, a surface only under the pointer. */
+.draft-agent-row__chips {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-1);
+  /* The last value, not its hover surface, lines up with the row's edge. */
+  margin-right: calc(-1 * var(--space-2));
+}
+
+.draft-chip-select {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+.draft-chip-select--harness {
+  flex: none;
+}
+
+/* The real control, unseen over its value: native list and keyboard, no width of its own. */
+.draft-chip-select select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  font-size: var(--font-size-sm);
+  cursor: pointer;
+}
+
+.draft-chip-select__shown,
+.draft-agent-row .draft-mode-chip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  height: var(--h-md);
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--fg-primary);
+  font-family: inherit;
+  font-size: var(--font-size-sm);
+  white-space: nowrap;
+}
+
+.draft-chip-select__shown > svg,
+.draft-chip-select__shown > .mode-icon,
+.draft-agent-row .draft-mode-chip > svg {
+  flex: none;
+}
+
+.draft-chip-select__shown > svg:last-child,
+.draft-agent-row .draft-mode-chip > svg {
+  color: var(--fg-muted);
+}
+
+.draft-chip-select__text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.draft-chip-select__text--default,
+.draft-agent-row .draft-mode-chip__name--none {
+  color: var(--fg-secondary);
+}
+
+.draft-chip-select__shown > .draft-chip-select__warn {
+  color: var(--fg-warning);
+}
+
+.draft-chip-select:hover > select:not(:disabled) {
+  cursor: pointer;
+}
+
+.draft-chip-select:hover:not(:has(select:disabled)) .draft-chip-select__shown,
+.draft-agent-row .draft-mode-chip:hover:not(:disabled),
+.draft-agent-row .draft-mode-chip[aria-expanded="true"] {
+  background: var(--bg-hover);
+}
+
+.draft-chip-select:has(select:disabled) .draft-chip-select__shown,
+.draft-agent-row .draft-mode-chip:disabled {
+  opacity: 0.55;
+}
+
+.draft-chip-select select:disabled {
+  cursor: default;
+}
+
+.draft-chip-select:has(select:focus-visible) .draft-chip-select__shown {
+  outline: var(--border-width-2) solid var(--chat-accent);
+  outline-offset: -1px;
+}
+
+.draft-agent-row__fallback {
+  padding: 0 14px var(--space-2);
+  margin-top: calc(-1 * var(--space-1));
+  font-size: var(--font-size-xs);
+  color: var(--fg-muted);
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.draft-agent-row__reset {
+  margin-left: var(--space-1);
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--fg-primary);
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.draft-agent-row .draft-popover-anchor {
+  position: relative;
+  display: flex;
+  min-width: 0;
+}
+
+/* A narrow box: the label goes (the chips say what they are) and the three share the whole row. */
+@container draft-box (max-width: 440px) {
+  .draft-composer .draft-agent-row .draft-row__label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+  }
+  .draft-agent-row .draft-row__line {
+    gap: 0;
+    padding-block: var(--space-2);
+  }
+  /* Unless it says where the values came from: then only "Agent" goes and the note sits above the chips. */
+  .draft-composer .draft-agent-row--sourced .draft-row__label {
+    position: static;
+    width: 100%;
+    height: auto;
+    clip: auto;
+    font-size: 0;
+  }
+  .draft-agent-row--sourced .draft-row__line {
+    flex-wrap: wrap;
+  }
+  .draft-agent-row__chips {
+    width: 100%;
+    flex: 1 1 100%;
+    gap: 0;
+    justify-content: space-between;
+    margin-inline: calc(-1 * var(--space-2));
+  }
+  .draft-agent-row__fallback {
+    text-align: left;
+  }
+  /* The mode list spans the row, so it stays inside the box. */
+  .draft-composer .draft-agent-row .draft-popover-anchor {
+    position: static;
+    flex: 0 1 auto;
+    /* A long model name gives way before the mode does. */
+    min-width: 88px;
+    justify-content: flex-end;
+  }
+  .draft-agent-row .draft-popover {
+    left: var(--space-2);
+    right: var(--space-2);
+    width: auto;
+    min-width: 0;
+    max-width: none;
+  }
+}
+
+/* The row's chips keep their names on phones (the toolbar's icon-only rule is for the toolbar). */
+@media (max-width: 640px) {
+  .draft-agent-row .draft-mode-chip__name {
+    display: inline;
+  }
+  /* 16px on the native selects: iOS zooms into a smaller one. What is drawn stays the row's own size. */
+  .draft-chip-select select {
+    font-size: var(--fs-input);
+  }
+  .draft-chip-select__shown,
+  .draft-agent-row .draft-mode-chip,
+  .draft-agent-row .model-load-error {
+    height: var(--h-touch);
+  }
+  .draft-agent-row .draft-row__line {
+    padding-block: 0;
+  }
+  .draft-agent-row--sourced .draft-row__line {
+    padding-top: var(--space-2);
+  }
+  .draft-agent-row__reset {
+    padding-block: var(--space-3);
+    margin-block: calc(-1 * var(--space-3));
+  }
+  .draft-composer .draft-folder input {
+    font-size: var(--fs-input) !important;
+  }
+
+  .draft-folder__item {
+    min-height: var(--h-touch);
+  }
 }

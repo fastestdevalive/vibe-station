@@ -14,11 +14,10 @@ interface SkillPopoverProps {
 }
 
 /** `/`-triggered filtered skill popover, mounted above the composer textarea.
- *  Follows `NewAgentDialog.tsx`'s combobox prior art (`onMouseDown` +
- *  `preventDefault` so a click never blurs the textarea first) with two
- *  fixes over it: a pointer-moved guard before hover changes the active
- *  option (a scrollIntoView-triggered `mouseenter` at the same coordinates
- *  must not fight keyboard nav), and `scrollIntoView` on arrow nav.
+ *  Uses `onMouseDown` + `preventDefault` so a click never blurs the textarea
+ *  first, with a pointer-moved guard before hover changes the active option (a
+ *  scrollIntoView-triggered `mouseenter` at the same coordinates must not
+ *  fight keyboard nav), and `scrollIntoView` on arrow nav.
  *
  *  Group headers are inserted only where the group changes, so a flat catalog
  *  renders one header and a grouped one renders "Vibe Station", "Skills",

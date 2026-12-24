@@ -1,6 +1,6 @@
 import { createElement, useState } from "react";
 import { act, render, waitFor } from "@testing-library/react";
-import { MemoryRouter, Route, Routes, useNavigate } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Session, Worktree } from "@/api/types";
 import { useWorkspaceStore } from "@/hooks/useStore";
@@ -35,6 +35,7 @@ const mockWorktree = (id = W1): Worktree => ({
 });
 
 const navigateRef: { current: ((p: string) => void) | null } = { current: null };
+const locationRef: { current: { pathname: string; search: string } | null } = { current: null };
 const setSessionsRef: {
   current: ((sessions: Session[]) => void) | null;
 } = { current: null };
@@ -44,6 +45,7 @@ const setSessionsRef: {
 function StatefulHarness({ initialSessions }: { initialSessions: Session[] }) {
   const [sessions, setSessions] = useState(initialSessions);
   navigateRef.current = useNavigate();
+  locationRef.current = useLocation();
   setSessionsRef.current = setSessions;
   useWorkspaceUrlSync(true, [mockWorktree()], sessions);
   return null;
@@ -272,6 +274,59 @@ describe("useWorkspaceUrlSync", () => {
         // StatefulHarness / MemoryRouter URL update check via navigateRef or activeSessionId
         expect(useWorkspaceStore.getState().activeSessionId).toBe("sess-prev");
       });
+    });
+
+    it("builds ?dir= from sessionDir when switching to a folder agent and clears it for a root agent", async () => {
+      const sessions = [
+        mockSession("sess-root", false, { type: "agent", dir: "" }),
+        mockSession("sess-sub", false, { type: "agent", dir: "wtsub" }),
+      ];
+
+      renderAt(`/worktree/${W1}/sess-root`, sessions);
+
+      await waitFor(() => {
+        expect(useWorkspaceStore.getState().activeSessionId).toBe("sess-root");
+      });
+      expect(locationRef.current?.search).toBe("");
+
+      act(() => useWorkspaceStore.getState().setActiveSession("sess-sub"));
+      await waitFor(() => {
+        expect(locationRef.current?.pathname).toBe(`/worktree/${W1}/sess-sub`);
+        expect(locationRef.current?.search).toBe("?dir=wtsub");
+      });
+
+      act(() => useWorkspaceStore.getState().setActiveSession("sess-root"));
+      await waitFor(() => {
+        expect(locationRef.current?.pathname).toBe(`/worktree/${W1}/sess-root`);
+        expect(locationRef.current?.search).toBe("");
+      });
+    });
+
+    it("V2 — deep-linking to a folder agent without ?dir= appends ?dir= once, and ?dir= on the worktree root is preserved", async () => {
+      const sessions = [
+        mockSession("sess-main", true, { type: "agent", dir: "" }),
+        mockSession("sess-sub", false, { type: "agent", dir: "wtsub" }),
+      ];
+
+      const r1 = renderAt(`/worktree/${W1}/sess-sub`, sessions);
+
+      await waitFor(() => {
+        expect(locationRef.current?.pathname).toBe(`/worktree/${W1}/sess-sub`);
+        expect(locationRef.current?.search).toBe("?dir=wtsub");
+      });
+      r1.unmount();
+      act(() => {
+        useWorkspaceStore.setState({ activeWorktreeId: null, activeSessionId: null, lastSessionByWorktree: {} });
+      });
+
+      // Re-render at /worktree/:wt?dir=wtsub (folder view before any folder agent is active):
+      // must not strip ?dir=wtsub even though the active main session is at root.
+      renderAt(`/worktree/${W1}?dir=wtsub`, sessions);
+      await waitFor(() => {
+        expect(useWorkspaceStore.getState().activeSessionId).toBe("sess-main");
+      });
+      expect(locationRef.current?.pathname).toBe(`/worktree/${W1}`);
+      expect(locationRef.current?.search).toBe("?dir=wtsub");
     });
   });
 });

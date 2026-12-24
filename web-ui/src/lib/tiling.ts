@@ -30,10 +30,14 @@ export interface LeafNode {
 
 export type LayoutNode = SplitNode | LeafNode;
 
-let idSeq = 0;
+/** `n` random base36 characters. */
+export function randomToken(n = 8): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(n)), (b) => (b % 36).toString(36)).join("");
+}
+
+/** Random, not a counter: trees are shared between clients, so two of them must not both create `leaf-1`. */
 function nextId(prefix: string): string {
-  idSeq += 1;
-  return `${prefix}-${idSeq}`;
+  return `${prefix}-${randomToken()}`;
 }
 
 export type Side = "left" | "right" | "top" | "bottom";
@@ -48,7 +52,7 @@ function normalize(sizes: number[]): number[] {
   return sizes.map((s) => s / sum);
 }
 
-function findParent(
+export function findParent(
   root: LayoutNode,
   targetId: string,
 ): { parent: SplitNode; index: number } | null {
@@ -63,7 +67,7 @@ function findParent(
   return null;
 }
 
-function findNode(root: LayoutNode | null, id: string): LayoutNode | null {
+export function findNode(root: LayoutNode | null, id: string): LayoutNode | null {
   if (!root) return null;
   if (root.id === id) return root;
   if (root.type === "leaf") return null;
@@ -84,7 +88,7 @@ function clone<T>(node: T): T {
  * split if the axis matches, otherwise wrap `root` in a fresh 2-child split.
  * `root` must already be a clone — this mutates it.
  */
-function appendAtRoot(root: LayoutNode, newLeaf: LeafNode, side: Side): LayoutNode {
+function appendAtRoot(root: LayoutNode, newLeaf: LeafNode, side: Side, splitId?: string): LayoutNode {
   const axis = axisForSide(side);
   const before = side === "left" || side === "top";
   if (root.type === "split" && root.axis === axis) {
@@ -97,7 +101,7 @@ function appendAtRoot(root: LayoutNode, newLeaf: LeafNode, side: Side): LayoutNo
     return root;
   }
   return {
-    id: nextId("split"),
+    id: splitId ?? nextId("split"),
     type: "split",
     axis,
     children: before ? [newLeaf, root] : [root, newLeaf],
@@ -110,18 +114,22 @@ function appendAtRoot(root: LayoutNode, newLeaf: LeafNode, side: Side): LayoutNo
  * parent already splits along the matching axis, the new leaf joins as a
  * sibling (halving the target's size). Otherwise the target leaf is
  * replaced in-place by a new 2-child split container.
+ *
+ * `ids` fixes the ids of the created nodes, for an edit that is replayed and
+ * must give the same tree each time (`lib/baseLayout.ts`).
  */
 export function insertPane(
   root: LayoutNode | null,
   targetLeafId: string | null,
   side: Side,
   newTileId: string,
+  ids?: { leaf: string; split: string },
 ): LayoutNode {
-  const newLeaf: LeafNode = { id: nextId("leaf"), type: "leaf", tileId: newTileId };
+  const newLeaf: LeafNode = { id: ids?.leaf ?? nextId("leaf"), type: "leaf", tileId: newTileId };
   if (!root) return newLeaf;
   // A missing/unknown target must NOT discard the existing tree (that silently
   // dropped every other tile). Degrade to appending at the root instead.
-  if (!targetLeafId) return appendAtRoot(clone(root), newLeaf, side);
+  if (!targetLeafId) return appendAtRoot(clone(root), newLeaf, side, ids?.split);
 
   const next = clone(root);
   const axis = axisForSide(side);
@@ -141,9 +149,9 @@ export function insertPane(
   const target = findNode(next, targetLeafId);
   // Target vanished (stale leaf id from a concurrent removal): still insert
   // the new leaf, at the root, rather than dropping it on the floor.
-  if (!target) return appendAtRoot(next, newLeaf, side);
+  if (!target) return appendAtRoot(next, newLeaf, side, ids?.split);
   const replacement: SplitNode = {
-    id: nextId("split"),
+    id: ids?.split ?? nextId("split"),
     type: "split",
     axis,
     children: before ? [newLeaf, clone(target)] : [clone(target), newLeaf],
@@ -326,4 +334,13 @@ export function findLeafId(root: LayoutNode | null, tileId: string): string | nu
     if (found) return found;
   }
   return null;
+}
+
+/** Give every child of one split the same share. No-op when `splitId` is not a split in the tree. */
+export function evenSizes(root: LayoutNode | null, splitId: string): LayoutNode | null {
+  if (!root) return null;
+  const next = clone(root);
+  const node = findNode(next, splitId);
+  if (node?.type === "split") node.sizes = node.children.map(() => 1 / node.children.length);
+  return next;
 }

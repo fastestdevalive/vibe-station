@@ -53,139 +53,187 @@
   position: relative;
 }
 
-/* Terminal agent header — an absolute overlay row at the top of the terminal
-   hosting the attachment upload & SubagentRow chips (left) and the font/channel
-   controls (right). 50% background transparency + blur keeps the terminal output
-   visible in the background while taking zero vertical space. */
-.agent-pane-header {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  z-index: 10;
+/* ── Agent bar (`components/agent/AgentBar.tsx`): one row, `‹ parent / name … subagents, controls, ⋮`. */
+.agent-bar {
   display: flex;
+  flex: none;
   align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-  padding: var(--space-1) var(--space-2);
-  background: color-mix(in srgb, var(--bg-primary) 50%, transparent);
-  border-bottom: var(--border-width) solid color-mix(in srgb, var(--border-subtle) 50%, transparent);
-  pointer-events: none;
-  container-type: inline-size;
-}
-.agent-pane-header > * {
-  pointer-events: auto;
-}
-/* Terminal overlay stack: the header and the scheduled strip share ONE absolute
-   container so the strip flows directly under the (content-height) header with
-   no measuring. The stack ignores pointer events; only the header's controls,
-   the strip rows and the error line take them, so the terminal stays clickable. */
-.agent-pane-overlay-stack {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  z-index: 10;
-  display: flex;
-  flex-direction: column;
-  pointer-events: none;
-}
-.agent-pane-overlay-stack > * {
-  pointer-events: auto;
-}
-.agent-pane-overlay-stack > .agent-pane-header {
-  position: static;
-  pointer-events: none;
-}
-.agent-pane-header__left {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  flex: 1;
-  min-width: 0;
-}
-.agent-pane-header__subagents {
-  flex: 1;
-  min-width: 0;
-  position: relative;
-}
-/* The Parent/Subagents row is a card in the header; its open list floats below it (never grows the
-   header, never lets terminal text show through). */
-.agent-pane-header__subagents .chat-dock-row {
-  background: var(--bg-card);
-  overflow: visible;
-}
-.agent-pane-header__subagents .chat-dock-row__list[data-flip="up"] {
-  top: auto;
-  bottom: calc(100% + var(--space-1));
-}
-.agent-pane-header__subagents .chat-dock-row__list {
-  position: absolute;
-  top: calc(100% + var(--space-1));
-  left: 0;
-  right: 0;
-  z-index: 30;
-  background: var(--bg-card);
-  border: var(--border-width) solid var(--border-default);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-md, 0 4px 16px rgba(0, 0, 0, 0.3));
-}
-/* The SubagentRow already carries its own padding + top border for the chat
-   footer; in the header that would double up the chrome, so neutralize it. */
-.agent-pane-header__subagents .chat-subagent-row {
-  padding: 0;
-  border: var(--border-width) solid var(--border-default);
-  background: var(--bg-card);
-}
-.agent-pane-header__controls {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  flex-shrink: 0;
-}
-/* Board 6: 24x24 icon buttons on desktop; on phones 36x36 inside a 44px header (44px tap area). */
-.agent-pane-header__controls > button {
+  gap: 6px;
+  height: 34px;
   box-sizing: border-box;
-  width: 24px;
-  height: 24px;
+  padding: 0 6px 0 12px;
   min-width: 0;
-  min-height: 0;
-  padding: 0;
+  white-space: nowrap;
+  font-family: var(--font-sans);
+  font-size: var(--font-size-sm);
+  color: var(--fg-muted);
+  container: agent-bar / inline-size;
+}
+.agent-bar__me {
   display: inline-flex;
   align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  color: var(--fg-primary);
+  font-weight: 500;
+}
+.agent-bar__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.agent-bar__grow {
+  flex: 1;
+}
+.agent-bar__ib,
+.agent-bar .terminal-attachment-upload__btn {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
   justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--fg-secondary);
+  cursor: pointer;
 }
-@media (max-width: 768px) {
-  .agent-pane-header {
-    min-height: 44px;
-    box-sizing: border-box;
-    padding-block: 0; /* the 44px card head is the tap row; no extra padding around it */
-  }
-  .agent-pane-header__controls > button {
-    width: 36px;
-    height: 36px;
-  }
-  /* Count form of the Subagents card: icon + count only (board DockPhone). */
-  .agent-pane-header__subagents .chat-dock-row__head:has(.chat-dock-row__plus[data-form="count"]) > .chat-dock-row__title {
-    display: none;
-  }
+.agent-bar__ib:hover,
+.agent-bar__ib[aria-expanded="true"],
+.agent-bar .terminal-attachment-upload__btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--fg-primary);
 }
-/* The attachment upload button and channel-toggle-button absolute positioning
-   is neutralized when hosted inside this unified top overlay. */
-.agent-pane-header .terminal-attachment-upload {
+.agent-bar .terminal-attachment-upload {
   position: static;
-  top: auto;
-  left: auto;
-  z-index: auto;
   flex-direction: row;
   align-items: center;
   max-width: none;
 }
-.agent-pane-header .channel-toggle-button {
-  position: static;
-  top: auto;
-  right: auto;
-  z-index: auto;
+.agent-bar .reset-pending-bar {
+  flex: none;
+  align-self: center;
+  height: 24px;
+  border-radius: 999px;
+  cursor: pointer;
+  font: inherit;
+}
+@media (max-width: 768px) {
+  .agent-bar {
+    height: 44px;
+  }
+  .agent-bar__ib,
+  .agent-bar .terminal-attachment-upload__btn,
+  .agent-bar .schedule-button {
+    width: 36px;
+    height: 36px;
+  }
+}
+
+/* Rich Chat: no divider; the transcript fades out under the bar (the mask on `.chat-pane__body`). */
+.chat-pane__bar {
+  position: relative;
+  z-index: 2;
+}
+/* Find takes the bar's place (find.css): same row, same height. */
+.chat-pane__bar[data-find] {
+  visibility: hidden;
+}
+
+/* Terminal agent: bar and strips are in flow above the TUI (JSX order stays after TerminalPane), in the
+   terminal's own background colour with no line. */
+.agent-pane-top {
+  order: -1;
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  min-width: 0;
+  background: var(--term-bg, var(--bg-primary));
+}
+.agent-pane-slot__terminal > .terminal-pane-root {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+
+/* Centred agent column: the TUI host is centred at `--chat-col-w` with `--chat-gutter-left`/`--chat-gutter-right`
+   side gutters (shared with Rich Chat in tokens.css); `.terminal-wrap` paints the gutters. Strips and the ended banner line up with it. */
+.terminal-host.terminal-host--capped {
+  align-self: center;
+  width: min(var(--chat-col-w), calc(100% - var(--chat-gutter-left) - var(--chat-gutter-right)));
+}
+/* Phones are far narrower than any cap: no margin to give away. */
+@media (max-width: 640px) {
+  .terminal-host.terminal-host--capped {
+    width: 100%;
+  }
+}
+.agent-pane-slot .tcol,
+.agent-pane-top > .perm-term-strip,
+.agent-pane-top > .account-banner,
+.agent-pane-top > .account-banner__error-wrap,
+.agent-pane-top > .sched-strip,
+.agent-pane-top > .sched-strip-error {
+  align-self: center;
+  box-sizing: border-box;
+  width: min(var(--chat-col-w), calc(100% - var(--chat-gutter-left) - var(--chat-gutter-right)));
+}
+.perm-term-waiting {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) 0;
+  font-size: var(--font-size-sm);
+}
+.perm-term-waiting__mark {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--status-waiting);
+  color: var(--bg-primary);
+  font-weight: 700;
+  font-size: var(--font-size-xs);
+}
+
+/* Ended strip: exited / done / resume failed. In Rich Chat it sits above the composer. */
+.session-end {
+  display: flex;
+  flex-wrap: wrap;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: var(--border-width) solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  color: var(--fg-secondary);
+  font-family: var(--font-sans);
+  font-size: var(--font-size-sm);
+}
+.session-end__msg {
+  flex: 1;
+  min-width: 0;
+}
+.session-end--error {
+  color: var(--fg-danger);
+}
+.agent-pane-slot__terminal .session-end {
+  margin-block: var(--space-1);
+}
+.chat-composer--archived {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+}
+.terminal-ctx-menu {
+  min-width: 180px;
 }
 
 /* ── Channel toggle (BOTH directions — item 4, Decision 6): one shared
@@ -255,82 +303,6 @@
   }
 }
 
-/* Chat pane top-right overlay — font buttons + ⇄ Terminal toggle. Same visual
-   treatment as the terminal-font-overlay but anchored to .chat-pane instead. */
-.chat-font-overlay {
-  position: absolute;
-  top: var(--space-2);
-  right: var(--space-2);
-  z-index: 10;
-  display: flex;
-  align-items: center;
-  gap: 2px;
-}
-@media (max-width: 640px) {
-  .chat-font-overlay .terminal-font-overlay__btn {
-    width: 40px;
-    height: 40px;
-  }
-}
-
-/* Font size + channel toggle overlay — groups −/+ buttons with the ⇄ toggle
-   in the top-right corner of the terminal pane. The channel-toggle-button's
-   own absolute positioning is neutralized here; the wrapper owns it instead. */
-.terminal-font-overlay {
-  position: absolute;
-  top: var(--space-2);
-  right: var(--space-2);
-  z-index: 10;
-  display: flex;
-  align-items: center;
-  gap: 2px;
-}
-.terminal-font-overlay__btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  background: var(--bg-elevated);
-  border: var(--border-width) solid var(--border-default);
-  border-radius: var(--radius-sm);
-  color: var(--fg-secondary);
-  cursor: pointer;
-  opacity: 0.85;
-}
-.terminal-font-overlay__btn:hover:not(:disabled) {
-  color: var(--fg-primary);
-  border-color: var(--fg-secondary);
-  opacity: 1;
-}
-.terminal-font-overlay__btn:disabled {
-  opacity: 0.4;
-  cursor: default;
-}
-
-/* Exited terminal: the toggle drops out of the top-right overlay and sits in
-   normal flow just below the "Session exited / Resume" banner. Neutralize the
-   wrapper's absolute positioning so it lays out inline (right-aligned). */
-.terminal-exited-toggle {
-  flex-shrink: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  padding: var(--space-2);
-}
-.terminal-exited-toggle .terminal-font-overlay {
-  position: static;
-  top: auto;
-  right: auto;
-}
-.terminal-exited-toggle .terminal-font-overlay {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 2px;
-}
-
 /* ── Terminal-mode file upload (item 3) — separate control from the channel
    toggle above (Decision 6); own corner so the two overlays never collide. */
 .terminal-attachment-upload {
@@ -381,15 +353,11 @@
 .chat-pane {
   /* Centred reading column layout tokens (consumed by dock.css and the column rules below). */
   /* ONE visible column for transcript, dock, banners and composer; never a function of the font size.
-     `--chat-col-w` is the only width token. Every consumer (message list, footer stack) takes its left
-     edge from `--chat-col-l` and its right edge from `--chat-col-pad-r`, both computed from the PANE width
-     (`cqw`) so a scrollbar in the transcript never shifts them. */
-  --chat-col-w: 744px;
+     `--chat-col-w` and `--chat-gutter-left`/`--chat-gutter-right` live in tokens.css so Rich Chat and
+     terminal agents share one source. Every consumer (message list, footer stack) takes its left edge from
+     `--chat-col-l` and its right edge from `--chat-col-pad-r`, both computed from the PANE width (`cqw`)
+     so a scrollbar in the transcript never shifts them. */
   --chat-msg-inset: 12px;
-  /* Equal 16px side gutters. The turn chain (beads) is an overlay at the pane's left edge and reserves no
-     space: it never pushes the transcript. */
-  --chat-gutter-left: 16px;
-  --chat-gutter-right: 16px;
   --chat-col-l: max(var(--chat-gutter-left), calc((100cqw - var(--chat-col-w)) / 2));
   --chat-col-vis: min(var(--chat-col-w), calc(100cqw - var(--chat-gutter-left) - var(--chat-gutter-right)));
   /* `100%` here resolves against the containing block of the element that uses it (its own parent's width). */
@@ -440,15 +408,6 @@
      `@container (max-width: 420px)` rules resolve the same. */
   container-type: size;
 }
-/* Phones: reserve the top-right find/overlay buttons' own room (8px + 40px) so a short transcript beside a tall
-   footer (dock + composer) never lets them sit over the dock's count. */
-@media (max-width: 640px) {
-  /* ...the transcript starts below the pair so the first (right-aligned) bubble / table caption is never under it. */
-  .chat-pane__body .chat-message-list {
-    padding-top: calc(var(--space-2) + 40px + var(--space-2));
-  }
-}
-
 .chat-pane__body {
   flex: 1;
   min-height: 0;
@@ -457,6 +416,17 @@
   /* Chrome's native scroll anchoring would double up with the manual prepend /
      resize corrections the chat applies — disable it. */
   overflow-anchor: none;
+  /* The text itself fades at the top edge, so nothing is painted over a wallpaper. The second layer keeps the
+     6px scrollbar solid. The fade stays within the list's 16px top padding. */
+  --chat-fade-h: var(--space-3);
+  -webkit-mask-image: linear-gradient(transparent, black var(--chat-fade-h)), linear-gradient(black, black);
+  mask-image: linear-gradient(transparent, black var(--chat-fade-h)), linear-gradient(black, black);
+  -webkit-mask-size: calc(100% - 6px) 100%, 6px 100%;
+  mask-size: calc(100% - 6px) 100%, 6px 100%;
+  -webkit-mask-position: left top, right top;
+  mask-position: left top, right top;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
 }
 
 /* The message viewport is focusable (`tabIndex={-1}`) so a click into the
@@ -1696,178 +1666,6 @@
   display: block;
 }
 
-/* ── Subagent row (parent link + live children, above the composer) ────────── */
-
-/* Header variant only (AgentPaneSlot); the dock variant is a `.chat-dock-row`. */
-.chat-subagent-row:not(.chat-dock-row) {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-2) var(--space-3);
-  border-top: var(--border-width) solid var(--border-subtle);
-}
-.chat-pane__footer > .chat-subagent-row:not(.chat-dock-row):first-child {
-  border-top: none;
-}
-.chat-subagent-row__item {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  padding: var(--space-1) var(--space-2);
-  border-radius: var(--radius-sm);
-  border: var(--border-width) solid var(--border-subtle);
-  background: var(--bg-elevated);
-  color: var(--fg-secondary);
-  font-size: var(--fs-body-sans);
-  cursor: pointer;
-  /* The token value is 18rem on desktop and ~8rem on mobile (see tokens.css
-     @media (max-width: 640px) so chips narrow alongside the tabs. */
-  max-width: var(--agent-surface-max-width);
-}
-.chat-subagent-row__item:not([data-variant]):hover:not(:disabled):not(.chat-subagent-row__item--disabled) {
-  color: var(--fg-primary);
-  background: var(--bg-card);
-}
-.chat-subagent-row__item:disabled,
-.chat-subagent-row__item--disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-.chat-subagent-row__item--parent {
-  border-style: dashed;
-}
-.chat-subagent-row__item--archived {
-  opacity: 0.6;
-}
-.chat-subagent-row__arrow {
-  color: var(--fg-muted);
-}
-.chat-subagent-row__label {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 16rem;
-  min-width: 0;
-  /* The delink button is absolutely positioned at the chip's right edge and
-     only appears on hover. Reserve its width so the ellipsis renders to its
-     left instead of being covered by the button (which made a long name clip
-     with no "…" when hovering the parent chip). */
-  padding-right: 1.75rem;
-}
-/* A child chip plus its optional "N working below" badge. The badge is a
-   sibling button (never nested in the role=button chip) and never a status
-   dot: the child's own dot keeps the child's own lifecycle. */
-.chat-subagent-row__group {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  min-width: 0;
-  max-width: 100%;
-}
-.chat-subagent-row__below {
-  flex: 0 0 auto;
-  padding: 1px var(--space-2);
-  border-radius: var(--radius-sm);
-  border: var(--border-width) solid var(--border-subtle);
-  background: transparent;
-  color: var(--fg-secondary);
-  font-size: var(--font-size-xs);
-  white-space: nowrap;
-  cursor: pointer;
-}
-.chat-subagent-row__below:hover {
-  color: var(--fg-primary);
-  background: var(--bg-card);
-}
-/* Touch: a taller, wider button is the hit area (no pseudo-element). */
-@media (pointer: coarse) {
-  .chat-subagent-row__below {
-    min-height: 28px;
-    padding: var(--space-1) var(--space-3);
-  }
-}
-.chat-subagent-row__more {
-  font-size: var(--fs-body-sans);
-  color: var(--fg-muted);
-}
-
-/* Names what the chips after it are, so the row isn't a bare cluster of
-   session names with no indication of what relationship they represent. */
-.chat-subagent-row__caption {
-  font-size: var(--fs-body-sans);
-  color: var(--fg-muted);
-  flex: 0 0 auto;
-}
-.chat-subagent-row__item {
-  position: relative;
-}
-.chat-subagent-row__delink {
-  opacity: 0;
-  position: absolute;
-  right: var(--space-1);
-  top: 50%;
-  transform: translateY(-50%);
-  transition: opacity 0.1s;
-  padding: 2px 4px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--fg-muted);
-  background: var(--bg-elevated);
-  border: var(--border-width) solid var(--border-subtle);
-  border-radius: var(--radius-sm);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
-  cursor: pointer;
-  z-index: 2;
-}
-.chat-subagent-row__item:hover .chat-subagent-row__delink,
-.chat-subagent-row__item:focus-within .chat-subagent-row__delink {
-  opacity: 1;
-}
-.chat-subagent-row__delink:hover {
-  color: var(--fg-primary);
-  background: var(--bg-card);
-  border-color: var(--border-default);
-}
-.chat-subagent-row__confirm-popup {
-  /* `position: fixed` + `top`/`left` are set inline by DetachConfirmPopup
-     (SubagentRow.tsx) — portaled to document.body, see that component's
-     comment for why. z-index still matters at body level, to stack above
-     other in-app positioned elements (e.g. `.chat-skill-popover` at 60). */
-  z-index: 70;
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-1) var(--space-2);
-  background: var(--bg-elevated);
-  border: var(--border-width) solid var(--border-default);
-  border-radius: var(--radius-sm);
-  box-shadow: var(--shadow-md);
-  white-space: nowrap;
-  cursor: default;
-  color: var(--fg-primary);
-  font-size: var(--font-size-xs);
-}
-.chat-subagent-row__confirm-label {
-  font-weight: 500;
-  color: var(--fg-primary);
-}
-.chat-subagent-row__confirm-btn,
-.chat-subagent-row__cancel-btn {
-  font-size: var(--font-size-xs);
-  padding: 1px var(--space-2);
-  border-radius: var(--radius-sm);
-  border: var(--border-width) solid var(--border-subtle);
-  background: var(--bg-card);
-  color: var(--fg-secondary);
-  cursor: pointer;
-  line-height: 1.4;
-}
-.chat-subagent-row__confirm-btn {
-  color: var(--fg-danger, #ef4444);
-  border-color: color-mix(in srgb, var(--fg-danger, #ef4444) 40%, transparent);
-}
 .chat-subagent-row__confirm-btn:hover {
   color: var(--fg-danger, #ef4444);
   background: color-mix(in srgb, var(--fg-danger, #ef4444) 15%, transparent);

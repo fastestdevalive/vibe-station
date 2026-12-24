@@ -3,7 +3,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import type { ApiInstance } from "@/api";
 import { createMockApi } from "@/api/mock";
-import type { Session } from "@/api/types";
+import type { AccountSummary, Session } from "@/api/types";
 import { __resetForDemo, useModesStore } from "@/store/modesStore";
 import { useWorkspaceStore } from "@/hooks/useStore";
 
@@ -155,15 +155,49 @@ describe("AgentPaneSlot remount invariant (4.T5 / Decision 14)", () => {
     useModesStore.setState({ modes: new Map() });
   });
 
-  it("renders the SubagentRow header for a terminal agent session", () => {
+  it.each<[string, Pick<AccountSummary, "auth" | "limited">, RegExp]>([
+    ["signed out", { auth: "signed_out", limited: null }, /Work is signed out/],
+    [
+      "limited",
+      { auth: "signed_in", limited: { windowId: "five_hour", resetsAt: null, source: "poller" } },
+      /Work reached its five hour limit\./,
+    ],
+  ])("shows one strip under the bar for a Terminal session whose account is %s", async (_name, state, text) => {
+    const { useServerStore } = await import("@/hooks/useServerStore");
+    useServerStore.setState({
+      accounts: [
+        {
+          id: "acc_work",
+          cli: "claude",
+          label: null,
+          displayName: "Work",
+          email: null,
+          plan: null,
+          method: "sign_in",
+          isDefault: true,
+          createdAt: null,
+          ...state,
+        },
+      ],
+      accountsLoaded: true,
+    });
+    useModesStore.setState({ modes: new Map([["mode-1", { id: "mode-1", cli: "claude" } as never]]) });
+    const { container } = render(
+      <AgentPaneSlot api={api} sessionId="tty1" session={{ ...session("tty1", "tmux"), accountId: "acc_work" }} />,
+    );
+    const banner = container.querySelector(".agent-pane-top > .agent-bar + .account-banner");
+    expect(banner?.textContent?.replace(/\s+/g, " ")).toMatch(text);
+    expect(container.querySelectorAll(".account-banner")).toHaveLength(1);
+    useServerStore.setState({ accounts: [], accountsLoaded: false });
+    useModesStore.setState({ modes: new Map() });
+  });
+
+  it("renders the agent bar for a terminal agent session", () => {
     const { container } = render(
       <AgentPaneSlot api={api} sessionId="tty1" session={session("tty1", "tmux")} />,
     );
-    const header = container.querySelector(".agent-pane-header");
-    expect(header).not.toBeNull();
-    // The SubagentRow (chips) slot is left-aligned; it lives in the header for
-    // terminal agents.
-    expect(header?.querySelector(".agent-pane-header__subagents")).not.toBeNull();
+    const bar = container.querySelector(".agent-pane-top .agent-bar");
+    expect(bar).not.toBeNull();
   });
 
   it("puts Chat options immediately right of the Schedule button in the terminal header", async () => {
@@ -171,16 +205,16 @@ describe("AgentPaneSlot remount invariant (4.T5 / Decision 14)", () => {
     const { container } = render(
       <AgentPaneSlot api={api} sessionId="tty1" session={session("tty1", "tmux")} />,
     );
-    const header = container.querySelector(".agent-pane-header") as HTMLElement;
+    const header = container.querySelector(".agent-bar") as HTMLElement;
     const schedule = await within(header).findByRole("button", { name: /^Schedule message/ });
     expect(schedule.nextElementSibling).toBe(within(header).getByRole("button", { name: "Chat options" }));
   });
 
-  it("does not render the SubagentRow header for a JSON (Rich Chat) session", () => {
+  it("does not render a terminal bar for a JSON (Rich Chat) session", () => {
     const { container } = render(
       <AgentPaneSlot api={api} sessionId="js1" session={session("js1", "json")} />,
     );
-    expect(container.querySelector(".agent-pane-header")).toBeNull();
+    expect(container.querySelector(".agent-bar")).toBeNull();
   });
 
   it("3.T3 — hides the upload overlay for a session marked done (its pane is released)", () => {
@@ -360,9 +394,9 @@ describe("AgentPaneSlot remount invariant (4.T5 / Decision 14)", () => {
     const { container } = render(
       <AgentPaneSlot api={localApi} sessionId="tty1" session={session("tty1", "tmux")} />,
     );
-    expect(container.querySelector(".agent-pane-header .reset-pending-bar")).not.toBeNull();
+    expect(container.querySelector(".agent-bar .reset-pending-bar")).not.toBeNull();
     expect(screen.getByText("Writing the summary… up to 2 min")).toBeTruthy();
-    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await userEvent.click(screen.getByText("Writing the summary… up to 2 min"));
     expect(cancelReset).toHaveBeenCalledWith("tty1");
     useResetProgress.setState({ active: {} });
   });
@@ -414,20 +448,20 @@ describe("AgentPaneSlot scheduled sends (Terminal)", () => {
     __resetForDemo();
   });
 
-  it("9.T5 — the strip sits under the header inside one overlay stack, with no measured offset", async () => {
+  it("9.T5 — the strip sits under the bar in the top stack, with no measured offset", async () => {
     const a = createMockApi({ simulateOutput: false });
     const { container } = render(<AgentPaneSlot api={a as unknown as ApiInstance} sessionId="tty1" session={session("tty1", "tmux")} />);
     act(() => emitScheduled(a, "tty1", { scheduledSends: [pendingRow("a")] }));
-    const stack = container.querySelector(".agent-pane-overlay-stack")!;
+    const stack = container.querySelector(".agent-pane-top")!;
     expect(stack).not.toBeNull();
     // The strip's visually hidden status node (absolutely positioned) is not a layout row.
     expect(Array.from(stack.children).map((c) => c.className.split(" ")[0]).filter((c) => c !== "sched-strip__live")).toEqual([
-      "agent-pane-header",
+      "agent-bar",
       "sched-strip",
     ]);
     expect(stack.getAttribute("style")).toBeNull();
     expect(stack.querySelector(".sched-strip")!.getAttribute("style")).toBeNull();
-    expect(stack.querySelector(".sched-strip")!.className).toContain("sched-strip--overlay");
+    expect(stack.querySelector(".sched-strip")!.className).toContain("sched-strip--inline");
   });
 
   it("9.T3 — TerminalPane keeps its element and mount count when rows appear, the button toggles, and the agent exits and resumes", async () => {
@@ -447,10 +481,9 @@ describe("AgentPaneSlot scheduled sends (Terminal)", () => {
     expect(container.querySelector('[data-testid="terminal"]')).toBe(term);
 
     rerender(<AgentPaneSlot api={a as unknown as ApiInstance} sessionId="tty1" session={{ ...live, state: "exited" }} />);
-    expect(container.querySelector(".agent-pane-overlay-stack")).toBeNull();
-    expect(container.querySelector('[data-testid="terminal"] .sched-strip--inline')).not.toBeNull();
+    expect(container.querySelector(".agent-pane-top .sched-strip")).not.toBeNull();
     rerender(<AgentPaneSlot api={a as unknown as ApiInstance} sessionId="tty1" session={{ ...live, state: "idle" }} />);
-    expect(container.querySelector(".agent-pane-overlay-stack .sched-strip--overlay")).not.toBeNull();
+    expect(container.querySelector(".agent-pane-top .sched-strip")).not.toBeNull();
 
     expect(container.querySelector('[data-testid="terminal"]')).toBe(term);
     expect(terminalMounts).toBe(1);
@@ -474,7 +507,6 @@ describe("AgentPaneSlot scheduled sends (Terminal)", () => {
       );
       const strip = container.querySelector(".sched-strip--inline") as HTMLElement;
       expect(strip).not.toBeNull();
-      expect(container.querySelector(".agent-pane-overlay-stack")).toBeNull();
       const send = within(strip).getByRole("button", { name: "Send now" }) as HTMLButtonElement;
       expect(send.disabled).toBe(true);
       expect(send.title).toBe("Agent isn't running");
@@ -498,7 +530,6 @@ describe("AgentPaneSlot scheduled sends (Terminal)", () => {
         <AgentPaneSlot api={a as unknown as ApiInstance} sessionId="tty1" session={{ ...session("tty1", "tmux"), state: "exited" }} />,
       );
       act(() => emitScheduled(a, "tty1", { scheduledSends: [pendingRow("p1")] }));
-      expect(container.querySelector(".sched-strip--inline")).toBeNull();
       const strip = container.querySelector(".sched-strip") as HTMLElement;
       expect((within(strip).getByRole("button", { name: "Send now" }) as HTMLButtonElement).disabled).toBe(false);
       useWorkspaceStore.setState({ sessionStates: {} });
@@ -531,7 +562,7 @@ describe("AgentPaneSlot scheduled sends (Terminal)", () => {
     act(() => emitScheduled(a, "tty1", { scheduledSends: [pendingRow("p1", { phase: "waiting" })] }));
     await userEvent.click(screen.getByRole("button", { name: "Cancel scheduled message" }));
     const line = await waitFor(() => {
-      const el = container.querySelector(".agent-pane-overlay-stack .sched-strip-error");
+      const el = container.querySelector(".agent-pane-top .sched-strip-error");
       expect(el).not.toBeNull();
       return el as HTMLElement;
     });
@@ -569,16 +600,16 @@ describe("AgentPaneSlot scheduled sends (Terminal)", () => {
         session={{ ...session("tty1", "tmux"), state: "working", stateReason: "approval" }}
       />,
     );
-    const strip = container.querySelector(".agent-pane-overlay-stack > .perm-term-waiting");
+    const strip = container.querySelector(".agent-pane-top > .perm-term-waiting");
     expect(strip).not.toBeNull();
     expect(strip?.getAttribute("role")).toBe("status");
     expect(strip?.textContent).toContain("Waiting for approval in the terminal. Answer it below.");
-    expect(strip?.querySelector(".status-dot")).not.toBeNull();
+    expect(strip?.querySelector(".perm-term-waiting__mark")).not.toBeNull();
 
     act(() => {
       useWorkspaceStore.setState({ sessionStates: { tty1: "working" } });
     });
-    expect(container.querySelector(".agent-pane-overlay-stack > .perm-term-waiting")).toBeNull();
+    expect(container.querySelector(".agent-pane-top > .perm-term-waiting")).toBeNull();
     useWorkspaceStore.setState({ sessionStates: {} });
   });
 });

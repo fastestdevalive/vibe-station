@@ -1,12 +1,11 @@
 import { Search } from "lucide-react";
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { ApiInstance } from "@/api";
 import type { Attachment, FileScope, ReviewSummary, Session } from "@/api/types";
 import { useChat } from "@/hooks/useChat";
 import { useRetryLastMessage } from "@/hooks/useRetryLastMessage";
 import { useWorkspaceStore } from "@/hooks/useStore";
 import { useServerStore } from "@/hooks/useServerStore";
-import { listPredecessors } from "@/lib/sessionVisibility";
 import { apiErrorText } from "@/lib/apiErrorText";
 import { useIsTouch } from "@/hooks/useIsTouch";
 import { MessageList } from "@/components/chat/MessageList";
@@ -30,15 +29,17 @@ import { usePaneDialogs } from "@/hooks/usePaneDialogs";
 import { useResetProgress } from "@/hooks/useResetProgress";
 import { useModesStore, iconForMode } from "@/store/modesStore";
 import { ChatOptionsButton } from "@/components/chat-options/ChatOptionsMenu";
+import { AgentBar } from "@/components/agent/AgentBar";
+import { SessionEndBanner } from "./SessionEndBanner";
+import { useModelMenu } from "@/hooks/useModelMenu";
+import { onFocusPane } from "@/lib/focusPane";
+import { cliDisplayName } from "@/lib/cliNames";
+import { listPredecessors, resolveSupersededChain } from "@/lib/sessionVisibility";
 import { chatFontVars as buildChatFontVars } from "@/components/chat-options/chatFontVars";
-import { StatusBar, turnLabel } from "@/components/chat/StatusBar";
+import { turnLabel } from "@/components/chat/StatusBar";
 import { AccountBanner } from "@/components/accounts/AccountBanner";
 import { SessionAccountSwitch } from "@/components/accounts/SessionAccountSwitch";
 import { ACCOUNT_WORDS, accountOf, isAccountRemoved, sessionCli } from "@/lib/accounts";
-import { ResetPendingBar } from "./ResetPendingBar";
-import type { ModelAction } from "@/components/chat/ModelSwitch";
-import { SubagentRow } from "@/components/chat/SubagentRow";
-import { useOpenSubagent } from "@/components/chat/useOpenSubagent";
 import { OfflineOverlay } from "./OfflineOverlay";
 import { SpawningPlaceholder } from "./SpawningPlaceholder";
 import { attachPinchZoom } from "@/lib/pinchZoom";
@@ -72,6 +73,8 @@ interface ChatPaneProps {
    *  `true`. The agent pane sets it to `false` in canvas/workspace mode, where
    *  focus must never be yanked onto a tile (navigation-focus-change). */
   focusOnMount?: boolean;
+  /** Passed to the agent bar, before the name. */
+  crumb?: ReactNode;
 }
 
 /**
@@ -79,7 +82,7 @@ interface ChatPaneProps {
  * toggled by CSS visibility (never an if/else remount — Decision 14). Only opens
  * a chat when it's the visible pane for a `channel:"json"` session.
  */
-export function ChatPane({ api, session, visible, focusOnMount = true }: ChatPaneProps) {
+export function ChatPane({ api, session, visible, focusOnMount = true, crumb }: ChatPaneProps) {
   const isJson = session?.channel === "json";
   const sessionId = session?.id ?? null;
   const enabled = visible && isJson && !!sessionId;
@@ -119,7 +122,6 @@ export function ChatPane({ api, session, visible, focusOnMount = true }: ChatPan
   // pop up over the pane for no reason). Reactive to the device's pointer
   // capability; see `useIsTouch`.
   const isTouch = useIsTouch();
-  const openSubagent = useOpenSubagent(session);
   const terminalFontScale = useWorkspaceStore((s) => s.terminalFontScale);
   const bumpTerminalFont = useWorkspaceStore((s) => s.bumpTerminalFont);
   const isPhone = useMediaQuery("(max-width: 640px)");
@@ -293,7 +295,6 @@ export function ChatPane({ api, session, visible, focusOnMount = true }: ChatPan
     onLoadEarlierTo: loadEarlierTo,
   });
 
-  const [findMoreOpen, setFindMoreOpen] = useState(false);
   const findBarMounted = useDelayedUnmount(find.open, 120);
   const isFindClosing = findBarMounted && !find.open;
   const loadedUserTurns = countUserTurns(events);
@@ -304,25 +305,6 @@ export function ChatPane({ api, session, visible, focusOnMount = true }: ChatPan
     const first = turnsBefore > 0 && events[0]?.kind !== "user" ? turnsBefore : turnsBefore + 1;
     detachedTurns = [first, Math.max(first, turnsBefore + loadedUserTurns)];
   }
-
-  useEffect(() => {
-    if (!find.open) {
-      setFindMoreOpen(false);
-    }
-  }, [find.open]);
-
-  // Outside click listener for findMoreOpen dropdown
-  useEffect(() => {
-    if (!findMoreOpen) return;
-    const onDocClick = (e: MouseEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (!target?.closest(".fbar__more-btn, .chat-font-overlay")) {
-        setFindMoreOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", onDocClick);
-    return () => document.removeEventListener("mousedown", onDocClick);
-  }, [findMoreOpen]);
 
   const getMessageSelection = useCallback((): string | undefined => {
     if (typeof window === "undefined") return undefined;
@@ -439,14 +421,8 @@ export function ChatPane({ api, session, visible, focusOnMount = true }: ChatPan
       }
     }
 
-    // Esc ladder: more dropdown -> results -> bar -> focus composer at its caret
+    // Esc ladder: results -> bar -> focus composer at its caret
     if (e.key === "Escape" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
-      if (findMoreOpen) {
-        e.preventDefault();
-        e.stopPropagation();
-        setFindMoreOpen(false);
-        return;
-      }
       if (find.listOpen) {
         e.preventDefault();
         e.stopPropagation();
@@ -678,29 +654,21 @@ export function ChatPane({ api, session, visible, focusOnMount = true }: ChatPan
     return modeNameFor(root.modeId);
   }, [predecessors, session, modeNameFor]);
 
-  // The composer dropdown's action rows (Decision B). "Previous sessions" is
-  // hidden when the chain has none; its hint is the predecessor count.
-  const modelActions = useMemo<ModelAction[]>(() => {
-    if (!session) return [];
-    const open = (kind: "fresh" | "fresh-summary" | "switch" | "previous") => () =>
-      usePaneDialogs.getState().open(session.id, kind);
-    return [
-      { key: "fresh", label: "Start fresh…", onSelect: open("fresh") },
-      { key: "fresh-summary", label: "Start fresh with summary…", onSelect: open("fresh-summary") },
-      { key: "switch", label: "Switch provider & mode…", onSelect: open("switch") },
-      ...(predecessors.length > 0
-        ? [
-            {
-              key: "previous",
-              label: "Previous sessions",
-              hint: String(predecessors.length),
-              dividerBefore: true,
-              onSelect: open("previous"),
-            },
-          ]
-        : []),
-    ];
-  }, [session, predecessors.length]);
+  const modelMenu = useModelMenu({ sessionId: session?.id, predecessorCount: predecessors.length });
+
+  // Explicit focus signal (M11): the composer no longer remounts on a tab switch.
+  useEffect(() => {
+    if (!sessionId || isTouch) return undefined;
+    let raf = 0;
+    const off = onFocusPane((key) => {
+      if (key !== `agent:${sessionId}`) return;
+      raf = requestAnimationFrame(() => composerRef.current?.focus());
+    });
+    return () => {
+      off();
+      cancelAnimationFrame(raf);
+    };
+  }, [sessionId, isTouch]);
 
   // Publish this pane's busy shape for the FreshDialog busy block (Decision 8).
   useEffect(() => {
@@ -722,10 +690,41 @@ export function ChatPane({ api, session, visible, focusOnMount = true }: ChatPan
     return <div className="chat-pane chat-pane--hidden" aria-hidden hidden style={chatFontVars} />;
   }
 
+  // The same element in the spawning and the live view; hidden (kept mounted) while find takes its place.
+  const agentBar = session ? (
+    <div className="chat-pane__bar" data-find={find.open || undefined}>
+      <AgentBar
+        api={api}
+        session={session}
+        variant="chat"
+        crumb={crumb}
+        control={
+          <button
+            type="button"
+            className="agent-bar__ib chat-find-trigger"
+            aria-label={`Find in chat (${shortcutHints().find})`}
+            title={`Find in chat (${shortcutHints().find})`}
+            aria-expanded={find.open}
+            onClick={() => find.openFind(getMessageSelection())}
+          >
+            <Search size={14} aria-hidden />
+          </button>
+        }
+        menu={
+          <ChatOptionsButton sessionId={session.id} variant="chat" paneBusy={{ turn: turnActive, queued: trayRows.length }} />
+        }
+      />
+    </div>
+  ) : null;
+
   if (liveState === "not_started") {
     return (
       <div className="chat-pane" data-session-id={sessionId} style={chatFontVars}>
-        <SpawningPlaceholder reason="spawning" />
+        {agentBar}
+        <SpawningPlaceholder
+          reason="spawning"
+          harness={sessionCliName ? cliDisplayName(sessionCliName) : undefined}
+        />
       </div>
     );
   }
@@ -742,10 +741,10 @@ export function ChatPane({ api, session, visible, focusOnMount = true }: ChatPan
       }}
       data-find-open={find.open ? "" : undefined}
       data-find-pane={sessionId ?? undefined}
-      data-find-more-open={findMoreOpen ? "" : undefined}
     >
       <FindMarksProvider terms={find.terms} scope={find.scope}>
         <OfflineOverlay api={api} />
+        {agentBar}
         {/* Non-scrolling wrapper whose box is exactly the scroll VIEWPORT — it,
             not `.chat-pane`, is the containing block for the floating
             jump-to-bottom button, so the button clears the footer (queued tray +
@@ -773,7 +772,6 @@ export function ChatPane({ api, session, visible, focusOnMount = true }: ChatPan
               detachedTurns={detachedTurns}
               currentStyleKey={find.currentStyleKey}
               announcement={find.announcement}
-              moreOpen={findMoreOpen}
               closing={isFindClosing}
               results={
                 find.listOpen ? (
@@ -798,10 +796,8 @@ export function ChatPane({ api, session, visible, focusOnMount = true }: ChatPan
               onPrev={find.prev}
               onClose={() => {
                 find.close();
-                setFindMoreOpen(false);
                 composerRef.current?.focus();
               }}
-              onToggleMore={() => setFindMoreOpen((v) => !v)}
               onRetry={find.retry}
               jumpFailed={find.jumpFailed}
               onRetryJump={find.retryJump}
@@ -899,32 +895,6 @@ export function ChatPane({ api, session, visible, focusOnMount = true }: ChatPan
             onClose={() => setEditingScheduled(null)}
           />
         ) : null}
-        <StatusBar
-          meta={meta}
-          trailingControls={
-            sessionId ? (
-              <>
-              <ChatOptionsButton sessionId={sessionId} variant="chat" paneBusy={{ turn: turnActive, queued: trayRows.length }} />
-              <button
-                type="button"
-                className="terminal-font-overlay__btn chat-find-trigger"
-                aria-label={`Find in chat (${shortcutHints().find})`}
-                aria-expanded={find.open}
-                onClick={() => {
-                  if (find.open) {
-                    find.close();
-                    setFindMoreOpen(false);
-                  } else {
-                    find.openFind(getMessageSelection());
-                  }
-                }}
-              >
-                <Search size={11} />
-              </button>
-              </>
-            ) : null
-          }
-        />
         <ChatDock
           focusComposer={() => composerRef.current?.focus()}
           after={
@@ -963,14 +933,6 @@ export function ChatPane({ api, session, visible, focusOnMount = true }: ChatPan
           {sessionId ? (
             <PlanTray sessionId={sessionId} live={liveState === "working"} view={planView} />
           ) : null}
-          {session ? (
-            <SubagentRow
-              variant="dock"
-              session={session}
-              api={api}
-              onOpen={openSubagent}
-            />
-          ) : null}
           {sessionId ? (
             <QueuedTray
               api={api}
@@ -998,10 +960,23 @@ export function ChatPane({ api, session, visible, focusOnMount = true }: ChatPan
           // Decision 4 / CUJ 3: an archived session is read-only in place — no
           // new turns can be sent. Exact copy from the original F5 mockup.
           <div className="chat-composer chat-composer--archived" role="status">
-            This session has been archived. Start a new agent to continue.
+            <span>This session has been archived: it&apos;s read-only.</span>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => {
+                const head = resolveSupersededChain(sessionId, serverSessions);
+                useWorkspaceStore.getState().setActiveSession(head);
+              }}
+            >
+              Back to the current session
+            </button>
           </div>
         ) : sessionId ? (
           <div className="chat-pane__composer">
+            {liveState === "done" || liveState === "exited" ? (
+              <SessionEndBanner api={api} sessionId={sessionId} session={session} state={liveState} chat />
+            ) : null}
             {session ? <AccountBanner api={api} session={session} /> : null}
             {steerNotice ? (
               <div className="chat-steer-notice" role="status">
@@ -1016,7 +991,6 @@ export function ChatPane({ api, session, visible, focusOnMount = true }: ChatPan
                 </button>
               </div>
             ) : null}
-            <ResetPendingBar api={api} sessionId={sessionId} />
             {sessionPermissions?.pending.length ? (
               <ApprovalCard
                 api={api}
@@ -1033,7 +1007,7 @@ export function ChatPane({ api, session, visible, focusOnMount = true }: ChatPan
             cli={meta?.cli}
             modeName={meta?.modeName}
             modeIconKey={iconForMode(session?.modeId ?? null)}
-            actions={modelActions}
+            {...modelMenu.composerProps}
             onVibeCommand={(name) =>
               usePaneDialogs.getState().open(sessionId, name === "switch" ? "switch" : "fresh")
             }

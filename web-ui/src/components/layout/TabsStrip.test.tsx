@@ -2045,37 +2045,4 @@ describe("TabsStrip account tooltip + Terminal notice", () => {
     await waitFor(() => expect(activeLabelTitle()).toBe("main\nClaude · Rich Chat"));
   });
 
-  it("shows the one-line notice under the strip for a Terminal session whose account is signed out", async () => {
-    await renderAgentStrip();
-    act(() => {
-      useServerStore.getState().applySessionUpdated("sess-main", { accountId: "acc_3c4d5e6f" });
-    });
-    expect(await screen.findByTestId("account-banner")).toHaveTextContent("Client B is signed out");
-
-    act(() => {
-      useServerStore.getState().applySessionUpdated("sess-main", { accountId: "acc_2b3c4d5e" });
-    });
-    expect(screen.queryByText(/is signed out/i)).toBeNull();
-    expect(screen.queryByTestId("account-banner")).toBeNull();
-  });
-
-  it("shows the one-line notice for a limited Terminal session", async () => {
-    await renderAgentStrip();
-    act(() => {
-      useServerStore.getState().applySessionUpdated("sess-main", { accountId: "acc_1a2b3c4d" });
-    });
-    expect(await screen.findByText(/Work reached its five hour limit\./)).toBeInTheDocument();
-  });
-
-  it("shows no notice for a Rich Chat session (its banner lives above the composer)", async () => {
-    await renderAgentStrip();
-    act(() => {
-      useServerStore.getState().applySessionUpdated("sess-main", {
-        channel: "json",
-        accountId: "acc_3c4d5e6f",
-      });
-    });
-    await waitFor(() => expect(activeLabelTitle()).toContain("Rich Chat"));
-    expect(screen.queryByTestId("account-banner")).toBeNull();
-  });
 });

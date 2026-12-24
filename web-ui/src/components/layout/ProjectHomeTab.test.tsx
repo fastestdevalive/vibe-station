@@ -533,7 +533,7 @@ describe("ProjectHomeTab — mixed worktree + direct-agent cards", () => {
     await userEvent.click(screen.getByRole("button", { name: /Worktree Agent/ }));
     expect(useWorkspaceStore.getState().activeWorktreeId).toBe("wt-1");
     expect(useWorkspaceStore.getState().activeSessionId).toBe("wt-sess");
-    expect(mockNavigate).toHaveBeenCalledWith("/worktree/wt-1");
+    expect(mockNavigate).toHaveBeenCalledWith("/worktree/wt-1/wt-sess");
   });
 
   it("item 1 — clicking a direct-agent card opens its session", async () => {

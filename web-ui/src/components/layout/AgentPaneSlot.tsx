@@ -1,10 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { ApiInstance } from "@/api";
 import type { PrStatus, Session } from "@/api/types";
 import { apiErrorText } from "@/lib/apiErrorText";
 import { sessionLabel } from "@/lib/sessionLabel";
 import { ScheduleButton } from "@/components/schedule/ScheduleButton";
-import { StatusDot } from "./StatusDot";
 import { ScheduleStrip } from "@/components/schedule/ScheduleStrip";
 import { RescheduleHost, type EditingScheduled } from "@/components/schedule/RescheduleHost";
 import { useScheduledSends } from "@/components/schedule/useScheduledSends";
@@ -12,13 +11,13 @@ import { ChatOptionsButton } from "@/components/chat-options/ChatOptionsMenu";
 import { TerminalPane } from "./TerminalPane";
 import { SessionAccountSwitch } from "@/components/accounts/SessionAccountSwitch";
 import { sessionCli } from "@/lib/accounts";
+import { AccountBanner } from "@/components/accounts/AccountBanner";
 import { useModesStore } from "@/store/modesStore";
 import { TerminalAttachmentUpload } from "./TerminalAttachmentUpload";
 import { ChatPane } from "./ChatPane";
 import { PaneDialogHost } from "./PaneDialogHost";
-import { ResetPendingBar } from "./ResetPendingBar";
-import { SubagentRow } from "@/components/chat/SubagentRow";
-import { useOpenSubagent } from "@/components/chat/useOpenSubagent";
+import { AgentBar } from "@/components/agent/AgentBar";
+import { useMarkViewed } from "@/hooks/useMarkViewed";
 import { sessionStatus, isNeedsApproval } from "@/lib/worktreeStatus";
 import { TerminalPermissionStrip } from "@/components/permissions/TerminalPermissionStrip";
 import { useSessionPermissions } from "@/components/permissions/useSessionPermissions";
@@ -57,6 +56,20 @@ interface AgentPaneSlotProps {
    * device.
    */
   canvasMode?: boolean;
+  /** Shown in the agent bar before the name (a Vibe chat's way back). The pane has this one bar only. */
+  crumb?: ReactNode;
+}
+
+/** True while `el` is on screen (always true where there is no IntersectionObserver). */
+function useOnScreen(el: HTMLElement | null): boolean {
+  const [onScreen, setOnScreen] = useState(true);
+  useEffect(() => {
+    if (!el || typeof IntersectionObserver === "undefined") return undefined;
+    const io = new IntersectionObserver((entries) => setOnScreen(entries.some((e) => e.isIntersecting)));
+    io.observe(el);
+    return () => io.disconnect();
+  }, [el]);
+  return onScreen;
 }
 
 /**
@@ -70,9 +83,11 @@ interface AgentPaneSlotProps {
  * never unmounts the terminal, so it cannot recreate the ghost-stream remount
  * bug fixed in 9dc10ef.
  */
-export function AgentPaneSlot({ api, sessionId, session, branch = null, pr = null, canvasMode = false }: AgentPaneSlotProps) {
+export function AgentPaneSlot({ api, sessionId, session, branch = null, pr = null, canvasMode = false, crumb }: AgentPaneSlotProps) {
   const isJson = session?.channel === "json";
-  const openSubagent = useOpenSubagent(session);
+  // Read = the pane is on screen; a hidden tab stays mounted off screen.
+  const [slotEl, setSlotEl] = useState<HTMLDivElement | null>(null);
+  useMarkViewed(sessionId, useOnScreen(slotEl) && !!session);
 
   // `session.state` (not `.lifecycleState`) — the live `session:state` WS
   // handler (useServerSync.ts) only patches `.state` on the session object;
@@ -135,10 +150,10 @@ export function AgentPaneSlot({ api, sessionId, session, branch = null, pr = nul
       </button>
     </div>
   ) : null;
-  const renderScheduleStrip = (variant: "overlay" | "inline") =>
+  const renderScheduleStrip = () =>
     session && sessionId ? (
       <ScheduleStrip
-        variant={variant}
+        variant="inline"
         rows={scheduledRows}
         api={api}
         sessionId={sessionId}
@@ -153,27 +168,7 @@ export function AgentPaneSlot({ api, sessionId, session, branch = null, pr = nul
       />
     ) : null;
 
-  // The account switch for exited sessions (text size + the Rich Chat switch live in the pane's Chat options button (`components/chat-options/`)).
-  // When the session exits, these are handed to `TerminalPane`, which renders
-  // them in-flow BELOW its "Session exited / Resume" banner. The scheduled
-  // strip joins them (exited AND done) so a pending or failed row stays
-  // visible and cancellable once the live header is gone.
   const modes = useModesStore((st) => st.modes);
-  const accountSwitch = session ? (
-    <SessionAccountSwitch api={api} session={session} cli={sessionCli(session, modes)} />
-  ) : null;
-
-  const exitedControls = isTerminal && !terminalLive ? (
-    <>
-    <div className="terminal-font-overlay">
-      <ChatOptionsButton sessionId={sessionId} variant="terminal" />
-      {accountSwitch}
-    </div>
-    {renderScheduleStrip("inline")}
-    {scheduleErrorLine}
-    </>
-  ) : undefined;
-
   // Same colored-rectangle treatment as a workspace tile (WorkspaceCanvas.tsx's
   // `.workspace-canvas__tile--<status>`), on the pane's own chrome — this
   // component is shared by the classic single-agent-pane view AND direct
@@ -193,63 +188,60 @@ export function AgentPaneSlot({ api, sessionId, session, branch = null, pr = nul
       ? resolveStatusClass(sessionStatus(liveState!, session.pendingApprovals, session.stateReason), sessionPr)
       : null;
   return (
-    <div className={`agent-pane-slot${status ? ` agent-pane-slot--${status}` : ""}`}>
-      {isTerminal && terminalLive ? (
-        <TerminalPermissionStrip
-          api={api}
-          session={session!}
-          permissions={sessionPermissions}
-          liveState={liveState}
-          onRestarted={() => reattachRef.current?.()}
-        />
-      ) : null}
+    <div ref={setSlotEl} className={`agent-pane-slot${status ? ` agent-pane-slot--${status}` : ""}`}>
       <div
         className="agent-pane-slot__terminal"
-        style={isJson ? { display: "none" } : { flex: 1, minHeight: 0, display: "flex", position: "relative" }}
+        style={isJson ? { display: "none" } : { flex: 1, minHeight: 0, display: "flex", flexDirection: "column", position: "relative" }}
       >
         <TerminalPane
           api={api}
           sessionId={isJson ? null : sessionId}
           session={isJson ? undefined : session}
-          channelToggle={exitedControls}
+          centeredColumn={isTerminal}
           focusOnMount={!canvasMode}
           reattachRef={reattachRef}
         />
-        {isTerminal && terminalLive ? (
-          <div className="agent-pane-overlay-stack">
-          <div className="agent-pane-header agent-pane-header--overlay">
-            <div className="agent-pane-header__left">
-              <TerminalAttachmentUpload api={api} session={session!} />
-              <div className="agent-pane-header__subagents">
-                <SubagentRow
-                  variant="dock"
-                  session={session!}
-                  api={api}
-                  onOpen={openSubagent}
-                />
+        {/* After TerminalPane in the tree (its position must never move), above it on screen (CSS order). */}
+        {isTerminal ? (
+          <div className="agent-pane-top">
+            <AgentBar
+              api={api}
+              session={session!}
+              variant="terminal"
+              crumb={crumb}
+              attach={terminalLive ? <TerminalAttachmentUpload api={api} session={session!} /> : null}
+              control={terminalLive ? <ScheduleButton api={api} session={session!} rows={scheduledRows} /> : null}
+              menu={<ChatOptionsButton sessionId={sessionId} variant="terminal" />}
+              account={<SessionAccountSwitch api={api} session={session!} cli={sessionCli(session!, modes)} />}
+            />
+            {/* A Terminal agent has no composer to carry its account state: one strip under the bar. */}
+            {session!.type === "agent" && liveState !== "drafting" ? (
+              <AccountBanner api={api} session={session!} compact />
+            ) : null}
+            {terminalLive && hasPendingApproval ? (
+              <div className="perm-term-waiting tcol" role="status">
+                <span className="perm-term-waiting__mark" aria-hidden="true">!</span>
+                <span className="perm-term-waiting__text">
+                  <strong>Waiting for approval in the terminal.</strong> Answer it below.
+                </span>
               </div>
-            </div>
-            <div className="agent-pane-header__controls">
-              <ResetPendingBar api={api} sessionId={sessionId} />
-              <ScheduleButton api={api} session={session!} rows={scheduledRows} />
-              <ChatOptionsButton sessionId={sessionId} variant="terminal" />
-              {accountSwitch}
-            </div>
-          </div>
-          {hasPendingApproval ? (
-            <div className="perm-term-waiting" role="status">
-              <StatusDot status="needs_approval" pr={null} />
-              <span className="perm-term-waiting__text">
-                <strong>Waiting for approval in the terminal.</strong> Answer it below.
-              </span>
-            </div>
-          ) : null}
-          {renderScheduleStrip("overlay")}
-          {scheduleErrorLine}
+            ) : null}
+            {terminalLive ? (
+              <TerminalPermissionStrip
+                api={api}
+                session={session!}
+                permissions={sessionPermissions}
+                liveState={liveState}
+                onRestarted={() => reattachRef.current?.()}
+              />
+            ) : null}
+            {/* Kept after the agent ends, so a pending or failed row stays visible and cancellable. */}
+            {renderScheduleStrip()}
+            {scheduleErrorLine}
           </div>
         ) : null}
       </div>
-      <ChatPane api={api} session={isJson ? session : undefined} visible={!!isJson} focusOnMount={!canvasMode} />
+      <ChatPane api={api} session={isJson ? session : undefined} visible={!!isJson} focusOnMount={!canvasMode} crumb={crumb} />
       {/* Last sibling, conditionally rendered inside: never shifts the (permanently
           mounted) TerminalPane/ChatPane tree positions above. */}
       <PaneDialogHost api={api} sessionId={sessionId} session={session} />

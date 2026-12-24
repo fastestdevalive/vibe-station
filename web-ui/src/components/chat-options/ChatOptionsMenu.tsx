@@ -1,5 +1,5 @@
 import type { CSSProperties } from "react";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ArrowLeftRight, ChevronLeft, ChevronRight, EllipsisVertical, History, Minus, Plus, RotateCcw, Shield, Type } from "lucide-react";
 import { api } from "@/api";
@@ -20,6 +20,10 @@ import { inheritOptionProps, levelLabel } from "@/components/permissions/permiss
 import { apiErrorText } from "@/lib/apiErrorText";
 import { usePermissionsStore } from "@/store/permissionsStore";
 import type { PermissionChoice } from "@/api/types";
+import { AddToSpaceMenu } from "@/components/spaces/AddToSpaceMenu";
+import { TerminateAgentDialog } from "@/components/agent/TerminateAgentDialog";
+import { useOpenSubagent } from "@/components/chat/useOpenSubagent";
+import { useAgentActions, type AgentAction } from "@/hooks/useAgentActions";
 import "./chat-options.css";
 
 /** Text-size step (shared with the old pane buttons) and the store's clamp (0.75 .. 1.5). */
@@ -27,7 +31,7 @@ export const FONT_STEP = 0.05;
 export const FONT_MIN = 0.75;
 export const FONT_MAX = 1.5;
 
-type View = "menu" | "previous" | "permissions";
+type View = "menu" | "previous" | "permissions" | "report" | "report-vibe" | "space";
 
 interface ChatOptionsButtonProps {
   /** The agent session of THE pane this button sits in (never "the last active agent"). */
@@ -48,11 +52,11 @@ function useOnline(): boolean {
 const FOCUSABLE = "[data-co-item]:not([aria-disabled='true']):not(:disabled)";
 
 /**
- * "Chat options" (three upright dots): text size, the Terminal <-> Rich Chat switch and Previous sessions for the
- * session of the pane it sits in. Rich Chat: immediately left of the in-chat Find button; Terminal agent:
- * immediately right of the Schedule button. The menu is portaled to the portal root with `position: fixed`, hung 4px
- * below the trigger with right edges aligned. Phones get the same content as a bottom sheet. The Previous-sessions
- * list replaces the menu in the same box; Esc goes back one level before it closes.
+ * The pane's one "⋮" menu: text size, the Terminal <-> Rich Chat switch, Permissions (terminal agents),
+ * Previous sessions and, under "Agent", the actions on this agent (`useAgentActions`). It sits in the agent
+ * bar of the session it acts on. The menu is portaled with `position: fixed`, 4px below the trigger with
+ * right edges aligned; phones get the same content as a bottom sheet. Second levels replace the menu in the
+ * same box; Esc goes back one level before it closes.
  */
 export function ChatOptionsButton({ sessionId, variant, paneBusy }: ChatOptionsButtonProps) {
   const isMobile = useIsMobile();
@@ -90,6 +94,9 @@ export function ChatOptionsButton({ sessionId, variant, paneBusy }: ChatOptionsB
   const perms = useSessionPermissions(api, isTerminalAgent ? session.id : undefined, isTerminalAgent);
   const [permSaving, setPermSaving] = useState(false);
   const [permError, setPermError] = useState<string | null>(null);
+  const openOther = useOpenSubagent(session ?? undefined);
+  const agent = useAgentActions(api, session, openOther);
+  const [terminating, setTerminating] = useState(false);
 
   // The menu is portaled out of the pane, so it carries the pane's scaled font tokens itself.
   const fontStyle = chatFontVars(scale, false) as CSSProperties;
@@ -131,7 +138,7 @@ export function ChatOptionsButton({ sessionId, variant, paneBusy }: ChatOptionsB
       if (e.key !== "Escape") return;
       // Capture phase: beat the tools-pane Esc handler so one Esc closes only this menu.
       e.stopPropagation();
-      if (view === "previous" || view === "permissions") setView("menu");
+      if (view !== "menu") setView("menu");
       else close(true);
     };
     doc.addEventListener("mousedown", onDown as EventListener);
@@ -165,6 +172,15 @@ export function ChatOptionsButton({ sessionId, variant, paneBusy }: ChatOptionsB
   }
 
   function onMenuKeyDown(e: React.KeyboardEvent) {
+    if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+      e.preventDefault();
+      const move = agent.actions.find((a) => a.key === (e.key === "ArrowUp" ? "move-up" : "move-down"));
+      if (move && !move.disabled) {
+        close(true);
+        move.run?.();
+      }
+      return;
+    }
     const keys = ["ArrowDown", "ArrowUp", "Home", "End"];
     if (!keys.includes(e.key)) return;
     const items = Array.from(menuRef.current?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? []);
@@ -179,6 +195,33 @@ export function ChatOptionsButton({ sessionId, variant, paneBusy }: ChatOptionsB
   }
 
   const switchOff = !channelSwitch || channelSwitch.disabledReason !== null;
+
+  function choose(a: AgentAction) {
+    if (a.disabled) return;
+    if (a.submenu) {
+      setView(a.submenu);
+      return;
+    }
+    close(false);
+    if (a.confirm === "terminate") setTerminating(true);
+    else a.run?.();
+  }
+
+  const head = (label: string) => (
+    <>
+      <button
+        type="button"
+        role="menuitem"
+        className="chat-options__item chat-options__item--head"
+        data-co-item
+        onClick={() => setView("menu")}
+      >
+        <ChevronLeft size={14} />
+        <span>{label}</span>
+      </button>
+      <hr className="chat-options__sep" />
+    </>
+  );
 
   const body =
     view === "menu" && session ? (
@@ -248,8 +291,11 @@ export function ChatOptionsButton({ sessionId, variant, paneBusy }: ChatOptionsB
             >
               <ArrowLeftRight size={14} />
               <span>{channelSwitch.label}</span>
+              {channelSwitch.meta ? <span className="chat-options__count">{channelSwitch.meta}</span> : null}
             </button>
-            {channelSwitch.disabledReason ? <div className="chat-options__why">{channelSwitch.disabledReason}</div> : null}
+            {channelSwitch.disabledReason && !channelSwitch.meta ? (
+              <div className="chat-options__why">{channelSwitch.disabledReason}</div>
+            ) : null}
           </>
         ) : null}
         {isTerminalAgent ? (
@@ -286,6 +332,53 @@ export function ChatOptionsButton({ sessionId, variant, paneBusy }: ChatOptionsB
             <ChevronRight size={14} />
           </span>
         </button>
+        <hr className="chat-options__sep" />
+        <div className="chat-options__caption">Agent</div>
+        {agent.actions.map((a) => (
+          <Fragment key={a.key}>
+            {a.dividerBefore ? <hr className="chat-options__sep" /> : null}
+            <button
+              type="button"
+              role="menuitem"
+              className={`chat-options__item${a.danger ? " chat-options__item--danger" : ""}`}
+              data-co-item
+              aria-disabled={a.disabled || undefined}
+              onClick={() => choose(a)}
+            >
+              <span className="chat-options__ellip">{a.label}</span>
+              {a.hint || a.submenu ? (
+                <span className="chat-options__count">
+                  {a.hint}
+                  {a.submenu ? <ChevronRight size={14} /> : null}
+                </span>
+              ) : null}
+            </button>
+          </Fragment>
+        ))}
+      </>
+    ) : session && (view === "report" || view === "report-vibe") ? (
+      <>
+        {head(`${sessionLabel(session)} reports to`)}
+        {(view === "report" ? agent.reportTargets : agent.vibeTargets).map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            role="menuitem"
+            className="chat-options__item"
+            data-co-item
+            onClick={() => {
+              close(true);
+              agent.reportTo(t.id);
+            }}
+          >
+            <span className="chat-options__ellip">{sessionLabel(t)}</span>
+          </button>
+        ))}
+      </>
+    ) : session && view === "space" ? (
+      <>
+        {head("Add to space")}
+        <AddToSpaceMenu api={api} member={{ kind: "session", sessionId: session.id }} onClose={() => close(true)} />
       </>
     ) : session && view === "permissions" ? (
       <>
@@ -407,17 +500,29 @@ export function ChatOptionsButton({ sessionId, variant, paneBusy }: ChatOptionsB
     <>
       <button
         type="button"
-        className={`chat-options-btn chat-options-btn--${variant}${variant === "chat" ? " terminal-font-overlay__btn" : " schedule-button"}${enabled ? "" : " chat-options-btn--dim"}`}
+        className={`agent-bar__ib chat-options-btn chat-options-btn--${variant}${enabled ? "" : " chat-options-btn--dim"}`}
         aria-label="Chat options"
-        title={enabled ? "Chat options" : "Open an agent first"}
+        title={
+          enabled
+            ? `Chat options: text size, ${variant === "terminal" ? "Rich Chat" : "terminal"}, previous sessions, agent actions`
+            : "Open an agent first"
+        }
         aria-haspopup="menu"
         aria-expanded={open}
         aria-disabled={!enabled}
         ref={triggerRef}
         onClick={toggle}
       >
-        <EllipsisVertical size={variant === "chat" ? 12 : 14} aria-hidden />
+        <EllipsisVertical size={14} aria-hidden />
       </button>
+      {terminating && session ? (
+        <TerminateAgentDialog
+          api={api}
+          session={session}
+          subagentCount={agent.subagentCount}
+          onClose={() => setTerminating(false)}
+        />
+      ) : null}
       {/* The switch's dialogs outlive the menu that opens them. */}
       {session && channelSwitch ? (
         <ChannelToggleButton

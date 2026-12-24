@@ -86,6 +86,9 @@ export interface VcsCommitListProps {
   /** Worktree id (or project id under project scope). */
   id: string;
   scope: FileScope;
+  /** Folder scoping: a submodule's own history, or only commits touching `dir`. */
+  submodule?: string;
+  dir?: string;
   /** The worktree's actual checked-out branch, forwarded to the PR slot. */
   branch?: string;
   baseBranch?: string;
@@ -122,6 +125,8 @@ export function VcsCommitList({
   api,
   id,
   scope,
+  submodule,
+  dir,
   branch,
   baseBranch,
   prStatus = null,
@@ -153,6 +158,8 @@ export function VcsCommitList({
     api,
     id,
     scope,
+    submodule,
+    dir,
     compareBase,
   });
   const refresh = () => {

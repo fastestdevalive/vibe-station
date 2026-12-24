@@ -1,0 +1,459 @@
+/**
+ * The tab strip of one split of a base (desktop). `TabsStrip` is still the phone's strip. Tabs are draggable through the
+ * app's one `AppDndProvider`; × hides an agent or terminal (it keeps running) and closes anything else.
+ */
+import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import { useDraggable, useDroppable } from "@dnd-kit/core";
+import {
+  EyeOff,
+  FileDiff,
+  FileText,
+  GitCommitHorizontal,
+  Home,
+  Maximize2,
+  Minimize2,
+  MoreHorizontal,
+  Package,
+  Plus,
+  SquareTerminal,
+  X,
+} from "lucide-react";
+import type { ApiInstance } from "@/api";
+import type { Session } from "@/api/types";
+import { SessionHarnessIcon } from "@/components/agent/SessionHarnessIcon";
+import { readDraftText, useDraftTextSelector, vibeDraftScope } from "@/components/draftsync";
+import { StatusBadge } from "@/components/layout/StatusBadge";
+import { ActionsHost } from "@/components/layout/TopActionsSlot";
+import { dndData, useDropZone } from "@/components/dnd/AppDndProvider";
+import { useEventTargets, usePortalRoot, useViewportWidth } from "@/context/DemoEnv";
+import { useMenuFocus } from "@/hooks/useMenuFocus";
+import { useServerStore } from "@/hooks/useServerStore";
+import { useWorkspaceStore } from "@/hooks/useStore";
+import { isSessionTab, isVibeDraftTab, type BaseRef, type TabDescriptor } from "@/lib/baseLayout";
+import { draftLabel, sessionLabel } from "@/lib/sessionLabel";
+import { useSessionStatus } from "@/lib/statusBadge";
+import { isNeedsApproval } from "@/lib/worktreeStatus";
+
+export interface MenuItem {
+  label: string;
+  hint?: string;
+  caption?: boolean;
+  danger?: boolean;
+  disabled?: boolean;
+  dividerBefore?: boolean;
+  onSelect?: () => void;
+}
+
+export interface MenuState {
+  x: number;
+  y: number;
+  label: string;
+  items: MenuItem[];
+}
+
+/** A small menu at a point: closes on Escape, an outside click or a pick. */
+export function PointMenu({ menu, onClose }: { menu: MenuState; onClose: () => void }) {
+  const portalRoot = usePortalRoot();
+  const { doc } = useEventTargets();
+  const width = useViewportWidth();
+  const { ref, onKeyDown } = useMenuFocus();
+  useEffect(() => {
+    const onDown = (e: Event) => {
+      if (!ref.current?.contains(e.target as Node)) onClose();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    doc.addEventListener("pointerdown", onDown, true);
+    doc.addEventListener("keydown", onKey);
+    return () => {
+      doc.removeEventListener("pointerdown", onDown, true);
+      doc.removeEventListener("keydown", onKey);
+    };
+  }, [doc, onClose, ref]);
+  return createPortal(
+    <div
+      ref={ref}
+      onKeyDown={onKeyDown}
+      className="menu-pop base-menu"
+      role="menu"
+      aria-label={menu.label}
+      style={{ position: "fixed", top: menu.y + 4, left: Math.max(8, Math.min(menu.x, width - 240)) }}
+    >
+      {menu.items.map((item) => (
+        <div key={item.label}>
+          {item.dividerBefore ? <div className="menu-pop__divider" aria-hidden /> : null}
+          {item.caption ? (
+            <div className="menu-pop__title">{item.label}</div>
+          ) : (
+            <button
+              type="button"
+              role="menuitem"
+              className={`menu-pop__item${item.danger ? " menu-pop__item--danger" : ""}`}
+              disabled={item.disabled}
+              onClick={() => {
+                onClose();
+                item.onSelect?.();
+              }}
+            >
+              {item.label}
+              {item.hint ? <span className="menu-pop__hint">{item.hint}</span> : null}
+            </button>
+          )}
+        </div>
+      ))}
+    </div>,
+    portalRoot,
+  );
+}
+
+/** What a tab is called, for its button and for toasts. */
+export function tabName(
+  tab: TabDescriptor,
+  sessions: Session[],
+  place?: (s: Session) => string | null,
+  /** Needed to title a Vibe draft tab by its text. */
+  api?: ApiInstance,
+): string {
+  if (isSessionTab(tab)) {
+    const s = sessions.find((x) => x.id === tab.sessionId);
+    if (!s) return tab.kind === "terminal" ? "Terminal" : "Agent";
+    if (s.state === "drafting") return s.name?.trim() || draftLabel(s.draftPrompt);
+    const where = tab.kind === "terminal" ? place?.(s) : null;
+    return where ? `${sessionLabel(s)} · ${where}` : sessionLabel(s);
+  }
+  if (tab.kind === "dashboard") return "Dashboard";
+  if (tab.kind === "new-tab") return "New tab";
+  if (isVibeDraftTab(tab)) {
+    const text = api ? readDraftText(api, vibeDraftScope(tab.vibeId, tab.draftId)) : "";
+    return text.trim() ? draftLabel(text) : "New chat";
+  }
+  const t = tab as { path?: string; sha?: string; artifactId?: string };
+  if (t.path) return t.path.split("/").pop() || t.path;
+  if (t.sha) return t.sha.slice(0, 7);
+  return "Artifact";
+}
+
+function SessionIcon({ session, active }: { session: Session; active: boolean }) {
+  const { status, pr } = useSessionStatus(session);
+  return (
+    <StatusBadge status={status} pr={pr} size={14} surface={active ? "tab-active" : "tab"}>
+      <SessionHarnessIcon session={session} size={14} />
+    </StatusBadge>
+  );
+}
+
+function TabIcon({ tab, session, active }: { tab: TabDescriptor; session: Session | undefined; active: boolean }) {
+  if (tab.kind === "agent" && session) return <SessionIcon session={session} active={active} />;
+  const Icon =
+    tab.kind === "dashboard"
+      ? Home
+      : tab.kind === "terminal"
+        ? SquareTerminal
+        : tab.kind === "diff"
+          ? FileDiff
+          : tab.kind === "commit"
+            ? GitCommitHorizontal
+            : tab.kind === "artifact"
+              ? Package
+              : tab.kind === "new-tab" || tab.kind === "vibe-draft"
+                ? Plus
+                : FileText;
+  return <Icon size={13} className="tab__icon" aria-hidden />;
+}
+
+export interface StripTab {
+  tab: TabDescriptor;
+  groupId: string;
+  /** Position among its group's visible tabs. */
+  index: number;
+}
+
+interface GroupTabsStripProps {
+  api: ApiInstance;
+  base: BaseRef;
+  baseId: string;
+  groupId: string;
+  tabs: StripTab[];
+  hidden: TabDescriptor[];
+  activeId: string | null;
+  focused: boolean;
+  /** This strip is the window's top-right one, so it reserves the actions chip's width. */
+  reserve: boolean;
+  /** Groups folded into this one by a narrow window. */
+  folded: boolean;
+  fullscreen: boolean;
+  place?: (s: Session) => string | null;
+  onActivate: (tabId: string) => void;
+  onDismiss: (tab: TabDescriptor) => void;
+  onUnhide: (tabId: string) => void;
+  onNewTab: () => void;
+  onPin: (tabId: string) => void;
+  onToggleFullscreen: () => void;
+  /** Items of the tab's ⋯ / right-click menu. */
+  menuFor: (tab: TabDescriptor, groupId: string, at: { x: number; y: number }) => MenuItem[];
+}
+
+interface TabProps {
+  base: BaseRef;
+  baseId: string;
+  entry: StripTab;
+  session: Session | undefined;
+  label: string;
+  active: boolean;
+  renaming: ReactNode;
+  onActivate: () => void;
+  onDismiss: () => void;
+  onDoubleClick: () => void;
+  onContextMenu: (e: ReactMouseEvent) => void;
+}
+
+function Tab({ base, baseId, entry, session, label, active, renaming, ...on }: TabProps) {
+  const { tab, groupId, index } = entry;
+  const dropId = `tabdrop:${baseId}:${tab.id}`;
+  const drag = useDraggable({
+    id: `tab:${baseId}:${tab.id}`,
+    disabled: tab.kind === "dashboard" || !!renaming,
+    data: dndData({
+      source: { kind: "tab", base, groupId, tab },
+      preview: () => <span className="base-drag-ghost">{label}</span>,
+    }),
+  });
+  const drop = useDroppable({ id: dropId, data: dndData({ drop: { kind: "strip", base, groupId, index } }) });
+  const zone = useDropZone(dropId);
+  const sessionTab = isSessionTab(tab);
+  const draft = session?.state === "drafting";
+  const dismiss = draft ? "Discard" : sessionTab ? "Hide" : "Close";
+  return (
+    <button
+      ref={(el) => {
+        drag.setNodeRef(el);
+        drop.setNodeRef(el);
+      }}
+      {...drag.listeners}
+      type="button"
+      role="tab"
+      aria-selected={active}
+      data-active={active ? "true" : undefined}
+      data-draft={draft ? "true" : undefined}
+      data-preview={"preview" in tab && tab.preview ? "true" : undefined}
+      data-archived={session?.archivedAt ? "true" : undefined}
+      data-insert={zone === String(index) ? "before" : zone === String(index + 1) ? "after" : undefined}
+      className={`tab base-tab${drag.isDragging ? " base-tab--dragging" : ""}`}
+      title={label}
+      onClick={on.onActivate}
+      onDoubleClick={on.onDoubleClick}
+      onContextMenu={on.onContextMenu}
+      onMouseDown={(e) => {
+        if (e.button === 1 && tab.kind !== "dashboard" && !renaming) {
+          e.preventDefault();
+        }
+      }}
+      onAuxClick={(e) => {
+        if (e.button === 1 && tab.kind !== "dashboard" && !renaming) {
+          e.preventDefault();
+          e.stopPropagation();
+          on.onDismiss();
+        }
+      }}
+    >
+      <span className="tab__content">
+        <TabIcon tab={tab} session={session} active={active} />
+        {renaming ?? <span className="tab__label">{label}</span>}
+        {draft ? <span className="draft-chip">Draft</span> : null}
+        {session?.archivedAt ? <span className="tab__archived-badge">Archived</span> : null}
+      </span>
+      {tab.kind !== "dashboard" ? (
+        <span
+          role="button"
+          tabIndex={-1}
+          className="tab__close"
+          aria-label={`${dismiss} ${label}`}
+          title={dismiss === "Hide" ? "Hide (keeps running)" : dismiss}
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            on.onDismiss();
+          }}
+        >
+          {dismiss === "Hide" ? <EyeOff size={11} aria-hidden /> : <X size={11} aria-hidden />}
+        </span>
+      ) : null}
+    </button>
+  );
+}
+
+export function GroupTabsStrip(props: GroupTabsStripProps) {
+  const { api, base, baseId, groupId, tabs, hidden, activeId, focused, place } = props;
+  // Only the titles of this strip's own draft tabs: typing elsewhere must not re-render it.
+  useDraftTextSelector(api, () => JSON.stringify([...tabs.map((e) => e.tab), ...hidden].filter(isVibeDraftTab).map((t) => tabName(t, [], undefined, api))));
+  const sessions = useServerStore((s) => s.sessions);
+  const sessionStates = useWorkspaceStore((s) => s.sessionStates);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const [menu, setMenu] = useState<MenuState | null>(null);
+  const [rename, setRename] = useState<{ id: string; value: string } | null>(null);
+  const closeMenu = useRef(() => setMenu(null)).current;
+
+  const visibleCount = tabs.filter((t) => t.groupId === groupId).length;
+  const endId = `stripend:${baseId}:${groupId}`;
+  const end = useDroppable({ id: endId, data: dndData({ drop: { kind: "strip", base, groupId, index: visibleCount } }) });
+  const overEnd = useDropZone(endId) !== null;
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return undefined;
+    const onWheel = (e: WheelEvent) => {
+      if (e.deltaY === 0) return;
+      e.preventDefault();
+      el.scrollLeft += e.deltaY;
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, []);
+
+  useEffect(() => {
+    scrollRef.current
+      ?.querySelector<HTMLElement>('[data-active="true"]')
+      ?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [activeId]);
+
+  const sessionOf = (tab: TabDescriptor) =>
+    isSessionTab(tab) ? sessions.find((s) => s.id === tab.sessionId) : undefined;
+  const needsYou = hidden.some((t) => {
+    const s = sessionOf(t);
+    return !!s && isNeedsApproval(sessionStates[s.id] ?? s.state, s.pendingApprovals, s.stateReason);
+  });
+  const active = tabs.find((t) => t.tab.id === activeId);
+
+  const openMenu = (entry: StripTab, x: number, y: number) =>
+    setMenu({ x, y, label: "Tab actions", items: props.menuFor(entry.tab, entry.groupId, { x, y }) });
+
+  const commitRename = () => {
+    if (!rename) return;
+    setRename(null);
+    void api.renameSession(rename.id, rename.value.trim().slice(0, 60)).catch(() => {
+      /* the old name stays */
+    });
+  };
+
+  return (
+    <div
+      className="tabs-strip base-strip"
+      data-focused={focused ? "true" : undefined}
+      data-tauri-drag-region="deep"
+      ref={end.setNodeRef}
+      data-drop={overEnd ? "true" : undefined}
+    >
+      <div className="tabs-strip__scroll" ref={scrollRef}>
+        <div className="base-strip__tabs" role="tablist" aria-label="Tabs">
+          {tabs.map((entry) => {
+            const session = sessionOf(entry.tab);
+            const label = tabName(entry.tab, sessions, place, api);
+            return (
+              <Tab
+                key={entry.tab.id}
+                base={base}
+                baseId={baseId}
+                entry={entry}
+                session={session}
+                label={label}
+                active={entry.tab.id === activeId}
+                renaming={
+                  session && rename?.id === session.id ? (
+                    <input
+                      className="tab__rename-input"
+                      aria-label="Rename"
+                      value={rename.value}
+                      autoFocus
+                      maxLength={60}
+                      onClick={(e) => e.stopPropagation()}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onChange={(e) => setRename({ id: session.id, value: e.target.value })}
+                      onBlur={commitRename}
+                      onKeyDown={(e) => {
+                        e.stopPropagation();
+                        if (e.key === "Enter") commitRename();
+                        if (e.key === "Escape") setRename(null);
+                      }}
+                    />
+                  ) : null
+                }
+                onActivate={() => props.onActivate(entry.tab.id)}
+                onDismiss={() => props.onDismiss(entry.tab)}
+                onDoubleClick={() => {
+                  if ("preview" in entry.tab && entry.tab.preview) props.onPin(entry.tab.id);
+                  else if (session) setRename({ id: session.id, value: sessionLabel(session) });
+                }}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  openMenu(entry, e.clientX, e.clientY);
+                }}
+              />
+            );
+          })}
+        </div>
+        {hidden.length > 0 ? (
+          <button
+            type="button"
+            className="base-strip__more"
+            aria-label={`Hidden tabs: ${hidden.length}`}
+            title={`Hidden tabs, still running${needsYou ? ". One needs you" : ""}`}
+            aria-haspopup="menu"
+            onClick={(e) => {
+              const r = e.currentTarget.getBoundingClientRect();
+              setMenu({
+                x: r.left,
+                y: r.bottom,
+                label: "Hidden, still running",
+                items: [
+                  { label: "Hidden, still running", caption: true },
+                  ...hidden.map((t) => ({
+                    label: tabName(t, sessions, place, api),
+                    onSelect: () => props.onUnhide(t.id),
+                  })),
+                ],
+              });
+            }}
+          >
+            +{hidden.length}
+            {needsYou ? <span className="base-strip__needs" role="img" aria-label="needs you" /> : null}
+          </button>
+        ) : null}
+        <button type="button" className="tab tab--new" aria-label="New tab" title="New tab" onClick={props.onNewTab}>
+          <Plus size={14} aria-hidden />
+        </button>
+        {props.folded ? <span className="base-strip__folded">Splits folded to fit this window</span> : null}
+      </div>
+      <div className="tabs-strip__tools">
+        {active ? (
+          <button
+            type="button"
+            className="tab tab--icon tool-bar-btn"
+            aria-label="Tab actions"
+            title="Tab actions"
+            aria-haspopup="menu"
+            onClick={(e) => {
+              const r = e.currentTarget.getBoundingClientRect();
+              openMenu(active, r.right - 220, r.bottom);
+            }}
+          >
+            <MoreHorizontal size={13} aria-hidden />
+          </button>
+        ) : null}
+        <button
+          type="button"
+          className={`tab tab--icon tool-bar-btn${props.fullscreen ? " tab--fs-active" : ""}`}
+          aria-label={props.fullscreen ? "Exit fullscreen" : "Fullscreen"}
+          title={props.fullscreen ? "Exit fullscreen" : "Fullscreen"}
+          aria-pressed={props.fullscreen}
+          onClick={props.onToggleFullscreen}
+        >
+          {props.fullscreen ? <Minimize2 size={13} aria-hidden /> : <Maximize2 size={13} aria-hidden />}
+        </button>
+      </div>
+      <ActionsHost zone="agent" enabled={props.reserve} />
+      {menu ? <PointMenu menu={menu} onClose={closeMenu} /> : null}
+    </div>
+  );
+}

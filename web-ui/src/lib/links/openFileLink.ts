@@ -1,7 +1,13 @@
 import { ApiError } from "../../api/errors";
 import type { FileScope } from "../../api/types";
+import { withoutStoreFileOpen } from "../../hooks/contentBridge";
 import { useWorkspaceStore } from "../../hooks/useStore";
-import { beginOpen, focusContext } from "./focusContext";
+import { fileTab } from "../baseLayout";
+import { pathForBase } from "../baseRoutes";
+import { openContent } from "../openContent";
+import { isSplitContent, useToolsBaseStore } from "../toolsPaneView";
+import { beginOpen, focusContext, isSuperseded } from "./focusContext";
+import { navigateTo } from "./linkNavigator";
 import { emitLinkNotice } from "./linkNotice";
 import type { FileTarget, LinkContext } from "./types";
 
@@ -38,6 +44,33 @@ export async function openFileLink(t: FileTarget, ctx: LinkContext): Promise<voi
     return;
   }
 
+  const currentBase = useToolsBaseStore.getState().base;
+  const canOpenSplit =
+    isSplitContent() &&
+    (!currentBase ||
+      currentBase.kind === "space" ||
+      currentBase.kind === "vibe" ||
+      (currentBase.kind === scope && currentBase.id === id));
+
+  // A folder reveals and expands in that context's tree (or navigates to the folder base in split layouts).
+  if (res.status === "ok" && res.kind === "dir") {
+    const dir = res.rel;
+    if (canOpenSplit) {
+      if (isSuperseded(token)) return;
+      if (!navigateTo(pathForBase({ kind: scope, id, dir }))) emitLinkNotice("Could not open link");
+      return;
+    }
+    await focusContext({
+      id,
+      scope,
+      sessionId: ctx.sessionId,
+      token,
+      tab: "files",
+      write: (o) => useWorkspaceStore.getState().requestTreeReveal(id, dir, { visible: o.activate }),
+    });
+    return;
+  }
+
   // Found
   // A registered artifact outside the root opens under its canonical absolute path (the artifact tab key).
   const rel = res.status === "artifact" ? res.path : res.rel;
@@ -54,17 +87,10 @@ export async function openFileLink(t: FileTarget, ctx: LinkContext): Promise<voi
     }
   };
 
-  // A folder reveals and expands in that context's tree (root: just open the tree).
-  if (res.status === "ok" && res.kind === "dir") {
-    const dir = res.rel;
-    await focusContext({
-      id,
-      scope,
-      sessionId: ctx.sessionId,
-      token,
-      tab: "files",
-      write: (o) => useWorkspaceStore.getState().requestTreeReveal(id, dir, { visible: o.activate }),
-    });
+  if (canOpenSplit) {
+    if (isSuperseded(token)) return;
+    if (t.line != null) withoutStoreFileOpen(() => write({ activate: true }));
+    openContent(fileTab({ kind: scope, id }, rel), { pin: true });
     return;
   }
 

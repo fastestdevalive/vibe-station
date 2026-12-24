@@ -742,7 +742,6 @@ const SHOTS = [
       await phone.page.getByText("bump the refresh-token TTL", { exact: false }).first().waitFor({ timeout: 15_000 });
       for (const pg of [desk.page, phone.page]) {
         // The pane's font-zoom overlay sits on the last bubble; it is not part of this feature.
-        await pg.addStyleTag({ content: ".chat-font-overlay { display: none !important; }" });
         await pg.mouse.move(2, 2);
         await pg.waitForTimeout(800);
       }
@@ -927,7 +926,6 @@ const SHOTS = [
       await img.waitFor({ timeout: 30_000 });
       await page.waitForFunction(() => [...document.querySelectorAll(".chat-image .markdown-img")].every((i) => i.complete && i.naturalWidth > 0));
       // The pane's font-zoom overlay sits on the first bubble; it is not part of this feature.
-      await page.addStyleTag({ content: ".chat-font-overlay { display: none !important; }" });
       await page.mouse.move(5, 400);
       // Scroll the transcript to its top so the question shows above the (tall) reply.
       await page.locator(".chat-msg").first().evaluate((el) => {

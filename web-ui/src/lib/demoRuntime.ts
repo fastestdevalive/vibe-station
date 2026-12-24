@@ -34,6 +34,11 @@ import { useScopePickerStore } from "@/components/background/scopePickerStore";
 import { useDashboardLayoutStore, resetDashboardLayoutStore } from "@/store/dashboardLayoutStore";
 import { usePermissionsStore } from "@/store/permissionsStore";
 import { defaultThemeId } from "@/theme/registry";
+import { useBaseLayoutStore, _resetBaseLayouts } from "@/store/baseLayoutStore";
+import { useSpacesStore } from "@/store/spacesStore";
+import { useVibesStore } from "@/store/vibesStore";
+import { useFoldersStore } from "@/store/foldersStore";
+import { useToolsBaseStore } from "@/lib/toolsPaneView";
 
 export { setThemeRoot, getThemeRoot, setStyleHost, getStyleHost } from "./demoRoots";
 
@@ -61,11 +66,17 @@ export const APP_STORES = [
   useDashboardLayoutStore,
   usePermissionsStore,
   useRefStore,
+  useBaseLayoutStore,
+  useSpacesStore,
+  useVibesStore,
+  useFoldersStore,
+  useToolsBaseStore,
 ] as const;
 
 /** Return every module-level singleton to its freshly-imported state (persisted stores re-read the storage). */
 export function resetAppSingletons(): void {
   resetRefStore();
+  _resetBaseLayouts();
   resetMarkdownStyle();
   resetTheme();
   resetModes();

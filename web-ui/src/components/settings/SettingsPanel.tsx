@@ -6,6 +6,7 @@ import { useIsMobile } from "@/hooks/useIsMobile";
 import { ModesSetting } from "./ModesSetting";
 import { PermissionsSetting } from "./PermissionsSetting";
 import { AppearanceSetting } from "./AppearanceSetting";
+import { NavigationSetting } from "./NavigationSetting";
 import { BackgroundSetting } from "./BackgroundSetting";
 import { MarkdownStyleSetting } from "./MarkdownStyleSetting";
 import { ProjectsSetting } from "./ProjectsSetting";
@@ -41,6 +42,7 @@ export function SettingsPanel({ api }: SettingsPanelProps) {
     { id: "modes", label: L["modes"]!, content: <ModesSetting api={api} /> },
     { id: "permissions", label: L["permissions"]!, content: <PermissionsSetting api={api} /> },
     { id: "appearance", label: L["appearance"]!, content: <AppearanceSetting /> },
+    { id: "navigation", label: L["navigation"]!, content: <NavigationSetting /> },
     { id: "background", label: L["background"]!, content: <BackgroundSetting /> },
     { id: "markdown", label: L["markdown"]!, content: <MarkdownStyleSetting /> },
     { id: "projects", label: L["projects"]!, content: <ProjectsSetting api={api} /> },

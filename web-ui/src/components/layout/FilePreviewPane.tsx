@@ -23,6 +23,7 @@ import type { DetailsTarget } from "@/components/details/detailsStore";
 import { useServerStore } from "@/hooks/useServerStore";
 import { useTheme } from "@/hooks/useTheme";
 import { useWorkspaceStore } from "@/hooks/useStore";
+import { showFilesTool } from "@/lib/toolsPaneView";
 import { useFileWatch, useTreeWatch } from "@/hooks/useSubscription";
 import { MarkdownView } from "@/components/preview/MarkdownView";
 import { MermaidView } from "@/components/preview/MermaidView";
@@ -47,8 +48,8 @@ import { useFilesCompareBase } from "@/hooks/useDefaultCompare";
 /** Decision 6 — bypasses the global store's `activeFilePath`/`diffScopeByWorktree`
  *  slices so a caller outside the Files tab (the VCS commit view) doesn't steal
  *  focus from / clobber whatever the Files tab has open. */
-import { usePreviewedPath, type FilePreviewControlled } from "@/hooks/usePreviewedPath";
-export type { FilePreviewControlled };
+import { usePreviewedPath, type FilePreviewControlled, type FilePreviewTarget } from "@/hooks/usePreviewedPath";
+export type { FilePreviewControlled, FilePreviewTarget };
 
 /** How often the plain file view re-checks git for gutter changes (terminal `git add`/`commit`). */
 const GUTTER_POLL_MS = 2000;
@@ -61,6 +62,8 @@ interface FilePreviewPaneProps {
   /** When set, `path`/`scope` come from here instead of the global store
    *  (Decision 6) — used by `VcsPanel`. */
   controlled?: FilePreviewControlled;
+  /** A split's file / diff tab: shows this file whatever the global `activeFilePath` is. */
+  target?: FilePreviewTarget;
 }
 
 /** Directory part of a path (`/` or `\\` separated); "" when there is none. */
@@ -69,12 +72,12 @@ function dirOfPath(p: string): string {
   return i > 0 ? p.slice(0, i) : "";
 }
 
-export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree", controlled }: FilePreviewPaneProps) {
+export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree", controlled, target }: FilePreviewPaneProps) {
   const [scrollMapDisplay, setScrollMapDisplay] = useState<EffectiveScrollMap | null>(null);
   const pendingLineTarget = useWorkspaceStore((s) => s.pendingLineTarget);
   const peekFile = useWorkspaceStore((s) => s.peekFile);
 
-  const previewInfo = usePreviewedPath(worktreeId, fileScope, controlled);
+  const previewInfo = usePreviewedPath(worktreeId, fileScope, controlled, target);
   const { path, scope, external } = previewInfo;
   const isExternalPeek = Boolean(external);
   const baseSha = useServerStore((s) => s.worktrees.find((w) => w.id === worktreeId)?.baseSha);
@@ -105,10 +108,9 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
   const activeWorktreeId = useWorkspaceStore((s) => s.activeWorktreeId);
   const activeDirectContextId = useWorkspaceStore((s) => s.activeDirectContextId);
   const layoutKey = worktreeId ?? activeWorktreeId ?? activeDirectContextId ?? "";
-  const canGoBack = useWorkspaceStore((s) => !controlled && (s.backStack[layoutKey]?.length ?? 0) > 0);
-  const canGoForward = useWorkspaceStore((s) => !controlled && (s.forwardStack[layoutKey]?.length ?? 0) > 0);
+  const canGoBack = useWorkspaceStore((s) => !controlled && !target && (s.backStack[layoutKey]?.length ?? 0) > 0);
+  const canGoForward = useWorkspaceStore((s) => !controlled && !target && (s.forwardStack[layoutKey]?.length ?? 0) > 0);
   const openFileTabNew = useWorkspaceStore((s) => s.openFileTabNew);
-  const setToolPanelTab = useWorkspaceStore((s) => s.setToolPanelTab);
   const setDiffScopeForWorktree = useWorkspaceStore((s) => s.setDiffScopeForWorktree);
   const navigateBack = useWorkspaceStore((s) => s.navigateBack);
   const navigateForward = useWorkspaceStore((s) => s.navigateForward);
@@ -197,9 +199,10 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
   //
   // `ws:open` also fires on the very first connect, not just reconnects —
   // skip that one (`seenFirstOpen`) since the mount-time fetch below already
-  // covers it; only bump on the SECOND and later opens (real reconnects).
+  // covers it. A pane mounted while already online has no first connect to
+  // skip: its next open is a real reconnect.
   const [reconnectTick, setReconnectTick] = useState(0);
-  const seenFirstOpenRef = useRef(false);
+  const seenFirstOpenRef = useRef(api.getConnectionState() === "online");
   useEffect(() => {
     return api.on("ws:open", () => {
       if (!seenFirstOpenRef.current) {
@@ -942,7 +945,7 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
   const openInFiles = () => {
     setDiffScopeForWorktree(worktreeId, "none");
     openFileTabNew(worktreeId, shownPath);
-    setToolPanelTab("files");
+    showFilesTool();
   };
   const diffLayoutSwitch =
     !artifactPanel && previewHunks.length > 0 && !isImagePath(shownPath) && (viewScope === "local" || viewScope === "branch" || viewScope === "commit") ? (
@@ -957,7 +960,7 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
       stats={artifactSourced ? null : diffStats}
       statsTitle={statsTitle}
       nav={
-        stripVariant === "commit"
+        stripVariant === "commit" || target
           ? null
           : { canGoBack, canGoForward, onBack: () => navigateBack(layoutKey), onForward: () => navigateForward(layoutKey) }
       }

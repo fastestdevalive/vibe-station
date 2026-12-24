@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createMockApi, type MockApi } from "@/api/mock";
 import { ModelPicker } from "./ModelPicker";
 
@@ -16,6 +16,22 @@ describe("ModelPicker", () => {
     vi.spyOn(api, "listCliModels").mockRejectedValue(new Error("network down"));
     render(<ModelPicker api={api} cli="claude" value={undefined} onChange={vi.fn()} />);
     await waitFor(() => expect(screen.getByText("network down")).toBeTruthy());
+  });
+
+  it("offers Retry instead of a text box, and shows the list once it loads", async () => {
+    const api = createMockApi() as MockApi;
+    vi.spyOn(api, "listCliModels").mockResolvedValueOnce({ models: [], error: "Claude is not logged in" }).mockResolvedValue({ models: ["opus"] });
+    const onChange = vi.fn();
+    render(<ModelPicker api={api} cli="claude" value="sonnet" onChange={onChange} />);
+    const retry = await screen.findByRole("button", { name: "Can't load models. Retry" });
+    expect(screen.queryByRole("textbox")).toBeNull();
+    // The saved model is kept unless the user drops it.
+    expect(screen.getByText(/This mode will use sonnet/)).toBeTruthy();
+    expect(onChange).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Use default" }));
+    expect(onChange).toHaveBeenCalledWith(undefined);
+    fireEvent.click(retry);
+    expect(await screen.findByRole("option", { name: "opus" })).toBeTruthy();
   });
 
   it("doesn't duplicate the picker's own (default) option for a literal 'default' id", async () => {

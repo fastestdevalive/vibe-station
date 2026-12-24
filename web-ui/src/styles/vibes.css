@@ -1,0 +1,309 @@
+/* Vibes list, Vibe page, avatars and dialogs. */
+.vibe-avatar {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: var(--bg-active);
+  box-shadow: inset 0 0 0 var(--border-width) var(--border-default);
+  color: var(--fg-secondary);
+}
+.vibe-avatar__initial { font-weight: var(--font-weight-semibold); line-height: 1; }
+.vibe-bot { flex: none; }
+
+.vibes-page,
+.vibe-page {
+  flex: 1;
+  height: 100%;
+  box-sizing: border-box;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  padding: var(--space-8) max(var(--space-6), calc((100% - 1080px) / 2));
+  container-type: inline-size;
+}
+.vibes-page h2,
+.vibe-head h2 { margin: 0; font-size: var(--font-size-2xl); line-height: 1.3; font-weight: var(--font-weight-semibold); }
+.vibe-meta { display: block; margin-top: var(--space-1); color: var(--fg-muted); font-size: var(--fs-meta); }
+.vibe-muted { color: var(--fg-muted); font-weight: var(--font-weight-normal); }
+.vibe-note { margin: var(--space-2) 0 0; color: var(--fg-muted); font-size: var(--fs-meta); }
+.vibe-error { margin: 0; color: var(--destructive); font-size: var(--fs-meta); }
+
+/* Every block of the two pages is an opaque card with the dashboard's `.bdash__card` tokens, so
+   text never sits on the window or a wallpaper. No `overflow: hidden`: the ⋯ popovers must paint
+   over the next card. */
+.vibes-page__head,
+.vibe-head,
+.vibe-start,
+.vibe-list,
+.vibe-section,
+.vibe-card {
+  border: var(--border-width) solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--bg-secondary);
+  --cut: var(--bg-secondary);
+}
+.vibes-page__head,
+.vibe-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-4);
+}
+.vibes-page__head { justify-content: space-between; }
+.vibes-page__title { flex: 1 1 240px; min-width: 0; }
+
+.vibes-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr));
+  gap: var(--space-3);
+  margin-top: var(--space-3);
+}
+.vibe-card {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--space-3);
+  min-width: 0;
+  padding: var(--space-4);
+  text-align: left;
+}
+.vibe-card:hover { background: var(--bg-elevated); border-color: var(--border-strong); --cut: var(--bg-elevated); }
+.vibe-card .rg--card,
+.vibe-list .rg--card { --cut: var(--badge-cut, var(--bg-secondary)); }
+.vibe-card:hover .rg--card { --cut: var(--badge-cut, var(--bg-elevated)); }
+.vibe-chat:hover .rg--card { --cut: var(--badge-cut, var(--bg-hover)); }
+.vibe-card__top { display: flex; align-items: center; gap: var(--space-3); min-width: 0; }
+.vibe-card__body { flex: 1; min-width: 0; }
+.vibe-card__name { display: flex; align-items: center; gap: var(--space-2); font-size: var(--fs-ui); font-weight: var(--font-weight-semibold); }
+.vibe-card__name svg { flex: none; color: var(--fg-muted); }
+.vibe-card__name > span,
+.vibe-card__folder { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vibe-card__folder { display: block; color: var(--fg-muted); font-family: var(--font-mono); font-size: var(--fs-meta); }
+.vibe-card__facts { display: block; color: var(--fg-muted); font-size: var(--fs-meta); }
+.vibe-card__latest {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding-top: var(--space-3);
+  border-top: var(--border-width) solid var(--border-subtle);
+  color: var(--fg-secondary);
+  font-size: var(--fs-meta);
+}
+.vibe-card__latest { align-items: center; justify-content: flex-start; gap: var(--space-2); }
+.vibe-card__latest--none { color: var(--fg-muted); }
+.vibe-card__chat { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vibe-card__time { flex: none; color: var(--fg-muted); }
+
+.vibe-head__title { flex: 1 1 200px; min-width: 0; }
+.vibe-head__avatar,
+.vibe-head__name { padding: 0; border: 0; background: none; font: inherit; text-align: left; }
+.vibe-head__avatar { flex: none; border-radius: 50%; }
+.vibe-head__name { max-width: 100%; overflow-wrap: anywhere; }
+.vibe-head__avatar:hover,
+.vibe-head__name:hover { background: none; color: var(--fg-secondary); }
+.vibe-head__waiting { color: var(--fg-primary); font-weight: var(--font-weight-medium); }
+.vibe-head__path { font-family: var(--font-mono); overflow-wrap: anywhere; }
+.vibe-head__actions { display: flex; flex: none; align-items: center; gap: var(--space-1); margin-left: auto; }
+.vibe-banner { margin-top: var(--space-3); border: var(--border-width) solid var(--border-default); border-radius: var(--radius-md); }
+
+.vibe-cols {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 320px;
+  gap: var(--space-3);
+  margin-top: var(--space-3);
+  align-items: start;
+}
+@container (max-width: 820px) {
+  .vibe-cols { grid-template-columns: minmax(0, 1fr); }
+}
+.vibe-main,
+.vibe-side { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
+
+@media (max-width: 640px) {
+  .vibes-page,
+  .vibe-page { padding: var(--space-3); }
+  .vibes-page__head,
+  .vibe-head { padding: var(--space-3); }
+  .vibes-page__title { flex-basis: 100%; }
+  /* Avatar, name and actions on one row; the meta line has the full width under them. */
+  .vibe-head { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; row-gap: var(--space-2); }
+  .vibe-head__title { display: contents; }
+  .vibe-head__avatar { grid-area: 1 / 1; }
+  .vibe-head h2 { grid-area: 1 / 2; min-width: 0; font-size: var(--font-size-lg); }
+  .vibe-head__actions { grid-area: 1 / 3; }
+  .vibe-head .vibe-meta { grid-area: 2 / 1 / 3 / -1; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+}
+
+/* Chats header bar inside the Vibe dashboard. */
+.vibe-start { padding: var(--space-2) var(--space-3); }
+.vibe-start__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.vibe-start__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-left: auto;
+}
+.vibe-start__defaults {
+  border: 0;
+  background: none;
+  padding: 0;
+  color: var(--fg-muted);
+  font-size: var(--font-size-xs);
+  cursor: pointer;
+}
+.vibe-start__defaults:hover { color: var(--fg-primary); text-decoration: underline; }
+.vibe-start .vibe-heading { padding: 0; }
+.vibe-start .btn { min-height: 28px; padding: var(--space-1) var(--space-3); font-size: var(--fs-meta); }
+
+/* Chat groups: one card each, its label as the card's head. */
+.vibe-list { padding: var(--space-1); }
+.vibe-heading,
+.vibe-section__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 28px;
+  margin: 0;
+  color: var(--fg-secondary);
+  font-size: var(--fs-meta);
+  font-weight: var(--font-weight-semibold);
+}
+.vibe-heading { padding: 0 var(--space-2); }
+.vibe-list .vibe-note { margin: 0; padding: var(--space-2) var(--space-2) var(--space-3); }
+.vibe-chat { display: flex; align-items: center; gap: var(--space-1); border-radius: var(--radius-sm); }
+.vibe-chat + .vibe-chat { border-top: var(--border-width) solid var(--border-subtle); border-radius: 0; }
+.vibe-chat:hover { background: var(--bg-hover); }
+.vibe-chat__open {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 40px;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  border: 0;
+  background: none;
+  text-align: left;
+  font-size: var(--fs-ui);
+}
+.vibe-chat__open:hover { background: none; }
+.vibe-chat__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vibe-chat__preview { flex: 1; min-width: 0; color: var(--fg-muted); font-size: var(--fs-meta); }
+.vibe-chat__aux { display: inline-flex; flex: none; align-items: center; gap: var(--space-1); color: var(--fg-muted); font-size: var(--fs-micro); }
+.vibe-chat--done .vibe-chat__open { color: var(--fg-muted); }
+.vibe-fold,
+.vibe-add {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: 28px;
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--fg-secondary);
+  font-size: var(--fs-meta);
+}
+.vibe-fold { display: flex; width: 100%; font-weight: var(--font-weight-semibold); }
+.vibe-add { margin: var(--space-1) 0 0 calc(-1 * var(--space-2)); }
+
+.vibe-menu { position: relative; flex: none; }
+.vibe-menu__pop { position: absolute; top: 100%; right: 0; }
+
+/* Side column: Who it is, Memory, Topics, Working folder. */
+.vibe-section { padding: var(--space-2) var(--space-3) var(--space-3); }
+.vibe-section__head { margin-bottom: var(--space-1); }
+.vibe-section .btn { min-height: 28px; padding: var(--space-1) var(--space-3); font-size: var(--fs-meta); }
+.vibe-section__head > svg { flex: none; }
+.vibe-section__aux { margin-left: auto; color: var(--fg-muted); font-weight: var(--font-weight-normal); text-align: right; }
+.vibe-section .icon-btn { flex: none; width: 24px; height: 24px; }
+.vibe-body { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--fg-primary); font-size: var(--fs-ui); line-height: 1.5; }
+.vibe-row { position: relative; display: flex; align-items: flex-start; gap: var(--space-1); padding: var(--space-2) 0; }
+.vibe-row + .vibe-row { border-top: var(--border-width) solid var(--border-subtle); }
+.vibe-row__text { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: var(--fs-ui); line-height: 1.45; padding-top: 2px; }
+.vibe-row__actions { display: flex; flex: none; gap: var(--space-1); }
+/* With a pointer the actions lie over the row's right end on hover or keyboard focus, so the
+   text gets the full width; touch has no hover, so they stay in the flow. */
+@media (hover: hover) and (pointer: fine) {
+  .vibe-row__actions { position: absolute; top: var(--space-1); right: 0; padding-left: var(--space-4); background: linear-gradient(to right, transparent, var(--bg-secondary) var(--space-4)); opacity: 0; }
+  .vibe-row:hover .vibe-row__actions,
+  .vibe-row:focus-within .vibe-row__actions { opacity: 1; }
+}
+.vibe-topic { display: flex; width: 100%; min-height: 28px; align-items: center; gap: var(--space-2); padding: var(--space-1) 0; border: 0; background: none; text-align: left; font-size: var(--fs-ui); }
+.vibe-topic > svg { flex: none; color: var(--fg-muted); }
+.vibe-topic[aria-expanded="true"] .vibe-topic__first { display: none; }
+/* An open topic starts under its name (chevron 12px + the row gap). */
+.vibe-topic__open { padding-left: calc(12px + var(--space-2)); }
+.vibe-topic__open .vibe-editor__actions { justify-content: flex-start; }
+.vibe-topic__open > .vibe-editor__actions { margin-left: calc(-1 * var(--space-2)); }
+.vibe-topic__open > .vibe-editor__actions .btn { border-color: transparent; background: none; color: var(--fg-secondary); padding-inline: var(--space-2); }
+.vibe-topic__open > .vibe-editor__actions .btn:hover { background: var(--bg-hover); color: var(--fg-primary); }
+.vibe-topic__first {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-muted);
+  font-size: var(--fs-meta);
+}
+.vibe-folder { overflow-wrap: anywhere; font-family: var(--font-mono); font-size: var(--fs-meta); }
+
+.vibe-input {
+  box-sizing: border-box;
+  width: 100%;
+  margin: var(--space-1) 0;
+  padding: var(--space-2);
+  border: var(--border-width) solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--bg-input);
+  color: var(--fg-primary);
+  font: inherit;
+  font-size: var(--fs-ui);
+  resize: vertical;
+}
+.vibe-input:focus { outline: none; border-color: var(--border-strong); }
+.vibe-editor__actions { display: flex; justify-content: flex-end; gap: var(--space-2); padding: var(--space-1) 0; }
+.vibe-foot-start { margin-right: auto; }
+.vibe-btn-danger { border-color: var(--destructive); color: var(--destructive); }
+
+.vibe-form { display: flex; flex-direction: column; gap: var(--space-3); }
+.vibe-field { display: flex; flex-direction: column; gap: var(--space-1); font-size: var(--fs-meta); }
+.vibe-delete { font-size: var(--fs-ui); color: var(--fg-secondary); }
+.vibe-delete ul { padding-left: var(--space-5); }
+.vibe-bots {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(36px, 1fr));
+  gap: var(--space-1);
+  max-height: 260px;
+  overflow: auto;
+}
+/* Phones: one row less, so the New Vibe buttons fit without scrolling. */
+@media (max-width: 640px) {
+  .vibe-bots { max-height: 212px; }
+}
+.vibe-bots__item {
+  display: flex;
+  aspect-ratio: 1;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: var(--border-width) solid transparent;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--fg-secondary);
+}
+.vibe-bots__item:hover { background: var(--bg-hover); color: var(--fg-primary); }
+.vibe-bots__item[aria-selected="true"] { border-color: var(--fg-primary); background: var(--bg-active); color: var(--fg-primary); }
+
+.vibe-chatview { display: flex; flex: 1; flex-direction: column; height: 100%; min-width: 0; min-height: 0; }

@@ -1107,3 +1107,75 @@ describe("DraftTextEngine — cap + lifecycle", () => {
     expect(engine.globalPromptSnapshot).toBe("draft prompt");
   });
 });
+
+describe("DraftTextEngine — discard and deletion", () => {
+  it("a discard made before the list arrives still empties the server row, across an offline reload", async () => {
+    const server = makeServer();
+    remotePut(server, "vibe:v1", "unseen text", "phone");
+    const offline = { ...makeApi(server), listDraftTexts: () => Promise.reject(new TypeError("offline")) };
+    server.fail = new TypeError("offline");
+    const first = new DraftTextEngine(offline, "client-a");
+    first.start();
+    await settle();
+    expect(first.isUnknown("vibe:v1")).toBe(true);
+    first.discard("vibe:v1");
+    await settle();
+    first.stop();
+
+    server.fail = null;
+    const second = await startEngine(server);
+    expect(server.rows.get("vibe:v1")?.text).toBe("");
+    expect(second.initialText("vibe:v1")).toBe("");
+    expect(readBuffer("vibe:v1")).toBeNull();
+  });
+
+  it("a list fetched before the discard reached the server does not bring the text back", async () => {
+    const server = makeServer();
+    const row = remotePut(server, "vibe:v1", "unseen text", "phone");
+    let answer: (docs: DraftTextDoc[]) => void = () => {};
+    const api = { ...makeApi(server), listDraftTexts: () => new Promise<DraftTextDoc[]>((r) => (answer = r)) };
+    const engine = new DraftTextEngine(api, "client-a");
+    engine.start();
+    started.push(engine);
+    engine.discard("vibe:v1");
+    await settle();
+    answer([row]);
+    await settle();
+
+    expect(server.rows.get("vibe:v1")?.text).toBe("");
+    expect(engine.initialText("vibe:v1")).toBe("");
+  });
+
+  it("a send before the list arrives leaves another device's draft alone and then shows it", async () => {
+    const server = makeServer();
+    const row = remotePut(server, "s1", "from my phone", "phone");
+    let answer: (docs: DraftTextDoc[]) => void = () => {};
+    const api = { ...makeApi(server), listDraftTexts: () => new Promise<DraftTextDoc[]>((r) => (answer = r)) };
+    const engine = new DraftTextEngine(api, "client-a");
+    engine.start();
+    started.push(engine);
+    const binding = engine.bind("s1", () => {});
+    binding.save("sent from the desktop");
+    binding.clear();
+    await settle();
+    answer([row]);
+    await settle();
+
+    expect(server.rows.get("s1")?.text).toBe("from my phone");
+    expect(engine.initialText("s1")).toBe("from my phone");
+  });
+
+  it.each([
+    [{ type: "vibe:deleted", vibeId: "v1" }, ["vibe:v1", "vibe:v1:d1"]],
+    [{ type: "session:deleted", sessionId: "p1" }, ["p1", "subagent:p1"]],
+  ] as const)("$type drops its drafts, so nothing is written for them again", async (event, scopes) => {
+    const server = makeServer();
+    const engine = await startEngine(server);
+    for (const scope of scopes) engine.bind(scope, () => {}).save("typed");
+    emit(server, event as unknown as WSEvent);
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(server.puts).toHaveLength(0);
+    for (const scope of scopes) expect(readBuffer(scope)).toBeNull();
+  });
+});

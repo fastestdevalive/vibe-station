@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 
 const worktreeCardCss = readFileSync(resolve(__dirname, "worktreeCard.css"), "utf8");
 const dashboardCss = readFileSync(resolve(__dirname, "dashboard.css"), "utf8");
+const agentCardCss = readFileSync(resolve(__dirname, "../layout/AgentCard.css"), "utf8");
 const workspaceCss = readFileSync(resolve(__dirname, "../../styles/workspace.css"), "utf8");
 
 function block(css: string, header: string): string {
@@ -36,8 +37,16 @@ describe("dashboard CSS contracts", () => {
     const body = worktreeCardCss.slice(at, worktreeCardCss.indexOf("\n}\n", at));
     expect(body).toContain(".wcard .wcard__l1");
     expect(body).toContain("flex-wrap: wrap");
-    expect(block(body, ".wcard__title {")).toContain("flex: 1 1 100%");
-    expect(block(body, ".wcard__icon {")).toContain("display: none");
+    expect(block(body, ".wcard__title {")).toContain("flex: 1 1 calc(100% - 20px)");
+    expect(body).not.toContain(".wcard__icon");
     expect(block(body, ".wcard__chev {")).toContain("margin-left: auto");
+  });
+
+  it("Very narrow agent cards keep the icon on the name's line", () => {
+    const at = agentCardCss.indexOf("@container acard (max-width: 220px)");
+    expect(at).toBeGreaterThanOrEqual(0);
+    const body = agentCardCss.slice(at, agentCardCss.indexOf("\n}\n", at));
+    expect(block(body, ".acard__name {")).toContain("flex: 1 1 calc(100% - 20px)");
+    expect(body).not.toContain(".acard__agent");
   });
 });

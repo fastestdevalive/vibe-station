@@ -407,7 +407,11 @@ export function ArtifactsList({ api, worktreeId: scopeId, scope, selectedPath = 
           onClose={closeMenu}
           onTogglePin={(r) => void togglePin(r)}
           onCopyPath={copyPath}
-          onDetails={(r) => useDetailsStore.getState().open({ scope, scopeId, path: r.path, name: baseName(r.displayPath), artifact: r })}
+          onDetails={(r) => {
+            if (scope !== "vibe") {
+              useDetailsStore.getState().open({ scope, scopeId, path: r.path, name: baseName(r.displayPath), artifact: r });
+            }
+          }}
           onRemove={(r) => void removeRow(r)}
         />
       )}

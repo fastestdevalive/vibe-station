@@ -1,0 +1,112 @@
+/* Status badge on a leading icon (StatusBadge.tsx; matrix in docs/STATUS-INDICATORS.md).
+   `--cut` is the surface behind the icon. A row that changes background on hover or selection sets
+   `--badge-cut`, which wins over the badge's own surface. */
+
+.rg {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  --badge-size: 9px;
+}
+.rg--tile { --badge-size: 14px; }
+
+.rg--sidebar { --cut: var(--badge-cut, var(--bg-sidebar)); }
+.rg--hover { --cut: var(--badge-cut, var(--bg-hover)); }
+.rg--selected { --cut: var(--badge-cut, var(--bg-active)); }
+.rg--tab { --cut: var(--badge-cut, var(--bg-secondary)); }
+.rg--tab-active { --cut: var(--badge-cut, var(--bg-primary)); }
+.rg--rail { --cut: var(--badge-cut, var(--bg-sidebar-secondary)); }
+.rg--menu { --cut: var(--badge-cut, var(--bg-elevated)); }
+.rg--card { --cut: var(--badge-cut, var(--bg-card)); }
+
+.tree-row:hover { --badge-cut: var(--bg-hover); }
+.pane-left-inner .tree-row:not([data-active="true"]):hover {
+  --badge-cut: color-mix(in srgb, var(--bg-hover) 38%, var(--bg-sidebar));
+}
+.tree-row[data-active="true"] { --badge-cut: var(--bg-active); }
+.acard:hover,
+.wcard:hover { --badge-cut: var(--bg-elevated); }
+.wcard__row:hover { --badge-cut: var(--bg-hover); }
+
+.bg2 {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  z-index: 1;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--badge-size);
+  height: var(--badge-size);
+  border-radius: calc(var(--badge-size) / 2);
+  box-shadow: 0 0 0 2px var(--cut);
+  background: var(--cut);
+  font: 800 calc(var(--badge-size) * 0.72) / 1 var(--font-sans);
+  pointer-events: none;
+}
+
+.bg2--red { --tone: var(--status-waiting); }
+.bg2--fg { --tone: var(--fg-primary); }
+.bg2--green { --tone: var(--pr-open); }
+.bg2--purple { --tone: var(--pr-merged); }
+.bg2--muted { --tone: var(--fg-muted); }
+
+/* Filled discs. */
+.bg2--alert,
+.bg2--dot,
+.bg2--check,
+.bg2--done {
+  background: var(--tone);
+  color: var(--on-status);
+}
+.bg2--count { padding: 0 3px; }
+
+/* Glyph on the surface colour. */
+.bg2--starting,
+.bg2--exited { color: var(--tone); }
+
+.bg2 svg {
+  width: 100%;
+  height: 100%;
+  fill: none;
+  overflow: visible;
+}
+.bg2__track,
+.bg2__arc { stroke-width: 1.8; }
+.bg2__track { stroke: color-mix(in srgb, var(--tone) 30%, var(--cut)); }
+.bg2--fg .bg2__track { stroke: var(--border-strong); }
+.bg2__arc {
+  stroke: var(--tone);
+  stroke-dasharray: 32 68;
+  stroke-linecap: round;
+  animation: badge-spin 1.1s linear infinite;
+}
+.bg2__tick {
+  stroke: var(--on-status);
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+@keyframes badge-spin {
+  to { stroke-dashoffset: -100; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .bg2__arc { animation: none; }
+}
+
+.dtag--done {
+  flex: none;
+  padding: 0 5px;
+  border: var(--border-width) solid var(--border-default);
+  border-radius: 999px;
+  font-size: 10px;
+  color: var(--fg-muted);
+}
+
+.wcard__icon { display: inline-flex; }
+/* The badge overhangs the icon; give it back the gap the glyph normally gives up. */
+.wcard .wcard__icon:has(.bg2) { margin-right: 0; }

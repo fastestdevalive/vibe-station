@@ -56,9 +56,7 @@ describe("StatusDot (5.T5 — one indicator, D17/D18)", () => {
     expect(render(<StatusDot status="done" pr={null} />).container.querySelector(".status-dot")).toHaveTextContent(
       "✓",
     );
-    expect(render(<StatusDot status="idle" pr={null} />).container.querySelector(".status-dot")).toHaveTextContent(
-      "○",
-    );
+    expect(render(<StatusDot status="idle" pr={null} />).container.querySelector(".status-dot")).toBeEmptyDOMElement();
     expect(
       render(<StatusDot status="exited" pr={null} />).container.querySelector(".status-dot"),
     ).toHaveTextContent("×");

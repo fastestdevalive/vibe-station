@@ -1,5 +1,7 @@
 import { useLayoutEffect, useState, type RefObject } from "react";
 
+export const OVERVIEW_KANBAN_MIN_PX = 640;
+
 /**
  * True while the element's content box is narrower than `minPx`. A width of 0 (not laid out yet, or jsdom) reads
  * as "unknown" and stays false, so nothing is forced to a narrow layout on a guess. Measured before first paint,

@@ -3,6 +3,9 @@ import { renderHook } from "@testing-library/react";
 import { api } from "@/api";
 import { useOpenFilesChanged } from "@/hooks/usePendingFileOpens";
 import { useWorkspaceStore } from "@/hooks/useStore";
+import { registerContentOpener } from "@/lib/openContent";
+import { setToolsBase } from "@/lib/toolsPaneView";
+import { useBaseLayoutStore } from "@/store/baseLayoutStore";
 import type { WSEvent } from "@/api/types";
 
 // Review Fix E: the `openFiles:changed` subscription was previously scoped to
@@ -49,7 +52,8 @@ describe("useOpenFilesChanged (review Fix E)", () => {
       return () => {};
     }) as never);
     renderHook(() => useOpenFilesChanged(api));
-    return (paths: string[]) => handler!({ type: "openFiles:changed", worktreeId: "wt-1", paths } as WSEvent);
+    return (paths: string[], clientId?: string) =>
+      handler!({ type: "openFiles:changed", worktreeId: "wt-1", paths, clientId } as WSEvent);
   }
 
   it("keeps the active tab pointing at the same file when the echo reorders", () => {
@@ -80,6 +84,31 @@ describe("useOpenFilesChanged (review Fix E)", () => {
     expect(s.activeFileTabIdxByWorktree["wt-1"]).toBe(1);
     expect(s.activeFilePath).toBe("b");
   });
+  it("changes tabs quietly for CLI changes only, folder views included", () => {
+    const openContent = vi.fn();
+    const applyOp = vi.fn();
+    const realApplyOp = useBaseLayoutStore.getState().applyOp;
+    useBaseLayoutStore.setState({ applyOp });
+    const unregister = registerContentOpener({ openContent, focusedContentTab: () => null });
+    useWorkspaceStore.setState({ openFileTabsByWorktree: { "wt-1": ["a"] }, activeFilePath: null });
+    const emit = capture();
+    setToolsBase({ kind: "worktree", id: "wt-1", dir: "src" });
+
+    emit(["a", "b"]);
+    expect(openContent.mock.calls.map(([t, o]) => [t.path, o])).toEqual([["b", { pin: true, quiet: true }]]);
+    emit(["b"]);
+    expect(applyOp).toHaveBeenCalledTimes(1);
+    // Another window's change: the list follows, its tabs come through the shared layout.
+    emit(["c"], "window-2");
+    expect(useWorkspaceStore.getState().openFileTabsByWorktree["wt-1"]).toEqual(["c"]);
+    expect(openContent).toHaveBeenCalledTimes(1);
+    expect(applyOp).toHaveBeenCalledTimes(1);
+
+    unregister();
+    setToolsBase(null);
+    useBaseLayoutStore.setState({ applyOp: realApplyOp });
+  });
+
   it("a replaced tab does not resurrect from the daemon echo (2.T4)", async () => {
     const { createMockApi } = await import("@/api/mock");
     const mock = createMockApi();

@@ -195,6 +195,13 @@ describe("descendantAgents / workingDescendants", () => {
     expect(descendantAgents(all[0]!, buildDescendantIndex(all))).toEqual([]);
   });
 
+  it("keeps each Vibe's chats to itself (they all have no project)", () => {
+    const chat = (id: string, vibeId: string, parentSessionId?: string) =>
+      node(id, { worktreeId: null, projectId: null, vibeId, ...(parentSessionId ? { parentSessionId } : {}) });
+    const all = [chat("root", "v1"), chat("same", "v1", "root"), chat("other", "v2", "root")];
+    expect(ids(descendantAgents(all[0]!, buildDescendantIndex(all)))).toEqual(["same"]);
+  });
+
   it("direct (worktree-less) sessions stay within their project", () => {
     const all = [
       node("root", { worktreeId: null }),

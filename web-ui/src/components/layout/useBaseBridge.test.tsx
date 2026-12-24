@@ -1,0 +1,109 @@
+import { act, renderHook, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createMockApi } from "@/api/mock";
+import { api } from "@/api";
+import type { Session } from "@/api/types";
+import { useServerStore } from "@/hooks/useServerStore";
+import { useWorkspaceStore } from "@/hooks/useStore";
+import { addTab, baseKey, fileTab, type BaseRef } from "@/lib/baseLayout";
+import { _resetBaseLayouts, useBaseLayoutStore } from "@/store/baseLayoutStore";
+import { useSpacesStore } from "@/store/spacesStore";
+import { useBaseBridge } from "./useBaseBridge";
+
+vi.mock("@/api", () => ({ api: createMockApi(), createMockApi }));
+
+const space: BaseRef = { kind: "space", id: "sp-1", dir: "" };
+
+async function openSpace() {
+  const worktrees = await api.listWorktrees("proj-a");
+  useServerStore.setState({ sessions: [], worktrees, loaded: true });
+  useSpacesStore.setState({ spaces: [], loaded: true });
+  useBaseLayoutStore.setState({
+    entries: {
+      [baseKey(space)]: {
+        ref: space,
+        server: { rev: 0, json: null },
+        pending: [],
+        inFlight: false,
+        status: "ready",
+        readOnly: false,
+      },
+    },
+  });
+  renderHook(() => useBaseBridge(api, space, null, true), { wrapper: MemoryRouter });
+}
+
+describe("useBaseBridge in a space", () => {
+  beforeEach(() => {
+    _resetBaseLayouts();
+    sessionStorage.clear();
+    useWorkspaceStore.setState({ activeWorktreeId: null, activeDirectContextId: null, activeFilePath: null });
+  });
+
+  it("drops the previous page's checkout on the space Dashboard", async () => {
+    useWorkspaceStore.setState({ activeWorktreeId: "wt-1", activeFilePath: "a.ts" });
+    await openSpace();
+    await waitFor(() => expect(useWorkspaceStore.getState().activeWorktreeId).toBeNull());
+    expect(useWorkspaceStore.getState().activeDirectContextId).toBeNull();
+    expect(useWorkspaceStore.getState().activeFilePath).toBeNull();
+  });
+
+  it("follows the focused file tab's worktree", async () => {
+    await openSpace();
+    const tab = fileTab({ kind: "worktree", id: "wt-1" }, "a.ts");
+    act(() => {
+      useBaseLayoutStore.getState().applyOp(space, addTab(tab));
+      useBaseLayoutStore.getState().activateTab(space, tab.id, { focus: false });
+    });
+    await waitFor(() => expect(useWorkspaceStore.getState().activeWorktreeId).toBe("wt-1"));
+  });
+});
+
+describe("useBaseBridge and new sessions", () => {
+  beforeEach(() => {
+    _resetBaseLayouts();
+    sessionStorage.clear();
+    useWorkspaceStore.setState({ activeWorktreeId: null, activeDirectContextId: null, activeSessionId: null });
+  });
+
+  /** Another window creates an agent in the base; returns the one this window has focused afterwards. */
+  async function createdElsewhere(base: BaseRef) {
+    const session = (id: string) =>
+      ({
+        id,
+        type: "agent",
+        state: "idle",
+        projectId: "proj-a",
+        worktreeId: base.kind === "worktree" ? base.id : null,
+      }) as Session;
+    useServerStore.setState({ sessions: [session("old")], worktrees: await api.listWorktrees("proj-a"), loaded: true });
+    useBaseLayoutStore.setState({
+      entries: {
+        [baseKey(base)]: {
+          ref: base,
+          server: { rev: 0, json: null },
+          pending: [],
+          inFlight: false,
+          status: "ready",
+          readOnly: false,
+        },
+      },
+    });
+    renderHook(() => useBaseBridge(api, base, "old", true), { wrapper: MemoryRouter });
+    await waitFor(() => expect(useWorkspaceStore.getState().activeSessionId).toBe("old"));
+    await act(async () => {
+      useServerStore.getState().applySessionCreated(session("new"));
+      (api as ReturnType<typeof createMockApi>).__test.emit({ type: "session:created", snapshot: session("new") } as never);
+    });
+    return useWorkspaceStore.getState().activeSessionId;
+  }
+
+  it("follows it in a worktree", async () => {
+    expect(await createdElsewhere({ kind: "worktree", id: "wt-1", dir: "" })).toBe("new");
+  });
+
+  it("stays put in a project", async () => {
+    expect(await createdElsewhere({ kind: "project", id: "proj-a", dir: "" })).toBe("old");
+  });
+});

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import { AlertTriangle, ChevronDown, Folder, GitBranch, Lock, Play } from "lucide-react";
 import { useLocation, useNavigate } from "react-router-dom";
 import type { ApiInstance } from "@/api";
@@ -24,7 +24,10 @@ import { NewModeDialog } from "../dialogs/NewModeDialog";
 import { NonGitWorktreeDialog } from "../dialogs/NonGitWorktreeDialog";
 import { ProjectCombobox } from "./ProjectCombobox";
 import { DraftFieldRow } from "./DraftFieldRow";
-import { ModePopover } from "./ModePopover";
+import { AgentSetupRow } from "./AgentSetupRow";
+import { rememberAgentSetup, useAgentSetup, type AgentSetup } from "./useAgentSetup";
+import { LocalDraftComposer, type LocalDraftTarget } from "./LocalDraftComposer";
+import { WhereField } from "./DraftDialogFields";
 import { AccountPicker } from "../accounts/AccountPicker";
 import { AddAccountDialog } from "../accounts/AddAccountDialog";
 import { accountOf, draftAccountId, parentSessionFor } from "@/lib/accounts";
@@ -33,7 +36,9 @@ import { carryDraftWallpaper, seedFromDraftStart } from "@/components/background
 import { DRAFT_FIELD_STYLE, DRAFT_SELECT_STYLE, errorMessage, isAbsoluteQuery, summarizeFields, takenProjectName, validateBranchName, validateProjectName, type Mode_ } from "./draftComposerHelpers";
 import { useShortPane } from "./useShortPane";
 import { useServerStore } from "@/hooks/useServerStore";
+import { useSpacesStore } from "@/store/spacesStore";
 import { useWorkspaceStore } from "@/hooks/useStore";
+import { consumeDraftAnotherFolder } from "@/lib/projectDraft";
 import { useGlobalDraftStore, type GlobalDraftState } from "@/store/globalDraftStore";
 import { sendJsonFirstTurn } from "@/api/firstTurn";
 import { armPromotion, disarmPromotion, navigateWithPromotion } from "./promotionTransition";
@@ -45,12 +50,30 @@ import { toPlainText } from "@/lib/mentions";
 import type { MentionEditorConfig } from "@/components/mentions/types";
 import "./DraftComposer.css";
 
+function applyWorktreeConfig(
+  base: DraftConfig,
+  worktreeChoice: "new" | "existing",
+  existingWorktreeId: string,
+  branch: string,
+  baseBranch: string,
+) {
+  base.worktreeChoice = worktreeChoice;
+  if (worktreeChoice === "existing") {
+    if (existingWorktreeId) base.existingWorktreeId = existingWorktreeId;
+  } else {
+    if (branch.trim()) base.branch = branch.trim();
+    if (baseBranch.trim()) base.baseBranch = baseBranch.trim();
+  }
+}
+
 interface DraftComposerProps {
   api: ApiInstance;
   /** null = /draft/new (Tier 2, localStorage-only global draft). */
   draftSessionId: string | null;
-  onStarted: (result: { worktreeId?: string; sessionId?: string }) => void;
+  onStarted: (result: { worktreeId?: string; sessionId?: string; spaceId?: string }) => void;
   onDiscard: () => void;
+  /** Start a Vibe chat (M8) or a subagent instead of a project agent: see `LocalDraftComposer`. */
+  target?: LocalDraftTarget;
 }
 
 const startHintItems: HintItem[] = [
@@ -111,7 +134,21 @@ type PendingNonGit =
  * a brand-new project name creates the project + worktree/session directly on
  * Start (Decision 7).
  */
-export function DraftComposer({ api, draftSessionId, onStarted, onDiscard }: DraftComposerProps) {
+export function DraftComposer(props: DraftComposerProps) {
+  if (props.target) {
+    return (
+      <LocalDraftComposer
+        api={props.api}
+        target={props.target}
+        onDiscard={props.onDiscard}
+        onStarted={({ sessionId }) => props.onStarted({ sessionId })}
+      />
+    );
+  }
+  return <ServerDraftComposer {...props} />;
+}
+
+function ServerDraftComposer({ api, draftSessionId, onStarted, onDiscard }: DraftComposerProps) {
   const isTier1 = draftSessionId != null;
 
   // Tier 1 source of truth — the server-persisted drafting session.
@@ -202,9 +239,9 @@ function DraftComposerInner({
   // Initialize every field synchronously from `initialConfig` so that when
   // `<SkillEditor>` mounts (driven by `editorReady`), its `initialText` is
   // already the restored prompt — no async prefill lag for the editor to miss.
-  const [modeId, setModeId] = useState(initialConfig?.modeId ?? "");
   const [modes, setModes] = useState<Mode[]>([]);
   const [clis, setClis] = useState<SupportedCli[]>([]);
+  const [listsLoaded, setListsLoaded] = useState(false);
   const [channel, setChannel] = useState<"json" | "terminal">(
     initialConfig?.channel && initialConfig.channel !== "json" ? "terminal" : "json",
   );
@@ -225,6 +262,14 @@ function DraftComposerInner({
   const [baseBranch, setBaseBranch] = useState(initialConfig?.baseBranch ?? "");
   const [branches, setBranches] = useState<string[]>([]);
   const [useWorktree, setUseWorktree] = useState(initialConfig?.useWorktree ?? true);
+  // Folder the agent starts in, and the space it joins on start. Carried through every rebuilt config.
+  const [dir, setDir] = useState(initialConfig?.dir ?? "");
+  const [anotherFolder] = useState(() => consumeDraftAnotherFolder(draftSessionId));
+  const [originSpaceId] = useState(() => initialConfig?.spaceId ?? "");
+  const [spaceId, setSpaceId] = useState(initialConfig?.spaceId ?? "");
+  const originSpaceName = useSpacesStore((s) => s.spaces.find((x) => x.id === originSpaceId)?.name);
+  const vibeId = initialConfig?.vibeId;
+  const [dirError, setDirError] = useState<string | null>(null);
   const [prompt, setPrompt] = useState(isTier1 ? initialPrompt : globalDraftInitialText(api));
   const [files, setFiles] = useState<File[]>([]);
   const [submitting, setSubmitting] = useState(false);
@@ -266,11 +311,17 @@ function DraftComposerInner({
 
   // ── Short-pane fold (Phase 2). ────────────────────────────────────────────
   const rootRef = useRef<HTMLDivElement>(null);
-  const shortPane = useShortPane(rootRef);
+  const paneIsShort = useShortPane(rootRef);
+  const shortPane = paneIsShort;
   // Draft -> live motion (item 7): same navigation, same order, run inside a View Transition when supported.
-  const started = (result: { worktreeId?: string; sessionId?: string }) =>
-    navigateWithPromotion(result.sessionId, () => onStarted(result));
-  const [fieldsExpanded, setFieldsExpanded] = useState(false);
+  const setupRef = useRef<AgentSetup | null>(null);
+  const started = (result: { worktreeId?: string; sessionId?: string }) => {
+    // Every successful start is what the next composer begins with.
+    if (setupRef.current) rememberAgentSetup(setupRef.current);
+    const payload = { ...result, ...(spaceId ? { spaceId } : {}) };
+    navigateWithPromotion(result.sessionId, () => onStarted(payload));
+  };
+  const [fieldsExpanded, setFieldsExpanded] = useState(anotherFolder);
 
   // ── Worktree-tab join header data (entryPoint "tab"). ─────────────────────
   // The "+" on a worktree's agent tabs creates a draft with the project and
@@ -326,6 +377,7 @@ function DraftComposerInner({
       const [ms, cs] = await Promise.all([api.listModes(), api.getSupportedClis()]);
       setModes(ms);
       setClis(cs);
+      setListsLoaded(true);
     })().catch(() => {});
     void api
       .listProjects()
@@ -342,14 +394,15 @@ function DraftComposerInner({
       .finally(() => setSettingsLoaded(true));
   }, [api]);
 
-  // Mode fallback once BOTH modes and settings have loaded (so there is no flash
-  // of modes[0]): saved draft config wins (already in state), then the last-used
-  // mode if it still exists, then the first mode.
-  useEffect(() => {
-    if (modeId || !settingsLoaded || modes.length === 0) return;
-    const last = modes.find((m) => m.id === settings?.lastModeId);
-    setModeId((last ?? modes[0])?.id ?? "");
-  }, [modeId, modes, settings, settingsLoaded]);
+  // Harness · Model · Mode: the saved draft wins; otherwise what was used last time (useAgentSetup).
+  const setup = useAgentSetup({
+    saved: initialConfig,
+    lastModeId: settings?.lastModeId,
+    modes,
+    cliIds: clis.map((c) => c.id),
+    ready: listsLoaded && settingsLoaded,
+  });
+  const { modeId, model, cli: selectedCli } = setup;
 
   // ── Load per-entry-point data (worktrees / branches). ─────────────────────
   const projectId = isTier1 ? (session?.projectId ?? null) : (selectedProject?.id ?? null);
@@ -379,8 +432,7 @@ function DraftComposerInner({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [entryPoint, projectId, useWorktree, worktreeChoice]);
 
-  // Rich Chat availability gated on the selected mode's CLI.
-  const selectedCli = modes.find((m) => m.id === modeId)?.cli;
+  // Rich Chat availability gated on the selected mode's CLI (or direct harness pick).
   // The draft harness's SupportedCli (loaded with the modes) feeds the add dialog.
   const addAccountCli = selectedCli ? clis.find((c) => c.id === selectedCli) : undefined;
   const jsonSupported =
@@ -468,49 +520,28 @@ function DraftComposerInner({
   const currentConfig = useMemo<DraftConfig>(() => {
     const base: DraftConfig = {
       entryPoint,
-      modeId,
+      ...(modeId ? { modeId } : {}),
+      ...(!modeId && selectedCli ? { cli: selectedCli } : {}),
+      ...(model.trim() ? { model: model.trim() } : {}),
       channel: isJson ? "json" : "tmux",
       channelExplicit: channelTouchedRef.current,
     };
     if (accountExplicit) base.accountId = accountId;
     if (permissionChoice !== "inherit") base.permissionChoice = permissionChoice;
+    if (dir) base.dir = dir;
+    if (spaceId) base.spaceId = spaceId;
+    if (vibeId) base.vibeId = vibeId;
     if (entryPoint === "worktree") {
-      base.worktreeChoice = worktreeChoice;
-      if (worktreeChoice === "existing") {
-        if (existingWorktreeId) base.existingWorktreeId = existingWorktreeId;
-      } else {
-        if (branch.trim()) base.branch = branch.trim();
-        if (baseBranch.trim()) base.baseBranch = baseBranch.trim();
-      }
+      applyWorktreeConfig(base, worktreeChoice, existingWorktreeId, branch, baseBranch);
     } else if (entryPoint === "global" || entryPoint === "direct") {
       base.useWorktree = useWorktree;
       if (useWorktree) {
-        // BUG FIX: the New/Existing worktree radios and the worktree
-        // `<Select>` render for entryPoint "global"/"direct" too (see the
-        // `entryPoint !== "tab" && useWorktree` guard below), but this
-        // branch used to never serialize `worktreeChoice`/
-        // `existingWorktreeId` — only the `entryPoint === "worktree"`
-        // branch above did. So picking "Existing worktree" + a specific
-        // worktree here was pure unsent React state: `startTier1` posted
-        // `draftConfig: {entryPoint, useWorktree:true, branch?,
-        // baseBranch?}` with no trace of which worktree the user chose,
-        // and both daemons' `/start` handlers treat
-        // `useWorktree === true` with no `worktreeChoice` as "create a
-        // new worktree" — silently ignoring the selection and always
-        // minting a brand-new one. Live-reproduced against :7141 (and
-        // confirmed identical against the TS daemon — this was never a
-        // Rust-port-specific bug).
-        base.worktreeChoice = worktreeChoice;
-        if (worktreeChoice === "existing") {
-          if (existingWorktreeId) base.existingWorktreeId = existingWorktreeId;
-        } else {
-          if (branch.trim()) base.branch = branch.trim();
-          if (baseBranch.trim()) base.baseBranch = baseBranch.trim();
-        }
+        // Keep worktreeChoice/existingWorktreeId serialized here too so "Existing worktree" is not lost on start.
+        applyWorktreeConfig(base, worktreeChoice, existingWorktreeId, branch, baseBranch);
       }
     }
     return base;
-  }, [entryPoint, modeId, isJson, worktreeChoice, existingWorktreeId, branch, baseBranch, useWorktree, accountExplicit, accountId, permissionChoice]);
+  }, [entryPoint, modeId, selectedCli, model, isJson, worktreeChoice, existingWorktreeId, branch, baseBranch, useWorktree, accountExplicit, accountId, permissionChoice, dir, spaceId, vibeId]);
 
   // Keep the unmount flush's source of truth in sync with the live values.
   useEffect(() => {
@@ -613,6 +644,11 @@ function DraftComposerInner({
     }
   }, [editorReady, startInCreate]);
 
+  /** Move to another server draft (null = the project-less global draft). */
+  function openDraft(id: string | null, replace?: boolean) {
+    navigate(id ? `/draft/${id}` : "/draft/new", replace ? { replace: true } : undefined);
+  }
+
   // ── Global entry: select an existing project → upgrade to Tier 1. ─────────
   async function handleSelectProject(p: Project) {
     if (selectingRef.current) return;
@@ -622,13 +658,15 @@ function DraftComposerInner({
     setNewProjectName("");
     setError(null);
     if (p.isGit) setUseWorktree(true);
+    // A folder belongs to the previous project.
+    setDir("");
     try {
       const created = await api.createDraftSession({
         target: "direct",
         projectId: p.id,
         type: "agent",
         draftPrompt: prompt,
-        draftConfig: { ...currentConfig, entryPoint: "global" },
+        draftConfig: { ...currentConfig, dir: undefined, entryPoint: "global" },
       });
       useServerStore.getState().applySessionCreated(created);
       // For global Tier-1 sessions: terminate the server draft we are "graduating" from.
@@ -638,7 +676,7 @@ function DraftComposerInner({
       }
       clearGlobalDraft();
       carryDraftWallpaper(draftSessionId ?? NEW_DRAFT_KEY, created.id);
-      navigate(`/draft/${created.id}`);
+      openDraft(created.id, true);
     } catch (err) {
       reportStartError(err, "Failed to create draft.");
     } finally {
@@ -654,6 +692,7 @@ function DraftComposerInner({
     delete rest.worktreeChoice;
     delete rest.branch;
     delete rest.baseBranch;
+    delete rest.dir;
     const preserved = {
       draftPrompt: prompt,
       draftConfig: { ...rest, entryPoint: "global" as const, useWorktree: true },
@@ -666,7 +705,7 @@ function DraftComposerInner({
     // mirror clears the preserved config too (F-02). The engine stays the writer.
     setDraftText(api, GLOBAL_NEW_SCOPE, preserved.draftPrompt);
     setGlobalDraft(preserved);
-    navigate("/draft/new", { replace: true });
+    openDraft(null, true);
     void api.terminateSession(draftSessionId).catch((e) => {
       console.error("Failed to terminate draft session:", e);
     });
@@ -696,6 +735,8 @@ function DraftComposerInner({
     setSubmitting(true);
     try {
       let res: Awaited<ReturnType<typeof api.startDraft>>;
+      // The daemon's start events carry no `dir`: the draft's folder comes from the config, saved or not yet.
+      useServerStore.getState().applySessionUpdated(draftSessionId, { draftConfig: currentConfig });
       try {
         // With comments attached the DAEMON enqueues the first turn (message + the comments held for it), so
         // the client's own first-turn send is skipped; the empty message is allowed (R63).
@@ -727,18 +768,7 @@ function DraftComposerInner({
         }
         throw err;
       }
-      // Register a brand-new worktree (entryPoint "worktree"/"new") in the
-      // store immediately, the same way startTier2NewProject does for its own
-      // createWorktree call below — this response is the only place the web-ui
-      // learns about it before the `worktree:created` WS broadcast lands.
-      // Without this, `handleAgentCreated`'s store lookup can lose that race
-      // (reconnect, event ordering) and `activeWorktreeId` never gets set, so
-      // the pane stays blank until a manual refresh re-fetches everything over
-      // REST (issue: new-worktree draft sometimes never shows its terminal).
-      if (res.worktree) {
-        useServerStore.getState().applyWorktreeCreated(res.worktree);
-        seedFromDraftStart({ draftKey: draftSessionId, worktreeId: res.worktree.id });
-      }
+      applyStartedWorktree(res, draftSessionId);
       // Optimistic channel patch: the session record's `channel` field only
       // flips server-side on start (draftConfig.channel holds the pending
       // choice until then), and the `session:updated` broadcast reporting the
@@ -759,6 +789,7 @@ function DraftComposerInner({
         await sendJsonFirstTurn(api, draftSessionId, prompt, files);
       }
       committedRef.current = true;
+      await refreshStarted(draftSessionId);
       started({ worktreeId: res.worktreeId, sessionId: draftSessionId });
     } catch (err) {
       reportStartError(err, "Failed to start agent.");
@@ -793,7 +824,7 @@ function DraftComposerInner({
         clearGlobalDraft();
         committedRef.current = true;
         carryDraftWallpaper(draftSessionId ?? NEW_DRAFT_KEY, created.id);
-        navigate(`/draft/${created.id}`);
+        openDraft(created.id);
       } catch (err) {
         reportStartError(err, "Failed to create draft.");
       } finally {
@@ -853,7 +884,9 @@ function DraftComposerInner({
           projectId: project.id,
           branch: branch.trim() || undefined,
           baseBranch: baseBranch.trim() || project.defaultBranch,
-          modeId,
+          ...(modeId ? { modeId } : {}),
+          ...(!modeId && selectedCli ? { cli: selectedCli } : {}),
+          ...(model.trim() ? { model: model.trim() } : {}),
           prompt: toPlainText(prompt.trim()),
           // Pass the channel the user actually selected — this path used to
           // hardcode `"json"`, which turned a Terminal-selected agent into a
@@ -861,6 +894,8 @@ function DraftComposerInner({
           // showed a terminal session spawning).
           channel: currentConfig.channel,
           skipAutoTurn: true,
+          ...(dir ? { dir } : {}),
+          ...(spaceId ? { spaceId } : {}),
           // Same rule as the direct-session branch below: only an explicit
           // pick travels; an untouched draft lets the server apply its own
           // default (parent > CLI default > System).
@@ -886,12 +921,16 @@ function DraftComposerInner({
           target: "direct",
           projectId: project.id,
           type: "agent",
-          modeId,
+          ...(modeId ? { modeId } : {}),
+          ...(!modeId && selectedCli ? { cli: selectedCli } : {}),
+          ...(model.trim() ? { model: model.trim() } : {}),
           prompt: toPlainText(prompt.trim()),
           channel: currentConfig.channel,
           skipAutoTurn: true,
           ...(accountExplicit ? { accountId } : {}),
           ...(permissionChoice !== "inherit" ? { permissionChoice } : {}),
+          ...(dir ? { dir } : {}),
+          ...(spaceId ? { spaceId } : {}),
         });
         const sessionId = sess.id;
         // Same as the worktree branch: register the direct session before
@@ -970,6 +1009,27 @@ function DraftComposerInner({
     return res;
   }
 
+  // A start that made a worktree: register it from the response, before navigating. It can arrive ahead of the
+  // `worktree:created` broadcast, and a worktree the store has never seen reads as deleted (`useBaseGuard`).
+  function applyStartedWorktree(res: { worktree?: Worktree | null }, draftKey: string) {
+    if (!res.worktree) return;
+    useServerStore.getState().applyWorktreeCreated(res.worktree);
+    seedFromDraftStart({ draftKey, worktreeId: res.worktree.id });
+  }
+
+  // The start broadcast carries no `dir`, CLI or mode icon: without this the started agent keeps its draft record
+  // (opened in the root instead of its folder, generic icon). State stays with the WS events.
+  async function refreshStarted(sessionId: string) {
+    try {
+      const fresh = (await api.listSessions()).find((s) => s.id === sessionId);
+      if (!fresh) return;
+      const { state: _state, lifecycleState: _lifecycle, ...rest } = fresh;
+      useServerStore.getState().applySessionUpdated(sessionId, rest);
+    } catch {
+      /* the optimistic patch stands until the next fetch */
+    }
+  }
+
   // Phase 4 (CUJ 3): NonGitWorktreeDialog "Run git init and continue". Git-inits
   // the project, then re-issues the SAME original request — no flow restart
   // (R10) — for whichever entry point hit NOT_GIT (Tier 2 createWorktree or
@@ -983,6 +1043,7 @@ function DraftComposerInner({
       setPendingNonGitPayload(null);
       await finishWorktreeStart(wt);
     } else {
+      useServerStore.getState().applySessionUpdated(pending.sessionId, { draftConfig: pending.draftConfig });
       const res = await api.startDraft(pending.sessionId, {
         draftPrompt: toPlainText(pending.prompt),
         draftConfig: pending.draftConfig,
@@ -992,10 +1053,7 @@ function DraftComposerInner({
       // Same post-start handling `startTier1`/`startTier1ForProject` run:
       // register a freshly-created worktree, patch the session record, JSON
       // first turn, then onStarted — so the pane lands on the agent.
-      if (res.worktree) {
-        useServerStore.getState().applyWorktreeCreated(res.worktree);
-        seedFromDraftStart({ draftKey: pending.sessionId, worktreeId: res.worktree.id });
-      }
+      applyStartedWorktree(res, pending.sessionId);
       useServerStore.getState().applySessionUpdated(pending.sessionId, {
         channel: pending.draftConfig.channel,
         ...(pending.draftConfig.modeId ? { modeId: pending.draftConfig.modeId } : {}),
@@ -1005,6 +1063,7 @@ function DraftComposerInner({
         await sendJsonFirstTurn(api, pending.sessionId, pending.prompt, files);
       }
       committedRef.current = true;
+      await refreshStarted(pending.sessionId);
       started({ worktreeId: res.worktreeId, sessionId: pending.sessionId });
     }
   }
@@ -1033,7 +1092,7 @@ function DraftComposerInner({
 
   async function handleStart() {
     // A signed-out account blocks the draft until another one is picked.
-    if (accountBlocked) return;
+    if (accountBlocked || dirError) return;
     if (newNameError || branchError) {
       setError(newNameError ?? branchError);
       return;
@@ -1055,6 +1114,7 @@ function DraftComposerInner({
   }
 
   async function startDraft() {
+    setupRef.current = setup.current();
     // Remember the mode for the next draft (fire-and-forget).
     if (modeId) void api.updateSettings({ lastModeId: modeId }).catch(() => {});
     // A global Tier 1 draft (server-backed but no project yet) cannot be started
@@ -1085,10 +1145,12 @@ function DraftComposerInner({
       });
       useServerStore.getState().applySessionCreated(sess);
       committedRef.current = true;
+      useServerStore.getState().applySessionUpdated(sess.id, { draftConfig: currentConfig });
       if (opts?.andStart) {
         try {
+          let res: Awaited<ReturnType<typeof api.startDraft>>;
           try {
-            await api.startDraft(sess.id, {
+            res = await api.startDraft(sess.id, {
               draftPrompt: toPlainText(prompt.trim()),
               draftConfig: currentConfig,
               skipAutoTurn: isJson,
@@ -1110,10 +1172,12 @@ function DraftComposerInner({
             }
             throw startErr;
           }
+          applyStartedWorktree(res, draftSessionId ?? NEW_DRAFT_KEY);
           if (isJson) {
             await sendJsonFirstTurn(api, sess.id, prompt.trim(), files);
           }
-          started({ sessionId: sess.id });
+          await refreshStarted(sess.id);
+          started({ worktreeId: res.worktreeId, sessionId: sess.id });
         } catch (startErr) {
           // Draft was created but failed to start — remove it from the store
           // so it doesn't linger as an orphan; server copy will be GC'd on reconnect.
@@ -1123,7 +1187,7 @@ function DraftComposerInner({
         }
       } else {
         carryDraftWallpaper(draftSessionId ?? NEW_DRAFT_KEY, sess.id);
-        navigate(`/draft/${sess.id}`);
+        openDraft(sess.id);
       }
     } catch (e) {
       setError(errorMessage(e, "Failed to create draft."));
@@ -1142,7 +1206,7 @@ function DraftComposerInner({
   // Short-pane fold: when the pane is short and a target is chosen, the field
   // rows collapse into a one-line summary (they stay MOUNTED so the
   // ProjectCombobox keeps its create/add-path state; only `hidden` toggles).
-  const folded = shortPane && hasTarget && entryPoint !== "tab" && !fieldsExpanded;
+  const folded = shortPane && hasTarget && entryPoint !== "tab" && !fieldsExpanded && !dirError;
   const summary = summarizeFields({
     projectName:
       (isTier1 ? projects.find((p) => p.id === session?.projectId)?.name : selectedProject?.name) ??
@@ -1189,8 +1253,60 @@ function DraftComposerInner({
     ],
   );
 
+  /** An account belongs to a CLI: moving to another one drops the pick. */
+  function resetForCli(nextCli: string | undefined) {
+    if (nextCli === selectedCli) return;
+    setAccountId("");
+    setBlockedAccountId(null);
+  }
+
+  const startButton = (
+    <button
+      type="button"
+      className="btn btn--primary chat-composer__send"
+      onClick={() => void handleStart()}
+      disabled={
+        submitting ||
+        (!prompt.trim() && !hasReview) ||
+        accountBlocked ||
+        newNameError !== null ||
+        branchError !== null ||
+        dirError !== null ||
+        draftPermissionInfo.hasAskConflict
+      }
+      aria-label="Start agent"
+    >
+      {/* 13px: the chat Send's icon size, so the button is the same size (M3). */}
+      <Play size={13} />
+      <span className="draft-composer__start-label">{submitting ? "Starting…" : "Start"}</span>
+    </button>
+  );
+
+  // Where lists the folders of the checkout the agent runs in.
+  const joinedWorktreeId =
+    entryPoint === "tab"
+      ? session?.worktreeId
+      : useWorktree && worktreeChoice === "existing"
+        ? existingWorktreeId
+        : undefined;
+  const whereBase = joinedWorktreeId
+    ? { kind: "worktree" as const, id: joinedWorktreeId }
+    : projectId
+      ? { kind: "project" as const, id: projectId }
+      : null;
+  const whereRootLabel = joinedWorktreeId
+    ? `${worktrees.find((w) => w.id === joinedWorktreeId)?.branch ?? "Worktree"} root`
+    : "Project root";
+  // With a new worktree the folder is a path inside it, not inside the project root.
+  const newWorktree = entryPoint !== "tab" && (entryPoint === "worktree" || useWorktree) && worktreeChoice === "new";
+  // A project being created has no folders to list yet.
+  const showFolder = whereBase !== null && comboMode !== "create" && comboMode !== "add-path";
+
   return (
-    <div className={"draft-composer" + (shortPane ? " draft-composer--short" : "")} ref={rootRef}>
+    <div
+      className={"draft-composer" + (shortPane ? " draft-composer--short" : "")}
+      ref={rootRef}
+    >
       <div className="draft-composer__body">
         {isTier1 ? (
           <button
@@ -1214,7 +1330,7 @@ function DraftComposerInner({
                 aria-controls="draft-composer-rows"
                 onClick={() => setFieldsExpanded((v) => !v)}
               >
-                <span className="draft-composer__summary-text">{summary}</span>
+                <span className="draft-composer__summary-text">{dir && showFolder ? `${summary} · /${dir}` : summary}</span>
                 <span className="draft-row__link">{folded ? "Edit" : "Done"}</span>
               </button>
             ) : null}
@@ -1427,7 +1543,7 @@ function DraftComposerInner({
                   <Input
                     aria-label="Branch"
                     aria-invalid={branchError !== null || undefined}
-                    placeholder="auto from your prompt (optional)"
+                    placeholder="auto (optional)"
                     value={branch}
                     onChange={(e) => setBranch(e.target.value)}
                     style={DRAFT_FIELD_STYLE}
@@ -1463,7 +1579,32 @@ function DraftComposerInner({
                   )}
                 </DraftFieldRow>
               ) : null}
+              {showFolder && whereBase ? (
+                <WhereField
+                  key={`${whereBase.kind}:${whereBase.id}`}
+                  api={api}
+                  baseKind={whereBase.kind}
+                  baseId={whereBase.id}
+                  rootLabel={newWorktree ? "Worktree root" : whereRootLabel}
+                  dir={dir}
+                  disabled={submitting}
+                  onChange={setDir}
+                  onError={setDirError}
+                  {...(anotherFolder ? { startTyping: true } : {})}
+                />
+              ) : null}
             </div>
+
+            <AgentSetupRow
+              api={api}
+              setup={setup}
+              modes={modes}
+              clis={clis}
+              channel={isJson ? "json" : "pty"}
+              disabled={submitting}
+              onCliChange={resetForCli}
+              onNewMode={() => setNewModeOpen(true)}
+            />
 
             {accountBlocked ? (
               <div className="draft-composer__error error-text" role="alert">
@@ -1548,22 +1689,6 @@ function DraftComposerInner({
                   }
                   toolbarEnd={
                     <>
-                      <ModePopover
-                        modes={modes}
-                        modeId={modeId}
-                        channel={isJson ? "json" : "pty"}
-                        disabled={submitting}
-                        onSelect={(id) => {
-                          // An account belongs to a CLI: moving the mode to
-                          // another CLI drops an explicit account pick.
-                          if (modes.find((m) => m.id === id)?.cli !== selectedCli) {
-                            setAccountId("");
-                            setBlockedAccountId(null);
-                          }
-                          setModeId(id);
-                        }}
-                        onNewMode={() => setNewModeOpen(true)}
-                      />
                       {selectedCli ? (
                         <PermissionChip
                           effectiveLevel={draftPermissionInfo.effectiveLevel}
@@ -1587,24 +1712,7 @@ function DraftComposerInner({
                           onAddAccount={() => setAddAccountOpen(true)}
                         />
                       ) : null}
-                      <button
-                        type="button"
-                        className="btn btn--primary chat-composer__send"
-                        onClick={() => void handleStart()}
-                        disabled={
-                          submitting ||
-                          (!prompt.trim() && !hasReview) ||
-                          accountBlocked ||
-                          newNameError !== null ||
-                          branchError !== null ||
-                          draftPermissionInfo.hasAskConflict
-                        }
-                        aria-label="Start agent"
-                      >
-                        {/* 13px: the chat Send's icon size, so the button is the same size (M3). */}
-                        <Play size={13} />
-                        <span className="draft-composer__start-label">{submitting ? "Starting…" : "Start"}</span>
-                      </button>
+                      {startButton}
                     </>
                   }
                 >
@@ -1636,6 +1744,16 @@ function DraftComposerInner({
             </div>
           </div>
 
+          {originSpaceId ? (
+            <label className="draft-dialog__join">
+              <input
+                type="checkbox"
+                checked={spaceId === originSpaceId}
+                onChange={(e) => setSpaceId(e.target.checked ? originSpaceId : "")}
+              />
+              Add it to {originSpaceName ?? "the space"}, the space you started it from
+            </label>
+          ) : null}
           <div className="chat-composer__hint draft-composer__hint">
             <DraftHint
               items={
@@ -1672,7 +1790,7 @@ function DraftComposerInner({
             const ms = await api.listModes();
             setModes(ms);
             if (ms[ms.length - 1]) {
-              setModeId(ms[ms.length - 1]!.id);
+              setup.pickMode(ms[ms.length - 1]!);
               setAccountId("");
               setBlockedAccountId(null);
             }

@@ -346,7 +346,7 @@ describe("TerminalPane", () => {
 
   it("resume banner hidden when state !== exited", () => {
     render(<TerminalPane api={api} sessionId="sess-main" />);
-    expect(screen.queryByText(/Session exited/i)).toBeNull();
+    expect(screen.queryByText(/This session ended/i)).toBeNull();
   });
 
   it("resume banner shown when state is exited", () => {
@@ -354,7 +354,7 @@ describe("TerminalPane", () => {
       sessionStates: { "sess-main": "exited" },
     });
     render(<TerminalPane api={api} sessionId="sess-main" />);
-    expect(screen.getByText(/Session exited/i)).toBeInTheDocument();
+    expect(screen.getByText(/This session ended/i)).toBeInTheDocument();
   });
 
   it("exited banner shows the recorded exit reason", () => {
@@ -366,7 +366,7 @@ describe("TerminalPane", () => {
         session={{ ...sessionRecord("exited"), stateReason: "killed by signal 15 (TERM)" }}
       />,
     );
-    expect(screen.getByText("Session exited. (killed by signal 15 (TERM))")).toBeInTheDocument();
+    expect(screen.getByText("This session ended. (killed by signal 15 (TERM))")).toBeInTheDocument();
   });
 
   it("exited banner translates daemon recovery slugs", () => {
@@ -379,14 +379,14 @@ describe("TerminalPane", () => {
       />,
     );
     expect(
-      screen.getByText("Session exited. (the daemon restarted while it was starting)"),
+      screen.getByText("This session ended. (the daemon restarted while it was starting)"),
     ).toBeInTheDocument();
   });
 
   it("exited banner without a reason stays plain", () => {
     useWorkspaceStore.setState({ sessionStates: { "sess-main": "exited" } });
     render(<TerminalPane api={api} sessionId="sess-main" session={sessionRecord("exited")} />);
-    expect(screen.getByText("Session exited.")).toBeInTheDocument();
+    expect(screen.getByText("This session ended.")).toBeInTheDocument();
   });
 
   it("3.T1 — resume banner shown with done copy when the session was marked done", () => {
@@ -396,9 +396,9 @@ describe("TerminalPane", () => {
     render(<TerminalPane api={api} sessionId="sess-main" />);
     // Marking done kills the pane on the daemon, so the pane must offer the
     // same one-click recovery as an exit — with copy that says why.
-    expect(screen.getByText(/Session marked done/i)).toBeInTheDocument();
-    expect(screen.queryByText(/Session exited/i)).toBeNull();
-    expect(screen.getByRole("button", { name: /Resume/i })).toBeInTheDocument();
+    expect(screen.getByText(/Marked as done/i)).toBeInTheDocument();
+    expect(screen.queryByText(/This session ended/i)).toBeNull();
+    expect(screen.getByRole("button", { name: "Mark as not done" })).toBeInTheDocument();
   });
 
   it("3.T2 — a done session never opens a stream (its pane is already gone)", () => {
@@ -411,15 +411,15 @@ describe("TerminalPane", () => {
     spy.mockRestore();
   });
 
-  it("3.T2b — clicking Resume on a done session resumes and re-opens the stream", async () => {
+  it("3.T2b — Mark as not done resumes a done session and re-opens the stream", async () => {
     const user = userEvent.setup();
-    const resumeSpy = vi.spyOn(api, "resumeSession");
+    const resumeSpy = vi.spyOn(api, "undoneSession").mockResolvedValue({ ok: true } as never);
     const openSpy = vi.spyOn(api, "openSession");
     useWorkspaceStore.setState({
       sessionStates: { "sess-main": "done" },
     });
     render(<TerminalPane api={api} sessionId="sess-main" />);
-    await user.click(screen.getByRole("button", { name: /Resume/i }));
+    await user.click(screen.getByRole("button", { name: "Mark as not done" }));
     await waitFor(() => {
       expect(resumeSpy).toHaveBeenCalledWith("sess-main");
       expect(openSpy).toHaveBeenCalledWith("sess-main", expect.any(Number), expect.any(Number));
@@ -475,7 +475,7 @@ describe("TerminalPane", () => {
     const alert = await screen.findByRole("alert");
     // Only the failure is announced, not the banner's "Session exited." text.
     expect(alert).toHaveTextContent(/^Resume failed: agent process exited immediately after launch$/);
-    expect(alert).not.toHaveTextContent("Session exited");
+    expect(alert).not.toHaveTextContent("This session ended");
     expect(screen.getByRole("button", { name: /Resume/i })).toBeInTheDocument();
 
     // The session comes back some other way: the banner goes, and a later
@@ -520,7 +520,7 @@ describe("TerminalPane", () => {
       expect(spy).toHaveBeenCalled();
     });
     await waitFor(() => {
-      expect(screen.queryByText(/Session exited/i)).toBeNull();
+      expect(screen.queryByText(/This session ended/i)).toBeNull();
     });
     spy.mockRestore();
   });
@@ -687,6 +687,22 @@ describe("TerminalPane", () => {
       api.mockSetConnectionState("online");
     });
     expect(screen.queryByTestId("offline-overlay")).toBeNull();
+  });
+
+  // A pane first shown while offline must attach exactly once: twice doubles keystrokes.
+  it.each([
+    ["waiting for a retry", "offline", false, 2],
+    ["connecting", "connecting", true, 1],
+    ["in the auth check", "disconnected", true, 1],
+  ] as const)("attaches once when mounted while %s", async (_name, state, sent, calls) => {
+    const open = vi.spyOn(api, "openSession").mockResolvedValue(true).mockResolvedValueOnce(sent);
+    act(() => api.mockSetConnectionState(state));
+    render(<TerminalPane api={api} sessionId="sess-main" />);
+    await waitFor(() => expect(open).toHaveBeenCalledTimes(1));
+    await act(async () => {});
+    act(() => api.mockSetConnectionState("online"));
+    expect(open).toHaveBeenCalledTimes(calls);
+    open.mockRestore();
   });
 
   it("5.T3 — clicking a detected URL dispatches via dispatchLink", async () => {
@@ -963,6 +979,21 @@ describe("TerminalPane", () => {
       vi.useRealTimers();
       restore();
     }
+  });
+
+  it("applies terminal-host--capped only when centeredColumn is true and never re-opens on prop toggle", async () => {
+    const openSpy = vi.spyOn(api, "openSession");
+    const { container, rerender } = render(
+      <TerminalPane api={api} sessionId="sess-main" session={sessionRecord("working")} />,
+    );
+    expect(container.querySelector(".terminal-host")?.classList.contains("terminal-host--capped")).toBe(false);
+    await waitFor(() => expect(openSpy).toHaveBeenCalledTimes(1));
+
+    rerender(<TerminalPane api={api} sessionId="sess-main" session={sessionRecord("working")} centeredColumn />);
+    expect(container.querySelector(".terminal-host")?.classList.contains("terminal-host--capped")).toBe(true);
+    await act(async () => {});
+    expect(openSpy).toHaveBeenCalledTimes(1);
+    openSpy.mockRestore();
   });
 });
 

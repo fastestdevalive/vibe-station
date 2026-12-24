@@ -7,6 +7,7 @@ import { worktreePrStatus } from "@/lib/statusColor";
 import {
   worktreeRolledUpStatus,
   type WorktreeRolledUpStatus,
+  sessionNeedsYou,
 } from "@/lib/worktreeStatus";
 
 /**
@@ -53,8 +54,8 @@ function resolvedState(s: Session, live: Record<string, SessionState>): SessionS
 }
 
 /** 0 = needs-you, 1 = working/starting, 2 = everything else. */
-function agentOrderRank(state: SessionState): number {
-  if (state === "waiting_for_human") return 0;
+function agentOrderRank(agent: Session, state: SessionState): number {
+  if (sessionNeedsYou(agent, { [agent.id]: state })) return 0;
   if (state === "working" || state === "not_started") return 1;
   return 2;
 }
@@ -62,7 +63,7 @@ function agentOrderRank(state: SessionState): number {
 function orderAgents(agents: Session[], live: Record<string, SessionState>): Session[] {
   const newest = sortByActivity(agents, sessionActivityAt);
   return newest
-    .map((s, i) => ({ s, i, r: agentOrderRank(resolvedState(s, live)) }))
+    .map((s, i) => ({ s, i, r: agentOrderRank(s, resolvedState(s, live)) }))
     .sort((a, b) => a.r - b.r || a.i - b.i)
     .map((x) => x.s);
 }
@@ -184,7 +185,7 @@ export function bucketCards(cards: WorktreeCardModel[]): Record<CardBucket, Work
 
 /** A card NOT in the needs-you bucket that still holds an agent waiting on the user. */
 export function isNeedsYouElsewhere(card: WorktreeCardModel): boolean {
-  return card.bucket !== "needs-you" && card.agents.some((a) => a.state === "waiting_for_human");
+  return card.bucket !== "needs-you" && card.agents.some((a) => sessionNeedsYou(a));
 }
 
 /** Cards NOT in the needs-you bucket that still hold an agent waiting on the user. */
