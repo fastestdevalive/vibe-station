@@ -18,6 +18,7 @@ import {
 import type { Session, SessionState } from "@/api/types";
 import { SessionHarnessIcon } from "@/components/agent/SessionHarnessIcon";
 import { StatusBadge } from "@/components/layout/StatusBadge";
+import { VibeAvatar } from "@/components/vibes/VibeAvatar";
 import { SpaceIcon } from "@/components/spaces/SpaceIcon";
 import { sessionPlace } from "@/components/spaces/spaceData";
 import { useServerStore } from "@/hooks/useServerStore";
@@ -130,7 +131,7 @@ export function baseItems(): QuickItem[] {
       item({ kind: "space", id: s.id, dir: "" }, <SpaceIcon space={s} size={14} />, s.name, "Space", "Space"),
     ),
     ...useVibesStore.getState().vibes.map((v) =>
-      item({ kind: "vibe", id: v.id, dir: "" }, <Sparkles size={14} />, v.name, `Vibe · ${tildePath(v.folder)}`, "Vibe"),
+      item({ kind: "vibe", id: v.id, dir: "" }, <VibeAvatar vibe={v} size={14} />, v.name, `Vibe · ${tildePath(v.folder)}`, "Vibe"),
     ),
   ];
 }
