@@ -239,7 +239,7 @@ pub(super) struct State {
     // ---- ACP connection ----
     pub(super) connection: Option<AcpConnection>,
     /// `home_folder_id` at the time `connection` was spawned.
-    pub(super) connection_folder_id: Option<(u64, u64)>,
+    pub(super) connection_folder_id: Option<crate::context::HomeFolderId>,
     pub(super) connection_first_turn_pending: bool,
     /// Bumped by `set_model` whenever the requested model changes; connection
     /// setup compares it under the lock that stores the connection.

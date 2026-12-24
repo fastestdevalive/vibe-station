@@ -195,19 +195,42 @@ pub fn ensure_home_folder(home: &SessionHome) -> Result<bool, String> {
     Ok(true)
 }
 
-/// Which directory on disk a Vibe's folder currently is (device, inode). A
-/// process started before the folder was deleted and recreated sits in another
-/// one. `None` for a project home, a missing folder or a non-Unix host.
-pub fn home_folder_id(home: &SessionHome) -> Option<(u64, u64)> {
+/// Which directory on disk a Vibe's folder is. A process started before the
+/// folder was deleted and recreated sits in another one.
+///
+/// The directory is kept open while this value lives: Linux hands a freed inode
+/// number to the next directory created, which would make a recreated folder
+/// look unchanged.
+#[derive(Clone, Debug)]
+pub struct HomeFolderId {
+    dev_ino: (u64, u64),
+    _pin: Option<std::sync::Arc<std::fs::File>>,
+}
+
+impl PartialEq for HomeFolderId {
+    fn eq(&self, other: &Self) -> bool {
+        self.dev_ino == other.dev_ino
+    }
+}
+
+/// `None` for a project home, a missing folder or a non-Unix host.
+pub fn home_folder_id(home: &SessionHome) -> Option<HomeFolderId> {
     let SessionHome::Vibe(vibe) = home else {
         return None;
     };
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        std::fs::metadata(&vibe.folder)
-            .ok()
-            .map(|m| (m.dev(), m.ino()))
+        let pin = std::fs::File::open(&vibe.folder).ok();
+        // Read the identity from the pinned directory itself when possible.
+        let meta = match &pin {
+            Some(dir) => dir.metadata(),
+            None => std::fs::metadata(&vibe.folder),
+        };
+        meta.ok().map(|m| HomeFolderId {
+            dev_ino: (m.dev(), m.ino()),
+            _pin: pin.map(std::sync::Arc::new),
+        })
     }
     #[cfg(not(unix))]
     {
