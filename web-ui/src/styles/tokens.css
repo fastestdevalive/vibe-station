@@ -205,6 +205,18 @@
      SettingsPanel) must apply while no wallpaper is drawn. */
   --wp-chrome-alpha: 100%;
   --wp-vis: 1;
+
+  /* Vibe characters. Red and amber are left out: they mean "needs you" and "working". */
+  --vibe-line-tangerine: light-dark(#dd6420, #f58244);
+  --vibe-line-rose: light-dark(#dc4f8a, #f27fae);
+  --vibe-line-plum: light-dark(#9455c6, #b57ce6);
+  --vibe-line-indigo: light-dark(#4f61e2, #7386f8);
+  --vibe-line-sky: light-dark(#1787c9, #42aeec);
+  --vibe-line-teal: light-dark(#108a7f, #26b3a5);
+  --vibe-line-moss: light-dark(#66891f, #92b84a);
+  --vibe-line-clay: light-dark(#9c6b3f, #c69569);
+  --vibe-eye: #fff;
+  --vibe-ink: #17171b;
 }
 
 /* Feature tokens that must exist in EVERY theme. Themes are generated per theme

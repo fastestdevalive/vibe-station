@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import { VIBE_ICON_KEYS, type VibeIconKey } from "@/api/types";
+import type { VibeIconKey } from "@/api/types";
 import { Dialog } from "@/components/dialogs/Dialog";
 import { BotGlyph, isBotKey } from "./VibeAvatar";
-import { BOT_ICONS } from "./botIcons";
+import { LINE_ART, LINE_KEYS, lineOf } from "./vibeLines";
 
 export function randomBot(): VibeIconKey {
-  return VIBE_ICON_KEYS[Math.floor(Math.random() * VIBE_ICON_KEYS.length)]!;
+  return LINE_KEYS[Math.floor(Math.random() * LINE_KEYS.length)]!;
 }
 
 /** The grid of bots; the daemon rejects an empty icon, so one is always chosen. */
@@ -16,18 +16,18 @@ export function BotGrid({ value, onChange }: { value: string; onChange: (icon: V
   }, [value]);
   return (
     <div ref={gridRef} className="vibe-bots" role="listbox" aria-label="Bot icons">
-      {VIBE_ICON_KEYS.map((key) => (
+      {LINE_KEYS.map((key) => (
         <button
           key={key}
           type="button"
           role="option"
-          aria-selected={key === value}
-          aria-label={BOT_ICONS[key].name}
-          title={BOT_ICONS[key].name}
+          aria-selected={key === lineOf(value)}
+          aria-label={LINE_ART[key].name}
+          title={LINE_ART[key].name}
           className="vibe-bots__item"
           onClick={() => onChange(key)}
         >
-          <BotGlyph icon={key} size={24} />
+          <BotGlyph icon={key} size={32} />
         </button>
       ))}
     </div>
