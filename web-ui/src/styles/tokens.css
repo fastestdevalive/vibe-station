@@ -207,14 +207,14 @@
   --wp-vis: 1;
 
   /* Vibe characters. Red and amber are left out: they mean "needs you" and "working". */
-  --vibe-line-tangerine: light-dark(#dd6420, #f58244);
-  --vibe-line-rose: light-dark(#dc4f8a, #f27fae);
-  --vibe-line-plum: light-dark(#9455c6, #b57ce6);
-  --vibe-line-indigo: light-dark(#4f61e2, #7386f8);
-  --vibe-line-sky: light-dark(#1787c9, #42aeec);
-  --vibe-line-teal: light-dark(#108a7f, #26b3a5);
-  --vibe-line-moss: light-dark(#66891f, #92b84a);
-  --vibe-line-clay: light-dark(#9c6b3f, #c69569);
+  --vibe-line-tangerine: #f58244;
+  --vibe-line-rose: #f27fae;
+  --vibe-line-plum: #b57ce6;
+  --vibe-line-indigo: #7386f8;
+  --vibe-line-sky: #42aeec;
+  --vibe-line-teal: #26b3a5;
+  --vibe-line-moss: #92b84a;
+  --vibe-line-clay: #c69569;
   --vibe-eye: #fff;
   --vibe-ink: #17171b;
 }
@@ -313,6 +313,14 @@
   --fg-muted-strong: color-mix(in srgb, var(--fg-muted) 70%, white);
 }
 [data-appearance="light"] {
+  --vibe-line-tangerine: #dd6420;
+  --vibe-line-rose: #dc4f8a;
+  --vibe-line-plum: #9455c6;
+  --vibe-line-indigo: #4f61e2;
+  --vibe-line-sky: #1787c9;
+  --vibe-line-teal: #108a7f;
+  --vibe-line-moss: #66891f;
+  --vibe-line-clay: #9c6b3f;
   --shadow-dock: -12px 0 24px -14px rgba(0, 0, 0, 0.18);
   --shadow-dock-stacked: 0 12px 24px -14px rgba(0, 0, 0, 0.18);
   /* Dark text on a pale ground: a touch less ink keeps syntax colours readable under the span, the hover link still reads clearly. */
