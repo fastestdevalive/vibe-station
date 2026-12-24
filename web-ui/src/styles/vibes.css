@@ -10,7 +10,19 @@
   color: var(--fg-secondary);
 }
 .vibe-avatar__initial { font-weight: var(--font-weight-semibold); line-height: 1; }
-.vibe-bot { flex: none; }
+/* A character is its own shape: no disc behind it. */
+.vibe-avatar--bot { background: none; box-shadow: none; }
+.vibe-bot { flex: none; overflow: visible; }
+.vibe-bot__eye { fill: var(--vibe-eye); stroke: var(--vibe-ink); stroke-width: 1.6; }
+.vibe-bot__pupil { fill: var(--vibe-ink); }
+.vibe-bot--tangerine { color: var(--vibe-line-tangerine); }
+.vibe-bot--rose { color: var(--vibe-line-rose); }
+.vibe-bot--plum { color: var(--vibe-line-plum); }
+.vibe-bot--indigo { color: var(--vibe-line-indigo); }
+.vibe-bot--sky { color: var(--vibe-line-sky); }
+.vibe-bot--teal { color: var(--vibe-line-teal); }
+.vibe-bot--moss { color: var(--vibe-line-moss); }
+.vibe-bot--clay { color: var(--vibe-line-clay); }
 
 .vibes-page,
 .vibe-page {
