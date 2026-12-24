@@ -18,12 +18,21 @@ User-facing binary: `vst`. Subcommand groups follow the noun-verb pattern (`vst 
 | `vst project rm` | `<id>` | Remove project (interactive confirm; cascades to sessions + worktrees + dirs). |
 | `vst project ls` | `[--json]` | List projects: name · path · #worktrees · #sessions. |
 | `vst project info` | `<id> [--json]` | Project details + worktree summary. |
+| `vst project icon` | `<project> <path> [--if-unset]` / `--placeholder <glyph>` | Set a project's custom icon (project-root-relative) or placeholder glyph (`409` when `--if-unset` and already set). |
+
+### Spaces & Vibes
+
+| Command | Args / Flags | Description |
+|---|---|---|
+| `vst space ls\|create\|rename\|icon\|rm\|add\|remove\|open` | `open [--new-window]` | Manage Spaces and their members (`session`, `worktree`, `folder`). |
+| `vst vibe ls\|create\|rename\|icon\|rm\|edit` | — | Manage Vibes (`~/vibes/<slug>`). |
+| `vst memory add\|replace\|remove\|read\|list` | `[--vibe=<id>]` | Manage Vibe memory (`VIBE.md`, `MEMORY.md` entries, topics); defaults to `$VST_VIBE`. |
 
 ### Worktrees
 
 | Command | Args / Flags | Description |
 |---|---|---|
-| `vst worktree create` | `<project-id> --branch=<name> --mode=<id> [--base=<branch>] [--prompt=<text>] [--prompt-file=<path>] [--channel=tmux\|json]` | Create worktree + auto-spawn main session (atomic). `--branch` is required and becomes the sidebar label. `--prompt`/`--prompt-file` is sent to the main agent on first ready. The main session's channel defaults to the mode's CLI default (Rich Chat/`json` for claude/cursor/opencode/omp, Terminal/`tmux` for agy/pi); `--channel` overrides it. Prints the new worktree id on the last line of stdout. |
+| `vst worktree create` | `<project-id> --branch=<name> [--mode=<id>] [--cli=<id>] [--model=<m>] [--dir=<rel>] [--space=<id>] [--base=<branch>] [--prompt=<text>] [--prompt-file=<path>] [--channel=tmux\|json]` | Create worktree + auto-spawn main session (atomic). `--branch` is required and becomes the sidebar label; requires `--mode` or `--cli`. `--prompt`/`--prompt-file` is sent to the main agent on first ready. The main session's channel defaults to the mode's CLI default (Rich Chat/`json` for claude/cursor/opencode/omp, Terminal/`tmux` for agy/pi); `--channel` overrides it. Prints the new worktree id on the last line of stdout. |
 | `vst worktree rm` | `<worktree-id>` | Remove worktree (terminates all sessions, removes git worktree dir). |
 | `vst worktree ls` | `[--project=<id>] [--json]` | List worktrees. `--project` defaults to `$VST_PROJECT` if set. |
 | `vst worktree info` | `<worktree-id> [--json]` | Worktree details + all sessions. |
@@ -34,9 +43,10 @@ A session is always one of two kinds — an **agent** (`vst agent ...`) or a pla
 
 | Command | Args / Flags | Description |
 |---|---|---|
-| `vst agent create` | `<worktree-id> [--mode=<id>] [--prompt=<text>] [--prompt-file=<path>] [--channel=tmux\|json]` | Add an agent session to the worktree. `--mode` required. `--prompt`/`--prompt-file` sent to the new agent on first ready. The channel defaults to the mode's CLI default (Rich Chat/`json` for claude/cursor/opencode/omp, Terminal/`tmux` for agy/pi); `--channel` overrides it. When `--channel` and `--mode` are both omitted, a subagent inherits the parent's channel (only when the modes share a CLI). Prints new session id. `<worktree-id>` defaults to `$VST_WORKTREE`. |
-| `vst terminal create` | `<worktree-id>` | Add a plain terminal tab to the worktree — no agent, no mode/prompt/channel flags. Prints new session id. `<worktree-id>` defaults to `$VST_WORKTREE`. |
-| `vst agent ls` / `vst terminal ls` | `[--worktree=<id>] [--project=<id>] [--json]` | List sessions of that kind. `--worktree` defaults to `$VST_WORKTREE`. |
+| `vst agent create` | `<worktree-id> [--mode=<id>] [--cli=<id>] [--model=<m>] [--dir=<rel>] [--space=<id>] [--vibe=<id>] [--prompt=<text>] [--prompt-file=<path>] [--channel=tmux\|json]` | Add an agent session to a worktree, project, or Vibe. Requires `--mode` or `--cli`. `--prompt`/`--prompt-file` sent to the new agent on first ready. The channel defaults to the mode/CLI default; `--channel` overrides it. When `--channel` and `--mode` are both omitted, a subagent inherits the parent's channel (only when the modes share a CLI). Prints new session id. `<worktree-id>` defaults to `$VST_WORKTREE` (or `$VST_VIBE` for Vibe chats). |
+| `vst agent mode` | `<session-id> <mode-id\|none>` | Switch or clear a session's mode in-place (applies on next spawn; `400 mode_cli_mismatch` if CLIs differ). |
+| `vst terminal create` | `<worktree-id> [--dir=<rel>]` | Add a plain terminal tab to the worktree — no agent, no mode/prompt/channel flags. Prints new session id. `<worktree-id>` defaults to `$VST_WORKTREE`. |
+| `vst agent ls` / `vst terminal ls` | `[--worktree=<id>] [--project=<id>] [--dir=<rel>] [--json]` | List sessions of that kind. `--worktree` defaults to `$VST_WORKTREE`. |
 | `vst agent info` / `vst terminal info` | `<session-id> [--json]` | Session details (slot, type, mode, lifecycle, tmux name). |
 | `vst agent terminate` / `vst terminal terminate` | `[session-id]` | Terminate session. Rejected for `m` slot. `<session-id>` defaults to `$VST_SESSION` — the one destructive command that self-targets by default (agent only; a terminal id has no analogous "self"). |
 | `vst agent attach` / `vst terminal attach` | `<session-id>` | Drop into the tmux session interactively. |
@@ -78,11 +88,19 @@ A session is always one of two kinds — an **agent** (`vst agent ...`) or a pla
 | `vst daemon status` | `[--json]` | Running/stopped, port, version, uptime. |
 | `vst daemon restart` | — | Stop then start. |
 
+### Machine
+
+| Command | Args / Flags | Description |
+|---|---|---|
+| `vst machine` | `[show] [--json]` | This daemon's machine identity (read from `GET /auth/check`). |
+| `vst machine name` | `<name>` / `--clear` | Override the machine name, or return to the detected one. |
+| `vst machine kind` | `<kind>` / `--clear` | Override the kind (`mini\|studio\|laptop\|imac\|tower\|server\|cloud\|pi\|unknown`), or return to the detected one. |
+
 ### Browser / status / doctor
 
 | Command | Args / Flags | Description |
 |---|---|---|
-| `vst open` | `[target]` | Open browser. `target` = session id, worktree id, project id, or `all`. |
+| `vst open` | `[target] [--folder \| --new-project]` | Open browser or navigate window (`target` = path, session id, worktree id, project id, or `all`). Prompts when path is inside a registered project/worktree unless `--folder`/`--new-project` is passed. |
 | `vst status` | `[--project=<id>] [--json]` | Cross-cutting view of sessions + states across projects. |
 | `vst doctor` | — | Health checks (tmux, git, every supported agent CLI on PATH, plus `bun` when an installed `omp` needs it). |
 
@@ -103,6 +121,8 @@ When the daemon spawns an agent into a session, it sets these env vars in the ag
 | `VST_PROJECT` | project id of the agent's worktree | `--project` flags |
 | `VST_WORKTREE` | worktree id | `--worktree` flags + `<worktree-id>` arg in `session create` |
 | `VST_SESSION` | the agent's own session id | `session terminate`'s `[session-id]` arg — the one deliberate self-targeting exception, see below |
+| `VST_SCOPE_ROOT` | scope root path (project root, worktree root, or Vibe folder) | hook config and chat-id token root when running in a subfolder (`dir`) |
+| `VST_VIBE` | Vibe id (Vibe chats only; replaces `VST_PROJECT`/`VST_WORKTREE`) | `--vibe` defaults in `agent create`, `artifact add`, `memory` |
 | `VST_DAEMON_URL` | `http://localhost:<port>` | daemon endpoint for the CLI to talk to |
 
 **Destructive commands** (`project rm`, `worktree rm`, `mode rm`) **require explicit ids** — no env-var defaults — to prevent agents accidentally nuking their own context. `session terminate` is the one deliberate exception: it defaults to `$VST_SESSION` so an agent can end itself; the daemon's `isMain` guard (`DELETE /sessions/:id`) still rejects a worktree's main-slot session regardless of how the id was supplied.
@@ -125,7 +145,20 @@ Base URL: `http://localhost:<port>` (default `7421`). v1 is **localhost-bound, n
 
 | Method | Path | Query / Body | Returns | Notes |
 |---|---|---|---|---|
-| GET | `/health` | — | `{ ok, version, port, uptime }` | Used by SPA on boot to detect daemon-down state. |
+| GET | `/health` | — | `{ ok, version, port, uptime, bootId, machineId }` | Used by SPA on boot to detect daemon-down state. Unauthenticated, so it carries the machine id only, never its name or kind. |
+
+### Machine & paired devices
+
+| Method | Path | Query / Body | Returns | Notes |
+|---|---|---|---|---|
+| GET | `/auth/check` | — | `{ ok, machine? }` | Also answers in no-auth mode. `Machine = { id, name, nameSource: "detected"\|"user", kind, kindSource, model?, os, osVersion, arch }`; `kind` is one of `mini studio laptop imac tower server cloud pi unknown`. |
+| PATCH | `/machine` | `{ name?: string\|null, kind?: string\|null }` | `Machine` | Any authenticated caller. Absent keeps; `null` or `""` clears the override; `unknown` is a valid override. 400 on a bad kind or a name over 64 chars. |
+| GET | `/auth/sessions` | — | `{ sessions, isDesktop, currentScope, currentTokenId? }` | Each session may carry `client: { kind, name?, model?, os?, appVersion?, clientId? }` (`kind`: `web desktop ios_app android_app cli unknown`) and `label`. `deviceName` = `label`, else `client.name`, else a kind default. |
+| PATCH | `/auth/sessions/:id` | `{ label: string\|null }` | `{ ok }` | Rename a paired device; `null` or `""` clears. `Tauri`/`Cli`/no-auth callers: any session; `Browser`/`Mobile`: own token only (403). 404 unknown id; 400 over 64 chars. |
+
+- The phone's "Name this machine" Save stays local; `PATCH /machine` renames for every client and is for an explicit rename only
+- `machineId` is public and not proof of identity: a match may group addresses but must not alone send a token to a new one
+- How clients identify themselves and the pairing QR parameters: [Authentication](AUTH.md#client-identity)
 
 ### Projects
 
@@ -135,14 +168,21 @@ Base URL: `http://localhost:<port>` (default `7421`). v1 is **localhost-bound, n
 | POST | `/projects` | `{ path, name?, prefix? }` | `Project` | **CLI-only.** Browser does not call this. |
 | POST | `/projects/:id/resolve-link` | `{ path, cwd? }` | `{status:"ok",rel,kind,size,binary} \| {status:"artifact",path,size} \| {status:"not_found"} \| {status:"outside"}` | 400 invalid path; 404 unknown id/root missing; used by clickable chat links. `artifact` = an absolute / `~/` path outside the root that is a live artifact row of this scope (`path` is canonical absolute); anything else outside stays `outside` |
 | POST | `/projects/:id/resolve-refs` | `{ shas: string[] }` (0..20, each `^[0-9a-f]{7,40}$`) | `{commits:{[sha]:fullSha},forge:{provider:"github"\|"gitlab",webUrl}\|null}` | 400 bad/too many shas; 404 unknown id; one `git cat-file --batch-check` for the shas plus one `git remote get-url` for the forge; `commits` has only shas that are commits (absent = not one); `forge` is the `origin` remote when GitHub/GitLab (`webUrl` is `https://`), else `null` (also for projects with no scm); no credentials, no forge API call |
-| DELETE | `/projects/:id` | — | `{ ok }` | Cascade: terminates all sessions, removes worktrees. |
+| DELETE | `/projects/:id` | — | `{ ok }` | Cascade: terminates all sessions, removes worktrees, unpins, purges layouts/folders/space members. |
+| PATCH | `/projects/:id` | `{ hidden?, icon?: string\|null, iconPlaceholder?: string\|null }` | `{ ok, project }` | All optional (absent keeps, `null` clears). `400 icon_unknown \| icon_not_in_project_root \| icon_invalid`. |
+| POST | `/projects/:id/icon` | `{ path?, placeholder?, ifUnset? }` | `{ ok, project }` | `path` and `placeholder` exclusive; `409 icon_already_set` when `ifUnset` and either exists. |
+| GET | `/projects/:id/icon` | — | image bytes | Re-checks containment/type/≤512 KB on every read; served with sandbox CSP (`harden()`). |
+| PATCH | `/projects/:id/pin` | `{ pinned: boolean }` | `{ ok, pinnedAt }` | `pinnedAt` is set/unset (millisecond ISO on projects/spaces/folders/vibes; legacy epoch-ms on sessions/worktrees — clients must parse both forms); repeating `pinned: true` does not re-stamp. Order comes from `pinned-all`. |
+| GET | `/projects/:id/folders` | — | `Folder[]` | Union of used session dirs and pinned folder rows. |
+| PUT | `/projects/:id/base-order` | `{ keys: string[] }` | `{ ok }` | Permutes `sortOrder` among the listed keys (`w:<id>`, `s:<id>`, `d:<dir>`; `d:` keys must be listed folders). Listed siblings share one group: `d:` folders of any depth order together (and with `w:` worktrees in a project), while `s:` keys must all share one dir; else `400 order_not_siblings`. `PUT /projects/:id/worktree-order` wraps this. |
+| POST | `/open` | `{ path, forceCreate?, as?: "auto"\|"folder"\|"project" }` | `OpenResult` | `409 open_choice_needed`, `400 open_inside_worktree`, `404 no_containing_project`. `as: "folder"` emits `navigate`. |
 
 ### Worktrees
 
 | Method | Path | Query / Body | Returns | Notes |
 |---|---|---|---|---|
 | GET | `/worktrees` | `?project=<id>` | `Worktree[]` | |
-| POST | `/worktrees` | `{ projectId, modeId, branch, baseBranch?, prompt?, channel? }` | `Worktree` | **`branch` required** (validated git-safe; 409 if already exists; sidebar displays it as the worktree's label). `baseBranch` defaults to project default. **Always spawns the main session** atomically. `prompt?` is the user's task message delivered to the agent on first ready. `channel?: "tmux"\|"pty"\|"json"` selects the main agent's execution channel (`json` = agent chat). |
+| POST | `/worktrees` | `{ projectId, modeId, branch, baseBranch?, prompt?, channel? }` | `Worktree` | **`branch` required** (validated git-safe; 409 if already exists; sidebar displays it as the worktree's label). `baseBranch` defaults to project default. **Always spawns the main session** atomically. `prompt?` is the user's task message delivered to the agent on first ready. `channel?: "tmux"\|"pty"\|"json"` selects the main agent's execution channel (`json` = agent chat). A `dir` missing from the new checkout is created in it, under the same rules as `POST /sessions`. |
 | POST | `/worktrees/:id/resolve-link` | `{ path, cwd? }` | `{status:"ok",rel,kind,size,binary} \| {status:"artifact",path,size} \| {status:"not_found"} \| {status:"outside"}` | 400 invalid path; 404 unknown id/root missing; used by clickable chat links. `artifact` = an absolute / `~/` path outside the root that is a live artifact row of this scope (`path` is canonical absolute); anything else outside stays `outside` |
 | POST | `/worktrees/:id/resolve-refs` | `{ shas: string[] }` (0..20, each `^[0-9a-f]{7,40}$`) | `{commits:{[sha]:fullSha},forge:{provider:"github"\|"gitlab",webUrl}\|null}` | 400 bad/too many shas; 404 unknown id; one `git cat-file --batch-check` for the shas plus one `git remote get-url` for the forge; `commits` has only shas that are commits (absent = not one); `forge` is the `origin` remote when GitHub/GitLab (`webUrl` is `https://`), else `null` (also for projects with no scm); no credentials, no forge API call |
 | DELETE | `/worktrees/:id` | — | `{ ok }` | Cascade: terminates all sessions, removes the worktree dir. |
@@ -150,6 +190,32 @@ Base URL: `http://localhost:<port>` (default `7421`). v1 is **localhost-bound, n
 | GET | `/worktrees/:id/file-list` | — | `{ files: string[], truncated: boolean, source: "ripgrep" \| "node" }` | Flat file list for Quick Open / fuzzy search. Uses `rg --files` when available (respects nested `.gitignore`); falls back to a Node walker that reads only the root `.gitignore`. Caps at 100k entries; sets `truncated: true` on overflow. |
 | GET | `/worktrees/:id/files/*path` | — | file content | 422 if too large or refused binary. Video (`.mp4` `video/mp4`, `.webm`, `.mov`) is served by byte range: `Accept-Ranges: bytes`, strong `ETag`, `Range` → `206` + `Content-Range` (every satisfiable range, open-ended or closed, is capped at 8 MB — a shorter 206 with the true `Content-Range`), `If-Range` honoured (mismatch → full `200`), unsatisfiable → `416` + `Content-Range: bytes */len`, malformed/multi-range → full `200` (streamed in 256 KiB chunks, never buffered). `HEAD` answers with the planned `Content-Length` and reads no bytes. If the file changed between the `ETag` and the open → `412`. **Contract change:** in-root `.mp4`/`.webm`/`.mov` now return raw video bytes (previously lossy `text/plain` or a 422 binary refusal), up to 50 MB (over → 422); registered out-of-root artifact videos behave the same. The same applies to the project files route and the LSP external-file route (still behind the token / canonicalize / `is_sensitive_path` checks, up to 50 MB). **ETag:** in-root = `"<len hex>-<mtime ns hex>"`; artifact = `"<ino hex>-<len hex>-<mtime sec hex>.<mtime nsec hex>"` (`vst_artifacts::reader::etag_of`; seconds and nanoseconds stay separate fields). A missing file is a generic `404` (no path in the body). |
 | GET | `/worktrees/:id/diff/*path` | `?scope=local\|branch` | unified diff text | `local` = working tree vs HEAD; `branch` = vs configured base branch. |
+| GET | `/worktrees/:id/folders` | — | `Folder[]` | Union of used session dirs and pinned folder rows. |
+| PUT | `/worktrees/:id/base-order` | `{ keys: string[] }` | `{ ok }` | Permutes `sortOrder` among the listed keys (`s:<id>`, `d:<dir>`; `d:` keys must be listed folders). `d:` folders of any depth order together; `s:` keys must all share one dir; else `400 order_not_siblings`. |
+
+Project and worktree file/tree/diff/changed-paths/commits routes (and worktree `diffstat`) also accept `?dir=<rel>` (relative to `?submodule=` repo if both are given).
+
+### Folders, Layouts, Spaces & Vibes
+
+| Method | Path | Query / Body | Returns | Notes |
+|---|---|---|---|---|
+| PATCH | `/folders/pin` · `/folders/hide` | `{ baseKind, baseId, dir, value }` | `Folder` | `400 dir_not_found` only when pinning a folder that is missing on disk, or unpinning/hiding/unhiding a missing dir that has no folder row or session; hiding unpins the folder; repeating the current pin state changes nothing. `Folder` includes the computed, never stored `missing: boolean` (the dir is gone from disk). |
+| GET / PUT | `/bases/layout` | `?baseKind=&baseId=&dir=` / `{ rev, clientId, json }` | `{ rev, json }` | `409 rev_conflict`, `400 layout_version`. |
+| GET / POST | `/spaces` | `{ name, icon?, members?, layout?, importKey? }` | `Space[]` / `Space` | `201` on create; repeat `importKey` returns `200` with the existing space. |
+| GET / PATCH / DELETE | `/spaces/:id` | `{ name?, icon? }` | `Space` / `{ ok }` | Members are returned inside `Space` (there is no `GET /spaces/:id/members`). |
+| PATCH | `/spaces/:id/pin` | `{ pinned: boolean }` | `{ ok, pinnedAt }` | |
+| POST / DELETE | `/spaces/:id/members` · `.../members/:mid` | `NewSpaceMember` | `{ member, already?, absorbed }` / `{ ok }` | `409 member_via_rule`, `400 space_member_kind_unsupported`. |
+| PUT | `/spaces/:id/members/order` | `{ ids: string[] }` | `{ ok }` | |
+| POST | `/spaces/:id/open` | `{ newWindow? }` | `{ ok }` | Emits `navigate { spaceId, newWindow }`. |
+| GET / POST | `/vibes` | `{ name, icon?, defaultCli, defaultModeId?, defaultModel? }` | `Vibe[]` / `Vibe` | Atomic `~/vibes/<slug>` dir; `409 vibe_folder_taken`. |
+| GET / POST / DELETE | `/vibes/:id` | `{ name?, icon?, defaultCli?, defaultModeId?, defaultModel? }` | `Vibe` / `{ ok }` | `Vibe` carries `chatCount` (agents only), `needsYou`, `memoryCount`, `folderFileCount`, `externalPending?`. `GET /vibes/:id/delete-preview` returns chat/memory/folder summary (`chatCount` = active agents only, `runningCount` includes idle). |
+| PATCH | `/vibes/:id/pin` · `/vibes/:id/permissions` | `{ pinned }` / `{ permissionChoice }` | `{ ok, pinnedAt }` / `PermissionChangeResult` | Vibe permission tier stored as `permissionLevels('worktree', 'vibe:<id>')`. |
+| GET / PUT | `/vibes/:id/about` | `{ text }` | `{ text, hash, externalPending? }` | `PUT` supersedes any external edit, updates `.shadow/`, clears `externalPending`, and emits `vibe:upserted` if the flag changed. |
+| GET / POST / PATCH / DELETE | `/vibes/:id/memory` · `.../memory/:entryId` | `{ text }` | `MemoryEntry[]` / `MemoryEntry` | `409 memory_entry_gone`. API writes check hash first, emit `vibe:external` if changed outside (reapplying the op to `.shadow/` while flagged), and emit `vibe:upserted`. |
+| GET / PUT / DELETE | `/vibes/:id/topics/:name` | `{ text }` | `VibeTopicSummary[]` / `VibeTopicResponse` | `VibeTopicResponse` includes `externalPending?`. `PUT`/`DELETE` emit `vibe:upserted`; `PUT` supersedes external edits and clears `externalPending`. |
+| POST | `/vibes/:id/external/keep` · `/revert` | `{ file }` | `{ ok }` | Clears `externalPending` and resolves `vibe:external` using `.shadow/` copies (revert restores the last version saved via the API), then emits `vibe:upserted`. |
+| GET | `/vibes/:id/artifacts` | — | `{ rev, cap, total, items }` | `/vibes/:id/comments*` returns `400 comments_unsupported_for_vibe`. |
+| GET / PUT | `/user/ordered-lists/:scopeKey` | `{ itemIds: string[] }` | `OrderedList` | `scopeKey` in `pinned-all`, `projects`, `spaces`, `vibes`. |
 
 ### Artifacts
 
@@ -189,10 +255,14 @@ Scope twins: `/worktrees/:id/...` and `/projects/:id/...` (direct sessions). All
 
 | Method | Path | Query / Body | Returns | Notes |
 |---|---|---|---|---|
-| GET | `/sessions` | `?worktree=<id>` | `Session[]` | |
-| POST | `/sessions` | `{ worktreeId \| (target:"direct", projectId), type, modeId?, prompt?, channel? }` | `Session` | `type`: `agent` (requires `modeId`) or `terminal`. `prompt?` (agent only) delivered to the new agent via the plugin's `promptDelivery` mode. `channel?: "tmux"\|"pty"\|"json"` — `json` forces `useTmux=false` and renders as agent chat. |
+| GET | `/sessions` | `?worktree=<id>` \| `?project=<id>` \| `?vibeId=<id>` | `Session[]` | |
+| POST | `/sessions` | `{ worktreeId \| (target:"direct", projectId) \| (target:"vibe", vibeId), type, modeId?, cli?, model?, dir?, spaceId?, prompt?, channel? }` | `Session` | `type`: `agent` (requires `modeId` or `cli`; `400 mode_cli_mismatch` if both disagree) or `terminal`. `prompt?` (agent only) delivered to the new agent via the plugin's `promptDelivery` mode. `channel?: "tmux"\|"pty"\|"json"` — `json` forces `useTmux=false` and renders as agent chat. With `sourceAgentId`, the parent's `dir` is inherited only in the parent's own worktree (or project without a worktree). A mode inherited from the parent or a Vibe default that was deleted or now uses another CLI is dropped and the CLI kept; a `modeId` the caller sends stays strict. Creating a session or starting a draft in a `dir` that does not exist creates the folder (worktree or project target; never outside the checkout or under `.git`); a file in the way is `400 dir_not_found`. Resume, folder pin/hide and the file routes still require it to exist. |
 | DELETE | `/sessions/:id` | — | `{ ok }` | Rejected with 400 for the `m` slot (main is un-closeable). For a JSON session, aborts any active turn + kills its process group before purge. |
-| POST | `/sessions/:id/resume` | — | `Session` | Spawns new tmux + plugin's restore command for an `exited` session. |
+| POST | `/sessions/:id/resume` | — | `Session` | Spawns new tmux + plugin's restore command for an `exited` session (re-checks `dir` containment). `404` if the session is deleted while it spawns (also on a channel switch). |
+| PATCH | `/sessions/:id/mode` | `{ modeId: string \| null }` | `{ ok, session, appliesOnNextSpawn }` | Allowed in any state; `400 mode_cli_mismatch` if mode CLI differs; no respawn. |
+| PATCH | `/sessions/:id/parent` | `{ parentSessionId: string \| null }` | `{ ok, session }` | Cross-home allowed; rejects self, superseded, archived, drafts, terminals, and cycles. |
+| POST | `/sessions/:id/viewed` | — | `{ ok, lastViewedAt }` | Server time, monotonic; emits `session:viewed`. |
+| POST | `/sessions/:id/undone` | — | `{ ok, session }` | Resumes a `done` session with no message (`400 not_done` otherwise). |
 | POST | `/sessions/:id/send` | `{ data, sendEnter?, attachmentIds?, queue? }` | `{ ok }` | **Full-message send**, channel-agnostic: tmux/pty → named paste buffer (`tmux load-buffer -b _vst_send-<sid>` + `paste-buffer -b ... -d`, so it does not stomp on the user's clipboard); json → enqueues/steers a chat turn (steers by default unless `queue: true`). `attachmentIds` json-only — 400 on a tmux/pty target. On a tmux/pty target, empty `data` without `sendEnter` returns 400; empty `data` with `sendEnter` sends Enter only (no paste). Used by CLI (`vst agent send`). There is no `/input` alias; the browser's WS `session:input` (per-keystroke typing) is a separate path. |
 | GET | `/sessions/:id/output` | `?lines=<n>` | `{ id, output: string }` | Recent output, channel-agnostic: tmux/pty pane capture, or json assistant prose (bounded by turns, not lines). Default `lines=100`, capped at 10000. Not an event log — see `/sessions/:id/transcript`. |
 
@@ -342,7 +412,8 @@ Backpressure: if the server's WS write buffer exceeds ~1 MB queued (slow consume
 
 | Event | Payload sketch | Purpose |
 |---|---|---|
-| `session:created` | `{ sessionId, worktreeId, type, mode }` | Also delivered when daemon auto-creates main. |
+| `session:created` | `{ sessionId, worktreeId?, type, mode?, snapshot? }` | Also delivered when daemon auto-creates main. `snapshot` carries `projectId`, `vibeId`, `dir`, `cli`, `modelOverride`, `lastTurnEndedAt`, `lastViewedAt`, etc. |
+| `session:updated` | `{ sessionId, modeId?: string \| null, ... }` | `modeId: null` is explicitly emitted when mode is cleared (tri-state). |
 | `session:state` | `{ sessionId, state, reason? }` | `state`: `not_started \| working \| idle \| done \| exited`. |
 | `session:opened` | `{ sessionId }` | Stream attached after `session:open`. |
 | `session:output` | `{ sessionId, chunk }` | Streaming pty bytes. Encoding TBD (utf8 vs base64-fallback). |
@@ -369,9 +440,22 @@ Coalescing: server debounces rapid changes (~200ms) so 5 saves in a burst → 1 
 | Event | Payload sketch |
 |---|---|
 | `project:created` | `{ project }` |
+| `project:updated` | `{ project }` |
 | `project:deleted` | `{ projectId }` |
 | `worktree:created` | `{ worktree }` |
 | `worktree:deleted` | `{ worktreeId }` |
+| `folder:changed` | `{ folder }` |
+| `base:layout` | `{ baseKind, baseId, dir, rev, clientId }` |
+| `space:upserted` | `{ space }` |
+| `space:deleted` | `{ spaceId }` |
+| `space:members` | `{ spaceId, rev, members }` |
+| `vibe:upserted` | `{ vibe }` |
+| `vibe:deleted` | `{ vibeId }` | No guaranteed order relative to per-chat `session:deleted` events. |
+| `vibe:external` | `{ vibeId, file, changedLines, previous? }` | No file watcher; external edits are detected on the next read or write (keep/revert clears `externalPending`). |
+| `session:viewed` | `{ sessionId, lastViewedAt }` | |
+| `session:activity` | `{ sessionId, lastActivityAt, lastLine?, lastTool?, lastTurnEndedAt? }` | |
+| `navigate` | `{ projectId?, worktreeId?, dir?, spaceId?, newWindow }` | `/open` 3 s replay sends `newWindow: false`. |
+| `orderedList:updated` | `{ scopeKey, itemIds, updatedAt }` (`scopeKey` in `pinned-all`, `projects`, `spaces`, `vibes`) |
 | `mode:created` | `{ mode }` |
 | `mode:updated` | `{ mode }` |
 | `mode:deleted` | `{ modeId }` |
@@ -384,6 +468,8 @@ Coalescing: server debounces rapid changes (~200ms) so 5 saves in a burst → 1 
 | `dashboard-layout:changed` | `{ expandedWorktrees, hiddenDirectAgentProjects, hideDirectAgentsOnHome, revision, updatedAt, clientId }` (all connections, only on a real change; GC writes carry `clientId: null`; clients keep the highest `revision` and ignore their own `clientId` echo) |
 | `ws:resync` | — (event fan-out lagged: refetch every loaded artifact scope) |
 | `pong` | — |
+| `machine:updated` | `{ machine: Machine }` (override set or cleared, or detection landed) |
+| `auth:session_updated` | `{ tokenId, client?, label?, deviceName? }` (identity only; an omitted field means the row no longer has it) |
 
 ---
 
@@ -465,3 +551,9 @@ See [first-turn ownership](agent-guide/views/session-start.md#start-response--li
 
 - **A new `/start`-like promotion path:** if the client needs to know about a worktree/session/anything-else right after the call succeeds, put it in the response body — don't make the client wait on a WS broadcast for data the server already has in hand while building the reply.
 - **`serializeWorktree(projectId, worktree)` needs the worktree's REAL `sessions` array to compute `mainSessionId` correctly.** The brand-new-worktree branch builds its `WorktreeRecord` with `sessions: []` (via `buildSessions: () => []`) and only attaches the real session afterward via `mutateProject` — serializing the original (still-empty) object gives `mainSessionId: null` in both the HTTP response and the `worktree:created` broadcast. Serialize `{ ...worktree, sessions: [theRealSession] }`, not the pre-mutation object.
+
+## Open files — the event says who changed the list
+
+`POST`/`DELETE /worktrees|projects/:id/open-files` accept an optional `clientId`, echoed on `openFiles:changed`. The web
+UI sends it; the CLI does not. An event without one (`vst files open`/`close`, or an older daemon) is a CLI change and
+is the only kind that changes another window's tabs; UI changes reach other windows through the shared layout.

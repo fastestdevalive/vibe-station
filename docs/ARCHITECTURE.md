@@ -57,6 +57,9 @@ via tmux (session processes) + SQLite (metadata).
 | `rust/vst-git` | Worktree/session path helpers, worktree service, recovery-on-boot logic. |
 | `rust/vst-store` | SQLite-backed state store. |
 | `rust/vst-review` | Terminal scheduled-message delivery owner **and** the review-comments owner (depends only on `vst-types`, `vst-store`, `vst-proc`, `vst-git`, `vst-fswatch`, `vst-artifacts`; never `vst-agents`/`vst-routes`). `TerminalDeliveryHandle` runs one in-memory job per scheduled tmux row (per-session FIFO): claim by the poller sets `deliveryPhase='waiting'`, a 500 ms plugin readiness probe (Ready twice; approvals are never answered; 10 min limit from heading the queue) gates one hardened stdin-buffer bracketed paste plus Enter (`pasting`), then the row is marked sent. Failures carry a `failureKind`. Every terminal transition of a `channel='tmux'` row (sent, failed, cancelled, re-armed, gone) calls the injected `OutcomeObserver` exactly once. CLI-specific probes are injected from `vst-agents` plugins. `scheduled_messages` gained `channel`, `deliveryPhase`, `failureKind`, `commentsSnapshot`, `origin` (`schedule` default, `immediate` for part 04's sends, excluded from the strip/badge/cap). Boot recovery re-arms `waiting` schedule rows and fails `pasting` ones. | **Review comments** (`ReviewHandle`, implements `ReviewPort` + `TurnObserver` from `vst-types`): CRUD with caps and control-char stripping, composer attach leases (30 min, 60 s sweeper), anchoring (`anchor.rs`: quote + context over a per-surface corpus; `outdated` / `file_missing` / `cant_check`) and a push-only watch-driven re-anchor loop, `comments:changed` coalesced per scope. A Rich Chat send marks the comment rows `heldBy` (hidden from every reader, one transaction; rows deleted when the user row is persisted, marker cleared and a taken pin renumbered on cancel / release / restart); a schedule or Terminal send deletes the rows and keeps their snapshot with the consumer: a scheduled row's `commentsSnapshot`, or a Terminal send (`terminal.rs`: an `origin='immediate'` row inserted claimed + `waiting`, one pending per session, pasted as the Appendix A block built at fire time, restored by the delivery `OutcomeObserver` on `Failed`/`Cancelled`/`Gone`). `boot.rs` reconciles holds, claimed rows and immediate rows before `recover_orphans`. REST in `vst-daemon/src/review_routes.rs`; the web side is `web-ui/src/components/comments/` over one store, `useCommentStore`. |
+| `rust/vst-spaces` | Spaces service (`vst-types`, `vst-store` only): pure `membership.rs` (covered / absorbed / via-rule), one spaces lock, `rev` compare-and-set, and member/needs-you resolution. |
+| `rust/vst-vibes` | Vibes service (`vst-types`, `vst-store` only): Vibe records, atomic `~/vibes/<slug>` folder creation and guarded deletion, memory files (`VIBE.md`, `MEMORY.md`, `memory/<topic>.md`) with per-Vibe lock, entry-id ops, redaction, hash check, `.shadow/` copies for keep/revert (shadow = last API-saved content), and delete preview. |
+| `rust/vst-machine` | This machine's identity (`vst-types` only): owns `~/.vibe-station/machine.json`, background detection of name/kind/model, user overrides, pairing QR parameters. Changes are reported through an injected callback. |
 | `rust/vst-lifecycle` | 1s lifecycle poller (`session.lifecycle.state` — busy?) and event-driven PR poller with a 45 s fallback (`session.pr` — what happened to the branch?); deliberately separate axes, see `docs/STATUS-INDICATORS.md`. |
 | `rust/vst-harness-limits` | Claude/Codex/Agy/Grok subscription-limit scheduler + cache: probes each vendor's own binary via `AgentPlugin::get_limits()` (injected from `vst-daemon`), pushes `limits:updated` over WS. CLI-agnostic. |
 | `rust/vst-artifacts` | Artifacts (files agents write, listed in the UI): capture intake from agent file effects and `vst artifact add`, rev counters, rate limiter, missing/moved revalidation, and the outside-root read allowlist (`is_denied`). Flow: plugin `extract_file_effects` → `ArtifactSink` (in `vst-agents`) → `vst-artifacts` → `vst-store` rows → `artifact:upserted`/`artifact:removed` WS events; REST in `vst-daemon/src/artifact_routes.rs`, content via `GET /artifacts/:id/content`. |
@@ -186,8 +189,8 @@ to refactor it in an unrelated PR.
 
 - **Dependencies are one-way.** Today: `vst-types` (no I/O; serde types, `Broadcaster`, `Coalescer`, the
   `ReviewPort`/`TurnObserver` traits) ← `vst-proc`/`vst-store`/`vst-rpc`/`vst-tasks`/`vst-fswatch` ←
-  `vst-git`/`vst-activity`/`vst-artifacts` ← `vst-review` ← `vst-agents` ← `vst-lifecycle`/`vst-ws` ←
-  `vst-lsp`/`vst-routes` ← `vst-daemon` ← `vst-cli`; `vst-ws` re-exports `vst-fswatch`; `vst-review`
+  `vst-spaces`/`vst-vibes`/`vst-git`/`vst-activity`/`vst-artifacts` ← `vst-review` ← `vst-agents` ← `vst-lifecycle`/`vst-ws` ←
+  `vst-lsp`/`vst-routes` ← `vst-daemon` ← `vst-cli`; `vst-spaces` and `vst-vibes` never depend on each other or `vst-agents` (`vst-agents` may read Vibe memory via `vst-vibes` at spawn); `vst-ws` re-exports `vst-fswatch`; `vst-review`
   depends only on `vst-types`, `vst-store`, `vst-proc`, `vst-git`, `vst-fswatch`, `vst-artifacts` (the
   `vst-review -> vst-artifacts` edge is one-way); `vst-routes` and `vst-daemon` also depend on
   `vst-review`; `vst-diffstat` (deps: `vst-git`, `vst-store`, `vst-types` only) sits beside
@@ -197,7 +200,8 @@ to refactor it in an unrelated PR.
   `vst-store` and is depended on by `vst-routes`/`vst-daemon` — `vst-agents` reaches it ONLY through the
   `AccountPort` trait from `vst-types`; no library crate depends on `vst-routes`/`vst-daemon`. `vst-wallpapers`
   (deps: `vst-types` only) owns the bundled wallpaper catalog, its bounded fetcher and image cache, and is
-  depended on only by `vst-daemon` (`wallpaper_routes.rs`).
+  depended on only by `vst-daemon` (`wallpaper_routes.rs`). `vst-machine` (deps: `vst-types` only) is used by
+  `vst-routes` and `vst-daemon`.
 - **One feature, one owner.** A new service/domain gets its own module or crate owning its state,
   scheduling and cache. Don't grow `vst-lifecycle` (already a grab-bag), `vst-agents` or `vst-routes`.
 - **New feature crates stay CLI-agnostic (target):** take per-CLI behaviour by injection (closure/trait
@@ -213,7 +217,17 @@ to refactor it in an unrelated PR.
   method with a safe default, shaped like `list_models()` → `{ models, error: Option<String> }`.
 - **Routes are thin (target):** parse, call the owner, serialise. `projects.rs`/`worktrees.rs`/
   `tailscale.rs` still spawn processes directly — don't add more.
-- **Single writer per field** — the general form of the lifecycle/PR split in "Status indicators".
+- **Single writer per field** — the general form of the lifecycle/PR split in "Status indicators":
+  - `SessionRecord.home` (`HomeId::Project | HomeId::Vibe`): immutable after create.
+  - `SessionRecord.dir`: scope-relative working directory (`""` = root, always `""` for Vibe chats), immutable after create.
+  - `SessionRecord.cli` + mode/model/instructions resolution: single resolver `vst-agents/src/agent_setup.rs::resolve_agent_setup` (`PATCH /sessions/:id/mode` updates `modeId`/`modeIcon` only).
+  - `SessionRecord.lastTurnEndedAt`: written only by `vst-activity::ActivitySink::turn_ended` (bypasses 5 s activity throttle).
+  - `SessionRecord.lastViewedAt`: written only by `POST /sessions/:id/viewed` (server time, monotonic).
+  - `layouts` table (`baseKind` in `space`/`project`/`worktree`/`vibe`): `vst-store/src/layouts.rs` with `rev` compare-and-set and `clientId` echo suppression.
+  - Vibe permission tier: stored in `permissionLevels` as `('worktree', 'vibe:<vibeId>')` via `vst_types::HomeId::permission_base_id` (used by `permission_routes.rs`, `json_agent_session/mod.rs`, and `vst-lifecycle/src/lifecycle.rs`).
+  - Vibe & Space rollups: `vst-routes/src/rollups.rs::RollupRefresher` debounces (~500 ms) `session:created`, `session:deleted`, `session:state`, `session:activity`, and `session:updated` per Vibe/Space and emits `vibe:upserted` (`chatCount` counts agents only; includes `memoryCount` and `folderFileCount`) and `space:upserted` / `space:members` (via-rule `addedAt` comes from the covering rule row).
+
+**Spawn lock.** `LiveSessions::lock_spawn` is a per-session lock that spawn jobs, resume and channel switch hold from before the spawn until its outcome is on the row. Done and delete never take it, so they stay instant; instead every spawner re-reads the row afterwards (`retired_by_row`) and kills what it started. So Done releases the runtime both before and after its write, and rewrites an already-Done row while the lock is in use, giving a resume a newer Done to see. Accepted race: a resume that starts between Done's write and its second release is killed.
 
 ### Data flow & contracts
 
