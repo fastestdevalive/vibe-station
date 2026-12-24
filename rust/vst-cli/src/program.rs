@@ -25,7 +25,7 @@ Commands:
   file       open
   files      ls | open | close
   artifact   add | list | pin
-  comment    list | show
+  comment    list | show | reply | resolve
   open       open a path in the UI
   status     daemon and session status
   summary    summarize sessions
@@ -360,6 +360,8 @@ pub enum ArtifactCommand {
 pub enum CommentCommand {
     List { args: Vec<String> },
     Show { args: Vec<String> },
+    Reply { args: Vec<String> },
+    Resolve { args: Vec<String> },
     Unknown(Vec<String>),
 }
 
@@ -663,6 +665,8 @@ where
             match sub.as_deref() {
                 Some("list" | "ls") => Command::Comment(CommentCommand::List { args: rest }),
                 Some("show") => Command::Comment(CommentCommand::Show { args: rest }),
+                Some("reply") => Command::Comment(CommentCommand::Reply { args: rest }),
+                Some("resolve") => Command::Comment(CommentCommand::Resolve { args: rest }),
                 Some(other) => {
                     let mut r = vec![other.to_string()];
                     r.extend(rest);

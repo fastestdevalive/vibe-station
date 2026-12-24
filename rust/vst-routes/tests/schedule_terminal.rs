@@ -241,7 +241,7 @@ fn body(message: &str) -> CreateScheduledMessageBody {
         message: message.into(),
         attachment_ids: vec![],
         fire_at: FUTURE.into(),
-        review_comment_ids: vec![],
+        thread_ids: vec![],
     }
 }
 
@@ -418,7 +418,7 @@ async fn the_pending_cap_counts_schedule_rows_only() {
                 FUTURE,
                 PAST_ROW,
                 Some("tmux"),
-                None,
+                false,
                 Some("schedule"),
             )
             .await
@@ -434,7 +434,7 @@ async fn the_pending_cap_counts_schedule_rows_only() {
                 FUTURE,
                 PAST_ROW,
                 Some("tmux"),
-                None,
+                false,
                 Some("immediate"),
             )
             .await
@@ -674,7 +674,7 @@ async fn schedule_list_returns_pending_failed_and_recent_pasted() {
                 FUTURE,
                 PAST_ROW,
                 Some("tmux"),
-                None,
+                false,
                 Some("schedule"),
             )
             .await
@@ -788,7 +788,7 @@ async fn reset_moves_a_waiting_schedule_row_and_fails_an_immediate_one() {
             PAST_ROW,
             PAST_ROW,
             Some("tmux"),
-            None,
+            false,
             Some("immediate"),
         )
         .await
@@ -883,7 +883,7 @@ async fn a_tmux_to_json_flip_rearms_schedule_rows_and_fails_immediate_rows() {
             PAST_ROW,
             PAST_ROW,
             Some("tmux"),
-            None,
+            false,
             Some("immediate"),
         )
         .await
@@ -979,7 +979,7 @@ async fn a_json_to_tmux_flip_fails_a_row_with_attachments() {
             PAST_ROW,
             PAST_ROW,
             Some("json"),
-            None,
+            false,
             Some("schedule"),
         )
         .await
@@ -1027,7 +1027,7 @@ async fn boot_recovery_is_reported_to_the_observer() {
                 PAST_ROW,
                 PAST_ROW,
                 Some("tmux"),
-                None,
+                false,
                 Some("schedule"),
             )
             .await

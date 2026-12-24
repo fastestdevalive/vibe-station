@@ -1,8 +1,8 @@
 import { act, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { ChangedPathEntry } from "@/api/types";
-import { makeComment } from "@/components/comments/testFixtures";
-import { useCommentStore } from "@/components/comments/useCommentStore";
+import { listResponse, makeThread } from "@/components/comments/testThreads";
+import { useCommentStore } from "@/components/comments/data/useCommentStore";
 import { useWorkspaceStore } from "@/hooks/useStore";
 import { ChangedFileList } from "./ChangedFileList";
 
@@ -17,12 +17,11 @@ describe("ChangedFileList pin chips (5.8, 5.T10)", () => {
     useWorkspaceStore.setState({ activeWorktreeId: "wt-1", activeFilePath: null });
   });
 
+  const at = (id: string, number: number, path: string) => makeThread({ id, number, target: { path } });
+  const seed = (...threads: ReturnType<typeof makeThread>[]) => useCommentStore.getState().replace("wt-1", "worktree", listResponse(threads));
+
   it("shows a count chip left of the +/- stat per file, hidden at 0", () => {
-    useCommentStore.getState().replace("wt-1", "worktree", {
-      comments: [makeComment({ id: "a", pin: 1 }), makeComment({ id: "b", pin: 2 }), makeComment({ id: "c", pin: 3, path: "other.ts" })],
-      nextPin: 4,
-      terminalDeliveries: [],
-    });
+    seed(at("a", 1, "src/App.tsx"), at("b", 2, "src/App.tsx"), at("c", 3, "other.ts"), { ...at("d", 4, "src/App.tsx"), resolvedAt: "2026-01-02T00:00:00.000Z" });
     render(<ChangedFileList scopeId="wt-1" entries={ENTRIES} />);
     const chip = screen.getByRole("img", { name: "2 comments" });
     expect(chip).toHaveAttribute("data-count", "2");
@@ -36,12 +35,12 @@ describe("ChangedFileList pin chips (5.8, 5.T10)", () => {
   });
 
   it("singular label, live update, and none in the controlled (commit) view", () => {
-    useCommentStore.getState().replace("wt-1", "worktree", { comments: [makeComment({ id: "a", path: "src/main.tsx" })], nextPin: 2, terminalDeliveries: [] });
+    seed(at("a", 1, "src/main.tsx"));
     const { rerender } = render(<ChangedFileList scopeId="wt-1" entries={ENTRIES} />);
     expect(screen.getByRole("img", { name: "1 comment" })).toBeInTheDocument();
-    act(() => useCommentStore.getState().removeLocal("wt-1", ["a"]));
+    act(() => useCommentStore.getState().applyChanged({ scopeId: "wt-1", upserted: [], deleted: ["a"] }));
     expect(screen.queryByRole("img", { name: /comment/ })).not.toBeInTheDocument();
-    act(() => useCommentStore.getState().upsertLocal(makeComment({ id: "z", pin: 2, path: "src/main.tsx" })));
+    act(() => useCommentStore.getState().upsertThread(at("z", 2, "src/main.tsx")));
     expect(screen.getByRole("img", { name: "1 comment" })).toBeInTheDocument();
     rerender(<ChangedFileList scopeId="wt-1" entries={ENTRIES} controlled={{ activePath: null, onSelect: () => {} }} />);
     expect(screen.queryByRole("img", { name: /comment/ })).not.toBeInTheDocument();

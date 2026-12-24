@@ -5,7 +5,7 @@ import { sendStopState, type SendStopInput } from "./sendStopModel";
 
 const base: SendStopInput = {
   busy: true, stopPending: false, hasContent: false, canSteer: false, hasAttachments: false,
-  hasMentions: false, hasReview: false, queuedCount: 0, sending: false, disabled: false,
+  hasMentions: false, queuedCount: 0, sending: false, disabled: false,
   sendBlockedReason: undefined, accountLimited: false,
 };
 const view = (o: Partial<SendStopInput>, onStop = vi.fn(), onSend = vi.fn()) => {

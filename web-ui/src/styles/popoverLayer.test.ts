@@ -7,19 +7,18 @@ const read = (rel: string) => readFileSync(resolve(__dirname, rel), "utf8");
 const css = loadCascade([
   read("tokens.css"),
   read("workspace.css"),
-  read("../components/comments/tray.css"),
   read("../components/comments/comments.css"),
   read("../components/artifacts/artifacts.css"),
   read("../components/accounts/accounts.css"),
 ]);
 
-// L5-01: both are `position: fixed` portals to <body>; a fullscreen tools pane (`.pane-viewport-fullscreen`) must not cover them.
+// L5-01: portals to <body>; a fullscreen tools pane (`.pane-viewport-fullscreen`) must not cover them.
 describe("portaled popover layer", () => {
   const fullscreen = css.px(".pane-viewport-fullscreen", "z-index");
 
-  it("the send picker and the selection popover sit above a fullscreen pane via one token", () => {
+  it("the selection popover sits above a fullscreen pane via one token", () => {
     expect(fullscreen).toBe(200);
-    for (const sel of [".comment-picker", ".comment-selpop"]) {
+    for (const sel of [".comment-selpop"]) {
       expect(css.decls(sel)["z-index"], sel).toBe("var(--z-popover)");
       expect(css.px(sel, "z-index"), sel).toBeGreaterThan(fullscreen!);
     }

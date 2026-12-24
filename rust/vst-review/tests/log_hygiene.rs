@@ -119,7 +119,7 @@ async fn logs_never_contain_the_message_text() {
                 "2026-01-01T00:00:10Z",
                 "2026-01-01T00:00:00Z",
                 Some("tmux"),
-                None,
+                false,
                 Some("schedule"),
             )
             .await

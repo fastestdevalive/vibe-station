@@ -34,7 +34,7 @@ function ToolsToggleButton({ canvas, vertical, badgeCount = 0 }: { canvas: boole
       ? "Remove Tools tile from canvas"
       : "Add Tools tile to canvas"
     : unsent
-      ? `Toggle tool panel, ${unsent} unsent ${unsent === 1 ? "comment" : "comments"}`
+      ? `Toggle tool panel, ${unsent} ${unsent === 1 ? "comment" : "comments"}`
       : "Toggle tool panel";
   return (
     <button
@@ -60,7 +60,7 @@ interface WorkspaceActionsProps {
   onOpenQuickOpen: () => void;
   /** Worktree whose canvas-mode chip the "…" menu and the toggle act on (`null` = project route: no canvas items). */
   canvasWorktreeId: string | null;
-  /** Unsent comments count shown on (and announced by) the tools toggle while the pane is hidden. */
+  /** Comment count (open + not finished) shown on (and announced by) the tools toggle while the pane is hidden. */
   toggleBadgeCount?: number;
   /** The place on screen: a space words its menu entries differently. */
   base?: BaseRef | null;

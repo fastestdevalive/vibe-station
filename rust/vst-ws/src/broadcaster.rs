@@ -475,12 +475,12 @@ pub fn server_event_to_message(e: ServerEvent) -> ServerMessage {
             ids,
             reason,
         },
-        ServerEvent::CommentsChanged {
+        ServerEvent::CommentThreadsChanged {
             scope_kind,
             scope_id,
             upserted,
             deleted,
-        } => ServerMessage::CommentsChanged {
+        } => ServerMessage::CommentThreadsChanged {
             scope_kind,
             scope_id,
             upserted,

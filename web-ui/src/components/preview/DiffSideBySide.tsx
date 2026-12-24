@@ -3,13 +3,13 @@ import type { DiffHunk, DiffLine } from "@/preview/diffParser";
 import { pairHunkLines } from "@/preview/diffSideBySide";
 import type { DiffGap } from "@/preview/diffGaps";
 import { escapeHtml } from "./shikiHighlighter";
-import { PinRow } from "@/components/comments/PinRow";
-import { CommentRowStack } from "@/components/comments/CommentRows";
-import { markHtmlRanges, markPlainRanges } from "@/components/comments/markHtmlRanges";
-import { useColumnClamp } from "@/components/comments/useColumnClamp";
-import { HunkCommentChip } from "@/components/comments/HunkCommentChip";
-import type { DiffComments } from "@/components/comments/useDiffComments";
-import type { RowSide } from "@/components/comments/rowIndex";
+import { PinRow } from "@/components/comments/text/PinRow";
+import { CommentRowStack } from "@/components/comments/text/RowStack";
+import { markHtmlRanges, markPlainRanges } from "@/components/comments/text/markHtmlRanges";
+import { useColumnClamp } from "@/components/comments/text/useColumnClamp";
+import { HunkCommentChip } from "@/components/comments/text/HunkCommentChip";
+import type { DiffComments } from "@/components/comments/text/useDiffComments";
+import type { RowSide } from "@/components/comments/text/rowIndex";
 
 interface DiffSideBySideProps {
   hunks: DiffHunk[];

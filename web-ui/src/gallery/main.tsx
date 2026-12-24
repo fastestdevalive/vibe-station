@@ -24,6 +24,7 @@ import { useDashboardLayoutSync } from "@/hooks/useDashboardLayoutSync";
 import { DraftComposer } from "@/components/draft/DraftComposer";
 import { DashboardPanel } from "@/components/layout/DashboardPanel";
 import { DirectAgentCardView } from "@/components/dashboard/DirectAgentCardView";
+import { FixtureDemo } from "@/components/comments/surface/fixture/FixtureDemo";
 
 import "@/styles/tokens.css";
 import "@/styles/global.css";
@@ -551,6 +552,10 @@ const GALLERY_CSS = `
 
 function App() {
   const scene = new URLSearchParams(window.location.search).get("scene") ?? "chat";
+  if (new URLSearchParams(window.location.search).get("theme") === "light") {
+    document.documentElement.dataset.theme = "vibestation-light";
+    document.documentElement.dataset.appearance = "light";
+  }
   let body: React.ReactNode;
   switch (scene) {
     case "chat": body = <ChatScene running={false} />; break;
@@ -567,6 +572,7 @@ function App() {
     case "dashboard": body = <DashboardScene />; break;
     case "agentcards": body = <AgentCardsScene />; break;
     case "create-json": body = <CreateDialogScene />; break;
+    case "comment-surface": body = <FixtureDemo />; break;
     default: body = <div style={{ color: "#e5e5e5" }}>Unknown scene: {scene}</div>;
   }
   return (

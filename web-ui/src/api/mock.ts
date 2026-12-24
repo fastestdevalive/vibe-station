@@ -20,7 +20,7 @@ import type {
   Mention,
   MobileQrResponse,
   NormalizedEvent,
-  ReviewRecord,
+  SentComments,
   NormalizedEventProvider,
   PrInfo,
   CreateDirectSessionBody,
@@ -127,9 +127,9 @@ import { createFoldersMock } from "./mockFolders";
 import { createSpacesMock } from "./mockSpaces";
 import { createVibesMock } from "./mockVibes";
 import { seedRevampDemo } from "./mockRevampDemo";
-import { ApiError, ReviewApiError } from "./errors";
+import { ApiError } from "./errors";
 import { createMockArtifacts } from "./mockArtifacts";
-import { createMockComments } from "./mockComments";
+import { createMockCommentThreads } from "./mockComments";
 import { createMockDraftText } from "./mockDraftText";
 import { createMockDashboardLayout } from "./mockDashboardLayout";
 import {
@@ -785,10 +785,16 @@ export function createMockApi(seed: MockSeed = {}) {
   const sentByClientId = new Map<string, SendChatResponse>();
   let mockTaskRev = 0;
 
-  const mockComments = createMockComments(emit, (scopeId) => {
+  const commentScopeName = (scopeId: string) => {
     const wt = worktrees.find((w) => w.id === scopeId);
     return wt?.branch ?? projects.find((p) => p.id === scopeId)?.name ?? scopeId;
-  });
+  };
+  const mockComments = createMockCommentThreads(emit, commentScopeName, (scopeId) =>
+    sessions.filter((x) => x.worktreeId === scopeId || (x.projectId === scopeId && !x.worktreeId)),
+  );
+  const commentSends = mockComments.__commentThreads;
+  /** Queued Rich Chat turns carrying comments (turn id -> send id). */
+  const queuedSends = new Map<string, string>();
 
   const api = {
     ...createMockArtifacts(emit, (scopeId) =>
@@ -802,6 +808,8 @@ export function createMockApi(seed: MockSeed = {}) {
     __test: {
       simulateExit,
       emit,
+      /** An agent answers a comment thread, as `vst comment reply|resolve` does. */
+      agentReply: commentSends.agentReply,
       setDaemonDown(v: boolean) {
         daemonDown = v;
       },
@@ -1295,12 +1303,13 @@ export function createMockApi(seed: MockSeed = {}) {
 
     async startDraft(
       id: string,
-      body: { draftPrompt: string; draftConfig: DraftConfig; reviewCommentIds?: string[] },
+      body: { draftPrompt: string; draftConfig: DraftConfig; threadIds?: string[] },
     ): Promise<StartDraftResult> {
       const s = sessions.find((x) => x.id === id);
       if (!s) throw new ApiError("Session not found", 404);
-      if (!body.draftPrompt.trim() && !body.reviewCommentIds?.length) throw new ApiError("Draft prompt is empty", 400);
+      if (!body.draftPrompt.trim() && !body.threadIds?.length) throw new ApiError("Draft prompt is empty", 400);
       if (s.lifecycleState !== "drafting") throw new ApiError("Session not in drafting state", 403);
+      if (body.threadIds?.length) commentSends.send(id, body.threadIds, `turn-${++mockTurnSeq}`);
       s.lifecycleState = "not_started";
       s.state = "not_started";
       const cfg = body.draftConfig;
@@ -2859,9 +2868,9 @@ export function createMockApi(seed: MockSeed = {}) {
       sessionId: string,
       message: string,
       attachmentIds?: string[],
-      _queue?: boolean,
+      queue?: boolean,
       mentions?: Mention[],
-      reviewCommentIds?: string[],
+      threadIds?: string[],
       clientMessageId?: string,
       _sendNow?: boolean,
     ): Promise<SendChatResponse> {
@@ -2871,11 +2880,19 @@ export function createMockApi(seed: MockSeed = {}) {
       const seen = dedupeKey ? sentByClientId.get(dedupeKey) : undefined;
       if (seen) return seen;
       const turnId = `turn-${++mockTurnSeq}`;
-      let review: ReviewRecord | undefined;
-      if (reviewCommentIds?.length) {
-        const scopeId = mockComments.__comments.scopeOfComment(reviewCommentIds[0]!);
-        if (!scopeId) throw new ReviewApiError("Some comments changed", 409, "comments_changed", { remaining: 0 });
-        review = mockComments.__comments.takeForTurn(scopeId, reviewCommentIds, sessionId, turnId);
+      let comments: SentComments | undefined;
+      if (threadIds?.length) {
+        // A busy agent queues a queued send: the drafts stay `sending` until it is promoted or cancelled.
+        // Without `queue` the running turn is steered and the comments are sent at once.
+        const busy = sessions.find((x) => x.id === sessionId)?.state === "working";
+        comments = commentSends.beginSend(sessionId, threadIds);
+        if (busy && queue) {
+          queuedSends.set(turnId, comments.sendId);
+          const queued: SendChatResponse = { turnId, queuePosition: 1, delivery: "queued" };
+          if (dedupeKey) sentByClientId.set(dedupeKey, queued);
+          return queued;
+        }
+        commentSends.finishSend(comments.sendId, turnId);
       }
       const userEvent: NormalizedEvent = {
         id: `evt-${Date.now()}-${mockTurnSeq}`,
@@ -2890,7 +2907,7 @@ export function createMockApi(seed: MockSeed = {}) {
           ? { attachments: attachmentIds.map((id) => ({ id, name: id, path: `/uploads/${id}`, size: 0, mime: "application/octet-stream" })) }
           : {}),
         ...(mentions?.length ? { mentions } : {}),
-        ...(review ? { review } : {}),
+        ...(comments ? { comments } : {}),
         ...(clientMessageId ? { clientMessageId } : {}),
       };
       api.__test.pushChatEvent(sessionId, userEvent);
@@ -2912,7 +2929,10 @@ export function createMockApi(seed: MockSeed = {}) {
       // no-op in mock
     },
 
-    async cancelQueuedTurn(_sessionId: string, _turnId: string): Promise<{ ok: true }> {
+    async cancelQueuedTurn(_sessionId: string, turnId: string): Promise<{ ok: true }> {
+      const sendId = queuedSends.get(turnId);
+      if (sendId) commentSends.cancelSend(sendId);
+      queuedSends.delete(turnId);
       return { ok: true };
     },
 
@@ -2920,8 +2940,10 @@ export function createMockApi(seed: MockSeed = {}) {
       const events = chatTranscripts.get(sessionId) ?? [];
       // Last `user` event for this turn wins (mirrors edited-supersede semantics).
       const userEv = [...events].reverse().find((e) => e.kind === "user" && e.turnId === turnId);
+      const sendId = queuedSends.get(turnId);
       return {
         turnId,
+        ...(sendId ? { comments: commentSends.sentComments(sendId) } : {}),
         message: userEv?.text ?? "",
         attachments: userEv?.attachments ?? [],
         mentions: userEv?.mentions,
@@ -2932,8 +2954,13 @@ export function createMockApi(seed: MockSeed = {}) {
     async resubmitQueuedTurn(
       sessionId: string,
       turnId: string,
-      body: { edited: boolean; message?: string; attachmentIds?: string[]; mentions?: Mention[]; keepReview?: boolean },
+      body: { edited: boolean; message?: string; attachmentIds?: string[]; mentions?: Mention[]; keepComments?: boolean },
     ): Promise<{ ok: true; turnId: string }> {
+      if (body.keepComments === false) {
+        const sendId = queuedSends.get(turnId);
+        if (sendId) commentSends.cancelSend(sendId);
+        queuedSends.delete(turnId);
+      }
       if (body.edited) {
         const userEvent: NormalizedEvent = {
           id: `evt-${Date.now()}-${++mockTurnSeq}`,
@@ -3195,7 +3222,7 @@ export function createMockApi(seed: MockSeed = {}) {
       message: string,
       fireAt: string,
       _attachmentIds?: string[],
-      reviewCommentIds?: string[],
+      threadIds?: string[],
     ): Promise<{ id: string; fireAt: string }> {
       const session = sessions.find((x) => x.id === sessionId);
       const channel = scheduleChannelOf(sessionId);
@@ -3221,13 +3248,7 @@ export function createMockApi(seed: MockSeed = {}) {
         throw mockScheduleError("Pick a time in the future.", 400, "BAD_REQUEST");
       }
       const id = `sched-${Date.now()}-${scheduleOf(sessionId).scheduledSends.length}`;
-      let commentCount: number | undefined;
-      if (reviewCommentIds?.length) {
-        const scopeId = mockComments.__comments.scopeOfComment(reviewCommentIds[0]!);
-        if (!scopeId) throw new ReviewApiError("Some comments changed", 409, "comments_changed", { remaining: 0 });
-        mockComments.__comments.takeForTurn(scopeId, reviewCommentIds, sessionId, id, "scheduled");
-        commentCount = reviewCommentIds.length;
-      }
+      const commentCount = threadIds?.length ? commentSends.beginSend(sessionId, threadIds, id).items.length : 0;
       scheduleOf(sessionId).scheduledSends.push({
         id,
         message,
@@ -3243,10 +3264,7 @@ export function createMockApi(seed: MockSeed = {}) {
 
     async cancelScheduledMessage(sessionId: string, scheduleId: string): Promise<{ ok: true }> {
       const snap = scheduleOf(sessionId);
-      if (snap.scheduledSends.some((r) => r.id === scheduleId && r.commentCount)) {
-        // Cancelling a schedule that carried comments puts them back in the panel (R72/R124).
-        mockComments.__comments.restoreSent(sessionId, scheduleId, "schedule_cancelled");
-      }
+      commentSends.cancelSend(scheduleId);
       snap.scheduledSends = snap.scheduledSends.filter((r) => r.id !== scheduleId);
       pushSchedule(sessionId);
       return { ok: true };

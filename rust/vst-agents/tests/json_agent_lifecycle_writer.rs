@@ -772,7 +772,7 @@ async fn demote_stale_refuses_an_open_background_window() {
     assert!(h.states().is_empty());
 }
 
-/// 3.T5a — a held turn (review hold) is not eligible.
+/// 3.T5a — a turn held for editing is not eligible.
 #[tokio::test]
 async fn demote_stale_refuses_a_held_turn() {
     let mut h = harness(LifecycleState::WaitingForHuman).await;
@@ -785,7 +785,7 @@ async fn demote_stale_refuses_a_held_turn() {
             fork_from_chat_id: None,
             silent: false,
             mentions: vec![],
-            review: None,
+            comments: None,
             client_message_id: None,
         },
         ahead_ids: vec![],

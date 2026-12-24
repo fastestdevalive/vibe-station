@@ -1051,7 +1051,7 @@ export function createClientApi() {
     /** Promote a draft to a live session (`POST /sessions/:id/start`). */
     async startDraft(
       id: string,
-      body: { draftPrompt: string; draftConfig: DraftConfig; skipAutoTurn?: boolean; reviewCommentIds?: string[] },
+      body: { draftPrompt: string; draftConfig: DraftConfig; skipAutoTurn?: boolean; threadIds?: string[] },
     ): Promise<StartDraftResult> {
       const root = baseUrl();
       const res = await apiFetch(`${root}/sessions/${encodeURIComponent(id)}/start`, {
@@ -2072,16 +2072,16 @@ export function createClientApi() {
      *
      *  `sendNow` ("Enter is send now"): steer when eligible, otherwise interrupt
      *  the active turn and run this turn immediately. Ignored by the daemon when
-     *  `queue`/review/silent force FIFO queueing. */
+     *  `queue` forces FIFO queueing. */
     async sendChat(
       sessionId: string,
       message: string,
       attachmentIds?: string[],
       queue?: boolean,
       mentions?: Mention[],
-      /** Review comments to send with this turn (forces the queue; `message` may be empty). A failure is a
-       *  `ReviewApiError` (`comments_changed {remaining}`, `review_too_large {limit}`, `not_attached`). */
-      reviewCommentIds?: string[],
+      /** Comment threads to send with this turn (`message` may be empty). A failure is a
+       *  `ReviewApiError` (`comments_changed {remaining}`, `comments_too_large {limit}`, `not_attached`). */
+      threadIds?: string[],
       clientMessageId?: string,
       sendNow?: boolean,
     ): Promise<SendChatResponse> {
@@ -2094,7 +2094,7 @@ export function createClientApi() {
           ...(attachmentIds?.length ? { attachmentIds } : {}),
           ...(queue ? { queue: true } : {}),
           ...(mentions?.length ? { mentions } : {}),
-          ...(reviewCommentIds?.length ? { reviewCommentIds } : {}),
+          ...(threadIds?.length ? { threadIds } : {}),
           clientMessageId: clientMessageId ?? randomId(),
           ...(sendNow ? { sendNow: true } : {}),
         }),
@@ -2165,7 +2165,7 @@ export function createClientApi() {
     async resubmitQueuedTurn(
       sessionId: string,
       turnId: string,
-      body: { edited: boolean; message?: string; attachmentIds?: string[]; mentions?: Mention[]; keepReview?: boolean },
+      body: { edited: boolean; message?: string; attachmentIds?: string[]; mentions?: Mention[]; keepComments?: boolean },
     ): Promise<{ ok: true; turnId: string }> {
       const root = baseUrl();
       const res = await apiFetch(
@@ -2367,8 +2367,8 @@ export function createClientApi() {
       message: string,
       fireAt: string,
       attachmentIds?: string[],
-      /** Review comments to schedule with the message (snapshot taken at schedule time; message may be empty). */
-      reviewCommentIds?: string[],
+      /** Comment threads to schedule with the message (message may be empty). */
+      threadIds?: string[],
     ): Promise<{ id: string; fireAt: string }> {
       const root = baseUrl();
       const res = await apiFetch(`${root}/sessions/${encodeURIComponent(sessionId)}/schedule`, {
@@ -2378,7 +2378,7 @@ export function createClientApi() {
           message,
           fireAt,
           ...(attachmentIds?.length ? { attachmentIds } : {}),
-          ...(reviewCommentIds?.length ? { reviewCommentIds } : {}),
+          ...(threadIds?.length ? { threadIds } : {}),
         }),
       });
       return parseReviewJson<{ id: string; fireAt: string }>(res);

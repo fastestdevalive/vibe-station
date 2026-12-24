@@ -14,7 +14,7 @@ fn make_turn(id: &str, order: u64) -> QueuedTurn {
         fork_from_chat_id: None,
         silent: false,
         mentions: vec![],
-        review: None,
+        comments: None,
     }
 }
 
@@ -54,6 +54,8 @@ fn insert_position_stale_ahead_id_ignored() {
 }
 
 mod common;
+#[path = "common/fake_sends.rs"]
+mod fake_sends;
 
 use std::sync::Arc;
 use tokio::sync::mpsc;
@@ -1364,6 +1366,105 @@ async fn queued_head_is_steered_after_prompt_dispatch() {
     h.session.abort_and_drain();
 }
 
+/// A message with comments steers like any other: the steered text carries the
+/// block, and the send is finished, not cancelled.
+#[tokio::test]
+async fn a_message_with_comments_steers_and_finishes_its_send() {
+    let h = SteerHarness::new(&[("STEER_PROMPT_MS", "1500")]);
+    let sends = Arc::new(fake_sends::FakeSends::default());
+    h.session.attach_comment_sends(sends.clone());
+    h.finish_first_turn().await;
+    h.session.enqueue("two".into(), vec![], None, None);
+    h.wait_dispatched().await;
+
+    let r = h
+        .session
+        .submit_full(vst_agents::json_agent_session::queue::SubmitSpec {
+            message: "look".into(),
+            comments: Some(fake_sends::comments("c1", &["why?"])),
+            ..Default::default()
+        })
+        .await;
+    assert!(matches!(
+        r.delivery,
+        vst_agents::json_agent_session::queue::SubmitDelivery::Steered
+    ));
+    assert!(h.steered()[0].starts_with("look"), "{:?}", h.steered());
+    assert!(h.steered().join("\n").contains("Review comments (1)"));
+    assert_eq!(sends.finished(), vec!["c1".to_string()]);
+    assert!(sends.cancelled().is_empty());
+    let rows = h.user_events(&r.turn_id);
+    assert_eq!(rows[0].comments.as_ref().map(|c| c.items.len()), Some(1));
+    h.session.abort_and_drain();
+}
+
+fn submit_with_comments(send_id: &str) -> vst_agents::json_agent_session::queue::SubmitSpec {
+    vst_agents::json_agent_session::queue::SubmitSpec {
+        message: "look".into(),
+        comments: Some(fake_sends::comments(send_id, &["why?"])),
+        ..Default::default()
+    }
+}
+
+/// A steer the agent keeps refusing leaves the message queued with its send
+/// untouched; the send is finished when the turn finally runs.
+#[tokio::test]
+async fn a_refused_steer_queues_the_comments_until_the_turn_runs() {
+    let h = SteerHarness::new(&[("STEER_PROMPT_MS", "800"), ("STEER_REJECT_FIRST", "1000")]);
+    let sends = Arc::new(fake_sends::FakeSends::default());
+    h.session.attach_comment_sends(sends.clone());
+    h.finish_first_turn().await;
+    h.session.enqueue("two".into(), vec![], None, None);
+    h.wait_dispatched().await;
+
+    let r = h.session.submit_full(submit_with_comments("c1")).await;
+    assert!(matches!(
+        r.delivery,
+        vst_agents::json_agent_session::queue::SubmitDelivery::Queued
+    ));
+    assert!(sends.finished().is_empty());
+    assert!(sends.cancelled().is_empty());
+
+    wait_idle(&h.session).await;
+    assert!(h.steered().is_empty());
+    assert_eq!(sends.finished(), vec!["c1".to_string()]);
+    assert!(sends.cancelled().is_empty());
+    assert_eq!(h.user_events(&r.turn_id).len(), 1);
+}
+
+/// Abort while a queued comment message is being steered: the agent gets the
+/// text, so the send is finished and never cancelled.
+#[tokio::test]
+async fn abort_during_steer_of_comments_finishes_the_send() {
+    let h = SteerHarness::new(&[("STEER_PROMPT_MS", "2000"), ("STEER_DELAY_MS", "800")]);
+    let sends = Arc::new(fake_sends::FakeSends::default());
+    h.session.attach_comment_sends(sends.clone());
+    h.finish_first_turn().await;
+    h.session.enqueue("two".into(), vec![], None, None);
+    let q = h
+        .session
+        .enqueue_full(vst_agents::json_agent_session::queue::EnqueueSpec {
+            message: "look".into(),
+            comments: Some(fake_sends::comments("c1", &["why?"])),
+            ..Default::default()
+        });
+    h.wait_dispatched().await;
+    sleep_ms(100).await; // steer RPC now parked in the fake agent
+    h.session.cancel_all_pending_turns();
+    h.session.abort_and_drain();
+    wait_idle(&h.session).await;
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while sends.finished().is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the steer settles");
+    assert_eq!(sends.finished(), vec!["c1".to_string()]);
+    assert!(sends.cancelled().is_empty());
+    assert!(!h.user_events(&q.turn_id).is_empty());
+}
+
 /// A steered head is delivered as plain text (un-escaped once); the user row
 /// keeps the wire form.
 #[tokio::test]
@@ -1685,7 +1786,7 @@ async fn enqueue_with_mentions_populates_meta_and_allows_edit_resubmit() {
     assert!(held.attachments.is_empty());
     assert_eq!(held.mentions, vec![mention.clone()]);
     assert_eq!(held.queue_index, 0);
-    assert!(held.review.is_none());
+    assert!(held.comments.is_none());
 
     // resubmit_queued_turn(edited=true) replaces them
     let new_mention = vst_types::Mention {
@@ -1976,8 +2077,7 @@ async fn enqueue_chat_turn_escapes_attachment_path_and_delivers_plain_text() {
             steer: Some(false),
             send_now: false,
             silent: false,
-            turn_id: None,
-            review: None,
+            comments: None,
             store,
             broadcaster,
         },
@@ -2072,8 +2172,7 @@ async fn enqueue_chat_turn_send_now_wiring_and_queue_flag() {
         steer,
         send_now,
         silent: false,
-        turn_id: None,
-        review: None,
+        comments: None,
         store: store.clone(),
         broadcaster: broadcaster.clone(),
     };
@@ -2227,33 +2326,29 @@ async fn attachment_header_reaches_agent_once_and_is_not_stored() {
     assert_eq!(user.text.as_deref(), Some(r"see C:\\temp"));
 }
 
-/// 2.T13 — a turn carrying review comments is never steered (a steer sends only
-/// the raw message and would drop the block): an eligible-to-steer session queues
-/// it FIFO and it runs at turn end.
+/// 2.T13 — a queued turn carrying comments is steered like any other; its send
+/// is finished on delivery, never cancelled.
 #[tokio::test]
-async fn review_head_is_never_steered_and_stays_queued() {
-    let h = SteerHarness::new(&[("STEER_PROMPT_MS", "800")]);
+async fn a_queued_comment_head_is_steered_and_its_send_finished() {
+    let h = SteerHarness::new(&[("STEER_PROMPT_MS", "1500")]);
+    let sends = Arc::new(fake_sends::FakeSends::default());
+    h.session.attach_comment_sends(sends.clone());
     h.finish_first_turn().await;
     h.session.enqueue("two".into(), vec![], None, None);
-    let review = vst_agents::json_agent_session::ReviewTurn {
-        hold_id: "h1".into(),
-        record: vst_types::review::ReviewRecord {
-            name: "feat".into(),
-            comments: vec![],
-        },
-    };
     let q = h
         .session
         .enqueue_full(vst_agents::json_agent_session::queue::EnqueueSpec {
             message: "three".into(),
-            review: Some(review),
+            comments: Some(fake_sends::comments("c2", &["why?"])),
             ..Default::default()
         });
-    assert!(q.queue_position >= 1, "queued behind the running turn");
     h.wait_dispatched().await;
-    sleep_ms(250).await;
-    assert!(h.steered().is_empty(), "a review head must not be steered");
-    assert_eq!(h.session.get_meta().queue_depth, 1);
+    sleep_ms(300).await;
+    assert!(h.steered().join("\n").contains("Review comments (1)"));
+    assert_eq!(h.session.get_meta().queue_depth, 0);
+    assert_eq!(sends.finished(), vec!["c2".to_string()]);
+    assert!(sends.cancelled().is_empty());
+    assert_eq!(h.user_events(&q.turn_id).len(), 1);
     h.session.abort_and_drain();
 }
 

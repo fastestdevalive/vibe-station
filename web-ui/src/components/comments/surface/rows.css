@@ -1,0 +1,182 @@
+.cm-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  padding: var(--space-1) 6px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--fg-primary);
+  text-align: left;
+  cursor: pointer;
+}
+.cm-row:hover {
+  background: var(--bg-hover);
+}
+.cm-row:disabled {
+  cursor: default;
+}
+.cm-row--top {
+  align-items: flex-start;
+}
+.cm-row__t {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  font-size: var(--fs-meta);
+  line-height: 17px;
+}
+.cm-row__l1,
+.cm-rc__q {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-muted);
+}
+.cm-row__l1 b {
+  font-weight: 500;
+  color: var(--fg-secondary);
+}
+.cm-row__src {
+  margin-left: var(--space-2);
+  font-family: var(--font-mono);
+  font-size: var(--fs-micro);
+}
+.cm-row__l2 {
+  font-size: var(--fs-ui);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The input and Send stay on screen, so in a short pane (phone keyboard, tools open) the tray gives way:
+   it gets what the agent bar, input, toolbar and hint (190px) leave, down to its one-line header. */
+.cm-tray {
+  --cm-tray-max: max(28px, calc(var(--chat-pane-h, 100vh) - 190px));
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  max-height: var(--cm-tray-max);
+  overflow: hidden;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.cm-tray--detached {
+  padding: 0;
+  border-bottom: 0;
+}
+.cm-tray--detached > .cm-btn {
+  align-self: flex-start;
+}
+@media (max-width: 768px) {
+  .cm-tray--detached > .cm-btn {
+    min-height: min(var(--h-touch), var(--cm-tray-max));
+  }
+}
+.cm-tray__hd {
+  flex: none;
+  max-height: var(--cm-tray-max);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 6px;
+  font-size: var(--fs-meta);
+  color: var(--fg-secondary);
+}
+/* Too short even for that: the agent bar above the chat gives way next. */
+.chat-pane:has(.cm-tray) > .chat-pane__bar:not([data-find]) {
+  min-height: 0;
+  overflow: hidden;
+}
+.cm-tray__count {
+  margin-right: auto;
+}
+/* Rows scroll after three. */
+.cm-tray__rows {
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: 152px;
+  margin-bottom: var(--space-1);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.cm-sent {
+  box-sizing: border-box;
+  width: min(100%, 420px);
+  padding: var(--space-1) 6px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--bg-card);
+}
+/* Inside a user bubble the bubble is the card. */
+.chat-bubble .cm-sent {
+  padding-inline: 0;
+  border: 0;
+  background: transparent;
+}
+.cm-sent__msg {
+  display: block;
+  padding: var(--space-1) 6px;
+  font-size: var(--fs-prose);
+  white-space: pre-wrap;
+}
+
+.cm-rc {
+  box-sizing: border-box;
+  width: min(100%, 480px);
+  padding: var(--space-1) 6px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--bg-card);
+}
+.cm-rc__it {
+  padding: var(--space-1) 0;
+}
+.cm-rc__it + .cm-rc__it {
+  border-top: 1px solid var(--border-subtle);
+}
+.cm-rc__answer {
+  margin-top: 3px;
+  font-size: var(--fs-ui);
+  line-height: var(--lh-ui);
+  color: var(--fg-primary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+/* Lines up under the text: picture + pin + gaps. */
+.cm-rc__ft {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 22px;
+  padding: 0 6px 0 76px;
+  font-size: var(--fs-meta);
+  color: var(--fg-secondary);
+}
+.cm-rc__state {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex: none;
+  font-weight: 500;
+}
+.cm-rc__draft {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-muted);
+}
+.cm-rc__reply {
+  margin-left: auto;
+  color: var(--fg-primary);
+}
+.cm-rc__box {
+  padding: var(--space-1) 6px 6px 76px;
+}
+.cm-rc__more {
+  width: 100%;
+  justify-content: flex-start;
+}

@@ -1,4 +1,5 @@
 Review comments (1) · main
+Reply: vst comment reply <id> "..."   Resolve: vst comment resolve <id>
 
 1) File: docs/guide.md
    Lines: 12–14

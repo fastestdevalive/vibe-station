@@ -1,0 +1,117 @@
+/* Docked by default (a flex child under the content); `--float` puts it beside the target. */
+.cm-pop {
+  position: relative;
+  flex: none;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  max-height: 58%;
+  overflow: auto;
+  padding: 10px;
+  border-top: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  color: var(--fg-primary);
+  z-index: 7;
+}
+.cm-pop--float {
+  position: absolute;
+  width: 320px;
+  max-height: min(70%, 420px);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-lg);
+}
+.cm-pop__hd {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 22px;
+  font-size: var(--fs-ui);
+}
+.cm-pop__hd b {
+  flex: none;
+  font-weight: 600;
+}
+.cm-pop__detail {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-secondary);
+}
+.cm-pop__nest {
+  display: flex;
+  flex: none;
+  margin-left: auto;
+}
+.cm-pop__nest .cm-ib:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.cm-pop__place {
+  margin: -6px 0 0 24px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: var(--fs-micro);
+  color: var(--fg-muted);
+}
+.cm-pop__row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.cm-pop__q {
+  margin-right: auto;
+  font-size: var(--fs-meta);
+}
+.cm-pop__hint {
+  color: var(--fg-muted);
+}
+.cm-pop__q--warn {
+  color: var(--fg-warning);
+}
+.cm-pop--thread {
+  padding: var(--space-1);
+}
+.cm-pop--thread .cm-card {
+  border: 0;
+  box-shadow: none;
+  background: transparent;
+  cursor: default;
+}
+/* Room for the close button beside the card's actions. */
+.cm-pop--thread div.cm-card__body .cm-card__eln {
+  padding-right: 100px;
+}
+.cm-pop--thread .cm-card__side {
+  right: calc(var(--space-2) + var(--h-sm) + var(--space-1));
+}
+.cm-pop__x {
+  position: absolute;
+  top: var(--space-2);
+  right: var(--space-2);
+}
+@media (max-width: 768px) {
+  .cm-pop__hint:not(.cm-pop__q--warn) {
+    display: none;
+  }
+  .cm-pop--thread .cm-card__side {
+    right: calc(var(--space-2) + var(--h-touch) + var(--space-1));
+  }
+  .cm-pop--thread div.cm-card__body .cm-card__eln {
+    min-height: var(--h-touch);
+    padding-right: 140px;
+  }
+}
+
+/* A short pane (phone splits): the docked box scrolls instead of being cut off. */
+.cm-frame > .cm-pop:not(.cm-pop--float) {
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: 100%;
+  overflow-y: auto;
+}

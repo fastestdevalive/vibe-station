@@ -6,7 +6,9 @@ mod common;
 use std::sync::{Arc, Mutex};
 
 use common::{body, Env};
-use vst_types::rest::review::{AttachBody, DetachBody, PatchCommentBody, RenderBody};
+use vst_review::SentTurnReader;
+use vst_types::rest::comment_threads::RenderCommentThreadsBody;
+use vst_types::{BeginSend, CommentSends};
 
 #[derive(Clone, Default)]
 struct Buf(Arc<Mutex<Vec<u8>>>);
@@ -40,66 +42,58 @@ async fn no_comment_body_reaches_the_logs_at_debug_or_above() {
     let env = Env::new().await;
     let mut b = body("c1", "src/lib.rs", 3);
     b.text = "SECRET-COMMENT-TEXT".into();
-    b.quote = "SECRET-QUOTE".into();
-    env.review.create(&env.wt, b).await.unwrap();
+    env.review.create_comment_thread(&env.wt, b).await.unwrap();
     env.review
-        .patch(
-            "c1",
-            PatchCommentBody {
-                text: "SECRET-EDITED-TEXT".into(),
-                version: None,
-            },
-        )
+        .put_comment_draft("c1", "SECRET-EDITED-TEXT")
         .await
         .unwrap();
     env.review
-        .attach(
-            &env.wt,
-            AttachBody {
-                composer_key: "session:s".into(),
-                comment_ids: None,
-                refresh_only: None,
-            },
-        )
+        .attach_comment_threads(&env.wt, None)
         .await
         .unwrap();
     env.review
-        .detach(
+        .render_comment_threads(
             &env.wt,
-            DetachBody {
-                composer_key: None,
-                comment_ids: None,
-            },
-        )
-        .await
-        .unwrap();
-    env.review
-        .render(
-            &env.wt,
-            RenderBody {
-                comment_ids: None,
+            RenderCommentThreadsBody {
+                thread_ids: None,
                 message: Some("SECRET-MESSAGE".into()),
             },
         )
         .await
         .unwrap();
+    // A send and its cancel, the paths that do log.
+    env.review
+        .begin_send(BeginSend {
+            send_id: "send-1".into(),
+            scope: env.wt.clone(),
+            session_id: "sess-1".into(),
+            thread_ids: vec!["c1".into()],
+            max_bytes: 100_000,
+        })
+        .await
+        .unwrap();
+    env.review.cancel_send("send-1").await.unwrap();
     // Rejected input is logged (if at all) without its body either.
     let mut bad = body("c2", "bad\npath", 1);
     bad.text = "SECRET-REJECTED".into();
-    let _ = env.review.create(&env.wt, bad).await;
-    env.advance(3600);
-    env.review.sweep_leases().await;
-    env.review.delete("c1").await.unwrap();
-    env.review.flush_events();
+    assert!(env
+        .review
+        .create_comment_thread(&env.wt, bad)
+        .await
+        .is_err());
+    env.review.delete_comment_draft("c1").await.unwrap();
+    env.review.flush_thread_events().await;
+    let reader: SentTurnReader = Arc::new(|_, _| Box::pin(async { None }));
+    env.review.settle_sends_at_boot(reader).await;
 
     let logged = String::from_utf8_lossy(&buf.0.lock().unwrap()).into_owned();
     assert!(
-        logged.contains("comment created"),
-        "the capture must see the create log, or this test proves nothing:\n{logged}"
+        logged.contains("comment boot settle"),
+        "the capture must see the boot log, or this test proves nothing:\n{logged}"
     );
     for secret in [
         "SECRET-COMMENT-TEXT",
-        "SECRET-QUOTE",
+        "quote of c1",
         "SECRET-EDITED-TEXT",
         "SECRET-MESSAGE",
         "SECRET-REJECTED",
@@ -116,8 +110,19 @@ async fn no_comment_body_reaches_the_logs_at_debug_or_above() {
 #[test]
 fn no_logging_macro_in_the_crate_mentions_a_body() {
     let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    for entry in std::fs::read_dir(src).unwrap() {
-        let path = entry.unwrap().path();
+    let mut dirs = vec![src];
+    let mut files = Vec::new();
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else {
+                files.push(path);
+            }
+        }
+    }
+    for path in files {
         let text = std::fs::read_to_string(&path).unwrap();
         // Join each macro call (they wrap across lines) up to its closing `);`.
         let mut rest = text.as_str();

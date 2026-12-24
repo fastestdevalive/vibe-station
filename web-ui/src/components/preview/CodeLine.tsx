@@ -1,12 +1,12 @@
 import { memo, useCallback, useMemo, useRef, type ReactNode } from "react";
 import { markRangeInElement } from "@/lib/markRange";
-import type { ReviewComment } from "@/api/types";
-import { PinGutter } from "@/components/comments/CommentPins";
-import { commentSpan } from "@/components/comments/rowIndex";
-import type { PinMeasurer } from "@/components/comments/pinMeasurer";
-import { usePinHost, useRowPinTargets } from "@/components/comments/usePinHost";
-import { markHtmlRanges, markPlainRanges } from "@/components/comments/markHtmlRanges";
-import { rowMarks } from "@/components/comments/rowIndex";
+import type { RowComment } from "@/components/comments/text/rowComment";
+import { PinGutter } from "@/components/comments/text/CommentPins";
+import { commentSpan } from "@/components/comments/text/rowIndex";
+import type { PinMeasurer } from "@/components/comments/text/pinMeasurer";
+import { usePinHost, useRowPinTargets } from "@/components/comments/text/usePinHost";
+import { markHtmlRanges, markPlainRanges } from "@/components/comments/text/markHtmlRanges";
+import { rowMarks } from "@/components/comments/text/rowIndex";
 import type { GutterMarkKind } from "./CodeView";
 
 export interface CodeLineProps {
@@ -29,18 +29,18 @@ export interface CodeLineProps {
   /** Gutter width in `ch` units (digits of the last line number). */
   gutterWidth: number;
   /** Review comments covering this line (row highlight + text marks); undefined when commenting is off. */
-  covers?: readonly ReviewComment[];
+  covers?: readonly RowComment[];
   /** Comments whose last line this is (pins). */
-  pins?: readonly ReviewComment[];
+  pins?: readonly RowComment[];
   /** The open box's span when it covers this line (dashed marks; draft pin on its last line). */
-  draft?: ReviewComment;
+  draft?: RowComment;
   /** Id of the comment being edited (its pin gets the active ring). */
   activeId?: string | null;
   /** Places this row's pins in the right gutter (absent when commenting is off). */
   measurer?: PinMeasurer;
   /** Show the gutter `+`; called with the button so focus can return to it. */
   onPlus?: (plus: HTMLElement) => void;
-  pinLabel?: (c: ReviewComment) => string;
+  pinLabel?: (c: RowComment) => string;
   onPinOpen?: (id: string, el: HTMLElement) => void;
 }
 

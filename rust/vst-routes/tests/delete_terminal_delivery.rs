@@ -212,7 +212,7 @@ async fn env() -> Env {
                 "2026-01-01T00:00:00Z",
                 ISO,
                 Some("tmux"),
-                None,
+                false,
                 Some("schedule"),
             )
             .await

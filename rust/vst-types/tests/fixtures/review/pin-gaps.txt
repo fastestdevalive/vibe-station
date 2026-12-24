@@ -1,4 +1,5 @@
 Review comments (3) · main
+Reply: vst comment reply <id> "..."   Resolve: vst comment resolve <id>
 
 9) File: a.rs
    Lines: 4–6

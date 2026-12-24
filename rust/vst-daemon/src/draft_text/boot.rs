@@ -2,7 +2,7 @@
 //!
 //! `draft_texts` has no foreign keys (a project save re-inserts worktrees and
 //! sessions), so a row can outlive the session/worktree/project it names. Same
-//! safety rule as [`crate::review_boot`]: run ONLY when the manifest migration
+//! safety rule as [`crate::artifact_boot`]: run ONLY when the manifest migration
 //! succeeded on THIS boot (a partial migration looks like "the user deleted
 //! everything"), and skip when no project is loaded.
 //!

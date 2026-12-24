@@ -1,4 +1,4 @@
-//! `PathWatcher` — a bounded watcher over the files review comments point at,
+//! `PathWatcher` — a bounded watcher over the files comments point at,
 //! plus the git state files of the worktrees that have diff comments.
 //!
 //! It is the one `notify` watcher of the daemon for that job (the inotify

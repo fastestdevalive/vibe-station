@@ -85,7 +85,7 @@ async fn text_lands_once_with_enter_and_control_chars_stripped() {
             "2026-01-01T00:00:10Z",
             "2026-01-01T00:00:00Z",
             Some("tmux"),
-            None,
+            false,
             Some("schedule"),
         )
         .await

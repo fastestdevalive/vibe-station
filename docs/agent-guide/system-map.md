@@ -11,7 +11,7 @@ DraftComposer `POST /api/sessions/:id/start` → direct or worktree pane → ACP
 - [Draft to live session](views/session-start.md) — request `sessionId` → direct pane, existing worktree by ID, or new worktree from the returned record.
 - [Rich Chat turn and transcript](views/rich-chat.md) — `POST /api/sessions/:id/chat` → ACP `session/prompt` → persisted transcript rows.
 - [Terminal streaming](views/terminal-streaming.md) — `session:open` + connection ID → locked attach → `session:output`.
-- [Review comment delivery](views/review-delivery.md) — comment IDs → `heldBy` or `commentsSnapshot` → delivered turn or restored comments.
+- [Review comment delivery](views/review-delivery.md) — thread ids → one `sendId` (queued turn, schedule or Terminal) → sent, or drafts again.
 
 ## Workspace state and content
 

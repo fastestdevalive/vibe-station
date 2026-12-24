@@ -115,7 +115,7 @@ async fn add(store: &StoreHandle, id: &str, fire_at: &str) {
             fire_at,
             "2026-01-01T00:00:00Z",
             None,
-            None,
+            false,
             None,
         )
         .await
@@ -558,7 +558,7 @@ async fn rows_of_deleted_sessions_are_purged_but_live_ones_kept() {
             FUTURE,
             NOW,
             None,
-            None,
+            false,
             None,
         )
         .await
@@ -701,7 +701,7 @@ async fn deleting_a_session_removes_all_its_scheduled_rows() {
             FUTURE,
             NOW,
             None,
-            None,
+            false,
             None,
         )
         .await
@@ -748,7 +748,7 @@ async fn due_rows_of_excluded_sessions_are_skipped_not_lost() {
         ("healthy", "sess-2"),
     ] {
         store
-            .insert_scheduled_message(id, sess, "m", None, PAST, NOW, None, None, None)
+            .insert_scheduled_message(id, sess, "m", None, PAST, NOW, None, false, None)
             .await
             .unwrap();
     }

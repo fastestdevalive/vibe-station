@@ -15,7 +15,6 @@ export interface SendStopInput {
   canSteer: boolean;
   hasAttachments: boolean;
   hasMentions: boolean;
-  hasReview: boolean;
   queuedCount: number;
   /** Our own send is in flight. */
   sending: boolean;
@@ -66,7 +65,6 @@ export function wouldSteer(i: {
   canSteer: boolean;
   hasAttachments: boolean;
   hasMentions: boolean;
-  hasReview: boolean;
   queuedCount: number;
   hasPendingApproval?: boolean;
 }): boolean {
@@ -75,7 +73,6 @@ export function wouldSteer(i: {
     !i.hasPendingApproval &&
     !i.hasAttachments &&
     !i.hasMentions &&
-    !i.hasReview &&
     i.queuedCount === 0
   );
 }
@@ -97,8 +94,7 @@ export function sendStopState(i: SendStopInput): SendStopState {
   if (stopping) mode = "queue";
   else if (i.busy) {
     if (wouldSteer(i)) mode = "steer";
-    // Review turns always force a FIFO queue (the daemon ignores send_now).
-    else if (i.enterIsSendNow && !i.hasReview) mode = "sendNow";
+    else if (i.enterIsSendNow) mode = "sendNow";
     else mode = "queue";
   }
 

@@ -7,7 +7,7 @@ import { easeFollowStep, FOLLOW_MAX_STEP_PX, followScrollTop } from "./motionTok
 import { __resetStreamRevealForTests, useStreamRevealFresh } from "./useStreamReveal";
 import { alignOffsets, rehypeFreshWords, syncFreshAnimations, type FreshRange } from "@/lib/rehypeFreshWords";
 import { rehypeFindMarks } from "@/lib/rehypeFindMarks";
-import { asRehypePlugin } from "@/components/comments/rehypeSourceLines";
+import { asRehypePlugin } from "@/components/comments/text/rehypeSourceLines";
 import { MarkdownView } from "@/components/preview/MarkdownView";
 
 /** MINIMAL-UI M11 soft fade + smooth line scroll: the pure parts and their wiring. */

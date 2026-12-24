@@ -1,5 +1,5 @@
 import { useArtifactsSync } from "@/components/artifacts/useArtifactsSync";
-import { useCommentsSync } from "@/components/comments/useCommentsSync";
+import { useCommentsSync } from "@/components/comments/data/useCommentsSync";
 import { useVcsSync } from "@/components/vcs/useVcsSync";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useLocation, useMatch, useNavigate, useParams } from "react-router-dom";
@@ -8,7 +8,7 @@ import { api } from "@/api";
 import { Layout } from "@/components/layout/Layout";
 import { GlobalStatusBar } from "@/components/layout/GlobalStatusBar";
 import { TopBar } from "@/components/layout/TopBar";
-import { useCommentCount } from "@/components/comments/commentSelectors";
+import { useCommentCount } from "@/components/comments/data/commentSelectors";
 import { LeftSidebar } from "@/components/layout/LeftSidebar";
 import { KeyboardShortcutsDialog } from "@/components/layout/KeyboardShortcutsDialog";
 import { AppDialogs } from "@/components/AppDialogs";

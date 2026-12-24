@@ -524,55 +524,36 @@ fn artifact_wire_ignores_unknown_fields_and_defaults_optionals() {
     assert!(r.artifact.is_none() && r.outside_worktree.is_none() && r.error.is_none());
 }
 
-// ── review comments (plan 04, Phase 1a) ──────────────────────────────────
+// ── comments ─────────────────────────────────────────────────────────────
 
+/// The `review` record of transcripts written before comment threads.
 #[test]
-fn review_comment_fixtures_roundtrip() {
-    use vst_types::rest::review::{CommentListResponse, CreateCommentBody};
-    use vst_types::review::{ReviewComment, ReviewRecord, ScheduledReviewPayload};
-    assert_roundtrip::<ReviewComment>("review-comment.json");
-    assert_roundtrip::<ReviewRecord>("review-record.json");
-    assert_roundtrip::<ScheduledReviewPayload>("scheduled-review-payload.json");
-    assert_roundtrip::<CommentListResponse>("comment-list-response.json");
-    assert_roundtrip::<CreateCommentBody>("create-comment-body.json");
+fn old_review_record_still_roundtrips() {
+    assert_roundtrip::<vst_types::review_legacy::ReviewRecord>("review-record.json");
 }
 
 #[test]
 fn comment_events_roundtrip() {
-    assert_roundtrip::<ServerMessage>("server-message-comments-changed.json");
+    assert_roundtrip::<ServerMessage>("server-message-comment-threads-changed.json");
     assert_roundtrip::<ServerMessage>("server-message-terminal-delivery-updated.json");
 }
 
-/// 1.T11: the payload shape meets plan 02's `snapshot_meta` count rule.
-#[test]
-fn scheduled_review_payload_fixture_counts_two_comments() {
-    let text = std::fs::read_to_string(format!(
-        "{}/tests/fixtures/wire/scheduled-review-payload.json",
-        env!("CARGO_MANIFEST_DIR")
-    ))
-    .unwrap();
-    assert_eq!(
-        vst_types::review::snapshot_meta(&text).map(|m| m.count),
-        Some(2)
-    );
-}
-
-/// 1.T11: payloads written before the review fields existed still parse, and the
+/// Payloads written before the comment fields existed still parse, and the
 /// new optional fields stay out of the output.
 #[test]
-fn old_payloads_default_the_new_review_fields() {
+fn old_payloads_default_the_new_comment_fields() {
     use vst_types::rest::sessions::{ChatBody, ResubmitBody, StartDraftBody};
     let chat: ChatBody = serde_json::from_str(r#"{"message":"hi"}"#).unwrap();
-    assert_eq!(chat.review_comment_ids, None);
+    assert_eq!(chat.thread_ids, None);
     assert_eq!(
         serde_json::to_value(&chat).unwrap(),
         serde_json::json!({ "message": "hi" })
     );
     let resubmit: ResubmitBody = serde_json::from_str(r#"{"edited":false}"#).unwrap();
-    assert_eq!(resubmit.keep_review, None);
+    assert_eq!(resubmit.keep_comments, None);
     let start: StartDraftBody =
         serde_json::from_str(r#"{"draftPrompt":"p","draftConfig":{"entryPoint":"tab"}}"#).unwrap();
-    assert_eq!(start.review_comment_ids, None);
+    assert_eq!(start.thread_ids, None);
     let cli: SupportedCli = serde_json::from_value(serde_json::json!({
         "id": "claude", "defaultModel": "m", "supportsJson": true,
         "importsNativeHistory": false, "supportsJsonToTerminalResume": false,
@@ -800,4 +781,27 @@ fn resolve_refs_wire_shapes() {
         serde_json::to_value(ResolveRefsResult::default()).unwrap(),
         serde_json::json!({ "commits": {}, "forge": null })
     );
+}
+
+// ── comment sends ─────────────────────────────────────────────────────────────
+
+/// Shared with `web-ui/src/api/client.sendChat.test.ts`: serde ignores unknown
+/// fields, so a renamed one would drop the comments silently.
+#[test]
+fn comment_send_bodies_keep_their_thread_ids() {
+    use vst_types::rest::sessions::{ChatBody, CreateScheduledMessageBody, StartDraftBody};
+    use vst_types::rest::terminal_deliveries::CreateTerminalDeliveryBody;
+
+    let f = load_fixture("comment-send-bodies.json");
+    let ids = |id: &str| Some(vec![id.to_string()]);
+    let chat: ChatBody = serde_json::from_value(f["chat"].clone()).unwrap();
+    assert_eq!(chat.thread_ids, ids("t1"));
+    let schedule: CreateScheduledMessageBody =
+        serde_json::from_value(f["schedule"].clone()).unwrap();
+    assert_eq!(Some(schedule.thread_ids), ids("t2"));
+    let start: StartDraftBody = serde_json::from_value(f["start"].clone()).unwrap();
+    assert_eq!(start.thread_ids, ids("t3"));
+    let terminal: CreateTerminalDeliveryBody =
+        serde_json::from_value(f["terminalDelivery"].clone()).unwrap();
+    assert_eq!(Some(terminal.thread_ids), ids("t4"));
 }

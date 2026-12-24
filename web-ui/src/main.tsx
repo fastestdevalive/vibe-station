@@ -9,7 +9,6 @@ import "./styles/themes.generated.css";
 import "./styles/global.css";
 import "./styles/workspace.css";
 import "./components/comments/comments.css";
-import "./components/comments/tray.css";
 import "./components/artifacts/artifacts.css";
 import "./styles/chat.css";
 import "./components/chat/motion/motion.css";

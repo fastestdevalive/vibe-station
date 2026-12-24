@@ -1,45 +1,36 @@
-//! The review-comment half of a session reset's queued-message carry (plan 04).
+//! The comment half of a session reset's queued-message carry.
 //!
 //! A reset withdraws the old session's queued turns and carries them to the
-//! replacement. A turn that carried review comments keeps its hold across
-//! the move, so the comments are neither lost nor delivered twice:
+//! replacement. A turn with comments keeps its send across the move
+//! (`move_send`), so they are neither lost nor delivered twice:
 //!
-//! - **Rich Chat target:** the hold is rehomed to the NEW turn id (the key boot
-//!   reconcile uses) before the enqueue; an enqueue error restores it.
+//! - **Rich Chat target:** the replacement's queued turn takes the send; an
+//!   enqueue error cancels it.
 //! - **Terminal target:** the block rides the launch prompt
-//!   ([`carried_message_with_review`]); the hold is consumed once the launch
-//!   succeeded and restored when it failed.
+//!   ([`carried_message_with_block`]); the send is finished once the launch
+//!   succeeded and cancelled when it failed.
 
 use vst_agents::json_agent_chat::{enqueue_chat_turn, EnqueueChatTurnOpts};
-use vst_agents::json_agent_session::ReviewTurn;
+use vst_types::comment_format::append_block;
 use vst_types::domain::Mention;
-use vst_types::review::RestoreReason;
+use vst_types::{CommentError, SentComments};
 
 use crate::sessions::SessionRoutes;
 
 /// A queued message carried through a reset: text, `@`-mention sidecar, and the
-/// review comments it carried (their hold keeps them until delivered).
-pub type CarriedMessage = (String, Vec<Mention>, Option<ReviewTurn>);
+/// comments it carries.
+pub type CarriedMessage = (String, Vec<Mention>, Option<SentComments>);
 
-/// A carried message's wire-form text with its review block appended, for a
+/// A carried message's wire-form text with its comment block appended, for a
 /// Terminal target's launch prompt (the block is escaped like any daemon-made
 /// text so a quoted `{/x y}` can never parse as a skill token).
-pub fn carried_message_with_review(message: &str, review: &ReviewTurn) -> String {
-    let block = vst_agents::skill_tokens::escape_skill_text(
-        &vst_types::review_format::render_review_block(
-            &review.record.name,
-            &review.record.comments,
-        ),
-    );
-    if message.trim().is_empty() {
-        block
-    } else {
-        format!("{message}\n\n{block}")
-    }
+pub fn carried_message_with_block(message: &str, block: &str) -> String {
+    let block = vst_agents::skill_tokens::escape_skill_text(block);
+    append_block(message, &block)
 }
 
 /// Budget for the whole shell-quoted launch prompt of a Terminal (tmux) agent
-/// that carries review comments. The prompt rides the `sh -c "exec <cli>
+/// that carries comments. The prompt rides the `sh -c "exec <cli>
 /// '<prompt>'"` argv given to `tmux new-session`, and tmux refuses a command
 /// message over ~16 KB with `command too long`; 14 KiB leaves room for the
 /// wrapper (`exec`, CLI flags, session env). Measured AFTER quoting, because
@@ -49,11 +40,9 @@ pub const TMUX_LAUNCH_COMMAND_BUDGET: usize = 14 * 1024;
 
 /// `Some(TooLarge)` when the quoted `launch_prompt` exceeds
 /// [`TMUX_LAUNCH_COMMAND_BUDGET`].
-pub fn terminal_launch_prompt_too_large(
-    launch_prompt: &str,
-) -> Option<vst_types::review::ReviewError> {
+pub fn terminal_launch_prompt_too_large(launch_prompt: &str) -> Option<CommentError> {
     (vst_proc::shell::sq(launch_prompt).len() > TMUX_LAUNCH_COMMAND_BUDGET).then_some(
-        vst_types::review::ReviewError::TooLarge {
+        CommentError::TooLarge {
             limit: TMUX_LAUNCH_COMMAND_BUDGET as u32,
             unit: "bytes",
         },
@@ -61,14 +50,14 @@ pub fn terminal_launch_prompt_too_large(
 }
 
 /// Compose the launch-prompt parts of a Terminal target: `base` parts (summary,
-/// user prompt) then every carried message, each with its review block.
+/// user prompt) then every carried message, each with its comment block.
 pub fn terminal_launch_parts<'a>(
     base: &[String],
-    carried: impl IntoIterator<Item = (&'a str, Option<&'a ReviewTurn>)>,
+    carried: impl IntoIterator<Item = (&'a str, Option<&'a str>)>,
 ) -> Vec<String> {
     let mut parts = base.to_vec();
-    parts.extend(carried.into_iter().map(|(m, r)| match r {
-        Some(r) => carried_message_with_review(m, r),
+    parts.extend(carried.into_iter().map(|(m, block)| match block {
+        Some(block) => carried_message_with_block(m, block),
         None => m.to_string(),
     }));
     parts
@@ -84,16 +73,10 @@ pub async fn carry_to_json(
     daemon_port: u16,
     messages: Vec<CarriedMessage>,
 ) {
-    for (message, mentions, review) in messages {
-        // A carried review keeps its hold but moves to the NEW turn (a fresh turn
-        // id: the boot-reconcile key) BEFORE the enqueue, so a crash anywhere in
-        // between restores it exactly once.
-        let hold_id = review.as_ref().map(|r| r.hold_id.clone());
-        let turn_id = review.as_ref().map(|_| vst_agents::util::new_uuid_v4());
-        if let (Some(h), Some(t), Some(port)) =
-            (&hold_id, &turn_id, routes.json_registry.review_port())
-        {
-            port.rehome_hold(h, session_id, t).await;
+    for (message, mentions, comments) in messages {
+        let send = comments.as_ref().map(|c| c.send_id.clone());
+        if let (Some(send_id), Ok(sends)) = (&send, routes.comment_sends()) {
+            sends.move_send(send_id, session_id).await;
         }
         let res = enqueue_chat_turn(
             EnqueueChatTurnOpts {
@@ -106,8 +89,7 @@ pub async fn carry_to_json(
                 steer: Some(false),
                 send_now: false,
                 silent: false,
-                turn_id,
-                review,
+                comments,
                 store: routes.store.clone(),
                 broadcaster: routes.broadcaster.clone(),
             },
@@ -116,30 +98,28 @@ pub async fn carry_to_json(
         .await;
         if let Err(e) = res {
             eprintln!("reset: carrying a queued message to {session_id} failed: {e:?}");
-            if let (Some(h), Some(port)) = (&hold_id, routes.json_registry.review_port()) {
-                port.restore_hold(h, RestoreReason::SendFailed).await;
+            if let Some(send_id) = &send {
+                routes.cancel_comments(send_id).await;
             }
         }
     }
 }
 
-/// The hold ids of the carried messages that have a review.
-pub fn terminal_holds(messages: &[CarriedMessage]) -> Vec<String> {
+/// The send ids of the carried messages that have comments.
+pub fn terminal_sends(messages: &[CarriedMessage]) -> Vec<String> {
     messages
         .iter()
-        .filter_map(|(_, _, r)| r.as_ref().map(|r| r.hold_id.clone()))
+        .filter_map(|(_, _, c)| c.as_ref().map(|c| c.send_id.clone()))
         .collect()
 }
 
-/// Point the holds at the replacement session (a fresh turn id: nothing is ever
-/// persisted under it, so a restart before [`settle_terminal_holds`] restores).
-pub async fn rehome_terminal_holds(routes: &SessionRoutes, holds: &[String], session_id: &str) {
-    let Some(port) = routes.json_registry.review_port() else {
+/// Point the sends at the replacement session.
+pub async fn move_terminal_sends(routes: &SessionRoutes, send_ids: &[String], session_id: &str) {
+    let Ok(sends) = routes.comment_sends() else {
         return;
     };
-    for h in holds {
-        port.rehome_hold(h, session_id, &vst_agents::util::new_uuid_v4())
-            .await;
+    for send_id in send_ids {
+        sends.move_send(send_id, session_id).await;
     }
 }
 
@@ -152,46 +132,62 @@ pub enum Launch {
     NotDelivered,
 }
 
-/// After the Terminal launch: consume the holds when the launch prompt (with the
-/// comments) was delivered, restore them otherwise.
-pub async fn settle_terminal_holds(
+/// After a Terminal launch: the sends are finished when the launch prompt (with
+/// the comments) was delivered, cancelled otherwise.
+pub async fn settle_terminal_sends(
     routes: &SessionRoutes,
-    holds: &[String],
+    send_ids: &[String],
+    session_id: &str,
     spawned: &Result<Launch, String>,
 ) {
-    let Some(port) = routes.json_registry.review_port() else {
+    let Ok(sends) = routes.comment_sends() else {
         return;
     };
-    for h in holds {
-        match spawned {
-            Ok(Launch::Delivered) => port.consume_hold(h).await,
-            Ok(Launch::NotDelivered) | Err(_) => {
-                port.restore_hold(h, RestoreReason::SendFailed).await
-            }
+    for send_id in send_ids {
+        let settled = match spawned {
+            Ok(Launch::Delivered) => sends.finish_send(send_id, session_id, None).await,
+            Ok(Launch::NotDelivered) | Err(_) => sends.cancel_send(send_id).await,
+        };
+        if let Err(e) = settled {
+            tracing::warn!("[vst] settling comment send {send_id} failed: {}", e.code());
         }
     }
 }
 
 use crate::sessions::WithdrawnTurn;
 use vst_agents::json_agent_session::JsonAgentSession;
+use vst_types::artifacts::ScopeKey;
 
 impl SessionRoutes {
-    /// Re-enqueue the turns this reset withdrew (failure / cancel restore). A
-    /// review goes back onto its turn first; a turn that no longer exists
-    /// (cancelled meanwhile) restores its comments to the panel instead.
+    /// Render the comment block of each withdrawn turn (for a Terminal target's
+    /// launch prompt).
+    pub(crate) async fn render_withdrawn(
+        &self,
+        scope: Option<&ScopeKey>,
+        withdrawn: &mut [WithdrawnTurn],
+    ) {
+        let (Some(scope), Ok(sends)) = (scope, self.comment_sends()) else {
+            return;
+        };
+        for turn in withdrawn {
+            if let Some(comments) = &turn.comments {
+                turn.block = Some(sends.render_block(scope, comments).await);
+            }
+        }
+    }
+
+    /// Re-enqueue the turns this reset withdrew (failure / cancel restore).
+    /// Comments go back onto their turn first; a turn that no longer exists
+    /// (cancelled meanwhile) has its send cancelled instead.
     pub(crate) async fn restore_withdrawn(
         &self,
         agent: &JsonAgentSession,
         withdrawn: &[WithdrawnTurn],
     ) {
         for turn in withdrawn {
-            if let Some(review) = &turn.review {
-                if !agent.restore_review(&turn.turn_id, review.clone()) {
-                    self.restore_hold(
-                        &review.hold_id,
-                        vst_types::review::RestoreReason::TurnCancelled,
-                    )
-                    .await;
+            if let Some(comments) = &turn.comments {
+                if !agent.restore_comments(&turn.turn_id, comments.clone()) {
+                    self.cancel_comments(&comments.send_id).await;
                 }
             }
             agent.resubmit_queued_turn(
@@ -204,14 +200,10 @@ impl SessionRoutes {
         }
     }
 
-    /// Restore a review hold to the panel (no-op without a review port).
-    pub(crate) async fn restore_hold(
-        &self,
-        hold_id: &str,
-        reason: vst_types::review::RestoreReason,
-    ) {
-        if let Some(port) = self.json_registry.review_port() {
-            port.restore_hold(hold_id, reason).await;
+    /// Cancel the sends of withdrawn turns that will not be carried.
+    pub(crate) async fn cancel_withdrawn(&self, withdrawn: &[WithdrawnTurn]) {
+        for comments in withdrawn.iter().filter_map(|t| t.comments.as_ref()) {
+            self.cancel_comments(&comments.send_id).await;
         }
     }
 }
@@ -219,24 +211,6 @@ impl SessionRoutes {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vst_types::review::{ReviewError, ReviewRecord};
-
-    fn review(text_len: usize) -> ReviewTurn {
-        let c = serde_json::from_value(serde_json::json!({
-            "id": "c1", "pin": 1, "path": "src/a.rs", "pathKind": "repo",
-            "surface": "file", "quote": "let x = 1;", "text": "x".repeat(text_len),
-            "anchor": "anchored", "lines": { "start": 3, "end": 3 },
-            "lineStart": 3, "lineEnd": 3
-        }))
-        .unwrap();
-        ReviewTurn {
-            hold_id: "h".into(),
-            record: ReviewRecord {
-                name: "feat".into(),
-                comments: vec![c],
-            },
-        }
-    }
 
     #[test]
     fn terminal_launch_cap_measures_the_quoted_prompt() {
@@ -244,7 +218,7 @@ mod tests {
         let err = terminal_launch_prompt_too_large(&"a".repeat(15 * 1024)).unwrap();
         assert!(matches!(
             err,
-            ReviewError::TooLarge {
+            CommentError::TooLarge {
                 limit: 14336,
                 unit: "bytes"
             }
@@ -259,22 +233,17 @@ mod tests {
 
     #[test]
     fn user_text_plus_a_quote_heavy_block_is_refused() {
-        // 6 KiB draft prompt + a block full of apostrophes: each part fits
-        // under the old 12 KiB block check, together they do not.
-        let r = review(0);
-        let mut r = r;
-        r.record.comments[0].text = "'".repeat(2500);
-        let launch = carried_message_with_review(&"w".repeat(6 * 1024), &r);
+        // Each part fits alone; together they do not.
+        let launch = carried_message_with_block(&"w".repeat(6 * 1024), &"'".repeat(2500));
         assert!(terminal_launch_prompt_too_large(&launch).is_some());
     }
 
     #[test]
     fn launch_parts_append_blocks_to_carried_messages() {
-        let r = review(10);
-        let parts =
-            terminal_launch_parts(&["base".to_string()], [("one", None), ("two", Some(&r))]);
-        assert_eq!(parts.len(), 3);
-        assert_eq!(parts[1], "one");
-        assert!(parts[2].starts_with("two\n\n"));
+        let parts = terminal_launch_parts(
+            &["base".to_string()],
+            [("one", None), ("two", Some("block"))],
+        );
+        assert_eq!(parts, ["base", "one", "two\n\nblock"]);
     }
 }

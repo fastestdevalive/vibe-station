@@ -28,8 +28,14 @@ pub mod transcript_window;
 mod turn_outline;
 
 pub mod artifacts;
-pub mod comment_consumers;
-pub mod comments;
+pub mod comment_agent;
+pub mod comment_anchor;
+pub mod comment_attach;
+pub mod comment_import;
+pub mod comment_rows;
+pub mod comment_sends;
+mod comment_tables;
+pub mod comment_threads;
 pub mod folders;
 pub mod layouts;
 pub mod ordered_lists;
@@ -1434,5 +1440,7 @@ fn upsert_vibe_session(conn: &Connection, s: &SessionRecord, home: &HomeId) -> S
 
 pub use global_drafts::{GlobalDraftPatch, GlobalDraftRow};
 pub use ordered_lists::OrderedList;
-pub use scheduled::{CancelOutcome, RecoveryOutcome, ScheduleSnapshot, MAX_PENDING_SCHEDULED};
+pub use scheduled::{
+    CancelOutcome, RecoveryOutcome, ScheduleSnapshot, TerminalRowRefusal, MAX_PENDING_SCHEDULED,
+};
 pub use tunnel::TunnelStateRow;

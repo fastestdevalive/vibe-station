@@ -1,4 +1,5 @@
 Review comments (2) · main
+Reply: vst comment reply <id> "..."   Resolve: vst comment resolve <id>
 
 1) File: src/a.rs (outdated)
    Lines: 5

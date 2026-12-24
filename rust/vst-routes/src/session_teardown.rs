@@ -221,10 +221,7 @@ pub(crate) async fn release_runtime(
 ) {
     release_session_runtime(
         session,
-        ReleaseOpts {
-            clear_attachments,
-            ..Default::default()
-        },
+        ReleaseOpts { clear_attachments },
         json_registry,
         &direct_pty_registry(direct_ptys),
         tmux,
@@ -279,6 +276,10 @@ pub(crate) async fn teardown_session(
         td.on_session_removed(id).await;
     }
     release_runtime(session, true, json_registry, &live.direct_ptys, tmux).await;
+    // Cancel the sends this session would have received; detach its drafts.
+    if let Some(comments) = json_registry.comment_sends() {
+        comments.session_gone(id).await;
+    }
     live.remove_direct_pty(id);
     if let Some(sink) = json_registry.activity_sink() {
         sink.forget(id);
@@ -295,15 +296,13 @@ pub(crate) async fn purge_removed_rows(
     artifacts: Option<&ArtifactsHandle>,
     scopes: &[ScopeKey],
 ) {
-    // Rich Chat rows that still hold review comments put them back first. A
-    // failed restore keeps the rows: their snapshot is the only copy, and the
-    // boot orphan sweep restores it first.
-    let restored = match json_registry.review_port() {
-        Some(port) => port.restore_orphaned_snapshots().await,
-        None => true,
-    };
-    if restored {
-        let _ = store.purge_scheduled_messages_for_missing_sessions().await;
+    // Their sends were cancelled when the sessions were torn down.
+    let _ = store.purge_scheduled_messages_for_missing_sessions().await;
+    let comments = json_registry.comment_sends();
+    for scope in scopes {
+        if let Some(comments) = &comments {
+            comments.scope_gone(scope.clone()).await;
+        }
     }
     // `hide` never purges artifact rows; deleting their scope does.
     for scope in scopes {

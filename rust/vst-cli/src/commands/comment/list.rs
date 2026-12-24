@@ -1,18 +1,21 @@
-//! `vst comment list [--unsent] [--worktree <id> | --project <id>] [--json]`
+//! `vst comment list [--all] [--worktree <id> | --project <id>] [--json]`
 
-use vst_types::rest::review::CommentListResponse;
-use vst_types::review::ReviewComment;
+use vst_types::rest::comment_threads::CommentThreadListResponse;
+use vst_types::CommentThread;
 
-use super::{comments_path, describe_error_with, exit_code_for, lines_label, parse_flags};
+use super::{
+    anchor_label, comments_path, describe_error_with, exit_code_for, parse_flags, place_label,
+};
 use crate::client::{daemon_get, DaemonResult};
 use crate::output::format_table;
 use crate::preflight::preflight;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct CommentListOptions {
-    /// `/worktrees/:id/comments` or `/projects/:id/comments`.
+    /// `/worktrees/:id/comment-threads` or `/projects/:id/comment-threads`.
     pub path: String,
-    pub unsent: bool,
+    /// Resolved threads too.
+    pub all: bool,
     pub json: bool,
 }
 
@@ -20,20 +23,20 @@ pub fn parse_comment_list_options(args: &[String]) -> Result<CommentListOptions,
     let f = parse_flags(args)?;
     if !f.positional.is_empty() {
         return Err(
-            "Usage: vst comment list [--unsent] [--worktree <id> | --project <id>] [--json]".into(),
+            "Usage: vst comment list [--all] [--worktree <id> | --project <id>] [--json]".into(),
         );
     }
     Ok(CommentListOptions {
         path: comments_path(f.worktree, f.project)?,
-        unsent: f.unsent,
+        all: f.all,
         json: f.json,
     })
 }
 
-/// Request path with the delivery filter.
+/// Request path with the status filter (the daemon's default is `open`).
 pub fn request_path(opts: &CommentListOptions) -> String {
-    if opts.unsent {
-        format!("{}?delivery=unsent", opts.path)
+    if opts.all {
+        format!("{}?status=all", opts.path)
     } else {
         opts.path.clone()
     }
@@ -52,52 +55,43 @@ fn one_line(s: &str, max: usize) -> String {
     }
 }
 
-/// Table lines: id, pin, anchor, `file:lines`, text.
-pub fn render_table(items: &[ReviewComment]) -> Vec<String> {
-    let rows: Vec<Vec<String>> = items
+/// Table lines: id, number, anchor, `file:lines`, first comment.
+pub fn render_table(threads: &[CommentThread]) -> Vec<String> {
+    let rows: Vec<Vec<String>> = threads
         .iter()
-        .map(|c| {
-            let mut loc = c.path.clone();
-            let l = lines_label(c);
-            if !l.is_empty() {
-                loc.push(':');
-                loc.push_str(&l);
-            }
+        .map(|t| {
             vec![
-                c.id.clone(),
-                c.pin.to_string(),
-                c.anchor.as_str().to_string(),
-                one_line(&loc, 60),
-                one_line(&c.text, 60),
+                t.id.clone(),
+                t.number.to_string(),
+                anchor_label(t).to_string(),
+                one_line(&place_label(t), 60),
+                one_line(t.messages.first().map_or("", |m| &m.text), 60),
             ]
         })
         .collect();
-    format_table(&["ID", "PIN", "ANCHOR", "WHERE", "COMMENT"], &rows)
+    format_table(&["ID", "#", "ANCHOR", "WHERE", "COMMENT"], &rows)
 }
 
 /// What `vst comment list` prints: the JSON array with `--json`, else a table
-/// (or a one-line notice when there are no comments).
-pub fn render_output(json: bool, comments: &[ReviewComment]) -> Vec<String> {
+/// (or a one-line notice when there are none).
+pub fn render_output(json: bool, threads: &[CommentThread]) -> Vec<String> {
     if json {
-        return vec![serde_json::to_string_pretty(comments).unwrap_or_else(|_| "[]".into())];
+        return vec![serde_json::to_string_pretty(threads).unwrap_or_else(|_| "[]".into())];
     }
-    if comments.is_empty() {
-        return vec!["No review comments.".to_string()];
+    if threads.is_empty() {
+        return vec!["No comments.".to_string()];
     }
-    render_table(comments)
+    render_table(threads)
 }
 
-/// Fetch the scope's comments (with the delivery filter), mapping failures to
-/// the CLI's `(message, exit code)`.
-pub async fn fetch_comments(
-    opts: &CommentListOptions,
-) -> Result<Vec<ReviewComment>, (String, i32)> {
+/// Fetch a threads list, mapping failures to the CLI's `(message, exit code)`.
+pub async fn fetch_threads(path: &str) -> Result<Vec<CommentThread>, (String, i32)> {
     preflight().await;
-    let result = daemon_get::<CommentListResponse>(&request_path(opts))
+    let result = daemon_get::<CommentThreadListResponse>(path)
         .await
         .map_err(|e| (e.to_string(), 1))?;
     match result {
-        DaemonResult::Ok { data, .. } => Ok(data.comments),
+        DaemonResult::Ok { data, .. } => Ok(data.threads),
         DaemonResult::Err {
             status,
             error,
@@ -111,8 +105,8 @@ pub async fn fetch_comments(
 }
 
 pub async fn run_comment_list(opts: CommentListOptions) -> Result<(), (String, i32)> {
-    let comments = fetch_comments(&opts).await?;
-    render_output(opts.json, &comments)
+    let threads = fetch_threads(&request_path(&opts)).await?;
+    render_output(opts.json, &threads)
         .iter()
         .for_each(|l| println!("{l}"));
     Ok(())

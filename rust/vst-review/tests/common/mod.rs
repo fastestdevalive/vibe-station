@@ -14,11 +14,10 @@ use vst_review::ReviewHandle;
 use vst_store::artifacts::ArtifactWrite;
 use vst_store::StoreHandle;
 use vst_types::artifacts::{AddedVia, ScopeKey};
-use vst_types::rest::review::CreateCommentBody;
-use vst_types::review::{CommentSurface, PathKind, ReviewComment};
+use vst_types::rest::comment_threads::CreateCommentThreadBody;
 use vst_types::{
-    Broadcaster, LifecycleState, ProjectRecord, ServerEvent, SessionRecord, SessionType,
-    WorktreeRecord,
+    Broadcaster, CommentThread, LifecycleState, ProjectRecord, ServerEvent, SessionRecord,
+    SessionType, WorktreeRecord,
 };
 
 pub const T0: &str = "2026-01-01T00:00:00.000Z";
@@ -234,50 +233,45 @@ impl Env {
         self.clock.fetch_add(secs, Ordering::SeqCst);
     }
 
-    /// Drain every `comments:changed` currently queued (after `flush_events`).
+    /// Drain every `comment-threads:changed` currently queued (after
+    /// `flush_thread_events`).
     pub fn events(&mut self) -> Vec<Changed> {
         let mut out = Vec::new();
         while let Ok(ev) = self.rx.try_recv() {
-            if let ServerEvent::CommentsChanged {
+            if let ServerEvent::CommentThreadsChanged {
                 upserted, deleted, ..
             } = ev
             {
-                out.push((
-                    upserted,
-                    deleted
-                        .into_iter()
-                        .map(|d| (d.id, d.reason.as_str().to_string()))
-                        .collect(),
-                ));
+                out.push((upserted, deleted));
             }
         }
         out
     }
 }
 
-/// One drained `comments:changed`: upserted comments and `(id, reason)` removals.
-pub type Changed = (Vec<ReviewComment>, Vec<(String, String)>);
+/// One drained `comment-threads:changed`: upserted threads and deleted ids.
+pub type Changed = (Vec<CommentThread>, Vec<String>);
 
-pub fn body(id: &str, path: &str, line: u32) -> CreateCommentBody {
-    CreateCommentBody {
+/// A new thread on a quote of `path` in the File view.
+pub fn body(id: &str, path: &str, line: u32) -> CreateCommentThreadBody {
+    text_body(
+        id,
+        serde_json::json!({
+            "kind": "text", "surface": "file", "path": path, "pathKind": "repo",
+            "lines": {"start": line, "end": line}, "quote": format!("quote of {id}"),
+            "prefix": "before ", "suffix": " after", "occurrence": 0
+        }),
+    )
+}
+
+pub fn text_body(id: &str, target: serde_json::Value) -> CreateCommentThreadBody {
+    CreateCommentThreadBody {
         id: id.into(),
-        path: path.into(),
-        path_kind: PathKind::Repo,
-        surface: CommentSurface::File,
-        diff_scope: None,
-        base_sha: None,
-        side: None,
-        line_start: Some(line),
-        line_end: Some(line),
-        old_start: None,
-        old_end: None,
-        new_start: None,
-        new_end: None,
-        quote: format!("quote of {id}"),
-        prefix: "before ".into(),
-        suffix: " after".into(),
-        occurrence: 0,
+        target: serde_json::from_value(target).unwrap(),
         text: format!("text of {id}"),
-        restore_pin: None,
+        picture_id: None,
+        opened_by: None,
+        attach: true,
+        number: None,
     }
 }

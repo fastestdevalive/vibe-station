@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import type { ApiInstance } from "@/api";
-import type { Attachment, NormalizedEvent, ReviewSummary, SessionMeta, TranscriptPage } from "@/api/types";
+import type { Attachment, NormalizedEvent, SessionMeta, TranscriptPage } from "@/api/types";
 import { createChatRepository } from "@/api/repositories/chatRepository";
 import { ensureTaskSubscription } from "@/hooks/useTaskStore";
 import { fromWire, toWire } from "@/lib/mentions";
@@ -43,8 +43,8 @@ export interface PendingTurn {
   queued: boolean;
   /** How the message was delivered — "steered" means it was injected mid-turn. */
   delivery?: "queued" | "steered";
-  /** Review comments riding on this turn (summary for the queued card until the daemon echoes it). */
-  review?: ReviewSummary;
+  /** Number of comments riding on this turn, for the queued card until the daemon echoes it. */
+  commentCount?: number;
 }
 
 /** Local prefill for a queued turn this tab is actively editing. */
@@ -52,13 +52,7 @@ export interface EditingDraft {
   message: string;
   attachments: Attachment[];
   /** Comments the held turn carries (the editor offers Keep / Detach). */
-  review?: ReviewSummary;
-}
-
-/** Review comments to send with a turn: the ids and the summary the optimistic queued card shows. */
-export interface SendReview {
-  ids: string[];
-  summary: ReviewSummary;
+  commentCount?: number;
 }
 
 export interface UseChatResult {
@@ -104,7 +98,7 @@ export interface UseChatResult {
     message: string,
     attachmentIds?: string[],
     queue?: boolean,
-    review?: SendReview,
+    threadIds?: string[],
     sendNow?: boolean,
   ) => Promise<"queued" | "steered" | undefined>;
   /** Abort the active turn (keeps queued turns). */
@@ -120,7 +114,7 @@ export interface UseChatResult {
   /** Withdraw a queued turn for editing (opens the inline editor). */
   editQueued: (turnId: string) => Promise<void>;
   /** Save an edit → resubmit `{edited:true}`. Throws on failure (caller salvages, A9). */
-  saveEdit: (turnId: string, message: string, attachmentIds: string[], keepReview?: boolean) => Promise<void>;
+  saveEdit: (turnId: string, message: string, attachmentIds: string[], keepComments?: boolean) => Promise<void>;
   /** Discard an edit → resubmit `{edited:false}` (restore unchanged). */
   discardEdit: (turnId: string) => Promise<void>;
   /** "Send now" — preempt: jump a queued turn to the front AND interrupt the
@@ -838,7 +832,7 @@ export function useChat(
       message: string,
       attachmentIds?: string[],
       queue?: boolean,
-      review?: SendReview,
+      threadIds?: string[],
       sendNow?: boolean,
     ): Promise<"queued" | "steered" | undefined> => {
       if (!sessionId) return;
@@ -848,36 +842,24 @@ export function useChat(
       const w = toWire(message);
       // One id per send ATTEMPT: re-sending the same payload after a failure (or a double
       // click while it is in flight) reuses it, so the daemon dedupes instead of double-sending.
-      const attemptKey = JSON.stringify([sessionId, w.text, w.mentions, attachmentIds ?? null, !!queue, review?.ids ?? null, !!sendNow]);
+      const attemptKey = JSON.stringify([sessionId, w.text, w.mentions, attachmentIds ?? null, !!queue, threadIds ?? null, !!sendNow]);
       const clientMessageId =
         attemptRef.current?.key === attemptKey ? attemptRef.current.id : randomId();
       attemptRef.current = { key: attemptKey, id: clientMessageId };
       // A message resumes a done agent; read before the send, the state flips as soon as it lands.
       const target = useServerStore.getState().sessions.find((s) => s.id === sessionId);
       const wasDone = (useWorkspaceStore.getState().sessionStates[sessionId] ?? target?.state) === "done";
-      // A turn carrying comments always queues (the daemon never steers it); the ids ride as the 6th argument.
-      const res = review
-        ? await chatRepo.sendChat(sessionId, w.text, attachmentIds, true, w.mentions.length ? w.mentions : undefined, review.ids, clientMessageId)
-        : sendNow
-          ? await chatRepo.sendChat(
-              sessionId,
-              w.text,
-              attachmentIds,
-              queue,
-              w.mentions.length === 0 ? undefined : w.mentions,
-              undefined,
-              clientMessageId,
-              true,
-            )
-          : await chatRepo.sendChat(
-              sessionId,
-              w.text,
-              attachmentIds,
-              queue,
-              w.mentions.length === 0 ? undefined : w.mentions,
-              undefined,
-              clientMessageId,
-            );
+      // Comment thread ids ride as the 6th argument.
+      const args = [
+        sessionId,
+        w.text,
+        attachmentIds,
+        queue,
+        w.mentions.length === 0 ? undefined : w.mentions,
+        threadIds?.length ? threadIds : undefined,
+        clientMessageId,
+      ] as const;
+      const res = sendNow ? await chatRepo.sendChat(...args, true) : await chatRepo.sendChat(...args);
       attemptRef.current = null;
       if (wasDone && target) showToast(`${sessionLabel(target)} resumed: it's live again.`);
       // Dedupe: only add the optimistic bubble if the authoritative `user` event
@@ -893,7 +875,7 @@ export function useChat(
             attachments: [],
             queued: res.queuePosition > 0,
             ...(res.delivery ? { delivery: res.delivery } : {}),
-            ...(review ? { review: review.summary } : {}),
+            ...(threadIds?.length ? { commentCount: threadIds.length } : {}),
           },
         ];
       });
@@ -991,7 +973,7 @@ export function useChat(
         [turnId]: {
           message: fromWire(res.message, res.mentions),
           attachments: res.attachments,
-          ...(res.review ? { review: res.review } : {}),
+          ...(res.comments ? { commentCount: res.comments.items.length } : {}),
         },
       }));
     },
@@ -999,7 +981,7 @@ export function useChat(
   );
 
   const saveEdit = useCallback(
-    async (turnId: string, message: string, attachmentIds: string[], keepReview?: boolean) => {
+    async (turnId: string, message: string, attachmentIds: string[], keepComments?: boolean) => {
       if (!sessionId) return;
       const w = toWire(message);
       try {
@@ -1008,8 +990,8 @@ export function useChat(
           message: w.text,
           attachmentIds,
           ...(w.mentions.length ? { mentions: w.mentions } : {}),
-          // `false` = the comments go back to the panel; omitted keeps them (the daemon default).
-          ...(keepReview === false ? { keepReview: false } : {}),
+          // `false` = the comments go back to drafts; omitted keeps them (the daemon default).
+          ...(keepComments === false ? { keepComments: false } : {}),
         });
       } finally {
         // Close the editor whether it succeeded or not — on failure the caller

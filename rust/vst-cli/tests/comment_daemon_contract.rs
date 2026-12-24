@@ -17,23 +17,26 @@ use axum::routing::get;
 use axum::Router;
 use serde_json::{json, Value};
 
+use vst_cli::commands::comment::answer::{parse_comment_reply, parse_comment_resolve, send_answer};
 use vst_cli::commands::comment::list::{
-    fetch_comments, parse_comment_list_options, render_output as render_list, request_path,
+    fetch_threads, parse_comment_list_options, render_output as render_list, request_path,
 };
 use vst_cli::commands::comment::show::{
-    fetch_comment, parse_comment_show_options, render_output as render_show,
+    fetch_thread, parse_comment_show_options, render_output as render_show,
 };
 use vst_cli::program::{parse_args, Command, CommentCommand};
 
 static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-fn comment(id: &str, pin: u32, path: &str, text: &str) -> Value {
+fn thread(id: &str, number: u32, path: &str, text: &str) -> Value {
     json!({
-        "id": id, "scopeKind": "worktree", "scopeId": "wt-1", "pin": pin,
-        "path": path, "pathKind": "repo", "surface": "file",
-        "lineStart": 4, "lineEnd": 6,
-        "quote": "let x = 1;", "prefix": "", "suffix": "", "occurrence": 0,
-        "text": text, "anchor": "anchored", "blockBytes": 80, "version": 1,
+        "id": id, "scopeKind": "worktree", "scopeId": "wt-1", "number": number, "key": path,
+        "target": { "kind": "text", "surface": "file", "path": path, "pathKind": "repo",
+            "lines": { "start": 4, "end": 6 }, "quote": "let x = 1;", "prefix": "",
+            "suffix": "", "occurrence": 0 },
+        "anchor": { "state": "anchored" },
+        "messages": [{ "id": format!("{id}-m"), "author": "user", "text": text, "state": "sent",
+            "createdAt": "2026-10-27T10:00:00.000Z", "updatedAt": "2026-10-27T10:00:00.000Z" }],
         "createdAt": "2026-10-27T10:00:00.000Z", "updatedAt": "2026-10-27T10:00:00.000Z"
     })
 }
@@ -57,12 +60,18 @@ impl Env {
         std::env::set_var("VST_DAEMON_URL", url);
         std::env::remove_var("VST_WORKTREE");
         std::env::remove_var("VST_PROJECT");
+        std::env::remove_var("VST_SESSION");
         Env
     }
 }
 impl Drop for Env {
     fn drop(&mut self) {
-        for k in ["VST_DAEMON_URL", "VST_WORKTREE", "VST_PROJECT"] {
+        for k in [
+            "VST_DAEMON_URL",
+            "VST_WORKTREE",
+            "VST_PROJECT",
+            "VST_SESSION",
+        ] {
             std::env::remove_var(k);
         }
     }
@@ -74,10 +83,10 @@ fn s(v: &[&str]) -> Vec<String> {
 
 #[derive(serde::Deserialize)]
 struct ListQuery {
-    delivery: Option<String>,
+    status: Option<String>,
 }
 
-/// `delivery` values the mock saw, and the paths it was asked for.
+/// The scopes and `status` values the mock was asked for.
 type Seen = Arc<Mutex<Vec<(String, Option<String>)>>>;
 
 fn router(seen: Seen) -> Router {
@@ -87,31 +96,30 @@ fn router(seen: Seen) -> Router {
             async move {
                 seen.lock()
                     .unwrap()
-                    .push((format!("{scope}/{id}"), q.delivery.clone()));
-                let comments = if q.delivery.as_deref() == Some("unsent") {
-                    vec![comment("c1", 1, "src/a.rs", "rename this")]
-                } else {
-                    vec![
-                        comment("c1", 1, "src/a.rs", "rename this"),
-                        comment("c2", 2, "src/b.rs", "attached one"),
-                    ]
-                };
-                Json(json!({ "comments": comments, "nextPin": 3, "terminalDeliveries": [] }))
+                    .push((format!("{scope}/{id}"), q.status.clone()));
+                let mut threads = vec![thread("c1", 1, "src/a.rs", "rename this")];
+                if q.status.as_deref() == Some("all") {
+                    threads.push(thread("d2-long-id", 2, "src/b.rs", "resolved one"));
+                }
+                Json(
+                    json!({ "threads": threads, "nextNumber": 3, "resolvedCount": 1,
+                    "attachedTo": null, "terminalDeliveries": [] }),
+                )
             }
         })
     };
     Router::new()
         .route("/health", health())
         .route(
-            "/api/worktrees/:id/comments",
+            "/api/worktrees/:id/comment-threads",
             list("worktrees", seen.clone()),
         )
-        .route("/api/projects/:id/comments", list("projects", seen))
+        .route("/api/projects/:id/comment-threads", list("projects", seen))
         .route(
-            "/api/comments/:id",
+            "/api/comment-threads/:id",
             get(|Path(id): Path<String>| async move {
                 if id == "c1" {
-                    Json(json!({ "comment": comment("c1", 1, "src/a.rs", "rename this") }))
+                    Json(json!({ "thread": thread("c1", 1, "src/a.rs", "rename this") }))
                         .into_response()
                 } else {
                     (
@@ -127,9 +135,9 @@ fn router(seen: Seen) -> Router {
 #[test]
 fn comment_subcommands_parse() {
     assert_eq!(
-        parse_args(["vst", "comment", "list", "--unsent", "--json"]),
+        parse_args(["vst", "comment", "list", "--all", "--json"]),
         Command::Comment(CommentCommand::List {
-            args: s(&["--unsent", "--json"])
+            args: s(&["--all", "--json"])
         })
     );
     assert!(matches!(
@@ -146,41 +154,34 @@ fn comment_subcommands_parse() {
 }
 
 #[tokio::test]
-async fn list_unsent_json_prints_the_array_from_the_prefixed_scope_route() {
+async fn list_json_prints_the_array_from_the_prefixed_scope_route() {
     let _g = ENV_LOCK.lock().await;
     let seen: Seen = Arc::default();
     let _env = Env::set(&serve(router(seen.clone())).await);
     std::env::set_var("VST_WORKTREE", "wt-1");
 
-    let opts = parse_comment_list_options(&s(&["--unsent", "--json"])).unwrap();
+    let opts = parse_comment_list_options(&s(&["--all", "--json"])).unwrap();
     assert_eq!(
         request_path(&opts),
-        "/worktrees/wt-1/comments?delivery=unsent"
+        "/worktrees/wt-1/comment-threads?status=all"
     );
-    let comments = fetch_comments(&opts).await.expect("ok");
-    let printed = render_list(opts.json, &comments);
-    assert_eq!(printed.len(), 1);
+    let all = fetch_threads(&request_path(&opts)).await.expect("ok");
+    let printed = render_list(opts.json, &all);
     let parsed: Value = serde_json::from_str(&printed[0]).unwrap();
-    assert!(parsed.is_array(), "--json prints the bare array");
-    assert_eq!(parsed.as_array().unwrap().len(), 1);
-    assert_eq!(parsed[0]["id"], "c1");
-    assert_eq!(parsed[0]["text"], "rename this");
+    assert_eq!(parsed.as_array().expect("a bare array").len(), 2);
 
-    // Without --unsent every comment in the panel is listed.
-    let all = parse_comment_list_options(&s(&["--json"])).unwrap();
-    assert_eq!(fetch_comments(&all).await.unwrap().len(), 2);
-    // The table form names the file, lines and text.
-    let table = render_list(false, &comments).join("\n");
+    // Without --all only the open threads are asked for.
+    let open = parse_comment_list_options(&s(&[])).unwrap();
+    let open = fetch_threads(&request_path(&open)).await.unwrap();
+    assert_eq!(open.len(), 1);
+    let table = render_list(false, &open).join("\n");
     assert!(
         table.contains("src/a.rs:L4-6") && table.contains("rename this"),
         "{table}"
     );
 
     let seen = seen.lock().unwrap();
-    assert_eq!(
-        seen[0],
-        ("worktrees/wt-1".to_string(), Some("unsent".to_string()))
-    );
+    assert_eq!(seen[0].1.as_deref(), Some("all"));
     assert_eq!(seen[1], ("worktrees/wt-1".to_string(), None));
 }
 
@@ -191,8 +192,8 @@ async fn project_scope_comes_from_the_environment_when_no_worktree() {
     let _env = Env::set(&serve(router(seen.clone())).await);
     std::env::set_var("VST_PROJECT", "p-1");
     let opts = parse_comment_list_options(&s(&[])).unwrap();
-    assert_eq!(opts.path, "/projects/p-1/comments");
-    fetch_comments(&opts).await.expect("ok");
+    assert_eq!(opts.path, "/projects/p-1/comment-threads");
+    fetch_threads(&request_path(&opts)).await.expect("ok");
     assert_eq!(seen.lock().unwrap()[0].0, "projects/p-1");
     // No scope at all is a usage error, before any request.
     std::env::remove_var("VST_PROJECT");
@@ -200,26 +201,78 @@ async fn project_scope_comes_from_the_environment_when_no_worktree() {
 }
 
 #[tokio::test]
-async fn show_prints_the_comment_and_404_exits_2() {
+async fn show_prints_the_thread_takes_a_prefix_and_404_exits_2() {
     let _g = ENV_LOCK.lock().await;
     let _env = Env::set(&serve(router(Arc::default())).await);
 
-    let c = fetch_comment("c1").await.expect("ok");
-    assert_eq!(c.pin, 1);
+    let t = fetch_thread("c1").await.expect("ok");
+    assert_eq!(t.number, 1);
     let opts = parse_comment_show_options(&s(&["c1", "--json"])).unwrap();
-    let json = render_show(opts.json, &c);
+    let json = render_show(opts.json, &t);
     assert_eq!(serde_json::from_str::<Value>(&json[0]).unwrap()["id"], "c1");
-    let detail = render_show(false, &c).join("\n");
-    assert!(
-        detail.contains("File:    src/a.rs") && detail.contains("Lines:   L4-6"),
-        "{detail}"
-    );
+    let detail = render_show(false, &t).join("\n");
+    assert!(detail.contains("Where:   src/a.rs:L4-6"), "{detail}");
     assert!(
         detail.contains("  | let x = 1;") && detail.contains("  | rename this"),
         "{detail}"
     );
 
-    let err = fetch_comment("gone").await.unwrap_err();
-    assert_eq!(err.1, 2, "a 404 exits 2");
-    assert_eq!(err.0, "not found");
+    // Without a scope a prefix cannot be resolved.
+    let err = fetch_thread("d2").await.unwrap_err();
+    assert_eq!(err, ("not found".to_string(), 2));
+    std::env::set_var("VST_WORKTREE", "wt-1");
+    assert_eq!(fetch_thread("d2").await.unwrap().id, "d2-long-id");
+    assert_eq!(fetch_thread("gone").await.unwrap_err().1, 2);
+}
+
+#[tokio::test]
+async fn reply_and_resolve_post_as_the_session_to_the_full_id() {
+    let _g = ENV_LOCK.lock().await;
+    let posted: Arc<Mutex<Vec<(String, String, Value)>>> = Arc::default();
+    let answer = |verb: &'static str| {
+        let posted = posted.clone();
+        axum::routing::post(
+            move |Path(id): Path<String>,
+                  headers: axum::http::HeaderMap,
+                  Json(body): Json<Value>| {
+                let posted = posted.clone();
+                async move {
+                    let session = headers
+                        .get("x-vst-session")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or_default()
+                        .to_string();
+                    posted
+                        .lock()
+                        .unwrap()
+                        .push((format!("{id}/{verb}"), session, body));
+                    Json(json!({ "thread": thread(&id, 1, "src/a.rs", "rename this") }))
+                }
+            },
+        )
+    };
+    let router = router(Arc::default())
+        .route("/api/comment-threads/:id/replies", answer("replies"))
+        .route("/api/comment-threads/:id/resolve", answer("resolve"));
+    let _env = Env::set(&serve(router).await);
+    std::env::set_var("VST_SESSION", "s-1");
+    std::env::set_var("VST_WORKTREE", "wt-1");
+
+    let reply = parse_comment_reply(&s(&["d2", "which one?"])).unwrap();
+    assert_eq!(send_answer(reply).await.unwrap(), "Replied to comment 1.");
+    let resolve = parse_comment_resolve(&s(&["c1", "--note", "done"])).unwrap();
+    assert_eq!(send_answer(resolve).await.unwrap(), "Resolved comment 1.");
+    assert!(parse_comment_reply(&s(&["c1"])).is_err());
+
+    let posted = posted.lock().unwrap();
+    assert_eq!(
+        posted[0],
+        (
+            "d2-long-id/replies".into(),
+            "s-1".into(),
+            json!({ "text": "which one?" })
+        )
+    );
+    assert_eq!(posted[1].0, "c1/resolve");
+    assert_eq!(posted[1].2, json!({ "note": "done" }));
 }

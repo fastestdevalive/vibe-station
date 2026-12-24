@@ -607,10 +607,12 @@ pub(crate) struct WithdrawnTurn {
     pub(crate) message: String,
     pub(crate) attachments: Vec<Attachment>,
     pub(crate) mentions: Vec<vst_types::domain::Mention>,
-    /// The turn's review comments, taken OUT of the turn so the release that
-    /// follows never restores them; the reset re-attaches them on failure and
-    /// otherwise carries or drops them.
-    pub(crate) review: Option<vst_agents::json_agent_session::ReviewTurn>,
+    /// The turn's comments, taken OUT of the turn so the release that follows
+    /// never cancels their send; the reset re-attaches them on failure and
+    /// otherwise carries or cancels them.
+    pub(crate) comments: Option<vst_types::SentComments>,
+    /// Their rendered block, for a Terminal target.
+    pub(crate) block: Option<String>,
 }
 
 /// Carried content produced by step 3 of a reset.
@@ -2248,8 +2250,7 @@ impl SessionRoutes {
             tokio::spawn(async move {
                 start_json_create_turn(
                     StartJsonCreateTurnOpts {
-                        review: None,
-                        turn_id: None,
+                        comments: None,
                         silent: false,
                         session_id: opts.session.id.clone(),
                         prompt: opts.prompt.clone(),
@@ -2543,9 +2544,7 @@ impl SessionRoutes {
                 self.teardown_deleted_session(&session).await;
                 cleanup_direct_session_data_dir(&project_id, id);
                 // No FK to cascade — drop the session's scheduled messages here.
-                if self.restore_review_snapshots(id).await {
-                    let _ = self.store.delete_scheduled_messages_for_session(id).await;
-                }
+                let _ = self.store.delete_scheduled_messages_for_session(id).await;
                 let _ = self.store.clear_session_permissions(id).await;
                 crate::cleanup::purge_after_delete(
                     &self.store,
@@ -2592,9 +2591,7 @@ impl SessionRoutes {
                 let data_dir =
                     vst_agents::paths::Paths::default().vibe_session_data_dir(&vibe_id, id);
                 let _ = std::fs::remove_dir_all(data_dir);
-                if self.restore_review_snapshots(id).await {
-                    let _ = self.store.delete_scheduled_messages_for_session(id).await;
-                }
+                let _ = self.store.delete_scheduled_messages_for_session(id).await;
                 let _ = self.store.clear_session_permissions(id).await;
                 crate::cleanup::purge_after_delete(
                     &self.store,
@@ -2749,9 +2746,7 @@ impl SessionRoutes {
                     });
                 }
                 // No FK to cascade — drop the session's scheduled messages here.
-                if self.restore_review_snapshots(&id).await {
-                    let _ = self.store.delete_scheduled_messages_for_session(&id).await;
-                }
+                let _ = self.store.delete_scheduled_messages_for_session(&id).await;
                 let _ = self.store.clear_session_permissions(&id).await;
                 crate::cleanup::purge_after_delete(
                     &self.store,
@@ -3018,17 +3013,17 @@ impl SessionRoutes {
         }
 
         let trimmed_prompt = body.draft_prompt.trim().to_string();
-        let review_ids: Vec<String> = body.review_comment_ids.clone().unwrap_or_default();
-        // Review comments are a first turn of their own: the prompt may be empty
-        // when they are present.
-        if trimmed_prompt.is_empty() && review_ids.is_empty() {
+        let thread_ids: Vec<String> = body.thread_ids.clone().unwrap_or_default();
+        // Comments are a first turn of their own: the prompt may be empty when
+        // they are present.
+        if trimmed_prompt.is_empty() && thread_ids.is_empty() {
             return Err(StartError::Validation(
                 "draftPrompt cannot be empty".to_string(),
             ));
         }
-        if !review_ids.is_empty() && body.skip_auto_turn.unwrap_or(false) {
+        if !thread_ids.is_empty() && body.skip_auto_turn.unwrap_or(false) {
             return Err(StartError::Validation(
-                "review comments need the session's first turn".to_string(),
+                "comments need the session's first turn".to_string(),
             ));
         }
 
@@ -3118,7 +3113,7 @@ impl SessionRoutes {
             // nor worktree-new.
             || (entry_point == DraftEntryPoint::Direct && draft_config.use_worktree != Some(true));
 
-        if is_worktree_new && !review_ids.is_empty() {
+        if is_worktree_new && !thread_ids.is_empty() {
             // A new worktree would change the comments' scope.
             return Err(StartError::ScopeChanged(
                 "Starting in a new worktree would leave the comments' scope".to_string(),
@@ -3151,7 +3146,7 @@ impl SessionRoutes {
                     store_cli,
                     skip_auto_turn,
                     daemon_port,
-                    &review_ids,
+                    thread_ids,
                     caller_session_id,
                 )
                 .await;
@@ -3395,7 +3390,7 @@ impl SessionRoutes {
         store_cli: Option<CliId>,
         skip_auto_turn: bool,
         daemon_port: u16,
-        review_ids: &[String],
+        thread_ids: Vec<String>,
         caller_session_id: Option<&str>,
     ) -> Result<StartDraftResult, StartError> {
         let mut existing_worktree: Option<WorktreeRecord> = None;
@@ -3477,11 +3472,11 @@ impl SessionRoutes {
             draft_config.account_id.as_deref(),
             parent.as_ref(),
         )?;
-        // Review comments leave the panel only once every check that can refuse
-        // the promotion has passed; a failure below restores them.
-        let review = self
-            .hold_start_review(
-                review_ids,
+        // Comments leave the drafts only once every check that can refuse the
+        // promotion has passed; returning early below cancels the send.
+        let comments = self
+            .begin_start_comments(
+                thread_ids,
                 project,
                 session,
                 worktree_id.as_deref(),
@@ -3489,19 +3484,8 @@ impl SessionRoutes {
                 trimmed_prompt,
             )
             .await?;
-        let dir = match vst_agents::context::ensure_dir(&scope_root, raw_dir) {
-            Ok(dir) => dir,
-            Err(e) => {
-                if let Some(r) = &review {
-                    self.restore_hold(
-                        &r.hold.hold_id,
-                        vst_types::review::RestoreReason::SendFailed,
-                    )
-                    .await;
-                }
-                return Err(StartError::Validation(e.code().to_string()));
-            }
-        };
+        let dir = vst_agents::context::ensure_dir(&scope_root, raw_dir)
+            .map_err(|e| StartError::Validation(e.code().to_string()))?;
         if stored_permission_choice != vst_types::PermissionChoice::Inherit {
             self.store
                 .set_session_permission_choice(&session.id, stored_permission_choice)
@@ -3560,16 +3544,7 @@ impl SessionRoutes {
                 .map(|_| ())
                 .map_err(|e| StartError::Internal(e.to_string()))
         };
-        if let Err(e) = mutated {
-            if let Some(r) = &review {
-                self.restore_hold(
-                    &r.hold.hold_id,
-                    vst_types::review::RestoreReason::SendFailed,
-                )
-                .await;
-            }
-            return Err(e);
-        }
+        mutated?;
 
         if let Some(wt) = &existing_worktree {
             self.broadcaster.send(ServerEvent::SessionUpdated {
@@ -3631,7 +3606,7 @@ impl SessionRoutes {
         };
         let routes = self.clone();
         tokio::spawn(async move {
-            routes.spawn_started_draft(opts, review).await;
+            routes.spawn_started_draft(opts, comments).await;
         });
 
         // Report the worktree even though it already existed (entryPoint
@@ -4852,22 +4827,32 @@ impl SessionRoutes {
             AgentPaths::default().home_session_data_dir(&session.home, wt_id, &session.id);
         let new_dir = AgentPaths::default().home_session_data_dir(&session.home, wt_id, &new_id);
 
-        // A Terminal target carries queued review comments on its launch prompt,
-        // which tmux caps: refuse up front (blocks alone; the full quoted prompt
-        // is re-checked once the summary and queued turns are known), before
+        // A Terminal target carries queued comments on its launch prompt, which
+        // tmux caps: refuse up front (blocks alone; the full quoted prompt is
+        // re-checked once the summary and queued turns are known), before
         // anything is stopped.
+        let comment_scope = match (&home, &worktree) {
+            (_, Some(w)) => Some(vst_types::artifacts::ScopeKey::worktree(w.id.clone())),
+            (vst_types::SessionHome::Project(p), None) => {
+                Some(vst_types::artifacts::ScopeKey::project(p.id.clone()))
+            }
+            (vst_types::SessionHome::Vibe(_), None) => None,
+        };
         if !is_json_channel && old_channel == Channel::Json && queued == QueuedPolicy::Carry {
-            if let Some(agent) = self.json_registry.get(&session.id) {
-                let blocks: String = agent
-                    .queued_reviews()
-                    .iter()
-                    .map(|r| crate::reset_carry::carried_message_with_review("", r))
-                    .collect::<Vec<_>>()
-                    .join(crate::reset_carry::LAUNCH_PART_SEP);
-                if let Some(too_large) =
-                    crate::reset_carry::terminal_launch_prompt_too_large(&blocks)
-                {
-                    return Err(ResetError::Review(too_large));
+            if let (Some(agent), Some(scope), Ok(sends)) = (
+                self.json_registry.get(&session.id),
+                &comment_scope,
+                self.comment_sends(),
+            ) {
+                let mut blocks = Vec::new();
+                for comments in agent.queued_comments() {
+                    let block = sends.render_block(scope, &comments).await;
+                    blocks.push(crate::reset_carry::carried_message_with_block("", &block));
+                }
+                if let Some(too_large) = crate::reset_carry::terminal_launch_prompt_too_large(
+                    &blocks.join(crate::reset_carry::LAUNCH_PART_SEP),
+                ) {
+                    return Err(ResetError::Comment(too_large));
                 }
             }
         }
@@ -4934,24 +4919,28 @@ impl SessionRoutes {
         if let Some(p) = &body.prompt {
             prompt_parts.push(p.clone());
         }
-        // A Terminal target's launch prompt carries review blocks in the tmux
+        // A Terminal target's launch prompt carries comment blocks in the tmux
         // command line (capped): refuse before the old agent is touched.
+        if !is_json_channel && queued == QueuedPolicy::Carry {
+            self.render_withdrawn(comment_scope.as_ref(), &mut withdrawn)
+                .await;
+        }
         if !is_json_channel
             && queued == QueuedPolicy::Carry
-            && withdrawn.iter().any(|t| t.review.is_some())
+            && withdrawn.iter().any(|t| t.comments.is_some())
         {
             let parts = crate::reset_carry::terminal_launch_parts(
                 &prompt_parts,
                 withdrawn
                     .iter()
-                    .map(|t| (t.message.as_str(), t.review.as_ref())),
+                    .map(|t| (t.message.as_str(), t.block.as_deref())),
             );
             if let Some(too_large) = crate::reset_carry::terminal_launch_prompt_too_large(
                 &parts.join(crate::reset_carry::LAUNCH_PART_SEP),
             ) {
                 self.cleanup_failed_reset(&session.id, &withdrawn, &new_dir)
                     .await;
-                return Err(ResetError::Review(too_large));
+                return Err(ResetError::Comment(too_large));
             }
         }
 
@@ -4980,16 +4969,14 @@ impl SessionRoutes {
             withdrawn.append(&mut swept);
         }
         self.release_session_runtime(&session, false).await;
-        // A dropped queued turn's comments go back to the panel; a carried one
-        // keeps its hold (rehomed below to the turn that delivers it).
+        // A dropped queued turn's comments go back to drafts; a carried one
+        // keeps its send (moved below to the turn or launch that delivers it).
         if queued != QueuedPolicy::Carry {
-            for review in withdrawn.iter().filter_map(|t| t.review.as_ref()) {
-                self.restore_hold(
-                    &review.hold_id,
-                    vst_types::review::RestoreReason::TurnCancelled,
-                )
+            self.cancel_withdrawn(&withdrawn).await;
+        } else if !is_json_channel {
+            // The sweep may have added turns.
+            self.render_withdrawn(comment_scope.as_ref(), &mut withdrawn)
                 .await;
-            }
         }
 
         // --- Step 6: carry rows + break marker ------------------------------
@@ -4999,20 +4986,20 @@ impl SessionRoutes {
         if is_json_channel {
             let _ = std::fs::create_dir_all(&new_dir);
         }
-        // (text, mentions, review): a Rich Chat target keeps each carried turn's
-        // sidecar and its review comments.
+        // (text, mentions, comments): a Rich Chat target keeps each carried
+        // turn's sidecar and its comments.
         let carried_messages: Vec<crate::reset_carry::CarriedMessage> =
             if queued == QueuedPolicy::Carry {
                 withdrawn
                     .iter()
-                    .map(|t| (t.message.clone(), t.mentions.clone(), t.review.clone()))
+                    .map(|t| (t.message.clone(), t.mentions.clone(), t.comments.clone()))
                     .collect()
             } else {
                 Vec::new()
             };
         // A terminal target cannot take separate queued turns, so its carried
         // queued text rides on the persisted initial prompt (and opts.prompt).
-        // Its review comments ride only the LAUNCH prompt (rendered, escaped into
+        // Its comments ride only the LAUNCH prompt (rendered, escaped into
         // wire form), never the persisted one: comment text is not stored on the
         // session record.
         let launch_parts = if is_json_channel {
@@ -5020,9 +5007,10 @@ impl SessionRoutes {
         } else {
             let parts = crate::reset_carry::terminal_launch_parts(
                 &prompt_parts,
-                carried_messages
+                withdrawn
                     .iter()
-                    .map(|(m, _, r)| (m.as_str(), r.as_ref())),
+                    .filter(|_| queued == QueuedPolicy::Carry)
+                    .map(|t| (t.message.as_str(), t.block.as_deref())),
             );
             prompt_parts.extend(carried_messages.iter().map(|(m, _, _)| m.clone()));
             parts
@@ -5181,13 +5169,7 @@ impl SessionRoutes {
             self.terminal_delivery
                 .rearm_after_failed_reset(&session.id)
                 .await;
-            for review in withdrawn.iter().filter_map(|t| t.review.as_ref()) {
-                self.restore_hold(
-                    &review.hold_id,
-                    vst_types::review::RestoreReason::SendFailed,
-                )
-                .await;
-            }
+            self.cancel_withdrawn(&withdrawn).await;
             return Err(ResetError::Internal(e.to_string()));
         }
         let wt_id_opt = worktree.as_ref().map(|w| w.id.clone());
@@ -5252,19 +5234,13 @@ impl SessionRoutes {
                 let _ = tokio::fs::remove_dir_all(&new_dir).await;
                 let _ = self.store.clear_session_permissions(&new_id).await;
                 // The old session stays: its stopped terminal rows go back to the
-                // poller, and the holds of carried (withdrawn) turns - kept for the
-                // replacement that will never exist - return to the panel. A
-                // restore of a hold step 5 already restored is a no-op.
+                // poller, and the sends of carried (withdrawn) turns - kept for the
+                // replacement that will never exist - are cancelled (a no-op for
+                // those step 5 already cancelled).
                 self.terminal_delivery
                     .rearm_after_failed_reset(&session.id)
                     .await;
-                for review in withdrawn.iter().filter_map(|t| t.review.as_ref()) {
-                    self.restore_hold(
-                        &review.hold_id,
-                        vst_types::review::RestoreReason::SendFailed,
-                    )
-                    .await;
-                }
+                self.cancel_withdrawn(&withdrawn).await;
                 let msg = e.to_string();
                 return Err(if msg.contains("Session already archived") {
                     ResetError::Archived("Session already archived".to_string())
@@ -5281,14 +5257,12 @@ impl SessionRoutes {
 
         // Scheduled messages follow the user to the replacement session — they
         // would otherwise fire at the archived one and fail out of sight.
-        if let Ok(n) = self
-            .store
-            .reassign_scheduled_messages(&old_id, &new_id, &now_iso())
+        if self
+            .move_scheduled_messages(&old_id, &new_id, &now_iso())
             .await
+            > 0
         {
-            if n > 0 {
-                self.broadcast_scheduled_meta(&new_id).await;
-            }
+            self.broadcast_scheduled_meta(&new_id).await;
         }
 
         // The replacement takes the old id's `pinned-all` slot BEFORE it is
@@ -5355,6 +5329,12 @@ impl SessionRoutes {
             .swap_session_id(&old_id, &new_id)
             .await;
 
+        // Unsent comments follow a Rich Chat replacement, else they are
+        // detached. After the queued and scheduled sends moved.
+        if let Ok(sends) = self.comment_sends() {
+            sends.session_replaced(&old_id, &new_id).await;
+        }
+
         // --- Step 8/9: spawn the replacement (detached) ----------------------
         let session_id = new_session.id.clone();
         let daemon_port = self.daemon_port;
@@ -5395,8 +5375,7 @@ impl SessionRoutes {
                 {
                     start_json_create_turn(
                         StartJsonCreateTurnOpts {
-                            review: None,
-                            turn_id: None,
+                            comments: None,
                             session_id: session_id.clone(),
                             prompt,
                             silent: first_silent,
@@ -5423,10 +5402,10 @@ impl SessionRoutes {
                 crate::reset_carry::carry_to_json(&routes, &session_id, daemon_port, later).await;
             } else {
                 // A Terminal target receives carried comments inside its launch
-                // prompt: the holds follow the new session and are consumed once
-                // the spawn succeeded, restored if it failed.
-                let holds = crate::reset_carry::terminal_holds(&carried_messages);
-                crate::reset_carry::rehome_terminal_holds(&routes, &holds, &session_id).await;
+                // prompt: the sends follow the new session and are finished once
+                // the spawn succeeded, cancelled if it failed.
+                let sends = crate::reset_carry::terminal_sends(&carried_messages);
+                crate::reset_carry::move_terminal_sends(&routes, &sends, &session_id).await;
                 // A Terminal native switch resumes the copied chat id instead
                 // of launching fresh (touch 9; Decision 7 channel table).
                 let spawned = if terminal_native {
@@ -5471,7 +5450,8 @@ impl SessionRoutes {
                         }
                     }
                 };
-                crate::reset_carry::settle_terminal_holds(&routes, &holds, &spawned).await;
+                crate::reset_carry::settle_terminal_sends(&routes, &sends, &session_id, &spawned)
+                    .await;
             }
         });
 
@@ -5627,16 +5607,16 @@ impl SessionRoutes {
                 continue;
             }
             if let Some(edit) = agent.begin_edit_queued_turn(turn_id) {
-                // Detach the review BEFORE any release: `release()` cancels the
-                // held turns and would otherwise restore comments that are about
-                // to be carried (both panel and agent would then have them).
-                let review = agent.take_review(turn_id);
+                // Take the comments BEFORE any release: `release()` cancels the
+                // held turns' sends, including comments about to be carried.
+                let comments = agent.take_comments(turn_id);
                 out.push(WithdrawnTurn {
                     turn_id: turn_id.clone(),
                     message: edit.message,
                     attachments: edit.attachments,
                     mentions: edit.mentions,
-                    review,
+                    comments,
+                    block: None,
                 });
             }
         }
@@ -5896,8 +5876,7 @@ impl SessionRoutes {
             // separately by HANDOFF_QUEUE_WAIT.)
             steer: Some(false),
             send_now: false,
-            turn_id: None,
-            review: None,
+            comments: None,
             store: self.store.clone(),
             broadcaster: self.broadcaster.clone(),
         };
@@ -6217,8 +6196,7 @@ impl SessionRoutes {
                     // D8 — steer a running turn by default; `queue: true` opts out.
                     steer: Some(!body.queue.unwrap_or(false)),
                     send_now: false,
-                    turn_id: None,
-                    review: None,
+                    comments: None,
                     store: self.store.clone(),
                     broadcaster: self.broadcaster.clone(),
                 },
@@ -6351,13 +6329,15 @@ impl SessionRoutes {
         let pre_ctx = self.chat_context(id).await?;
 
         let Some(cmid) = body.client_message_id.clone() else {
-            return self
-                .chat_accept(id, body, pre_ctx)
+            // Its own task: a dropped request must not abandon a half-made send.
+            let (this, sid) = (self.clone(), id.to_string());
+            let result = tokio::spawn(async move { this.chat_accept(&sid, body, pre_ctx).await })
                 .await
-                .map(|result| ChatOutcome {
-                    result,
-                    duplicate: false,
-                });
+                .map_err(|e| ChatRouteError::Internal(format!("chat send task failed: {e}")))??;
+            return Ok(ChatOutcome {
+                result,
+                duplicate: false,
+            });
         };
 
         // Idempotent send: the registry's slot store runs the accept at most once.
@@ -6426,7 +6406,7 @@ impl SessionRoutes {
         }
     }
 
-    /// The accept half of `POST /sessions/:id/chat`: attachments, review hold,
+    /// The accept half of `POST /sessions/:id/chat`: attachments, comments,
     /// enqueue/steer, lifecycle. `pre_ctx` is the already-checked session.
     async fn chat_accept(
         &self,
@@ -6443,10 +6423,10 @@ impl SessionRoutes {
             .resolve_attachments(id, body.attachment_ids.as_deref())
             .await?;
 
-        // Comments that can never be held refuse the send before it wakes a
+        // Comments that can never be sent refuse the send before it wakes a
         // done chat.
-        let review_ids: Vec<String> = body.review_comment_ids.clone().unwrap_or_default();
-        let review_scope = if review_ids.is_empty() {
+        let thread_ids: Vec<String> = body.thread_ids.clone().unwrap_or_default();
+        let scope = if thread_ids.is_empty() {
             None
         } else {
             if pre_session.channel != Some(Channel::Json) {
@@ -6454,24 +6434,7 @@ impl SessionRoutes {
                     "Session '{id}' is not a JSON session"
                 )));
             }
-            Some(match &pre_ctx {
-                SessionContext::Worktree { worktree, .. } => {
-                    vst_types::artifacts::ScopeKey::worktree(worktree.id.clone())
-                }
-                SessionContext::Direct { project, .. } => {
-                    vst_types::artifacts::ScopeKey::project(project.id.clone())
-                }
-                SessionContext::Vibe { .. } => {
-                    return Err(ChatRouteError::BadRequest(
-                        "comments_unsupported_for_vibe".to_string(),
-                    ));
-                }
-                SessionContext::Global { .. } => {
-                    return Err(ChatRouteError::NotFound(format!(
-                        "Session '{id}' not found"
-                    )));
-                }
-            })
+            Some(crate::comment_sends::comment_scope(&pre_ctx, id)?)
         };
 
         if pre_session.lifecycle.state == LifecycleState::Done {
@@ -6480,35 +6443,26 @@ impl SessionRoutes {
                 .map_err(ChatRouteError::from_resume)?;
         }
 
-        // Review comments are held LAST (after every check that can refuse the
-        // send), so a refused send never moves a comment.
-        let mut review: Option<vst_agents::json_agent_session::ReviewTurn> = None;
-        let mut turn_id: Option<String> = None;
-        let mut port: Option<Arc<dyn vst_types::review::ReviewPort>> = None;
-        if let Some(scope) = review_scope {
-            let p = self.json_registry.review_port().ok_or_else(|| {
-                ChatRouteError::Internal("Review comments are unavailable".to_string())
-            })?;
-            let new_turn_id = vst_agents::util::new_uuid_v4();
-            let hold = p
-                .hold_for_turn(vst_types::review::HoldRequest {
-                    hold_id: vst_agents::util::new_uuid_v4(),
+        // Comments are marked `sending` LAST (after every check that can refuse
+        // the send), so a refused send never moves one. The guard cancels the
+        // send unless the turn is queued.
+        let mut comments = None;
+        let mut guard = None;
+        if let Some(scope) = scope {
+            let send_id = vst_agents::util::new_uuid_v4();
+            let (sent, cancel) = self
+                .begin_comments(
+                    &send_id,
                     scope,
-                    session_id: id.to_string(),
-                    turn_id: new_turn_id.clone(),
-                    comment_ids: review_ids,
-                    composer_key: Some(format!("session:{id}")),
-                })
+                    id,
+                    thread_ids,
+                    vst_types::RICH_COMMENT_BLOCK_MAX_BYTES,
+                )
                 .await
-                .map_err(ChatRouteError::Review)?;
-            review = Some(vst_agents::json_agent_session::ReviewTurn {
-                hold_id: hold.hold_id,
-                record: hold.record,
-            });
-            turn_id = Some(new_turn_id);
-            port = Some(p);
+                .map_err(ChatRouteError::Comment)?;
+            comments = Some(sent);
+            guard = Some(cancel);
         }
-        let hold_id = review.as_ref().map(|r| r.hold_id.clone());
         let result = enqueue_chat_turn(
             EnqueueChatTurnOpts {
                 silent: false,
@@ -6519,8 +6473,7 @@ impl SessionRoutes {
                 daemon_port: self.daemon_port,
                 steer: Some(!body.queue.unwrap_or(false)),
                 send_now: body.send_now.unwrap_or(false),
-                turn_id,
-                review,
+                comments,
                 client_message_id: body.client_message_id.clone(),
                 store: self.store.clone(),
                 broadcaster: self.broadcaster.clone(),
@@ -6528,17 +6481,10 @@ impl SessionRoutes {
             &self.json_registry,
         )
         .await;
-        let result = match result {
-            Ok(r) => r,
-            Err(e) => {
-                // The comments already left the panel: put them back.
-                if let (Some(p), Some(h)) = (&port, &hold_id) {
-                    p.restore_hold(h, vst_types::review::RestoreReason::SendFailed)
-                        .await;
-                }
-                return Err(ChatRouteError::from_enqueue(e));
-            }
-        };
+        let result = result.map_err(ChatRouteError::from_enqueue)?;
+        if let Some(guard) = guard {
+            guard.disarm(); // the queued turn owns the send
+        }
 
         // Mark the session working while the turn runs (JSON lifecycle, D11).
         self.persist_working(id).await;
@@ -6654,7 +6600,7 @@ impl SessionRoutes {
             } else {
                 Some(edit.mentions)
             },
-            review: edit.review.map(|r| r.record.summary()),
+            comments: edit.comments,
         })
     }
 
@@ -6702,7 +6648,7 @@ impl SessionRoutes {
             attachments,
             mentions,
             body.edited,
-            body.keep_review.unwrap_or(true),
+            body.keep_comments.unwrap_or(true),
         );
         if !ok {
             return Err(ChatRouteError::NotEditing("not_editing".to_string()));
@@ -7381,10 +7327,8 @@ impl SessionRoutes {
                     // persist after it is a no-op. No-op for plugins without a
                     // `current_cursor()` (Decision 9).
                     agent.seal_native_watermark().await;
-                    // Queued review turns put their comments back (`channel_changed`).
-                    agent
-                        .release_with(vst_types::review::RestoreReason::ChannelChanged)
-                        .await;
+                    // Queued turns with comments cancel their sends.
+                    agent.release().await;
                 }
                 session.tmux_name = tty_tmux_name.clone();
                 session.channel = Some(new_channel);
@@ -7604,6 +7548,13 @@ impl SessionRoutes {
             }
             other => ChannelError::Internal(mutate_err_str(other)),
         })?;
+        // Unsent comments are no longer attached to a Terminal session. Only now
+        // that the row says Terminal, so no new draft is attached to it again.
+        if from_json {
+            if let Ok(sends) = self.comment_sends() {
+                sends.session_detached(id).await;
+            }
+        }
         let wrote = wrote.load(AtomicOrdering::SeqCst);
         if from_json && !wrote {
             // Done landed after the spawn was checked.
@@ -7926,7 +7877,7 @@ impl SessionRoutes {
                 "Scheduling isn't available for plain terminal sessions".to_string(),
             ));
         }
-        let with_review = !body.review_comment_ids.is_empty();
+        let with_comments = !body.thread_ids.is_empty();
         let (channel_col, message) =
             match session_channel(pre_session.channel, Some(pre_session.use_tmux)) {
                 Channel::Json => {
@@ -7938,7 +7889,7 @@ impl SessionRoutes {
                     }
                     if body.message.trim().is_empty()
                         && body.attachment_ids.is_empty()
-                        && !with_review
+                        && !with_comments
                     {
                         return Err(ChatRouteError::BadRequest(
                             "A scheduled message needs text or an attachment".to_string(),
@@ -7952,7 +7903,7 @@ impl SessionRoutes {
                         pre_session,
                         &body.message,
                         !body.attachment_ids.is_empty(),
-                        with_review,
+                        with_comments,
                     )?,
                 ),
                 Channel::Pty => {
@@ -7995,60 +7946,42 @@ impl SessionRoutes {
             )
         };
 
+        // A row with comments is its send's id; the comments are `sending`
+        // before the row exists (a failed insert cancels through the guard).
         let msg_id = uuid::Uuid::new_v4().to_string();
-        if with_review {
-            // The comments leave the panel in the same transaction that inserts
-            // the row (nothing moves when the limit refuses).
-            let scope = match &pre_ctx {
-                SessionContext::Worktree { worktree, .. } => {
-                    vst_types::artifacts::ScopeKey::worktree(worktree.id.clone())
-                }
-                SessionContext::Direct { project, .. } => {
-                    vst_types::artifacts::ScopeKey::project(project.id.clone())
-                }
-                SessionContext::Vibe { .. } => {
-                    return Err(ChatRouteError::BadRequest(
-                        "comments_unsupported_for_vibe".to_string(),
-                    ));
-                }
-                SessionContext::Global { .. } => {
-                    return Err(ChatRouteError::NotFound(format!(
-                        "Session '{id}' not found"
-                    )));
-                }
-            };
-            let port = self.json_registry.review_port().ok_or_else(|| {
-                ChatRouteError::Internal("Review comments are unavailable".to_string())
-            })?;
-            port.take_for_schedule(vst_types::review::ScheduleTake {
-                scope,
-                comment_ids: body.review_comment_ids.clone(),
-                composer_key: Some(format!("session:{id}")),
-                row_id: msg_id.clone(),
-                session_id: id.to_string(),
-                message: message.clone(),
-                fire_at: fire_at.clone(),
-                now: now_str.clone(),
-                channel: channel_col.to_string(),
-                attachments: attachments_json.clone(),
-            })
-            .await
-            .map_err(ChatRouteError::Review)?;
-        } else {
-            self.store
-                .insert_scheduled_message(
-                    &msg_id,
-                    id,
+        let mut guard = None;
+        if with_comments {
+            let scope = crate::comment_sends::comment_scope(&pre_ctx, id)?;
+            let max_bytes = if channel_col == "json" {
+                vst_types::RICH_COMMENT_BLOCK_MAX_BYTES
+            } else {
+                vst_types::comment_format::block_budget(
+                    vst_types::terminal_delivery::TERMINAL_SEND_MAX_BYTES,
                     &message,
-                    attachments_json.as_deref(),
-                    &fire_at,
-                    &now_str,
-                    Some(channel_col),
-                    None,
-                    Some("schedule"),
                 )
+            };
+            let (_, cancel) = self
+                .begin_comments(&msg_id, scope, id, body.thread_ids.clone(), max_bytes)
                 .await
-                .map_err(|e| ChatRouteError::Internal(format!("store error: {e}")))?;
+                .map_err(ChatRouteError::Comment)?;
+            guard = Some(cancel);
+        }
+        self.store
+            .insert_scheduled_message(
+                &msg_id,
+                id,
+                &message,
+                attachments_json.as_deref(),
+                &fire_at,
+                &now_str,
+                Some(channel_col),
+                with_comments,
+                Some("schedule"),
+            )
+            .await
+            .map_err(|e| ChatRouteError::Internal(format!("store error: {e}")))?;
+        if let Some(guard) = guard {
+            guard.disarm(); // the row owns the send
         }
 
         self.broadcast_scheduled_meta(id).await;
@@ -8078,12 +8011,6 @@ impl SessionRoutes {
         // The delivery owner's own definition (channel OR delivery phase): a row
         // made under Rich Chat can be waiting under a Terminal job.
         let is_tmux_row = row.as_ref().is_some_and(vst_review::is_delivery_row);
-        // A Rich Chat row's comment snapshot goes back to the panel once the
-        // cancel actually deleted it (tmux rows: the delivery observer restores).
-        let held = row
-            .as_ref()
-            .filter(|_| !is_tmux_row)
-            .and_then(vst_review::held_snapshot);
         let outcome = if is_tmux_row {
             self.terminal_delivery
                 .cancel_row(session_id, msg_id)
@@ -8108,44 +8035,14 @@ impl SessionRoutes {
                 )));
             }
         }
-        if let Some((record, scope)) = held {
-            self.restore_schedule_snapshot(
-                record,
-                scope,
-                vst_types::review::RestoreReason::ScheduleCancelled,
-            )
-            .await;
+        if row.is_some_and(|r| r.with_comments) {
+            self.cancel_comments(msg_id).await;
         }
         // The delivery owner already announced a tmux row's removal.
         if !is_tmux_row {
             self.broadcast_scheduled_meta(session_id).await;
         }
         Ok(())
-    }
-
-    /// Before a session's scheduled rows are purged: the Rich Chat rows that still
-    /// hold comments put them back (`session_removed`). Terminal rows are restored
-    /// by the delivery observer (`Gone`).
-    ///
-    /// `false` when a snapshot could not be restored: the caller keeps the rows
-    /// (the boot sweep restores them once the store answers again).
-    async fn restore_review_snapshots(&self, session_id: &str) -> bool {
-        match self.json_registry.review_port() {
-            Some(port) => port.restore_for_session(session_id).await,
-            None => true,
-        }
-    }
-
-    /// Put a scheduled row's snapshot back in the panel (the row is already gone).
-    async fn restore_schedule_snapshot(
-        &self,
-        record: vst_types::review::ReviewRecord,
-        scope: vst_types::artifacts::ScopeKey,
-        reason: vst_types::review::RestoreReason,
-    ) {
-        if let Some(port) = self.json_registry.review_port() {
-            port.restore_snapshot(None, record, scope, reason).await;
-        }
     }
 
     /// `GET /sessions/:id/schedule` — the session's whole scheduled-send state
@@ -8273,27 +8170,20 @@ impl SessionRoutes {
         session_id: &str,
         msg_id: &str,
     ) -> Result<(), ChatRouteError> {
-        // A failed row whose comments went back to the panel re-holds the ones
-        // still there (Retry never sends comments the user has since changed).
+        // A failed row keeps its comments. One whose send no longer holds any
+        // must never go out as bare text.
         let row = self
             .store
             .get_scheduled_message(msg_id)
             .await
             .map_err(|e| ChatRouteError::Internal(format!("store error: {e}")))?
             .filter(|r| r.session_id == session_id && r.status == "failed");
-        let restored_payload = row
-            .as_ref()
-            .and_then(|r| {
-                vst_types::review::ScheduledReviewPayload::parse(r.comments_snapshot.as_deref()?)
-            })
-            .filter(|p| p.state == vst_types::review::PayloadState::Restored);
-        let mut reheld = 0;
-        if restored_payload.is_some() {
-            if let Some(port) = self.json_registry.review_port() {
-                reheld = port
-                    .rehold_schedule(msg_id)
-                    .await
-                    .map_err(ChatRouteError::Review)?;
+        if row.is_some_and(|r| r.with_comments) {
+            let sends = self.comment_sends().map_err(ChatRouteError::Comment)?;
+            if sends.comments_of_send(msg_id).await.is_none() {
+                return Err(ChatRouteError::Comment(vst_types::CommentError::Changed {
+                    remaining: 0,
+                }));
             }
         }
         let retried = self
@@ -8302,21 +8192,6 @@ impl SessionRoutes {
             .await
             .map_err(|e| ChatRouteError::Internal(format!("store error: {e}")))?;
         if !retried {
-            if let (true, Some(p)) = (reheld > 0, restored_payload) {
-                // Lost a race with a dismissal: the comments go back to the panel.
-                self.restore_schedule_snapshot(
-                    vst_types::review::ReviewRecord {
-                        name: p.name.clone(),
-                        comments: p.comments.clone(),
-                    },
-                    vst_types::artifacts::ScopeKey {
-                        scope_kind: p.scope_kind,
-                        scope_id: p.scope_id.clone(),
-                    },
-                    vst_types::review::RestoreReason::ScheduleCancelled,
-                )
-                .await;
-            }
             return Err(ChatRouteError::TurnNotFound(format!(
                 "Scheduled message '{msg_id}' not found or not failed"
             )));
@@ -8332,14 +8207,6 @@ impl SessionRoutes {
         session_id: &str,
         msg_id: &str,
     ) -> Result<(), ChatRouteError> {
-        let held = self
-            .store
-            .get_scheduled_message(msg_id)
-            .await
-            .map_err(|e| ChatRouteError::Internal(format!("store error: {e}")))?
-            .filter(|r| r.session_id == session_id && !vst_review::is_delivery_row(r))
-            .as_ref()
-            .and_then(vst_review::held_snapshot);
         let dismissed = self
             .store
             .dismiss_failed_scheduled_message(msg_id, session_id)
@@ -8350,14 +8217,8 @@ impl SessionRoutes {
                 "Scheduled message '{msg_id}' not found or not failed"
             )));
         }
-        if let Some((record, scope)) = held {
-            self.restore_schedule_snapshot(
-                record,
-                scope,
-                vst_types::review::RestoreReason::ScheduleCancelled,
-            )
-            .await;
-        }
+        // Harmless for a row without comments.
+        self.cancel_comments(msg_id).await;
         self.broadcast_scheduled_meta(session_id).await;
         Ok(())
     }
@@ -9548,21 +9409,14 @@ pub enum StartError {
     /// Starting with review comments would leave the comments' scope (409
     /// `scope_changed`).
     ScopeChanged(String),
-    /// A review refusal (409 `comments_changed`, 413 `review_too_large`, 403
-    /// `not_attached`, ...).
-    Review(vst_types::review::ReviewError),
+    /// A comment refusal (409 `comments_changed`, 413 `comments_too_large`,
+    /// 403 `not_attached`, ...).
+    Comment(vst_types::CommentError),
     /// A typed account refusal (see `AccountProblem`).
     Account(crate::account_sessions::AccountProblem),
     /// 409 `PERMISSION_ASK_UNSUPPORTED`.
     AskUnsupported(String),
     Internal(String),
-}
-
-/// Review comments held for a started draft's first turn.
-pub(crate) struct StartReview {
-    pub(crate) turn_id: String,
-    pub(crate) hold: vst_agents::json_agent_session::ReviewTurn,
-    pub(crate) json: bool,
 }
 
 /// Error for the pin/rename/reorder/delink handlers.
@@ -9685,9 +9539,9 @@ pub enum ResetError {
     BadRequest(String),
     /// 400 — the requested `channel: "json"` needs a CLI that can't run Rich Chat.
     JsonUnsupported(String),
-    /// 413 — the carried review comments do not fit a Terminal agent's launch
-    /// prompt; nothing changed.
-    Review(vst_types::review::ReviewError),
+    /// 413 — the carried comments do not fit a Terminal agent's launch prompt;
+    /// nothing changed.
+    Comment(vst_types::CommentError),
     /// A typed account refusal (404/409/400, see `AccountProblem`).
     Account(crate::account_sessions::AccountProblem),
     /// 400 — an explicit switch to the account the session already runs under.
@@ -9733,7 +9587,7 @@ fn terminal_schedule_message(
     session: &SessionRecord,
     raw: &str,
     has_attachments: bool,
-    with_review: bool,
+    with_comments: bool,
 ) -> Result<String, ChatRouteError> {
     match session.lifecycle.state {
         LifecycleState::Done => {
@@ -9760,7 +9614,7 @@ fn terminal_schedule_message(
                 "Scheduling isn't supported for this agent yet".to_string(),
             )
         })?;
-    vst_review::validate_terminal_schedule(caps, raw, has_attachments, with_review).map_err(|e| {
+    vst_review::validate_terminal_schedule(caps, raw, has_attachments, with_comments).map_err(|e| {
         match e {
             vst_review::TerminalTextError::Unsupported(m) => {
                 ChatRouteError::TerminalDeliveryUnsupported(m)
@@ -9831,9 +9685,9 @@ pub enum ChatRouteError {
     TerminalDeliveryUnsupported(String),
     /// 409 — cancel of a scheduled message whose paste is already in flight.
     AlreadyDelivering(String),
-    /// Review-comments refusal: 409 `comments_changed {remaining}`, 413
-    /// `review_too_large {limit, unit}`, 403 `not_attached`, 404 `not_found`.
-    Review(vst_types::review::ReviewError),
+    /// Comment refusal: 409 `comments_changed {remaining}`, 413
+    /// `comments_too_large {limit, unit}`, 403 `not_attached`, 404 `not_found`.
+    Comment(vst_types::CommentError),
     /// 409 `SESSION_BUSY` — pending approval request.
     SessionBusy(String),
     /// 409 `AWAITING_APPROVAL` — Terminal Ask agent showing an approval prompt.
@@ -9927,7 +9781,7 @@ impl ChatRouteError {
             ChatRouteError::NotSchedulable(_) => "NOT_SCHEDULABLE",
             ChatRouteError::TerminalDeliveryUnsupported(_) => "TERMINAL_DELIVERY_UNSUPPORTED",
             ChatRouteError::AlreadyDelivering(_) => "ALREADY_DELIVERING",
-            ChatRouteError::Review(e) => crate::review_http::review_error_parts(e).code,
+            ChatRouteError::Comment(e) => crate::comment_http::comment_error_parts(e).code,
             ChatRouteError::SessionBusy(_) => "SESSION_BUSY",
             ChatRouteError::AwaitingApproval(_) => "AWAITING_APPROVAL",
             ChatRouteError::PermissionAgentCaller(_) => "PERMISSION_AGENT_CALLER",

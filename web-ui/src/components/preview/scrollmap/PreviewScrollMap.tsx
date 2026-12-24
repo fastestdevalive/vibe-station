@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, type RefObject } from "react";
 import type { GutterMarkKind, CodeViewHandle } from "@/components/preview/CodeView";
 import type { DiffHunk } from "@/preview/diffParser";
-import { useCodeComments } from "@/components/comments/useCodeComments";
-import { commentSpan } from "@/components/comments/rowIndex";
+import { useCodeComments } from "@/components/comments/text/useCodeComments";
+import { commentSpan } from "@/components/comments/text/rowIndex";
 import { ScrollMap } from "./ScrollMap";
 import type { EffectiveScrollMap } from "./effectiveScrollMapMode";
 import { scrollToLine } from "./codeLines";

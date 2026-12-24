@@ -1,6 +1,6 @@
 /**
  * Display-only counterpart of `sanitize_review_text` / `is_invisible` in
- * `rust/vst-types/src/review_format.rs`. Stored comment text and quotes keep
+ * `rust/vst-types/src/comment_format.rs`. Stored comment text and quotes keep
  * bidi and zero-width characters (a quote must still match the file); anywhere
  * the web UI shows them they appear as `<U+202E>` so they cannot hide text.
  */
@@ -30,7 +30,7 @@ function marker(ch: string): string {
  * Emoji sequences keep their U+FE0E/U+FE0F presentation selector (directly after a pictographic base) and
  * their U+200D joiner (between two pictographic characters). A lone selector/ZWJ, one after text or after
  * another invisible, VS1-14, tags and bidi controls are still shown. Mirrors `is_invisible_in_context` in
- * `review_format.rs` (which approximates Extended_Pictographic with a range table).
+ * `comment_format.rs` (which approximates Extended_Pictographic with a range table).
  */
 export function showInvisibles(s: string): string {
   const chars = Array.from(s.replace(CONTROLS, ""));

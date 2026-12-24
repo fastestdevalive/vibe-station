@@ -871,8 +871,10 @@ export interface NormalizedEvent {
   turnId?: string;
   attachments?: Attachment[];
   mentions?: Mention[];
-  /** `user` only — the review comments this turn carried (snapshot; absent on cancelled rows). */
+  /** `user` only, old transcript rows — read-only `review` record; new turns carry `comments`. */
   review?: ReviewRecord;
+  /** `user` only: the comment threads' messages this turn carried (`SentComments`, docs/COMMENTS.md). */
+  comments?: SentComments;
   /** user only: the sender's `clientMessageId` for this turn (echo); absent when none was sent. */
   clientMessageId?: string;
   /** Marks a superseding `user` event from editing a queued turn (last wins). */
@@ -1051,7 +1053,8 @@ export interface ChatBody {
   attachmentIds?: string[];
   queue?: boolean;
   mentions?: Mention[];
-  reviewCommentIds?: string[];
+  /** Thread ids whose drafts go with this turn. */
+  threadIds?: string[];
   clientMessageId?: string;
   /** "Enter is send now": steer when eligible, otherwise interrupt the active
    *  turn and run this turn immediately (mirrors `ChatBody::send_now`). */
@@ -1091,8 +1094,8 @@ export interface BeginEditResponse {
   /** Original queue index (informational). */
   queueIndex: number;
   mentions?: Mention[];
-  /** Summary of the review comments the queued turn carries. */
-  review?: ReviewSummary;
+  /** The comments the queued turn carries. */
+  comments?: SentComments;
 }
 
 /** Response from POST /sessions/:id/attachments (201). */
@@ -1197,7 +1200,7 @@ export interface SessionMeta {
    *  source of truth while the turn hasn't run yet (its transcript event doesn't
    *  exist until it does). Optional only because mock.ts / an older daemon may
    *  omit it — a real daemon always sends it. */
-  queuedTurns?: Array<{ turnId: string; message: string; attachments?: Attachment[]; mentions?: Mention[]; review?: ReviewSummary; clientMessageId?: string }>;
+  queuedTurns?: Array<{ turnId: string; message: string; attachments?: Attachment[]; mentions?: Mention[]; comments?: SentComments; clientMessageId?: string }>;
   usage?: UsageInfo;
   /** Absolute working directory for the session (worktree or project root). */
   cwd?: string;
@@ -1269,7 +1272,7 @@ export interface ScheduledFailedMessage {
   failureKind?: ScheduledFailureKind;
   channel?: ScheduledChannel;
   origin?: ScheduledOrigin;
-  /** Review comments the row carried; restored to the panel when it failed. */
+  /** Comments the row still holds (a failed row keeps them for Retry). */
   commentCount?: number;
 }
 
@@ -2411,12 +2414,12 @@ export type WSEvent =
       reason: ArtifactRemoveReason;
     }
   | {
-      /** Review comments of a scope changed (coalesced ~250 ms per scope); refetch on `ws:open` / `ws:resync`. */
-      type: "comments:changed";
+      /** Comment threads of a scope changed: whole threads (coalesced ~250 ms); refetch on `ws:resync`. */
+      type: "comment-threads:changed";
       scopeKind: ArtifactScopeKind;
       scopeId: string;
-      upserted: ReviewComment[];
-      deleted: Array<{ id: string; reason: DeletedReason }>;
+      upserted: CommentThread[];
+      deleted: string[];
     }
   | {
       /** A Terminal comment delivery changed state (global, not subscription-gated). */
@@ -2511,6 +2514,8 @@ export interface ArtifactRow {
   addedVia: ArtifactAddedVia;
   createdAt: string;
   lastWrittenAt: string;
+  /** The session that first wrote it; absent when no agent did. */
+  createdBy?: string;
 }
 
 /** A row as carried by `artifact:upserted`: `created` is true when new to the list. */
@@ -2574,27 +2579,15 @@ export interface ArtifactContentError {
   detail?: string;
 }
 
-// ── Review comments (mirrors rust/vst-types/src/review.rs + rest/review.rs) ──
+// ── Review comments (mirrors rust/vst-types/src/comment_threads.rs + rest/comment_threads.rs) ──
 
-export type CommentSurface = "diff" | "file" | "markdown" | "html-source";
+export type ReviewSurface = "diff" | "file" | "markdown" | "html-source";
 export type CommentPathKind = "repo" | "artifact";
 /** Commit scope is not allowed (R41); distinct from the diff view's `DiffScope`. */
 export type CommentDiffScope = "local" | "branch";
 export type CommentSide = "old" | "new";
 export type CommentAnchorState = "anchored" | "outdated" | "file_missing" | "cant_check";
 export type CommentAnchorReason = "file_too_large" | "watch_limit";
-export type CommentRestoreReason =
-  | "turn_cancelled"
-  | "send_failed"
-  | "timed_out"
-  | "agent_exited"
-  | "restart"
-  | "session_removed"
-  | "channel_changed"
-  | "schedule_cancelled"
-  | "schedule_failed"
-  | "send_cancelled";
-export type DeletedReason = "deleted" | "sent" | "scheduled";
 export type TerminalDeliveryState =
   | "waiting"
   | "pasting"
@@ -2609,54 +2602,13 @@ export interface LineSpan {
   end: number;
 }
 
-/** One review comment as the daemon serves it. */
-export interface ReviewComment {
-  id: string;
-  scopeKind: ArtifactScopeKind;
-  scopeId: string;
-  /** Highest pin among the scope's existing comments + 1 (1 when none; restarts after a send). */
-  pin: number;
-  /** Repo-relative, or absolute for an artifact. */
-  path: string;
-  pathKind: CommentPathKind;
-  surface: CommentSurface;
-  diffScope?: CommentDiffScope;
-  baseSha?: string;
-  side?: CommentSide;
-  lineStart?: number;
-  lineEnd?: number;
-  oldStart?: number;
-  oldEnd?: number;
-  newStart?: number;
-  newEnd?: number;
-  quote: string;
-  prefix: string;
-  suffix: string;
-  occurrence: number;
-  text: string;
-  anchor: CommentAnchorState;
-  anchorReason?: CommentAnchorReason;
-  /** Re-anchored span when it differs from the stored one. */
-  current?: LineSpan;
-  /** The path before a followed move. */
-  movedFrom?: string;
-  /** `session:<id>` of the composer the comment is attached to. */
-  attachedTo?: string;
-  restoredReason?: CommentRestoreReason;
-  /** Size of this comment's rendered block (limit pre-check). */
-  blockBytes: number;
-  version: number;
-  createdAt: string;
-  updatedAt: string;
-}
-
-/** A sent / scheduled comment (rendering + restore unit). */
+/** One comment of an old `review` transcript row (read-only). */
 export interface ReviewCommentSnapshot {
   id: string;
   pin: number;
   path: string;
   pathKind: CommentPathKind;
-  surface: CommentSurface;
+  surface: ReviewSurface;
   diffScope?: CommentDiffScope;
   side?: CommentSide;
   lines?: LineSpan;
@@ -2685,12 +2637,6 @@ export interface ReviewRecord {
   comments: ReviewCommentSnapshot[];
 }
 
-/** What a queued turn's card shows. */
-export interface ReviewSummary {
-  count: number;
-  files: number;
-}
-
 /** A Terminal comment send in flight or just finished. */
 export interface TerminalDelivery {
   id: string;
@@ -2698,7 +2644,7 @@ export interface TerminalDelivery {
   scopeId: string;
   sessionId: string;
   state: TerminalDeliveryState;
-  commentIds: string[];
+  threadIds: string[];
   commentCount: number;
   bytes: number;
   message?: string;
@@ -2707,110 +2653,17 @@ export interface TerminalDelivery {
   updatedAt: string;
 }
 
-/** `POST /worktrees/:id/comments` (and the `/projects/:id` twin). */
-export interface CreateCommentRequest {
-  id: string;
-  path: string;
-  pathKind: CommentPathKind;
-  surface: CommentSurface;
-  diffScope?: CommentDiffScope;
-  baseSha?: string;
-  side?: CommentSide;
-  lineStart?: number;
-  lineEnd?: number;
-  oldStart?: number;
-  oldEnd?: number;
-  newStart?: number;
-  newEnd?: number;
-  quote: string;
-  prefix: string;
-  suffix: string;
-  occurrence: number;
-  text: string;
-  /** Re-create a comment deleted elsewhere under its old pin when that pin is free. */
-  restorePin?: number;
-}
-
-/** `PATCH /comments/:id` (last writer wins; `version` is informational). */
-export interface PatchCommentRequest {
-  text: string;
-  version?: number;
-}
-
-/** Body of a create (201 / 200 when the id exists), `GET /comments/:id` and a patch. */
-export interface CommentResponse {
-  comment: ReviewComment;
-}
-
-/** `GET /worktrees/:id/comments?path=&delivery=unsent`. */
-export interface CommentListResponse {
-  comments: ReviewComment[];
-  nextPin: number;
-  /** In-flight immediate Terminal deliveries of the scope. */
-  terminalDeliveries: TerminalDelivery[];
-}
-
-/** `POST /worktrees/:id/comments/attach`. */
-export interface AttachCommentsRequest {
-  /** `session:<id>`. */
-  composerKey: string;
-  /** Omitted = every comment in the scope. */
-  commentIds?: string[];
-  /** Refresh the lease only; never attaches anything new. */
-  refreshOnly?: boolean;
-}
-
-export interface AttachCommentsResponse {
-  attached: string[];
-}
-
-/** `POST /worktrees/:id/comments/detach`. */
-export interface DetachCommentsRequest {
-  composerKey?: string;
-  commentIds?: string[];
-}
-
-export interface DetachCommentsResponse {
-  detached: string[];
-}
-
-/** `POST /worktrees/:id/comments/render` (Copy as text; never size-limited). */
-export interface RenderCommentsRequest {
-  commentIds?: string[];
-  message?: string;
-}
-
-export interface RenderCommentsResponse {
-  text: string;
-  bytes: number;
-  count: number;
-}
-
-/** `POST /worktrees/:id/comments/dismiss-restored`. */
-export interface DismissRestoredResponse {
-  cleared: number;
-}
-
 /** `POST /worktrees/:id/terminal-deliveries` (and the `/projects/:id` twin). */
 export interface CreateTerminalDeliveryRequest {
   /** Client UUID; becomes the immediate row's id. */
   terminalDeliveryId: string;
   sessionId: string;
-  commentIds: string[];
+  threadIds: string[];
   message?: string;
-  /** `session:<id>` the comments are attached to, when sent from an attached composer. */
-  composerKey?: string;
 }
 
 export interface CreateTerminalDeliveryResponse {
   delivery: TerminalDelivery;
-}
-
-/** `POST /sessions/:id/chat/turns/:turnId/restore-review`. */
-export interface RestoreReviewResponse {
-  restored: number;
-  /** Pins already back in the panel. */
-  skipped: number;
 }
 
 /** `GET /sessions/:id/terminal-readiness` (a bounded pane probe, nothing is pasted). */
@@ -2822,25 +2675,246 @@ export interface TerminalReadinessResponse {
 /** Machine-readable `error` codes of the comment routes. */
 export type CommentErrorCode =
   | "not_found"
-  | "invalid_anchor"
-  | "invalid_composer"
   | "invalid_path"
-  | "invalid_delivery"
   | "cap_reached"
   | "text_too_long"
   | "quote_too_long"
-  | "scope_mismatch"
   | "id_taken"
   | "comments_changed"
-  | "review_too_large"
+  | "scope_changed"
   | "not_attached"
   | "delivery_in_flight"
   | "delivery_pasting"
-  | "scope_changed"
-  | "turn_not_restorable"
   | "TERMINAL_DELIVERY_UNSUPPORTED"
-  | "duplicate"
-  | "internal";
+  | "internal"
+  // comment threads
+  | "invalid_target"
+  | "unknown_picture"
+  | "sending"
+  | "empty_text"
+  | "thread_full"
+  | "agent_only"
+  | "user_only"
+  | "wrong_scope"
+  | "not_sent"
+  | "has_draft"
+  | "cannot_attach"
+  | "invalid_picture"
+  | "picture_too_large"
+  | "no_such_turn"
+  | "no_comments"
+  | "unavailable"
+  | "comments_too_large"
+  | "comments_unsupported_for_vibe";
+
+// ── Comment threads (mirrors rust/vst-types/src/comment_threads.rs + rest/comment_threads.rs) ──
+
+export type TargetKind = "text" | "page" | "video" | "device";
+/** `html` = picked on rendered HTML. */
+export type TextSurface = "diff" | "file" | "markdown" | "html-source" | "html";
+
+export interface TextDiff {
+  scope: CommentDiffScope;
+  side: CommentSide;
+  baseSha?: string;
+  old?: LineSpan;
+  new?: LineSpan;
+}
+
+export interface TextTarget {
+  kind: "text";
+  surface: TextSurface;
+  path: string;
+  pathKind: CommentPathKind;
+  lines?: LineSpan;
+  diff?: TextDiff;
+  quote: string;
+  prefix: string;
+  suffix: string;
+  occurrence: number;
+}
+
+/** 0-1 of the upright picture; no `w`/`h` = a point. */
+export interface TargetRegion {
+  x: number;
+  y: number;
+  w?: number;
+  h?: number;
+}
+
+export interface TargetElement {
+  name: string;
+  role?: string;
+  selector?: string;
+  id?: string;
+  file?: string;
+  line?: number;
+  snippet?: string;
+}
+
+export interface RegionTarget {
+  kind: "page" | "video" | "device";
+  key: string;
+  /** Set when `key` is a file, for any target kind. */
+  pathKind?: CommentPathKind;
+  /** Absent = all of it. */
+  region?: TargetRegion;
+  /** Picture pixels. */
+  size?: { w: number; h: number };
+  timeMs?: number;
+  /** Text selected on a page. */
+  quote?: string;
+  element?: TargetElement;
+  /** File-backed only; set by the daemon on create. */
+  sourceTag?: string;
+}
+
+/** A target from a newer daemon: listed, never sent. */
+export interface UnknownTarget {
+  kind: "unknown";
+}
+
+export type CommentTarget = TextTarget | RegionTarget | UnknownTarget;
+
+export interface Anchor {
+  state: CommentAnchorState;
+  reason?: string;
+  lines?: LineSpan;
+  movedFrom?: string;
+}
+
+export type CommentMessageState = "draft" | "sending" | "sent";
+
+export interface CommentMessage {
+  id: string;
+  /** `"user"` or the agent's session id. */
+  author: string;
+  text: string;
+  state: CommentMessageState;
+  resolves?: boolean;
+  attachedTo?: string;
+  sendId?: string;
+  sentTo?: string;
+  turnId?: string;
+  sentAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CommentThread {
+  id: string;
+  scopeKind: ArtifactScopeKind;
+  scopeId: string;
+  number: number;
+  key: string;
+  target: CommentTarget;
+  anchor?: Anchor;
+  pictureId?: string;
+  resolvedAt?: string;
+  /** `"user"` or a session id. */
+  resolvedBy?: string;
+  /** By `sentAt`, unsent last. */
+  messages: CommentMessage[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** What a turn keeps in the transcript (field `comments`). */
+export interface SentComments {
+  sendId: string;
+  scopeName: string;
+  items: SentComment[];
+}
+
+export interface SentComment {
+  threadId: string;
+  messageId: string;
+  number: number;
+  key: string;
+  target: CommentTarget;
+  text: string;
+  anchor?: Anchor;
+  pictureId?: string;
+  /** Start of the thread's first message, on a reply. */
+  replyTo?: string;
+}
+
+export type ThreadStatusFilter = "open" | "all";
+
+export interface CommentThreadListResponse {
+  threads: CommentThread[];
+  nextNumber: number;
+  resolvedCount: number;
+  attachedTo: string | null;
+  terminalDeliveries: TerminalDelivery[];
+}
+
+export interface CreateCommentThreadRequest {
+  /** Client-made; creation is idempotent by it. */
+  id: string;
+  target: CommentTarget;
+  text: string;
+  pictureId?: string;
+  /** Session that opened the page or device (agent pick). */
+  openedBy?: string;
+  /** Default true. */
+  attach?: boolean;
+  /** Ask for this number back when it is free. */
+  number?: number;
+}
+
+export interface CommentThreadResponse {
+  thread: CommentThread;
+}
+
+export interface PutCommentDraftRequest {
+  text: string;
+}
+
+export interface DeleteCommentDraftResponse {
+  threadDeleted: boolean;
+}
+
+/** Agent only (`x-vst-session`). */
+export interface CommentReplyRequest {
+  text: string;
+}
+
+export interface ResolveCommentThreadRequest {
+  note?: string;
+}
+
+export interface AttachCommentThreadsRequest {
+  /** `null` detaches. */
+  sessionId: string | null;
+}
+
+export interface AttachCommentThreadsResponse {
+  attachedTo: string | null;
+  threadIds: string[];
+}
+
+export interface RenderCommentThreadsRequest {
+  threadIds?: string[];
+  message?: string;
+}
+
+export interface RenderCommentThreadsResponse {
+  text: string;
+  bytes: number;
+  count: number;
+}
+
+export interface CommentPictureResponse {
+  pictureId: string;
+  width: number;
+  height: number;
+}
+
+export interface RestoreCommentsResponse {
+  restored: number;
+  skipped: number;
+}
 
 export interface AuthSession {
   tokenId: string;

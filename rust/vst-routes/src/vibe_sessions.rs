@@ -363,8 +363,7 @@ impl SessionRoutes {
             tokio::spawn(async move {
                 start_json_create_turn(
                     StartJsonCreateTurnOpts {
-                        review: None,
-                        turn_id: None,
+                        comments: None,
                         silent: false,
                         session_id: session.id.clone(),
                         prompt,

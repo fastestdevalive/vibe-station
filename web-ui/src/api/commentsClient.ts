@@ -1,24 +1,22 @@
-import { parseErrorBody, ReviewApiError } from "./errors";
+import { ApiError, parseErrorBody, ReviewApiError } from "./errors";
 import type {
   ArtifactScopeKind,
-  AttachCommentsRequest,
-  AttachCommentsResponse,
+  AttachCommentThreadsResponse,
   CommentErrorCode,
-  CommentListResponse,
-  CommentResponse,
-  CreateCommentRequest,
+  CommentPictureResponse,
+  CommentThread,
+  CommentThreadListResponse,
+  CommentThreadResponse,
+  CreateCommentThreadRequest,
   CreateTerminalDeliveryRequest,
   CreateTerminalDeliveryResponse,
-  DetachCommentsRequest,
-  DetachCommentsResponse,
-  DismissRestoredResponse,
-  PatchCommentRequest,
-  RenderCommentsRequest,
-  RenderCommentsResponse,
-  RestoreReviewResponse,
-  ReviewComment,
+  DeleteCommentDraftResponse,
+  RenderCommentThreadsRequest,
+  RenderCommentThreadsResponse,
+  RestoreCommentsResponse,
   TerminalReadiness,
   TerminalReadinessResponse,
+  ThreadStatusFilter,
 } from "./types";
 
 interface Deps {
@@ -37,6 +35,11 @@ export async function reviewFailure(res: Response): Promise<never> {
   if (typeof j.remaining === "number") info.remaining = j.remaining;
   if (typeof j.limit === "number") info.limit = j.limit;
   if (j.unit === "comments" || j.unit === "bytes") info.unit = j.unit;
+  // Account / permission refusals on these routes are `{ error: <message>, code, accountId? }` instead.
+  if (typeof j.code === "string" && typeof j.error === "string") {
+    const accountId = typeof j.accountId === "string" ? j.accountId : undefined;
+    throw new ApiError(j.error, res.status, j.code, accountId);
+  }
   throw new ReviewApiError(message, res.status, code as CommentErrorCode | undefined, info);
 }
 
@@ -47,87 +50,107 @@ export async function parseReviewJson<T>(res: Response): Promise<T> {
 }
 
 /**
- * Review-comment REST methods. Kept out of `client.ts` (over the size guideline); spread into the client
+ * Comment REST methods. Kept out of `client.ts` (over the size guideline); spread into the client
  * object, mirrored by `mockComments.ts`. Every failure is a `ReviewApiError` with the daemon's error code.
  */
 export function createCommentsClient({ baseUrl, apiFetch }: Deps) {
   const post = (url: string, body: unknown) =>
     apiFetch(url, { method: "POST", headers: JSON_HEADERS, body: JSON.stringify(body) });
+  const scopeUrl = (kind: ArtifactScopeKind, id: string) => `${baseUrl()}/${seg(kind)}/${enc(id)}`;
+  const threadUrl = (id: string) => `${baseUrl()}/comment-threads/${enc(id)}`;
+  const threadOf = async (res: Response) => (await parseReviewJson<CommentThreadResponse>(res)).thread;
 
   return {
-    async listComments(
+    // ── Comment threads ──
+
+    async listCommentThreads(
       scopeId: string,
       scopeKind: ArtifactScopeKind = "worktree",
-      opts: { path?: string; delivery?: "unsent" | "all" } = {},
-    ): Promise<CommentListResponse> {
+      opts: { status?: ThreadStatusFilter; key?: string } = {},
+    ): Promise<CommentThreadListResponse> {
       const q = new URLSearchParams();
-      if (opts.path) q.set("path", opts.path);
-      if (opts.delivery) q.set("delivery", opts.delivery);
+      if (opts.status) q.set("status", opts.status);
+      if (opts.key) q.set("key", opts.key);
       const qs = q.toString();
-      const res = await apiFetch(`${baseUrl()}/${seg(scopeKind)}/${enc(scopeId)}/comments${qs ? `?${qs}` : ""}`);
-      return parseReviewJson<CommentListResponse>(res);
+      const res = await apiFetch(`${scopeUrl(scopeKind, scopeId)}/comment-threads${qs ? `?${qs}` : ""}`);
+      return parseReviewJson<CommentThreadListResponse>(res);
     },
 
-    async createComment(
+    async getCommentThread(id: string): Promise<CommentThread> {
+      return threadOf(await apiFetch(threadUrl(id)));
+    },
+
+    async createCommentThread(
       scopeId: string,
       scopeKind: ArtifactScopeKind,
-      body: CreateCommentRequest,
-    ): Promise<ReviewComment> {
-      const res = await post(`${baseUrl()}/${seg(scopeKind)}/${enc(scopeId)}/comments`, body);
-      return (await parseReviewJson<CommentResponse>(res)).comment;
+      body: CreateCommentThreadRequest,
+    ): Promise<CommentThread> {
+      return threadOf(await post(`${scopeUrl(scopeKind, scopeId)}/comment-threads`, body));
     },
 
-    async patchComment(id: string, body: PatchCommentRequest): Promise<ReviewComment> {
-      const res = await apiFetch(`${baseUrl()}/comments/${enc(id)}`, {
-        method: "PATCH",
+    /** Writes the draft, or starts a draft reply. */
+    async putCommentDraft(id: string, text: string): Promise<CommentThread> {
+      const res = await apiFetch(`${threadUrl(id)}/draft`, {
+        method: "PUT",
         headers: JSON_HEADERS,
-        body: JSON.stringify(body),
+        body: JSON.stringify({ text }),
       });
-      return (await parseReviewJson<CommentResponse>(res)).comment;
+      return threadOf(res);
     },
 
-    async deleteComment(id: string): Promise<{ ok: true }> {
-      const res = await apiFetch(`${baseUrl()}/comments/${enc(id)}`, { method: "DELETE" });
-      return parseReviewJson<{ ok: true }>(res);
+    async deleteCommentDraft(id: string): Promise<DeleteCommentDraftResponse> {
+      const res = await apiFetch(`${threadUrl(id)}/draft`, { method: "DELETE" });
+      return parseReviewJson<DeleteCommentDraftResponse>(res);
     },
 
-    async attachComments(
+    async resolveCommentThread(id: string): Promise<CommentThread> {
+      return threadOf(await post(`${threadUrl(id)}/resolve`, {}));
+    },
+
+    async reopenCommentThread(id: string): Promise<CommentThread> {
+      return threadOf(await post(`${threadUrl(id)}/reopen`, {}));
+    },
+
+    /** Every draft in the scope; `null` detaches. */
+    async attachCommentThreads(
       scopeId: string,
       scopeKind: ArtifactScopeKind,
-      body: AttachCommentsRequest,
-    ): Promise<AttachCommentsResponse> {
-      const res = await post(`${baseUrl()}/${seg(scopeKind)}/${enc(scopeId)}/comments/attach`, body);
-      return parseReviewJson<AttachCommentsResponse>(res);
+      sessionId: string | null,
+    ): Promise<AttachCommentThreadsResponse> {
+      const res = await post(`${scopeUrl(scopeKind, scopeId)}/comment-threads/attach`, { sessionId });
+      return parseReviewJson<AttachCommentThreadsResponse>(res);
     },
 
-    async detachComments(
+    async renderCommentThreads(
       scopeId: string,
       scopeKind: ArtifactScopeKind,
-      body: DetachCommentsRequest,
-    ): Promise<DetachCommentsResponse> {
-      const res = await post(`${baseUrl()}/${seg(scopeKind)}/${enc(scopeId)}/comments/detach`, body);
-      return parseReviewJson<DetachCommentsResponse>(res);
+      body: RenderCommentThreadsRequest = {},
+    ): Promise<RenderCommentThreadsResponse> {
+      const res = await post(`${scopeUrl(scopeKind, scopeId)}/comment-threads/render`, body);
+      return parseReviewJson<RenderCommentThreadsResponse>(res);
     },
 
-    /** Copy as text: the daemon renders the Appendix A block (never size-limited). */
-    async renderComments(
+    /** Raw png, jpeg or webp, at most 10 MB. */
+    async uploadCommentPicture(
       scopeId: string,
       scopeKind: ArtifactScopeKind,
-      body: RenderCommentsRequest,
-    ): Promise<RenderCommentsResponse> {
-      const res = await post(`${baseUrl()}/${seg(scopeKind)}/${enc(scopeId)}/comments/render`, body);
-      return parseReviewJson<RenderCommentsResponse>(res);
+      picture: Blob,
+    ): Promise<CommentPictureResponse> {
+      const res = await apiFetch(`${scopeUrl(scopeKind, scopeId)}/comment-pictures`, {
+        method: "POST",
+        headers: { "Content-Type": picture.type || "application/octet-stream" },
+        body: picture,
+      });
+      return parseReviewJson<CommentPictureResponse>(res);
     },
 
-    async dismissRestoredComments(scopeId: string, scopeKind: ArtifactScopeKind): Promise<DismissRestoredResponse> {
-      const res = await post(`${baseUrl()}/${seg(scopeKind)}/${enc(scopeId)}/comments/dismiss-restored`, {});
-      return parseReviewJson<DismissRestoredResponse>(res);
+    commentPictureUrl(scopeId: string, scopeKind: ArtifactScopeKind, pictureId: string): string {
+      return `${scopeUrl(scopeKind, scopeId)}/comment-pictures/${enc(pictureId)}`;
     },
 
-    /** "Restore to comments" on a sent card: skips pins already in the panel. */
-    async restoreReview(sessionId: string, turnId: string): Promise<RestoreReviewResponse> {
-      const res = await post(`${baseUrl()}/sessions/${enc(sessionId)}/chat/turns/${enc(turnId)}/restore-review`, {});
-      return parseReviewJson<RestoreReviewResponse>(res);
+    async restoreTurnComments(sessionId: string, turnId: string): Promise<RestoreCommentsResponse> {
+      const res = await post(`${baseUrl()}/sessions/${enc(sessionId)}/chat/turns/${enc(turnId)}/restore-comments`, {});
+      return parseReviewJson<RestoreCommentsResponse>(res);
     },
 
     async createTerminalDelivery(
@@ -139,7 +162,7 @@ export function createCommentsClient({ baseUrl, apiFetch }: Deps) {
       return parseReviewJson<CreateTerminalDeliveryResponse>(res);
     },
 
-    /** Cancel + restore (409 `delivery_pasting` once the paste started). */
+    /** Cancel, giving the drafts back (409 `delivery_pasting` once the paste started). */
     async cancelTerminalDelivery(id: string): Promise<{ ok: true }> {
       const res = await apiFetch(`${baseUrl()}/terminal-deliveries/${enc(id)}`, { method: "DELETE" });
       return parseReviewJson<{ ok: true }>(res);

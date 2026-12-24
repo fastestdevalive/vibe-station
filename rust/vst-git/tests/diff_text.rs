@@ -4,7 +4,7 @@ use std::path::Path;
 use std::process::Command;
 
 use vst_git::{file_diff, rename_map};
-use vst_types::review::DiffScope;
+use vst_types::comment_anchor::DiffScope;
 
 fn git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")

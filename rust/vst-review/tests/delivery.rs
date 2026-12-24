@@ -304,7 +304,7 @@ impl H {
                 fire_at,
                 created,
                 Some("tmux"),
-                None,
+                false,
                 origin,
             )
             .await
@@ -832,11 +832,13 @@ async fn custom_paste_body_is_sanitized_and_rechecked() {
     let dir = tempfile::tempdir().unwrap();
     let store = StoreHandle::open(dir.path().join("vibe-station.db")).unwrap();
     let body: PasteBody = Arc::new(|row| {
-        if row.id == "big" {
-            "y".repeat(33 * 1024)
-        } else {
-            format!("{}\u{1b}[31m\u{202e}!", row.message)
-        }
+        Box::pin(async move {
+            Ok(if row.id == "big" {
+                "y".repeat(33 * 1024)
+            } else {
+                format!("{}\u{1b}[31m\u{202e}!", row.message)
+            })
+        })
     });
     let h = h_with(store, dir, FakeIo::new(), Some(body), "r1");
     h.ready(Ready);
@@ -942,7 +944,7 @@ async fn rows_are_selected_by_delivery_phase_not_the_stored_channel() {
             DUE,
             T0,
             Some("json"),
-            None,
+            false,
             Some("schedule"),
         )
         .await
@@ -1077,7 +1079,7 @@ async fn attachments_on_a_flipped_row_fail_the_delivery() {
             DUE,
             T0,
             Some("json"),
-            None,
+            false,
             Some("schedule"),
         )
         .await
@@ -1113,7 +1115,7 @@ async fn cancel_row_reports_cancelled_once_for_waiting_and_scheduled_rows() {
             "2026-02-01T00:00:00Z",
             T0,
             Some("tmux"),
-            None,
+            false,
             Some("schedule"),
         )
         .await
@@ -1205,7 +1207,7 @@ async fn a_none_observer_is_a_noop() {
     let notify: NotifyScheduled = Arc::new(|_| Box::pin(async {}));
     let handle = TerminalDeliveryHandle::new(store.clone(), FakeIo::new(), res, notify, None);
     store
-        .insert_scheduled_message("r1", S, "x", None, DUE, T0, Some("tmux"), None, None)
+        .insert_scheduled_message("r1", S, "x", None, DUE, T0, Some("tmux"), false, None)
         .await
         .unwrap();
     let row = store
@@ -1420,7 +1422,7 @@ async fn a_hung_pane_call_fails_the_job_timed_out_instead_of_freezing_the_queue(
             DUE,
             T0,
             Some("tmux"),
-            None,
+            false,
             Some("schedule"),
         )
         .await
@@ -1503,7 +1505,7 @@ async fn a_hung_paste_fails_the_row_with_error() {
             DUE,
             T0,
             Some("tmux"),
-            None,
+            false,
             Some("schedule"),
         )
         .await
@@ -1574,7 +1576,7 @@ async fn session_removed_reports_gone_for_rows_beyond_the_display_cap() {
                 &format!("2030-01-01T00:{:02}:{:02}.000Z", i / 60, i % 60),
                 T0,
                 Some("tmux"),
-                None,
+                false,
                 Some(origin),
             )
             .await

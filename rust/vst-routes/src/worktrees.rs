@@ -1113,8 +1113,7 @@ impl WorktreeRoutes {
                 tokio::spawn(async move {
                     start_json_create_turn(
                         StartJsonCreateTurnOpts {
-                            review: None,
-                            turn_id: None,
+                            comments: None,
                             silent: false,
                             session_id: main_sid,
                             prompt: prompt_val,
@@ -1341,6 +1340,15 @@ impl WorktreeRoutes {
             .find(|w| w.id == wt_id)
             .ok_or_else(|| WorktreeRouteError::NotFound(format!("Worktree '{wt_id}' not found")))?;
         let serialized = serialize_worktree_with_store(&self.store, &project.id, wt).await;
+
+        // A hidden worktree's sessions no longer receive: detach their drafts.
+        if hidden {
+            if let Some(comments) = self.json_registry.comment_sends() {
+                for session in &wt.sessions {
+                    comments.session_detached(&session.id).await;
+                }
+            }
+        }
 
         if unpinned.load(Ordering::Relaxed) {
             crate::ordered_lists::unpin_remove(&self.store, &self.broadcaster, wt_id).await;

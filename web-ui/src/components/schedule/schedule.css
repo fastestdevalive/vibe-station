@@ -312,3 +312,15 @@
     font-size: 16px;
   }
 }
+
+/* Phones: the strip's controls are full touch targets. */
+@media (any-pointer: coarse) and (any-hover: none) {
+  .sched-strip__action {
+    width: var(--h-touch);
+    height: var(--h-touch);
+  }
+
+  .sched-strip__retry {
+    height: var(--h-touch);
+  }
+}

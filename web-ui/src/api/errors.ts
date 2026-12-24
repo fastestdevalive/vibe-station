@@ -47,14 +47,14 @@ export type ArtifactReadError = ArtifactApiError;
 export interface ReviewErrorInfo {
   /** `comments_changed`: how many of the sent ids still exist. */
   remaining?: number;
-  /** `review_too_large`: the limit that was exceeded. */
+  /** `comments_too_large`: the limit that was exceeded. */
   limit?: number;
   unit?: "comments" | "bytes";
 }
 
 /**
  * A failed review-comment call. `code` is the daemon's machine-readable `error` (`comments_changed`,
- * `review_too_large`, `cap_reached`, ...); `info` carries `remaining` / `limit` / `unit` when present.
+ * `comments_too_large`, `cap_reached`, ...); `info` carries `remaining` / `limit` / `unit` when present.
  */
 export class ReviewApiError extends ApiError {
   declare code?: CommentErrorCode;

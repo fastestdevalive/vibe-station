@@ -1054,6 +1054,7 @@ mod tests {
             task_signal: None,
             plan_entries: None,
             review: None,
+            comments: None,
             client_message_id: None,
             permission: None,
         }

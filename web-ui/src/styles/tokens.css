@@ -235,7 +235,7 @@
   --comment-hl: color-mix(in srgb, var(--comment) 24%, transparent);
   --comment-pin: var(--comment);
   /* A commented row (every row of the span: code, diff) and the span under the pointer / focused pin. */
-  --comment-row: color-mix(in srgb, var(--comment) 14%, transparent);
+  --comment-row: color-mix(in srgb, var(--comment) 10%, transparent);
   --comment-hl-active: color-mix(in srgb, var(--comment) 38%, transparent);
   /* Added-line git mark on the code gutter (was a bare rgb in workspace.css). */
   --git-added: rgb(22, 163, 74);
@@ -290,6 +290,16 @@
   --link-git: oklch(0.76 0.07 155);
   --link-ext: oklch(0.72 0.03 250);
 }
+/* Comment overlay: drawn over content we do not control, so it never changes with the theme. Ink and paper sit
+   side by side in every line. */
+:root {
+  --ov-ink: #0b0d10; /* dark half of every line, label background, open pin */
+  --ov-paper: #ffffff; /* light half of every line, label text */
+  --ov-mark: #ffc53d; /* the agent replied */
+  --ov-edge: 1px; /* ink on each side of the paper line */
+  --ov-line: 2px; /* paper */
+  --ov-pin: 24px;
+}
 /* Ink for text on solid --success/--warning fills (update chip). Dark ink passes
    4.5:1 on every theme's fills except the one dark-green/brown set overridden below;
    src/styles/updateChipContrast.test.ts guards all themes. */
@@ -323,8 +333,8 @@
   --vibe-line-clay: #9c6b3f;
   --shadow-dock: -12px 0 24px -14px rgba(0, 0, 0, 0.18);
   --shadow-dock-stacked: 0 12px 24px -14px rgba(0, 0, 0, 0.18);
-  /* Dark text on a pale ground: a touch less ink keeps syntax colours readable under the span, the hover link still reads clearly. */
-  --comment-row: color-mix(in srgb, var(--comment) 12%, transparent);
+  /* Dark text on a pale ground: any more ink takes syntax colours under 4.5:1; the left bar carries the row. */
+  --comment-row: color-mix(in srgb, var(--comment) 2%, transparent);
   --comment-hl-active: color-mix(in srgb, var(--comment) 30%, transparent);
   --ctx-warn: #c2410c;
   --ctx-danger: #dc2626;

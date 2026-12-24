@@ -27,7 +27,7 @@ impl JsonAgentSession {
     /// Dispose this session's agent child if it has been idle for `after`.
     /// Returns whether a child was reaped.
     ///
-    /// Idle means: no running or queued turn, no held review turn, no open
+    /// Idle means: no running or queued turn, no turn held for editing, no open
     /// out-of-band window, no tracked background task (a task whose hold lapsed
     /// still counts: disposing SIGKILLs the agent's process group and with it the
     /// task), no pending scheduled message, no attached chat listener, and the

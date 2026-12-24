@@ -6,7 +6,7 @@
     "scopeId": "wt-1",
     "sessionId": "s-1",
     "state": "timed_out",
-    "commentIds": ["c1"],
+    "threadIds": ["c1"],
     "commentCount": 1,
     "bytes": 120,
     "reason": "timed_out",

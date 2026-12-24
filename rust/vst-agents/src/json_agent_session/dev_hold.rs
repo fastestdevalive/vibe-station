@@ -43,7 +43,7 @@ pub fn overlay_held_meta(
             message,
             attachments: None,
             mentions: None,
-            review: None,
+            comments: None,
             client_message_id: None,
         });
     }

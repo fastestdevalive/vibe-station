@@ -19,8 +19,8 @@ import { pickShikiLang } from "./previewLang";
 import { highlightDocumentLines } from "./shikiHighlighter";
 import { CodeLine } from "./CodeLine";
 import { useCodeVirtualizer } from "./useCodeVirtualizer";
-import { useCodeComments } from "@/components/comments/useCodeComments";
-import { CommentRowStack } from "@/components/comments/CommentRows";
+import { useCodeComments } from "@/components/comments/text/useCodeComments";
+import { CommentRowStack } from "@/components/comments/text/RowStack";
 import { useChunkedHighlight } from "./useChunkedHighlight";
 import {
   getDefinition,

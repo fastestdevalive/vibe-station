@@ -25,25 +25,23 @@ import { ScheduleSendPopover } from "./ScheduleSendPopover";
 import { SkillEditor, useSoftKeyboardVisible, type SkillEditorHandle } from "./SkillEditor";
 import { useMentionConfig } from "@/components/mentions/useMentionConfig";
 import { ReviewApiError } from "@/api/errors";
-import { ReviewAttachButton, ReviewChip } from "@/components/comments/ReviewAttachButton";
-import { reviewErrorText } from "@/components/comments/reviewActions";
-import { useCommentStore } from "@/components/comments/useCommentStore";
-import { useComposerReview } from "@/components/comments/useComposerReview";
+import { commentErrorText } from "@/components/comments/data/threadActions";
+import { useComposerComments } from "@/components/comments/chat/useComposerComments";
 import { useEnterIsSendNow } from "@/hooks/useEnterIsSendNow";
 
 interface ComposerProps {
   api: ApiInstance;
   sessionId: string;
   /** Enqueue a turn (message + resolved attachment ids). `queue: true` forces
-   *  a FIFO enqueue (never steers) — the Ctrl/Cmd+Enter path. `reviewCommentIds`
-   *  is passed (4th argument) ONLY while a comments chip is attached; such a turn
-   *  always queues. Typing alone never includes comments (R127). `sendNow` (5th)
+   *  a FIFO enqueue (never steers) — the Ctrl/Cmd+Enter path. `threadIds`
+   *  is passed (4th argument) ONLY while a comments chip is attached; comments
+   *  don't change how the turn is sent. `sendNow` (5th)
    *  is true only for the "Enter is send now" immediate steer/interrupt path. */
   onSend: (
     message: string,
     attachmentIds: string[],
     queue?: boolean,
-    reviewCommentIds?: string[],
+    threadIds?: string[],
     sendNow?: boolean,
   ) => Promise<"queued" | "steered" | undefined | void> | void;
   /** A turn is active — show Stop instead of disabling. */
@@ -106,7 +104,7 @@ interface ComposerProps {
   /** Session usage — drives the context-window meter in the status row. */
   usage?: UsageInfo;
   /** Called when the user confirms a scheduled send. If not provided, the schedule button is hidden. */
-  onScheduleSend?: (message: string, attachmentIds: string[], fireAt: string, reviewCommentIds?: string[]) => Promise<void>;
+  onScheduleSend?: (message: string, attachmentIds: string[], fireAt: string, threadIds?: string[]) => Promise<void>;
 }
 
 /** Rich Chat message composer: skill-aware editor + send/stop/schedule, with
@@ -185,8 +183,13 @@ export function Composer({
   );
   const [sending, setSending] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
-  const review = useComposerReview(api, sessionId, rootRef);
-  const hasReview = review.attached.length > 0;
+  const comments = useComposerComments(api, sessionId);
+  const hasComments = comments.attachedIds.length > 0;
+  const commentChip = hasComments ? (
+    <span className="comment-composer-count">
+      {comments.attachedIds.length === 1 ? "1 comment" : `${comments.attachedIds.length} comments`} attached
+    </span>
+  ) : null;
   const scheduleAnchorRef = useRef<HTMLButtonElement | null>(null);
   const [schedulePopoverOpen, setSchedulePopoverOpen] = useState(false);
   const [scheduleError, setScheduleError] = useState<string | null>(null);
@@ -198,7 +201,7 @@ export function Composer({
     [textareaRef],
   );
 
-  // The review picker's row Attach hands its message to this composer: claim the event and insert into the live
+  // `appendComposerDraft` hands text to this composer: claim the event and insert into the live
   // editor (no remount, so staged files and the newest keystrokes survive).
   useEffect(() => {
     const onExternal = (e: Event) => {
@@ -221,7 +224,7 @@ export function Composer({
   const inheritProps = inheritOptionProps(sessionWorktree, globalDefault);
   const hasPendingApproval = (sessionPermissions?.pending.length ?? 0) > 0;
 
-  const hasAnyContent = hasContent || readyAttachments.length > 0 || hasReview;
+  const hasAnyContent = hasContent || readyAttachments.length > 0 || hasComments;
   const sendStop = sendStopState({
     busy: !!busy,
     stopPending: !!stopPending,
@@ -229,7 +232,6 @@ export function Composer({
     canSteer: !!canSteer,
     hasAttachments: readyAttachments.length > 0,
     hasMentions: toWire(text).mentions.length > 0,
-    hasReview,
     queuedCount,
     sending,
     disabled: !!disabled,
@@ -261,7 +263,7 @@ export function Composer({
     if (!canSend) return;
     // While a stop is pending a steer is meaningless: the model reports it via `stop.pending`.
     const queue = forceQueue || sendStop.stop.pending;
-    review.clearError(); // a stale refusal must not outlive this attempt
+    comments.clearError(); // a stale refusal must not outlive this attempt
     const message = internalEditorRef.current?.getText().trim() ?? text.trim();
     // A typed `/start-fresh` or `/switch` opens the pane dialog and sends
     // nothing (the popover path is handled by SkillEditor's selectCommand).
@@ -277,30 +279,30 @@ export function Composer({
       }
     }
     const ids = readyAttachments.map((a) => a.id);
-    const reviewIds = review.attachedIds;
+    const threadIds = comments.attachedIds;
     // "Enter is send now": only for the plain Enter/Send path while busy, never
-    // for Ctrl/Cmd+Enter, stop-pending queueing, or a review turn (always FIFO).
-    const sendNow = enterIsSendNow && !!busy && !queue && reviewIds.length === 0;
+    // for Ctrl/Cmd+Enter or stop-pending queueing.
+    const sendNow = enterIsSendNow && !!busy && !queue;
     setSending(true);
     try {
       // `queue` is passed only for the Ctrl/Cmd+Enter path, keeping the plain
       // Enter/button call identical (2 args) for existing callers/tests; the
-      // review ids ride as the 4th argument only while a chip is attached.
-      if (reviewIds.length > 0) await onSend(message, ids, queue || undefined, reviewIds);
+      // comment ids ride as the 4th argument only while a chip is attached.
+      if (threadIds.length > 0 && sendNow) await onSend(message, ids, false, threadIds, true);
+      else if (threadIds.length > 0) await onSend(message, ids, queue || undefined, threadIds);
       else if (sendNow) await onSend(message, ids, false, undefined, true);
       else if (queue) await onSend(message, ids, true);
       else await onSend(message, ids);
-      if (reviewIds.length > 0 && review.scope) useCommentStore.getState().removeLocal(review.scope.scopeId, reviewIds);
+      if (threadIds.length > 0) comments.dropSent();
       internalEditorRef.current?.clear();
       setText("");
       setHasContent(false);
       draft.clear();
       reset();
     } catch (e) {
-      // A review refusal (comments changed elsewhere, over the limit, lease lost) keeps the text and says why;
-      // the chip re-derives from the refreshed store. Any other failure behaves as before.
+      // A comment refusal (comments changed elsewhere) keeps the text and says why. Any other failure behaves as before.
       if (!(e instanceof ReviewApiError)) throw e;
-      review.setError(reviewErrorText(e, api, review.scope ?? undefined));
+      comments.setError(commentErrorText(e, "Couldn't send the comments."));
     } finally {
       setSending(false);
     }
@@ -308,18 +310,18 @@ export function Composer({
 
   async function handleSchedule(fireAt: string) {
     if (!onScheduleSend || sending) return;
-    review.clearError();
+    comments.clearError();
     const message = internalEditorRef.current?.getText().trim() ?? text.trim();
     const ids = readyAttachments.map((a) => a.id);
-    const reviewIds = review.attachedIds;
+    const threadIds = comments.attachedIds;
     // `sending` also blocks Enter-to-send while the request is in flight, so
     // the same text can't be both scheduled and sent.
     setSending(true);
     setScheduleError(null);
     try {
-      if (reviewIds.length > 0) {
-        await onScheduleSend(message, ids, fireAt, reviewIds);
-        if (review.scope) useCommentStore.getState().removeLocal(review.scope.scopeId, reviewIds);
+      if (threadIds.length > 0) {
+        await onScheduleSend(message, ids, fireAt, threadIds);
+        comments.dropSent();
       } else {
         await onScheduleSend(message, ids, fireAt);
       }
@@ -328,7 +330,7 @@ export function Composer({
       // time and try again — never leave them believing it was scheduled.
       setScheduleError(
         e instanceof ReviewApiError
-          ? reviewErrorText(e, api, review.scope ?? undefined)
+          ? commentErrorText(e, "Couldn't schedule the message.")
           : apiErrorText(e, "Couldn't schedule the message."),
       );
       return;
@@ -387,12 +389,12 @@ export function Composer({
       rootRef={rootRef}
       attachments={drafts}
       onRemoveAttachment={removeDraft}
-      extraChips={hasReview ? <ReviewChip review={review} /> : undefined}
+      tray={comments.rows}
       error={
-        error || review.error ? (
+        error || comments.error ? (
           <>
             {error}
-            {review.error ? <span role="alert">{review.error}</span> : null}
+            {comments.error ? <span role="alert">{comments.error}</span> : null}
           </>
         ) : undefined
       }
@@ -474,7 +476,7 @@ export function Composer({
                 {...(sessionPermissions?.effective.level === "ask" && !sessionPermissions.cannotAskReason
                   ? { note: "This agent asks before commands. If you're away when it runs, it will wait for you." }
                   : {})}
-                {...(hasReview ? { commentChip: <ReviewChip review={review} /> } : {})}
+                {...(commentChip ? { commentChip } : {})}
                 onSchedule={(fireAt) => void handleSchedule(fireAt)}
                 onClose={() => {
                   setSchedulePopoverOpen(false);
@@ -503,7 +505,6 @@ export function Composer({
         disabled={disabled}
         topRight={
           <>
-            <ReviewAttachButton review={review} />
             <ContextMeter usage={usage} />
           </>
         }

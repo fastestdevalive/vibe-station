@@ -403,7 +403,7 @@ mod tests {
                 PAST,
                 PAST,
                 Some(channel),
-                None,
+                false,
                 Some("schedule"),
             )
             .await

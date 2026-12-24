@@ -1,25 +1,19 @@
 /**
- * Esc layers for the review-comment UI (Decision 15). Called first by `handleToolsEsc`: the topmost open layer
- * takes the key and the files-panel / fullscreen handling below it only runs when no layer did.
- *
- * Order, top first: the send picker, the open comment box or rendered-markdown card (a box confirms a discard when it holds text), the
- * expanded tray. Portaled layers (picker, `BottomSheet`) never reach the tools-pane root listener, so they
- * handle their own Esc and register here only for ordering. Esc inside the terminal or the composer is never
- * swallowed: those targets are outside every tools root, and a layer is only dismissed from inside one.
+ * Esc layers for the comment UI. Called first by `handleToolsEsc`: the topmost open layer takes the key and the
+ * files-panel / fullscreen handling below it only runs when no layer did. Esc inside the terminal or the
+ * composer is never swallowed: those targets are outside every tools root, and a layer is only dismissed from
+ * inside one.
  */
-export type EscapeLayerId = "picker" | "comment-box" | "tray";
+export type EscapeLayerId = "comment-box";
 
 /** Return `false` to pass (nothing to dismiss right now); anything else means the key was handled. */
 export type EscapeLayerHandler = () => boolean | void;
 
 /**
  * The element a layer belongs to (a tools pane). Several tools panes can be mounted at once (canvas tiles): a key
- * pressed inside pane A must not close a layer owned by pane B. `null` (or no scope) means "applies anywhere" (the
- * portaled picker).
+ * pressed inside pane A must not close a layer owned by pane B. `null` (or no scope) means "applies anywhere".
  */
 export type EscapeLayerScope = () => Element | null;
-
-const RANK: Record<EscapeLayerId, number> = { picker: 0, "comment-box": 1, tray: 2 };
 
 interface Entry {
   id: EscapeLayerId;
@@ -47,7 +41,7 @@ export function openEscapeLayers(): EscapeLayerId[] {
 
 function orderedEntries(): Entry[] {
   // Same layer twice (two boxes): the most recently opened one is on top.
-  return [...layers].sort((a, b) => RANK[a.id] - RANK[b.id] || b.seq - a.seq);
+  return [...layers].sort((a, b) => b.seq - a.seq);
 }
 
 /**

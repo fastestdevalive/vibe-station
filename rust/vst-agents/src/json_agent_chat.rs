@@ -19,6 +19,7 @@ use vst_types::domain::{
     SessionLifecycle, SessionMeta, SessionRecord, WorktreeRecord,
 };
 use vst_types::events::{Broadcaster, ServerEvent};
+use vst_types::SentComments;
 
 use crate::json_agent_registry::JsonAgentRegistry;
 use crate::json_agent_session::{
@@ -358,15 +359,12 @@ pub struct EnqueueChatTurnOpts {
     pub steer: Option<bool>,
     /// "Enter is send now": steer when eligible, else interrupt the active turn
     /// and run this turn immediately. Ignored (forced FIFO) when `steer` is
-    /// `Some(false)`, `silent` is true, or `review` is present.
+    /// `Some(false)` or `silent` is true.
     pub send_now: bool,
     /// Persist the turn's `user` row silent (the agent still gets it).
     pub silent: bool,
-    /// Pre-minted turn id (a review hold records it before the turn exists).
-    pub turn_id: Option<String>,
-    /// Review comments riding this turn: forces a plain FIFO enqueue (a steer
-    /// would drop them) regardless of `steer`.
-    pub review: Option<json_agent_session::ReviewTurn>,
+    /// Comments of a send already begun.
+    pub comments: Option<SentComments>,
     /// Echoed on the turn's `user` row and `queuedTurns[]`.
     pub client_message_id: Option<String>,
     pub store: StoreHandle,
@@ -400,7 +398,7 @@ pub async fn enqueue_chat_turn(
     // carries the `[Attached files:]` header.
     let message = opts.message;
 
-    let result = if opts.steer == Some(false) || opts.silent || opts.review.is_some() {
+    let result = if opts.steer == Some(false) || opts.silent {
         let r = agent.enqueue_full(json_agent_session::queue::EnqueueSpec {
             message,
             attachments: opts.attachments,
@@ -408,8 +406,7 @@ pub async fn enqueue_chat_turn(
             system_prompt,
             fork_from_chat_id: None,
             silent: opts.silent,
-            turn_id: opts.turn_id,
-            review: opts.review,
+            comments: opts.comments,
             client_message_id: opts.client_message_id,
         });
         EnqueueChatResult {
@@ -425,6 +422,7 @@ pub async fn enqueue_chat_turn(
             system_prompt,
             fork_from_chat_id: None,
             client_message_id: opts.client_message_id,
+            comments: opts.comments,
         };
         let r = if opts.send_now {
             agent.submit_send_now(spec).await
@@ -488,11 +486,9 @@ pub struct StartJsonCreateTurnOpts {
     pub daemon_port: u16,
     pub store: StoreHandle,
     pub broadcaster: Broadcaster,
-    /// Review comments held for turn 1 (draft promotion): the prompt may then be
-    /// empty. Any early exit or enqueue failure restores the hold.
-    pub review: Option<crate::json_agent_session::ReviewTurn>,
-    /// The id turn 1's user row will carry (the hold's boot-reconcile key).
-    pub turn_id: Option<String>,
+    /// Comments of turn 1's send (draft promotion): the prompt may then be
+    /// empty. Any early exit or enqueue failure cancels the send.
+    pub comments: Option<SentComments>,
 }
 
 /// Auto-enqueue the create-dialog prompt as turn 1 (Decision 8 / CUJ 1).
@@ -500,13 +496,14 @@ pub async fn start_json_create_turn(
     opts: StartJsonCreateTurnOpts,
     registry: &JsonAgentRegistry<JsonAgentSession>,
 ) {
-    let hold_id = opts.review.as_ref().map(|r| r.hold_id.clone());
-    let restore = |reason: vst_types::review::RestoreReason| {
-        let port = registry.review_port();
-        let hold = hold_id.clone();
+    let send_id = opts.comments.as_ref().map(|c| c.send_id.clone());
+    let cancel = || {
+        let pending = registry.comment_sends().zip(send_id.clone());
         async move {
-            if let (Some(port), Some(hold)) = (port, hold) {
-                port.restore_hold(&hold, reason).await;
+            if let Some((sends, send_id)) = pending {
+                if let Err(e) = sends.cancel_send(&send_id).await {
+                    tracing::warn!("[vst] cancelling turn-1 comments failed: {}", e.code());
+                }
             }
         }
     };
@@ -515,7 +512,7 @@ pub async fn start_json_create_turn(
         .as_deref()
         .filter(|p| !p.trim().is_empty())
         .map(str::to_string)
-        .or_else(|| opts.review.as_ref().map(|_| String::new()))
+        .or_else(|| opts.comments.as_ref().map(|_| String::new()))
     {
         Some(p) => p,
         None => {
@@ -555,7 +552,7 @@ pub async fn start_json_create_turn(
         .as_ref()
         .map_or(true, |c| c.session.lifecycle.state == LifecycleState::Done);
     if done {
-        restore(vst_types::review::RestoreReason::SessionRemoved).await;
+        cancel().await;
         return;
     }
 
@@ -567,12 +564,11 @@ pub async fn start_json_create_turn(
             attachments: vec![],
             mentions: vec![],
             daemon_port: opts.daemon_port,
-            // A review turn never steers (R70); turn 1 has nothing to steer anyway.
-            steer: opts.review.as_ref().map(|_| false),
+            // Turn 1 has nothing to steer.
+            steer: None,
             send_now: false,
             silent: opts.silent,
-            turn_id: opts.turn_id.clone(),
-            review: opts.review.clone(),
+            comments: opts.comments.clone(),
             store: opts.store.clone(),
             broadcaster: opts.broadcaster.clone(),
         },
@@ -585,7 +581,7 @@ pub async fn start_json_create_turn(
             "[json-chat] turn-1 auto-enqueue failed for {}: {:?}",
             opts.session_id, e
         );
-        restore(vst_types::review::RestoreReason::SendFailed).await;
+        cancel().await;
         return;
     }
 
@@ -770,6 +766,17 @@ pub async fn read_schedule_state(store: &StoreHandle, session_id: &str) -> Sched
             sent_turn_ids: vec![],
             pasted: vec![],
         });
+    let with_comments = snap
+        .pending
+        .iter()
+        .chain(&snap.failed)
+        .filter(|r| r.with_comments)
+        .map(|r| r.id.clone())
+        .collect();
+    let counts = store
+        .comment_counts_by_send(with_comments)
+        .await
+        .unwrap_or_default();
     ScheduleState {
         sends: snap
             .pending
@@ -781,11 +788,7 @@ pub async fn read_schedule_state(store: &StoreHandle, session_id: &str) -> Sched
                     Some("pasting") => ScheduledPhase::Pasting,
                     _ => ScheduledPhase::Scheduled,
                 }),
-                comment_count: r
-                    .comments_snapshot
-                    .as_deref()
-                    .and_then(vst_types::review::snapshot_meta)
-                    .map(|m| m.count),
+                comment_count: counts.get(&r.id).copied(),
                 channel: r.channel,
                 origin: r.origin,
                 id: r.id,
@@ -798,11 +801,7 @@ pub async fn read_schedule_state(store: &StoreHandle, session_id: &str) -> Sched
             .into_iter()
             .map(|r| ScheduledFailedMeta {
                 attachments: parse_attachments_json(r.attachments.as_deref()),
-                comment_count: r
-                    .comments_snapshot
-                    .as_deref()
-                    .and_then(vst_types::review::snapshot_meta)
-                    .map(|m| m.count),
+                comment_count: counts.get(&r.id).copied(),
                 id: r.id,
                 message: r.message,
                 fire_at: r.fire_at,
@@ -847,89 +846,19 @@ fn parse_attachments_json(json: Option<&str>) -> Option<Vec<Attachment>> {
     json.and_then(|s| serde_json::from_str::<Vec<Attachment>>(s).ok())
 }
 
-/// A scheduled row's still-`held` comments snapshot, if it has one. `Err` when a
-/// snapshot is present but unreadable: the row must then fail visibly instead of
-/// going out as plain text without its comments.
-fn held_payload(
-    row: &vst_types::rest::sessions::ScheduledMessageRow,
-) -> Result<Option<vst_types::review::ScheduledReviewPayload>, String> {
-    use vst_types::review::{PayloadState, ScheduledReviewPayload};
-    let Some(raw) = row.comments_snapshot.as_deref() else {
-        return Ok(None);
-    };
-    match ScheduledReviewPayload::parse_checked(raw) {
-        Ok((payload, degraded)) => {
-            if degraded {
-                tracing::warn!(row_id = %row.id, "commentsSnapshot parsed with fallbacks");
-            }
-            Ok(
-                (payload.state == PayloadState::Held && !payload.comments.is_empty())
-                    .then_some(payload),
-            )
-        }
-        Err(e) => {
-            tracing::warn!(row_id = %row.id, "commentsSnapshot unreadable: {e}");
-            Err("The attached comments could not be read; the message was not sent.".to_string())
-        }
-    }
-}
-
-/// Restores an adopted hold if the delivery that owns it is dropped before it
-/// finishes (the callers wrap the whole delivery in a timeout, which drops the
-/// future mid-flight and would otherwise strand the comments until the next
-/// boot). [`Self::disarm`] once the delivery returned: its own result handling
-/// settles the hold from there.
-#[doc(hidden)]
-pub struct AdoptedHoldGuard {
-    port: std::sync::Arc<dyn vst_types::review::ReviewPort>,
-    hold_id: String,
-    armed: bool,
-}
-
-impl AdoptedHoldGuard {
-    #[doc(hidden)]
-    pub fn new(port: std::sync::Arc<dyn vst_types::review::ReviewPort>, hold_id: String) -> Self {
-        Self {
-            port,
-            hold_id,
-            armed: true,
-        }
-    }
-
-    #[doc(hidden)]
-    pub fn disarm(&mut self) {
-        self.armed = false;
-    }
-}
-
-impl Drop for AdoptedHoldGuard {
-    fn drop(&mut self) {
-        if !self.armed {
-            return;
-        }
-        let Ok(handle) = tokio::runtime::Handle::try_current() else {
-            tracing::warn!("[vst] adopted hold dropped outside a runtime; left for boot reconcile");
-            return;
-        };
-        let (port, hold_id) = (self.port.clone(), self.hold_id.clone());
-        handle.spawn(async move {
-            port.restore_hold(&hold_id, vst_types::review::RestoreReason::ScheduleFailed)
-                .await;
-        });
-    }
-}
+/// What a scheduled message with comments says when its send no longer holds
+/// them: it must never go out as bare text.
+const COMMENTS_CHANGED: &str = "The attached comments changed; nothing was sent.";
 
 /// Deliver a claimed scheduled message exactly as if the user had pressed
 /// Send on freshly typed text: `submit()` steers a running turn when it can
 /// and otherwise queues, and the session is marked working. Returns a
 /// human-readable reason on failure (shown to the user with Retry / Dismiss).
 ///
-/// A row carrying review comments (`commentsSnapshot`, state `held`) is adopted
-/// into a turn hold and queued (never steered) with its review. Every failure
-/// before the adopt restores the snapshot once (`schedule_failed`, the payload
-/// flips `restored` in the same transaction); a failure after it restores the
-/// hold instead. An `origin = 'immediate'` row is never delivered here (it is a
-/// Terminal send; a json fire of it is a bug): it fails and restores.
+/// A row sent with comments reads them again from its send (id = row id) and
+/// sends them like any message. A failed fire leaves the send alone, so Retry
+/// needs nothing. An `origin = 'immediate'` row is never delivered here (it is
+/// a Terminal send; a json fire of it is a bug): it fails and cancels.
 pub async fn deliver_scheduled_message(
     row: &vst_types::rest::sessions::ScheduledMessageRow,
     daemon_port: u16,
@@ -937,82 +866,40 @@ pub async fn deliver_scheduled_message(
     broadcaster: &Broadcaster,
     registry: &JsonAgentRegistry<JsonAgentSession>,
 ) -> Result<EnqueueChatResult, String> {
-    use vst_types::review::RestoreReason;
-    let Some(payload) = held_payload(row)? else {
-        return deliver_plain(row, daemon_port, store, broadcaster, registry, None).await;
-    };
-    let scope = vst_types::artifacts::ScopeKey {
-        scope_kind: payload.scope_kind,
-        scope_id: payload.scope_id.clone(),
-    };
-    let record = vst_types::review::ReviewRecord {
-        name: payload.name,
-        comments: payload.comments,
-    };
-    let Some(port) = registry.review_port() else {
-        return Err("Review comments are unavailable in this daemon.".to_string());
-    };
-    let restore_snapshot = |reason: RestoreReason| {
-        port.restore_snapshot(Some(&row.id), record.clone(), scope.clone(), reason)
-    };
-
-    if row.origin.as_deref() == Some("immediate") {
-        restore_snapshot(RestoreReason::ScheduleFailed).await;
-        return Err("A Terminal send cannot be delivered to a Rich Chat agent.".to_string());
-    }
-    // Pre-flight, so a missing / archived / non-json session fails BEFORE the adopt.
-    if let Err(reason) = check_deliverable(store, &row.session_id).await {
-        restore_snapshot(RestoreReason::ScheduleFailed).await;
-        return Err(reason);
-    }
-    let turn_id = crate::util::new_uuid_v4();
-    let hold = match port
-        .adopt_snapshot(&row.id, record, scope, &row.session_id, &turn_id)
-        .await
-    {
-        Ok(h) => h,
-        Err(_) => {
-            // No longer `held`: another path already restored or delivered it.
-            return Err("The attached comments are no longer available.".to_string());
+    let mut comments = None;
+    if row.with_comments {
+        let Some(sends) = registry.comment_sends() else {
+            return Err("Comments are unavailable in this daemon.".to_string());
+        };
+        if row.origin.as_deref() == Some("immediate") {
+            if let Err(e) = sends.cancel_send(&row.id).await {
+                tracing::warn!(row_id = %row.id, "cancelling comments failed: {}", e.code());
+            }
+            return Err("A Terminal send cannot be delivered to a Rich Chat agent.".to_string());
         }
-    };
-    let hold_id = hold.hold_id.clone();
-    let review = json_agent_session::ReviewTurn {
-        hold_id: hold.hold_id,
-        record: hold.record,
-    };
-    // A caller's timeout drops this future between the adopt and the enqueue:
-    // the guard then puts the comments back instead of stranding them.
-    let mut guard = AdoptedHoldGuard::new(port.clone(), hold_id.clone());
-    let res = deliver_plain(
-        row,
-        daemon_port,
-        store,
-        broadcaster,
-        registry,
-        Some((turn_id, review)),
-    )
-    .await;
-    guard.disarm();
-    if res.is_err() {
-        port.restore_hold(&hold_id, RestoreReason::ScheduleFailed)
-            .await;
+        comments = sends
+            .comments_of_send(&row.id)
+            .await
+            .filter(|c| !c.items.is_empty());
+        if comments.is_none() {
+            return Err(COMMENTS_CHANGED.to_string());
+        }
     }
-    res
-}
-
-/// The checks of `deliver_plain` that can fail before anything is enqueued.
-async fn check_deliverable(store: &StoreHandle, session_id: &str) -> Result<(), String> {
-    let ctx = find_json_session_context(store, session_id)
-        .await
-        .ok_or_else(|| "The session no longer exists.".to_string())?;
-    if ctx.session.archived_at.is_some() {
-        return Err("The session was archived before this message was due.".to_string());
+    let result = deliver_plain(row, daemon_port, store, broadcaster, registry, comments).await;
+    // A reset archived the session while this fired: nothing can retry it there,
+    // so its comments go back to drafts.
+    if result.is_err() && row.with_comments {
+        let archived = store
+            .find_session(&row.session_id)
+            .await
+            .is_some_and(|(_, s)| s.archived_at.is_some());
+        if let (true, Some(sends)) = (archived, registry.comment_sends()) {
+            if let Err(e) = sends.cancel_send(&row.id).await {
+                tracing::warn!(row_id = %row.id, "cancelling comments failed: {}", e.code());
+            }
+        }
     }
-    if ctx.session.channel != Some(Channel::Json) {
-        return Err("The session is no longer a Rich Chat session.".to_string());
-    }
-    Ok(())
+    result
 }
 
 async fn deliver_plain(
@@ -1021,7 +908,7 @@ async fn deliver_plain(
     store: &StoreHandle,
     broadcaster: &Broadcaster,
     registry: &JsonAgentRegistry<JsonAgentSession>,
-    review: Option<(String, json_agent_session::ReviewTurn)>,
+    comments: Option<SentComments>,
 ) -> Result<EnqueueChatResult, String> {
     let ctx = find_json_session_context(store, &row.session_id)
         .await
@@ -1029,10 +916,6 @@ async fn deliver_plain(
     if ctx.session.archived_at.is_some() {
         return Err("The session was archived before this message was due.".to_string());
     }
-    let (turn_id, review) = match review {
-        Some((t, r)) => (Some(t), Some(r)),
-        None => (None, None),
-    };
     let result = enqueue_chat_turn(
         EnqueueChatTurnOpts {
             client_message_id: None,
@@ -1044,8 +927,7 @@ async fn deliver_plain(
             steer: Some(true),
             send_now: false,
             silent: false,
-            turn_id,
-            review,
+            comments,
             store: store.clone(),
             broadcaster: broadcaster.clone(),
         },
@@ -1062,8 +944,10 @@ async fn deliver_plain(
             format!("The chat history could not be opened: {m}")
         }
     })?;
+    // Not awaited: the callers time this delivery out, and nothing may be waited
+    // for once the turn is queued (a "failed" row would then be sent twice).
     if let Some(agent) = registry.get(&row.session_id) {
-        agent.write_working_for_human_turn().await;
+        tokio::spawn(async move { agent.write_working_for_human_turn().await });
     }
     Ok(result)
 }
@@ -1143,40 +1027,6 @@ pub async fn read_session_meta(
         vst_git::dev_switch::keep_working(),
     );
     built
-}
-
-#[cfg(test)]
-mod held_payload_tests {
-    use super::held_payload;
-    use vst_types::rest::sessions::ScheduledMessageRow;
-
-    fn row(snapshot: Option<&str>) -> ScheduledMessageRow {
-        ScheduledMessageRow {
-            id: "r1".into(),
-            session_id: "s1".into(),
-            message: "m".into(),
-            attachments: None,
-            fire_at: String::new(),
-            created_at: String::new(),
-            updated_at: String::new(),
-            status: "pending".into(),
-            sent_at: None,
-            sent_turn_id: None,
-            failure_reason: None,
-            claimed_at: None,
-            channel: Some("json".into()),
-            delivery_phase: None,
-            failure_kind: None,
-            comments_snapshot: snapshot.map(str::to_string),
-            origin: None,
-        }
-    }
-
-    #[test]
-    fn no_snapshot_is_plain_and_unreadable_snapshot_is_an_error() {
-        assert!(held_payload(&row(None)).unwrap().is_none());
-        assert!(held_payload(&row(Some("{\"state\":\"future\"}"))).is_err());
-    }
 }
 
 #[cfg(test)]

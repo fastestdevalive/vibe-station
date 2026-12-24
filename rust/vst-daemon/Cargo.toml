@@ -91,6 +91,7 @@ test-seams = []
 [dev-dependencies]
 vst-testkit = { workspace = true }
 tempfile = "3"
+tokio-util = { version = "0.7", features = ["rt"] }
 http-body-util = "0.1"
 tower = { version = "0.5", features = ["util"] }
 tokio-tungstenite = "0.24"

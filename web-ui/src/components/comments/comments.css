@@ -1,6 +1,11 @@
 /* Review comments (`.comment-*` only). Tokens only: `--comment` / `--comment-hl` / `--comment-pin` (tokens.css),
    `--fg-warning`, `--bg-*`, `--border-*`. Metrics from design-artifacts-annotations/ann.css. */
 
+/* "Comment" is on: rows and blocks are picked. */
+.cm-frame[data-commenting] :is(.diff-line, .workspace-code-line, [data-sl]) {
+  cursor: cell;
+}
+
 /* ── the surface ── */
 /* The footer file link is a <button> (it navigates in-app, so it is not an <a href="#">). */
 button.comment-footer__link {
@@ -103,6 +108,17 @@ button.comment-footer__link {
   box-shadow: inset 2px 0 0 var(--comment);
 }
 
+/* The row is already tinted: a highlight stacked on it took code under 4.5:1 (`return` was 2.3:1), so there the
+   underline marks the span, and hovering its pin adds only a trace of tint. */
+.workspace-code-line--commented,
+.diff-line--commented {
+  --comment-hl-active: color-mix(in srgb, var(--comment) 4%, transparent);
+}
+.workspace-code-line--commented mark.comment-hl,
+.diff-line--commented mark.comment-hl {
+  background: transparent;
+}
+
 /* The code gutter is opaque and sticky, so the bar is drawn on it too (and keeps the git mark on its right edge). */
 .workspace-code-line--commented > .workspace-code-gutter {
   box-shadow: inset 2px 0 0 var(--comment);
@@ -140,49 +156,47 @@ mark.comment-hl--outdated {
   border-bottom: 1.5px dashed var(--fg-warning);
 }
 
-/* ── pins (18px circle holding a comment icon; the number is `data-pin` and the accessible name, never drawn) ── */
-.comment-pin {
+/* Comments on the same text look like one highlight: stacked tints would make the code unreadable. */
+mark.comment-hl mark.comment-hl {
+  background: transparent;
+  border-bottom: 0;
+}
+
+/* ── pins: the kit badge inside a bare button. Nothing changes on hover: it must stay under the pointer. ── */
+.comment-pin,
+.comment-pin:hover {
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
-  min-width: 18px;
-  margin: 0 0 0 2px;
+  gap: 2px;
+  margin: 0;
   padding: 0;
   border: 0;
-  border-radius: 50%;
-  background: var(--comment-pin);
-  color: var(--fg-inverse);
-  vertical-align: 2px;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--fg-primary);
   cursor: pointer;
   user-select: none;
-}
-
-.comment-pin__icon {
-  width: calc(var(--comment-pin-size, 18px) * 0.7);
-  height: calc(var(--comment-pin-size, 18px) * 0.7);
-  flex: none;
-  pointer-events: none;
-}
-
-.comment-pin--outdated {
-  background: var(--fg-warning);
-}
-
-/* Hover changes nothing on a pin (no ring, scale or transition): it must stay exactly under the pointer. The
-   app's global `button:hover` background must not hollow it out either. */
-.comment-pin:hover {
-  background: var(--comment-pin);
-}
-
-.comment-pin--outdated:hover {
-  background: var(--fg-warning);
 }
 
 .comment-pin:focus-visible {
   outline: 2px solid var(--fg-primary);
   outline-offset: 1px;
+}
+
+.comment-pin--active .cm-pn {
+  box-shadow: 0 0 0 1px var(--ov-ink), 0 0 0 3px var(--fg-primary);
+}
+
+.comment-pin--outdated .cm-pn {
+  box-shadow: 0 0 0 1px var(--ov-ink), 0 0 0 3px var(--fg-warning);
+}
+
+.comment-pin__more {
+  padding: 0 3px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  font: 600 var(--fs-micro) / 14px var(--font-ui);
 }
 
 /* ── right gutter: pins sit beside the text on the visual line of the quote's last character ──
@@ -218,7 +232,6 @@ mark.comment-hl--outdated {
   right: 4px;
   z-index: 3;
   display: flex;
-  flex-direction: row-reverse;
   user-select: none;
   pointer-events: none;
 }
@@ -232,75 +245,32 @@ mark.comment-hl--outdated {
 
 .comment-pin-stack > .comment-pin {
   position: relative;
-  flex: none;
-  width: var(--comment-pin-size, 18px);
-  height: var(--comment-pin-size, 18px);
-  min-width: var(--comment-pin-size, 18px);
-  margin: 0;
-  vertical-align: baseline;
-  line-height: var(--comment-pin-size, 18px);
   pointer-events: auto;
-  box-shadow: 0 0 0 2px var(--bg-primary);
-}
-
-/* Two comments on one line overlap (the second tucked under the first); from three the rest hide behind it. */
-.comment-pin-stack > .comment-pin + .comment-pin {
-  margin-right: calc(var(--comment-pin-size, 18px) * -0.625);
-}
-
-.comment-pin-stack[data-count]:not([data-count="2"]) > .comment-pin + .comment-pin {
-  margin-right: calc(var(--comment-pin-size, 18px) * -1);
-}
-
-.comment-pin-stack > .comment-pin:focus-visible {
-  z-index: 10 !important;
-}
-
-/* Total count of the stack (2+), top-right of the front pin; the only digit a marker ever shows. */
-.comment-pin-stack[data-count]::before {
-  content: attr(data-count);
-  position: absolute;
-  top: -7px;
-  right: -6px;
-  left: auto;
-  z-index: 11;
-  min-width: 12px;
-  padding: 0 3px;
-  text-align: center;
-  border: 1px solid var(--border-strong);
-  border-radius: 6px;
-  background: var(--bg-elevated);
-  color: var(--fg-primary);
-  font: 600 9px/12px var(--font-ui, sans-serif);
-  pointer-events: none;
 }
 
 .comment-pin--draft {
-  color: var(--comment);
-  background: transparent;
-  border: 1.5px dashed var(--comment);
+  width: 18px;
+  height: 18px;
   box-sizing: border-box;
+  border: 1.5px dashed var(--comment);
+  border-radius: 50%;
 }
 
-.comment-pin--active {
-  box-shadow: 0 0 0 2px var(--bg-primary), 0 0 0 4px var(--fg-primary) !important;
-}
-
-/* Touch: 22px pins, and a hit area at least 28px wide that never reaches the next line's pin. */
 @media (pointer: coarse) {
   .comment-pin-stack > .comment-pin::before {
     content: "";
     position: absolute;
-    inset: 0 -4px;
+    inset: -4px;
   }
 }
 
-/* ── inline comment row (`.cmt`) ── */
+/* ── inline comment rows ── */
 .comment-rowstack {
   grid-column: 1 / -1;
   display: flex;
   flex-direction: column;
   gap: 6px;
+  max-width: 560px;
   margin: 6px 12px 8px 108px;
   white-space: normal;
   font-family: var(--font-ui, sans-serif);
@@ -308,103 +278,15 @@ mark.comment-hl--outdated {
   line-height: var(--lh-ui, 1.4);
   color: var(--fg-primary);
   cursor: default;
+  user-select: text;
+}
+
+.comment-rowstack .cm-card {
+  border: 1px solid var(--border-strong);
 }
 
 .preview-diff-side-by-side__hunk > .comment-rowstack {
   margin-left: 12px;
-}
-
-.comment-box {
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-lg);
-  padding: 8px 10px;
-  user-select: text;
-}
-
-.comment-box--new,
-.comment-box--edit {
-  border-color: var(--fg-primary);
-}
-
-.comment-box .banner {
-  margin: -8px -10px 8px;
-  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
-}
-
-.comment-box__q {
-  font-family: var(--font-mono);
-  font-size: var(--fs-meta);
-  color: var(--comment-muted);
-  border-left: 2px solid var(--border-strong);
-  padding-left: 8px;
-  margin-bottom: 6px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.comment-box__text {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  color: var(--fg-primary);
-}
-
-.comment-box__note {
-  margin-top: 4px;
-  font-size: var(--fs-meta);
-  color: var(--fg-warning);
-}
-
-.comment-box__editor {
-  min-height: 44px;
-  background: var(--bg-input);
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-sm);
-  color: var(--fg-primary);
-  padding: 6px 8px;
-}
-
-.comment-box__error {
-  margin-top: 6px;
-  font-size: var(--fs-meta);
-  color: var(--fg-danger);
-}
-
-.comment-box__row {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 6px;
-}
-
-/* A narrow card (a phone's docked-list layout leaves ~140-280px) wraps the row instead of spilling past its border. */
-.comment-box__meta {
-  min-width: 0;
-  font-size: var(--fs-meta);
-  color: var(--comment-muted);
-}
-
-.comment-box__meta--strong {
-  color: var(--fg-primary);
-}
-
-.comment-box__spacer {
-  flex: 1;
-}
-
-.comment-float {
-  position: absolute;
-  left: 16px;
-  right: 16px;
-  max-width: 560px;
-  z-index: 30;
-  box-shadow: var(--shadow-lg);
-  border-radius: var(--radius-lg);
-  font-family: var(--font-ui, sans-serif);
-  font-size: var(--fs-ui, 13px);
 }
 
 /* ── buttons (24px) ── */
@@ -436,25 +318,6 @@ mark.comment-hl--outdated {
 .comment-btn--ghost {
   border-color: transparent;
   background: transparent;
-}
-
-.comment-btn--primary {
-  background: var(--accent, var(--fg-primary));
-  border-color: var(--accent, var(--fg-primary));
-  color: var(--bg-primary);
-}
-
-.comment-btn--primary:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--accent, var(--fg-primary)) 88%, var(--bg-primary));
-}
-
-.comment-btn--danger {
-  color: var(--fg-danger);
-}
-
-.comment-btn--strip {
-  flex: none;
-  margin-left: 8px;
 }
 
 .comment-btn:focus-visible {
@@ -492,23 +355,7 @@ mark.comment-hl--outdated {
   font-size: var(--fs-ui);
 }
 
-/* ── strip hint, collapsed hunk chip ── */
-.comment-hint {
-  flex: 0 1000 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  margin-left: auto;
-  font-size: var(--fs-meta);
-  color: var(--comment-muted);
-  white-space: nowrap;
-}
-
-.comment-hint__plus {
-  font-family: var(--font-mono);
-  color: var(--comment);
-}
-
+/* ── collapsed hunk chip ── */
 .comment-hunk-chip {
   margin-left: 8px;
   padding: 0;
@@ -534,56 +381,10 @@ mark.comment-hl--outdated {
   }
 }
 
-/* Several view cards under one markdown pin stack (a merged pin opens them all). */
-.comment-float > * + * {
-  margin-top: 6px;
-}
-
-/* Desktop: the 14px box keeps its layout; its label gets a 44x44 hit area (and sits above the row's stretched open button). */
-@media (min-width: 769px) {
-  .comment-cb-hit {
-    position: relative;
-    display: inline-grid;
-    align-self: start;
-    place-content: center;
-    cursor: pointer;
-  }
-  .comment-cb-hit::before {
-    content: "";
-    position: absolute;
-    /* 44x44 around the 14px box; the list's scroller clips 3px on the left, so the right side takes them. */
-    inset: -15px -18px -15px -12px;
-  }
-}
-
 @media (max-width: 768px) {
   .comment-rowstack {
     margin-left: 12px;
   }
-  .comment-btn--strip {
-    min-height: 44px;
-  }
-  .comment-box .comment-btn {
-    min-height: 44px;
-    min-width: 44px;
-  }
-  .comment-cb-hit {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    min-width: 44px;
-    min-height: 44px;
-  }
-}
-
-/* A failed delete: the comment came back, say why (fixed, so surface overflow never clips it). */
-.comment-delete-error {
-  position: fixed;
-  bottom: var(--space-4);
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 300;
-  max-width: min(92vw, 520px);
 }
 
 /* Count of comments in a list row (icon + number): a count, never an id. */
@@ -598,4 +399,214 @@ mark.comment-hl--outdated {
 .comment-count-chip svg {
   width: 12px;
   height: 12px;
+}
+
+/* ── the queued message editor's comments chip ── */
+.comment-attach__icon {
+  color: var(--comment);
+}
+
+.comment-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--fg-primary) 8%, var(--bg-input));
+  color: var(--fg-primary);
+  font-size: var(--fs-meta);
+}
+
+.comment-chip__detach {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--comment-muted);
+  font: inherit;
+  cursor: pointer;
+}
+
+.comment-chip__detach:hover:not(:disabled) {
+  color: var(--fg-primary);
+}
+
+.comment-chip__detach:focus-visible {
+  outline: 2px solid var(--fg-primary);
+  outline-offset: 1px;
+}
+
+@media (max-width: 768px) {
+  .comment-chip__detach {
+    min-height: var(--h-touch);
+  }
+}
+
+/* ── old `review` transcript rows and the queued line ── */
+.comment-footer {
+  margin: var(--space-2) calc(-1 * var(--space-3)) calc(-1 * var(--space-2));
+  font-family: var(--font-ui, sans-serif);
+}
+
+.comment-footer__bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 28px;
+  padding: 6px 12px;
+  border: 0;
+  border-top: 1px solid var(--border-default);
+  background: color-mix(in srgb, var(--fg-primary) 4%, var(--bg-elevated));
+  color: var(--fg-primary);
+  font: 400 var(--fs-meta) / var(--lh-meta, 1.4) var(--font-ui, sans-serif);
+  text-align: left;
+  cursor: pointer;
+}
+
+.comment-footer__bar:focus-visible {
+  outline: 2px solid var(--fg-primary);
+  outline-offset: -2px;
+}
+
+.comment-footer__icon {
+  color: var(--comment);
+  flex: none;
+}
+
+.comment-footer__count {
+  font-weight: 500;
+}
+
+.comment-footer__muted {
+  color: var(--comment-muted);
+}
+
+.comment-footer__spacer {
+  flex: 1;
+}
+
+.comment-footer__body {
+  padding: 0 12px 8px;
+  background: var(--bg-secondary);
+  border-top: 1px solid var(--border-default);
+  font-size: var(--fs-ui);
+}
+
+.comment-footer__item {
+  border-top: 1px solid var(--border-subtle);
+  padding: 6px 0 0;
+  margin-top: 6px;
+}
+
+.comment-footer__item:first-child {
+  border-top: 0;
+  margin-top: 0;
+  padding-top: 8px;
+}
+
+.comment-footer__file {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
+  color: var(--comment-muted);
+  min-width: 0;
+}
+
+.comment-footer__link {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-primary);
+  text-decoration: underline;
+  text-decoration-color: var(--border-strong);
+  text-underline-offset: 2px;
+}
+
+.comment-footer__quote {
+  font-family: var(--font-mono);
+  font-size: var(--fs-meta);
+  color: var(--comment-muted);
+  border-left: 2px solid var(--border-strong);
+  padding-left: 8px;
+  margin: 3px 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.comment-footer__text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.comment-footer__restore {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.comment-footer__note {
+  font-size: var(--fs-meta);
+  color: var(--comment-muted);
+}
+
+.comment-footer__note--err {
+  color: var(--fg-danger);
+}
+
+.comment-queued-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-meta);
+  white-space: nowrap;
+}
+
+.comment-queued-line__muted,
+.comment-composer-count {
+  color: var(--comment-muted);
+  font-size: var(--fs-meta);
+}
+
+/* ── the list's footer: errors, Terminal deliveries, Send ── */
+.comment-list-error {
+  color: var(--fg-danger);
+  font-size: var(--fs-meta);
+}
+
+/* "N here, M in other tabs", above Send. */
+.comment-list-scope {
+  color: var(--comment-muted);
+  font-size: var(--fs-meta);
+}
+.comment-list-scope .cm-btn {
+  padding: 0;
+  text-decoration: underline;
+}
+
+/* Phones: the box docks and the list sits under the content. */
+@media (max-width: 768px) {
+  .comment-btn,
+  .comment-list-scope .cm-btn {
+    min-height: var(--h-touch);
+  }
+}
+
+/* The Comment toggle never shrinks under the file menu. */
+.file-strip > .cm-toggle {
+  flex: none;
+}
+
+/* Phones: the toggle takes the layout switch's room (side-by-side is unusable there anyway). */
+@media (max-width: 768px) {
+  .file-strip:has(.cm-toggle) > .preview-diff-layout-toggle {
+    display: none;
+  }
 }

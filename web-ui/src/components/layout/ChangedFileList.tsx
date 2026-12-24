@@ -8,8 +8,7 @@ import { useRowContextMenu } from "@/components/details/useRowContextMenu";
 import { useWorkspaceStore } from "@/hooks/useStore";
 import { showFilesTool } from "@/lib/toolsPaneView";
 import { useRovingListNav } from "@/hooks/useRovingListNav";
-import { countsByPath } from "@/components/comments/commentSelectors";
-import { useCommentStore } from "@/components/comments/useCommentStore";
+import { useCountsByPath } from "@/components/comments/data/commentSelectors";
 
 interface FlatFile {
   path: string;
@@ -107,8 +106,7 @@ export function ChangedFileList({ scopeId, entries, loading, error, controlled, 
   const setActiveFile = useWorkspaceStore((s) => s.setActiveFile);
   const activePath = controlled ? controlled.activePath : activePathFromStore;
   // Comment count per file (review comments of this list's own scope); the commit view has none.
-  const scopeComments = useCommentStore((s) => (!controlled && scopeId ? s.byScope[scopeId]?.comments : undefined));
-  const commentCounts = useMemo(() => countsByPath(scopeComments ?? []), [scopeComments]);
+  const commentCounts = useCountsByPath(controlled ? null : scopeId);
   const [collapsedDirs, setCollapsedDirs] = useState<Set<string>>(new Set());
 
   const flatFiles = useMemo(() => flattenChanged(entries), [entries]);

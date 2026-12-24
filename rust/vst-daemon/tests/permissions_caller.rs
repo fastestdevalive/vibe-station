@@ -681,7 +681,7 @@ async fn ask_caller_cannot_use_the_remaining_input_routes_on_an_agent_running_au
         serde_json::json!({
             "terminalDeliveryId": "d1",
             "sessionId": session,
-            "commentIds": [],
+            "threadIds": [],
             "message": "run this",
         })
     };

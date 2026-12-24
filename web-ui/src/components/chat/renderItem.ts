@@ -1,4 +1,4 @@
-import type { Attachment, CarryOver, PermissionOutcomeLine, ReviewRecord } from "@/api/types";
+import type { Attachment, CarryOver, PermissionOutcomeLine, ReviewRecord, SentComments } from "@/api/types";
 import type { ToolCallEntry } from "./toolFormat";
 
 /** One rendered transcript row (what `groupEvents` / `mergeToolRuns` produce). Lives here, not in MessageList, so lib/ can use it without importing a component. */
@@ -16,6 +16,7 @@ export type RenderItem =
       /** The turn's review comments (stored snapshot, or parsed from imported history). Never on cancelled rows. */
       review?: ReviewRecord;
       reviewParsed?: boolean;
+      comments?: SentComments;
     }
   | { type: "assistant"; id: string; text: string; turnId?: string; ts?: string }
   | {

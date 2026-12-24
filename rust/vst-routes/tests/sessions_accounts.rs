@@ -1382,7 +1382,7 @@ async fn start_draft_returns_resolved_account() {
             space_id: None,
         },
         skip_auto_turn: Some(true),
-        review_comment_ids: None,
+        thread_ids: None,
     };
     let res = r.start_session("s-draft", &body).await.unwrap();
     assert_eq!(res.account_id.as_deref(), Some(work.as_str()));
