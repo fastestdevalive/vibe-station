@@ -65,7 +65,7 @@ async fn serve(
     id: String,
     auth: WsAuth,
     peer: Option<IpAddr>,
-    mut network: watch::Receiver<bool>,
+    network: watch::Receiver<bool>,
 ) {
     let (sender, receiver) = socket.split();
     let (close_tx, close_rx) = mpsc::unbounded_channel();
@@ -83,27 +83,18 @@ async fn serve(
 
     let (out, out_rx) = mpsc::channel(OUT_QUEUE);
     let (cut_tx, cut) = oneshot::channel();
-    let writer = tokio::spawn(write(sender, out_rx, close_rx, cut_tx));
+    let writer = tokio::spawn(socket_writer(
+        sender,
+        out_rx,
+        close_rx,
+        cut_tx,
+        SEND_TIMEOUT,
+    ));
 
     if auth.rejected {
         close_auth_expired(&conn);
     }
-    let no_auth = state.no_auth;
-    if crate::network::should_cut(peer, *network.borrow(), no_auth) {
-        conn.sink().close(4403, "network access disabled");
-    }
-    let watched = conn.clone();
-    let network_watcher = tokio::spawn(async move {
-        if no_auth || peer.map_or(true, |ip| ip.is_loopback()) {
-            return;
-        }
-        while network.changed().await.is_ok() {
-            if crate::network::should_cut(peer, *network.borrow(), no_auth) {
-                watched.sink().close(4403, "network access disabled");
-                break;
-            }
-        }
-    });
+    let network_watcher = cut_on_network_off(&conn, peer, network, state.no_auth);
 
     if conn.closed().is_none() {
         view(&state, &id, &conn, receiver, &out, cut).await;
@@ -115,13 +106,40 @@ async fn serve(
     state.ws_hub.unregister_cut_only(&conn);
 }
 
+/// Closes `conn` with 4403 when it is off-machine and network access is, or
+/// goes, off. Abort the returned task once the socket is done.
+pub(crate) fn cut_on_network_off(
+    conn: &WsConnection,
+    peer: Option<IpAddr>,
+    mut network: watch::Receiver<bool>,
+    no_auth: bool,
+) -> tokio::task::JoinHandle<()> {
+    if crate::network::should_cut(peer, *network.borrow(), no_auth) {
+        conn.sink().close(4403, "network access disabled");
+    }
+    let watched = conn.clone();
+    tokio::spawn(async move {
+        if no_auth || peer.map_or(true, |ip| ip.is_loopback()) {
+            return;
+        }
+        while network.changed().await.is_ok() {
+            if crate::network::should_cut(peer, *network.borrow(), no_auth) {
+                watched.sink().close(4403, "network access disabled");
+                break;
+            }
+        }
+    })
+}
+
 /// Owns the socket's sending half. A close from the sink (revoke, expiry,
-/// network) wins over anything queued and reports through `cut`.
-async fn write(
+/// network) wins over anything queued and reports through `cut`. `send_limit` is
+/// per message; a close frame has `SEND_TIMEOUT`.
+pub(crate) async fn socket_writer(
     mut sender: SplitSink<WebSocket, Message>,
     mut out: mpsc::Receiver<Message>,
     mut closes: mpsc::UnboundedReceiver<WsCommand>,
     cut: oneshot::Sender<()>,
+    send_limit: Duration,
 ) {
     let close = loop {
         let message = tokio::select! {
@@ -136,7 +154,7 @@ async fn write(
         tokio::select! {
             biased;
             command = closes.recv() => break command,
-            sent = tokio::time::timeout(SEND_TIMEOUT, sender.send(message)) => {
+            sent = tokio::time::timeout(send_limit, sender.send(message)) => {
                 if !matches!(sent, Ok(Ok(()))) {
                     break None;
                 }

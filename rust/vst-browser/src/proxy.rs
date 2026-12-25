@@ -533,7 +533,7 @@ fn rewrite_location(location: &str, ctx: &DevContext, proxy_origin: &str) -> Str
     location.to_string()
 }
 
-async fn connect_any(addrs: &[SocketAddr]) -> std::io::Result<TcpStream> {
+pub(crate) async fn connect_any(addrs: &[SocketAddr]) -> std::io::Result<TcpStream> {
     let mut last_err = None;
     for addr in addrs {
         match TcpStream::connect(addr).await {

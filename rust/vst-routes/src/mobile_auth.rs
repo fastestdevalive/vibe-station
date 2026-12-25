@@ -784,6 +784,7 @@ impl MobileAuthRoutes {
             client: Some(client.clone()),
             label: None,
             client_explicit,
+            allowed_ports: Default::default(),
         });
         let session = RemoteSession {
             token_id,

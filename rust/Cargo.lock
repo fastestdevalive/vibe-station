@@ -3466,6 +3466,7 @@ name = "vst-browser"
 version = "0.0.14-beta"
 dependencies = [
  "futures-util",
+ "html5ever",
  "http-body-util",
  "httpdate",
  "hyper",

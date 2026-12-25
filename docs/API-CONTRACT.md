@@ -273,6 +273,85 @@ Separate-origin listeners are owned by `vst-browser`; these daemon routes create
 | POST | `/browser/command-result` | `{ requestId, ok, data?, error? }` | `{ ok: true }` | UI → daemon correlation reply (the bridge's `vst:cmd-result`). |
 | GET | `/__vst_auth` | `?token=<t>&next=<path>` | `302 Location: <next>` + `Set-Cookie: vst_browser_auth_<port>=<t>; HttpOnly; SameSite=Lax; Path=/` | Dev-proxy cookie bootstrap for remote/mobile viewers (top-level, not under `/api`). |
 
+#### Ports and the port tunnel
+
+For a client that reaches this machine's loopback ports through the daemon (the native phone app). How it works and why: [In-app browser §10](IN-APP-BROWSER.md#10-port-tunnel).
+
+| Method | Path | Response | Notes |
+|---|---|---|---|
+| GET | `/browser/ports` | `{ version: 1, allowed: number[], maxTunnels: 64 }` | This sign-in's allowed ports, ascending. No scan. `404` means an older daemon. |
+| PUT | `/browser/ports/:port` | `{ allowed: number[] }` | No body. `400 { error, code: "invalid_port" }` unless 1–65535. `409 { error, code: "port_refused" }` for vibe-station's own ports. Nothing need be listening. |
+| DELETE | `/browser/ports/:port` | `{ allowed: number[] }` | Closes this sign-in's open tunnels to the port with `4460`. `400 invalid_port` as above. |
+| GET | `/browser/ports/running` | `{ ports: BrowserRunningPort[] }` | What listens on loopback or any address, ascending, one entry per port. |
+
+- Auth is as for other routes. A caller using the cookie needs `x-vst-csrf` on `PUT` and `DELETE`.
+- The allowed list lasts as long as the sign-in. It survives an update but not a normal daemon restart. Callers without a session record (CLI, desktop token) lose theirs on an update too.
+- With daemon auth off, all callers share one list and one tunnel limit.
+
+`BrowserRunningPort = { port, title?, process?, sessionId?, worktreeId? }`. Absent fields are omitted.
+
+| Field | Meaning |
+|---|---|
+| `process` | Short program name. Missing when the process cannot be seen (another user's). On macOS such a port may be left out of the list. |
+| `sessionId` | `VST_SESSION` of the process or its nearest parent that has one, if that session still exists. |
+| `worktreeId` | The session's worktree (a direct or Vibe session has none). Without a session: the worktree holding the process's working folder. |
+| `title` | `<title>` of `GET /`, entities decoded, at most 200 characters. Only with a `sessionId`. |
+
+- Left out: ports refused by number, browser listeners (reports too), and a session or worktree port that answers as a vibe-station daemon.
+- Ports of other programs are never contacted. So a listed port can still be refused with `409` / `4461`.
+- The scan stops after 3 s and then lists what it has; on macOS that is nothing when the port list itself took that long. Callers share one scan. An answer is kept 2 s.
+
+##### `GET /browser/forward?port=N` (WebSocket)
+
+One socket carries one TCP connection to port `N` on this machine's loopback (`127.0.0.1`, then `::1`, 5 s). Open one per connection.
+
+Send `Authorization: Bearer <token>`. A cookie or a token in the address does not count. An `Origin` header, if sent, must pass the daemon's origin check.
+
+Refused before the upgrade (HTTP status):
+
+| Status | Cause |
+|---|---|
+| `401` | No Bearer token, or a bad, expired or revoked one (also a cookie alone) |
+| `403` | Origin not allowed, network access off for a client on another machine, or the desktop token from another machine |
+| `400` | `port` missing or not 1–65535 |
+
+After the upgrade the daemon either closes with a code (below) or sends the text frame `{"open":true}`. Send nothing before that frame.
+
+| Direction | Frame | Meaning |
+|---|---|---|
+| Both | Binary, at most 64 KiB | The connection's bytes, unchanged |
+| Both | Text `{"got":<total>}` | Total bytes received and written onward since the tunnel opened |
+| Daemon → client | Ping, every 30 s | Answer with a pong |
+
+| Limit | Value | Past it |
+|---|---|---|
+| Unconfirmed bytes, each direction | 1 MiB | The daemon stops reading the server. A client that sends more gets `1008` |
+| Confirmation | Client: at least every 256 KiB. Daemon: each time another 256 KiB is written | Less than 256 KiB may stay unconfirmed for good |
+| Binary frame from the client | 64 KiB | `1008` |
+| Any message from the client | 1 MiB | A message over it drops the connection **without a close code** |
+| Open tunnels | 64 per sign-in, 256 in all | `4429` |
+| Silence from the client | Two pings with no frame at all | Dropped without a close code |
+| Client not taking a frame | 60 s | Dropped without a close code |
+
+There is no limit on how long a quiet tunnel stays open.
+
+| Close code | Meaning | When |
+|---|---|---|
+| `4401` | Sign-in revoked or expired | At open or while open |
+| `4403` | Network access switched off (clients on another machine) | At open or while open |
+| `4429` | Too many tunnels. One counts until its socket is gone, so answer close frames | At open |
+| `4461` | vibe-station's own port | At open |
+| `4460` | Port not allowed for this sign-in; also a report that was already closed | At open, or when taken back |
+| `4462` | Nothing listens, or the report closed while connecting | At open |
+| `1008` | The client broke the frame rules (also bad text, or `got` above what was sent) | While open |
+| `1000` | The server ended the connection; all its bytes were sent first | While open |
+| `1011` | Reading the server failed | While open |
+
+- **Deliver the bytes already received before acting on any close code, also `1011`.** A server that answers early and closes with an upload unread ends as `1011` after its whole answer.
+- When the client closes, the daemon closes the server's connection at once. There is no half-close: bytes not yet written to the server are lost.
+- If the server stops taking bytes, the daemon stops confirming but still sends the server's answer.
+- Answer the daemon's close frame. It waits for that before it lets the connection go.
+
 ### Review comments
 
 A **thread** is one pin (where it is, its number, open or resolved); a **message** is one text in it. Sending moves a message `draft -> sending -> sent`; rows never leave. A **send** is one id shared by a queued turn, a scheduled message or a Terminal delivery. Scope twins: `/worktrees/:id/...` and `/projects/:id/...` (direct sessions); a Vibe answers `comments_unsupported_for_vibe`. All under `/api`; bodies are camelCase; wire types in `vst-types/src/comment_threads.rs`. Errors are `{ error: <code>, message, ...detail }`. A turn that carried comments keeps `comments: SentComments { sendId, scopeName, items }` (`scopeName` = branch or project name). Model and state rules: [Comment threads](COMMENTS.md).

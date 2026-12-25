@@ -212,6 +212,7 @@ fn test_auth_state_active_browser_sessions() {
         client: None,
         label: None,
         client_explicit: false,
+        allowed_ports: Default::default(),
     };
     let s_expired = BrowserSession {
         token_id: "tok-expired".to_string(),
@@ -223,6 +224,7 @@ fn test_auth_state_active_browser_sessions() {
         client: None,
         label: None,
         client_explicit: false,
+        allowed_ports: Default::default(),
     };
     let s_wrong_epoch = BrowserSession {
         token_id: "tok-wrong-epoch".to_string(),
@@ -234,6 +236,7 @@ fn test_auth_state_active_browser_sessions() {
         client: None,
         label: None,
         client_explicit: false,
+        allowed_ports: Default::default(),
     };
 
     auth_state.record_browser_session(s1);
@@ -293,6 +296,7 @@ async fn test_auth_routes_endpoints() {
         client: None,
         label: None,
         client_explicit: false,
+        allowed_ports: Default::default(),
     });
     assert!(routes.revoke_session("tok-offline", None).await.is_ok());
 

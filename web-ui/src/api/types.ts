@@ -2902,6 +2902,34 @@ export interface BrowserLocalAddressesResponse {
   addresses: string[];
 }
 
+/** `GET /api/browser/ports`: what this sign-in may tunnel to. A missing route means an older daemon. */
+export interface BrowserPorts {
+  version: number;
+  allowed: number[];
+  maxTunnels: number;
+}
+
+/** `PUT` / `DELETE /api/browser/ports/:port` response. */
+export interface BrowserAllowedPorts {
+  allowed: number[];
+}
+
+/** One listening port of `GET /api/browser/ports/running`. */
+export interface BrowserRunningPort {
+  port: number;
+  /** Page title; only for a port with a session. */
+  title?: string;
+  /** Short program name. */
+  process?: string;
+  sessionId?: string;
+  worktreeId?: string;
+}
+
+/** `GET /api/browser/ports/running` response. */
+export interface BrowserRunningPorts {
+  ports: BrowserRunningPort[];
+}
+
 /** `GET /api/browser/targets` response. */
 export interface BrowserTargetsResponse {
   targets: BrowserTargetInfo[];
