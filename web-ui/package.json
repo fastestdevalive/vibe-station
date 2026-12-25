@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc -b && vite build",
+    "build": "pnpm run build:bridge && tsc -b && vite build",
+    "build:bridge": "esbuild src/components/browser/injected/bridge.ts --bundle --format=iife --platform=browser --target=es2020 --log-level=warning --outfile=../rust/vst-browser/assets/bridge.js",
     "preview": "vite preview",
     "typecheck": "tsc -b --noEmit",
     "lint": "eslint --config ../eslint.config.mjs src e2e",
@@ -60,6 +61,7 @@
     "@vitest/ui": "^5.0.5",
     "axe-core": "^4.11.4",
     "eslint": "^9.15.0",
+    "esbuild": "^0.28.2",
     "eslint-plugin-react-hooks": "^5.0.0",
     "jsdom": "^25.0.0",
     "typescript": "^5.4.0",

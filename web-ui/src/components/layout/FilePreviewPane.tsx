@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { ApiInstance } from "@/api";
 import type { FileScope } from "@/api/types";
 import { getExternalFile, type LspFileRef } from "@/lib/lspApi";
@@ -17,6 +17,10 @@ import {
 import { segmentMarkdownWithLines } from "@/preview/mdSegments";
 import { CommentsSplit, CommentsToggleSlot } from "@/components/comments/text/CommentSlots";
 import { TextCommentsProvider } from "@/components/comments/text/TextCommentsProvider";
+import { ReportFrame } from "@/components/browser/ReportFrame";
+import { useReportTarget } from "@/components/browser/useReportTarget";
+import { SplitTabContext } from "@/lib/splitTabContext";
+import { useBrowserLayerStore } from "@/store/browserLayerStore";
 import { Banner } from "@/components/ui/Banner";
 import { FileStrip, baseNameOf, type FileStripProps } from "@/components/layout/FileStrip";
 import { DiffLayoutSwitch } from "@/components/layout/DiffLayoutSwitch";
@@ -32,7 +36,7 @@ import { CodeView, type CodeViewHandle, type GutterMarkKind } from "@/components
 import { ZoomableMedia } from "@/components/preview/ZoomableMedia";
 import { ImageZoomOverlay } from "@/components/preview/ImageZoomOverlay";
 import { DiffView } from "@/components/preview/DiffView";
-import { HtmlView, isOverHtmlCap, isOverHtmlCapBytes } from "@/components/preview/HtmlView";
+import { HtmlView } from "@/components/preview/HtmlView";
 import { HtmlModeToggle, useHtmlPreviewMode } from "@/components/preview/HtmlModeToggle";
 import { isHtmlPath } from "@/components/preview/htmlDocument";
 import { isImagePath } from "@/lib/imageFile";
@@ -77,9 +81,13 @@ function dirOfPath(p: string): string {
 }
 
 export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree", controlled, target, onCommentStart }: FilePreviewPaneProps) {
+  // `shown` is false while this pane is kept mounted behind another split tab.
+  const { shown = true, tabId } = useContext(SplitTabContext);
   const [scrollMapDisplay, setScrollMapDisplay] = useState<EffectiveScrollMap | null>(null);
   const pendingLineTarget = useWorkspaceStore((s) => s.pendingLineTarget);
   const peekFile = useWorkspaceStore((s) => s.peekFile);
+  const pendingRender = useWorkspaceStore((s) => s.pendingRender);
+  const clearPendingRender = useWorkspaceStore((s) => s.clearPendingRender);
 
   const previewInfo = usePreviewedPath(worktreeId, fileScope, controlled, target);
   const { path, scope, external } = previewInfo;
@@ -93,6 +101,10 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
   const artifactSourced = artifactSource.kind !== "none";
   const artifactRow = artifactSource.kind === "artifact" ? artifactSource.row : undefined;
   const artifactRowId = artifactRow?.id ?? null;
+  // A plain file preview shows the file's own bytes; a diff scope shows the diff instead.
+  const viewScope = artifactSourced ? "none" : scope;
+  const browserPathKind = artifactSourced && !artifactRow?.inRepo ? ("artifact" as const) : ("repo" as const);
+  const isHtml = !!path && isHtmlPath(path) && viewScope === "none";
   // Refetch signal for the artifact branch: a rewrite, a size change or a missing/ok flip (driven by `artifact:upserted`).
   const artifactStamp = artifactRow ? `${artifactRow.lastWrittenAt}\0${artifactRow.size ?? ""}\0${artifactRow.state}` : null;
   useArtifactScope(api, fileScope, controlled || isExternalPeek ? null : worktreeId);
@@ -241,12 +253,12 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
   const gutterKey = worktreeId && path ? `${fileScope}:${worktreeId}:${path}:${gutterScope}:${gutterBase}` : null;
   const gutterMissing = gutterKey != null && gutterMissingKey === gutterKey;
   useEffect(() => {
-    if (!worktreeId || !path || scope !== "none" || gutterMissing || artifactSourced || isVideoPath(path)) return;
+    if (!shown || !worktreeId || !path || scope !== "none" || gutterMissing || artifactSourced || isVideoPath(path)) return;
     const id = setInterval(() => {
       if (document.visibilityState === "visible") setVcsTick((t) => t + 1);
     }, GUTTER_POLL_MS);
     return () => clearInterval(id);
-  }, [worktreeId, path, scope, gutterMissing, artifactSourced]);
+  }, [shown, worktreeId, path, scope, gutterMissing, artifactSourced]);
 
   // Keyed to `bodyKey` like `loaded`: a refetch of the SAME file (watcher, reconnect) must not blank the
   // error while it is in flight, and a failed refetch must not replace content that is on screen. Clearing
@@ -612,6 +624,48 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
   const [renderOverrideKey, setRenderOverrideKey] = useState<string | null>(null);
   const lineIsConsumed = effectiveLineKey == null || lastScrolledKeyRef.current === effectiveLineKey;
 
+  // An agent opening this report asks for Rendered without forcing Source.
+  const renderRequest =
+    pendingRender && worktreeId && pendingRender.scopeId === worktreeId && pendingRender.path === path
+      ? pendingRender
+      : null;
+  /** The last open of this report, kept after the request is consumed. */
+  const [openSeq, setOpenSeq] = useState<number | undefined>(undefined);
+  const htmlForcedSource =
+    effectiveLineKey != null && renderOverrideKey !== effectiveLineKey && !(isHtml && renderRequest);
+  const htmlRendered = isHtml && htmlMode === "rendered" && !htmlForcedSource;
+  useEffect(() => {
+    if (!isHtml || !renderRequest) return;
+    setHtmlMode("rendered");
+    setRenderOverrideKey(effectiveLineKey);
+    setOpenSeq(renderRequest.seq);
+    clearPendingRender(renderRequest.seq);
+  }, [isHtml, renderRequest, effectiveLineKey, setHtmlMode, clearPendingRender]);
+
+  // In-app browser target for a live Rendered HTML file: loaded from the separate listener origin.
+  const browserTargetKey =
+    htmlRendered && worktreeId && path && !isExternalPeek
+      ? `${fileScope}\0${worktreeId}\0${path}\0${browserPathKind}`
+      : null;
+  const report = useReportTarget({
+    api,
+    targetKey: browserTargetKey,
+    scopeKind: fileScope,
+    scopeId: worktreeId,
+    path,
+    pathKind: browserPathKind,
+    changeSignal: `${String(lastChanged)}\0${String(treeLastChanged)}\0${artifactStamp ?? ""}`,
+  });
+  const frameTarget = report.target;
+  const htmlFallbackShown = isHtml && htmlRendered && (report.createFailed || report.unreachable);
+  /** The live report frame has its own Comment button and list. */
+  const frameCommenting = htmlRendered && !!frameTarget && !htmlFallbackShown;
+  useEffect(() => {
+    if (!tabId || !frameCommenting) return undefined;
+    useBrowserLayerStore.getState().setFramed(tabId, true);
+    return () => useBrowserLayerStore.getState().setFramed(tabId, false);
+  }, [tabId, frameCommenting]);
+
   // Restore scroll the instant the body element mounts. Stored value comes
   // from the global store, kept fresh by the rAF-throttled onScroll handler.
   // Skip restore while an *unconsumed* line-jump (from either source) is
@@ -846,7 +900,6 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
   // interface font), so it uses the fixed 14px sans body size; code and other
   // previews (and markdown shown as a diff) keep the 13px UI base.
   // Diff scopes make no sense for artifact-sourced paths (no git baseline): render them as a plain view.
-  const viewScope = artifactSourced ? "none" : scope;
   const previewBaseSize =
     path?.endsWith(".md") && !(viewScope === "local" || viewScope === "branch" || viewScope === "commit")
       ? "var(--fs-body-sans)"
@@ -863,20 +916,12 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
     );
   }
 
-  // HTML file preview: rendered sandboxed iframe by default, Source via
-  // toggle. `htmlMode` is the user's persisted preference; a line-jump forces
-  // Source until the user clicks Rendered (`renderOverrideKey`). Oversize
-  // disables Rendered entirely.
-  const isHtml = isHtmlPath(path) && viewScope === "none";
-  // A text artifact the daemon cut at 1 MiB can never render whole: fall back to Source (the cut total is the size).
+  // HTML file preview: Rendered is the live PageFrame (listener origin, no 1 MiB cap); Source via
+  // toggle. `htmlMode` is the user's persisted preference; a line-jump forces Source until the user
+  // clicks Rendered (`renderOverrideKey`).
   const truncatedTotal = truncated?.key === bodyKey ? truncated.total : null;
-  const htmlTooLarge =
-    isHtml &&
-    ((truncatedTotal != null && isOverHtmlCapBytes(truncatedTotal, "file")) || (fileBody != null && isOverHtmlCap(fileBody, "file")));
   const copyPath = () => void copyText(artifactRow?.path ?? path);
-  const htmlForcedSource = effectiveLineKey != null && renderOverrideKey !== effectiveLineKey;
-  const showHtmlRendered =
-    isHtml && htmlMode === "rendered" && !htmlForcedSource && !htmlTooLarge && fileBody != null;
+  const showTruncatedBanner = truncatedTotal != null && !(isHtml && htmlRendered && !htmlFallbackShown);
 
   // Review comments (R41): not on commits, images, binaries or LSP peeks of files outside the workspace.
   const commentDisabledReason: string | null =
@@ -889,28 +934,20 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
         : isExternalPeek
           ? "Comments aren’t available on this file"
           : null;
-  const commentPathKind = artifactSourced && !artifactRow?.inRepo ? ("artifact" as const) : ("repo" as const);
+  const commentPathKind = browserPathKind;
 
-  // Slim, content-scoped strip — line counts + which baseline. The
-  // local/branch scope toggle itself lives only in the Files header
-  // (`FileTreeSidebar`) now — one control, not one per surface — and both
-  // panes read the same `diffScopeByWorktree` store slice, so a change made
-  // there is reflected here automatically without this pane owning any UI
-  // for it. File name + panel controls live on the Files bar above.
   const htmlToggle = isHtml ? (
-        <HtmlModeToggle
-          mode={htmlTooLarge || htmlForcedSource ? "source" : htmlMode}
-          onChange={(m) => {
-            // Re-clicking the mode already shown (forced Source / oversize)
-            // must not overwrite the saved preference.
-            if (m === (htmlTooLarge || htmlForcedSource ? "source" : htmlMode)) return;
-            setHtmlMode(m);
-            if (m === "rendered") setRenderOverrideKey(effectiveLineKey);
-          }}
-          renderDisabled={htmlTooLarge}
-          renderDisabledReason="File too large to render"
-        />
+    <HtmlModeToggle
+      mode={htmlForcedSource ? "source" : htmlMode}
+      onChange={(m) => {
+        // Re-clicking the mode already shown (forced Source) must not overwrite the saved preference.
+        if (m === (htmlForcedSource ? "source" : htmlMode)) return;
+        setHtmlMode(m);
+        if (m === "rendered") setRenderOverrideKey(effectiveLineKey);
+      }}
+    />
   ) : null;
+
   // Artifact state panels (ArtifactStates frame 7). Evicted and missing follow the live row; the rest come from
   // the failed read. A row flipped to `missing` by `artifact:upserted` swaps in without waiting for a refetch.
   const artifactPanel: ArtifactPanelState | null =
@@ -974,7 +1011,7 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
           : { canGoBack, canGoForward, onBack: () => navigateBack(layoutKey), onForward: () => navigateForward(layoutKey) }
       }
       view={artifactPanel ? null : videoComments ? <span ref={setVideoBarSlot} className="video-comments__slot" /> : isHtml ? htmlToggle : diffLayoutSwitch}
-      trailing={<CommentsToggleSlot />}
+      trailing={frameCommenting ? null : <CommentsToggleSlot />}
       menu={{
         api,
         target: detailsTarget,
@@ -1098,11 +1135,32 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
         />
       );
     }
-    if (!fileBody) {
+    if (isHtml && htmlRendered) {
+      const fallback =
+        htmlFallbackShown && fileBody != null ? <HtmlView source={fileBody} variant="file" title={path} /> : null;
+      // The frame stays mounted behind the fallback, so a page that turns up late comes back.
+      if (frameTarget) {
+        return (
+          <>
+            <ReportFrame
+              api={api}
+              report={report}
+              target={frameTarget}
+              scopeKind={fileScope}
+              scopeId={worktreeId}
+              path={path}
+              pathKind={browserPathKind}
+              openSeq={openSeq}
+            />
+            {fallback}
+          </>
+        );
+      }
+      if (fallback) return fallback;
       return <div className="empty-state">Loading…</div>;
     }
-    if (showHtmlRendered) {
-      return <HtmlView source={fileBody} variant="file" title={path} />;
+    if (!fileBody) {
+      return <div className="empty-state">Loading…</div>;
     }
     if (isMd) {
       const segments = segmentMarkdownWithLines(fileBody);
@@ -1174,7 +1232,7 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
       style={{ position: "relative" }}
     >
       {strip}
-      {showHtmlRendered && !commentDisabledReason ? (
+      {htmlFallbackShown ? (
         <Banner
           tone="info"
           actions={
@@ -1183,18 +1241,18 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
             </button>
           }
         >
-          Rendered HTML runs in a sandbox with no script access, so selections can’t be read.
+          Scripts are off here. Rendered HTML runs in a sandbox with no script access, so selections can’t be read.
         </Banner>
       ) : null}
-      {truncatedTotal != null ? <TruncatedBanner total={truncatedTotal} onCopyPath={copyPath} /> : null}
-      <CommentsSplit>
+      {showTruncatedBanner && truncatedTotal != null ? <TruncatedBanner total={truncatedTotal} onCopyPath={copyPath} /> : null}
+      <CommentsSplit noList={frameCommenting}>
         <div className="preview-body-container">
           <div
             ref={setBodyRef}
             onScroll={handleScroll}
-            data-comment-surface={commentDisabledReason || showHtmlRendered ? undefined : ""}
+            data-comment-surface={commentDisabledReason || htmlRendered ? undefined : ""}
             tabIndex={-1}
-            className={`preview-body${useCodeChrome ? " preview-body--code" : ""}${showHtmlRendered ? " preview-body--html" : ""}`}
+            className={`preview-body${useCodeChrome ? " preview-body--code" : ""}${htmlRendered ? " preview-body--html" : ""}`}
             style={previewScaleStyle}
           >
             {body}
@@ -1206,7 +1264,7 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
             diffBody={diffBody}
             previewHunks={previewHunks}
             fileBody={fileBody}
-            showHtmlRendered={showHtmlRendered}
+            showHtmlRendered={htmlRendered}
             isMd={isMd}
             isImage={isImage}
             gutterMarks={gutterMarks}

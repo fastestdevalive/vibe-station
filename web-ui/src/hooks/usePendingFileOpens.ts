@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ApiInstance } from "@/api";
 import type { WSEvent } from "@/api/types";
 import { useWorkspaceStore } from "@/hooks/useStore";
@@ -13,8 +13,8 @@ import { useBaseLayoutStore } from "@/store/baseLayoutStore";
  *
  * 1. WS live path: subscribe to `file:open` events for the active worktree;
  *    open the file immediately when the event arrives.
- * 2. Late-join HTTP path: on mount (or when worktreeId changes), fetch the
- *    pending queue from the daemon and open each queued file, then ack with
+ * 2. Late-join HTTP path: on mount, on a context change and on every
+ *    (re)connect, fetch the pending queue from the daemon and open each queued file, then ack with
  *    DELETE to prevent double-opens on reconnect.
  */
 export function usePendingFileOpens(api: ApiInstance, worktreeId: string | null): void {
@@ -36,12 +36,21 @@ export function usePendingFileOpens(api: ApiInstance, worktreeId: string | null)
     return unsub;
   }, [api, worktreeId, openFileTabNew]);
 
+  // A (re)connect may have missed live events: drain the queue again.
+  const [connects, setConnects] = useState(0);
+  useEffect(() => api.on("ws:open", () => setConnects((n) => n + 1)), [api]);
+
   // HTTP late-join path — fetch queued paths on mount and ack.
   const fetchedRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!worktreeId) return;
-    if (fetchedRef.current === worktreeId) return;
-    fetchedRef.current = worktreeId;
+    if (!worktreeId) {
+      // Coming back to the same context must drain again.
+      fetchedRef.current = null;
+      return;
+    }
+    const key = `${worktreeId} ${connects}`;
+    if (fetchedRef.current === key) return;
+    fetchedRef.current = key;
 
     void (async () => {
       try {
@@ -54,10 +63,10 @@ export function usePendingFileOpens(api: ApiInstance, worktreeId: string | null)
         showFilesTool();
         await api.clearPendingFileOpens(worktreeId);
       } catch {
-        // Best-effort — a missing worktree or network error should not crash the panel.
+        // Best-effort — a missing worktree or network error should not crash the app.
       }
     })();
-  }, [api, worktreeId, openFileTabNew]);
+  }, [api, worktreeId, connects, openFileTabNew]);
 }
 
 /**

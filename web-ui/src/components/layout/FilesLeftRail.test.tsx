@@ -21,21 +21,22 @@ describe("FilesLeftRail", () => {
   });
 
   describe("Rail structure and order (§3.a, §3.b)", () => {
-    it("renders Tree, Search, Outline, References on top, divider, then Devices, Artifacts, VCS below", () => {
+    it("renders Tree, Search, Outline, References on top, divider, then Browser, Devices, Artifacts, VCS below", () => {
       render(<FilesLeftRail worktreeId={WT} />);
 
       // No standalone "Files" button
       expect(screen.queryByRole("button", { name: /^Files$/i })).not.toBeInTheDocument();
 
       const buttons = screen.getAllByRole("button");
-      expect(buttons).toHaveLength(7);
+      expect(buttons).toHaveLength(8);
       expect(buttons[0]).toHaveAccessibleName("Switch to file tree");
       expect(buttons[1]).toHaveAccessibleName("Search files");
       expect(buttons[2]).toHaveAccessibleName("Outline");
       expect(buttons[3]).toHaveAccessibleName("References");
-      expect(buttons[4]).toHaveAccessibleName("Devices (coming soon)");
-      expect(buttons[5]).toHaveAccessibleName("Artifacts");
-      expect(buttons[6]).toHaveAccessibleName("Version Control");
+      expect(buttons[4]).toHaveAccessibleName("Browser");
+      expect(buttons[5]).toHaveAccessibleName("Devices (coming soon)");
+      expect(buttons[6]).toHaveAccessibleName("Artifacts");
+      expect(buttons[7]).toHaveAccessibleName("Version Control");
 
       expect(screen.getByRole("separator")).toBeInTheDocument();
     });

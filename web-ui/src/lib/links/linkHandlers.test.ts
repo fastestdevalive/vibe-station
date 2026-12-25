@@ -20,7 +20,7 @@ describe("dispatchLink", () => {
 
   it("routes each kind to its opener, synchronously", () => {
     dispatchLink({ kind: "local-dev-url", url: "http://localhost:3000" }, ctx);
-    expect(openLocalDevUrl).toHaveBeenCalledWith("http://localhost:3000");
+    expect(openLocalDevUrl).toHaveBeenCalledWith("http://localhost:3000", { newTab: false });
     dispatchLink({ kind: "external", url: "https://example.com" }, ctx);
     expect(openExternal).toHaveBeenCalledWith("https://example.com");
     dispatchLink({ kind: "system-scheme", url: "mailto:a@b.com" }, ctx);

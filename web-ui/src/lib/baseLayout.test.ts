@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Session, SpaceMember } from "@/api/types";
 import {
   addTab,
+  browserTab,
   agentTab,
   closeTab,
   contentPlacement,
@@ -234,6 +235,23 @@ describe("ops", () => {
     const l = hideTab("agent:a2")(base());
     expect(resolveActiveTab(l, firstContentGroupId(l), "agent:a2")?.id).toBe("agent:a1");
     expect(resolveActiveTab(l, firstContentGroupId(l), undefined)?.id).toBe("agent:a1");
+  });
+});
+
+describe("page tabs", () => {
+  it("a page preview and a file preview never replace each other, and a saved address drops query and fragment", () => {
+    const file = fileTab(CHECKOUT, "a.ts", { preview: true });
+    const first = browserTab(CHECKOUT, { url: "http://localhost:3000/a?token=1#x", preview: true });
+    const second = browserTab(CHECKOUT, { preview: true });
+    let l = addTab(file, { groupId: "g_main" })(base());
+    l = addTab(first, { groupId: "g_main" })(l);
+    expect(ids(l, "g_main")).toContain(file.id);
+    l = addTab(second, { groupId: "g_main" })(l);
+    expect(ids(l, "g_main")).toContain(file.id);
+    expect(ids(l, "g_main")).toContain(second.id);
+    expect(l.tabs[first.id]).toBeUndefined();
+    expect(first.url).toBe("http://localhost:3000/a");
+    expect(parseBaseLayout(JSON.parse(JSON.stringify(l))).layout!.tabs[second.id]).toEqual(second);
   });
 });
 

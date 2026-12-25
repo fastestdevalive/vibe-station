@@ -28,7 +28,7 @@ export function CommentsToggleSlot() {
 }
 
 /** The content, with the comment list beside it (under it when narrow). The content never remounts. */
-export function CommentsSplit({ children }: { children: ReactNode }) {
+export function CommentsSplit({ children, noList }: { children: ReactNode; /** The content brings its own list. */ noList?: boolean }) {
   const cs = useTextComments();
   const tab = cs ? ofThisTab(cs) : null;
   return (
@@ -37,7 +37,7 @@ export function CommentsSplit({ children }: { children: ReactNode }) {
         <div className="cm-frame" ref={cs?.setFrameEl} data-commenting={cs?.commenting ? "" : undefined}>
           {children}
         </div>
-        {cs?.listOpen && tab ? (
+        {cs?.listOpen && tab && !noList ? (
           <CommentList
             threads={tab.threads}
             actions={cs.actions}

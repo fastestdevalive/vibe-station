@@ -9,10 +9,14 @@ import { useDroppable } from "@dnd-kit/core";
 import type { ApiInstance } from "@/api";
 import type { Session } from "@/api/types";
 import { TerminateAgentDialog } from "@/components/agent/TerminateAgentDialog";
+import { useArtifactsStore } from "@/components/artifacts/artifactsStore";
 import { BaseDashboard } from "@/components/dashboard/BaseDashboard";
 import { ConfirmDialog } from "@/components/dialogs/ConfirmDialog";
 import { dndData, useDragState, useDropZone } from "@/components/dnd/AppDndProvider";
 import { registerDropHandler, type DragSource, type DropTarget } from "@/components/dnd/types";
+import { BrowserTabLayer, type PageTabPlacement } from "@/components/browser/BrowserTabLayer";
+import { isReportTab } from "@/components/browser/reportTab";
+import { showForAgent, useBrowserOpener } from "@/components/browser/useBrowserOpener";
 import { DraftComposer } from "@/components/draft/DraftComposer";
 import { LocalDraftComposer } from "@/components/draft/LocalDraftComposer";
 import { clearDraftText, mayHaveDraftText, vibeDraftScope } from "@/components/draftsync";
@@ -25,6 +29,7 @@ import { agentPinAction, liveSubagents } from "@/hooks/useAgentActions";
 import { useNewVibeChatRequest } from "@/hooks/useNewVibeChatRequest";
 import { useServerStore } from "@/hooks/useServerStore";
 import { useWorkspaceStore } from "@/hooks/useStore";
+import { onPageFrameFocus } from "@/lib/frameFocus";
 import { openAppDialog } from "@/lib/appDialogs";
 import { openNewSubagent } from "@/lib/baseRoutes";
 import {
@@ -38,6 +43,7 @@ import {
   groupOrder,
   hiddenTabs,
   hideTab,
+  isBrowserTab,
   isSessionTab,
   isVibeDraftTab,
   moveTab,
@@ -45,6 +51,8 @@ import {
   newTabPage,
   pinTab,
   replaceTab,
+  setBrowserUrl,
+  savedBrowserUrl,
   setSplitSizes,
   splitGroup,
   terminalGroupId,
@@ -66,7 +74,7 @@ import { createTabDraft, openNewAgentDraft } from "@/lib/projectDraft";
 import { sessionDir } from "@/lib/sessionDir";
 import { sessionLabel, worktreeLabel } from "@/lib/sessionLabel";
 import { canRemoveMember, ruleCovers } from "@/lib/spaceMembership";
-import { randomToken, type LayoutNode, type Side } from "@/lib/tiling";
+import { collectTileIds, randomToken, type LayoutNode, type Side } from "@/lib/tiling";
 import { showToast } from "@/lib/toast";
 import {
   activeTabOf,
@@ -77,6 +85,7 @@ import {
   useBaseView,
   useBaseWindow,
 } from "@/store/baseLayoutStore";
+import { useBrowserLayerStore } from "@/store/browserLayerStore";
 import { useSpacesStore } from "@/store/spacesStore";
 import { useVibesStore } from "@/store/vibesStore";
 import type { BaseBridge } from "./useBaseBridge";
@@ -86,6 +95,7 @@ import { PaneOutlet } from "./paneOutlets";
 import type { PaneKey } from "./PaneHostLayer";
 import { SplitTree } from "./SplitTree";
 import { TabContent } from "./TabContent";
+import { SplitTabContext } from "@/lib/splitTabContext";
 import { TerminateTerminalDialog } from "./TerminateTerminalDialog";
 
 const CONTENT_KINDS = new Set(["file", "diff", "commit", "artifact", "new-tab"]);
@@ -132,9 +142,11 @@ interface BaseWorkspaceProps {
 export function BaseWorkspace({ api, base, peek, onAgentCreated }: BaseWorkspaceProps) {
   const view = useBaseView(base);
   const win = useBaseWindow(base);
+  const dragging = useDragState((s) => s.source !== null);
   const sessions = useServerStore((s) => s.sessions);
   const spaces = useSpacesStore((s) => s.spaces);
   const vibes = useVibesStore((s) => s.vibes);
+  const artifacts = useArtifactsStore((s) => s.byScope);
   const baseId = baseKey(base);
   const space = base.kind === "space" ? spaces.find((s) => s.id === base.id) : undefined;
   const vibe = base.kind === "vibe" ? vibes.find((v) => v.id === base.id) : undefined;
@@ -295,7 +307,7 @@ export function BaseWorkspace({ api, base, peek, onAgentCreated }: BaseWorkspace
   useEffect(
     () =>
       registerContentOpener({
-        openContent: (tab, { pin, quiet }) => {
+        openContent: (tab, { pin, quiet, agent }) => {
           const current = getBaseView(base);
           if (!current) return;
           let next = tab;
@@ -305,9 +317,17 @@ export function BaseWorkspace({ api, base, peek, onAgentCreated }: BaseWorkspace
           } else if (!pin && (tab.kind === "file" || tab.kind === "diff" || tab.kind === "commit")) {
             next = { ...tab, preview: true } as TabDescriptor;
           }
+          const show = () => {
+            if (quiet) return;
+            if (!agent) {
+              store().activateTab(base, tab.id);
+              return;
+            }
+            showForAgent(base, tab.id);
+          };
           if (current.tabs[tab.id]) {
             store().applyOp(base, addTab(next));
-            if (!quiet) store().activateTab(base, tab.id);
+            show();
             return;
           }
           const to = contentPlacement(current, focusedGroupId(current, getBaseWindow(base)));
@@ -316,9 +336,9 @@ export function BaseWorkspace({ api, base, peek, onAgentCreated }: BaseWorkspace
             const split = splitGroup(to.groupId, "right", next, id);
             // Every window on this base gets a quiet open: the replay must not move a tab another one already added.
             store().applyOp(base, quiet ? (l) => (l.tabs[tab.id] ? l : split(l)) : split);
-            if (!quiet) store().focusGroup(base, id);
+            if (!quiet && !agent) store().focusGroup(base, id);
           } else store().applyOp(base, addTab(next, { groupId: to.groupId }));
-          if (!quiet) store().activateTab(base, tab.id);
+          show();
         },
         focusedContentTab: () => {
           const current = getBaseView(base);
@@ -330,6 +350,8 @@ export function BaseWorkspace({ api, base, peek, onAgentCreated }: BaseWorkspace
       }),
     [base],
   );
+
+  useBrowserOpener(base, size);
 
   /** A new shell in this project, worktree or folder; a space asks where first (its dialog). */
   const createShell = useCallback(async (): Promise<string | null> => {
@@ -612,6 +634,8 @@ export function BaseWorkspace({ api, base, peek, onAgentCreated }: BaseWorkspace
         />
       );
     }
+    // Drawn over this split by `BrowserTabLayer`.
+    if (tab.kind === "browser" || isReportTab(tab, artifacts)) return null;
     if (isSessionTab(tab)) {
       if (tab.kind === "terminal") return <PaneOutlet paneKey={`terminal:${tab.sessionId}`} />;
       const id = peek && peek.head === tab.sessionId ? peek.id : tab.sessionId;
@@ -619,7 +643,12 @@ export function BaseWorkspace({ api, base, peek, onAgentCreated }: BaseWorkspace
         <AgentBody key={id} api={api} base={base} sessionId={id} onAgentCreated={onAgentCreated} />
       );
     }
-    return <TabContent api={api} base={base} tab={tab} />;
+    const keepOpen = "preview" in tab && tab.preview ? () => store().applyOp(base, pinTab(tab.id)) : undefined;
+    return (
+      <SplitTabContext.Provider value={{ focused: focused === groupId, keepOpen }}>
+        <TabContent api={api} base={base} tab={tab} />
+      </SplitTabContext.Provider>
+    );
   };
 
   const renderGroup = (groupId: string): ReactNode => {
@@ -670,9 +699,18 @@ export function BaseWorkspace({ api, base, peek, onAgentCreated }: BaseWorkspace
     );
   };
 
+  const pages: PageTabPlacement[] = (fit.root ? collectTileIds(fit.root) : [onlyGroup]).flatMap((groupId) => {
+    const active = activeTabOf(view, win, groupId)?.id;
+    const full = fullscreen === groupId;
+    return [groupId, ...(fit.folded[groupId] ?? [])]
+      .flatMap((g) => visibleTabs(view, g))
+      .filter((tab) => isBrowserTab(tab) || isReportTab(tab, artifacts))
+      .map((tab) => ({ tab, groupId, shown: tab.id === active, focused: focused === groupId, full }));
+  });
+
   const terminating = terminateAgent ? sessions.find((s) => s.id === terminateAgent) : undefined;
   return (
-    <div className="base-workspace" ref={boxRef}>
+    <div className="base-workspace" ref={boxRef} data-dragging={dragging ? "true" : undefined}>
       {fit.root ? <SplitTree
         root={fit.root}
         renderGroup={renderGroup}
@@ -683,6 +721,19 @@ export function BaseWorkspace({ api, base, peek, onAgentCreated }: BaseWorkspace
         }}
         onEven={(splitId) => store().applyOp(base, evenSplit(splitId))}
       /> : renderGroup(onlyGroup)}
+      {/* Keyed by base: leaving a base unloads its pages. */}
+      <BrowserTabLayer
+        key={baseId}
+        api={api}
+        boxRef={boxRef}
+        pages={pages}
+        renderReport={(tab) => <TabContent api={api} base={base} tab={tab} />}
+        onFocusGroup={(groupId) => store().focusGroup(base, groupId)}
+        onUrl={(tab, url) => {
+          if (tab.url !== savedBrowserUrl(url)) store().applyOp(base, setBrowserUrl(tab.id, url));
+        }}
+        onKeepOpen={(tabId) => store().applyOp(base, pinTab(tabId))}
+      />
       <ConfirmDialog
         open={confirmDiscard !== null}
         title="Discard draft?"
@@ -736,7 +787,14 @@ function GroupFrame({
     if (!el) return undefined;
     const press = () => onFocusRef.current();
     el.addEventListener("pointerdown", press, true);
-    return () => el.removeEventListener("pointerdown", press, true);
+    // A click inside a framed page (a rendered report) never reaches the parent.
+    const offFrameFocus = onPageFrameFocus((frame) => {
+      if (el.contains(frame)) onFocusRef.current();
+    });
+    return () => {
+      el.removeEventListener("pointerdown", press, true);
+      offFrameFocus();
+    };
   }, []);
   return (
     <div
@@ -755,8 +813,16 @@ function GroupBody({ base, groupId, children }: { base: BaseRef; groupId: string
   const drop = useDroppable({ id, data: dndData({ drop: { kind: "pane", base, groupId, side: "center" } }) });
   const zone = useDropZone(id);
   const label = useDragState((s) => (s.overId === id ? s.label : null));
+  const { setNodeRef } = drop;
+  const bodyRef = useCallback(
+    (el: HTMLDivElement | null) => {
+      setNodeRef(el);
+      useBrowserLayerStore.getState().setBody(groupId, el);
+    },
+    [setNodeRef, groupId],
+  );
   return (
-    <div className="base-group__body pane-stack" ref={drop.setNodeRef}>
+    <div className="base-group__body pane-stack" ref={bodyRef}>
       {children}
       {zone ? (
         <div className="base-drop" data-side={zone}>

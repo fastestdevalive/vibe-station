@@ -10,8 +10,13 @@ import { useWorkspaceStore } from "@/hooks/useStore";
 import { useServerStore } from "@/hooks/useServerStore";
 import { useArtifactsStore } from "@/components/artifacts/artifactsStore";
 import { makeRow } from "@/components/artifacts/testFixtures";
+import { PAGE_FRAME_SANDBOX } from "@/components/browser/PageFrame";
 import { HTML_IFRAME_SANDBOX } from "@/components/preview/htmlDocument";
+import type { BrowserTargetInfo } from "@/api/types";
 import * as lspApi from "@/lib/lspApi";
+
+const { openExternalMock } = vi.hoisted(() => ({ openExternalMock: vi.fn() }));
+vi.mock("@/lib/openExternal", () => ({ openExternal: openExternalMock }));
 
 const WT = "wt-1";
 const OUT = "/home/u/.claude/plans/plan.md";
@@ -445,8 +450,23 @@ describe("FilePreviewPane artifact branch (8.T4)", () => {
 describe("HTML artifacts (8.T5)", () => {
   const HTML_OUT = "/tmp/mockups/rail.html";
   const htmlRow = () => outsideRow({ id: "h1", path: HTML_OUT, displayPath: HTML_OUT });
+  const target = (over: Partial<BrowserTargetInfo> = {}): BrowserTargetInfo => ({
+    targetId: "t1",
+    kind: "report",
+    scopeKind: "worktree",
+    scopeId: WT,
+    port: 17422,
+    token: "tok",
+    url: "http://127.0.0.1:17422/tok/rail.html",
+    pathPrefix: "/tok",
+    blockedAssets: 0,
+    blockedOutside: 0,
+    allowProject: false,
+    ...over,
+  });
 
   beforeEach(() => {
+    openExternalMock.mockClear();
     try {
       window.localStorage.removeItem("vibestation:html-preview-mode");
     } catch {
@@ -454,18 +474,22 @@ describe("HTML artifacts (8.T5)", () => {
     }
   });
 
-  it("renders only through HtmlView: the iframe sandbox is exactly HTML_IFRAME_SANDBOX", async () => {
+  it("renders the live PageFrame on the listener origin with PAGE_FRAME_SANDBOX", async () => {
     const api = createMockApi();
     vi.spyOn(api, "getArtifactContent").mockResolvedValue({ kind: "text", body: "<h1>Hi</h1>" });
+    const create = vi.spyOn(api, "createBrowserTarget").mockResolvedValue(target());
     seed([htmlRow()]);
     openTab(HTML_OUT);
     const { container } = render(<FilePreviewPane api={api} worktreeId={WT} />);
     await waitFor(() => expect(container.querySelector("iframe")).toBeTruthy());
     const frames = container.querySelectorAll("iframe");
     expect(frames).toHaveLength(1);
-    expect(frames[0]!.getAttribute("sandbox")).toBe(HTML_IFRAME_SANDBOX);
+    expect(frames[0]!.getAttribute("sandbox")).toBe(PAGE_FRAME_SANDBOX);
     expect(frames[0]!.getAttribute("allow")).toBeNull();
-    expect(frames[0]!.getAttribute("src")).toBeNull();
+    expect(frames[0]!.getAttribute("src")).toBe("http://127.0.0.1:17422/tok/rail.html");
+    expect(create).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "report", scopeKind: "worktree", scopeId: WT, path: HTML_OUT, pathKind: "artifact" }),
+    );
     expect(screen.getByRole("group", { name: "HTML view mode" })).toBeInTheDocument();
   });
 
@@ -479,24 +503,148 @@ describe("HTML artifacts (8.T5)", () => {
     expect(container.querySelector(".preview-pane")).not.toHaveClass("preview-pane--font-overlay");
   });
 
-  it("an over-cap body falls back to Source (no iframe, Rendered disabled)", async () => {
+  it("an over-cap body renders live in PageFrame (the 1 MiB source cap no longer forces Source)", async () => {
     const api = createMockApi();
     vi.spyOn(api, "getArtifactContent").mockResolvedValue({ kind: "text", body: `<p>${"x".repeat(1024 * 1024 + 10)}</p>` });
     seed([htmlRow()]);
     openTab(HTML_OUT);
     const { container } = render(<FilePreviewPane api={api} worktreeId={WT} />);
-    await waitFor(() => expect(container.querySelector(".workspace-code-viewer")).toBeTruthy());
-    expect(container.querySelector("iframe")).toBeNull();
+    await waitFor(() => expect(container.querySelector("iframe")).toBeTruthy());
+    expect(container.querySelector("iframe")!.getAttribute("sandbox")).toBe(PAGE_FRAME_SANDBOX);
+    expect(container.querySelector(".workspace-code-viewer")).toBeNull();
+    expect(screen.getByRole("button", { name: "Rendered" })).toHaveAttribute("aria-pressed", "true");
   });
 
-  it("a truncated HTML artifact falls back to Source and shows the truncation banner", async () => {
+  it("a truncated HTML artifact renders live in PageFrame without the truncation banner", async () => {
     const api = createMockApi();
     vi.spyOn(api, "getArtifactContent").mockResolvedValue({ kind: "text", body: "<h1>cut", truncatedTotal: 2 * 1024 * 1024 });
     seed([htmlRow()]);
     openTab(HTML_OUT);
     const { container } = render(<FilePreviewPane api={api} worktreeId={WT} />);
-    await waitFor(() => expect(container.querySelector(".workspace-code-viewer")).toBeTruthy());
-    expect(container.querySelector("iframe")).toBeNull();
-    expect(screen.getByText(/Showing the first 1 MB of/)).toBeInTheDocument();
+    await waitFor(() => expect(container.querySelector("iframe")).toBeTruthy());
+    expect(container.querySelector("iframe")!.getAttribute("sandbox")).toBe(PAGE_FRAME_SANDBOX);
+    expect(screen.queryByText(/Showing the first 1 MB of/)).toBeNull();
   });
+
+  it("falls back to HtmlView ('Scripts are off here') when the listener target is unreachable", async () => {
+    const api = createMockApi();
+    vi.spyOn(api, "getArtifactContent").mockResolvedValue({ kind: "text", body: "<h1>Fallback</h1>" });
+    vi.spyOn(api, "createBrowserTarget").mockRejectedValue(new ApiError("listener down", 503));
+    seed([htmlRow()]);
+    openTab(HTML_OUT);
+    const { container } = render(<FilePreviewPane api={api} worktreeId={WT} />);
+    await waitFor(() => expect(container.querySelector("iframe")).toBeTruthy());
+    const frame = container.querySelector("iframe")!;
+    expect(frame.getAttribute("sandbox")).toBe(HTML_IFRAME_SANDBOX);
+    expect(screen.getByText(/Scripts are off here/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Switch to source to comment" })).toBeInTheDocument();
+  });
+
+  it("'Open in system browser' opens the listener URL", async () => {
+    const api = createMockApi();
+    vi.spyOn(api, "getArtifactContent").mockResolvedValue({ kind: "text", body: "<h1>Hi</h1>" });
+    vi.spyOn(api, "createBrowserTarget").mockResolvedValue(target());
+    seed([htmlRow()]);
+    openTab(HTML_OUT);
+    render(<FilePreviewPane api={api} worktreeId={WT} />);
+    const btn = await screen.findByRole("button", { name: "Open in system browser" });
+    fireEvent.click(btn);
+    expect(openExternalMock).toHaveBeenCalledWith("http://127.0.0.1:17422/tok/rail.html");
+  });
+
+  it("shows the blocked-files strip and 'Add to artifact' sends the listener's blockedAssetPaths (never scraped from HTML)", async () => {
+    const api = createMockApi();
+    let t = target({
+      blockedAssets: 2,
+      blockedAssetPaths: ["/tmp/mockups/style.css", "/tmp/mockups/assets/logo.png"],
+    });
+    vi.spyOn(api, "getArtifactContent").mockResolvedValue({
+      kind: "text",
+      body: '<link rel="stylesheet" href="decoy.css"><img src="decoy.png">',
+    });
+    vi.spyOn(api, "createBrowserTarget").mockResolvedValue(t);
+    vi.spyOn(api, "getBrowserTarget").mockImplementation(async () => t);
+    const add = vi.spyOn(api, "addBrowserTargetAssets").mockImplementation(async () => {
+      t = { ...t, blockedAssets: 0, blockedAssetPaths: [] };
+      return { added: 2, skippedDenied: 0 };
+    });
+    seed([htmlRow()]);
+    openTab(HTML_OUT);
+    render(<FilePreviewPane api={api} worktreeId={WT} />);
+    expect(await screen.findByText(/2 files blocked/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Add to artifact" }));
+    await waitFor(() =>
+      expect(add).toHaveBeenCalledWith("t1", { paths: ["/tmp/mockups/style.css", "/tmp/mockups/assets/logo.png"] }),
+    );
+    await waitFor(() => expect(screen.queryByText(/2 files blocked/)).toBeNull());
+  });
+
+  it("omits 'Add to artifact' when the listener recorded no blocked asset paths", async () => {
+    const api = createMockApi();
+    const t = target({ blockedAssets: 2 });
+    vi.spyOn(api, "getArtifactContent").mockResolvedValue({
+      kind: "text",
+      body: '<link rel="stylesheet" href="style.css">',
+    });
+    vi.spyOn(api, "createBrowserTarget").mockResolvedValue(t);
+    vi.spyOn(api, "getBrowserTarget").mockResolvedValue(t);
+    const add = vi.spyOn(api, "addBrowserTargetAssets").mockResolvedValue({ added: 0, skippedDenied: 0 });
+    seed([htmlRow()]);
+    openTab(HTML_OUT);
+    render(<FilePreviewPane api={api} worktreeId={WT} />);
+    expect(await screen.findByText(/2 files blocked/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Add to artifact" })).toBeNull();
+    expect(add).not.toHaveBeenCalled();
+  });
+
+  it("shows 'Allow project files' for an in-repo report, widens the grant and clears the blocked strip (R2F-02)", async () => {
+    const api = createMockApi();
+    let t = target({ url: "http://127.0.0.1:17422/tok/report.html", blockedAssets: 3 });
+    vi.spyOn(api, "getFile").mockResolvedValue("<h1>Repo report</h1>");
+    vi.spyOn(api, "createBrowserTarget").mockResolvedValue(t);
+    vi.spyOn(api, "getBrowserTarget").mockImplementation(async () => t);
+    const allow = vi.spyOn(api, "allowBrowserProject").mockImplementation(async () => {
+      t = { ...t, allowProject: true, blockedAssets: 0, blockedAssetPaths: [] };
+      return { allowed: true };
+    });
+    seed([]);
+    openTab("report.html");
+    render(<FilePreviewPane api={api} worktreeId={WT} />);
+    expect(await screen.findByText(/3 files blocked/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Allow project files" }));
+    await waitFor(() => expect(allow).toHaveBeenCalledWith("t1"));
+    await waitFor(() => expect(screen.queryByText(/3 files blocked/)).toBeNull());
+  });
+
+  it("reloads once when the content stamp changes, not on other changes", async () => {
+    const api = createMockApi();
+    let t = target({ contentStamp: "a" });
+    vi.spyOn(api, "getArtifactContent").mockResolvedValue({ kind: "text", body: "<h1>Hi</h1>" });
+    vi.spyOn(api, "createBrowserTarget").mockResolvedValue(t);
+    const info = vi.spyOn(api, "getBrowserTarget").mockImplementation(async () => t);
+    seed([htmlRow()]);
+    openTab(HTML_OUT);
+    render(<FilePreviewPane api={api} worktreeId={WT} />);
+    await waitFor(() => expect(info).toHaveBeenCalled());
+    const frame = () => document.querySelector("iframe[data-page-frame]");
+    const loaded = await waitFor(() => {
+      expect(frame()).not.toBeNull();
+      return frame();
+    });
+
+    const touch = (size: number) => act(() => seed([{ ...htmlRow(), size }]));
+    const seen = info.mock.calls.length;
+    touch(11);
+    await waitFor(() => expect(info.mock.calls.length).toBe(seen + 1));
+    expect(frame()).toBe(loaded);
+
+    t = { ...t, contentStamp: "b" };
+    touch(12);
+    await waitFor(() => expect(frame()).not.toBe(loaded));
+    const reloaded = frame();
+    touch(13);
+    await waitFor(() => expect(info.mock.calls.length).toBeGreaterThanOrEqual(seen + 3));
+    expect(frame()).toBe(reloaded);
+  });
+
 });

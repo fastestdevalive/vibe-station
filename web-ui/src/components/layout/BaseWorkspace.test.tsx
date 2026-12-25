@@ -10,6 +10,7 @@ import { useServerStore } from "@/hooks/useServerStore";
 import { useWorkspaceStore } from "@/hooks/useStore";
 import { fileTab } from "@/lib/baseLayout";
 import { runCommand } from "@/lib/commands";
+import { openBrowserInSplits } from "@/lib/openBrowser";
 import { openContent } from "@/lib/openContent";
 import { _resetBaseLayouts } from "@/store/baseLayoutStore";
 import { useVibesStore } from "@/store/vibesStore";
@@ -361,5 +362,26 @@ describe("BaseWorkspace", () => {
     fireEvent(draftTab, new MouseEvent("auxclick", { button: 1, bubbles: true }));
     await waitFor(() => expect(screen.queryByRole("tab", { name: "New chat" })).not.toBeInTheDocument());
     expect(screen.getByRole("tab", { name: "Dashboard" })).toBeInTheDocument();
+  });
+
+  it("an agent's page with no room to split waits behind the chat", async () => {
+    vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(300);
+    await open();
+    act(() => void openBrowserInSplits("http://localhost:3000/", "wt-1", "agent"));
+    expect(await screen.findByRole("tab", { name: "localhost:3000" })).toHaveAttribute("aria-selected", "false");
+    expect(screen.getByRole("tab", { name: /main/, selected: true })).toBeInTheDocument();
+    vi.restoreAllMocks();
+  });
+
+  it("an agent's report waits behind the chat, and the user's own open shows it", async () => {
+    vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(300);
+    await open();
+    const report = fileTab({ kind: "worktree", id: "wt-1" }, "report.html");
+    act(() => openContent(report, { pin: true, agent: true }));
+    expect(await screen.findByRole("tab", { name: "report.html" })).toHaveAttribute("aria-selected", "false");
+    expect(screen.getByRole("tab", { name: /main/, selected: true })).toBeInTheDocument();
+    act(() => openContent(report, { pin: true }));
+    expect(screen.getByRole("tab", { name: "report.html" })).toHaveAttribute("aria-selected", "true");
+    vi.restoreAllMocks();
   });
 });

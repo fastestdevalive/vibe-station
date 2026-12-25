@@ -1,0 +1,11 @@
+/* The framed page fills the comment kit's stage. */
+.frame-comments .cm-stage {
+  display: flex;
+  flex-direction: column;
+}
+
+/* "Comment" beside text selected in a report. */
+.frame-comments__select {
+  position: absolute;
+  z-index: 2;
+}

@@ -1,3 +1,14 @@
+import { openBrowserInSplits, type BrowserOpenIntent, sameAddress } from "@/lib/openBrowser";
+import {
+  currentUrl,
+  EMPTY_NAV,
+  loadBrowserNavs,
+  normalizeInputUrl,
+  openEntry,
+  revisitNav,
+  saveBrowserNavs,
+  type BrowserNav,
+} from "@/lib/browserNav";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { api } from "@/api";
@@ -34,13 +45,14 @@ function writeWindowValue(key: string, value: string | null): void {
 }
 
 /** Tools hosted by the right-side tool panel (one visible at a time). */
-export type ToolTab = "files" | "devices" | "artifacts" | "vcs" | "search";
+export type ToolTab = "files" | "browser" | "devices" | "artifacts" | "vcs" | "search";
 
-export const TOOL_TABS: ToolTab[] = ["files", "devices", "artifacts", "vcs", "search"];
+export const TOOL_TABS: ToolTab[] = ["files", "browser", "devices", "artifacts", "vcs", "search"];
 
 /**
  * The tab a panel actually renders: legacy/removed tabs fold into Files (Decision 9: Search is a Files
- * mode, Artifacts is a Files list mode, Devices has no active rail button). The ONE place this rule lives.
+ * mode, Artifacts is a Files list mode, Devices has no active rail button). Browser is a real tab and
+ * renders itself. The ONE place this rule lives.
  */
 export function effectiveToolTab(tab: ToolTab): ToolTab {
   return tab === "search" || tab === "devices" || tab === "artifacts" ? "files" : tab;
@@ -290,7 +302,6 @@ export type PendingReferencesQuery = {
 
 /** A one-shot request to run a text search in a context's Search panel. */
 export type PendingTextSearch = { contextId: string; text: string };
-
 export interface WorkspaceState {
   /** Per-worktree layout state. Falls back to DEFAULT_WORKTREE_LAYOUT. */
   layoutByWorktree: Record<string, WorktreeLayout>;
@@ -396,6 +407,10 @@ export interface WorkspaceState {
   pendingReferencesQuery: PendingReferencesQuery | null;
   /** Consumed (read-once) by the matching context's SearchPanel. */
   pendingTextSearch: PendingTextSearch | null;
+  /** Browser tool history per context id; mirrored to `sessionStorage`. */
+  browserByContext: Record<string, BrowserNav>;
+  /** A report to show Rendered (agent open); consumed by its preview pane. Not persisted. */
+  pendingRender: { scopeId: string; path: string; seq: number } | null;
   /** Monotonic "focus the search query input" request counter, PER resolved
    *  context id (worktree id or direct-session project id) — a canvas can
    *  have multiple tools tiles (and so multiple mounted SearchPanels) open
@@ -609,6 +624,17 @@ export interface WorkspaceState {
   /** Switch a context's files rail to Search and run a text search for `text`. */
   revealTextSearch: (contextId: string, text: string) => void;
   clearPendingTextSearch: () => void;
+  /**
+   * Open `url` for `contextId` (default: active context): in a split's page tab when splits are on screen
+   * (`lib/openBrowser.ts`), else in the tools pane's Browser panel.
+   */
+  openBrowserUrl: (url: string, contextId?: string | null, intent?: BrowserOpenIntent) => void;
+  /** Forget the histories of closed page tabs. */
+  dropBrowserNavs: (keys: string[]) => void;
+  updateBrowserNav: (contextId: string, update: (nav: BrowserNav) => BrowserNav) => void;
+  /** Ask the preview of this file to switch to Rendered. */
+  requestRender: (scopeId: string, path: string) => void;
+  clearPendingRender: (seq: number) => void;
   bumpPreviewFont: (delta: number) => void;
   /** Reset the global preview font scale to 1. */
   resetPreviewFont: () => void;
@@ -996,6 +1022,8 @@ const initial = {
   listSizeByContext: {} as Record<string, { w?: number; h?: number }>,
   pendingReferencesQuery: null as PendingReferencesQuery | null,
   pendingTextSearch: null as PendingTextSearch | null,
+  browserByContext: loadBrowserNavs(),
+  pendingRender: null as { scopeId: string; path: string; seq: number } | null,
   searchFocusSeq: {} as Record<string, number>,
   previewFontScale: 1,
   previewFontScaleByWorktree: {} as Record<string, number>,
@@ -1594,7 +1622,9 @@ export const useWorkspaceStore = create<WorkspaceState>()(
               seq: nextJumpSeq(),
             };
             if (existingIdx >= 0) {
-              if (!activate) return recordTabWithoutActivating(s, worktreeId, path, existingIdx);
+              if (!activate) {
+                return recordTabWithoutActivating(s, worktreeId, path, existingIdx);
+              }
               const history = worktreeId ? recordHistoryEntry(s, worktreeId) : {};
               return {
                 ...history,
@@ -1610,7 +1640,9 @@ export const useWorkspaceStore = create<WorkspaceState>()(
             enqueueDurable(worktreeId, () => api.openFileDurable(worktreeId, path, scope));
             const nextTabs = [...tabs, path];
             const nextIdx = nextTabs.length - 1;
-            if (!activate) return recordTabWithoutActivating(s, worktreeId, path, nextIdx, nextTabs);
+            if (!activate) {
+              return recordTabWithoutActivating(s, worktreeId, path, nextIdx, nextTabs);
+            }
             const history = worktreeId ? recordHistoryEntry(s, worktreeId) : {};
             return {
               ...history,
@@ -2004,6 +2036,34 @@ export const useWorkspaceStore = create<WorkspaceState>()(
             searchFocusSeq: { ...s.searchFocusSeq, [contextId]: (s.searchFocusSeq[contextId] ?? 0) + 1 },
           })),
         clearPendingTextSearch: () => set({ pendingTextSearch: null }),
+        openBrowserUrl: (url, contextId, intent = "link") => {
+          const state = get();
+          const key = contextId ?? state.activeWorktreeId ?? state.activeDirectContextId;
+          if (!key) return;
+          const full = normalizeInputUrl(url)?.href ?? url;
+          if (openBrowserInSplits(full, key, intent)) return;
+          set((s) => {
+            const { patch, hint } = revealToolsPatch(s, key, "browser");
+            const cur = s.browserByContext[key] ?? EMPTY_NAV;
+            // Already on the page: show it as it is, without loading it or adding a Back entry.
+            const nav = sameAddress(currentUrl(cur) ?? undefined, full) ? revisitNav(cur) : openEntry(cur, full);
+            const next = { ...patch, browserByContext: { ...s.browserByContext, [key]: nav } };
+            return hint ? withTransitionHint("split", next) : next;
+          });
+        },
+        dropBrowserNavs: (keys) =>
+          set((s) => {
+            const rest = Object.entries(s.browserByContext).filter(([k]) => !keys.includes(k));
+            return { browserByContext: Object.fromEntries(rest) };
+          }),
+        updateBrowserNav: (contextId, update) =>
+          set((s) => {
+            const cur = s.browserByContext[contextId] ?? EMPTY_NAV;
+            const nav = update(cur);
+            return nav === cur ? {} : { browserByContext: { ...s.browserByContext, [contextId]: nav } };
+          }),
+        requestRender: (scopeId, path) => set({ pendingRender: { scopeId, path, seq: nextJumpSeq() } }),
+        clearPendingRender: (seq) => set((s) => (s.pendingRender?.seq === seq ? { pendingRender: null } : s)),
         bumpPreviewFont: (delta) =>
           set((s) => ({
             previewFontScale: Math.min(1.5, Math.max(0.75, Math.round((s.previewFontScale + delta) * 100) / 100)),
@@ -2729,3 +2789,7 @@ export const useWorkspaceStore = create<WorkspaceState>()(
     },
   ),
 );
+
+useWorkspaceStore.subscribe((s, prev) => {
+  if (s.browserByContext !== prev.browserByContext) saveBrowserNavs(s.browserByContext);
+});

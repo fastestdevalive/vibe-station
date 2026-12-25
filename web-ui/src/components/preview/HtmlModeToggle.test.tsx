@@ -40,19 +40,4 @@ describe("HtmlModeToggle", () => {
     fireEvent.click(screen.getByRole("button", { name: "Rendered" }));
     expect(onChange).toHaveBeenCalledWith("rendered");
   });
-
-  it("renderDisabled disables only Rendered and carries the title", () => {
-    render(
-      <HtmlModeToggle
-        mode="source"
-        onChange={() => {}}
-        renderDisabled
-        renderDisabledReason="File too large to render"
-      />,
-    );
-    const renderedBtn = screen.getByRole("button", { name: "Rendered" });
-    expect(renderedBtn).toBeDisabled();
-    expect(renderedBtn).toHaveAttribute("title", "File too large to render");
-    expect(screen.getByRole("button", { name: "Source" })).not.toBeDisabled();
-  });
 });

@@ -229,7 +229,8 @@ export function TextCommentsProvider({
   useEffect(() => {
     if (!wanted || scope?.status !== "ready") return;
     const t = scope.threads.find((x) => x.id === wanted);
-    if (!t || t.target.kind !== "text" || t.key !== path) return;
+    // Text of a rendered report is selected by its frame (`FrameComments`).
+    if (!t || t.target.kind !== "text" || t.target.surface === "html" || t.key !== path) return;
     setSelectedId(wanted);
     if (t.resolvedAt) setShowResolved(true);
     useCommentFocus.getState().focus(null);

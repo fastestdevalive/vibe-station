@@ -2437,6 +2437,18 @@ export type WSEvent =
       delivery: TerminalDelivery;
     }
   | {
+      /** Agent/CLI browser command routed to the most recently focused Browser pane
+       *  (`ServerEvent::BrowserCommand` → `ServerMessage::BrowserCommand`). */
+      type: "browser:command";
+      requestId: string;
+      targetId: string;
+      /** Either a typed `BrowserCommandKind` or a command name with `args` beside it. */
+      command: BrowserCommandKind | string;
+      args?: Record<string, unknown>;
+    }
+  /** An agent ran `vst browser open`; a window showing the scope takes it (`takeBrowserOpens`). */
+  | ({ type: "browser:open" } & BrowserOpen)
+  | {
       /** The daemon's event fan-out dropped events: refetch everything loaded. */
       type: "ws:resync";
     }
@@ -2680,6 +2692,187 @@ export interface CreateTerminalDeliveryResponse {
 export type TerminalReadiness = "ready" | "awaiting_approval" | "unknown";
 export interface TerminalReadinessResponse {
   readiness: TerminalReadiness;
+}
+
+// ── In-app browser (mirrors rust/vst-types/src/rest/browser.rs) ──────────────
+
+export type BrowserTargetKind = "report" | "dev";
+
+/** One live target in `BrowserRegistry` (`POST/GET /api/browser/targets`). */
+export interface BrowserTargetInfo {
+  targetId: string;
+  kind: BrowserTargetKind;
+  scopeKind: ArtifactScopeKind;
+  scopeId: string;
+  port: number;
+  token: string;
+  url: string;
+  bootstrapUrl?: string;
+  pathPrefix: string;
+  /** 64-bit count serialized as JSON number. */
+  blockedAssets: number;
+  /** Resolved asset paths the listener actually blocked (never scraped from HTML). */
+  blockedAssetPaths?: string[];
+  allowProject: boolean;
+  /** Changes when a file the report used changes. */
+  contentStamp?: string;
+  /** Requests for files outside the report's folder. */
+  blockedOutside: number;
+  /** Set by `open: true` when no window showing the scope took the open. */
+  queued?: boolean;
+  /** Set by `open: true` for a dev URL nothing is listening on. */
+  warning?: string;
+}
+
+/** One agent `open`: the `browser:open` event and the items of `POST /api/browser/opens/take`. */
+export interface BrowserOpen {
+  openId: string;
+  scopeKind: FileScope;
+  scopeId: string;
+  kind: BrowserTargetKind;
+  /** The dev URL (`kind: "dev"`). */
+  url?: string;
+  /** The report file (`kind: "report"`): scope-relative, or absolute for an artifact. */
+  path?: string;
+  /** The dev target (`kind: "dev"`). */
+  targetId?: string;
+  /** The agent session that ran `vst browser open`. */
+  openedBy?: string;
+}
+
+/** `POST /api/browser/opens/take` body. */
+export interface TakeBrowserOpensRequest {
+  scopeKind: FileScope;
+  scopeId: string;
+}
+
+/** `POST /api/browser/opens/take` response: the scope's pending opens, removed by the call. */
+export interface TakeBrowserOpensResponse {
+  opens: BrowserOpen[];
+}
+
+/** `POST /api/browser/targets` body. */
+export interface CreateBrowserTargetRequest {
+  kind: BrowserTargetKind;
+  scopeKind: ArtifactScopeKind;
+  scopeId: string;
+  path?: string;
+  pathKind?: CommentPathKind;
+  url?: string;
+  clientHost?: string;
+  /** When true, connected UIs open the target in the Browser tab (dev) or file preview (worktree report). */
+  open?: boolean;
+}
+
+/** `GET /api/browser/local-addresses`: this machine's network addresses, usable in place of `localhost`. */
+export interface BrowserLocalAddressesResponse {
+  addresses: string[];
+}
+
+/** `GET /api/browser/targets` response. */
+export interface BrowserTargetsResponse {
+  targets: BrowserTargetInfo[];
+}
+
+/** `POST /api/browser/targets/:id/allow-project` response. */
+export interface AllowProjectResponse {
+  allowed: boolean;
+}
+
+/** `POST /api/browser/targets/:id/add-assets` body. */
+export interface AddTargetAssetsRequest {
+  paths: string[];
+}
+
+/** `POST /api/browser/targets/:id/add-assets` response. */
+export interface AddTargetAssetsResponse {
+  added: number;
+  skippedDenied: number;
+}
+
+/** `POST /api/browser/screenshots` body. */
+export interface SaveScreenshotRequest {
+  scopeKind: ArtifactScopeKind;
+  scopeId: string;
+  /** PNG bytes, base64 encoded (decoded cap: 5 MiB). */
+  pngBase64: string;
+}
+
+/** `POST /api/browser/screenshots` response. */
+export interface SaveScreenshotResponse {
+  path: string;
+}
+
+/** A browser console entry returned by the `console` command. */
+export interface BrowserConsoleLog {
+  seq: number;
+  level: string;
+  text: string;
+}
+
+/** One agent command driven through the injected bridge. */
+export type BrowserCommandKind =
+  | { type: "reload" }
+  | { type: "back" }
+  | { type: "forward" }
+  | { type: "url" }
+  | { type: "snapshot"; selector?: string }
+  | { type: "screenshot"; refId?: string; full?: boolean }
+  | { type: "console"; level?: string; since?: number }
+  | { type: "click"; refId: string }
+  | { type: "fill"; refId: string; text: string }
+  | { type: "press"; key: string }
+  | { type: "scroll"; refId?: string; dy?: number }
+  | { type: "wait"; text?: string; selector?: string; url?: string; timeoutMs?: number }
+  | { type: "eval"; js: string };
+
+/** `POST /api/browser/command` body (CLI -> daemon -> WS -> active pane). */
+export interface BrowserCommandRequest {
+  scopeKind?: ArtifactScopeKind;
+  scopeId?: string;
+  targetId?: string;
+  command: BrowserCommandKind;
+}
+
+/** Result data carried by a command response. */
+export interface BrowserCommandResult {
+  url?: string;
+  snapshot?: string;
+  screenshotPath?: string;
+  logs?: BrowserConsoleLog[];
+  value?: string;
+}
+
+/** `POST /api/browser/command` response. */
+export interface BrowserCommandResponse {
+  requestId: string;
+  ok: boolean;
+  data?: BrowserCommandResult;
+  error?: string;
+}
+
+/** `POST /api/browser/command-result` body (UI -> daemon). */
+export interface BrowserCommandResultRequest {
+  requestId: string;
+  ok: boolean;
+  data?: BrowserCommandResult;
+  error?: string;
+}
+
+/** `POST /api/browser/command-result` response. */
+export interface BrowserCommandResultAck {
+  ok: boolean;
+}
+
+/** `ClientMessage::BrowserPaneFocus` — tells the daemon which Browser pane owns commands. */
+export interface BrowserPaneFocusMessage {
+  type: "browser:pane-focus";
+  targetId: string;
+  scopeKind: ArtifactScopeKind;
+  scopeId: string;
+  active: boolean;
+  /** Only refresh the target's idle timer; the focused pane does not change. */
+  keepalive?: boolean;
 }
 
 /** Machine-readable `error` codes of the comment routes. */

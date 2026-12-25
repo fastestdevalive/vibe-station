@@ -3,9 +3,9 @@ name: Rust CI
 on:
   push:
     branches: [main]
-    paths: ["rust/**", "package.json", "desktop/package.json", "web-ui/package.json", "desktop/src-tauri/**", "scripts/check-version-sync.sh", "scripts/check-native-daemon-tests.sh", ".github/workflows/rust-ci.yml", "scripts/install.sh", ".github/workflows/release.yml", "scripts/check-*.sh", "scripts/macos-*.sh", "scripts/*release*.sh", "scripts/test-*.sh", "scripts/sync-forge-tokens-to-env.sh", "scripts/check-workflow-policy.rb", ".github/workflows/desktop-build.yml"]
+    paths: ["rust/**", "package.json", "desktop/package.json", "web-ui/package.json", "desktop/src-tauri/**", "scripts/check-version-sync.sh", "scripts/check-native-daemon-tests.sh", ".github/workflows/rust-ci.yml", "scripts/install.sh", ".github/workflows/release.yml", "scripts/check-*.sh", "scripts/macos-*.sh", "scripts/*release*.sh", "scripts/test-*.sh", "scripts/sync-forge-tokens-to-env.sh", "scripts/check-workflow-policy.rb", ".github/workflows/desktop-build.yml", "pnpm-lock.yaml", "web-ui/src/components/browser/injected/**", "web-ui/src/components/comments/**"]
   pull_request:
-    paths: ["rust/**", "package.json", "desktop/package.json", "web-ui/package.json", "desktop/src-tauri/**", "scripts/check-version-sync.sh", "scripts/check-native-daemon-tests.sh", ".github/workflows/rust-ci.yml", "scripts/install.sh", ".github/workflows/release.yml", "scripts/check-*.sh", "scripts/macos-*.sh", "scripts/*release*.sh", "scripts/test-*.sh", "scripts/sync-forge-tokens-to-env.sh", "scripts/check-workflow-policy.rb", ".github/workflows/desktop-build.yml"]
+    paths: ["rust/**", "package.json", "desktop/package.json", "web-ui/package.json", "desktop/src-tauri/**", "scripts/check-version-sync.sh", "scripts/check-native-daemon-tests.sh", ".github/workflows/rust-ci.yml", "scripts/install.sh", ".github/workflows/release.yml", "scripts/check-*.sh", "scripts/macos-*.sh", "scripts/*release*.sh", "scripts/test-*.sh", "scripts/sync-forge-tokens-to-env.sh", "scripts/check-workflow-policy.rb", ".github/workflows/desktop-build.yml", "pnpm-lock.yaml", "web-ui/src/components/browser/injected/**", "web-ui/src/components/comments/**"]
 
 # Least privilege: nothing here writes to the repo.
 permissions:
@@ -145,6 +145,36 @@ jobs:
       # actually passes locally against both manifests before fixing here.
       - name: cargo deny check (workspace)
         run: cargo deny --manifest-path rust/Cargo.toml check
+
+  # rust/vst-browser/assets/bridge.js is committed (the daemon embeds it) but built from web-ui.
+  bridge-current:
+    name: bridge.js is current
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@a3252b78c470c02df07e9d59298aecedc3ccdd6d # v3.0.0
+        with:
+          version: 9
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+          cache: "pnpm"
+
+      - name: Install JS dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Rebuild the bridge and compare
+        run: |
+          pnpm --filter ./web-ui run build:bridge
+          git diff --exit-code rust/vst-browser/assets/bridge.js
 
   # The macOS-only installer matrix: install.sh's codesign fallback (verify_codesign),
   # plus the release-signing script tests on macOS (BSD userland, shasum, no GNU find).

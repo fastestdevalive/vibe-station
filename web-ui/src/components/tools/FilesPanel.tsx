@@ -2,11 +2,12 @@ import { ArrowUpRight, FileText, List, ListTree, ListX, Plus, Search, X } from "
 import { useCallback, useEffect, useRef } from "react";
 import type { ApiInstance } from "@/api";
 import type { FileScope } from "@/api/types";
+import { useIsMobile } from "@/hooks/useIsMobile";
+import { isHtmlPath } from "@/components/preview/htmlDocument";
 import { useWorkspaceStore, type PeekFileValue } from "@/hooks/useStore";
 import { FilePreviewPane } from "@/components/layout/FilePreviewPane";
 import { FilesLeftPane, type FilesLeftPaneHandle } from "@/components/layout/FilesLeftPane";
 import { DockedListLayout } from "@/components/layout/DockedListLayout";
-import { usePendingFileOpens } from "@/hooks/usePendingFileOpens";
 import { HOST_PRIORITY } from "@/context/TopActionsContext";
 import { useToolsInset } from "@/context/ToolsInsetContext";
 import { ToolActionsHost } from "@/components/layout/TopActionsSlot";
@@ -80,6 +81,9 @@ export function FilesPanel({
   // Handle to FilesLeftPane's active-mode tabbable row
   const leftPaneFocusHandle = useRef<FilesLeftPaneHandle | null>(null);
   const isFirstRender = useRef(true);
+  const isMobile = useIsMobile();
+  const activePath = openTabs[activeIdx];
+  const seenPath = useRef(activePath);
   const fileTabsScrollRef = useRef<HTMLDivElement | null>(null);
 
   const refocusLeftPane = useCallback(() => {
@@ -98,11 +102,18 @@ export function FilesPanel({
       // A keyboard user who just showed the pane from the actions chip's toggle keeps focus on it (the chip never
       // moves, so focus never has to follow it); Tab then enters the list.
       if (document.activeElement?.closest(".top-actions-anchor")) return;
+      // Nor from a framed page the user clicked into: its selection popover depends on keeping focus.
+      if (document.activeElement?.matches("iframe[data-page-frame]")) return;
       refocusLeftPane();
     });
   }, [isPanelOpen, refocusLeftPane]);
 
-  usePendingFileOpens(api, worktreeId);
+  // A phone has no room for a report beside the list: opening one closes the list, once.
+  useEffect(() => {
+    if (seenPath.current === activePath) return;
+    seenPath.current = activePath;
+    if (isMobile && activePath && isHtmlPath(activePath)) useWorkspaceStore.getState().closeFilesLeftPane(wt);
+  }, [activePath, isMobile, wt]);
 
   // Mirror TabsStrip's wheel-to-horizontal-scroll behavior for the file tabs strip.
   useEffect(() => {

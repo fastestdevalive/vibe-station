@@ -71,6 +71,44 @@ describe("FilesPanel (post docked-list extraction)", () => {
     }
   });
 
+  it("on a phone, opening an HTML report closes the list beside it; other files do not", async () => {
+    const real = window.matchMedia;
+    window.matchMedia = ((query: string) => ({
+      matches: true,
+      media: query,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    })) as unknown as typeof window.matchMedia;
+    try {
+      render(<FilesPanel api={api} worktreeId="wt-1" />);
+      await screen.findByText("README.md");
+      act(() => useWorkspaceStore.getState().openFileTabNew("wt-1", "README.md"));
+      expect(useWorkspaceStore.getState().fileTreeVisible).toBe(true);
+      act(() => useWorkspaceStore.getState().openFileTabNew("wt-1", "report.html"));
+      expect(useWorkspaceStore.getState().fileTreeVisible).toBe(false);
+    } finally {
+      window.matchMedia = real;
+      useWorkspaceStore.setState({ openFileTabsByWorktree: {}, activeFileTabIdxByWorktree: {} });
+    }
+  });
+
+  it("leaves focus in a framed page when the list opens", async () => {
+    const frame = document.createElement("iframe");
+    frame.setAttribute("data-page-frame", "");
+    document.body.appendChild(frame);
+    try {
+      useWorkspaceStore.setState({ fileTreeVisible: false });
+      render(<FilesPanel api={api} worktreeId="wt-1" />);
+      await screen.findByText("No file open");
+      frame.focus();
+      act(() => useWorkspaceStore.getState().toggleFileTree());
+      await act(async () => { await new Promise((r) => requestAnimationFrame(() => r(null))); });
+      expect(document.activeElement).toBe(frame);
+    } finally {
+      frame.remove();
+    }
+  });
+
   it("Close all files appears with 2+ tabs and clears them; absent with 1 tab", async () => {
     const user = userEvent.setup();
     useWorkspaceStore.setState({

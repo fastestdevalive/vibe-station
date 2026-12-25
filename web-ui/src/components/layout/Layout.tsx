@@ -209,6 +209,14 @@ export function Layout({
   );
   const toolsClosing = toolsPane.motion.holdPane;
   const toolsShown = toolsInSplit || toolsClosing;
+  // A phone browser without `moveBefore` (WebKit) reloads an iframe whose node moves, and closing the pane would
+  // move the ToolPanel to the pane host's offscreen holder. There, once shown, it stays in its collapsed Panel.
+  const keptToolsRef = useRef<string | null | undefined>(undefined); // undefined: never shown (a null context is a context)
+  if (toolsShown) keptToolsRef.current = toolsCtx;
+  const keepToolsMounted =
+    isMobile && !showToolPanel && keptToolsRef.current === toolsCtx && !("moveBefore" in Element.prototype);
+  const renderTools = toolsShown || keepToolsMounted;
+  const toolsPanelStyle = !toolsShown && keepToolsMounted ? ({ visibility: "hidden" } as const) : undefined;
   const layoutRef = useRef<HTMLDivElement>(null);
   // Also re-applied when the top PanelGroup appears (dashboard -> regions return) or switches context (its
   // `autoSaveId`): a context with no saved layout mounts at the tools Panel's `defaultSize` (60), and when
@@ -490,7 +498,7 @@ export function Layout({
   const toolsFitStyle =
     fitPx != null
       ? { flexGrow: 0, flexShrink: 0, flexBasis: `${fitPx}px`, [vertical ? "maxHeight" : "maxWidth"]: "80%" }
-      : undefined;
+      : toolsPanelStyle;
   const splitHandleShown = toolsShown && fitPx == null;
 
   // When a tool panel is available, always keep the PanelGroup in the tree so the
@@ -520,7 +528,7 @@ export function Layout({
             style={toolsFitStyle}
             onResize={keepToolsClosed}
           >
-            {toolsShown ? wrapTools("panel") : null}
+            {renderTools ? wrapTools("panel") : null}
           </Panel>
         ) : (
           <Panel defaultSize={40} minSize={20} key="agent" id="vs-agent" order={1}>
@@ -551,7 +559,7 @@ export function Layout({
             style={toolsFitStyle}
             onResize={keepToolsClosed}
           >
-            {toolsShown ? wrapTools("panel") : null}
+            {renderTools ? wrapTools("panel") : null}
           </Panel>
         ),
       ]}

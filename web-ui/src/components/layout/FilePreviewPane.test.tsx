@@ -1417,13 +1417,13 @@ describe("FilePreviewPane — HTML rendering (Rendered / Source toggle)", () => 
     });
   });
 
-  it("3.T1 — an .html file renders in a sandboxed iframe by default, no font buttons", async () => {
+  it("3.T1 — an .html file renders in the live PageFrame by default, no font buttons", async () => {
     const getFileSpy = vi.spyOn(api, "getFile").mockResolvedValue("<h1>Hi</h1>");
     const { container } = render(<FilePreviewPane api={api} worktreeId="wt-1" />);
     await waitFor(() => {
       const iframe = container.querySelector('iframe[title="page.html"]') as HTMLIFrameElement | null;
       expect(iframe).toBeTruthy();
-      expect(iframe!.srcdoc).toContain("<h1>Hi</h1>");
+      expect(iframe!.getAttribute("src")).toMatch(/\/page\.html$/);
     });
     expect(container.querySelector(".preview-font-overlay")).toBeNull();
     getFileSpy.mockRestore();
@@ -1483,17 +1483,14 @@ describe("FilePreviewPane — HTML rendering (Rendered / Source toggle)", () => 
     getFileSpy.mockRestore();
   });
 
-  it("3.T5 — oversize body shows no iframe, Rendered disabled, toggle shows Source pressed", async () => {
+  it("3.T5 — an oversize body still renders live in PageFrame (the 1 MiB source cap does not apply)", async () => {
     const body = "<p>x</p>\n".repeat(Math.ceil(HTML_FILE_MAX_BYTES / 9) + 1);
     const getFileSpy = vi.spyOn(api, "getFile").mockResolvedValue(body);
     const { container } = render(<FilePreviewPane api={api} worktreeId="wt-1" />);
     await waitFor(() => {
-      expect(container.querySelector(".workspace-code-viewer")).toBeTruthy();
+      expect(container.querySelector('iframe[title="page.html"]')).toBeTruthy();
     });
-    expect(container.querySelector('iframe[title="page.html"]')).toBeNull();
-    const renderedBtn = screen.getByRole("button", { name: "Rendered" });
-    expect(renderedBtn).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Source" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "Rendered" })).toHaveAttribute("aria-pressed", "true");
     getFileSpy.mockRestore();
   });
 

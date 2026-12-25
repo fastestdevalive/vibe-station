@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { Globe, Plus, Smartphone } from "lucide-react";
-import { BrowserPanel } from "./BrowserPanel";
+import type { ApiInstance } from "@/api";
+import type { FileScope } from "@/api/types";
+import { BrowserPanel } from "@/components/browser/BrowserPanel";
 import { EmulatorPanel } from "./EmulatorPanel";
 
 /**
@@ -17,7 +19,13 @@ const PLACEHOLDER_TABS: DeviceTab[] = [
   { id: "emulator", label: "Emulator", kind: "device" },
 ];
 
-export function DevicesPanel() {
+export interface DevicesPanelProps {
+  api?: ApiInstance;
+  worktreeId?: string | null;
+  scope?: FileScope;
+}
+
+export function DevicesPanel({ api, worktreeId, scope }: DevicesPanelProps = {}) {
   const [active, setActive] = useState<string>("web");
   const tabs = PLACEHOLDER_TABS;
   const current = tabs.find((t) => t.id === active) ?? tabs[0]!;
@@ -44,7 +52,7 @@ export function DevicesPanel() {
         </button>
       </div>
       <div className="devices-panel__body">
-        {current.kind === "web" ? <BrowserPanel /> : <EmulatorPanel />}
+        {current.kind === "web" ? <BrowserPanel api={api} worktreeId={worktreeId} scope={scope} /> : <EmulatorPanel />}
       </div>
     </div>
   );

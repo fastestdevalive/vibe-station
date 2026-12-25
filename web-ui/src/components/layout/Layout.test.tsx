@@ -449,6 +449,15 @@ describe("Layout window rail column (R1, R92)", () => {
     expect(agentChildUnmounts).toBe(0);
   });
 
+  // No `moveBefore` (jsdom, phone WebKit): moving the pane would reload its iframe.
+  it("mobile without moveBefore: a closed tool panel keeps its node", () => {
+    renderLayout({ isMobile: true, toolPanel: <div data-testid="kept-tools" /> });
+    const node = screen.getByTestId("kept-tools");
+    act(() => setLayoutState({ toolPanelVisible: false }));
+    expect(screen.getByTestId("kept-tools")).toBe(node);
+    expect(node.closest<HTMLElement>('[data-testid="panel"]')!.style.visibility).toBe("hidden");
+  });
+
   it("8.T2 — mobile canvas / without a tool panel: no rail column", () => {
     setLayoutState({ layoutMode: "workspace" });
     const { unmount } = renderLayout({ isMobile: true, workspaceCanvas: <div data-testid="canvas" /> });

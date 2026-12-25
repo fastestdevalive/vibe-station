@@ -1,13 +1,29 @@
 import type {
   AddProjectBody,
   AddProjectResponse,
+  AddTargetAssetsRequest,
+  AddTargetAssetsResponse,
+  AllowProjectResponse,
   Attachment,
   AuthSession,
   BeginEditResponse,
+  BrowserCommandRequest,
+  BrowserCommandResponse,
+  BrowserCommandResultAck,
+  BrowserCommandResultRequest,
+  BrowserLocalAddressesResponse,
+  BrowserPaneFocusMessage,
+  BrowserTargetInfo,
+  BrowserTargetsResponse,
+  TakeBrowserOpensRequest,
+  TakeBrowserOpensResponse,
   ChangedPathEntry,
   Channel,
   CarryOver,
   CliId,
+  CreateBrowserTargetRequest,
+  SaveScreenshotRequest,
+  SaveScreenshotResponse,
   CommitLogEntry,
   FileStat,
   LocalQrResponse,
@@ -283,6 +299,107 @@ function compareCompletionNames(a: string, b: string, dotTyped: boolean): number
     (a.toLowerCase() < b.toLowerCase() ? -1 : a.toLowerCase() > b.toLowerCase() ? 1 : 0) ||
     (a < b ? -1 : a > b ? 1 : 0)
   );
+}
+
+/** In-memory browser target API for mock mode and component tests. */
+export function createMockBrowser() {
+  const targets = new Map<string, BrowserTargetInfo>();
+  const devTargets = new Map<string, string>();
+  let seq = 0;
+
+  const find = (id: string): BrowserTargetInfo => {
+    const t = targets.get(id);
+    if (!t) throw new ApiError("No such browser target", 404, "TARGET_NOT_FOUND");
+    return t;
+  };
+  const encodePath = (p: string) =>
+    p
+      .split("/")
+      .map((seg) => encodeURIComponent(seg))
+      .join("/");
+
+  return {
+    async createBrowserTarget(body: CreateBrowserTargetRequest): Promise<BrowserTargetInfo> {
+      const host = body.clientHost?.trim() || "127.0.0.1";
+      const app = body.kind === "dev" && body.url ? new URL(body.url) : null;
+      const appPath = app ? `${app.pathname}${app.search}${app.hash}` : "/";
+      const devKey = app ? `${body.scopeKind} ${body.scopeId} ${app.origin}` : null;
+      const reused = devKey ? targets.get(devTargets.get(devKey) ?? "") : undefined;
+      if (reused) return { ...structuredClone(reused), url: `http://${host}:${reused.port}${appPath}` };
+      seq += 1;
+      const targetId = `mock-target-${seq}`;
+      const token = `mock-token-${seq}`;
+      const pathPrefix = body.kind === "dev" ? "" : `/${token}`;
+      const port = 17420 + seq;
+      const url =
+        body.kind === "dev"
+          ? `http://${host}:${port}${appPath}`
+          : `http://${host}:${port}${pathPrefix}/${encodePath((body.path ?? "index.html").replace(/^\/+/, ""))}`;
+      const info: BrowserTargetInfo = {
+        targetId,
+        kind: body.kind,
+        scopeKind: body.scopeKind,
+        scopeId: body.scopeId,
+        port,
+        token,
+        url,
+        pathPrefix,
+        blockedAssets: 0,
+        blockedOutside: 0,
+        allowProject: false,
+      };
+      targets.set(targetId, info);
+      if (devKey) devTargets.set(devKey, targetId);
+      return structuredClone(info);
+    },
+
+    async getBrowserTarget(id: string): Promise<BrowserTargetInfo> {
+      return structuredClone(find(id));
+    },
+
+    async listBrowserTargets(): Promise<BrowserTargetsResponse> {
+      return { targets: [...targets.values()].map((t) => structuredClone(t)) };
+    },
+
+    async deleteBrowserTarget(id: string): Promise<void> {
+      targets.delete(id);
+    },
+
+    async allowBrowserProject(id: string): Promise<AllowProjectResponse> {
+      const t = find(id);
+      t.allowProject = true;
+      return { allowed: true };
+    },
+
+    async addBrowserTargetAssets(id: string, body: AddTargetAssetsRequest): Promise<AddTargetAssetsResponse> {
+      find(id);
+      return { added: body.paths.length, skippedDenied: 0 };
+    },
+
+    async saveBrowserScreenshot(body: SaveScreenshotRequest): Promise<SaveScreenshotResponse> {
+      void body;
+      seq += 1;
+      return { path: `/mock/browser-shots/${seq}.png` };
+    },
+
+    async browserLocalAddresses(): Promise<BrowserLocalAddressesResponse> {
+      return { addresses: [] };
+    },
+
+    async takeBrowserOpens(body: TakeBrowserOpensRequest): Promise<TakeBrowserOpensResponse> {
+      void body;
+      return { opens: [] };
+    },
+
+    async browserCommand(body: BrowserCommandRequest): Promise<BrowserCommandResponse> {
+      return { requestId: "mock-command", ok: false, error: `no browser pane for ${body.command.type}` };
+    },
+
+    async reportBrowserCommandResult(body: BrowserCommandResultRequest): Promise<BrowserCommandResultAck> {
+      void body;
+      return { ok: true };
+    },
+  };
 }
 
 /** Optional seed overrides for `createMockApi`. Any array/field present
@@ -802,6 +919,7 @@ export function createMockApi(seed: MockSeed = {}) {
       sessions.filter((x) => x.worktreeId === scopeId && x.type === "agent").map((x) => x.id),
     ),
     ...mockComments,
+    ...createMockBrowser(),
     ...createMockAccounts(emit),
     ...createMockDraftText(emit),
     ...createMockMediaClient(),
@@ -1818,6 +1936,20 @@ export function createMockApi(seed: MockSeed = {}) {
     },
 
     async resizeSession(_sessionId: string, _cols: number, _rows: number): Promise<void> {},
+
+    async browserPaneFocus(
+      targetId: string,
+      scopeKind: BrowserPaneFocusMessage["scopeKind"],
+      scopeId: string,
+      active: boolean,
+      keepalive?: boolean,
+    ): Promise<void> {
+      void keepalive;
+      void targetId;
+      void scopeKind;
+      void scopeId;
+      void active;
+    },
 
     // Diagnostic channel (mobile double-text investigation) — no-op in the mock.
     async sendDebug(): Promise<void> {},

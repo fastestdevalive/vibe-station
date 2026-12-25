@@ -35,6 +35,8 @@ import { useScopePickerStore } from "@/components/background/scopePickerStore";
 import { useDashboardLayoutStore, resetDashboardLayoutStore } from "@/store/dashboardLayoutStore";
 import { usePermissionsStore } from "@/store/permissionsStore";
 import { defaultThemeId } from "@/theme/registry";
+import { useBrowserLayerStore } from "@/store/browserLayerStore";
+import { usePageOpenerStore } from "@/components/browser/comments/pageCommentStore";
 import { useBaseLayoutStore, _resetBaseLayouts } from "@/store/baseLayoutStore";
 import { useSpacesStore } from "@/store/spacesStore";
 import { useVibesStore } from "@/store/vibesStore";
@@ -73,6 +75,8 @@ export const APP_STORES = [
   useVibesStore,
   useFoldersStore,
   useToolsBaseStore,
+  useBrowserLayerStore,
+  usePageOpenerStore,
 ] as const;
 
 /** Return every module-level singleton to its freshly-imported state (persisted stores re-read the storage). */
