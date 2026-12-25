@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowDown, ArrowUp, WifiOff, X } from "lucide-react";
-import { submitKeys } from "./platform";
+import { isMac, submitKeys } from "./platform";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { registerEscapeLayer } from "@/lib/escapeLayers";
 import { PinBadge } from "./Pin";
@@ -15,7 +15,8 @@ interface Common {
   anchor: DOMRect | null;
 }
 
-/** Move the pick to the element around or inside it, as Alt+Up / Alt+Down do while picking. */
+/** Move the pick to the element around or inside it, as Alt+Up / Alt+Down do while picking. In the text field the
+ *  keys work too, except on a Mac: Option+Up / Down move by paragraph there. */
 export interface BoxNesting {
   onParent(): void;
   onChild(): void;
@@ -130,6 +131,7 @@ function WriteBody(p: WriteBoxProps & EscRef) {
   const [asking, setAsking] = useState(false);
   const field = useRef<HTMLTextAreaElement>(null);
   const waits = p.busy || p.offline;
+  const altKeys = !isMac();
   const cancel = () => (text.trim() ? setAsking(true) : p.onCancel());
   const submit = () => {
     if (text.trim() && !waits) p.onSubmit(text.trim());
@@ -154,7 +156,7 @@ function WriteBody(p: WriteBoxProps & EscRef) {
               type="button"
               className="cm-ib"
               aria-label="Comment on the containing element"
-              title="Containing element (Alt+Up)"
+              title={altKeys ? "Containing element (Alt+Up)" : "Containing element"}
               disabled={p.nesting.atOutermost}
               onClick={() => {
                 p.nesting?.onParent();
@@ -167,7 +169,7 @@ function WriteBody(p: WriteBoxProps & EscRef) {
               type="button"
               className="cm-ib"
               aria-label="Comment on the inner element"
-              title="Inner element (Alt+Down)"
+              title={altKeys ? "Inner element (Alt+Down)" : "Inner element"}
               disabled={p.nesting.atInnermost}
               onClick={() => {
                 p.nesting?.onChild();
@@ -195,7 +197,15 @@ function WriteBody(p: WriteBoxProps & EscRef) {
           if (isSubmitKey(e)) {
             e.preventDefault();
             submit();
+            return;
           }
+          const nest = p.nesting;
+          if (!nest || !altKeys || !e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+          if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+          e.preventDefault();
+          if (e.key === "ArrowUp") {
+            if (!nest.atOutermost) nest.onParent();
+          } else if (!nest.atInnermost) nest.onChild();
         }}
       />
       <div className="cm-pop__row">

@@ -9,6 +9,7 @@ import { useServerStore } from "@/hooks/useServerStore";
 import { apiErrorText } from "@/lib/apiErrorText";
 import { useIsTouch } from "@/hooks/useIsTouch";
 import { MessageList } from "@/components/chat/MessageList";
+import { useTurnJump } from "@/components/comments/chat/useTurnJump";
 import type { MessageNav } from "@/components/chat/messageNav";
 import { createFetchWindow, type OutlineSource } from "@/components/chat/outline/outlineSource";
 import { useTranscriptOutline } from "@/hooks/useTranscriptOutline";
@@ -292,6 +293,8 @@ export function ChatPane({ api, session, visible, focusOnMount = true, crumb }: 
     },
     onLoadEarlierTo: loadEarlierTo,
   });
+
+  useTurnJump(sessionId, navRef, events, loadEarlierTo, viewAround);
 
   const findBarMounted = useDelayedUnmount(find.open, 120);
   const isFindClosing = findBarMounted && !find.open;

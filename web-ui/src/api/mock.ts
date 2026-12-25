@@ -810,6 +810,7 @@ export function createMockApi(seed: MockSeed = {}) {
       emit,
       /** An agent answers a comment thread, as `vst comment reply|resolve` does. */
       agentReply: commentSends.agentReply,
+      setCommentTurn: commentSends.setTurn,
       setDaemonDown(v: boolean) {
         daemonDown = v;
       },

@@ -32,9 +32,9 @@ export interface AgentRowInput {
   session: Session;
   /** `sessionStates[id] ?? session.state`, never `.lifecycleState`. */
   state: SessionState;
-  /** The mode's CLI `supportsTerminalComments`; `undefined` while the CLI list is still loading. */
+  /** The session CLI's `supportsTerminalComments`; `undefined` while the CLI list is still loading. */
   supportsTerminalComments: boolean | undefined;
-  /** The session's mode no longer exists (a Terminal paste needs it to find the CLI's probe). */
+  /** The session has no CLI of its own and its mode no longer exists, so there is no probe for a paste. */
   modeMissing: boolean;
   /** `GET /sessions/:id/terminal-readiness`; `undefined` = not read (yet) or unknown. */
   readiness?: TerminalReadiness;

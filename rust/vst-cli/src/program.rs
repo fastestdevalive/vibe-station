@@ -67,6 +67,19 @@ Commands:
   info       show project details
   icon       set or clear a project icon";
 
+/// Text printed by `vst comment` / `vst comment --help`.
+pub const COMMENT_USAGE: &str = "\
+Usage: vst comment <command> [args]
+
+Commands:
+  list       list comment threads [--all] [--worktree <id> | --project <id>] [--json]
+  show       show one thread: <id> [--json]
+  reply      reply to a thread: <id> \"<text>\"
+  resolve    resolve a thread: <id> [--note \"<text>\"]
+
+The user reads answers on the comment: answer each comment with `reply`.
+Resolve only what you have fixed.";
+
 /// Text printed by `vst machine --help`.
 pub const MACHINE_USAGE: &str = "\
 Usage: vst machine [show] [--json]
@@ -362,6 +375,7 @@ pub enum CommentCommand {
     Show { args: Vec<String> },
     Reply { args: Vec<String> },
     Resolve { args: Vec<String> },
+    Help,
     Unknown(Vec<String>),
 }
 
@@ -667,12 +681,12 @@ where
                 Some("show") => Command::Comment(CommentCommand::Show { args: rest }),
                 Some("reply") => Command::Comment(CommentCommand::Reply { args: rest }),
                 Some("resolve") => Command::Comment(CommentCommand::Resolve { args: rest }),
+                None | Some("-h" | "--help" | "help") => Command::Comment(CommentCommand::Help),
                 Some(other) => {
                     let mut r = vec![other.to_string()];
                     r.extend(rest);
                     Command::Comment(CommentCommand::Unknown(r))
                 }
-                None => Command::Comment(CommentCommand::Unknown(vec![])),
             }
         }
         "open" => Command::Open(OpenArgs {

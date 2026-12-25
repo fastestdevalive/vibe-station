@@ -220,6 +220,23 @@ pub enum MessageState {
     Sent,
 }
 
+/// What became of the Rich Chat turn that carried a user message. A turn that
+/// was stopped, failed, said nothing, or cannot be told has no value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CommentTurnState {
+    Running,
+    /// Ended normally with text in the chat.
+    Answered,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommentTurn {
+    pub state: CommentTurnState,
+    /// The transcript `logSeq` of the turn's user row, to load and jump to it.
+    pub seq: i64,
+}
+
 #[skip_serializing_none]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -238,6 +255,10 @@ pub struct CommentMessage {
     pub sent_to: Option<String>,
     pub turn_id: Option<String>,
     pub sent_at: Option<String>,
+    /// Never stored: read from the transcript when a thread goes to a client,
+    /// on the unanswered sent comment of an open thread only.
+    #[serde(default)]
+    pub turn: Option<CommentTurn>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -464,6 +485,10 @@ pub trait CommentSends: Send + Sync {
     ) -> AsyncResult<Result<(), CommentError>>;
     /// `sending -> draft`. Idempotent; the owner retries store errors.
     fn cancel_send(&self, send_id: &str) -> AsyncResult<Result<(), CommentError>>;
+    /// A turn of this session ended: what its comments show has changed.
+    fn turn_ended(&self, _session_id: &str) -> AsyncResult<()> {
+        Box::pin(async {})
+    }
     /// A reset replaced the receiving session.
     fn move_send(&self, send_id: &str, session_id: &str) -> AsyncResult<()>;
     /// Fire time: read the rows again.

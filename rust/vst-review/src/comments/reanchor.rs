@@ -10,12 +10,12 @@
 //! - Content changes re-anchor the comments of the changed path; a HEAD / index
 //!   change re-anchors only the diff-surface threads of that worktree.
 //! - Writes a thread's `targetKey` and `anchor` only, emits changed threads only,
-//!   and leaves resolved threads alone.
-//! - A repo file that vanished is followed through `git diff -M` renames
-//!   (`rename_map`), otherwise it is `file_missing`; an artifact that vanished
-//!   additionally goes through `ArtifactsHandle::revalidate_paths` so the
-//!   Artifacts list agrees (R114). An artifact `Moved` event rewrites the path
-//!   and records `movedFrom`.
+//!   and of a resolved thread only follows its file.
+//! - A file that vanished is followed to its new name when that is certain
+//!   ([`crate::comments::reanchor_follow`]), otherwise it is `file_missing`; an
+//!   artifact that vanished additionally goes through
+//!   `ArtifactsHandle::revalidate_paths` so the Artifacts list agrees (R114). An
+//!   artifact `Moved` event rewrites the path and records `movedFrom`.
 //! - A watcher or artifact-stream `Lagged` means events were lost: everything is
 //!   re-checked (artifacts via `list(scope)`).
 //! - A failed read or git call keeps the last known anchor.
@@ -41,6 +41,7 @@ use vst_types::{CommentSends, ServerEvent, TextSurface};
 use crate::comments::anchor::{anchor_text, old_side_lines, Corpus, Outcome, MAX_ANCHOR_BYTES};
 use crate::comments::handle::{lock, or_warn, ReviewHandle};
 use crate::comments::md_plain::md_plain_lines;
+use crate::comments::reanchor_follow::Prints;
 use crate::comments::reanchor_threads::{is_diff, thread_path, Spot};
 use crate::comments::threads::file_of;
 
@@ -77,6 +78,7 @@ struct DirtyEntry {
 /// The watcher side of a [`ReviewHandle`].
 pub(crate) struct Watching {
     watcher: PathWatcher,
+    pub(crate) prints: Prints,
     resolver: Arc<dyn ScopeResolver>,
     dirty: Mutex<HashMap<ScopeKey, DirtyEntry>>,
     in_flight: Mutex<HashSet<ScopeKey>>,
@@ -88,6 +90,7 @@ impl Watching {
     pub(crate) fn new(watcher: PathWatcher, resolver: Arc<dyn ScopeResolver>) -> Self {
         Watching {
             watcher,
+            prints: Prints::default(),
             resolver,
             dirty: Mutex::new(HashMap::new()),
             in_flight: Mutex::new(HashSet::new()),
@@ -191,7 +194,7 @@ fn build_corpus(text: &str, kind: CorpusKind) -> Corpus {
     }
 }
 
-type Base = (DiffScope, Option<String>);
+pub(crate) type Base = (DiffScope, Option<String>);
 
 /// Per-pass caches: a file read once however many comments point at it.
 pub(crate) struct PassCtx {
@@ -200,8 +203,11 @@ pub(crate) struct PassCtx {
     files: HashMap<PathBuf, FileState>,
     corpora: HashMap<(PathBuf, CorpusKind), Arc<Corpus>>,
     renames: HashMap<Base, Option<HashMap<String, String>>>,
+    untracked: Option<Option<Arc<Vec<PathBuf>>>>,
+    /// Where each vanished file's content was found, by old path.
+    pub(crate) followed: HashMap<(PathBuf, PathKind), Option<PathBuf>>,
     diffs: HashMap<(String, Option<String>, Base), Option<Arc<Corpus>>>,
-    worktree_base: Option<Option<String>>,
+    pub(crate) worktree_base: Option<Option<String>>,
 }
 
 impl PassCtx {
@@ -212,6 +218,8 @@ impl PassCtx {
             files: HashMap::new(),
             corpora: HashMap::new(),
             renames: HashMap::new(),
+            untracked: None,
+            followed: HashMap::new(),
             diffs: HashMap::new(),
             worktree_base: None,
         }
@@ -237,8 +245,21 @@ impl PassCtx {
         )
     }
 
+    /// The untracked, not ignored files (absolute); `None` when git failed, so a
+    /// partial list cannot make a match look unique. No checkout has none.
+    pub(crate) async fn untracked(&mut self) -> Option<Arc<Vec<PathBuf>>> {
+        if self.untracked.is_none() {
+            let listed = match vst_git::untracked_files(&self.root).await {
+                Ok(files) => Some(files.into_iter().map(|f| self.root.join(f)).collect()),
+                Err(_) => (!self.root.join(".git").exists()).then(Vec::new),
+            };
+            self.untracked = Some(listed.map(Arc::new));
+        }
+        self.untracked.clone().flatten()
+    }
+
     /// The rename map of a diff base; `None` when git failed (keep last known).
-    async fn renames(&mut self, base: &Base) -> Option<HashMap<String, String>> {
+    pub(crate) async fn renames(&mut self, base: &Base) -> Option<HashMap<String, String>> {
         if let Some(m) = self.renames.get(base) {
             return m.clone();
         }
@@ -265,7 +286,7 @@ impl Drop for FlightGuard<'_> {
 }
 
 impl ReviewHandle {
-    fn watching(&self) -> Option<&Watching> {
+    pub(crate) fn watching(&self) -> Option<&Watching> {
         self.0.watching.as_ref()
     }
 
@@ -532,7 +553,8 @@ impl ReviewHandle {
                 continue;
             };
             let stamp = desired.entry(path).or_default();
-            if t.created_at > *stamp {
+            // Resolved threads are only followed: first to lose a watch slot.
+            if t.resolved_at.is_none() && t.created_at > *stamp {
                 stamp.clone_from(&t.created_at);
             }
         }
@@ -541,7 +563,8 @@ impl ReviewHandle {
         for (path, stamp) in &desired {
             if registered.get(path) != Some(stamp) {
                 w.watcher.watch(scope, path, stamp).await;
-                if !registered.contains_key(path) {
+                // New, or a resolved thread's file that has an open one again.
+                if matches!(registered.get(path).map(String::as_str), None | Some("")) {
                     fresh.push(path.clone());
                 }
             }
@@ -552,7 +575,9 @@ impl ReviewHandle {
         if !fresh.is_empty() {
             self.mark(scope, |d| d.paths.extend(fresh));
         }
-        let has_diff = threads.iter().any(is_diff);
+        let has_diff = threads
+            .iter()
+            .any(|t| t.resolved_at.is_none() && is_diff(t));
         if !has_diff {
             w.watcher.unwatch_git_state(&key).await;
         } else if !w.watcher.watches_git_state(&key) {
@@ -687,7 +712,13 @@ impl ReviewHandle {
         let mut state = ctx.file(&abs).await;
         if matches!(state, FileState::Missing) {
             let moved = self
-                .find_move(ctx, &c.key, c.moved_from.as_deref(), c.base_sha())
+                .follow_file(
+                    ctx,
+                    &c.key,
+                    PathKind::Repo,
+                    c.moved_from.as_deref(),
+                    c.base_sha(),
+                )
                 .await;
             match moved {
                 Some(new_rel) => {
@@ -746,73 +777,22 @@ impl ReviewHandle {
         corpus
     }
 
-    /// Where a vanished repo file went (a path relative to the root), if a
-    /// rename is found. A git failure counts as "no rename": the file IS gone,
-    /// and the next change re-checks it.
-    pub(crate) async fn find_move(
-        &self,
-        ctx: &mut PassCtx,
-        key: &str,
-        moved_from: Option<&str>,
-        base_sha: Option<String>,
-    ) -> Option<String> {
-        // A file moved back to where the comment came from has no rename
-        // against any base any more; follow it home directly.
-        if let Some(prev) = moved_from.filter(|p| *p != key) {
-            if ctx.root.join(prev).is_file() {
-                return Some(prev.to_string());
-            }
-        }
-        let mut bases: Vec<Base> = vec![(DiffScope::Local, None)];
-        if let Some(sha) = base_sha.filter(|s| !s.is_empty()) {
-            bases.push((DiffScope::Branch, Some(sha)));
-        }
-        if ctx.worktree_base.is_none() {
-            let sha = match ctx.scope.scope_kind {
-                ScopeKind::Worktree => self
-                    .0
-                    .store
-                    .get_all_projects()
-                    .await
-                    .into_iter()
-                    .flat_map(|p| p.worktrees)
-                    .find(|wt| wt.id == ctx.scope.scope_id)
-                    .map(|wt| wt.base_sha)
-                    .filter(|s| !s.is_empty()),
-                ScopeKind::Project | ScopeKind::Vibe => None,
-            };
-            ctx.worktree_base = Some(sha);
-        }
-        if let Some(Some(sha)) = &ctx.worktree_base {
-            let b = (DiffScope::Branch, Some(sha.clone()));
-            if !bases.contains(&b) {
-                bases.push(b);
-            }
-        }
-        for base in &bases {
-            let Some(map) = ctx.renames(base).await else {
-                continue;
-            };
-            let mut cur = key.to_string();
-            for _ in 0..MAX_RENAME_HOPS {
-                match map.get(&cur) {
-                    Some(next) => cur.clone_from(next),
-                    None => break,
-                }
-            }
-            if cur != key && ctx.root.join(&cur).is_file() {
-                return Some(cur);
-            }
-        }
-        None
-    }
-
-    async fn anchor_artifact(&self, ctx: &mut PassCtx, c: &Spot<'_>) -> Option<Outcome> {
-        let scope = &ctx.scope;
-        let path = PathBuf::from(&c.key);
-        let gone = tokio::fs::symlink_metadata(&path)
+    async fn anchor_artifact(&self, ctx: &mut PassCtx, c: &mut Spot<'_>) -> Option<Outcome> {
+        let mut path = PathBuf::from(&c.key);
+        let mut gone = tokio::fs::symlink_metadata(&path)
             .await
             .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+        if gone {
+            let moved = self
+                .follow_file(ctx, &c.key, PathKind::Artifact, None, None)
+                .await;
+            if let Some(to) = moved {
+                path = PathBuf::from(&to);
+                c.moved_from = Some(std::mem::replace(&mut c.key, to));
+                gone = false;
+            }
+        }
+        let scope = &ctx.scope;
         if gone {
             // R114: the Artifacts list must agree before the comment says so.
             self.0

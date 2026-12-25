@@ -38,6 +38,11 @@ describe("parseReviewText (4.T4)", () => {
 
   // Strings below are exactly what `render_review_block` (comment_format.rs) emits: the header drops
   // ` · name` for an empty name, and `item` skips the Quote line for an empty quote.
+  it("skips the help line of older rows too", () => {
+    const text = 'Review comments (1) · main\nReply: vst comment reply <id> "..."   Resolve: vst comment resolve <id>\n\n1) File: src/a.rs\n   Comment: y';
+    expect(parseReviewText(text)!.record.comments[0]).toMatchObject({ path: "src/a.rs", text: "y" });
+  });
+
   it("nameless header (empty scope name) parses", () => {
     const text = 'Review comments (1)\n\n1) File: src/a.rs\n   Quote: "x"\n   Comment: y';
     const p = parseReviewText(text)!;

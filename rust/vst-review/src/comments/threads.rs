@@ -394,12 +394,13 @@ impl ReviewHandle {
     ) -> Result<ThreadList, CommentError> {
         self.require_comment_scope(scope).await?;
         let open_only = query.status == ThreadStatusFilter::Open;
-        let threads = self
+        let mut threads = self
             .0
             .store
             .list_comment_threads(scope, open_only, query.key)
             .await
             .map_err(internal)?;
+        self.with_turns(&mut threads).await;
         let meta = self
             .0
             .store

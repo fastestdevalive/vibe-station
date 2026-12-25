@@ -452,6 +452,7 @@ impl JsonAgentSession {
         // A turn that ended (result, cancel, crash) can no longer finish its
         // synchronous subagents.
         self.0.tasks.turn_ended(&turn.turn_id);
+        self.comments_turn_ended();
         // Clear pid file on turn completion.
         super::pids::clear_pid_file(&self.0.data_dir);
     }
@@ -572,7 +573,7 @@ impl JsonAgentSession {
     fn emit_stopped(&self, turn_id: &str) {
         let mut ev = NormalizedEvent::default();
         ev.turn_id = Some(turn_id.to_string());
-        ev.text = Some("Turn stopped".to_string());
+        ev.text = Some(vst_store::transcript::TURN_STOPPED_TEXT.to_string());
         let mut ev = self.new_event(NormalizedEventKind::Status, &mut ev);
         self.persist_event(&mut ev);
         self.0.stream.emit_message(&ev);

@@ -195,9 +195,10 @@ requested, and anything outside the project they will look at. Use `vst artifact
 
 The user may send you comments on your work as a block starting `Review comments (N) · <branch>`, each item
 with an `Id`, where it is (`File` / `Page` / `Reply on`), a `Quote` and their `Comment`. Address each item against
-what it points at (code may have moved; `Lines` is where it was). Each item is a thread: answer with
-`vst comment reply <id> "..."`, or close it with `vst comment resolve <id> [--note "..."]`. `vst comment list`
-shows the open ones; you cannot create comments.
+what it points at (code may have moved; `Lines` is where it was). Answer each comment with
+`vst comment reply <id> "..."`; the user reads answers on the comment, so an answer in chat alone is not enough.
+Resolve only what you have fixed: `vst comment resolve <id> [--note "..."]`. `vst comment list` shows the open
+ones; you cannot create comments.
 
 ---
 

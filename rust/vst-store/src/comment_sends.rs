@@ -380,6 +380,28 @@ impl StoreHandle {
         .await
     }
 
+    /// Open threads whose newest sent message is the user's and went to this
+    /// session in a turn: the ones that show that turn's state.
+    pub async fn comment_threads_waiting_on(
+        &self,
+        session_id: &str,
+    ) -> StoreResult<Vec<ThreadRef>> {
+        let session = session_id.to_string();
+        self.threads_db(move |conn| {
+            Ok(refs_where(
+                conn,
+                "SELECT m.threadId FROM comment_messages m \
+                 JOIN comment_threads t ON t.id = m.threadId \
+                 WHERE m.sentTo = ?1 AND m.turnId IS NOT NULL AND m.state = 'sent' \
+                 AND m.author = 'user' AND t.resolvedAt IS NULL \
+                 AND NOT EXISTS (SELECT 1 FROM comment_messages a \
+                 WHERE a.threadId = m.threadId AND a.author != 'user' AND a.createdAt >= m.sentAt)",
+                &[&session],
+            )?)
+        })
+        .await
+    }
+
     /// Every send still in flight (boot), or those going to one session.
     pub async fn sending_comment_sends(
         &self,

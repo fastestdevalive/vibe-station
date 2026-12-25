@@ -1,5 +1,5 @@
 Review comments (1) · feature/x
-Reply: vst comment reply <id> "..."   Resolve: vst comment resolve <id>
+Answer each comment with `vst comment reply <id> "..."`; the user reads answers on the comment. Resolve only what you have fixed: `vst comment resolve <id>`.
 
 2) File: site/index.html
    Lines: 3

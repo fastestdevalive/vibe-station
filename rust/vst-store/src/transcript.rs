@@ -13,6 +13,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use rusqlite::{params, Connection};
+use vst_types::comment_threads::{CommentTurn, CommentTurnState};
 use vst_types::{CarryOver, NormalizedEvent, NormalizedEventKind};
 
 /// Max bytes for a `tool_result.content` / `tool_diff` before it is capped.
@@ -92,6 +93,9 @@ pub struct SincePage {
     /// for this page; see `TranscriptPage::payload_bytes`.
     pub payload_bytes: usize,
 }
+
+/// Text of the `status` row that ends a stopped turn.
+pub const TURN_STOPPED_TEXT: &str = "Turn stopped";
 
 fn kind_str(kind: NormalizedEventKind) -> &'static str {
     match kind {
@@ -658,6 +662,98 @@ impl TranscriptStore {
         rows.iter()
             .filter_map(|(seq, p)| self.parse_row(*seq, p))
             .collect()
+    }
+
+    /// What became of the turn whose user row is `turn_id`, for the comments it
+    /// carried. `active_turn_id` is the turn running now, if any. `None` =
+    /// stopped, failed, no text, or cannot be told.
+    ///
+    /// A steered turn has no end of its own: the run it joined ends it, so an
+    /// end (or a running turn) counts when its own user row is this one's or an
+    /// earlier one. That also keeps a turn lost in a crash from borrowing the
+    /// end of a later turn.
+    pub fn comment_turn(&self, turn_id: &str, active_turn_id: Option<&str>) -> Option<CommentTurn> {
+        self.read_comment_turn(turn_id, active_turn_id)
+            .unwrap_or_else(|e| {
+                tracing::warn!(session_id = %self.session_id, error = %e, "[transcript] turn read failed");
+                None
+            })
+    }
+
+    fn read_comment_turn(
+        &self,
+        turn_id: &str,
+        active_turn_id: Option<&str>,
+    ) -> rusqlite::Result<Option<CommentTurn>> {
+        // `+seq` keeps SQLite on `idx_message_turn`; a bare `seq` here or below
+        // walks the session's whole primary key.
+        let user_seq = |turn: &str| -> rusqlite::Result<Option<i64>> {
+            self.conn.query_row(
+                "SELECT MAX(+seq) FROM message \
+                 WHERE session_id = ?1 AND turn_id = ?2 AND kind = 'user' AND superseded = 0",
+                params![self.session_id, turn],
+                |r| r.get(0),
+            )
+        };
+        let Some(seq) = user_seq(turn_id)? else {
+            return Ok(None);
+        };
+        let ours = |turn: &str| -> rusqlite::Result<bool> {
+            Ok(turn == turn_id || user_seq(turn)?.is_some_and(|s| s < seq))
+        };
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT seq, kind, turn_id, payload FROM message \
+             WHERE session_id = ?1 AND seq > ?2 AND superseded = 0 \
+             AND kind IN ('text', 'result', 'error', 'status') ORDER BY seq",
+        )?;
+        let mut rows = stmt.query(params![self.session_id, seq])?;
+        let mut said = false;
+        while let Some(row) = rows.next()? {
+            let (at, kind): (i64, String) = (row.get(0)?, row.get(1)?);
+            let turn: Option<String> = row.get(2)?;
+            let event = || -> rusqlite::Result<Option<NormalizedEvent>> {
+                Ok(self.parse_row(at, &row.get::<_, String>(3)?))
+            };
+            let normal = match kind.as_str() {
+                "text" => {
+                    said = said
+                        || event()?.is_some_and(|e| {
+                            e.parent_tool_use_id.is_none()
+                                && e.text.is_some_and(|t| !t.trim().is_empty())
+                        });
+                    continue;
+                }
+                "status" => {
+                    if event()?.and_then(|e| e.text).as_deref() != Some(TURN_STOPPED_TEXT) {
+                        continue;
+                    }
+                    false
+                }
+                other => other == "result",
+            };
+            let Some(turn) = turn else { return Ok(None) };
+            if !normal || !said || !ours(&turn)? {
+                return Ok(None);
+            }
+            // A refusal writes its error after the result.
+            let refused: bool = self.conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM message WHERE session_id = ?1 AND +seq > ?2 \
+                 AND turn_id = ?3 AND kind = 'error' AND superseded = 0)",
+                params![self.session_id, at, turn],
+                |r| r.get(0),
+            )?;
+            return Ok((!refused).then_some(CommentTurn {
+                state: CommentTurnState::Answered,
+                seq,
+            }));
+        }
+        match active_turn_id {
+            Some(active) if ours(active)? => Ok(Some(CommentTurn {
+                state: CommentTurnState::Running,
+                seq,
+            })),
+            _ => Ok(None),
+        }
     }
 
     /// The newest `limit` live rows, oldest first (bounded reverse scan; used

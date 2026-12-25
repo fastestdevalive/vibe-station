@@ -18,7 +18,7 @@ use vst_review::ReviewHandle;
 use vst_types::artifacts::ScopeKey;
 use vst_types::comment_anchor::{AnchorReason, AnchorState, LineSpan};
 use vst_types::rest::comment_threads::CommentThreadListQuery;
-use vst_types::{Broadcaster, CommentTarget, CommentThread, ServerEvent};
+use vst_types::{BeginSend, Broadcaster, CommentSends, CommentTarget, CommentThread, ServerEvent};
 
 struct Null;
 impl DirBackend for Null {
@@ -369,6 +369,39 @@ async fn in_repo_rename_follows_the_file_for_local_and_committed_moves() {
         row(&review, &env.wt, "c1").await.anchor,
         AnchorState::FileMissing
     );
+}
+
+#[tokio::test]
+async fn the_moved_file_wins_over_a_copy_git_would_pair() {
+    let env = Env::new().await;
+    let root = env.root();
+    git_init(&root);
+    let content: String = (1..=30)
+        .map(|i| format!("unique line number {i}\n"))
+        .collect();
+    std::fs::write(root.join("report.md"), &content).unwrap();
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-qm", "base"]);
+
+    let review = env.review_with(null_watcher(200), vec![env.wt.clone()]);
+    create(
+        &review,
+        &env.wt,
+        file_comment("c1", "report.md", "unique line number 12", 12),
+    )
+    .await;
+
+    review.sync_watches(&env.wt).await;
+    review.flush_reanchor().await;
+
+    // Git pairs the staged copy; the file itself went to an untracked path.
+    std::fs::copy(root.join("report.md"), root.join("report-v2.md")).unwrap();
+    git(&root, &["add", "report-v2.md"]);
+    std::fs::create_dir_all(root.join("archive")).unwrap();
+    std::fs::rename(root.join("report.md"), root.join("archive/report.md")).unwrap();
+    review.on_watch_event(changed(&root.join("report.md"), &env.wt));
+    review.flush_reanchor().await;
+    assert_eq!(row(&review, &env.wt, "c1").await.path, "archive/report.md");
 }
 
 #[tokio::test]
@@ -894,4 +927,129 @@ async fn a_repo_rename_carries_video_and_page_threads() {
             (to, Some(from), AnchorState::Anchored)
         );
     }
+}
+
+#[tokio::test]
+async fn a_plain_rename_of_an_uncommitted_file_is_followed_only_when_certain() {
+    let env = Env::new().await;
+    let review = env.review_with(null_watcher(200), vec![env.wt.clone()]);
+    let root = env.root();
+    git_init(&root);
+    std::fs::create_dir_all(root.join("out")).unwrap();
+    std::fs::write(root.join("report.md"), FILE).unwrap();
+    std::fs::write(root.join("twin.md"), "beta quote here\ntwin\n").unwrap();
+    create(
+        &review,
+        &env.wt,
+        file_comment("c1", "report.md", "beta quote here", 2),
+    )
+    .await;
+    create(
+        &review,
+        &env.wt,
+        file_comment("c2", "twin.md", "beta quote here", 1),
+    )
+    .await;
+    let video = json!({"kind": "video", "key": "report.md", "pathKind": "repo"});
+    review
+        .create_comment_thread(&env.wt, text_body("v", video))
+        .await
+        .unwrap();
+    review.sync_watches(&env.wt).await;
+    review.flush_reanchor().await;
+
+    // One candidate with the same content, in another folder.
+    std::fs::rename(root.join("report.md"), root.join("out/final.md")).unwrap();
+    // A copy is not a rename: it was there before the original went.
+    std::fs::copy(root.join("twin.md"), root.join("twin-backup.md")).unwrap();
+    std::fs::remove_file(root.join("twin.md")).unwrap();
+    for gone in ["report.md", "twin.md"] {
+        review.on_watch_event(changed(&root.join(gone), &env.wt));
+    }
+    review.flush_reanchor().await;
+
+    for id in ["c1", "v"] {
+        let r = row(&review, &env.wt, id).await;
+        assert_eq!(
+            (r.path.as_str(), r.moved_from.as_deref(), r.anchor),
+            ("out/final.md", Some("report.md"), AnchorState::Anchored),
+            "{id}"
+        );
+    }
+    let r = row(&review, &env.wt, "c2").await;
+    assert_eq!(
+        (r.path.as_str(), r.anchor),
+        ("twin.md", AnchorState::FileMissing)
+    );
+}
+
+#[tokio::test]
+async fn a_resolved_thread_follows_a_rename() {
+    let env = Env::new().await;
+    let review = env.review_with(null_watcher(200), vec![env.wt.clone()]);
+    let root = env.root();
+    git_init(&root);
+    std::fs::write(root.join("a.rs"), FILE).unwrap();
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-qm", "init"]);
+    create(
+        &review,
+        &env.wt,
+        file_comment("c1", "a.rs", "beta quote here", 2),
+    )
+    .await;
+    // Only a thread without an unsent message can be resolved.
+    review
+        .begin_send(BeginSend {
+            send_id: "s".into(),
+            scope: env.wt.clone(),
+            session_id: "main".into(),
+            thread_ids: vec!["c1".into()],
+            max_bytes: 100_000,
+        })
+        .await
+        .unwrap();
+    review.finish_send("s", "main", None).await.unwrap();
+    review.resolve_comment_thread("c1").await.unwrap();
+    review.sync_watches(&env.wt).await;
+    review.flush_reanchor().await;
+
+    git(&root, &["mv", "a.rs", "b.rs"]);
+    review.on_watch_event(changed(&root.join("a.rs"), &env.wt));
+    review.flush_reanchor().await;
+    let r = row_of(&review.comment_thread("c1").await.unwrap());
+    assert_eq!(
+        (r.path.as_str(), r.moved_from.as_deref()),
+        ("b.rs", Some("a.rs"))
+    );
+}
+
+#[tokio::test]
+async fn a_new_file_at_the_old_name_does_not_pull_a_renamed_comment_home() {
+    let env = Env::new().await;
+    let review = env.review_with(null_watcher(200), vec![env.wt.clone()]);
+    let root = env.root();
+    git_init(&root);
+    std::fs::write(root.join("report.md"), FILE).unwrap();
+    create(
+        &review,
+        &env.wt,
+        file_comment("c1", "report.md", "beta quote here", 2),
+    )
+    .await;
+    review.sync_watches(&env.wt).await;
+    review.flush_reanchor().await;
+
+    std::fs::rename(root.join("report.md"), root.join("final.md")).unwrap();
+    review.on_watch_event(changed(&root.join("report.md"), &env.wt));
+    review.flush_reanchor().await;
+    std::fs::write(root.join("report.md"), "unrelated\n").unwrap();
+    std::fs::rename(root.join("final.md"), root.join("final-v2.md")).unwrap();
+    review.on_watch_event(changed(&root.join("final.md"), &env.wt));
+    review.flush_reanchor().await;
+    let r = row(&review, &env.wt, "c1").await;
+    assert_eq!(
+        (r.path.as_str(), r.anchor),
+        ("final-v2.md", AnchorState::Anchored)
+    );
 }

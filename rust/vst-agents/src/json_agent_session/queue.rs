@@ -976,6 +976,8 @@ impl JsonAgentSession {
         let superseded_turn_ids =
             self.with_store(|st| st.mark_superseded_from(fork_seq), Vec::new());
         drop(lease);
+        // Comments carried by a superseded turn no longer have one to show.
+        self.comments_turn_ended();
         self.rebuild_meta_from_transcript();
         // State.plan was read by nothing above and is untouched by the rebuild,
         // so `clear_plan` sees the pre-fork plan: it appends an empty row only

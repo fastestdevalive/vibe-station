@@ -46,7 +46,9 @@ pub mod worktree_service;
 
 pub use branch_validator::{branch_exists_in_repo, validate_branch, ValidationResult};
 pub use commits_exist::{existing_commits, is_candidate_sha};
-pub use diff_text::{file_diff, git_dir, is_valid_base_sha, rename_map, DiffTextError};
+pub use diff_text::{
+    file_diff, git_dir, is_valid_base_sha, rename_map, untracked_files, DiffTextError,
+};
 pub use direct_pty::DirectPtyRegistry;
 pub use git::{
     diff_index_shortstat, diff_shortstat, git_version, is_ancestor, object_exists,

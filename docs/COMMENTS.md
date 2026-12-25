@@ -40,9 +40,23 @@ One comment system for text (file, diff, markdown, HTML), pages, videos and devi
 | Draft on a resolved thread | user | Reopens it. |
 | Agent reply | agent | Inserted `sent`. Reopens a resolved thread. |
 | Resolve / reopen | user or agent / user | A thread with a `draft` or `sending` message cannot be resolved (`has_draft`). An agent resolve always adds a message (the note, may be empty). |
-| `target` | create | Never changes. `targetKey` and `anchor` are written only by re-anchor. |
+| `target` | create | Never changes. `targetKey` and `anchor` are written only by re-anchor; on a resolved thread, only to follow its file. |
 
 Shown, never stored: **Not sent** (has a draft), **Agent replied** (open, last sent message is an agent's), **Resolved** (`resolvedAt` set).
+
+### While the agent has not answered on a comment
+
+For an open thread whose newest sent message is the user's, `CommentMessage.turn` (`{ state, seq }`, on the wire only) says what became of the turn that carried it. `seq` is the turn's user row, to jump to it.
+
+| `turn.state` | Shown | When (read from `sentTo`'s transcript, `TranscriptStore::comment_turn`) |
+|---|---|---|
+| `running` | **Agent working** | No end row after the turn's user row, and that run is live now. |
+| `answered` | **Answered in chat** (jumps to the turn) | The run ended with `result`, no error after it, and wrote text after the comment. |
+| absent | nothing | Stopped, failed, silent, lost in a restart, queued (**Sending**), or a Terminal agent. |
+
+- A steered turn has no end of its own: the run it joined counts.
+- `vst-review` fills it on every thread that leaves (`comments/turns.rs`, reader wired by the daemon). A turn end re-announces those threads (`CommentSends::turn_ended`).
+- Every surface reads it through `turnProgress(thread)`; `ThreadCard` and `SentCommentsCard` already show it.
 
 ## Key format per target kind
 
@@ -56,6 +70,19 @@ Shown, never stored: **Not sent** (has a draft), **Agent replied** (open, last s
 | `device` | Device id (for example `avd:Pixel_9`) | |
 
 The surface builds region keys. The daemon checks only length and control characters.
+
+## Following a renamed file
+
+For every file-backed target (`vst-review/src/comments/reanchor_follow.rs`), when the file is gone from its key:
+
+1. The same file under another name: same inode and same content. Candidates: the files in the old folder and, for a repo file, untracked files that are not ignored. An artifact must also be one the user can open.
+2. Else, for a repo file, git's rename pairing (`git diff -M`), which covers staged and committed moves. It comes second because it compares content only and may pair a copy.
+3. Else the path the comment came from (`movedFrom`), only if it holds that content again.
+
+- Never a guess: a copy is not followed, nor are two matches (hard links), more than 2000 listed files, a failed git listing, an empty file or one over 64 MiB. The thread is then `file_missing`.
+- A move that changes the inode (another filesystem, write new then delete) is not followed by step 2.
+- Fingerprints are in memory: a plain rename made while the daemon is down is followed only if git pairs it.
+- Resolved threads follow too (key and `movedFrom` only; their anchor is not re-checked). Their watches are the first dropped at the watch limit.
 
 ## Sending
 
@@ -141,7 +168,7 @@ Old data is the `comments` table and `scheduled_messages.commentsSnapshot`.
 
 - `vst` sends `x-vst-session`. That is attribution, not authentication: see [Security](SECURITY.md).
 - A reply stores the caller's active turn as `turnId`; the chat card is built from threads. Outside a turn it shows in the thread only.
-- Never log comment bodies.
+- Never log comment bodies. Whatever `RUST_LOG` says, the ACP libraries are capped at ERROR and `tungstenite` below `trace` (`vst-daemon/src/log_setup.rs`). This does not cover the agent adapter's stderr, logged as it is (`vst-agents/src/acp_connection.rs`).
 
 ## File map
 

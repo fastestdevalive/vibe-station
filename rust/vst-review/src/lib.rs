@@ -23,6 +23,7 @@ pub use comments::reanchor::{Dirty, REANCHOR_DEBOUNCE, REANCHOR_MAX_WAIT};
 pub use comments::sends_boot::{SendBootReport, SentTurnReader};
 pub use comments::terminal_sends::{TerminalError, TerminalWiring};
 pub use comments::threads::ThreadList;
+pub use comments::turns::TurnReader;
 pub use delivery::pane_io::PaneIo;
 pub use delivery::probe::{pane_hash, PostEnterGuard, ReadyGate, MIN_GAP_AFTER_ENTER, READY_POLLS};
 pub use delivery::sanitize::sanitize_paste_text;

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use vst_store::comment_anchor::ThreadAnchorUpdate;
 use vst_types::artifacts::ScopeKey;
-use vst_types::comment_anchor::{DiffScope, PathKind};
+use vst_types::comment_anchor::{AnchorState, DiffScope, PathKind};
 use vst_types::{Anchor, CommentTarget, CommentThread, TextSurface, TextTarget};
 
 use crate::comments::handle::ReviewHandle;
@@ -53,9 +53,7 @@ impl Spot<'_> {
 
 /// `None` for a plain anchored thread that never moved.
 pub(crate) fn anchor_of(a: Anchor) -> Option<Anchor> {
-    let plain = a.state == vst_types::comment_anchor::AnchorState::Anchored
-        && a.lines.is_none()
-        && a.moved_from.is_none();
+    let plain = a.state == AnchorState::Anchored && a.lines.is_none() && a.moved_from.is_none();
     (!plain).then_some(a)
 }
 
@@ -68,9 +66,9 @@ fn region_anchor(t: &CommentThread, path: &Path, moved_from: Option<String>) -> 
         _ => None,
     };
     let state = match (source_tag(path), tag) {
-        (None, _) => vst_types::comment_anchor::AnchorState::FileMissing,
-        (Some(now), Some(then)) if now != then => vst_types::comment_anchor::AnchorState::Outdated,
-        _ => vst_types::comment_anchor::AnchorState::Anchored,
+        (None, _) => AnchorState::FileMissing,
+        (Some(now), Some(then)) if now != then => AnchorState::Outdated,
+        _ => AnchorState::Anchored,
     };
     anchor_of(Anchor {
         state,
@@ -81,9 +79,9 @@ fn region_anchor(t: &CommentThread, path: &Path, moved_from: Option<String>) -> 
 }
 
 impl ReviewHandle {
-    /// The open, file-backed threads of a scope.
+    /// The file-backed threads of a scope, resolved ones too.
     pub(crate) async fn watched_threads(&self, scope: &ScopeKey) -> Option<Vec<CommentThread>> {
-        match self.0.store.list_comment_threads(scope, true, None).await {
+        match self.0.store.list_comment_threads(scope, false, None).await {
             Ok(mut t) => {
                 t.retain(|t| file_of(&t.target).is_some());
                 Some(t)
@@ -133,16 +131,24 @@ impl ReviewHandle {
             if !hit {
                 continue;
             }
+            self.remember_file(path.clone()).await;
+            if t.resolved_at.is_some() {
+                updates.extend(self.follow_resolved(ctx, t, path, moved_from, moved).await);
+                continue;
+            }
             let CommentTarget::Text(x) = &t.target else {
-                // A file-backed page, video or device follows a repo rename too.
+                // A file-backed page, video or device follows a rename too.
                 let mut path = path;
-                if matches!(file_of(&t.target), Some((_, PathKind::Repo))) && !path.is_file() {
+                if let Some((_, kind)) = file_of(&t.target).filter(|_| !path.is_file()) {
                     let found = self
-                        .find_move(ctx, &t.key, moved_from.as_deref(), None)
+                        .follow_file(ctx, &t.key, kind, moved_from.as_deref(), None)
                         .await;
                     if let Some(to) = found {
                         moved_from = Some(std::mem::replace(&mut t.key, to));
-                        path = ctx.root.join(&t.key);
+                        if let Some(p) = thread_path(&ctx.root, &t) {
+                            self.remember_file(p.clone()).await;
+                            path = p;
+                        }
                     }
                 }
                 updates.push(ThreadAnchorUpdate {
@@ -160,6 +166,9 @@ impl ReviewHandle {
             let Some(found) = self.anchor_one(w, ctx, &mut spot).await else {
                 continue;
             };
+            if spot.key != t.key {
+                self.remember_file(spot.abs_path(&ctx.root)).await;
+            }
             updates.push(ThreadAnchorUpdate {
                 id: t.id.clone(),
                 anchor: anchor_of(Anchor {
@@ -181,5 +190,48 @@ impl ReviewHandle {
                 0
             }
         }
+    }
+
+    /// A resolved thread keeps its anchor; only its key follows the file, so an
+    /// old card opens it.
+    async fn follow_resolved(
+        &self,
+        ctx: &mut PassCtx,
+        mut t: CommentThread,
+        path: PathBuf,
+        mut moved_from: Option<String>,
+        moved: bool,
+    ) -> Option<ThreadAnchorUpdate> {
+        if !moved {
+            let (_, kind) = file_of(&t.target)?;
+            if path.exists() {
+                return None;
+            }
+            let base_sha = match &t.target {
+                CommentTarget::Text(x) => x.diff.as_ref().and_then(|d| d.base_sha.clone()),
+                _ => None,
+            };
+            let to = self
+                .follow_file(ctx, &t.key, kind, moved_from.as_deref(), base_sha)
+                .await?;
+            moved_from = Some(std::mem::replace(&mut t.key, to));
+        }
+        self.remember_file(thread_path(&ctx.root, &t)?).await;
+        let mut anchor = t.anchor.take().unwrap_or(Anchor {
+            state: AnchorState::Anchored,
+            reason: None,
+            lines: None,
+            moved_from: None,
+        });
+        if anchor.state == AnchorState::FileMissing {
+            anchor.state = AnchorState::Anchored;
+            anchor.reason = None;
+        }
+        anchor.moved_from = moved_from;
+        Some(ThreadAnchorUpdate {
+            id: t.id,
+            key: t.key,
+            anchor: anchor_of(anchor),
+        })
     }
 }

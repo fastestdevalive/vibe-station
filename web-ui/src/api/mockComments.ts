@@ -12,6 +12,7 @@ import type {
   CommentMessage,
   CommentPictureResponse,
   CommentThread,
+  CommentTurn,
   CommentThreadListResponse,
   CreateCommentThreadRequest,
   CreateTerminalDeliveryRequest,
@@ -428,7 +429,7 @@ export function createMockCommentThreads(
       );
       const out = [
         `Review comments (${rows.length}) · ${nameFor(scopeId)}`,
-        'Reply: vst comment reply <id> "..."   Resolve: vst comment resolve <id>',
+        'Answer each comment with `vst comment reply <id> "..."`; the user reads answers on the comment. Resolve only what you have fixed: `vst comment resolve <id>`.',
       ];
       for (const t of rows) {
         const m = unsentOf(t) ?? t.messages[t.messages.length - 1]!;
@@ -538,6 +539,18 @@ export function createMockCommentThreads(
         const sent = beginSend(sessionId, threadIds);
         finishSend(sent.sendId, turnId);
         return sent;
+      },
+      /** Stands in for the daemon's transcript read: what the turn that carried comments is doing now. */
+      setTurn(sessionId: string, turnId: string, turn: CommentTurn | undefined) {
+        const hits: { s: ThreadScope; t: CommentThread }[] = [];
+        for (const s of scopes.values()) {
+          for (const t of s.threads) {
+            const mine = t.messages.filter((m) => m.author === "user" && m.sentTo === sessionId && m.turnId === turnId);
+            for (const m of mine) m.turn = turn;
+            if (mine.length) hits.push({ s, t });
+          }
+        }
+        changedEach(hits);
       },
       /** An agent's reply; `resolve` makes it the resolving note. */
       agentReply(threadId: string, sessionId: string, text: string, opts: { turnId?: string; resolve?: boolean } = {}) {

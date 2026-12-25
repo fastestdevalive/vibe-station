@@ -17,7 +17,17 @@ export interface CommentScope {
   scopeId: string;
 }
 
+const uploadFailures = new WeakSet<object>();
+
+/** `create` failed on the picture: nothing was saved, and saving without the picture may work. */
+export const isPictureUploadError = (e: unknown): boolean => typeof e === "object" && e !== null && uploadFailures.has(e);
+
 export function commentErrorText(e: unknown, fallback = "Couldn’t save the comment."): string {
+  if (isPictureUploadError(e)) return `Couldn’t upload the picture: ${saveErrorText(e, "check the connection.")}`;
+  return saveErrorText(e, fallback);
+}
+
+function saveErrorText(e: unknown, fallback: string): string {
   if (e instanceof ReviewApiError) {
     switch (e.code) {
       case "cap_reached":
@@ -68,9 +78,20 @@ export interface NewComment {
   openedBy?: string;
 }
 
+/** The text as the daemon stores it: `strip_control_chars` in `vst-types/src/comment_format.rs`. */
+const storedText = (text: string) =>
+  // eslint-disable-next-line no-control-regex
+  text.replace(/\r\n?|[\u2028\u2029]/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, "");
+
 /** Save a new comment: the picture first, then the thread. Safe to call again after a failure. */
 export async function createComment(api: ApiInstance, scope: CommentScope, c: NewComment): Promise<CommentThread> {
-  const pictureId = c.picture ? (await api.uploadCommentPicture(scope.scopeId, scope.scopeKind, c.picture)).pictureId : undefined;
+  // The error is marked, not wrapped: callers that match on the error itself keep working.
+  const upload = (picture: Blob) =>
+    api.uploadCommentPicture(scope.scopeId, scope.scopeKind, picture).catch((e: unknown) => {
+      if (typeof e === "object" && e !== null) uploadFailures.add(e);
+      throw e;
+    });
+  const pictureId = c.picture ? (await upload(c.picture)).pictureId : undefined;
   const created = await api.createCommentThread(scope.scopeId, scope.scopeKind, {
     id: c.id,
     target: c.target,
@@ -78,9 +99,11 @@ export async function createComment(api: ApiInstance, scope: CommentScope, c: Ne
     ...(pictureId ? { pictureId } : {}),
     ...(c.openedBy ? { openedBy: c.openedBy } : {}),
   });
-  // A retry after a lost answer finds the thread already there, with the first text.
-  const saved = created.messages.find((m) => m.state === "draft")?.text;
-  const thread = saved != null && saved !== c.text ? await api.putCommentDraft(created.id, c.text) : created;
+  // A retry after a lost answer finds the thread already there, with the first text: a draft, or already sent
+  // (then this starts a draft reply). It refuses while that one is being sent.
+  const text = storedText(c.text);
+  const saved = created.messages.some((m) => m.author === "user" && m.text === text);
+  const thread = saved ? created : await api.putCommentDraft(created.id, c.text);
   useCommentStore.getState().upsertThread(thread);
   return thread;
 }

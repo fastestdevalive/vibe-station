@@ -447,8 +447,11 @@ export function TextCommentsProvider({
       setSaveError(null);
       createComment(api, { scopeKind, scopeId }, { id: cur.id, target: cur.target, text })
         .then(() => {
+          // Text typed since Add stays unfinished, its box open: adding again writes the same thread's draft.
+          const now = useUnfinishedStore.getState().items.find((u) => u.id === cur.id)?.text.trim();
+          if (now && now !== text) return;
           discard(cur.id);
-          closeBox(true);
+          if (boxRef.current?.kind === "new" && boxRef.current.id === cur.id) closeBox(true);
         })
         .catch((e: unknown) => setSaveError(commentErrorText(e)))
         .finally(() => setSaving(false));
@@ -520,7 +523,7 @@ export function TextCommentsProvider({
               key={box.id}
               mode="write"
               anchor={anchor}
-              number={scope?.nextNumber ?? 1}
+              number={threads.find((t) => t.id === box.id)?.number ?? scope?.nextNumber ?? 1}
               label={describeTarget(box.target)}
               initialText={box.text}
               busy={saving}
