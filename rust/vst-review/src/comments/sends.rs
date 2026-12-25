@@ -413,7 +413,14 @@ impl CommentSends for ReviewHandle {
     fn session_detached(&self, session_id: &str) -> AsyncResult<()> {
         let me = self.clone();
         let session = session_id.to_string();
-        spawned(async move { me.reattach(&session, None).await }, || ())
+        spawned(
+            async move {
+                me.reattach(&session, None).await;
+                // A Terminal agent shows no turn state: drop it from open clients.
+                me.push_turn_ended(&session).await;
+            },
+            || (),
+        )
     }
 
     fn session_replaced(&self, old: &str, new: &str) -> AsyncResult<()> {

@@ -380,7 +380,6 @@ impl StoreHandle {
         .await
     }
 
-    /// Every send still in flight (boot), or those going to one session.
     /// Open threads whose newest sent message is the user's and went to this
     /// session in a turn: the ones that show that turn's state.
     pub async fn comment_threads_waiting_on(
@@ -403,6 +402,7 @@ impl StoreHandle {
         .await
     }
 
+    /// Every send still in flight (boot), or those going to one session.
     pub async fn sending_comment_sends(
         &self,
         session_id: Option<&str>,

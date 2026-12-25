@@ -685,9 +685,11 @@ impl TranscriptStore {
         turn_id: &str,
         active_turn_id: Option<&str>,
     ) -> rusqlite::Result<Option<CommentTurn>> {
+        // `+seq` keeps SQLite on `idx_message_turn`; a bare `seq` here or below
+        // walks the session's whole primary key.
         let user_seq = |turn: &str| -> rusqlite::Result<Option<i64>> {
             self.conn.query_row(
-                "SELECT MAX(seq) FROM message \
+                "SELECT MAX(+seq) FROM message \
                  WHERE session_id = ?1 AND turn_id = ?2 AND kind = 'user' AND superseded = 0",
                 params![self.session_id, turn],
                 |r| r.get(0),
@@ -735,7 +737,7 @@ impl TranscriptStore {
             }
             // A refusal writes its error after the result.
             let refused: bool = self.conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM message WHERE session_id = ?1 AND seq > ?2 \
+                "SELECT EXISTS(SELECT 1 FROM message WHERE session_id = ?1 AND +seq > ?2 \
                  AND turn_id = ?3 AND kind = 'error' AND superseded = 0)",
                 params![self.session_id, at, turn],
                 |r| r.get(0),

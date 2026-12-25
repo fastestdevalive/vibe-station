@@ -260,6 +260,11 @@ async fn a_turn_state_shows_until_the_agent_answers_on_the_comment() {
     let events = env.events();
     assert!(events[0].0[0].messages[0].turn.is_some());
 
+    // So does a switch to Terminal, which drops it from open clients.
+    review.session_detached("main").await;
+    review.flush_thread_events().await;
+    assert_eq!(env.events()[0].0[0].id, "a");
+
     let caller = AgentCaller {
         session_id: "main".into(),
         turn_id: None,

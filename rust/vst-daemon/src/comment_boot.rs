@@ -11,6 +11,7 @@ use vst_agents::json_agent_registry::JsonAgentRegistry;
 use vst_agents::json_agent_session::JsonAgentSession;
 use vst_review::{ReviewHandle, SentTurnReader};
 use vst_store::StoreHandle;
+use vst_types::domain::Channel;
 
 /// Let the comment owner read what became of the turns that carried comments.
 pub fn wire_comment_turns(
@@ -22,7 +23,11 @@ pub fn wire_comment_turns(
     review.set_turn_reader(Arc::new(move |session_id, turn_ids| {
         let (store, registry) = (store.clone(), registry.clone());
         Box::pin(async move {
-            let Some(ctx) = find_json_session_context(&store, &session_id).await else {
+            // A session switched to Terminal has no chat left to show or jump to.
+            let Some(ctx) = find_json_session_context(&store, &session_id)
+                .await
+                .filter(|ctx| ctx.session.channel == Some(Channel::Json))
+            else {
                 return Default::default();
             };
             tokio::task::spawn_blocking(move || read_comment_turns(&ctx, &registry, &turn_ids))
