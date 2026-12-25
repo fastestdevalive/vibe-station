@@ -60,6 +60,7 @@ use agent_client_protocol::{
     ConnectionTo, JsonRpcRequest, JsonRpcResponse, LineDirection, Responder, UntypedMessage,
 };
 use tokio::sync::{mpsc, oneshot, watch};
+use tokio_util::sync::CancellationToken;
 
 use crate::acp_file_system;
 use crate::acp_terminal_manager::{TerminalCreateParams, TerminalExitStatus, TerminalManager};
@@ -241,6 +242,8 @@ struct Shared {
     /// True iff the `initialize` response's `_meta.steering.supported === true`.
     steering_supported: AtomicBool,
     disposed: AtomicBool,
+    /// Cancelled once the connection has closed and the agent was killed.
+    closed: CancellationToken,
     /// Timestamp of the most recent `session/update` notification (any
     /// session), used by `do_send_prompt` to implement an IDLE timeout rather
     /// than a flat cap on total turn duration. Reset whenever a notification
@@ -285,6 +288,9 @@ const SET_CONFIG_OPTION_TIMEOUT: Duration = Duration::from_secs(10);
 /// before it is sent anyway (a wedged agent must not block the session).
 const PROMPT_GATE_WAIT: Duration = Duration::from_secs(15);
 
+/// Longest [`AcpConnection::dispose_and_wait`] waits for the close.
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// Bound on one context-occupancy probe (`AgentPlugin::acp_context_probe`),
 /// applied both to the request in the command loop and to the caller's wait.
 /// The reading is cosmetic and runs between turns and on the command loop, so
@@ -310,6 +316,7 @@ impl Shared {
             load_session_supported: AtomicBool::new(false),
             steering_supported: AtomicBool::new(false),
             disposed: AtomicBool::new(false),
+            closed: CancellationToken::new(),
             last_activity: Mutex::new(Instant::now()),
             open_tools: Mutex::new(std::collections::HashSet::new()),
             root_tag: uuid::Uuid::new_v4().to_string(),
@@ -343,6 +350,7 @@ enum Command {
     SendPrompt {
         session_id: String,
         prompt: Vec<ContentBlock>,
+        meta: Option<serde_json::Value>,
         result_tx: oneshot::Sender<Result<PromptTurnOutcome, AcpTransportError>>,
         /// Identifies THIS turn's sink, so the completion handler can tell
         /// whether `active_update` still points at it before clearing —
@@ -362,6 +370,12 @@ enum Command {
         probe: AcpContextProbe,
         expected_session_id: String,
         reply: oneshot::Sender<()>,
+    },
+    ExtRequest {
+        method: String,
+        params: serde_json::Value,
+        timeout: Duration,
+        reply: oneshot::Sender<Result<serde_json::Value, AcpTransportError>>,
     },
     Cancel,
     Dispose {
@@ -434,6 +448,80 @@ impl AcpConnection {
             rx
         };
         let _ = tokio::time::timeout(CONTEXT_PROBE_TIMEOUT, rx).await;
+    }
+
+    /// [`AcpTransport::dispose`], then wait for the agent process to be gone:
+    /// for side processes whose exit releases something the next one needs.
+    pub async fn dispose_and_wait(&self) {
+        self.dispose().await;
+        // Bounded: a connection stuck closing must not stall the caller.
+        let _ = tokio::time::timeout(CLOSE_TIMEOUT, self.0.shared.closed.cancelled()).await;
+    }
+
+    /// [`AcpTransport::send_prompt`] with a `_meta` object on the request.
+    pub fn send_prompt_with_meta(
+        &self,
+        session_id: &str,
+        prompt: Vec<ContentBlock>,
+        meta: Option<serde_json::Value>,
+    ) -> PromptTurn {
+        let (updates_tx, updates_rx) = mpsc::unbounded_channel::<SessionUpdate>();
+        let (result_tx, result_rx) =
+            oneshot::channel::<Result<PromptTurnOutcome, AcpTransportError>>();
+
+        if self.0.shared.disposed.load(Ordering::Relaxed) {
+            // Reject immediately — never let a dead connection hang a caller.
+            let _ = result_tx.send(Err(AcpTransportError::RequestFailed(
+                "ACP connection is disposed; cannot send prompt".to_string(),
+            )));
+            return PromptTurn {
+                updates: updates_rx,
+                result: result_rx,
+            };
+        }
+
+        // Route notifications for this turn into `updates_tx`; the actor
+        // clears the sink once the request resolves — but only if it's
+        // still THIS turn's sink (see the `SendPrompt` command-loop arm).
+        *self.0.shared.active_update.lock().unwrap() = Some(updates_tx.clone());
+
+        if !self.send(Command::SendPrompt {
+            session_id: session_id.to_string(),
+            prompt,
+            meta,
+            result_tx,
+            updates_tx,
+        }) {
+            let _ = updates_rx;
+            let mut guard = self.0.shared.active_update.lock().unwrap();
+            let _ = guard.take();
+        }
+
+        PromptTurn {
+            updates: updates_rx,
+            result: result_rx,
+        }
+    }
+
+    /// Send a request the typed transport has no method for (`session/fork`,
+    /// vendor methods) and return its raw result.
+    pub async fn ext_request(
+        &self,
+        method: &str,
+        params: serde_json::Value,
+        timeout: Duration,
+    ) -> Result<serde_json::Value, AcpTransportError> {
+        let closed = || AcpTransportError::RequestFailed("connection closed".to_string());
+        let (reply, rx) = oneshot::channel();
+        if !self.send(Command::ExtRequest {
+            method: method.to_string(),
+            params,
+            timeout,
+            reply,
+        }) {
+            return Err(closed());
+        }
+        rx.await.map_err(|_| closed())?
     }
 
     /// Whether `initialize` advertised `loadSession`, i.e. a respawned agent can
@@ -570,41 +658,7 @@ impl AcpTransport for AcpConnection {
     }
 
     fn send_prompt(&self, session_id: &str, prompt: Vec<ContentBlock>) -> PromptTurn {
-        let (updates_tx, updates_rx) = mpsc::unbounded_channel::<SessionUpdate>();
-        let (result_tx, result_rx) =
-            oneshot::channel::<Result<PromptTurnOutcome, AcpTransportError>>();
-
-        if self.0.shared.disposed.load(Ordering::Relaxed) {
-            // Reject immediately — never let a dead connection hang a caller.
-            let _ = result_tx.send(Err(AcpTransportError::RequestFailed(
-                "ACP connection is disposed; cannot send prompt".to_string(),
-            )));
-            return PromptTurn {
-                updates: updates_rx,
-                result: result_rx,
-            };
-        }
-
-        // Route notifications for this turn into `updates_tx`; the actor
-        // clears the sink once the request resolves — but only if it's
-        // still THIS turn's sink (see the `SendPrompt` command-loop arm).
-        *self.0.shared.active_update.lock().unwrap() = Some(updates_tx.clone());
-
-        if !self.send(Command::SendPrompt {
-            session_id: session_id.to_string(),
-            prompt,
-            result_tx,
-            updates_tx,
-        }) {
-            let _ = updates_rx;
-            let mut guard = self.0.shared.active_update.lock().unwrap();
-            let _ = guard.take();
-        }
-
-        PromptTurn {
-            updates: updates_rx,
-            result: result_rx,
-        }
+        self.send_prompt_with_meta(session_id, prompt, None)
     }
 
     fn cancel_active_prompt(&self) {
@@ -733,6 +787,7 @@ impl Drop for ConnectionDeathGuard {
         lock(&shared.out_of_band).take();
         lock(&shared.ext_notification).take();
         lock(&shared.fs_write_observer).take();
+        shared.closed.cancel();
     }
 }
 
@@ -1198,6 +1253,7 @@ async fn command_loop(
             Command::SendPrompt {
                 session_id,
                 prompt,
+                meta,
                 result_tx,
                 updates_tx,
             } => {
@@ -1221,6 +1277,7 @@ async fn command_loop(
                         &shared2,
                         &session_id,
                         prompt,
+                        meta,
                         timeout_ms,
                         open_tool_timeout_ms,
                     )
@@ -1288,6 +1345,23 @@ async fn command_loop(
                 }
                 context.in_flight = false;
                 let _ = reply.send(());
+            }
+            Command::ExtRequest {
+                method,
+                params,
+                timeout,
+                reply,
+            } => {
+                // Spawned (like `SetConfigOption`) so `Dispose` never waits.
+                let cx2 = cx.clone();
+                let spawned = cx.spawn(async move {
+                    let result = do_ext_request(&cx2, &method, params, timeout).await;
+                    let _ = reply.send(result);
+                    Ok(())
+                });
+                if spawned.is_err() {
+                    // Connection is dead; dropping `reply` surfaces the error.
+                }
             }
             Command::Cancel => {
                 do_cancel(&cx, &shared);
@@ -1500,6 +1574,20 @@ fn model_report_from_config_options(
     (Vec::new(), None)
 }
 
+async fn do_ext_request(
+    cx: &ConnectionTo<Agent>,
+    method: &str,
+    params: serde_json::Value,
+    timeout: Duration,
+) -> Result<serde_json::Value, AcpTransportError> {
+    let failed = |why: String| AcpTransportError::RequestFailed(format!("{method}: {why}"));
+    let request = UntypedMessage::new(method, params).map_err(|e| failed(e.to_string()))?;
+    tokio::time::timeout(timeout, cx.send_request(request).block_task())
+        .await
+        .map_err(|_| failed(format!("no answer after {}s", timeout.as_secs())))?
+        .map_err(|e| failed(e.to_string()))
+}
+
 async fn do_load_session(
     cx: &ConnectionTo<Agent>,
     shared: &Arc<Shared>,
@@ -1549,6 +1637,7 @@ async fn do_send_prompt(
     shared: &Arc<Shared>,
     session_id: &str,
     prompt: Vec<ContentBlock>,
+    meta: Option<serde_json::Value>,
     timeout_ms: Option<u64>,
     open_tool_timeout_ms: Option<u64>,
 ) -> Result<PromptTurnOutcome, AcpTransportError> {
@@ -1561,6 +1650,7 @@ async fn do_send_prompt(
         shared,
         session_id,
         prompt,
+        meta,
         idle_timeout,
         open_tool_timeout,
     )
@@ -1588,6 +1678,7 @@ async fn send_prompt_inner(
     shared: &Arc<Shared>,
     session_id: &str,
     prompt: Vec<ContentBlock>,
+    meta: Option<serde_json::Value>,
     idle_timeout: Duration,
     open_tool_timeout: Option<Duration>,
 ) -> Result<PromptTurnOutcome, AcpTransportError> {
@@ -1597,7 +1688,7 @@ async fn send_prompt_inner(
     *shared.last_activity.lock().unwrap() = Instant::now();
 
     let future = cx
-        .send_request(PromptRequest::new(session_id.to_string(), prompt))
+        .send_request(PromptRequest::new(session_id.to_string(), prompt).meta(meta_map(meta)))
         .block_task();
     tokio::pin!(future);
 

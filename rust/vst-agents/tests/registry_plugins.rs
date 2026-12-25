@@ -533,17 +533,6 @@ mod claude_plugin {
         seed_claude_transcript(home.path(), cwd, "recorded-id");
         assert_eq!(restore().await.as_deref(), Some("recorded-id"));
     }
-
-    #[test]
-    fn fork_command_present_for_claude_only() {
-        assert_eq!(
-            create_claude_plugin().get_fork_command(),
-            Some(vec!["--fork-session".to_string()])
-        );
-        assert_eq!(create_cursor_plugin().get_fork_command(), None);
-        assert_eq!(create_opencode_plugin().get_fork_command(), None);
-        assert_eq!(create_agy_plugin().get_fork_command(), None);
-    }
 }
 
 mod claude_hooks {

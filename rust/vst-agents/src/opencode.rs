@@ -19,6 +19,7 @@
 //! `.vibekit/reports/2026-10-22-opencode-rich-chat-to-terminal-resume.md`.
 
 use std::collections::{BTreeMap, HashSet};
+use std::path::Path;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Once, OnceLock};
 use std::time::Duration;
@@ -30,13 +31,14 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use vst_types::{
     rest::modes::AccountSwitchSupport, AccountHandover, AccountIdentity, AccountLinkMeta,
-    AskSupport, Channel, HandoverArgs, NormalizedEvent, NormalizedEventKind,
+    AskSupport, Channel, ChatIds, HandoverArgs, NormalizedEvent, NormalizedEventKind,
     NormalizedEventProvider, PaneSnapshot, PermissionLevel, ResolvedAccount, Role, SharedEntries,
     TerminalReadiness, ToolResult,
 };
 
 use crate::acp_connection::AcpLaunchSpec;
 use crate::acp_run_turn::{run_turn_acp, RunTurnAcpParams};
+use crate::chat_fork::{ForkError, ForkRequest, ForkSupport};
 use crate::claude::format_skill_directive;
 use crate::context::{
     opencode_config_path_for as ctx_opencode_config_path_for,
@@ -46,9 +48,9 @@ use crate::opencode_config::{write_opencode_config, write_opencode_config_blocki
 use crate::opencode_import::{chat_exists, find_launch_chat, open_store, LaunchChat};
 use crate::paths::Paths;
 use crate::plugin::{
-    base_event, AgentPlugin, AsyncResult, CaptureArgs, ComposePromptInput, ComposePromptResult,
-    LaunchConfig, ListModelsResult, PromptDelivery, ReadySignal, RestoreArgs, SkillInvocation,
-    TurnContext, TurnInput,
+    base_event, AcpLaunch, AgentPlugin, AsyncResult, CaptureArgs, ComposePromptInput,
+    ComposePromptResult, LaunchConfig, ListModelsResult, PromptDelivery, ReadySignal, RestoreArgs,
+    SkillInvocation, TurnContext, TurnInput,
 };
 
 fn num(v: &Value) -> i64 {
@@ -776,6 +778,26 @@ impl AgentPlugin for OpencodePlugin {
         opencode_terminal_readiness(pane)
     }
 
+    fn acp_launch(&self, ctx: &TurnContext) -> Option<AcpLaunch> {
+        Some(opencode_launch(ctx))
+    }
+
+    fn fork_support(&self) -> ForkSupport {
+        ForkSupport::AtTurn
+    }
+
+    fn fork_chat(&self, req: ForkRequest) -> AsyncResult<Result<ChatIds, ForkError>> {
+        Box::pin(crate::chat_fork::opencode::fork(req))
+    }
+
+    fn forget_recorded_chat_id(&self, scope_root: &Path, session_id: &str) {
+        // Missing is the normal case; nothing to do about another error.
+        let _ = std::fs::remove_file(chat_id_token_file(
+            &scope_root.to_string_lossy(),
+            session_id,
+        ));
+    }
+
     fn run_turn(
         &self,
         input: TurnInput,
@@ -785,50 +807,7 @@ impl AgentPlugin for OpencodePlugin {
         let (tx, rx) = mpsc::unbounded_channel();
         let params = RunTurnAcpParams {
             provider: NormalizedEventProvider::Opencode,
-            build_spec: Box::new(|ctx| {
-                let resolved = crate::context::resolved_context_of_home(
-                    ctx.home.clone(),
-                    ctx.worktree.clone(),
-                    &ctx.session.dir,
-                );
-                let config_path = ctx_opencode_config_path_for(&resolved, &ctx.session.id);
-                let mut env = BTreeMap::from([
-                    ("OPENCODE_CONFIG".to_string(), config_path),
-                    // Every opencode instance opens its own inotify
-                    // instance for its file watcher. The kernel caps these
-                    // per-USER (fs.inotify.max_user_instances, default
-                    // 128), not per-process, so with several agent
-                    // sessions plus browsers/editors the cap is exhausted
-                    // and opencode fails with EMFILE ("too many open
-                    // files") even though `ulimit -n` is huge. Agent
-                    // sessions don't need live file-change events.
-                    ("OPENCODE_DISABLE_FILEWATCHER".to_string(), "1".to_string()),
-                    ("VST_SPAWN_TOKEN".to_string(), ctx.session.id.clone()),
-                    (
-                        "VST_SCOPE_ROOT".to_string(),
-                        ctx.scope_root.display().to_string(),
-                    ),
-                ]);
-                if ctx.permission == PermissionLevel::Ask {
-                    // Highest-precedence inline override so a project-level
-                    // `opencode.json` cannot weaken Ask back to allow.
-                    env.insert(
-                        "OPENCODE_CONFIG_CONTENT".to_string(),
-                        ASK_CONFIG_CONTENT.to_string(),
-                    );
-                }
-                AcpLaunchSpec {
-                    command: "opencode".to_string(),
-                    args: vec!["acp".to_string()],
-                    cwd: ctx.cwd.clone(),
-                    env: env.into_iter().collect(),
-                    initialize_timeout_ms: None,
-                    prompt_timeout_ms: None,
-                    reap_detached_descendants: OpencodePlugin.reap_detached_descendants(),
-                    open_tool_idle_timeout_ms: None,
-                }
-            }),
-            enrich: None,
+            launch: opencode_launch(&ctx),
             // Decision 6 Option A (spike 3.0b verdict: coincide) — the ACP
             // session id IS opencode's native resume id; surface it as
             // `agentChatId` on the first turn.
@@ -846,6 +825,7 @@ impl AgentPlugin for OpencodePlugin {
             build_prompt_blocks: Box::new(|_ctx, input, _system| {
                 vec![ContentBlock::Text(TextContent::new(input.message.clone()))]
             }),
+            prompt_meta: None,
             emit_refusal_error: false,
             stuck_turn_idle_ms: None,
             stuck_turn_cancel_grace_ms: None,
@@ -949,6 +929,53 @@ fn left_column(line: &str) -> &str {
     }
     let text = text.trim_start();
     text.split(GAP).next().unwrap_or("").trim_end()
+}
+
+fn opencode_launch(ctx: &TurnContext) -> AcpLaunch {
+    let resolved = crate::context::resolved_context_of_home(
+        ctx.home.clone(),
+        ctx.worktree.clone(),
+        &ctx.session.dir,
+    );
+    let config_path = ctx_opencode_config_path_for(&resolved, &ctx.session.id);
+    let mut env = BTreeMap::from([
+        ("OPENCODE_CONFIG".to_string(), config_path),
+        // Every opencode instance opens its own inotify
+        // instance for its file watcher. The kernel caps these
+        // per-USER (fs.inotify.max_user_instances, default
+        // 128), not per-process, so with several agent
+        // sessions plus browsers/editors the cap is exhausted
+        // and opencode fails with EMFILE ("too many open
+        // files") even though `ulimit -n` is huge. Agent
+        // sessions don't need live file-change events.
+        ("OPENCODE_DISABLE_FILEWATCHER".to_string(), "1".to_string()),
+        ("VST_SPAWN_TOKEN".to_string(), ctx.session.id.clone()),
+        (
+            "VST_SCOPE_ROOT".to_string(),
+            ctx.scope_root.display().to_string(),
+        ),
+    ]);
+    if ctx.permission == PermissionLevel::Ask {
+        // Highest-precedence inline override so a project-level
+        // `opencode.json` cannot weaken Ask back to allow.
+        env.insert(
+            "OPENCODE_CONFIG_CONTENT".to_string(),
+            ASK_CONFIG_CONTENT.to_string(),
+        );
+    }
+    AcpLaunch {
+        spec: AcpLaunchSpec {
+            command: "opencode".to_string(),
+            args: vec!["acp".to_string()],
+            cwd: ctx.cwd.clone(),
+            env: env.into_iter().collect(),
+            initialize_timeout_ms: None,
+            prompt_timeout_ms: None,
+            reap_detached_descendants: OpencodePlugin.reap_detached_descendants(),
+            open_tool_idle_timeout_ms: None,
+        },
+        enrich: None,
+    }
 }
 
 /// Where the recorder plugin leaves the chat id of this session's launch.

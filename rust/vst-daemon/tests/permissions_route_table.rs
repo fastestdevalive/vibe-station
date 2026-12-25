@@ -45,6 +45,10 @@ const DECISIONS: &[(&str, Decision)] = &[
     ("/sessions/:id/permissions/requests/:requestId/answer", Guarded("answer_session_permission: agent callers refused")),
     ("/sessions/:id/permissions/restart", Guarded("restart_terminal_permissions: agent callers refused")),
     ("/sessions/:id/permissions/allowed/:kind", Exempt("removing an allowed kind only makes the session stricter")),
+    // ── User only: refused for any agent caller (vst-routes tests) ─────────
+    ("/sessions/:id/fork", Guarded("history_target: agent callers refused")),
+    ("/sessions/:id/revert", Guarded("history_target: agent callers refused")),
+    ("/sessions/:id/revert/undo", Guarded("history_target: agent callers refused")),
     // ── Cannot deliver input or raise a level ───────────────────────────────
     ("/sessions/:id/draft", Exempt("edits a draft; nothing runs until /start, which is guarded")),
     ("/sessions/:id/pin", Exempt("metadata")),

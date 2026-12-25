@@ -46,6 +46,7 @@ use agent_client_protocol::schema::v1::{ContentBlock, TextContent};
 use tokio::fs;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
+use vst_types::ChatIds;
 use vst_types::{
     rest::modes::AccountSwitchSupport, AskSupport, Channel, NormalizedEvent, NormalizedEventKind,
     NormalizedEventProvider, PaneSnapshot, PermissionLevel, TerminalReadiness,
@@ -53,14 +54,15 @@ use vst_types::{
 
 use crate::acp_connection::AcpLaunchSpec;
 use crate::acp_run_turn::{run_turn_acp, RunTurnAcpParams};
+use crate::chat_fork::{ForkError, ForkRequest, ForkSupport};
 use crate::home::home_dir;
 use crate::native_chat_id::{
     agy_conversation_modified, agy_conversation_presence, first_resumable, resume_order,
 };
 use crate::plugin::{
-    base_event, AgentPlugin, AsyncResult, CaptureArgs, ComposePromptInput, ComposePromptResult,
-    LaunchConfig, ListModelsResult, PromptDelivery, ReadySignal, RestoreArgs, TurnContext,
-    TurnInput,
+    base_event, AcpLaunch, AgentPlugin, AsyncResult, CaptureArgs, ComposePromptInput,
+    ComposePromptResult, LaunchConfig, ListModelsResult, PromptDelivery, ReadySignal, RestoreArgs,
+    TurnContext, TurnInput,
 };
 
 /// Parse `agy models`' stdout into the flat list of selectable model
@@ -509,6 +511,18 @@ impl AgentPlugin for AgyPlugin {
         true
     }
 
+    fn acp_launch(&self, ctx: &TurnContext) -> Option<AcpLaunch> {
+        Some(agy_launch(ctx))
+    }
+
+    fn fork_support(&self) -> ForkSupport {
+        ForkSupport::AtTurn
+    }
+
+    fn fork_chat(&self, req: ForkRequest) -> AsyncResult<Result<ChatIds, ForkError>> {
+        Box::pin(crate::chat_fork::acp_air::fork(req))
+    }
+
     fn run_turn(
         &self,
         input: TurnInput,
@@ -518,8 +532,7 @@ impl AgentPlugin for AgyPlugin {
         let (tx, rx) = mpsc::unbounded_channel();
         let params = RunTurnAcpParams {
             provider: NormalizedEventProvider::Agy,
-            build_spec: Box::new(|ctx| agy_acp_launch_spec(&ctx.cwd, ctx.permission)),
-            enrich: None,
+            launch: agy_launch(&ctx),
             // `identical`: the ACP session id is agy's conversation id.
             first_turn_session_init: Some(Arc::new(|ctx, acp_id| {
                 let mut ev = base_event(
@@ -535,12 +548,20 @@ impl AgentPlugin for AgyPlugin {
             build_prompt_blocks: Box::new(|_ctx, input, _system| {
                 vec![ContentBlock::Text(TextContent::new(input.message.clone()))]
             }),
+            prompt_meta: None,
             emit_refusal_error: false,
             stuck_turn_idle_ms: None,
             stuck_turn_cancel_grace_ms: None,
         };
         tokio::spawn(run_turn_acp(tx, input, ctx, cancel, params));
         rx
+    }
+}
+
+fn agy_launch(ctx: &TurnContext) -> AcpLaunch {
+    AcpLaunch {
+        spec: agy_acp_launch_spec(&ctx.cwd, ctx.permission),
+        enrich: None,
     }
 }
 

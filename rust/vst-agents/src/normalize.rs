@@ -416,7 +416,11 @@ pub fn normalize_session_update(
     let base: Option<NormalizedEvent>;
 
     match update {
-        SessionUpdate::AgentMessageChunk(ContentChunk { content, .. }) => {
+        SessionUpdate::AgentMessageChunk(ContentChunk {
+            content,
+            message_id,
+            ..
+        }) => {
             let (text, blocks) = content_from_chunk(content);
             if text.is_none() && blocks.is_none() {
                 return None;
@@ -425,6 +429,7 @@ pub fn normalize_session_update(
             ev.role = Some(Role::Assistant);
             ev.text = text;
             ev.blocks = blocks;
+            ev.native_message_id = message_id.as_ref().map(|id| id.0.to_string());
             base = Some(stamp(NormalizedEventKind::Text, ev));
         }
         SessionUpdate::AgentThoughtChunk(ContentChunk { content, .. }) => {

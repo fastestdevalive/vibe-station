@@ -14,11 +14,14 @@ mod artifacts;
 mod backfill;
 pub mod background;
 pub mod boot_sweep;
+mod chat_origin;
+mod checkpoints;
 pub mod comments;
 pub mod connection;
 pub mod dev_hold;
 pub mod drain;
 pub mod events;
+pub mod fork;
 pub mod idle_reaper;
 pub mod lifecycle;
 pub mod meta;
@@ -29,12 +32,14 @@ pub mod permissions;
 pub mod pids;
 mod plan;
 pub mod queue;
+pub mod revert;
 pub mod stale;
 mod store_lease;
 pub mod task_signals;
 pub mod tasks;
 pub mod transcript_outline;
 pub mod transcript_search;
+pub(crate) use checkpoints::read_revert_meta;
 
 pub use store_lease::StoreLease;
 use store_lease::StoreSlot;
@@ -90,8 +95,6 @@ pub struct QueuedTurn {
     pub raw_message: String,
     /// Resolved attachment records — kept for editing + chip rendering.
     pub attachments: Vec<Attachment>,
-    /// Edit-a-sent-message fork source (R3.2).
-    pub fork_from_chat_id: Option<String>,
     /// The turn's `user` row is persisted `silent` (not rendered as a human
     /// bubble) while the agent still receives `raw_message` — used for the
     /// carried summary / transcript instruction behind the break card.
@@ -218,6 +221,10 @@ pub(super) struct State {
     /// `get_meta` keeps reporting the held (`responding` + seeded queue) state. Read-side only;
     /// cleared by a real send / steer / Stop / cancel. Never set in a build without the feature.
     pub(super) dev_held: bool,
+    /// Cached `SessionMeta.revert`; written only by `checkpoints.rs`.
+    pub(super) revert: Option<vst_types::RevertMeta>,
+    /// A Revert or Undo holds the history: no turn may start.
+    pub(super) history_changing: bool,
 
     // ---- queue ----
     pub(super) queue: std::collections::VecDeque<QueuedTurn>,
@@ -231,7 +238,6 @@ pub(super) struct State {
     pub(super) steering_turn_id: Option<String>,
     pub(super) aborted_since_last_drain: bool,
     pub(super) promoted_notice: bool,
-    pub(super) active_fork_from_chat_id: Option<String>,
 
     // ---- PIDs ----
     pub(super) live_pids: HashSet<i32>,
@@ -299,8 +305,13 @@ pub(super) struct Inner {
     pub(super) account_port: std::sync::OnceLock<Arc<dyn AccountPort>>,
     /// The comments owner; attached by `get_or_create_json_agent_session`.
     pub(super) comment_sends: std::sync::OnceLock<Arc<dyn CommentSends>>,
+    /// File checkpoints; attached by `get_or_create_json_agent_session`.
+    pub(super) checkpoints: std::sync::OnceLock<Arc<dyn vst_types::TurnCheckpoints>>,
     /// Artifact capture: sink slot + tool-call merge state (see `artifacts.rs`).
     pub(super) artifacts: artifacts::ArtifactCapture,
+    /// Held while the chat's history changes; `kick_drain` waits for it (see
+    /// `revert.rs`).
+    pub(super) history_lock: Arc<tokio::sync::Mutex<()>>,
     /// Plan capture gate, subagent memo and tool tracker (see `plan.rs`).
     pub(super) plan: plan::PlanCapture,
     pub(super) state: Mutex<State>,
@@ -448,12 +459,7 @@ impl JsonAgentSession {
 
         // Seed display model from requested model, then from transcript tail.
         let meta_tail = store.last_meta();
-        // Decision 8: a native hand-over copies the rows AND writes a
-        // `carry_over: native` marker, leaving 0 rows after the break — yet the
-        // model already has the conversation, so turn 1 must not re-send the
-        // system prompt.
-        let first_turn_done = store.count_since_last_break() > 0
-            || store.last_break_carry_over() == Some(CarryOver::Native);
+        let first_turn_done = chat_origin::first_turn_done_of(&store);
         store.close();
 
         let mut model = opts.model.clone();
@@ -492,6 +498,8 @@ impl JsonAgentSession {
             plan,
             plan_last_user_turn: None,
             dev_held: dev_hold::starts_held(initial_lifecycle, vst_git::dev_switch::keep_working()),
+            revert: None,
+            history_changing: false,
             queue: std::collections::VecDeque::new(),
             holds: HashMap::new(),
             enqueue_counter: 0,
@@ -500,7 +508,6 @@ impl JsonAgentSession {
             steering_turn_id: None,
             aborted_since_last_drain: false,
             promoted_notice: false,
-            active_fork_from_chat_id: None,
             live_pids: HashSet::new(),
             connection: None,
             connection_folder_id: None,
@@ -544,7 +551,9 @@ impl JsonAgentSession {
             activity: std::sync::OnceLock::new(),
             account_port: std::sync::OnceLock::new(),
             comment_sends: std::sync::OnceLock::new(),
+            checkpoints: std::sync::OnceLock::new(),
             artifacts: Default::default(),
+            history_lock: Default::default(),
             plan: Default::default(),
             state: Mutex::new(state),
             lifecycle_lock: tokio::sync::Mutex::new(()),
@@ -694,6 +703,8 @@ impl JsonAgentSession {
             scheduled_sends: None,
             scheduled_turn_ids: None,
             scheduled_failed: None,
+            revert: s.revert.clone(),
+            chat_memory: Some(self.chat_memory()),
         };
         // Dev sandbox only: a live session made for a seeded `working` row keeps the held state until a
         // real turn / Stop. No-op (flag false) in every other case.
@@ -1103,6 +1114,9 @@ pub fn get_or_create_json_agent_session(
         if let Some(sink) = registry.artifact_sink() {
             s.attach_artifact_sink(sink);
         }
+        if let Some(port) = registry.turn_checkpoints() {
+            s.attach_turn_checkpoints(port);
+        }
         if let Some(sends) = registry.comment_sends() {
             s.attach_comment_sends(sends);
         }
@@ -1116,6 +1130,7 @@ pub fn get_or_create_json_agent_session(
         // After registration (outside the creation gate): reads the transcript.
         session.start_task_rebuild();
         session.start_hold_follower();
+        session.start_revert_meta();
     }
     Ok(session)
 }
@@ -1257,6 +1272,14 @@ pub fn read_transcript_from_data_dir(data_dir: &Path, session_id: &str) -> Vec<N
     with_disk_store(data_dir, session_id, |s| s.read_all(), Vec::new())
 }
 
+/// The live `user` rows from disk, newest first.
+pub(crate) fn read_user_rows_from_data_dir(
+    data_dir: &Path,
+    session_id: &str,
+) -> Vec<NormalizedEvent> {
+    with_disk_store(data_dir, session_id, |s| s.read_user_rows(), Vec::new())
+}
+
 /// Bounded tail-N turns page from disk (no live session).
 pub fn read_tail_from_data_dir(
     data_dir: &Path,
@@ -1350,24 +1373,6 @@ pub struct SessionBreakMarker {
     pub ts: String,
 }
 
-/// Kinds carried across a reset/switch (plan Decision 1).
-fn carried_kind(kind: NormalizedEventKind) -> bool {
-    matches!(
-        kind,
-        NormalizedEventKind::User
-            | NormalizedEventKind::Thinking
-            | NormalizedEventKind::Text
-            | NormalizedEventKind::ToolUse
-            | NormalizedEventKind::ToolResult
-            | NormalizedEventKind::Result
-            | NormalizedEventKind::Error
-            | NormalizedEventKind::Status
-            | NormalizedEventKind::Plan
-            | NormalizedEventKind::MessageGenerated
-            | NormalizedEventKind::SessionBreak
-    )
-}
-
 /// Copy a session's transcript rows across sessions (reset / switch keep-history).
 ///
 /// Reads `old_dir`'s store and writes the carried rows plus a session-break
@@ -1408,25 +1413,7 @@ pub fn carry_session_transcript(
     let rows = old.read_all();
     old.close();
 
-    let mut carried: Vec<NormalizedEvent> = Vec::new();
-    for mut ev in rows {
-        if ev
-            .turn_id
-            .as_deref()
-            .is_some_and(|t| skip_turn_ids.iter().any(|s| s == t))
-        {
-            continue;
-        }
-        if !carried_kind(ev.kind) {
-            continue;
-        }
-        ev.session_id = new_id.to_string();
-        ev.usage = None;
-        ev.model = None;
-        ev.agent_chat_id = None;
-        ev.log_seq = None;
-        carried.push(ev);
-    }
+    let mut carried = fork::rebind_rows(rows, new_id, skip_turn_ids);
 
     let marker_ev = NormalizedEvent {
         id: format!("break-{new_id}"),
@@ -1654,7 +1641,7 @@ mod tests {
             st.turn_state = TurnState::Thinking;
         }
 
-        s.enqueue("msg while running".into(), vec![], None, None);
+        s.enqueue("msg while running".into(), vec![], None);
 
         let meta = s.get_meta();
         assert_eq!(
@@ -1677,7 +1664,7 @@ mod tests {
             .stream()
             .subscribe_meta(Box::new(move |m| sink.lock().unwrap().push(m.clone())));
 
-        let res = s.enqueue("hello".into(), vec![], None, None);
+        let res = s.enqueue("hello".into(), vec![], None);
 
         assert_eq!(res.queue_position, 0);
         let seen = seen.lock().unwrap();
@@ -1700,7 +1687,7 @@ mod tests {
             .stream()
             .subscribe_meta(Box::new(move |m| sink.lock().unwrap().push(m.clone())));
 
-        let res = s.enqueue("later".into(), vec![], None, None);
+        let res = s.enqueue("later".into(), vec![], None);
 
         let seen = seen.lock().unwrap();
         assert_eq!(seen.len(), 1, "exactly one meta for the enqueue");
@@ -1724,14 +1711,13 @@ mod tests {
                 enqueue_order: 0,
                 raw_message: "existing".into(),
                 attachments: vec![],
-                fork_from_chat_id: None,
                 silent: false,
                 mentions: vec![],
                 comments: None,
             });
         }
 
-        s.enqueue("msg while idle".into(), vec![], None, None);
+        s.enqueue("msg while idle".into(), vec![], None);
 
         let meta = s.get_meta();
         assert_eq!(
@@ -1748,7 +1734,7 @@ mod tests {
     #[tokio::test]
     async fn enqueue_does_not_persist_user_event() {
         let s = session();
-        let res = s.enqueue("hello".into(), vec![], None, None);
+        let res = s.enqueue("hello".into(), vec![], None);
         let events = s.read_transcript();
         assert!(
             events
@@ -1763,7 +1749,7 @@ mod tests {
     #[tokio::test]
     async fn resubmit_edited_does_not_emit() {
         let s = session();
-        let res = s.enqueue("original".into(), vec![], None, None);
+        let res = s.enqueue("original".into(), vec![], None);
         let held = s.begin_edit_queued_turn(&res.turn_id);
         assert!(held.is_some(), "turn should be withdrawable into the hold");
 
@@ -1797,7 +1783,7 @@ mod tests {
     #[tokio::test]
     async fn resubmit_unedited_does_not_mutate_or_emit() {
         let s = session();
-        let res = s.enqueue("original".into(), vec![], None, None);
+        let res = s.enqueue("original".into(), vec![], None);
         let held = s.begin_edit_queued_turn(&res.turn_id);
         assert!(held.is_some(), "turn should be withdrawable into the hold");
 

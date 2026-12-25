@@ -78,7 +78,7 @@ async fn a_send_to_a_reaped_session_respawns_the_same_acp_session() {
 
     // An open socket stands in as a listener attached while dormant.
     let (_guard, seen) = listen(&s);
-    s.enqueue("wake up".into(), vec![], None, None);
+    s.enqueue("wake up".into(), vec![], None);
     common::wait_turns(&completed, 1, &s).await;
 
     assert_eq!(pongs(&seen), 1, "the listener saw the woken turn");
@@ -107,7 +107,7 @@ async fn two_listeners_on_a_reaped_session_both_see_the_woken_turn() {
 
     let (_g1, a) = listen(&s);
     let (_g2, b) = listen(&s);
-    s.enqueue("hello".into(), vec![], None, None);
+    s.enqueue("hello".into(), vec![], None);
     common::wait_turns(&completed, 1, &s).await;
     assert_eq!((pongs(&a), pongs(&b)), (1, 1));
     s.release().await;

@@ -133,7 +133,7 @@ async fn the_store_is_open_during_a_turn_and_seq_stays_contiguous_across_turns()
 
     for turn in 0..2 {
         started.store(false, Ordering::SeqCst);
-        s.enqueue(format!("turn {turn}"), vec![], None, None);
+        s.enqueue(format!("turn {turn}"), vec![], None);
         eventually("turn started", || started.load(Ordering::SeqCst)).await;
         assert!(s.store_is_open_for_test(), "open while the turn runs");
         release.notify_one();

@@ -1,6 +1,6 @@
 //! `JsonAgentSession` turn-queue methods — enqueue, submit, abort_and_drain,
 //! stop_active_turn, cancel_queued_turn, begin_edit_queued_turn,
-//! resubmit_queued_turn, fork_turn, promote_queued_turn, kick_drain,
+//! resubmit_queued_turn, promote_queued_turn, kick_drain,
 //! sync_idle_state.
 //!
 //! **Invariant:** turn ordering must survive cancel/promote/edit races — always
@@ -26,7 +26,6 @@ pub struct EnqueueSpec {
     pub attachments: Vec<Attachment>,
     pub mentions: Vec<Mention>,
     pub system_prompt: Option<String>,
-    pub fork_from_chat_id: Option<String>,
     pub silent: bool,
     /// Comments riding this turn (steered or queued with its message).
     pub comments: Option<SentComments>,
@@ -61,7 +60,6 @@ pub struct SubmitSpec {
     pub attachments: Vec<Attachment>,
     pub mentions: Vec<Mention>,
     pub system_prompt: Option<String>,
-    pub fork_from_chat_id: Option<String>,
     pub client_message_id: Option<String>,
     /// Comments of a send already begun.
     pub comments: Option<SentComments>,
@@ -71,15 +69,6 @@ pub struct SubmitSpec {
 pub enum SubmitDelivery {
     Queued,
     Steered,
-}
-
-/// Return value of `fork_turn()`.
-pub enum ForkResult {
-    Ok {
-        turn_id: String,
-        superseded_turn_ids: Vec<String>,
-    },
-    NotFound,
 }
 
 /// Upper bound on one steer RPC; past it the head stays queued.
@@ -103,15 +92,8 @@ impl JsonAgentSession {
         message: String,
         attachments: Vec<Attachment>,
         system_prompt: Option<String>,
-        fork_from_chat_id: Option<String>,
     ) -> EnqueueResult {
-        self.enqueue_with(
-            message,
-            attachments,
-            vec![],
-            system_prompt,
-            fork_from_chat_id,
-        )
+        self.enqueue_with(message, attachments, vec![], system_prompt)
     }
 
     /// `enqueue` carrying the turn's `@`-mention sidecar.
@@ -121,16 +103,8 @@ impl JsonAgentSession {
         attachments: Vec<Attachment>,
         mentions: Vec<Mention>,
         system_prompt: Option<String>,
-        fork_from_chat_id: Option<String>,
     ) -> EnqueueResult {
-        self.enqueue_ext(
-            message,
-            attachments,
-            mentions,
-            system_prompt,
-            fork_from_chat_id,
-            false,
-        )
+        self.enqueue_ext(message, attachments, mentions, system_prompt, false)
     }
 
     /// `enqueue_with` plus a `silent` flag: the turn's `user` row is persisted
@@ -142,7 +116,6 @@ impl JsonAgentSession {
         attachments: Vec<Attachment>,
         mentions: Vec<Mention>,
         system_prompt: Option<String>,
-        fork_from_chat_id: Option<String>,
         silent: bool,
     ) -> EnqueueResult {
         self.enqueue_full(EnqueueSpec {
@@ -150,7 +123,6 @@ impl JsonAgentSession {
             attachments,
             mentions,
             system_prompt,
-            fork_from_chat_id,
             silent,
             ..Default::default()
         })
@@ -163,7 +135,6 @@ impl JsonAgentSession {
             attachments,
             mentions,
             system_prompt,
-            fork_from_chat_id,
             silent,
             mut comments,
             client_message_id,
@@ -203,7 +174,6 @@ impl JsonAgentSession {
                 enqueue_order: order,
                 raw_message: message,
                 attachments,
-                fork_from_chat_id,
                 mentions,
                 silent,
                 comments,
@@ -287,16 +257,9 @@ impl JsonAgentSession {
         message: String,
         attachments: Vec<Attachment>,
         system_prompt: Option<String>,
-        fork_from_chat_id: Option<String>,
     ) -> SubmitResult {
-        self.submit_with(
-            message,
-            attachments,
-            vec![],
-            system_prompt,
-            fork_from_chat_id,
-        )
-        .await
+        self.submit_with(message, attachments, vec![], system_prompt)
+            .await
     }
 
     pub async fn submit_with(
@@ -305,14 +268,12 @@ impl JsonAgentSession {
         attachments: Vec<Attachment>,
         mentions: Vec<Mention>,
         system_prompt: Option<String>,
-        fork_from_chat_id: Option<String>,
     ) -> SubmitResult {
         self.submit_full(SubmitSpec {
             message,
             attachments,
             mentions,
             system_prompt,
-            fork_from_chat_id,
             client_message_id: None,
             comments: None,
         })
@@ -341,9 +302,13 @@ impl JsonAgentSession {
             return None;
         }
         // Read the connection handle without holding the lock across .await.
-        let (conn, cmds) = {
+        let (conn, cmds, running_turn_id) = {
             let s = self.0.state.lock().unwrap();
-            (s.connection.clone(), s.commands.clone().unwrap_or_default())
+            (
+                s.connection.clone(),
+                s.commands.clone().unwrap_or_default(),
+                s.active_turn.as_ref().map(|t| t.turn_id.clone()),
+            )
         };
         // `message` is wire-form (skill grammar): resolve it like the drain
         // does. A resolved skill invocation needs the full turn pipeline, so
@@ -373,6 +338,7 @@ impl JsonAgentSession {
                     mentions: mentions.to_vec(),
                     client_message_id: client_message_id.clone(),
                     comments: comments.cloned(),
+                    steered_into: running_turn_id,
                     ..Default::default()
                 },
             );
@@ -400,7 +366,6 @@ impl JsonAgentSession {
             attachments,
             mentions,
             system_prompt,
-            fork_from_chat_id,
             client_message_id,
             comments,
         } = spec;
@@ -422,7 +387,6 @@ impl JsonAgentSession {
             attachments,
             mentions,
             system_prompt,
-            fork_from_chat_id,
             client_message_id,
             comments,
             ..Default::default()
@@ -444,7 +408,6 @@ impl JsonAgentSession {
             attachments,
             mentions,
             system_prompt,
-            fork_from_chat_id,
             client_message_id,
             mut comments,
         } = spec;
@@ -486,7 +449,6 @@ impl JsonAgentSession {
                 enqueue_order: order,
                 raw_message: message,
                 attachments,
-                fork_from_chat_id,
                 mentions,
                 silent: false,
                 comments,
@@ -542,8 +504,8 @@ impl JsonAgentSession {
     /// `session/prompt` is necessarily written. If all fail the head stays
     /// queued and runs at turn end.
     ///
-    /// Head-only exclusions: attachments (steer carries text blocks only),
-    /// fork turns (need a fresh harness session) and heads whose text resolves
+    /// Head-only exclusions: attachments (steer carries text blocks only)
+    /// and heads whose text resolves
     /// a skill invocation (the head is resolved first, and only a head with no
     /// resolved invocation is steered, as plain text).
     pub(super) async fn steer_queued_head(&self, cancel: &tokio_util::sync::CancellationToken) {
@@ -554,22 +516,22 @@ impl JsonAgentSession {
             if self.is_released() {
                 return;
             }
-            let (head, conn, catalog) = {
+            let (head, conn, catalog, running_turn_id) = {
                 let mut s = self.0.state.lock().unwrap();
                 let head = s.queue.front().cloned();
                 match head {
                     Some(h)
                         if self.can_steer_now(&s)
                             && h.attachments.is_empty()
-                            && h.fork_from_chat_id.is_none()
                             && !mentions_block_steer(&h.mentions) =>
                     {
                         let cmds = s.commands.clone().unwrap_or_default();
                         let conn = s.connection.clone();
+                        let running = s.active_turn.as_ref().map(|t| t.turn_id.clone());
                         // Mark BEFORE releasing the lock so cancel/edit can
                         // never slip between eligibility and the RPC.
                         s.steering_turn_id = Some(h.turn_id.clone());
-                        (h, conn, cmds)
+                        (h, conn, cmds, running)
                     }
                     _ => return,
                 }
@@ -615,7 +577,7 @@ impl JsonAgentSession {
                         Self::sync_idle_state_inner(&mut s);
                     }
                     // Sent before anything else: the agent may answer at once.
-                    let persisted = self.emit_turn_row(&head);
+                    let persisted = self.emit_turn_row_steered(&head, running_turn_id.clone());
                     self.settle_steered(head.comments.as_ref(), &head.turn_id, persisted)
                         .await;
                     self.emit_meta();
@@ -946,56 +908,6 @@ impl JsonAgentSession {
         }
     }
 
-    /// Edit an already-ANSWERED turn → fork (R3.1/R3.4/R3.5). Truncates the
-    /// branch at turn N's first logSeq (rows onwards → superseded), then
-    /// enqueues a new turn with `fork_from_chat_id = agentChatId`.
-    pub fn fork_turn(
-        &self,
-        from_turn_id: &str,
-        message: String,
-        attachments: Vec<Attachment>,
-    ) -> ForkResult {
-        self.fork_turn_with_comments(from_turn_id, message, attachments, None)
-    }
-
-    /// [`fork_turn`](Self::fork_turn) with comments of its own send. Never
-    /// steered.
-    pub fn fork_turn_with_comments(
-        &self,
-        from_turn_id: &str,
-        message: String,
-        attachments: Vec<Attachment>,
-        comments: Option<SentComments>,
-    ) -> ForkResult {
-        // One lease so both reads share a single open.
-        let lease = self.lease_store().ok();
-        let fork_seq = self.with_store(|st| st.first_seq_of_turn(from_turn_id), None);
-        let Some(fork_seq) = fork_seq else {
-            return ForkResult::NotFound;
-        };
-        let superseded_turn_ids =
-            self.with_store(|st| st.mark_superseded_from(fork_seq), Vec::new());
-        drop(lease);
-        self.rebuild_meta_from_transcript();
-        // State.plan was read by nothing above and is untouched by the rebuild,
-        // so `clear_plan` sees the pre-fork plan: it appends an empty row only
-        // when one was set (no prior plan => no row).
-        self.clear_plan();
-
-        let agent_chat_id = self.0.state.lock().unwrap().session.agent_chat_id.clone();
-        let result = self.enqueue_full(EnqueueSpec {
-            message,
-            attachments,
-            fork_from_chat_id: agent_chat_id,
-            comments,
-            ..Default::default()
-        });
-        ForkResult::Ok {
-            turn_id: result.turn_id,
-            superseded_turn_ids,
-        }
-    }
-
     /// Splice a queued turn to the front and abort the active turn so it runs
     /// next immediately ("Send now" / promote).
     pub fn promote_queued_turn(&self, turn_id: &str) -> bool {
@@ -1038,6 +950,10 @@ impl JsonAgentSession {
             // completion (spawning a real CLI process) after `release()` has
             // already returned and torn the session down.
             if s.running || self.is_released() {
+                return;
+            }
+            // Dropping the `HistoryChange` kicks again.
+            if s.history_changing {
                 return;
             }
             let has_work = !s.queue.is_empty() || s.notice_slot.is_some() || s.promoted_notice;

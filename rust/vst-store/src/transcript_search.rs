@@ -1057,6 +1057,9 @@ mod tests {
             comments: None,
             client_message_id: None,
             permission: None,
+            native_message_id: None,
+            steered_into: None,
+            revert_card: None,
         }
     }
 

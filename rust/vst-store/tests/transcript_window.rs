@@ -65,6 +65,9 @@ fn ev(kind: NormalizedEventKind, turn_id: Option<&str>, text: Option<&str>) -> N
         comments: None,
         client_message_id: None,
         permission: None,
+        native_message_id: None,
+        steered_into: None,
+        revert_card: None,
     }
 }
 

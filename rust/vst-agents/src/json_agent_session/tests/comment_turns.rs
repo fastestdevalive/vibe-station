@@ -14,7 +14,6 @@ fn comment_turn(id: &str) -> QueuedTurn {
         enqueue_order: 0,
         raw_message: "m".into(),
         attachments: vec![],
-        fork_from_chat_id: None,
         silent: false,
         mentions: vec![],
         comments: Some(comments(&format!("send-{id}"), &["why?"])),

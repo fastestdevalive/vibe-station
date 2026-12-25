@@ -441,6 +441,15 @@ pub fn server_event_to_message(e: ServerEvent) -> ServerMessage {
             rev,
             tasks,
         },
+        ServerEvent::SessionHistoryChanged {
+            session_id,
+            removed_turn_ids,
+            reload,
+        } => ServerMessage::SessionHistoryChanged {
+            session_id,
+            removed_turn_ids,
+            reload,
+        },
         ServerEvent::DraftTextChanged {
             scope,
             text,

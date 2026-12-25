@@ -23,11 +23,13 @@ pub mod transcript;
 pub mod transcript_cut;
 pub mod transcript_outline;
 mod transcript_pages;
+pub mod transcript_revert;
 pub mod transcript_search;
 pub mod transcript_window;
 mod turn_outline;
 
 pub mod artifacts;
+pub mod checkpoints;
 pub mod comment_agent;
 pub mod comment_anchor;
 pub mod comment_attach;

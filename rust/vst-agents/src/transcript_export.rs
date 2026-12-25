@@ -52,8 +52,13 @@ pub fn export_transcript_markdown(
     let store = open_transcript_store(old_dir, old_id).map_err(io::Error::other)?;
     let events = store.read_all();
     store.close();
+    export_events_markdown(&events, out)
+}
 
-    let (turns, body) = render_markdown(&events);
+/// [`export_transcript_markdown`] for rows already in memory (the part of a
+/// chat before a Fork or Revert point).
+pub fn export_events_markdown(events: &[NormalizedEvent], out: &Path) -> io::Result<ExportStats> {
+    let (turns, body) = render_markdown(events);
     write_owner_only(out, body.as_bytes())?;
     Ok(ExportStats {
         turns,

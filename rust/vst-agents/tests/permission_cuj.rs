@@ -110,30 +110,29 @@ impl AgentPlugin for PermTestPlugin {
         let prompt_timeout_ms = self.prompt_timeout_ms;
         let stuck_turn_idle_ms = self.stuck_turn_idle_ms;
         let extra_env = self.extra_env.clone();
+        let mut env = extra_env;
+        env.insert("FAKE_ACP_MODE".into(), "permission_cuj".into());
+        let spec = AcpLaunchSpec {
+            command: "node".into(),
+            args: vec![PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/fakeAcpAgent.mjs")
+                .to_string_lossy()
+                .to_string()],
+            cwd: ctx.cwd.clone(),
+            env,
+            initialize_timeout_ms: None,
+            prompt_timeout_ms,
+            reap_detached_descendants: false,
+            open_tool_idle_timeout_ms: None,
+        };
         let params = RunTurnAcpParams {
             provider: NormalizedEventProvider::Claude,
-            build_spec: Box::new(move |c: &TurnContext| {
-                let mut env = extra_env.clone();
-                env.insert("FAKE_ACP_MODE".into(), "permission_cuj".into());
-                AcpLaunchSpec {
-                    command: "node".into(),
-                    args: vec![PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                        .join("tests/fixtures/fakeAcpAgent.mjs")
-                        .to_string_lossy()
-                        .to_string()],
-                    cwd: c.cwd.clone(),
-                    env,
-                    initialize_timeout_ms: None,
-                    prompt_timeout_ms,
-                    reap_detached_descendants: false,
-                    open_tool_idle_timeout_ms: None,
-                }
-            }),
-            enrich: None,
+            launch: vst_agents::AcpLaunch { spec, enrich: None },
             first_turn_session_init: None,
             build_prompt_blocks: Box::new(|_ctx, inp, _| {
                 vec![ContentBlock::Text(TextContent::new(inp.message.clone()))]
             }),
+            prompt_meta: None,
             emit_refusal_error: false,
             stuck_turn_idle_ms,
             stuck_turn_cancel_grace_ms: Some(500),
@@ -199,7 +198,7 @@ async fn auto_to_ask_on_warm_connection_queues_and_streams() {
     let session = common::seeded_session(&store, "s-t5", 0, plugin);
 
     // Turn 1 on Auto: auto-approves without a card.
-    session.enqueue("turn1_auto".into(), vec![], None, None);
+    session.enqueue("turn1_auto".into(), vec![], None);
     wait_settled(&session).await;
     let texts = transcript_texts(&session);
     assert!(
@@ -214,7 +213,7 @@ async fn auto_to_ask_on_warm_connection_queues_and_streams() {
         .await
         .unwrap();
 
-    session.enqueue("turn2_ask".into(), vec![], None, None);
+    session.enqueue("turn2_ask".into(), vec![], None);
     // Both tc-1 and tc-2 arrive while tc-1 is pending, plus chunk_while_pending.
     wait_until_pending(&session, 2).await;
     let texts_mid = transcript_texts(&session);
@@ -225,7 +224,7 @@ async fn auto_to_ask_on_warm_connection_queues_and_streams() {
 
     // Sending a message while pending must QUEUE (not steer), even though
     // steering is supported.
-    let sub = session.submit("follow_up".into(), vec![], None, None).await;
+    let sub = session.submit("follow_up".into(), vec![], None).await;
     assert_eq!(
         sub.queue_position, 1,
         "message while pending must queue, not steer"
@@ -283,7 +282,7 @@ async fn timers_reaper_stop_and_withdraw() {
 
     // 1. Hold request past both 80ms timeouts (200ms), answer it, and verify
     //    the turn survives past 240ms (45ms post-answer) because both clocks reset.
-    session.enqueue("hold_past_timeouts".into(), vec![], None, None);
+    session.enqueue("hold_past_timeouts".into(), vec![], None);
     wait_until_pending(&session, 1).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
     let broker = session.permission_broker();
@@ -336,7 +335,7 @@ async fn timers_reaper_stop_and_withdraw() {
 
     // 3. Stop naming an older turn leaves the active turn's card alone; Stop
     //    naming the active turn cancels it.
-    let turn_res = session.enqueue("hold_until_cancel".into(), vec![], None, None);
+    let turn_res = session.enqueue("hold_until_cancel".into(), vec![], None);
     wait_until_pending(&session, 1).await;
     assert!(!session.stop_active_turn(Some("stale-turn-id")));
     assert!(
@@ -351,7 +350,7 @@ async fn timers_reaper_stop_and_withdraw() {
     wait_settled(&session).await;
 
     // 4. Withdrawn request ($/cancel_request) clears its card and turn finishes.
-    session.enqueue("withdraw_request".into(), vec![], None, None);
+    session.enqueue("withdraw_request".into(), vec![], None);
     wait_until_pending(&session, 1).await;
     wait_settled(&session).await;
     assert!(

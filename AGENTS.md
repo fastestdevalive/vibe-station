@@ -37,8 +37,9 @@ When planning or implementing, read the relevant indexed references for each mat
 | Harness integrations | [Agent plugins](docs/PLUGINS.md) | plugin methods, harness onboarding, history import, user skills, L1 prompt | harness, accounts |
 | Agent accounts | [Multi-account — the mental map](docs/MULTI-ACCOUNT.md) | spawn env, sign-in, limits, keys, switching | accounts, session-start |
 | Channel and ACP | [Rich Chat over ACP](docs/RICH-CHAT-ACP.md) | channel naming, ACP transport, resume IDs | harness, composer, chat-navigation |
+| Fork and Revert | [Fork and Revert](docs/FORK-AND-REVERT.md) | file checkpoints, verdicts, revert order, crash recovery, chat memory | harness, api, chat-navigation |
 | Agent permissions | [Agent permissions](docs/AGENT-PERMISSIONS.md) | ask vs auto-approve, per-harness support, ACP permission requests, inheritance, carry-over | harness, session-start |
-| Agent trust and caller identity | [Security](docs/SECURITY.md) | what Ask does not protect, caller identification, caller-from-process TODO | api, harness |
+| Agent trust and caller identity | [Security: agent trust and caller identity](docs/SECURITY.md) | what Ask does not protect, caller identification, caller-from-process TODO | api, harness |
 | Terminal runtime | [Terminal streaming and delivery](docs/agent-guide/terminal-runtime.md) | socket locks, PTY streams, tmux delivery | terminal, review-delivery |
 | Devices | [Devices](docs/DEVICES.md#devices) | emulators/simulators, who is driving, `vst device`, video socket | api, preview |
 | Content previews | [File previews and content boundaries](docs/agent-guide/content-preview.md) | HTML sandbox, artifact reads, LSP peeks | content-access, preview |

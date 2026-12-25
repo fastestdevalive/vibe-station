@@ -336,6 +336,39 @@ pub enum NormalizedEventKind {
     /// A todo/plan snapshot from any harness (`plan_entries`; empty = cleared).
     /// Persisted + broadcast, never rendered as a row; see `crate::plan`.
     Plan,
+    /// The divider card left by a Revert (`revert_card`). Never sent to the agent.
+    Revert,
+}
+
+/// Whether a forked or reverted chat's memory is the harness's own copy, or
+/// rebuilt from a transcript file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatMemory {
+    Exact,
+    Approximate,
+}
+
+/// Which part of a turn a Fork keeps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ForkInclude {
+    /// Everything before the turn's user message.
+    Before,
+    /// The turn's reply too.
+    Through,
+}
+
+/// What a `revert` event shows.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RevertCard {
+    pub revert_id: String,
+    /// ISO8601 time of the message the chat was reverted to before.
+    pub reverted_to: String,
+    pub messages_removed: u32,
+    pub files_reverted: u32,
+    pub memory: ChatMemory,
 }
 
 /// What kind of session break a `session_break` event represents.
@@ -655,6 +688,12 @@ pub struct NormalizedEvent {
     /// Permission card answer outcome (`Status` kind only).
     #[serde(default)]
     pub permission: Option<crate::PermissionOutcomeLine>,
+    /// text only: the harness's own id of this assistant message.
+    pub native_message_id: Option<String>,
+    /// user only: the id of the running turn this message was steered into.
+    pub steered_into: Option<String>,
+    /// revert only.
+    pub revert_card: Option<RevertCard>,
 }
 
 impl Default for NormalizedEvent {
@@ -710,6 +749,9 @@ impl Default for NormalizedEvent {
             comments: None,
             client_message_id: None,
             permission: None,
+            native_message_id: None,
+            steered_into: None,
+            revert_card: None,
         }
     }
 }
@@ -936,6 +978,51 @@ pub struct SessionMeta {
     /// Derived plan projection (`crate::plan::plan_projection`); `None` = no plan.
     #[serde(default)]
     pub plan: Option<crate::plan::SessionPlan>,
+    /// What can be reverted; `None` = this daemon takes no file checkpoints.
+    #[serde(default)]
+    pub revert: Option<RevertMeta>,
+    /// Whether this chat's memory is the harness's own.
+    #[serde(default)]
+    pub chat_memory: Option<ChatMemory>,
+}
+
+/// `SessionMeta.revert`.
+#[skip_serializing_none]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RevertMeta {
+    /// Messages from this `logSeq` on can be reverted to; `None` = none can.
+    pub from_seq: Option<i64>,
+    /// Why older messages cannot.
+    pub off_reason: Option<RevertOffReason>,
+    /// The revert that can still be undone.
+    pub undo_revert_id: Option<String>,
+}
+
+/// Why a message is too far back to revert to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RevertOffReason {
+    FolderTooLarge,
+    GitMissing,
+    TimedOut,
+    Failed,
+    Interrupted,
+    /// The turn is older than file checkpoints, or was not run in Rich Chat.
+    OlderChat,
+}
+
+impl From<crate::checkpoints::CheckpointOff> for RevertOffReason {
+    fn from(off: crate::checkpoints::CheckpointOff) -> Self {
+        use crate::checkpoints::CheckpointOff as Off;
+        match off {
+            Off::FolderTooLarge => Self::FolderTooLarge,
+            Off::GitMissing => Self::GitMissing,
+            Off::TimedOut => Self::TimedOut,
+            Off::Failed => Self::Failed,
+            Off::Interrupted => Self::Interrupted,
+        }
+    }
 }
 
 /// The `noticeSlot` sub-object of `SessionMeta`.

@@ -15,6 +15,7 @@ vst-spaces = { workspace = true }
 vst-accounts = { workspace = true }
 vst-git = { workspace = true }
 vst-agents = { workspace = true }
+vst-checkpoints = { workspace = true }
 vst-tasks = { workspace = true }
 vst-lifecycle = { workspace = true }
 vst-scm = { workspace = true }

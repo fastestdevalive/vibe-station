@@ -61,6 +61,7 @@ pub mod agy;
 pub mod agy_accounts;
 pub mod agy_import;
 pub mod agy_limits;
+pub mod chat_fork;
 pub mod chat_idempotency;
 pub mod claude;
 pub mod claude_accounts;
@@ -121,8 +122,8 @@ pub use omp::create_omp_plugin;
 pub use opencode::{create_opencode_plugin, parse_opencode_stream_line};
 pub use pi::create_pi_plugin;
 pub use plugin::{
-    prompt_verification_needle, AgentPlugin, LaunchConfig, PermissionSwitch, PluginContext,
-    PromptDelivery, ReadySignal, VersionFloor,
+    prompt_verification_needle, AcpLaunch, AgentPlugin, LaunchConfig, PermissionSwitch,
+    PluginContext, PromptDelivery, ReadySignal, VersionFloor,
 };
 pub use registry::{resolve_plugin, SUPPORTED_CLIS};
 pub use vst_types::CliId;

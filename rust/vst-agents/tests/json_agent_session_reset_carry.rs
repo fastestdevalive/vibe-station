@@ -154,6 +154,7 @@ fn kind_str(kind: NormalizedEventKind) -> &'static str {
         NormalizedEventKind::SessionBreak => "session_break",
         NormalizedEventKind::TaskSignal => "task_signal",
         NormalizedEventKind::Plan => "plan",
+        NormalizedEventKind::Revert => "revert",
     }
 }
 

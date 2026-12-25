@@ -179,7 +179,7 @@ async fn a_retried_import_leaves_out_what_rich_chat_wrote() {
     let session = store.session(tmp.path());
 
     assert!(session.import_native_history().await.is_none());
-    session.enqueue("look at this".into(), Vec::new(), None, None);
+    session.enqueue("look at this".into(), Vec::new(), None);
     session.settled().await;
     // Leaving Rich Chat with the store still unreadable, then more terminal work.
     session.seal_native_watermark().await;
@@ -221,7 +221,7 @@ async fn a_span_left_open_does_not_swallow_later_terminal_turns() {
     let session = store.session(tmp.path());
 
     assert!(session.import_native_history().await.is_none());
-    session.enqueue("look at this".into(), Vec::new(), None, None);
+    session.enqueue("look at this".into(), Vec::new(), None);
     session.settled().await;
     // Rich Chat is left without a seal.
     store.user_message(2, now_ms() + 60_000, "back in terminal");

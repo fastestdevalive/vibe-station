@@ -308,7 +308,7 @@ fn fork_drops_superseded_turns_and_bumps_revision() {
     let before = summary(&store);
     let t2_seq = all_turns(&store)[1].seq;
 
-    let mut superseded = store.mark_superseded_from(t2_seq);
+    let mut superseded = store.hide_from(t2_seq, "r1").unwrap();
     superseded.sort();
     assert_eq!(superseded, ["t2", "t3"]);
     assert!(!summary(&store).ready, "not ready until the rebuild lands");
@@ -579,7 +579,7 @@ fn fork_with_the_outline_disabled_still_supersedes() {
         store.outline_summary().unwrap().is_none(),
         "outline disabled"
     );
-    let superseded = store.mark_superseded_from(seqs[2]);
+    let superseded = store.hide_from(seqs[2], "r1").unwrap();
     assert_eq!(superseded, ["t2"]);
     assert_eq!(superseded_count(dir.path()), 2);
 }
@@ -595,7 +595,7 @@ fn fork_with_a_missing_outline_table_still_supersedes() {
     raw.execute_batch("DROP TABLE turn_outline").unwrap();
     drop(raw);
 
-    let superseded = store.mark_superseded_from(seqs[2]);
+    let superseded = store.hide_from(seqs[2], "r1").unwrap();
     assert_eq!(superseded, ["t2"]);
     assert_eq!(superseded_count(dir.path()), 2);
     assert!(

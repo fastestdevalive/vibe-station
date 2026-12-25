@@ -218,6 +218,9 @@ pub(super) struct EstablishParams<'a> {
     pub model_option: Option<(String, String)>,
     /// Best-effort `(config_id, value)` pairs from `acp_session_config_options`.
     pub extra_options: Vec<(String, String)>,
+    /// A chat that must load (see `chat_origin.rs`): never `session/new` in
+    /// its place.
+    pub require_load: bool,
     /// From `acp_model_refusal_is_final`: a refused model set never retries.
     pub refusal_is_final: bool,
     /// Called once, on the FIRST mismatch, only when a retry will actually
@@ -247,6 +250,7 @@ async fn establish_once<T: AcpTransport>(
     let mut reported: Option<String> = None;
     let mut adapter_models: Vec<String> = Vec::new();
     let mut load_fell_back = false;
+    let mut load_error: Option<String> = None;
     let mut session: Option<(String, bool)> = None;
     if let (true, Some(prior)) = (init.load_session_supported, p.prior_session_id) {
         match conn.load_session(p.cwd, prior, p.acp_meta.clone()).await {
@@ -255,7 +259,8 @@ async fn establish_once<T: AcpTransport>(
                 adapter_models = o.models;
                 session = Some((prior.to_string(), true));
             }
-            Err(AcpTransportError::SessionLoadFailed(_)) => {
+            Err(AcpTransportError::SessionLoadFailed(e)) => {
+                load_error = Some(e);
                 // A native plugin may have a second stored id: try it ONCE
                 // before forking. A successful alt load is still a resume, so
                 // `load_fell_back` stays false.
@@ -279,6 +284,12 @@ async fn establish_once<T: AcpTransport>(
     }
     let (session_id, resumed) = match session {
         Some(s) => s,
+        None if p.require_load => {
+            let why = load_error.unwrap_or_else(|| "the agent cannot load it".to_string());
+            return Err(AcpTransportError::SessionLoadFailed(format!(
+                "the agent's saved chat could not be loaded, so nothing was sent: {why}"
+            )));
+        }
         None => {
             let o = conn.new_session(p.cwd, p.acp_meta.clone()).await?;
             reported = o.current_model;
@@ -591,6 +602,7 @@ mod tests {
                 .iter()
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect(),
+            require_load: false,
             refusal_is_final: sc.refusal_is_final,
             on_first_retry: sc
                 .on_first_retry

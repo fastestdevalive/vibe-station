@@ -294,6 +294,7 @@ pub fn session_updates_to_events(
     let mut pending_user = String::new();
     let mut pending_thinking = String::new();
     let mut pending_assistant = String::new();
+    let mut pending_assistant_id: Option<String> = None;
     let mut emitted_tool_results: HashSet<String> = HashSet::new();
 
     let flush_user = |events: &mut Vec<NormalizedEvent>,
@@ -331,6 +332,7 @@ pub fn session_updates_to_events(
 
     let flush_assistant = |events: &mut Vec<NormalizedEvent>,
                            pending_assistant: &mut String,
+                           pending_assistant_id: &mut Option<String>,
                            turn_idx: usize,
                            turn_has_events: &mut bool| {
         if pending_assistant.is_empty() {
@@ -339,6 +341,7 @@ pub fn session_updates_to_events(
         let mut ev = make_event(session_id, NormalizedEventKind::Text, turn_idx);
         ev.role = Some(Role::Assistant);
         ev.text = Some(std::mem::take(pending_assistant));
+        ev.native_message_id = pending_assistant_id.take();
         events.push(ev);
         *turn_has_events = true;
     };
@@ -356,6 +359,7 @@ pub fn session_updates_to_events(
                     flush_assistant(
                         &mut events,
                         &mut pending_assistant,
+                        &mut pending_assistant_id,
                         turn_idx,
                         &mut turn_has_events,
                     );
@@ -380,6 +384,7 @@ pub fn session_updates_to_events(
                 flush_assistant(
                     &mut events,
                     &mut pending_assistant,
+                    &mut pending_assistant_id,
                     turn_idx,
                     &mut turn_has_events,
                 );
@@ -404,7 +409,11 @@ pub fn session_updates_to_events(
                     }
                 }
             }
-            SessionUpdate::AgentMessageChunk(ContentChunk { content, .. }) => {
+            SessionUpdate::AgentMessageChunk(ContentChunk {
+                content,
+                message_id,
+                ..
+            }) => {
                 in_user_chunks = false;
                 flush_user(
                     &mut events,
@@ -420,10 +429,15 @@ pub fn session_updates_to_events(
                 );
                 if let ContentBlock::Text(t) = content {
                     pending_assistant.push_str(&t.text);
+                    // Chunks are merged into one row: the last id wins.
+                    if let Some(id) = message_id {
+                        pending_assistant_id = Some(id.0.to_string());
+                    }
                 } else {
                     flush_assistant(
                         &mut events,
                         &mut pending_assistant,
+                        &mut pending_assistant_id,
                         turn_idx,
                         &mut turn_has_events,
                     );
@@ -456,6 +470,7 @@ pub fn session_updates_to_events(
                 flush_assistant(
                     &mut events,
                     &mut pending_assistant,
+                    &mut pending_assistant_id,
                     turn_idx,
                     &mut turn_has_events,
                 );
@@ -490,6 +505,7 @@ pub fn session_updates_to_events(
                 flush_assistant(
                     &mut events,
                     &mut pending_assistant,
+                    &mut pending_assistant_id,
                     turn_idx,
                     &mut turn_has_events,
                 );
@@ -524,6 +540,7 @@ pub fn session_updates_to_events(
                 flush_assistant(
                     &mut events,
                     &mut pending_assistant,
+                    &mut pending_assistant_id,
                     turn_idx,
                     &mut turn_has_events,
                 );
@@ -554,6 +571,7 @@ pub fn session_updates_to_events(
     flush_assistant(
         &mut events,
         &mut pending_assistant,
+        &mut pending_assistant_id,
         turn_idx,
         &mut turn_has_events,
     );

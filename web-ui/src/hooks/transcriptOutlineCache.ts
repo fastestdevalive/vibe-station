@@ -26,7 +26,7 @@ export function restore(sessionId: string): OutlineSummaryState | null {
   return cache.get(sessionId) ?? null;
 }
 
-/** Remove a specific session's summary (e.g. on `session:fork`). */
+/** Remove a specific session's summary (e.g. on `session:history_changed`). */
 export function evict(sessionId: string): void {
   cache.delete(sessionId);
 }

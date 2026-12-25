@@ -6,6 +6,7 @@
 //! adopts it verbatim as `agent_chat_id`.
 
 use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
 use std::path::PathBuf;
 
 use agent_client_protocol::schema::v1::{ContentBlock, TextContent};
@@ -13,6 +14,7 @@ use tokio::fs;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use vst_proc::sq;
+use vst_types::ChatIds;
 use vst_types::{
     rest::modes::AccountSwitchSupport, AccountHandover, AccountIdentity, AccountLinkMeta, Channel,
     HandoverArgs, NormalizedEvent, NormalizedEventProvider, PaneSnapshot, PermissionLevel,
@@ -21,8 +23,9 @@ use vst_types::{
 
 use crate::acp_connection::AcpLaunchSpec;
 use crate::acp_run_turn::{run_turn_acp, RunTurnAcpParams};
+use crate::chat_fork::{ForkError, ForkRequest, ForkSupport};
 use crate::plugin::{
-    AgentPlugin, AsyncResult, CaptureArgs, CaptureNativeChatIdArgs, ComposePromptInput,
+    AcpLaunch, AgentPlugin, AsyncResult, CaptureArgs, CaptureNativeChatIdArgs, ComposePromptInput,
     ComposePromptResult, LaunchConfig, ListModelsResult, PromptDelivery, ReadySignal, RestoreArgs,
     TurnContext, TurnInput,
 };
@@ -680,6 +683,26 @@ impl AgentPlugin for CodexPlugin {
         )
     }
 
+    fn acp_launch(&self, ctx: &TurnContext) -> Option<AcpLaunch> {
+        Some(codex_launch(ctx))
+    }
+
+    fn fork_support(&self) -> ForkSupport {
+        ForkSupport::AtTurn
+    }
+
+    fn fork_chat(&self, req: ForkRequest) -> AsyncResult<Result<ChatIds, ForkError>> {
+        Box::pin(crate::chat_fork::acp_air::fork_in_side_process(req))
+    }
+
+    fn forget_recorded_chat_id(&self, scope_root: &Path, session_id: &str) {
+        // Missing is the normal case; nothing to do about another error.
+        let _ = std::fs::remove_file(chat_id_token_file(
+            &scope_root.to_string_lossy(),
+            session_id,
+        ));
+    }
+
     fn run_turn(
         &self,
         input: TurnInput,
@@ -689,36 +712,41 @@ impl AgentPlugin for CodexPlugin {
         let (tx, rx) = mpsc::unbounded_channel();
         let params = RunTurnAcpParams {
             provider: NormalizedEventProvider::Codex,
-            build_spec: Box::new(|ctx| {
-                // The Rust port (`codex-acp`); the bare name fails the spawn
-                // with a plain "not found" that `vst doctor` explains.
-                let command = codex_acp_bin()
-                    .map(|b| b.to_string_lossy().to_string())
-                    .unwrap_or_else(|| CODEX_ACP_BIN_NAME.to_string());
-                AcpLaunchSpec {
-                    command,
-                    args: Vec::new(),
-                    cwd: ctx.cwd.clone(),
-                    env: acp_env(ctx),
-                    initialize_timeout_ms: None,
-                    prompt_timeout_ms: None,
-                    reap_detached_descendants: false,
-                    open_tool_idle_timeout_ms: None,
-                }
-            }),
-            enrich: None,
+            launch: codex_launch(&ctx),
             first_turn_session_init: None,
             // The system prompt is not part of the prompt text: it reaches codex as
             // developer instructions via `CODEX_CONFIG` (see `acp_env`).
             build_prompt_blocks: Box::new(|_ctx, input, _system| {
                 vec![ContentBlock::Text(TextContent::new(input.message.clone()))]
             }),
+            prompt_meta: None,
             emit_refusal_error: false,
             stuck_turn_idle_ms: None,
             stuck_turn_cancel_grace_ms: None,
         };
         tokio::spawn(run_turn_acp(tx, input, ctx, cancel, params));
         rx
+    }
+}
+
+fn codex_launch(ctx: &TurnContext) -> AcpLaunch {
+    // The Rust port (`codex-acp`); the bare name fails the spawn with a plain
+    // "not found" that `vst doctor` explains.
+    let command = codex_acp_bin()
+        .map(|b| b.to_string_lossy().to_string())
+        .unwrap_or_else(|| CODEX_ACP_BIN_NAME.to_string());
+    AcpLaunch {
+        spec: AcpLaunchSpec {
+            command,
+            args: Vec::new(),
+            cwd: ctx.cwd.clone(),
+            env: acp_env(ctx),
+            initialize_timeout_ms: None,
+            prompt_timeout_ms: None,
+            reap_detached_descendants: false,
+            open_tool_idle_timeout_ms: None,
+        },
+        enrich: None,
     }
 }
 

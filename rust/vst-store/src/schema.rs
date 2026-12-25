@@ -460,6 +460,34 @@ pub fn ensure_schema(db: &Connection) -> rusqlite::Result<()> {
   ",
     )?;
 
+    // File checkpoints per turn, and the record of each revert. NO foreign key
+    // to `sessions` on purpose (same reason as `scheduled_messages`); rows are
+    // removed explicitly (`delete_checkpoints_of_session`).
+    db.execute_batch(
+        "
+    CREATE TABLE IF NOT EXISTS turn_checkpoints (
+      sessionId TEXT NOT NULL,
+      turnId    TEXT NOT NULL,
+      repoKey   TEXT NOT NULL,
+      root      TEXT NOT NULL,
+      startedAt TEXT NOT NULL,
+      endedAt   TEXT,
+      off       TEXT,
+      changes   TEXT NOT NULL DEFAULT '[]',
+      PRIMARY KEY (sessionId, turnId)
+    );
+    CREATE TABLE IF NOT EXISTS session_reverts (
+      id        TEXT PRIMARY KEY,
+      sessionId TEXT NOT NULL,
+      state     TEXT NOT NULL
+                  CHECK (state IN ('applying','active','undoing','undone','expired')),
+      createdAt TEXT NOT NULL,
+      payload   TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_session_reverts_sessionId ON session_reverts(sessionId);
+  ",
+    )?;
+
     // Comment threads: create the tables and import the old comments, once.
     import_legacy_comments(db)?;
 

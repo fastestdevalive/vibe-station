@@ -245,7 +245,7 @@ describe("useTranscriptOutline", () => {
     expect(result.current).toMatchObject({ status: "ready", totalTurns: 4, revision: "1" });
   });
 
-  it("session:fork drops the summary at once and refetches", async () => {
+  it("session:history_changed drops the summary at once and refetches", async () => {
     const { api, emit, getTranscriptOutline } = makeFakeApi();
     getTranscriptOutline.mockResolvedValueOnce(summary(2));
     const { result } = renderHook(() => useTranscriptOutline(api, "s1"));
@@ -253,12 +253,12 @@ describe("useTranscriptOutline", () => {
 
     getTranscriptOutline.mockReturnValueOnce(neverSettles<TranscriptOutlineSummary>());
     act(() => {
-      emit("session:fork", { sessionId: "s2", supersededTurnIds: [] });
+      emit("session:history_changed", { sessionId: "s2", removedTurnIds: [], reload: false });
     });
     expect(result.current.status).toBe("ready");
 
     act(() => {
-      emit("session:fork", { sessionId: "s1", supersededTurnIds: [] });
+      emit("session:history_changed", { sessionId: "s1", removedTurnIds: [], reload: false });
     });
     expect(result.current.status).toBe("loading");
     expect(getTranscriptOutline).toHaveBeenCalledTimes(2);

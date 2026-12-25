@@ -9,7 +9,7 @@ import type { ApiInstance } from "@/api";
  * `on` is the same multiplexed subscribe-by-name function as `api.on` (not
  * reimplemented) — callers register against the chat-domain event names
  * (`chat:replay`, `session:message`, `session:meta`, `session:error`,
- * `session:fork`, ...) — chat-turn-scoped despite the `session:` prefix on
+ * `session:history_changed`, ...) — chat-turn-scoped despite the `session:` prefix on
  * some of them.
  */
 export function createChatRepository(api: ApiInstance) {
@@ -24,7 +24,13 @@ export function createChatRepository(api: ApiInstance) {
     resubmitQueuedTurn: api.resubmitQueuedTurn,
     promoteQueuedTurn: api.promoteQueuedTurn,
     getMeta: api.getMeta,
-    forkChat: api.forkChat,
+    forkSession: api.forkSession,
+    revertPreview: api.revertPreview,
+    revertDiff: api.revertDiff,
+    revertSession: api.revertSession,
+    undoPreview: api.undoPreview,
+    undoDiff: api.undoDiff,
+    undoRevert: api.undoRevert,
     setSessionModel: api.setSessionModel,
     setSessionChannel: api.setSessionChannel,
     uploadAttachments: api.uploadAttachments,

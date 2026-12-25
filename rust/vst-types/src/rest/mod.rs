@@ -25,6 +25,7 @@ pub mod oobe;
 pub mod open;
 pub mod ordered_lists;
 pub mod projects;
+pub mod revert;
 pub mod self_name;
 pub mod sessions;
 pub mod settings;

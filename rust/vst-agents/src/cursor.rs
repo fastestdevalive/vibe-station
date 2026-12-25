@@ -31,9 +31,9 @@ use crate::acp_connection::AcpLaunchSpec;
 use crate::acp_run_turn::{run_turn_acp, RunTurnAcpParams};
 use crate::native_chat_id::{cursor_chat_presence, first_resumable};
 use crate::plugin::{
-    base_event, AgentPlugin, AsyncResult, CaptureArgs, CaptureNativeChatIdArgs, ComposePromptInput,
-    ComposePromptResult, LaunchConfig, ListModelsResult, PromptDelivery, ReadySignal, RestoreArgs,
-    TurnContext, TurnInput,
+    base_event, AcpLaunch, AgentPlugin, AsyncResult, CaptureArgs, CaptureNativeChatIdArgs,
+    ComposePromptInput, ComposePromptResult, LaunchConfig, ListModelsResult, PromptDelivery,
+    ReadySignal, RestoreArgs, TurnContext, TurnInput,
 };
 
 /// Shell-quote a string (escapes embedded `'`) — see [`vst_proc::sq`]. A
@@ -570,6 +570,10 @@ impl AgentPlugin for CursorPlugin {
         Box::pin(async move { known.filter(|id| !id.is_empty()) })
     }
 
+    fn acp_launch(&self, ctx: &TurnContext) -> Option<AcpLaunch> {
+        Some(cursor_launch(ctx))
+    }
+
     fn run_turn(
         &self,
         input: TurnInput,
@@ -579,17 +583,7 @@ impl AgentPlugin for CursorPlugin {
         let (tx, rx) = mpsc::unbounded_channel();
         let params = RunTurnAcpParams {
             provider: NormalizedEventProvider::Cursor,
-            build_spec: Box::new(|ctx| AcpLaunchSpec {
-                command: "cursor-agent".to_string(),
-                args: vec!["acp".to_string()],
-                cwd: ctx.cwd.clone(),
-                env: Default::default(),
-                initialize_timeout_ms: None,
-                prompt_timeout_ms: None,
-                reap_detached_descendants: false,
-                open_tool_idle_timeout_ms: None,
-            }),
-            enrich: None,
+            launch: cursor_launch(&ctx),
             // cursor spike (3.0a): Option B — the ACP session id does NOT
             // reliably round-trip through the raw CLI's own `--resume`, so we
             // do NOT surface it as `agentChatId`. None = no session_init.
@@ -605,12 +599,29 @@ impl AgentPlugin for CursorPlugin {
                 };
                 vec![ContentBlock::Text(TextContent::new(message))]
             }),
+            prompt_meta: None,
             emit_refusal_error: false,
             stuck_turn_idle_ms: None,
             stuck_turn_cancel_grace_ms: None,
         };
         tokio::spawn(run_turn_acp(tx, input, ctx, cancel, params));
         rx
+    }
+}
+
+fn cursor_launch(ctx: &TurnContext) -> AcpLaunch {
+    AcpLaunch {
+        spec: AcpLaunchSpec {
+            command: "cursor-agent".to_string(),
+            args: vec!["acp".to_string()],
+            cwd: ctx.cwd.clone(),
+            env: Default::default(),
+            initialize_timeout_ms: None,
+            prompt_timeout_ms: None,
+            reap_detached_descendants: false,
+            open_tool_idle_timeout_ms: None,
+        },
+        enrich: None,
     }
 }
 

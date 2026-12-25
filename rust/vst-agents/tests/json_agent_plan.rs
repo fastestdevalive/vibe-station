@@ -400,61 +400,6 @@ async fn an_empty_plan_event_clears_and_is_not_persisted_when_nothing_is_set() {
     assert_eq!(plan_rows(s).len(), 2);
 }
 
-async fn wait_idle(s: &JsonAgentSession) {
-    tokio::time::timeout(Duration::from_secs(3), async {
-        loop {
-            s.settled().await;
-            let m = s.get_meta();
-            if m.queue_depth == 0 && m.active_turn_id.is_none() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("session settles");
-}
-
-#[tokio::test]
-async fn fork_with_a_prior_plan_clears_it_and_without_one_adds_no_row() {
-    // No prior plan. (Scoped: `with_home` guards are process-global, so two
-    // fixtures must never be alive at once.)
-    {
-        let fx = fixture();
-        let s = &fx.session;
-        let turn = s.enqueue("first".into(), vec![], None, None);
-        wait_idle(s).await;
-        let vst_agents::json_agent_session::queue::ForkResult::Ok { .. } =
-            s.fork_turn(&turn.turn_id, "forked".into(), vec![])
-        else {
-            panic!("fork ok");
-        };
-        wait_idle(s).await;
-        assert_eq!(
-            plan_rows(s).len(),
-            0,
-            "fork with NO prior plan appends no row"
-        );
-    }
-
-    // With a prior plan.
-    let fx = fixture();
-    let s = &fx.session;
-    let turn = s.enqueue("first".into(), vec![], None, None);
-    wait_idle(s).await;
-    let mut ev = plan_event(&plan_update(A), s);
-    s.handle_event(&mut ev).await;
-    assert!(s.get_meta().plan.is_some());
-    let vst_agents::json_agent_session::queue::ForkResult::Ok { .. } =
-        s.fork_turn(&turn.turn_id, "forked".into(), vec![])
-    else {
-        panic!("fork ok");
-    };
-    assert!(s.get_meta().plan.is_none(), "fork clears the plan");
-    wait_idle(s).await;
-    assert!(s.get_meta().plan.is_none());
-}
-
 #[tokio::test]
 async fn restart_seeds_the_projection_and_the_dedupe_memo() {
     let dir = tempfile::tempdir().unwrap();

@@ -20,14 +20,6 @@
 //! and `PATCH .../chat/model`. These are mostly thin dispatch into
 //! `vst-agents::JsonAgentSession` / `json_agent_chat` (part 04c).
 //!
-//! `.../chat/fork` (edit-a-sent-message) was ported here in dispatch #4 but
-//! removed in a later pass per an architecture decision to drop the whole
-//! one-shot-per-turn fork path entirely (no ACP equivalent; claude-only;
-//! `vst-agents`' underlying `fork_turn`/`get_fork_command` machinery from
-//! parts 04a-04c is left in place pending those parts' own descoping — not
-//! touched here, since removing it would reopen already-gated crates outside
-//! this part's scope).
-//!
 //! Group D ports `spawnTtyForAgent` helper, `PATCH .../channel`,
 //! `GET .../transcript`, and `GET .../meta` (approx lines 2608-3009).
 //!
@@ -4706,6 +4698,15 @@ impl SessionRoutes {
                 (None, eff_mode_id, current_setup.cli, eff_icon, to_mode)
             };
 
+        let switches = plan.explicit
+            || plan.to != plan.from
+            || requested_mode_id
+                .as_ref()
+                .is_some_and(|m| session.mode_id.as_ref() != Some(m))
+            || current_setup.cli != effective_cli;
+        self.ensure_reset_allowed(id, switches || carry_over != CarryOver::Nothing)
+            .await?;
+
         // Channel resolution moved up from after the release: an early return
         // here must never happen once the old runtime is gone.
         let explicit_channel = body.channel;
@@ -5263,6 +5264,9 @@ impl SessionRoutes {
         new_session.pinned_at = carried.clone();
 
         let _ = self.store.clear_allowed_kinds(&old_id).await;
+        if let Some(checkpoints) = self.json_registry.turn_checkpoints() {
+            checkpoints.release(old_id.clone()).await;
+        }
 
         self.live.subagent_notify.forget_subagent_notify(&old_id);
 
@@ -6238,6 +6242,11 @@ impl SessionRoutes {
                     .await
                     .map_err(ChatRouteError::from_resume)?;
             }
+            let agent = self.chat_agent(id).await?;
+            let _send = agent.begin_send().await;
+            if caller_session_id.is_none() {
+                self.finish_unfinished_before_send(&agent, id).await?;
+            }
             enqueue_chat_turn(
                 EnqueueChatTurnOpts {
                     client_message_id: None,
@@ -6258,6 +6267,9 @@ impl SessionRoutes {
             )
             .await
             .map_err(ChatRouteError::from_enqueue)?;
+            if caller_session_id.is_none() {
+                self.expire_undo(&agent, id).await;
+            }
             // Mark it working, exactly as POST /chat does — otherwise
             // `vst session send --wait` returns before the turn even starts.
             self.persist_working(id).await;
@@ -6382,12 +6394,18 @@ impl SessionRoutes {
 
         let pre_ctx = self.chat_context(id).await?;
 
+        // Only the user's own send ends an offered Undo.
+        let by_user = caller_session_id.is_none();
+
         let Some(cmid) = body.client_message_id.clone() else {
             // Its own task: a dropped request must not abandon a half-made send.
             let (this, sid) = (self.clone(), id.to_string());
-            let result = tokio::spawn(async move { this.chat_accept(&sid, body, pre_ctx).await })
-                .await
-                .map_err(|e| ChatRouteError::Internal(format!("chat send task failed: {e}")))??;
+            let result =
+                tokio::spawn(async move { this.chat_accept(&sid, body, pre_ctx, by_user).await })
+                    .await
+                    .map_err(|e| {
+                        ChatRouteError::Internal(format!("chat send task failed: {e}"))
+                    })??;
             return Ok(ChatOutcome {
                 result,
                 duplicate: false,
@@ -6405,7 +6423,7 @@ impl SessionRoutes {
                 // Re-check: this may be a waiter promoted to owner after a failed first
                 // send, and the session can have changed while it waited.
                 let ctx = this.chat_context(&sid).await?;
-                let result = this.chat_accept(&sid, body, ctx).await?;
+                let result = this.chat_accept(&sid, body, ctx, by_user).await?;
                 Ok(AcceptedSend {
                     turn_id: result.turn_id,
                     queue_position: result.queue_position.max(0) as usize,
@@ -6434,6 +6452,20 @@ impl SessionRoutes {
             },
             duplicate,
         })
+    }
+
+    /// The session's Rich Chat runtime, created when there is none yet.
+    async fn chat_agent(&self, id: &str) -> Result<JsonAgentSession, ChatRouteError> {
+        resolve_json_agent(
+            id,
+            self.daemon_port,
+            &self.store,
+            &self.json_registry,
+            self.broadcaster.clone(),
+        )
+        .await
+        .map(|resolved| resolved.agent)
+        .map_err(ChatRouteError::from_enqueue)
     }
 
     /// The session a chat send targets: exists, not a global draft, not archived.
@@ -6467,6 +6499,7 @@ impl SessionRoutes {
         id: &str,
         body: ChatBody,
         pre_ctx: SessionContext,
+        by_user: bool,
     ) -> Result<EnqueueChatResult, ChatRouteError> {
         let Some(pre_session) = pre_ctx.session() else {
             return Err(ChatRouteError::NotFound(format!(
@@ -6517,6 +6550,12 @@ impl SessionRoutes {
             comments = Some(sent);
             guard = Some(cancel);
         }
+        let agent = self.chat_agent(id).await?;
+        // Held until the turn is queued: a Revert runs before or after it.
+        let _send = agent.begin_send().await;
+        if by_user {
+            self.finish_unfinished_before_send(&agent, id).await?;
+        }
         let result = enqueue_chat_turn(
             EnqueueChatTurnOpts {
                 silent: false,
@@ -6538,6 +6577,9 @@ impl SessionRoutes {
         let result = result.map_err(ChatRouteError::from_enqueue)?;
         if let Some(guard) = guard {
             guard.disarm(); // the queued turn owns the send
+        }
+        if by_user {
+            self.expire_undo(&agent, id).await;
         }
 
         // Mark the session working while the turn runs (JSON lifecycle, D11).
@@ -6831,6 +6873,9 @@ impl SessionRoutes {
         let ctx = find_session_context(&self.store, id)
             .await
             .ok_or_else(|| PatchSessionModeError::NotFound(format!("Session '{id}' not found")))?;
+        if self.undo_available(id).await {
+            return Err(PatchSessionModeError::UndoAvailable);
+        }
         let (project, worktree, session) = match ctx {
             SessionContext::Worktree {
                 project,
@@ -7177,6 +7222,9 @@ impl SessionRoutes {
         }
 
         let current = session_channel(session.channel, Some(session.use_tmux));
+        if current != target && self.undo_available(id).await {
+            return Err(ChannelError::UndoAvailable);
+        }
         if current == target {
             return Ok(PatchChannelResult {
                 ok: true,
@@ -7677,6 +7725,8 @@ impl SessionRoutes {
                         scheduled_sends: None,
                         scheduled_turn_ids: None,
                         scheduled_failed: None,
+                        revert: None,
+                        chat_memory: None,
                     }
                 }
             }
@@ -7709,6 +7759,8 @@ impl SessionRoutes {
                 scheduled_sends: None,
                 scheduled_turn_ids: None,
                 scheduled_failed: None,
+                revert: None,
+                chat_memory: None,
             }
         };
 
@@ -9165,7 +9217,7 @@ fn draft_session_record(
     }
 }
 
-fn transcript_ref_for_direct(
+pub(crate) fn transcript_ref_for_direct(
     project_id: String,
     session_id: &str,
     is_json: bool,
@@ -9180,7 +9232,7 @@ fn transcript_ref_for_direct(
     })
 }
 
-fn transcript_ref_for_worktree(
+pub(crate) fn transcript_ref_for_worktree(
     project_id: String,
     worktree_id: &str,
     session_id: &str,
@@ -9568,6 +9620,8 @@ impl HandoffFailure {
 /// Error for `POST /sessions/:id/reset`.
 #[derive(Debug)]
 pub enum PatchSessionModeError {
+    /// 409 `undo_available` — a revert can still be undone.
+    UndoAvailable,
     NotFound(String),
     BadRequest(String),
     Internal(String),
@@ -9575,6 +9629,8 @@ pub enum PatchSessionModeError {
 
 #[derive(Debug)]
 pub enum ResetError {
+    /// 409 `undo_available` — a revert can still be undone.
+    UndoAvailable,
     /// 403 — an Ask agent tried to relaunch a target into Auto-approve.
     PermissionAgentCaller(String),
     NotFound(String),
@@ -9755,6 +9811,8 @@ pub enum ChatRouteError {
 /// Error for `PATCH /sessions/:id/channel`.
 #[derive(Debug)]
 pub enum ChannelError {
+    /// 409 `undo_available` — a revert can still be undone.
+    UndoAvailable,
     /// 404 — session not found.
     NotFound(String),
     /// 400 — non-agent session.

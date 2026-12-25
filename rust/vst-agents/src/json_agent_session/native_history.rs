@@ -177,6 +177,8 @@ impl JsonAgentSession {
         )?;
         // Rebuild meta so status bar reflects backfilled context.
         self.rebuild_meta_from_transcript();
+        // Imported turns have no checkpoint: they move what can be reverted.
+        self.refresh_revert_meta().await;
         self.emit_meta();
         Some(outcome)
     }

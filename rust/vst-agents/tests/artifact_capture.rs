@@ -110,14 +110,17 @@ impl AgentPlugin for FakeAgentPlugin {
         };
         let params = vst_agents::acp_run_turn::RunTurnAcpParams {
             provider: NormalizedEventProvider::Claude,
-            build_spec: Box::new(move |_| spec.clone()),
-            enrich: None,
+            launch: vst_agents::AcpLaunch {
+                spec: spec.clone(),
+                enrich: None,
+            },
             first_turn_session_init: None,
             build_prompt_blocks: Box::new(|_c, input, _sys| {
                 vec![agent_client_protocol::schema::v1::ContentBlock::Text(
                     agent_client_protocol::schema::v1::TextContent::new(input.message.clone()),
                 )]
             }),
+            prompt_meta: None,
             emit_refusal_error: false,
             stuck_turn_idle_ms: None,
             stuck_turn_cancel_grace_ms: None,
@@ -189,7 +192,7 @@ impl Harness {
     }
 
     async fn run_turn(&self) {
-        self.session.enqueue("go".into(), vec![], None, None);
+        self.session.enqueue("go".into(), vec![], None);
         wait_idle(&self.session).await;
     }
 }

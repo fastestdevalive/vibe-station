@@ -27,10 +27,9 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use vst_types::{NormalizedEvent, NormalizedEventKind, NormalizedEventProvider};
 
-use crate::acp_connection::AcpLaunchSpec;
 use crate::acp_transport::AcpTransport;
-use crate::normalize::{normalize_session_update, AcpEnrichHook};
-use crate::plugin::{base_event, TurnContext, TurnInput};
+use crate::normalize::normalize_session_update;
+use crate::plugin::{base_event, AcpLaunch, TurnContext, TurnInput};
 
 /// Produce the optional first-turn `session_init` event (given the ACP session
 /// id). `None` = Option B (cursor/codex); `Some` = Option A (claude/opencode).
@@ -52,12 +51,8 @@ pub const DEFAULT_STUCK_TURN_CANCEL_GRACE_MS: u64 = 45 * 1000;
 pub struct RunTurnAcpParams {
     /// The `provider` stamped on every normalized event this turn yields.
     pub provider: NormalizedEventProvider,
-    /// Build this CLI's ACP launch spec (argv/env — mirrors `get_launch_command`
-    /// argv logic).
-    pub build_spec: Box<dyn Fn(&TurnContext) -> AcpLaunchSpec + Send + Sync>,
-    /// Per-CLI enrichment hook (identity for all four today; kept as a seam
-    /// per the plan, not a no-op removed for tidiness).
-    pub enrich: Option<Arc<AcpEnrichHook>>,
+    /// This CLI's launch (`AgentPlugin::acp_launch`).
+    pub launch: AcpLaunch,
     /// Produce the optional first-turn `session_init` event (given the ACP
     /// session id). `None` = Option B (cursor/codex — do NOT surface the ACP id
     /// as `agentChatId`); `Some` = Option A (claude/opencode).
@@ -69,6 +64,8 @@ pub struct RunTurnAcpParams {
     /// for cursor, none for opencode). The user message MUST remain
     /// prompt[0].
     pub build_prompt_blocks: BuildPromptBlocks,
+    /// `_meta` for this turn's `session/prompt` request (grok: the prompt id).
+    pub prompt_meta: Option<serde_json::Value>,
     /// Whether a `StopReason::Refusal` yields a terminal `error` event
     /// (claude only today).
     pub emit_refusal_error: bool,
@@ -95,14 +92,14 @@ pub async fn run_turn_acp(
     cancel: CancellationToken,
     params: RunTurnAcpParams,
 ) {
-    let conn =
-        match (ctx.get_acp_connection)((params.build_spec)(&ctx), params.enrich.clone()).await {
-            Ok(c) => c,
-            Err(e) => {
-                let _ = tx.send(error_event(&ctx, &params.provider, format!("{e}")));
-                return;
-            }
-        };
+    let AcpLaunch { spec, enrich } = params.launch;
+    let conn = match (ctx.get_acp_connection)(spec, enrich.clone()).await {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = tx.send(error_event(&ctx, &params.provider, format!("{e}")));
+            return;
+        }
+    };
 
     let Some(acp_session_id) = conn.current_session_id() else {
         let _ = tx.send(error_event(
@@ -131,7 +128,7 @@ pub async fn run_turn_acp(
     }
 
     let prompt_blocks = (params.build_prompt_blocks)(&ctx, &input, system.as_deref());
-    let turn = conn.send_prompt(&acp_session_id, prompt_blocks);
+    let turn = conn.send_prompt_with_meta(&acp_session_id, prompt_blocks, params.prompt_meta);
     if let Some(cb) = &ctx.on_prompt_dispatched {
         cb();
     }
@@ -222,7 +219,7 @@ pub async fn run_turn_acp(
                             &update,
                             &acp_session_id,
                             params.provider,
-                            params.enrich.as_deref(),
+                            enrich.as_deref(),
                         ) {
                             let _ = tx.send(ev);
                         }

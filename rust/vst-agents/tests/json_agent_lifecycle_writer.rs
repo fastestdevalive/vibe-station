@@ -353,7 +353,7 @@ async fn kick_drain_mid_background_invalidates_timer() {
     io().await;
     h.states();
 
-    h.session.enqueue("hello".into(), vec![], None, None);
+    h.session.enqueue("hello".into(), vec![], None);
     io().await;
     h.session.write_working_for_human_turn().await;
     assert_eq!(h.states(), vec![st(LifecycleState::Working, None)]);
@@ -410,7 +410,7 @@ async fn burst_gap_is_90s() {
 #[tokio::test(start_paused = true)]
 async fn oob_during_drain_tail_keeps_background_working() {
     let mut h = harness(LifecycleState::WaitingForHuman).await;
-    h.session.enqueue("hi".into(), vec![], None, None);
+    h.session.enqueue("hi".into(), vec![], None);
     io().await;
     h.session.write_working_for_human_turn().await;
     h.states();
@@ -481,7 +481,7 @@ async fn release_beats_background_writes() {
 async fn late_human_working_is_skipped_after_turn_finished() {
     let mut h = harness(LifecycleState::WaitingForHuman).await;
     h.gate.notify_one(); // turn completes immediately
-    h.session.enqueue("fast".into(), vec![], None, None);
+    h.session.enqueue("fast".into(), vec![], None);
     real_wait_idle(&h.session).await;
     h.states();
     h.session.write_working_for_human_turn().await;
@@ -564,7 +564,7 @@ async fn boot_sweep_settles_stale_background_working() {
 async fn straggler_after_turn_end_settles_after_quiet_gap() {
     let mut h = harness(LifecycleState::WaitingForHuman).await;
     h.gate.notify_one();
-    h.session.enqueue("t".into(), vec![], None, None);
+    h.session.enqueue("t".into(), vec![], None);
     h.session.write_working_for_human_turn().await;
     io().await;
     h.states();
@@ -739,7 +739,7 @@ async fn rewrite_row(h: &Harness, ts: &str) {
 async fn demote_stale_refuses_a_running_turn() {
     tokio::time::pause();
     let mut h = harness(LifecycleState::WaitingForHuman).await;
-    h.session.enqueue("go".into(), vec![], None, None);
+    h.session.enqueue("go".into(), vec![], None);
     h.session.write_working_for_human_turn().await;
     io().await;
     h.states();
@@ -782,7 +782,6 @@ async fn demote_stale_refuses_a_held_turn() {
             enqueue_order: 0,
             raw_message: "review".into(),
             attachments: vec![],
-            fork_from_chat_id: None,
             silent: false,
             mentions: vec![],
             comments: None,
@@ -806,7 +805,7 @@ async fn new_turn_after_stale_demotion_works() {
     assert!(h.session.demote_stale(STALE_TS).await);
     h.states();
 
-    h.session.enqueue("hello".into(), vec![], None, None);
+    h.session.enqueue("hello".into(), vec![], None);
     h.session.write_working_for_human_turn().await;
     io().await;
     assert_eq!(h.stored().await, (LifecycleState::Working, None));

@@ -137,6 +137,20 @@ fn rust_open_of_node_db_is_a_schema_noop() {
         "commentsSnapshot TEXT, origin TEXT)",
         "commentsSnapshot TEXT, origin TEXT, withComments INTEGER NOT NULL DEFAULT 0)",
     );
+    // ...and the file checkpoint tables.
+    let expected = expected
+        .replace(
+            "CREATE INDEX idx_sessions_projectId",
+            "CREATE INDEX idx_session_reverts_sessionId ON session_reverts(sessionId);\nCREATE INDEX idx_sessions_projectId",
+        )
+        .replace(
+            "CREATE TABLE \"sessions\" (",
+            "CREATE TABLE session_reverts (\n      id        TEXT PRIMARY KEY,\n      sessionId TEXT NOT NULL,\n      state     TEXT NOT NULL\n                  CHECK (state IN ('applying','active','undoing','undone','expired')),\n      createdAt TEXT NOT NULL,\n      payload   TEXT NOT NULL\n    );\nCREATE TABLE \"sessions\" (",
+        )
+        .replace(
+            "CREATE TABLE user_ordered_lists (",
+            "CREATE TABLE turn_checkpoints (\n      sessionId TEXT NOT NULL,\n      turnId    TEXT NOT NULL,\n      repoKey   TEXT NOT NULL,\n      root      TEXT NOT NULL,\n      startedAt TEXT NOT NULL,\n      endedAt   TEXT,\n      off       TEXT,\n      changes   TEXT NOT NULL DEFAULT '[]',\n      PRIMARY KEY (sessionId, turnId)\n    );\nCREATE TABLE user_ordered_lists (",
+        );
     let conn = Connection::open(&copy).unwrap();
     // The migration runner's open pass must be a no-op for the Node schema
     // apart from those additive columns/table: no error, no other drift.

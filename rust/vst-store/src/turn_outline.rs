@@ -514,24 +514,53 @@ fn catch_up_locked(
     Ok(w.caught_up)
 }
 
-/// Mark live rows superseded: those at or after `from_seq`, plus those of the
-/// turns named in `turn_ids` (a JSON array). Returns how many rows changed.
-fn supersede_rows(
+/// Wipes the index after rows were hidden or brought back inside `txn`: the
+/// ordinals would have holes, so the next read rebuilds it from the live rows.
+/// The row change never depends on the outline: with the outline disabled this
+/// does nothing, and if the index statements fail the change still commits
+/// while the index is wiped and disabled for this open.
+pub(crate) fn invalidate(
     txn: &Transaction<'_>,
+    w: &mut OutlineWriter,
     sid: &str,
-    from_seq: Option<i64>,
-    turn_ids: Option<&str>,
-) -> rusqlite::Result<usize> {
-    txn.execute(
-        "UPDATE message SET superseded = 1
-         WHERE session_id = ?1 AND superseded = 0
-           AND (seq >= ?2 OR turn_id IN (SELECT value FROM json_each(?3)))",
-        params![sid, from_seq, turn_ids],
-    )
+) -> rusqlite::Result<()> {
+    if !w.enabled {
+        return Ok(());
+    }
+    txn.execute_batch(&format!("SAVEPOINT {LIVE_SAVEPOINT}"))?;
+    let wiped = (|| -> rusqlite::Result<()> {
+        txn.execute("DELETE FROM turn_outline WHERE session_id = ?1", [sid])?;
+        txn.execute(
+            "UPDATE turn_outline_state SET revision = revision + 1, through_seq = -1
+             WHERE session_id = ?1",
+            [sid],
+        )?;
+        Ok(())
+    })();
+    match wiped {
+        Ok(()) => txn.execute_batch(&format!("RELEASE {LIVE_SAVEPOINT}"))?,
+        Err(e) => {
+            txn.execute_batch(&format!(
+                "ROLLBACK TO {LIVE_SAVEPOINT}; RELEASE {LIVE_SAVEPOINT}"
+            ))?;
+            tracing::warn!(
+                session_id = sid,
+                "[outline] reset failed; outline disabled for this open: {e}"
+            );
+            // Best effort: a stale index must not survive into the next open.
+            let _ = txn.execute("DELETE FROM turn_outline WHERE session_id = ?1", [sid]);
+            let _ = txn.execute(
+                "UPDATE turn_outline_state SET version = -1 WHERE session_id = ?1",
+                [sid],
+            );
+            w.enabled = false;
+        }
+    }
+    w.reset();
+    Ok(())
 }
 
-/// Supersede an explicit set of turns during an import transaction. The old
-/// outline may have holes in its ordinals, so rebuild it lazily from live rows.
+/// Supersede an explicit set of turns during an import transaction.
 pub(crate) fn supersede_imported_turns(
     txn: &Transaction<'_>,
     w: &mut OutlineWriter,
@@ -541,73 +570,16 @@ pub(crate) fn supersede_imported_turns(
     if turn_ids.is_empty() {
         return Ok(());
     }
-    let ids = serde_json::json!(turn_ids).to_string();
-    if supersede_rows(txn, sid, None, Some(&ids))? > 0 && w.enabled {
-        txn.execute("DELETE FROM turn_outline WHERE session_id = ?1", [sid])?;
-        txn.execute(
-            "UPDATE turn_outline_state SET revision = revision + 1, through_seq = -1
-             WHERE session_id = ?1",
-            [sid],
-        )?;
-        w.reset();
+    let changed = txn.execute(
+        "UPDATE message SET superseded = 1
+         WHERE session_id = ?1 AND superseded = 0
+           AND turn_id IN (SELECT value FROM json_each(?2))",
+        params![sid, serde_json::json!(turn_ids).to_string()],
+    )?;
+    if changed > 0 {
+        invalidate(txn, w, sid)?;
     }
     Ok(())
-}
-
-/// Supersedes every row at or after `seq`. The message update never depends on the
-/// outline: with the outline disabled it runs alone, and if the index statements
-/// fail the supersede still commits while the index is wiped and disabled for this
-/// open. Otherwise the index rows of the turns the rows opened are dropped in the
-/// same transaction; the surviving last turn is recounted by the next catch-up,
-/// since `through_seq` is pulled back below `seq`.
-pub(crate) fn supersede_from(
-    conn: &mut Connection,
-    w: &mut OutlineWriter,
-    sid: &str,
-    seq: i64,
-) -> rusqlite::Result<()> {
-    let txn = conn.transaction()?;
-    supersede_rows(&txn, sid, Some(seq), None)?;
-    if w.enabled {
-        txn.execute_batch(&format!("SAVEPOINT {LIVE_SAVEPOINT}"))?;
-        let outline = (|| -> rusqlite::Result<()> {
-            txn.execute(
-                "DELETE FROM turn_outline WHERE session_id = ?1 AND seq >= ?2",
-                params![sid, seq],
-            )?;
-            txn.execute(
-                "UPDATE turn_outline_state
-                 SET revision = revision + 1, through_seq = MIN(through_seq, ?2 - 1)
-                 WHERE session_id = ?1",
-                params![sid, seq],
-            )?;
-            Ok(())
-        })();
-        match outline {
-            Ok(()) => txn.execute_batch(&format!("RELEASE {LIVE_SAVEPOINT}"))?,
-            Err(e) => {
-                txn.execute_batch(&format!(
-                    "ROLLBACK TO {LIVE_SAVEPOINT}; RELEASE {LIVE_SAVEPOINT}"
-                ))?;
-                tracing::warn!(
-                    session_id = sid,
-                    seq,
-                    "[outline] supersede failed; outline disabled for this open: {e}"
-                );
-                // Best effort: a stale index must not survive into the next open.
-                let _ = txn.execute(
-                    "DELETE FROM turn_outline WHERE session_id = ?1",
-                    params![sid],
-                );
-                let _ = txn.execute(
-                    "UPDATE turn_outline_state SET version = -1 WHERE session_id = ?1",
-                    params![sid],
-                );
-                w.enabled = false;
-            }
-        }
-    }
-    txn.commit()
 }
 
 impl TranscriptStore {

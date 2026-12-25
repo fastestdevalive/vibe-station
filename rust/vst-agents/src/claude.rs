@@ -6,6 +6,7 @@
 //! `supports_json_to_terminal_resume`.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -13,6 +14,7 @@ use agent_client_protocol::schema::v1::{ContentBlock, TextContent};
 use tokio::fs;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
+use vst_types::ChatIds;
 use vst_types::{
     rest::modes::AccountSwitchSupport, AccountHandover, AccountIdentity, AccountLinkMeta, Channel,
     HandoverArgs, LimitSignal, NormalizedEvent, NormalizedEventKind, NormalizedEventProvider,
@@ -22,14 +24,15 @@ use vst_types::{
 use crate::acp_connection::{AcpConnection, AcpLaunchSpec};
 use crate::acp_run_turn::{run_turn_acp, RunTurnAcpParams};
 use crate::acp_transport::AcpTransport;
+use crate::chat_fork::{ForkError, ForkRequest, ForkSupport};
 use crate::native_chat_id::{
     claude_presence, claude_projects_dir, claude_transcript_modified, first_resumable,
     resume_order, Presence,
 };
 use crate::plugin::{
-    base_event, AgentPlugin, AsyncResult, CaptureArgs, ComposePromptInput, ComposePromptResult,
-    LaunchConfig, ListModelsResult, PromptDelivery, ReadySignal, RestoreArgs, SkillInvocation,
-    StarterBundleEntry, TurnContext, TurnInput,
+    base_event, AcpLaunch, AgentPlugin, AsyncResult, CaptureArgs, ComposePromptInput,
+    ComposePromptResult, LaunchConfig, ListModelsResult, PromptDelivery, ReadySignal, RestoreArgs,
+    SkillInvocation, StarterBundleEntry, TurnContext, TurnInput,
 };
 
 /// Shell-quote a string (escapes embedded `'`) — see [`vst_proc::sq`]. A
@@ -278,6 +281,15 @@ fn chat_id_token_file(cwd: &str, session_id: &str) -> PathBuf {
         .join(".vibe-station")
         .join("agent-chat-ids")
         .join(session_id)
+}
+
+fn claude_launch(ctx: &TurnContext) -> AcpLaunch {
+    AcpLaunch {
+        spec: claude_acp_spec(ctx.cwd.clone()),
+        // Copies `_meta.claudeCode.parentToolUseId` onto nested tool events
+        // (task tray). Shared with the out-of-band sink via the connection.
+        enrich: Some(crate::claude_tasks::claude_enrich_hook()),
+    }
 }
 
 /// Claude Code plugin (stateless singleton).
@@ -663,10 +675,6 @@ impl AgentPlugin for ClaudePlugin {
         ]
     }
 
-    fn get_fork_command(&self) -> Option<Vec<String>> {
-        Some(vec!["--fork-session".to_string()])
-    }
-
     /// Resumes THIS session's own conversation: the stored chat id or the id
     /// its `SessionStart` hook recorded (it follows `/clear`), in the shared
     /// [`resume_order`] (stored first, unless the recorded transcript is
@@ -771,6 +779,26 @@ impl AgentPlugin for ClaudePlugin {
         crate::claude_tasks::claude_task_observations(ev)
     }
 
+    fn acp_launch(&self, ctx: &TurnContext) -> Option<AcpLaunch> {
+        Some(claude_launch(ctx))
+    }
+
+    fn fork_support(&self) -> ForkSupport {
+        ForkSupport::AtTurn
+    }
+
+    fn fork_chat(&self, req: ForkRequest) -> AsyncResult<Result<ChatIds, ForkError>> {
+        Box::pin(crate::chat_fork::acp_air::fork(req))
+    }
+
+    fn forget_recorded_chat_id(&self, scope_root: &Path, session_id: &str) {
+        // Missing is the normal case; nothing to do about another error.
+        let _ = std::fs::remove_file(chat_id_token_file(
+            &scope_root.to_string_lossy(),
+            session_id,
+        ));
+    }
+
     fn run_turn(
         &self,
         input: TurnInput,
@@ -780,10 +808,7 @@ impl AgentPlugin for ClaudePlugin {
         let (tx, rx) = mpsc::unbounded_channel();
         let params = RunTurnAcpParams {
             provider: NormalizedEventProvider::Claude,
-            build_spec: Box::new(|ctx| claude_acp_spec(ctx.cwd.clone())),
-            // Copies `_meta.claudeCode.parentToolUseId` onto nested tool events
-            // (task tray). Shared with the out-of-band sink via the connection.
-            enrich: Some(crate::claude_tasks::claude_enrich_hook()),
+            launch: claude_launch(&ctx),
             // Decision 6 Option A: the ACP session id IS claude's native resume
             // id — surface it as `agentChatId` via a synthetic `session_init`.
             first_turn_session_init: Some(Arc::new(|ctx, acp_id| {
@@ -812,6 +837,7 @@ impl AgentPlugin for ClaudePlugin {
                 }
                 blocks
             }),
+            prompt_meta: None,
             emit_refusal_error: true,
             stuck_turn_idle_ms: None,
             stuck_turn_cancel_grace_ms: None,

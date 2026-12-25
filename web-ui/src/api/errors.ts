@@ -103,3 +103,15 @@ export const errorCodeOf = (e: unknown): string | undefined => (e instanceof Api
 export function isAccountError(e: unknown, code: AccountErrorCode): boolean {
   return errorCodeOf(e) === code;
 }
+
+/** Revert or Undo found the files changed since the preview; `preview` is the fresh one. */
+export class PlanChangedError extends ApiError {
+  constructor(
+    message: string,
+    status: number,
+    public preview: unknown,
+  ) {
+    super(message, status, "plan_changed");
+    this.name = "PlanChangedError";
+  }
+}

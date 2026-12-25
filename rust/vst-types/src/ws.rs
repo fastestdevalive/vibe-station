@@ -428,10 +428,14 @@ pub enum ServerMessage {
         updated_at: String,
         client_id: Option<String>,
     },
-    #[serde(rename = "session:fork", rename_all = "camelCase")]
-    SessionFork {
+    /// Revert or Undo changed which rows a chat has — see
+    /// `ServerEvent::SessionHistoryChanged`.
+    #[serde(rename = "session:history_changed", rename_all = "camelCase")]
+    SessionHistoryChanged {
         session_id: String,
-        superseded_turn_ids: Vec<String>,
+        removed_turn_ids: Vec<String>,
+        /// Rows came back: load the chat again.
+        reload: bool,
     },
     #[serde(rename = "remote:connected", rename_all = "camelCase")]
     RemoteConnected { session: RemoteSession },

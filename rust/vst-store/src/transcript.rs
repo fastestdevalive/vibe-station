@@ -51,7 +51,7 @@ pub struct NativeSkipSpan {
 }
 
 /// The native cursor watermark persisted for a session.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct NativeWatermark {
     pub cli: String,
     pub cursor: String,
@@ -111,6 +111,7 @@ fn kind_str(kind: NormalizedEventKind) -> &'static str {
         NormalizedEventKind::SessionBreak => "session_break",
         NormalizedEventKind::TaskSignal => "task_signal",
         NormalizedEventKind::Plan => "plan",
+        NormalizedEventKind::Revert => "revert",
     }
 }
 
@@ -266,6 +267,26 @@ fn migrate_jsonl_into_db(
     })
 }
 
+/// Adds a column to `message` unless `cols` already names it.
+fn add_column(conn: &Connection, cols: &[String], name: &str, ddl: &str) -> rusqlite::Result<()> {
+    if cols.iter().any(|c| c == name) {
+        return Ok(());
+    }
+    match conn.execute_batch(&format!("ALTER TABLE message ADD COLUMN {name} {ddl}")) {
+        // Two `TranscriptStore::new` calls can race to open the same brand-new
+        // session's messages.db (a fresh session's `chat:open` racing its own
+        // turn 1): both see the column missing and the loser gets this error.
+        // The column then exists, which is what the migration wants; passing
+        // it on once aborted the whole daemon.
+        Err(rusqlite::Error::SqliteFailure(_, Some(ref msg)))
+            if msg.contains("duplicate column name") =>
+        {
+            Ok(())
+        }
+        other => other,
+    }
+}
+
 /// The synchronous, per-session SQLite transcript store.
 pub struct TranscriptStore {
     pub(crate) conn: Connection,
@@ -296,7 +317,7 @@ const INSERT_MESSAGE_SQL: &str =
 // The message row must never be lost because an index failed: an FTS error is logged,
 // flags the index stale (rebuilt before the next search) and the transaction still commits. The
 // outline apply is savepointed for the same reason.
-fn insert_message(
+pub(crate) fn insert_message(
     txn: &rusqlite::Transaction,
     search: &mut crate::transcript_search::SearchWriter,
     outline: &mut crate::turn_outline::OutlineWriter,
@@ -370,7 +391,15 @@ impl TranscriptStore {
         ",
         )?;
 
-        // Idempotent `superseded` column migration.
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS chat_origin (
+               session_id TEXT PRIMARY KEY,
+               must_load INTEGER NOT NULL,
+               history_path TEXT
+             );",
+        )?;
+
+        // Idempotent `superseded` / `revert_id` column migrations.
         let cols: Vec<String> = {
             let mut stmt = conn.prepare("PRAGMA table_info(message)")?;
             let result = stmt
@@ -378,28 +407,8 @@ impl TranscriptStore {
                 .collect::<Result<Vec<_>, _>>()?;
             result
         };
-        if !cols.iter().any(|c| c == "superseded") {
-            match conn.execute_batch(
-                "ALTER TABLE message ADD COLUMN superseded INTEGER NOT NULL DEFAULT 0",
-            ) {
-                Ok(()) => {}
-                // Two `TranscriptStore::new` calls can race to open the same
-                // brand-new session's messages.db concurrently (e.g. a
-                // freshly-created direct-agent session's `chat:open` racing
-                // its own auto-enqueued turn-1) — both see the column
-                // missing via the PRAGMA check above, both attempt the
-                // ALTER, and the loser hits this exact SQLite error. That is
-                // benign: the column now exists (the winner just added it),
-                // which is exactly the postcondition this migration wants.
-                // Live-reproduced: this used to propagate all the way to
-                // `open_transcript_store`'s `.expect()` and abort the whole
-                // daemon process on ONE session's race, taking down every
-                // other user's session with it.
-                Err(rusqlite::Error::SqliteFailure(_, Some(ref msg)))
-                    if msg.contains("duplicate column name") => {}
-                Err(e) => return Err(e),
-            }
-        }
+        add_column(&conn, &cols, "superseded", "INTEGER NOT NULL DEFAULT 0")?;
+        add_column(&conn, &cols, "revert_id", "TEXT")?;
 
         if let Some(jsonl) = jsonl_path.filter(|_| first_open) {
             migrate_jsonl_into_db(&mut conn, session_id, jsonl)?;
@@ -660,6 +669,23 @@ impl TranscriptStore {
             .collect()
     }
 
+    /// The live `user` rows, newest first.
+    pub fn read_user_rows(&self) -> Vec<NormalizedEvent> {
+        let rows: Vec<(i64, String)> = (|| -> rusqlite::Result<Vec<(i64, String)>> {
+            let mut stmt = self.conn.prepare(
+                "SELECT seq, payload FROM message WHERE session_id = ?1 AND superseded = 0 AND kind = 'user' ORDER BY seq DESC",
+            )?;
+            let result = stmt
+                .query_map([&self.session_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(result)
+        })()
+        .unwrap_or_default();
+        rows.iter()
+            .filter_map(|(seq, p)| self.parse_row(*seq, p))
+            .collect()
+    }
+
     /// The newest `limit` live rows, oldest first (bounded reverse scan; used
     /// to rebuild derived state such as the task tray after a restart).
     pub fn read_last(&self, limit: usize) -> Vec<NormalizedEvent> {
@@ -737,25 +763,21 @@ impl TranscriptStore {
 
     /// Number of live rows after the last `session_break` row, or the whole
     /// count when there is no break row. Used to decide whether carried rows
-    /// (which precede a break) have already run a first turn.
+    /// (which precede a break) have already run a first turn. A Revert's card
+    /// row is not history.
     pub fn count_since_last_break(&self) -> i64 {
-        let res: rusqlite::Result<i64> = (|| {
-            // Last seq of a live session_break row, if any.
-            let last_break: Option<i64> = self.conn.query_row(
-                "SELECT MAX(seq) FROM message WHERE session_id = ?1 AND kind = 'session_break' AND superseded = 0",
+        self.conn
+            .query_row(
+                "SELECT COUNT(*) FROM message
+                 WHERE session_id = ?1 AND superseded = 0 AND kind IS NOT 'revert'
+                   AND seq > COALESCE(
+                     (SELECT MAX(seq) FROM message
+                      WHERE session_id = ?1 AND kind = 'session_break' AND superseded = 0),
+                     -1)",
                 [&self.session_id],
                 |r| r.get(0),
-            )?;
-            match last_break {
-                Some(b) => self.conn.query_row(
-                    "SELECT COUNT(*) FROM message WHERE session_id = ?1 AND superseded = 0 AND seq > ?2",
-                    params![self.session_id, b],
-                    |r| r.get(0),
-                ),
-                None => Ok(self.count()),
-            }
-        })();
-        res.unwrap_or(0)
+            )
+            .unwrap_or(0)
     }
 
     /// The `carry_over` of the last live `session_break` row, or `None` when
@@ -777,31 +799,6 @@ impl TranscriptStore {
             .ok();
         let event: NormalizedEvent = serde_json::from_str(&payload?).ok()?;
         event.carry_over
-    }
-
-    /// Mark every row at/after `seq` superseded; return the distinct `turnId`s
-    /// flagged (for the fork broadcast).
-    pub fn mark_superseded_from(&mut self, seq: i64) -> Vec<String> {
-        let turns: Vec<String> = (|| -> rusqlite::Result<Vec<String>> {
-            let mut stmt = self.conn.prepare(
-                "SELECT DISTINCT turn_id AS t FROM message WHERE session_id = ?1 AND seq >= ?2 AND turn_id IS NOT NULL AND superseded = 0",
-            )?;
-            let result = stmt
-                .query_map(params![self.session_id, seq], |r| r.get(0))?
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(result)
-        })()
-        .unwrap_or_default();
-        if let Err(e) = crate::turn_outline::supersede_from(
-            &mut self.conn,
-            &mut self.outline,
-            &self.session_id,
-            seq,
-        ) {
-            tracing::warn!(session_id = %self.session_id, seq, "[transcript] supersede failed: {e}");
-        }
-        self.outline.reset();
-        turns
     }
 
     /// First (live) `logSeq` of a turn, if any.

@@ -13,6 +13,7 @@ import { useWorkspaceStore } from "@/hooks/useStore";
 import { ApiError } from "@/api/errors";
 import { randomId } from "@/lib/uuid";
 import * as chatSnapshotCache from "./chatSnapshotCache";
+import { evictOnHistoryChange } from "./evictOnHistoryChange";
 import { countUserTurns } from "@/lib/chatTurns";
 import { chooseCutIndex } from "@/lib/transcriptCut";
 import { alignForwardPage, firstLogSeq } from "./chatForwardPage";
@@ -120,9 +121,6 @@ export interface UseChatResult {
   /** "Send now" — preempt: jump a queued turn to the front AND interrupt the
    *  active turn so it runs next (the interrupted turn is dropped). */
   sendNow: (turnId: string) => Promise<void>;
-  /** Edit an already-answered turn → fork: truncate after it and re-run the
-   *  edited message from that point (claude only, R3.1). */
-  forkTurn: (turnId: string, message: string, attachmentIds?: string[]) => Promise<void>;
   /** Enable/disable live-event trimming. Call with the scroller's `atBottom`
    *  so history is not trimmed out from under a user who scrolled up. */
   setCanTrim: (v: boolean) => void;
@@ -506,7 +504,9 @@ export function useChat(
           e.oldestSeq > restoredLatestSeqRef.current;
 
         const prevOldestSeq = oldestSeqRef.current;
-        if (gapDetected || wasDetached) {
+        const replace = gapDetected || wasDetached || replaceOnReplay;
+        replaceOnReplay = false;
+        if (replace) {
           // The window is replaced: an in-flight loadEarlier must not merge into it.
           windowLoadSeqRef.current++;
           loadedAllRef.current = false;
@@ -541,7 +541,7 @@ export function useChat(
             }
           }
         }
-        if (gapDetected || wasDetached || prevOldestSeq === null || (e.oldestSeq != null && e.oldestSeq <= prevOldestSeq)) {
+        if (replace || prevOldestSeq === null || (e.oldestSeq != null && e.oldestSeq <= prevOldestSeq)) {
           setTurnsBefore(e.turnsBefore !== undefined ? e.turnsBefore : null);
         }
         restoredLatestSeqRef.current = null;
@@ -687,15 +687,9 @@ export function useChat(
       }
     });
 
-    // A fork truncated some turns (R3.6): drop the superseded bubbles + any
-    // local pending/editing bookkeeping for them so this tab re-syncs to the
-    // new head.  The new fork user event arrives separately via session:message.
-    // Evict BEFORE the `dropped.size === 0` early-return so a fork that only
-    // clears history (no supersededTurnIds) still invalidates the snapshot.
-    const offFork = chatRepo.on("session:fork", (e) => {
-      if (e.type !== "session:fork" || e.sessionId !== sessionId) return;
-      chatSnapshotCache.evict(sessionId);
-      const dropped = new Set(e.supersededTurnIds);
+    // Set by a `reload` history change: the next tail replay replaces the window.
+    let replaceOnReplay = false;
+    const dropTurns = (dropped: ReadonlySet<string>) => {
       if (dropped.size === 0) return;
       for (const t of dropped) userTurnIdsRef.current.delete(t);
       // `turnsBefore` counts a turn cut by the window's start. If the fork drops it, uncount it.
@@ -716,6 +710,20 @@ export function useChat(
         for (const t of dropped) next = dropKey(next, t);
         return next;
       });
+    };
+
+    // Revert or Undo changed which rows the chat has: drop the removed turns and,
+    // when rows came back, load the newest window again.
+    const offHistory = chatRepo.on("session:history_changed", (e) => {
+      if (e.type !== "session:history_changed" || e.sessionId !== sessionId) return;
+      chatSnapshotCache.evict(sessionId);
+      dropTurns(new Set(e.removedTurnIds));
+      if (!e.reload) return;
+      replaceOnReplay = true;
+      isDeltaLoadingRef.current = true; // don't cache the half-loaded window on unmount
+      // The undone revert's card is newer than the restored rows: don't keep it as a live row.
+      setEvents((prev) => prev.filter((ev) => ev.kind !== "revert"));
+      void chatRepo.reopenChat(sessionId);
     });
 
     // auth:expired → wipe the whole cache so stale snapshots from the previous
@@ -764,6 +772,7 @@ export function useChat(
 
     // ── Open the chat (AFTER listeners are registered) ───────────────────────
     ensureTaskSubscription(api);
+    evictOnHistoryChange(api);
     void chatRepo.openChat(sessionId, openChatSinceSeq);
 
     // ── Cleanup ──────────────────────────────────────────────────────────────
@@ -777,7 +786,7 @@ export function useChat(
       offMeta();
       offScheduled();
       offError();
-      offFork();
+      offHistory();
       offAuthExpired();
       offWsOpen();
 
@@ -1023,15 +1032,6 @@ export function useChat(
     [chatRepo, sessionId, failQueueAction],
   );
 
-  const forkTurn = useCallback(
-    async (turnId: string, message: string, attachmentIds?: string[]) => {
-      if (!sessionId) return;
-      // forkChat has no mentions sidecar; convert draft tokens to plain text.
-      await chatRepo.forkChat(sessionId, turnId, toWire(message).text, attachmentIds);
-    },
-    [chatRepo, sessionId],
-  );
-
   /** Prepend the previous keyset page (R2.2). Guarded against concurrent runs
    *  and the top-of-history (`hasMore` false / no cursor). */
   const loadEarlier = useCallback(async (limit?: number) => {
@@ -1240,7 +1240,6 @@ export function useChat(
     saveEdit,
     discardEdit,
     sendNow,
-    forkTurn,
     setCanTrim,
     turnsBefore,
     detached,

@@ -45,6 +45,20 @@ pub fn wrap_unset(argv: Vec<String>, unset: &[&str]) -> Vec<String> {
     wrapped
 }
 
+/// Where the program's own args start in a launch that may be wrapped by
+/// [`wrap_unset`]: after `-u NAME ...` and the program name, else at 0.
+#[must_use]
+pub(crate) fn program_index(command: &str, args: &[String]) -> usize {
+    if command != ENV_BIN {
+        return 0;
+    }
+    let mut i = 0;
+    while args.get(i).is_some_and(|a| a == "-u") {
+        i += 2;
+    }
+    (i + 1).min(args.len())
+}
+
 /// A launch as a person reads it: the program and its args, without the
 /// `/usr/bin/env -u NAME ...` unset wrapper [`wrap_unset`] adds, trimmed (no
 /// trailing space for an arg-less program).

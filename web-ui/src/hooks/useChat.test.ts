@@ -1823,19 +1823,19 @@ describe("useChat cut inside a turn", () => {
   it.each([
     ["not loaded", "text" as const, 1],
     ["loaded", "user" as const, 2],
-  ])("a fork dropping the leading turn whose user row is %s adjusts turnsBefore", async (_name, kind, expected) => {
+  ])("a revert dropping the leading turn whose user row is %s adjusts turnsBefore", async (_name, kind, expected) => {
     const api = makeApi();
     const { result } = renderHook(() => useChat(api as unknown as ApiInstance, "s1", true));
     const events = [ev("e10", { kind, turnId: "t2", logSeq: 10 })];
     act(() => {
       api.emit({ type: "chat:replay", sessionId: "s1", events, oldestSeq: 10, hasMore: true, turnsBefore: 2 });
     });
-    const fork = () => api.emit({ type: "session:fork", sessionId: "s1", supersededTurnIds: ["t2"] });
-    act(() => fork());
+    const revert = () => api.emit({ type: "session:history_changed", sessionId: "s1", removedTurnIds: ["t2"], reload: false });
+    act(() => revert());
     expect(result.current.turnsBefore).toBe(expected);
   });
 
-  it("a fork while detached also adjusts the stashed turnsBefore", async () => {
+  it("a revert while detached also adjusts the stashed turnsBefore", async () => {
     const api = makeApi();
     const { result } = renderHook(() => useChat(api as unknown as ApiInstance, "s1", true));
     act(() => {
@@ -1845,9 +1845,32 @@ describe("useChat cut inside a turn", () => {
     await act(async () => {
       await result.current.viewAround(1);
     });
-    act(() => api.emit({ type: "session:fork", sessionId: "s1", supersededTurnIds: ["t2"] }));
+    act(() => api.emit({ type: "session:history_changed", sessionId: "s1", removedTurnIds: ["t2"], reload: false }));
     act(() => result.current.returnToLatest());
     expect(result.current.turnsBefore).toBe(1);
+  });
+
+  it("history_changed drops the removed turns; reload replaces the window with one new tail replay", () => {
+    const api = makeApi();
+    const { result } = renderHook(() => useChat(api as unknown as ApiInstance, "s1", true));
+    const first = ev("e1", { kind: "user", turnId: "t1", logSeq: 1 });
+    const second = ev("e2", { kind: "user", turnId: "t2", logSeq: 2 });
+    const card = ev("e3", { kind: "revert", logSeq: 3 });
+    const changed = (removedTurnIds: string[], reload: boolean) =>
+      api.emit({ type: "session:history_changed", sessionId: "s1", removedTurnIds, reload });
+    const replay = (events: NormalizedEvent[]) =>
+      api.emit({ type: "chat:replay", sessionId: "s1", events, oldestSeq: 1, hasMore: false });
+
+    act(() => replay([first, second]));
+    act(() => changed(["t2"], false));
+    act(() => api.emit({ type: "session:message", sessionId: "s1", event: card }));
+    expect(result.current.events.map((e) => e.id)).toEqual(["e1", "e3"]);
+    expect(api.reopenChat).not.toHaveBeenCalled();
+
+    act(() => changed([], true));
+    expect(api.reopenChat).toHaveBeenCalledTimes(1);
+    act(() => replay([first, second]));
+    expect(result.current.events.map((e) => e.id)).toEqual(["e1", "e2"]);
   });
 
   /** Rows `from`..`to` of one long turn whose `user` row is seq 1. */

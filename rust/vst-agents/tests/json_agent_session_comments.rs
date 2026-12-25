@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
-use vst_agents::json_agent_session::queue::{EnqueueSpec, ForkResult};
+use vst_agents::json_agent_session::queue::EnqueueSpec;
 use vst_agents::json_agent_session::{JsonAgentSession, JsonAgentSessionOptions};
 use vst_agents::plugin::{
     AgentPlugin, ComposePromptInput, ComposePromptResult, LaunchConfig, ListModelsResult,
@@ -171,7 +171,7 @@ async fn wait_idle(session: &JsonAgentSession) {
 
 /// Park one running (never-ending) turn so later enqueues stay queued.
 async fn park_active(h: &Harness) {
-    h.session.enqueue("active".into(), vec![], None, None);
+    h.session.enqueue("active".into(), vec![], None);
     for _ in 0..200 {
         if h.session.get_meta().active_turn_id.is_some() {
             return;
@@ -456,7 +456,7 @@ async fn enqueue_on_a_released_session_cancels_instead_of_queueing_a_dead_turn()
 #[tokio::test]
 async fn turns_without_comments_never_touch_the_owner() {
     let h = harness(false);
-    h.session.enqueue("plain".into(), vec![], None, None);
+    h.session.enqueue("plain".into(), vec![], None);
     wait_idle(&h.session).await;
     assert!(h.sends.finished().is_empty() && h.sends.cancelled().is_empty());
     assert!(user_rows(&h)[0].comments.is_none());
@@ -517,51 +517,6 @@ async fn restore_comments_gives_a_taken_review_back_to_its_turn() {
     );
     assert!(!h2.session.restore_comments("gone", rc));
     h2.session.abort_and_drain();
-}
-
-/// 2.T15 — a fork is a NEW turn: it carries the review it is given (and none
-/// otherwise) and is queued FIFO (a fork never steers).
-#[tokio::test]
-async fn fork_turn_carries_only_an_explicit_review() {
-    let h = harness(false);
-    let first = h.session.enqueue("first".into(), vec![], None, None);
-    wait_idle(&h.session).await;
-
-    let ForkResult::Ok { turn_id, .. } = h.session.fork_turn_with_comments(
-        &first.turn_id,
-        "forked".into(),
-        vec![],
-        Some(one("h-fork")),
-    ) else {
-        panic!("fork should succeed");
-    };
-    wait_idle(&h.session).await;
-    let row = user_rows(&h)
-        .into_iter()
-        .find(|e| e.turn_id.as_deref() == Some(turn_id.as_str()))
-        .unwrap();
-    assert_eq!(row.comments.as_ref().map(|c| c.items.len()), Some(1));
-    assert_eq!(h.sends.finished(), vec!["h-fork".to_string()]);
-
-    let first_again = user_rows(&h)
-        .into_iter()
-        .rev()
-        .find(|e| e.text.as_deref() == Some("forked"))
-        .unwrap()
-        .turn_id
-        .unwrap();
-    let ForkResult::Ok { turn_id: plain, .. } =
-        h.session
-            .fork_turn(&first_again, "plain fork".into(), vec![])
-    else {
-        panic!("fork should succeed");
-    };
-    wait_idle(&h.session).await;
-    let row = user_rows(&h)
-        .into_iter()
-        .find(|e| e.turn_id.as_deref() == Some(plain.as_str()))
-        .unwrap();
-    assert!(row.comments.is_none(), "a plain fork carries no comments");
 }
 
 /// A Stop that lands while the send is being finished must still stop the turn

@@ -31,13 +31,14 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use vst_types::{
     rest::modes::AccountSwitchSupport, AccountHandover, AccountIdentity, AccountLinkMeta,
-    AskSupport, Channel, HandoverArgs, HomeId, LimitSignal, LimitsResult, NormalizedEvent,
+    AskSupport, Channel, ChatIds, HandoverArgs, HomeId, LimitSignal, LimitsResult, NormalizedEvent,
     PaneSnapshot, PermissionLevel, ResolvedAccount, SessionHome, SessionRecord, SharedEntries,
     TerminalDeliveryCaps, TerminalReadiness, ToolKind, WorktreeRecord,
 };
 
 use crate::acp_connection::{AcpConnection, AcpLaunchSpec};
 use crate::acp_transport::AcpTransportError;
+use crate::chat_fork::{ForkError, ForkRequest, ForkSupport};
 use crate::file_effects::default_acp_effects;
 use crate::native_history_importer::NativeHistoryImporter;
 use crate::normalize::AcpEnrichHook;
@@ -246,11 +247,10 @@ pub struct TurnContext {
     pub home: SessionHome,
     pub worktree: Option<WorktreeRecord>,
     pub session: SessionRecord,
+    /// The vibe-station turn this context was built for.
+    pub turn_id: String,
     /// Harness chat/session id, when captured (turn ≥ 2).
     pub chat_id: Option<String>,
-    /// Edit-a-sent-message fork: branch the harness's OWN session from this
-    /// chat id into a NEW session id. Takes precedence over `chat_id`.
-    pub fork_from_chat_id: Option<String>,
     /// Per-mode model override.
     pub model: Option<String>,
     /// Absolute path to the system-prompt file (applied on the first turn).
@@ -265,6 +265,14 @@ pub struct TurnContext {
     pub get_acp_connection: GetAcpConnection,
     /// Resolved permission level for this turn (Ask vs AutoApprove).
     pub permission: PermissionLevel,
+}
+
+/// What it takes to start a CLI's ACP agent for a session, for a turn or a fork.
+pub struct AcpLaunch {
+    /// argv/env before the session layer adds the vst env and the account.
+    pub spec: AcpLaunchSpec,
+    /// Per-CLI enrichment of streamed tool events.
+    pub enrich: Option<Arc<AcpEnrichHook>>,
 }
 
 /// How a running Rich Chat agent is moved between permission levels.
@@ -575,11 +583,6 @@ pub trait AgentPlugin: Send + Sync {
         }]
     }
 
-    /// Fork capability (claude only, `--fork-session`). Presence is the gate.
-    fn get_fork_command(&self) -> Option<Vec<String>> {
-        None
-    }
-
     /// Return argv for resuming a prior session, or null for fresh launch.
     ///
     /// CONTRACT: MUST return `None` for a session with no stored id and no
@@ -710,6 +713,35 @@ pub trait AgentPlugin: Send + Sync {
         drop(tx); // closed = not supported
         rx
     }
+
+    /// The launch of this CLI's ACP agent; `None` = the CLI has no ACP agent.
+    /// Turns and forks both start it from here, so a fork reads the same
+    /// account and config as the chat it copies.
+    fn acp_launch(&self, _ctx: &TurnContext) -> Option<AcpLaunch> {
+        None
+    }
+
+    /// Whether this CLI can copy a chat up to a past turn ([`Self::fork_chat`]).
+    fn fork_support(&self) -> ForkSupport {
+        ForkSupport::None
+    }
+
+    /// Copy a chat up to `req.point` into a new chat and return its ids. The
+    /// source chat is left as it is. The default has no fork, so the caller
+    /// takes the transcript route.
+    fn fork_chat(&self, _req: ForkRequest) -> AsyncResult<Result<ChatIds, ForkError>> {
+        Box::pin(async { Err(ForkError::PointNotFound) })
+    }
+
+    /// Drop the chat id a launch hook recorded for this session, so it cannot
+    /// win over the chat a fork or revert just stored. Default: nothing is
+    /// recorded.
+    fn forget_recorded_chat_id(&self, _scope_root: &Path, _session_id: &str) {}
+
+    /// A forked chat was given up (a failed Revert, or an Undo): make sure
+    /// nothing resumes it in place of the chat that was kept. Default: a chat
+    /// is only ever resumed by its stored id.
+    fn discard_chat(&self, _cwd: &Path, _session_id: &str, _chat: &ChatIds) {}
 
     /// Format (never resolve) a `<skill-invocations>` directive. Presence is
     /// the gate for offering skills. Default: return the message unchanged.

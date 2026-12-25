@@ -121,7 +121,7 @@ fn superseded_plan_rows_are_excluded() {
     s.append(&mut base(NormalizedEventKind::User, "u2", "t2"));
     s.append(&mut plan("p2", "t2", &["gone"]));
     let seq = s.first_seq_of_turn("t2").expect("turn t2 has rows");
-    s.mark_superseded_from(seq);
+    s.hide_from(seq, "r1").unwrap();
     let got = check_parity(&s).expect("older plan survives");
     assert_eq!(got.event_id, "p1");
 }

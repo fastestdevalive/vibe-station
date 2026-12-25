@@ -933,7 +933,7 @@ async fn a_reply_written_during_a_rich_chat_turn_carries_its_turn_id() {
             broadcaster: h.broadcaster.clone(),
         })
     });
-    agent.enqueue("go".into(), vec![], None, None);
+    agent.enqueue("go".into(), vec![], None);
     let turn = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             if let Some(turn) = agent.active_turn_id() {

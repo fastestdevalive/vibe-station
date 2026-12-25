@@ -420,13 +420,16 @@ pub fn parse_claude_native_history(
                                 let mut extra = Map::new();
                                 extra.insert("role".into(), serde_json::json!("assistant"));
                                 extra.insert("text".into(), Value::String(t.to_string()));
-                                events.push(mk_event(
+                                let mut ev = mk_event(
                                     session_id,
                                     &ts,
                                     &current_turn_id,
                                     NormalizedEventKind::Text,
                                     extra,
-                                ));
+                                );
+                                ev.native_message_id =
+                                    msg.get("id").and_then(|v| v.as_str()).map(String::from);
+                                events.push(ev);
                             }
                         }
                         Some("thinking") => {
