@@ -341,7 +341,7 @@ pub fn hmac_payload(payload_b64: &str, key: &str) -> String {
     hex_encode(tag.as_ref())
 }
 
-fn hex_encode(bytes: &[u8]) -> String {
+pub(crate) fn hex_encode(bytes: &[u8]) -> String {
     let mut s = String::with_capacity(bytes.len() * 2);
     for &b in bytes {
         use std::fmt::Write;

@@ -184,6 +184,8 @@ pub struct AppState {
     /// `run.rs` starts host detection.
     pub machine: MachineHandle,
     pub code_store: OneTimeCodeStore,
+    /// Short-lived permissions to stream one video (`media_routes.rs`).
+    pub media_tickets: vst_routes::media_tickets::MediaTickets,
     /// Artifacts owner (`vst-artifacts`); `run.rs` starts it and installs it as
     /// the Rich Chat capture sink.
     pub artifacts: vst_artifacts::ArtifactsHandle,
@@ -918,6 +920,7 @@ pub fn build_state(opts: BuildServerOptions) -> AppState {
         ws_hub,
         machine,
         code_store,
+        media_tickets: Default::default(),
         artifacts,
         wallpapers,
         review,
@@ -958,6 +961,11 @@ pub fn build_state(opts: BuildServerOptions) -> AppState {
 }
 
 impl AppState {
+    /// True when the daemon checks no token at all (`VST_NO_AUTH` sandbox).
+    pub(crate) fn auth_is_off(&self) -> bool {
+        self.no_auth || self.auth_state.is_none()
+    }
+
     /// Install the accounts registry on every owner that needs it (Decision 11):
     /// `SessionRoutes`/`WorktreeRoutes`/`ProjectRoutes` resolve accounts and
     /// `JsonAgentRegistry` hands the `AccountPort` to Rich Chat sessions.
@@ -1483,6 +1491,8 @@ pub fn router_from_state(state: AppState) -> Router {
         .route("/tailscale/qr", get(handle_tailscale_qr))
         // Artifacts (thin handlers in artifact_routes.rs)
         .merge(crate::artifact_routes::routes())
+        // Media tickets and ticket streaming (thin handlers in media_routes.rs)
+        .merge(crate::media_routes::routes())
         // Comment threads (thin handlers in comment_routes.rs)
         .merge(crate::comment_routes::routes())
         // Machine and device identity (thin handlers in identity_routes.rs)
@@ -1573,11 +1583,22 @@ fn csrf_blocked(method: &Method, headers: &HeaderMap) -> bool {
 /// `x-forwarded-*`) or from a non-loopback peer, so a copy of it that leaks off
 /// the machine is useless. A missing `ConnectInfo` (tests) counts as loopback.
 fn tauri_token_off_machine(scope: TokenScope, headers: &HeaderMap, peer: Option<IpAddr>) -> bool {
-    scope == TokenScope::Tauri
-        && (headers.contains_key("cf-connecting-ip")
-            || headers.contains_key("x-forwarded-for")
-            || headers.contains_key("x-forwarded-host")
-            || peer.is_some_and(|ip| !ip.is_loopback()))
+    scope == TokenScope::Tauri && came_from_off_machine(headers, peer)
+}
+
+/// Came through a tunnel/reverse proxy or from a non-loopback peer. Guards
+/// desktop-only credentials: the desktop token and media tickets.
+pub(crate) fn came_from_off_machine(headers: &HeaderMap, peer: Option<IpAddr>) -> bool {
+    headers.contains_key("cf-connecting-ip")
+        || headers.contains_key("x-forwarded-for")
+        || headers.contains_key("x-forwarded-host")
+        || peer.is_some_and(|ip| !ip.is_loopback())
+}
+
+/// `/api/media/<one segment>`: the ticket in the path is the credential.
+fn is_media_ticket_path(path: &str) -> bool {
+    path.strip_prefix("/api/media/")
+        .is_some_and(|ticket| !ticket.is_empty() && !ticket.contains('/'))
 }
 
 /// Check if an origin is local (tauri:// or localhost/loopback).
@@ -1771,7 +1792,7 @@ async fn auth_middleware(
     let method = req.method().clone();
     let headers = req.headers().clone();
 
-    if state.no_auth || state.auth_state.is_none() {
+    if state.auth_is_off() {
         // No-auth sandbox: same host-only origin test as the WebSocket (any port
         // on loopback/LAN/tailnet/tunnel hosts, never an arbitrary website).
         if state.no_auth {
@@ -1801,6 +1822,7 @@ async fn auth_middleware(
         (Method::GET | Method::HEAD, "/ws" | "/api/ws") => true,
         (Method::GET | Method::HEAD, "/mobile-auth") => true,
         (Method::GET | Method::HEAD, "/continue") => true,
+        (Method::GET | Method::HEAD, p) if is_media_ticket_path(p) => true,
         (Method::POST, "/api/auth/logout" | "/auth/logout") => true,
         _ => false,
     };
@@ -2902,7 +2924,9 @@ async fn handle_project_close_file_durable(
         .map_err(project_err_to_response)
 }
 
-fn project_err_to_response(err: ProjectRouteError) -> (StatusCode, Json<serde_json::Value>) {
+pub(crate) fn project_err_to_response(
+    err: ProjectRouteError,
+) -> (StatusCode, Json<serde_json::Value>) {
     match err {
         ProjectRouteError::Validation(m) => (
             StatusCode::BAD_REQUEST,
@@ -3991,7 +4015,9 @@ fn account_problem_response(
     (status, Json(body))
 }
 
-fn worktree_err_to_response(err: WorktreeRouteError) -> (StatusCode, Json<serde_json::Value>) {
+pub(crate) fn worktree_err_to_response(
+    err: WorktreeRouteError,
+) -> (StatusCode, Json<serde_json::Value>) {
     match err {
         WorktreeRouteError::Validation(m) => (
             StatusCode::BAD_REQUEST,
