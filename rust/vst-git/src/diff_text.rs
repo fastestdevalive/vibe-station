@@ -61,6 +61,7 @@ async fn run(root: &Path, args: &[&str], ok_codes: &[i32]) -> Result<Vec<u8>, Di
         .args(["-c", "color.diff=false", "-c", "core.quotepath=false"])
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
+        .env("TZ", "UTC")
         .kill_on_drop(true);
     let out = tokio::time::timeout(GIT_TIMEOUT, cmd.output())
         .await
@@ -156,6 +157,169 @@ pub async fn rename_map(
     )
     .await?;
     Ok(parse_rename_map(&String::from_utf8_lossy(&out)))
+}
+
+/// The last two commits of `HEAD` that removed a path.
+#[derive(Debug, Default)]
+pub struct Removals {
+    in_head: bool,
+    /// `(authored, committed)`, newest first.
+    dates: Vec<(String, String)>,
+    /// What the newest one renamed the path to.
+    target: Option<String>,
+}
+
+impl Removals {
+    /// Whether any removal may be later than `after`.
+    pub fn removed_after(&self, after: &str) -> bool {
+        let after = after.get(..19).unwrap_or_default();
+        self.dates
+            .iter()
+            .any(|(a, c)| a.as_str() > after || c.as_str() > after)
+    }
+
+    /// Where the path was renamed to after `after`
+    /// (`YYYY-MM-DDTHH:MM:SS…`, UTC). `None` while `HEAD` has the path (an
+    /// uncommitted delete has no history), when the newest removal was not both
+    /// authored and committed later (a rebase renews only the commit date of an
+    /// old rename), and when the one before may be later too: the name was
+    /// reused, so which file the newest moved is unknown.
+    pub fn rename_after(&self, after: &str) -> Option<&str> {
+        let after = after.get(..19)?;
+        let later = |d: &(String, String)| d.0.as_str() > after && d.1.as_str() > after;
+        let reused = self
+            .dates
+            .get(1)
+            .is_some_and(|(a, c)| a.as_str() > after || c.as_str() > after);
+        if self.in_head || reused || !self.dates.first().is_some_and(later) {
+            return None;
+        }
+        self.target.as_deref()
+    }
+}
+
+async fn head_has(root: &Path, path: &str) -> Result<bool, DiffTextError> {
+    let args = ["--literal-pathspecs", "ls-tree", "HEAD", "--", path];
+    Ok(!run(root, &args, &[]).await?.is_empty())
+}
+
+/// The removals of `path` (relative to `root`) since `since`, where the history
+/// walk stops.
+///
+/// # Errors
+/// [`DiffTextError`] when git fails or hangs.
+pub async fn path_removals(
+    root: &Path,
+    path: &str,
+    since: &str,
+) -> Result<Removals, DiffTextError> {
+    let Some(since) = since.get(..19) else {
+        return Ok(Removals::default());
+    };
+    let since = format!("--since={since}Z");
+    let out = run(
+        root,
+        &[
+            "--literal-pathspecs",
+            "log",
+            "-n2",
+            "--no-show-signature",
+            "--no-renames",
+            "--diff-filter=D",
+            &since,
+            "--date=format-local:%Y-%m-%dT%H:%M:%S",
+            "--format=%H %ad %cd",
+            "HEAD",
+            "--",
+            path,
+        ],
+        &[],
+    )
+    .await?;
+    let mut removals = Removals {
+        in_head: head_has(root, path).await?,
+        ..Removals::default()
+    };
+    let mut newest = None;
+    for line in String::from_utf8_lossy(&out).lines() {
+        let mut it = line.split_whitespace();
+        if let (Some(commit), Some(a), Some(c)) = (it.next(), it.next(), it.next()) {
+            if is_valid_base_sha(commit) {
+                newest.get_or_insert_with(|| commit.to_string());
+                removals.dates.push((a.to_string(), c.to_string()));
+            }
+        }
+    }
+    if let Some(commit) = newest.filter(|_| !removals.in_head) {
+        let parent = format!("{commit}^");
+        let args = [
+            "diff",
+            "-M",
+            "--name-status",
+            "-z",
+            "--relative",
+            "--end-of-options",
+            &parent,
+            &commit,
+        ];
+        let out = run(root, &args, &[]).await?;
+        removals.target = parse_rename_map(&String::from_utf8_lossy(&out)).remove(path);
+    }
+    Ok(removals)
+}
+
+/// `HEAD` has `present` as it is now, and nothing in its history ever touched `absent`.
+///
+/// # Errors
+/// [`DiffTextError`] when git fails or hangs.
+pub async fn head_never_had(
+    root: &Path,
+    present: &str,
+    absent: &str,
+) -> Result<bool, DiffTextError> {
+    if !head_has(root, present).await? {
+        return Ok(false);
+    }
+    // A changed or re-created file is not the one `HEAD` has (exit 1: differs).
+    let args = [
+        "--literal-pathspecs",
+        "diff",
+        "--quiet",
+        "HEAD",
+        "--",
+        present,
+    ];
+    match run(root, &args, &[]).await {
+        Ok(_) => {}
+        Err(DiffTextError::Git(_)) => return Ok(false),
+        Err(e) => return Err(e),
+    }
+    let args = [
+        "--literal-pathspecs",
+        "log",
+        "-n1",
+        "--no-show-signature",
+        "--format=%H",
+        "HEAD",
+        "--",
+        absent,
+    ];
+    Ok(run(root, &args, &[]).await?.is_empty())
+}
+
+/// The untracked files of `root` that are not ignored, relative to it.
+pub async fn untracked_files(root: &Path) -> Result<Vec<String>, DiffTextError> {
+    let out = run(
+        root,
+        &["ls-files", "-z", "--others", "--exclude-standard"],
+        &[],
+    )
+    .await?;
+    Ok(String::from_utf8_lossy(&out)
+        .split('\0')
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect())
 }
 
 /// Parse `--name-status -z`: `R<score>\0old\0new\0`, `C<score>\0old\0new\0`

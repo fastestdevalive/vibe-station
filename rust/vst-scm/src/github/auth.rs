@@ -322,12 +322,19 @@ mod tests {
     where
         F: Fn(&str) -> Option<String> + Copy,
     {
-        let mut outcome = list_accounts_with(gh, env).await;
+        list_retry_with_timeout(gh, env, GH_TIMEOUT).await
+    }
+
+    async fn list_retry_with_timeout<F>(gh: &Path, env: F, timeout: Duration) -> AccountsOutcome
+    where
+        F: Fn(&str) -> Option<String> + Copy,
+    {
+        let mut outcome = list_accounts_with_timeout(gh, env, timeout).await;
         for _ in 0..40 {
             match &outcome {
                 AccountsOutcome::Transient(msg) if msg.contains("busy") => {
                     tokio::time::sleep(Duration::from_millis(25)).await;
-                    outcome = list_accounts_with(gh, env).await;
+                    outcome = list_accounts_with_timeout(gh, env, timeout).await;
                 }
                 _ => break,
             }
@@ -498,7 +505,7 @@ mod tests {
         // `exec` replaces the shell so killing the child also kills the sleep.
         let gh = write_script(dir.path(), "gh", "#!/bin/sh\nexec sleep 30\n");
 
-        let outcome = list_accounts_with_timeout(&gh, no_env, Duration::from_millis(100)).await;
+        let outcome = list_retry_with_timeout(&gh, no_env, Duration::from_millis(100)).await;
         match outcome {
             AccountsOutcome::Transient(msg) => {
                 assert!(msg.contains("timed out"), "unexpected message: {msg}");

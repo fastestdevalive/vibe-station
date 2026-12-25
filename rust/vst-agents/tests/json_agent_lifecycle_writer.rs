@@ -178,6 +178,24 @@ impl Harness {
         out
     }
 
+    /// `states()`, collected until `want` shows up: a state's store write can
+    /// outlast `io()` on a loaded machine. Bounded in real time and waits by
+    /// yielding, so a paused clock never auto-advances. On timeout the caller's
+    /// assert reports whatever did arrive.
+    async fn states_until(&mut self, want: StateEvent) -> Vec<StateEvent> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let mut seen = self.states();
+        while !seen.contains(&want) && std::time::Instant::now() < deadline {
+            tokio::task::yield_now().await;
+            std::thread::sleep(Duration::from_millis(1));
+            seen.extend(self.states());
+        }
+        // Still pick up anything published right behind it.
+        io().await;
+        seen.extend(self.states());
+        seen
+    }
+
     async fn stored(&self) -> (LifecycleState, Option<String>) {
         let (_, s) = self.store.find_session(SESSION_ID).await.unwrap();
         (s.lifecycle.state, s.lifecycle.reason)
@@ -277,7 +295,8 @@ async fn out_of_band_window_opens_extends_and_settles() {
         .ingest_out_of_band_update(&chunk("a"), "acp", None);
     io().await;
     assert_eq!(
-        h.states(),
+        h.states_until(st(LifecycleState::Working, Some(BACKGROUND_REASON)))
+            .await,
         vec![st(LifecycleState::Working, Some(BACKGROUND_REASON))]
     );
     assert_eq!(
@@ -296,7 +315,11 @@ async fn out_of_band_window_opens_extends_and_settles() {
     assert!(h.states().is_empty(), "re-armed: still working at ~105 s");
     advance_secs(10).await;
     assert_eq!(
-        h.states(),
+        h.states_until(st(
+            LifecycleState::WaitingForHuman,
+            Some(BACKGROUND_SETTLED_REASON),
+        ))
+        .await,
         vec![st(
             LifecycleState::WaitingForHuman,
             Some(BACKGROUND_SETTLED_REASON)
@@ -316,8 +339,8 @@ async fn heartbeats_extend_until_cap_then_settle() {
     let mut h = harness(LifecycleState::WaitingForHuman).await;
     h.session
         .ingest_out_of_band_update(&chunk("a"), "acp", None);
-    io().await;
-    h.states();
+    h.states_until(st(LifecycleState::Working, Some(BACKGROUND_REASON)))
+        .await;
     // Heartbeat every 30 s for 9 minutes: window stays open (cap is 10 min).
     for _ in 0..18 {
         advance_secs(30).await;
@@ -334,7 +357,11 @@ async fn heartbeats_extend_until_cap_then_settle() {
     }
     advance_secs(61).await;
     assert_eq!(
-        h.states(),
+        h.states_until(st(
+            LifecycleState::WaitingForHuman,
+            Some(BACKGROUND_SETTLED_REASON),
+        ))
+        .await,
         vec![st(
             LifecycleState::WaitingForHuman,
             Some(BACKGROUND_SETTLED_REASON)
@@ -350,8 +377,8 @@ async fn kick_drain_mid_background_invalidates_timer() {
     let mut h = harness(LifecycleState::WaitingForHuman).await;
     h.session
         .ingest_out_of_band_update(&chunk("a"), "acp", None);
-    io().await;
-    h.states();
+    h.states_until(st(LifecycleState::Working, Some(BACKGROUND_REASON)))
+        .await;
 
     h.session.enqueue("hello".into(), vec![], None);
     io().await;
@@ -416,13 +443,17 @@ async fn oob_during_drain_tail_keeps_background_working() {
     h.states();
     // Finish the turn; OOB content lands right as the drain unwinds. Because
     // the OOB handler ignores events while `running`, emulate the window by
-    // sending content immediately after the gate opens and after io().
+    // sending content once the drain has announced the turn end.
     h.gate.notify_one();
-    io().await;
+    let mut seen = h
+        .states_until(st(LifecycleState::WaitingForHuman, None))
+        .await;
     h.session
         .ingest_out_of_band_update(&chunk("late"), "acp", None);
-    io().await;
-    let seen = h.states();
+    seen.extend(
+        h.states_until(st(LifecycleState::Working, Some(BACKGROUND_REASON)))
+            .await,
+    );
     // Whatever interleaving happened, the LAST word must be working(background)
     // or the drain's Waiting followed by a re-written Working(background).
     // (The deterministic tail-window sequence, no plain waiting before
@@ -437,7 +468,12 @@ async fn oob_during_drain_tail_keeps_background_working() {
     // turn end was already announced (`waiting_for_human(None)`, seen above);
     // the chunk is a straggler (State table row 26) and settles silently.
     assert_eq!(
-        h.states().last(),
+        h.states_until(st(
+            LifecycleState::WaitingForHuman,
+            Some(BACKGROUND_SETTLED_REASON),
+        ))
+        .await
+        .last(),
         Some(&st(
             LifecycleState::WaitingForHuman,
             Some(BACKGROUND_SETTLED_REASON)
@@ -566,18 +602,24 @@ async fn straggler_after_turn_end_settles_after_quiet_gap() {
     h.gate.notify_one();
     h.session.enqueue("t".into(), vec![], None);
     h.session.write_working_for_human_turn().await;
-    io().await;
-    h.states();
+    // The turn must be over, or the straggler is ignored.
+    h.states_until(st(LifecycleState::WaitingForHuman, None))
+        .await;
     h.session
         .ingest_out_of_band_update(&chunk("straggler"), "acp", None);
-    io().await;
     assert_eq!(
-        h.states().last(),
+        h.states_until(st(LifecycleState::Working, Some(BACKGROUND_REASON)))
+            .await
+            .last(),
         Some(&st(LifecycleState::Working, Some(BACKGROUND_REASON)))
     );
     advance_secs(61).await;
     assert_eq!(
-        h.states(),
+        h.states_until(st(
+            LifecycleState::WaitingForHuman,
+            Some(BACKGROUND_SETTLED_REASON),
+        ))
+        .await,
         vec![st(
             LifecycleState::WaitingForHuman,
             Some(BACKGROUND_SETTLED_REASON)
@@ -762,8 +804,8 @@ async fn demote_stale_refuses_an_open_background_window() {
     let mut h = harness(LifecycleState::WaitingForHuman).await;
     h.session
         .ingest_out_of_band_update(&chunk("a"), "acp", None);
-    io().await;
-    h.states();
+    h.states_until(st(LifecycleState::Working, Some(BACKGROUND_REASON)))
+        .await;
     rewrite_row(&h, NEWER_TS).await;
     h.states();
 
@@ -933,7 +975,8 @@ async fn chunk_during_parked_waiting_write_still_ends_working() {
         .ingest_out_of_band_update(&chunk("a"), "acp", None);
     io().await;
     assert_eq!(
-        h.states(),
+        h.states_until(st(LifecycleState::Working, Some(BACKGROUND_REASON)))
+            .await,
         vec![st(LifecycleState::Working, Some(BACKGROUND_REASON))]
     );
 
@@ -955,9 +998,9 @@ async fn chunk_during_parked_waiting_write_still_ends_working() {
     assert!(h.states().is_empty(), "still parked");
 
     drop(conn_guard);
-    io().await;
     assert_eq!(
-        h.states(),
+        h.states_until(st(LifecycleState::Working, Some(BACKGROUND_REASON)))
+            .await,
         vec![
             st(
                 LifecycleState::WaitingForHuman,
