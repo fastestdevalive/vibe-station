@@ -328,3 +328,12 @@ describe("useChatImage", () => {
     await waitFor(() => expect(result.current.state).toBe("ready"));
   });
 });
+
+describe("useChatImage with a video path", () => {
+  it("fails without fetching the file", () => {
+    const get = vi.fn();
+    const { result } = renderHook(() => useChatImage({ src: "out/demo.mp4", api: { getFileBlob: get } as never, scopeId: "wt1", scope: "worktree" }));
+    expect(result.current.state).toBe("failed");
+    expect(get).not.toHaveBeenCalled();
+  });
+});

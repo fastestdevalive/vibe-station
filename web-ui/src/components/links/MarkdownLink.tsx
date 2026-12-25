@@ -2,8 +2,11 @@ import type { MouseEvent, ReactNode } from "react";
 import { classifyLink, fileTargetHref } from "@/lib/links/classifyLink";
 import { dispatchLink } from "@/lib/links/linkHandlers";
 import { isTauri } from "@/lib/links/openExternal";
-import { isVideoPath } from "@/lib/videoFile";
+import { isVideoPath, videoLocation } from "@/lib/videoFile";
 import { VideoPlayer } from "@/components/media/VideoPlayer";
+import { CommentableVideo } from "@/components/media/comments/CommentableVideo";
+import { OutOfParagraph } from "@/components/media/comments/OutOfParagraph";
+import { useServerStore } from "@/hooks/useServerStore";
 import { useWorkspaceStore } from "@/hooks/useStore";
 import { chipKindForTarget, lineRangeText } from "@/lib/links/chipKind";
 import { LinkChip } from "./LinkChip";
@@ -90,20 +93,17 @@ export function MarkdownLink({ href, children, ctx }: MarkdownLinkProps) {
 
 /** Inline player for a linked video. Absolute paths under the session cwd are root-relative; others ride as absolute. */
 function LinkedVideo({ target, ctx, children }: { target: FileTarget; ctx: LinkContext; children?: ReactNode }) {
-  const cwd = ctx.cwd?.replace(/\/+$/, "");
-  const underCwd = !!cwd && target.path.startsWith(`${cwd}/`);
-  const path = underCwd ? target.path.slice(cwd.length + 1) : target.path;
-  const absolute = target.path.startsWith("/") && !underCwd;
-  const contextId = ctx.contextId;
-  return (
-    <VideoPlayer
-      api={ctx.api}
-      scopeId={contextId}
-      scope={ctx.scope}
-      path={path}
-      absolute={absolute}
-      label={children}
-      onOpenFile={contextId ? () => useWorkspaceStore.getState().openFileTabNew(contextId, path) : undefined}
-    />
-  );
+  const location = videoLocation(target.path, { root: ctx.cwd });
+  const { api, contextId, scope, sessionId } = ctx;
+  // Comments are a chat thing here, and a Vibe has none.
+  const inVibe = useServerStore((s) => !!s.sessions.find((x) => x.id === sessionId)?.vibeId);
+  const onOpenFile = contextId ? () => useWorkspaceStore.getState().openFileTabNew(contextId, location.path) : undefined;
+  if (api && contextId && sessionId && !inVibe && typeof api.listCommentThreads === "function") {
+    return (
+      <OutOfParagraph>
+        <CommentableVideo variant="chat" api={api} scope={scope} scopeId={contextId} location={location} openedBy={sessionId} label={children} onOpenFile={onOpenFile} />
+      </OutOfParagraph>
+    );
+  }
+  return <VideoPlayer api={api} scopeId={contextId} scope={scope} path={location.path} absolute={location.absolute} label={children} onOpenFile={onOpenFile} />;
 }

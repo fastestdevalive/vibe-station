@@ -6,6 +6,7 @@ import type { ComponentPropsWithoutRef, ReactNode } from "react";
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { CodeBlock, type WideScroller } from "./CodeBlock";
 import { ImageZoomOverlay } from "./ImageZoomOverlay";
+import { isVideoPath } from "@/lib/videoFile";
 import { resolveImagePath } from "@/lib/imageFile";
 import type { ApiInstance } from "@/api";
 import type { ArtifactRow, FileScope } from "@/api/types";
@@ -149,7 +150,8 @@ function MarkdownImage({ src, alt, api, worktreeId, scope, fileDir, external = f
     src.startsWith("data:");
 
   useEffect(() => {
-    if (isRemote || external || !src || !worktreeId || !api) return;
+    // A video would be downloaded whole just to fail as an image.
+    if (isRemote || external || !src || isVideoPath(src) || !worktreeId || !api) return;
     let cancelled = false;
     let objectUrl: string | null = null;
 

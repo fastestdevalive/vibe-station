@@ -131,6 +131,7 @@ import { ApiError } from "./errors";
 import { createMockArtifacts } from "./mockArtifacts";
 import { createMockCommentThreads } from "./mockComments";
 import { createMockDraftText } from "./mockDraftText";
+import { createMockMediaClient } from "./mockMedia";
 import { createMockDashboardLayout } from "./mockDashboardLayout";
 import {
   accountCapabilitiesFor,
@@ -803,6 +804,7 @@ export function createMockApi(seed: MockSeed = {}) {
     ...mockComments,
     ...createMockAccounts(emit),
     ...createMockDraftText(emit),
+    ...createMockMediaClient(),
     ...createMockDashboardLayout(emit, { knownWorktreeIds: () => new Set(worktrees.map((w) => w.id)) }),
 
     __test: {
@@ -1834,8 +1836,6 @@ export function createMockApi(seed: MockSeed = {}) {
     },
 
     async getFileBlob(_worktreeId: string, _filePath: string, _scope: FileScope = "worktree", _opts?: { absolute?: boolean }): Promise<Blob> {
-      // A video path gets a (tiny, undecodable) video blob so the player renders its fallback card in mock mode.
-      if (/\.(mp4|webm|mov)$/i.test(_filePath)) return new Blob([], { type: "video/mp4" });
       return new Blob([], { type: "image/png" });
     },
 

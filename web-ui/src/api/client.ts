@@ -135,6 +135,7 @@ import { createArtifactsClient } from "./artifactsClient";
 import { createTranscriptOutlineClient } from "./transcriptOutlineClient";
 import { randomId } from "@/lib/uuid";
 import { createCommentsClient, parseReviewJson } from "./commentsClient";
+import { createMediaClient } from "./mediaClient";
 import { createDraftTextClient } from "./draftTextClient";
 import { createDashboardLayoutClient } from "./dashboardLayoutClient";
 
@@ -690,6 +691,7 @@ export function createClientApi() {
   const api = {
     ...createArtifactsClient({ baseUrl, apiFetch }),
     ...createCommentsClient({ baseUrl, apiFetch }),
+    ...createMediaClient({ baseUrl, apiFetch }),
     ...createTranscriptOutlineClient({ baseUrl, apiFetch }),
     ...createDraftTextClient({ baseUrl, apiFetch }),
     ...createDashboardLayoutClient({ baseUrl, apiFetch }),

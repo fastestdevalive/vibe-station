@@ -1,5 +1,6 @@
 import { useArtifactsSync } from "@/components/artifacts/useArtifactsSync";
 import { useCommentsSync } from "@/components/comments/data/useCommentsSync";
+import "@/components/media/comments/videoJump";
 import { useVcsSync } from "@/components/vcs/useVcsSync";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useLocation, useMatch, useNavigate, useParams } from "react-router-dom";

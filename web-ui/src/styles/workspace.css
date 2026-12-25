@@ -10303,16 +10303,16 @@ body[data-tauri-os="macos"] .sidebar-header {
   z-index: 1;
 }
 
-/* List-row sizes from the UI spec. Desktop only: the phone drawer keeps its own sizes. */
+/* List rows. Names are body text, the same size as chat (tokens.css). Desktop only: the phone drawer keeps its own sizes. */
 @media (hover: hover) and (pointer: fine) {
   .left-sidebar:not(.left-sidebar--collapsed) :is(.pinned-row__primary, .direct-session__label),
   .left-sidebar:not(.left-sidebar--collapsed) :is(.draft-row__label, .sb-folder .wt-row__label, .sb-space .tree-row__label),
   .left-sidebar:not(.left-sidebar--collapsed) .tree-row__group-title,
   .left-sidebar:not(.left-sidebar--collapsed) .tree-row:has(.row-wt-icon--tree) .wt-row__label {
-    font-size: var(--fs-ui);
+    font-size: var(--fs-body);
   }
   .left-sidebar:not(.left-sidebar--collapsed) .tree-row--project:not(.draft-row) .tree-row__label {
-    font-size: var(--fs-ui);
+    font-size: var(--fs-body);
     font-weight: var(--font-weight-normal);
   }
   .left-sidebar:not(.left-sidebar--collapsed) .draft-row__label {

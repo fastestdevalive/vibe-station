@@ -63,8 +63,11 @@ export function CommentBox(props: CommentBoxProps) {
   const ref = useRef<HTMLDivElement>(null);
   const phone = useIsMobile();
   const [place, setPlace] = useState<Placement | null>(null);
-  /** Once docked stay docked (docking resizes the content, which would move the anchor back and forth). */
-  const docked = useRef<string | null>(null);
+  /**
+   * The width it docked at. Once docked stay docked: docking resizes the content, moving the anchor or, where the
+   * frame is only as tall as its content (video), the height the placement is judged against.
+   */
+  const docked = useRef<number | null>(null);
   const { anchor } = props;
   /** Esc inside the box; the body that is shown sets it. */
   const esc = useRef<() => void>(() => {});
@@ -86,11 +89,11 @@ export function CommentBox(props: CommentBoxProps) {
     if (!el || !frame) return;
     const measure = () => {
       const f = frame.getBoundingClientRect();
-      const size = `${f.width}x${f.height}`;
+      const width = Math.round(f.width);
       let next: Placement | null = null;
-      if (!phone && anchor && docked.current !== size) {
+      if (!phone && anchor && docked.current !== width) {
         next = placeBox(toLocal(anchor, f), { w: BOX_WIDTH, h: el.offsetHeight }, { w: f.width, h: f.height });
-        if (!next) docked.current = size;
+        if (!next) docked.current = width;
       }
       setPlace((cur) => (cur?.x === next?.x && cur?.y === next?.y && cur?.side === next?.side ? cur : next));
     };

@@ -25,8 +25,9 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-  font-size: var(--fs-meta);
-  line-height: 17px;
+  /* The chat's own text size, so it follows the pane's Aa zoom. */
+  font-size: var(--font-size-base);
+  line-height: 1.45;
 }
 .cm-row__l1,
 .cm-rc__q {
@@ -45,7 +46,6 @@
   font-size: var(--fs-micro);
 }
 .cm-row__l2 {
-  font-size: var(--fs-ui);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -119,7 +119,7 @@
 .cm-sent__msg {
   display: block;
   padding: var(--space-1) 6px;
-  font-size: var(--fs-prose);
+  font-size: var(--font-size-base);
   white-space: pre-wrap;
 }
 
@@ -139,11 +139,16 @@
 }
 .cm-rc__answer {
   margin-top: 3px;
-  font-size: var(--fs-ui);
-  line-height: var(--lh-ui);
   color: var(--fg-primary);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+/* One line until "Show more": the agent's text above usually says the same. */
+.cm-rc__answer--short {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+  overflow: hidden;
 }
 /* Lines up under the text: picture + pin + gaps. */
 .cm-rc__ft {
@@ -152,7 +157,7 @@
   gap: 10px;
   min-height: 22px;
   padding: 0 6px 0 76px;
-  font-size: var(--fs-meta);
+  font-size: var(--font-size-base);
   color: var(--fg-secondary);
 }
 .cm-rc__state {
@@ -175,6 +180,9 @@
 }
 .cm-rc__box {
   padding: var(--space-1) 6px 6px 76px;
+}
+.cm-rc__ft .cm-btn {
+  font-size: inherit;
 }
 .cm-rc__more {
   width: 100%;

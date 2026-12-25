@@ -36,8 +36,9 @@ import { HtmlView, isOverHtmlCap, isOverHtmlCapBytes } from "@/components/previe
 import { HtmlModeToggle, useHtmlPreviewMode } from "@/components/preview/HtmlModeToggle";
 import { isHtmlPath } from "@/components/preview/htmlDocument";
 import { isImagePath } from "@/lib/imageFile";
-import { isVideoPath } from "@/lib/videoFile";
+import { isVideoPath, videoLocation } from "@/lib/videoFile";
 import { VideoPlayer } from "@/components/media/VideoPlayer";
+import { CommentableVideo } from "@/components/media/comments/CommentableVideo";
 import { attachPinchZoom } from "@/lib/pinchZoom";
 import { languageForFilePath } from "@/components/preview/codeHighlight";
 import { previewDiffHunks, summarizeDiffLines } from "@/preview/diffParser";
@@ -117,6 +118,11 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
   const setDiffScopeForWorktree = useWorkspaceStore((s) => s.setDiffScopeForWorktree);
   const navigateBack = useWorkspaceStore((s) => s.navigateBack);
   const navigateForward = useWorkspaceStore((s) => s.navigateForward);
+
+  // The file strip's place for a video's Comment toggle.
+  const [videoBarSlot, setVideoBarSlot] = useState<HTMLElement | null>(null);
+  // Not on commits, like text comments.
+  const videoComments = !controlled && !!worktreeId && !!path && isVideoPath(path) && typeof api.listCommentThreads === "function";
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey) {
@@ -235,7 +241,7 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
   const gutterKey = worktreeId && path ? `${fileScope}:${worktreeId}:${path}:${gutterScope}:${gutterBase}` : null;
   const gutterMissing = gutterKey != null && gutterMissingKey === gutterKey;
   useEffect(() => {
-    if (!worktreeId || !path || scope !== "none" || gutterMissing || artifactSourced) return;
+    if (!worktreeId || !path || scope !== "none" || gutterMissing || artifactSourced || isVideoPath(path)) return;
     const id = setInterval(() => {
       if (document.visibilityState === "visible") setVcsTick((t) => t + 1);
     }, GUTTER_POLL_MS);
@@ -435,7 +441,7 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
   // file in working-tree scope. Only scope="none" supports gutter marks; other
   // scopes show a diff view which already has its own add/remove line coloring.
   useEffect(() => {
-    if (!worktreeId || !path || scope !== "none" || artifactSourced) {
+    if (!worktreeId || !path || scope !== "none" || artifactSourced || isVideoPath(path)) {
       gutterSigRef.current = null;
       setGutterMarks(null);
       return;
@@ -967,7 +973,7 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
           ? null
           : { canGoBack, canGoForward, onBack: () => navigateBack(layoutKey), onForward: () => navigateForward(layoutKey) }
       }
-      view={artifactPanel ? null : isHtml ? htmlToggle : diffLayoutSwitch}
+      view={artifactPanel ? null : videoComments ? <span ref={setVideoBarSlot} className="video-comments__slot" /> : isHtml ? htmlToggle : diffLayoutSwitch}
       trailing={<CommentsToggleSlot />}
       menu={{
         api,
@@ -1039,13 +1045,21 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
   const body = (() => {
     if (isVideo) {
       // Video streams from the byte-range file route (never text, never an iframe); no diff scope applies.
+      // An absolute tab path is an artifact outside the root.
+      const location = videoLocation(path, { submodule });
+      if (videoComments && worktreeId) {
+        // A card's "show me this comment" goes to the plain file view, which `jumpToComment` opens.
+        const takesFocus = !target || target.scope === "none";
+        return <CommentableVideo key={location.key} variant="tab" barSlot={videoBarSlot} takesFocus={takesFocus} api={api} scope={fileScope} scopeId={worktreeId} location={location} />;
+      }
       return (
         <div className="preview-video">
           <VideoPlayer
             api={api}
             scopeId={worktreeId}
             scope={fileScope}
-            path={submodule ? `${submodule}/${path}` : path}
+            path={location.path}
+            absolute={location.absolute}
           />
         </div>
       );
@@ -1140,7 +1154,8 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
     <TextCommentsProvider
       api={api}
       scopeKind={fileScope}
-      scopeId={worktreeId}
+      // A video brings its own toggle, frame surface and list (`CommentableVideo`): no text comment surface then.
+      scopeId={videoComments ? null : worktreeId}
       path={path}
       pathKind={commentPathKind}
       rootEl={scrollEl}
@@ -1153,6 +1168,7 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
     >
     <div
       className="pane pane-stack preview-pane"
+      data-video-fullscreen={isVideo ? "" : undefined}
       tabIndex={0}
       onKeyDown={handleKeyDown}
       style={{ position: "relative" }}

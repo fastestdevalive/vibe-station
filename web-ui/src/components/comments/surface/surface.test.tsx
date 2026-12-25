@@ -138,6 +138,19 @@ describe("comment overlay kit on the fixture surface", () => {
     await within(card).findByText("Your reply is not sent yet");
   });
 
+  it("typing a reply in the list keeps the focus there when the turn card opens its field", async () => {
+    const api = createFixtureApi();
+    const turn = await seedFixture(api);
+    render(<FixtureTab api={api} turn={turn} initialListOpen />);
+    const card = await screen.findByRole("article", { name: "Comment 1, replied" });
+    fireEvent.click(card);
+    const field = within(card).getByRole("textbox", { name: "Reply to comment 1" });
+    field.focus();
+    fireEvent.change(field, { target: { value: "I" } });
+    expect(within(screen.getByRole("region", { name: /^Replies to/ })).getByRole("textbox")).toHaveValue("I");
+    expect(field).toHaveFocus();
+  });
+
   it("walks the outline with Tab and Alt+Up / Alt+Down, and Enter comments on it", async () => {
     render(<FixtureTab />);
     fireEvent.click(screen.getByRole("button", { name: "Comment" }));
