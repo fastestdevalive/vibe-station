@@ -8,6 +8,7 @@ import { useServerStore } from "@/hooks/useServerStore";
 import { useVibesStore } from "@/store/vibesStore";
 import { useWorkspaceStore } from "@/hooks/useStore";
 import { sessionLabel } from "@/lib/sessionLabel";
+import { agentLocation, formatLocation } from "@/lib/agentLocation";
 import { useSessionStatus } from "@/lib/statusBadge";
 import { isNeedsApproval } from "@/lib/worktreeStatus";
 
@@ -59,27 +60,13 @@ export const LONG_PRESS_MS = 500;
 const LONG_PRESS_SLOP_PX = 10;
 
 /**
- * Where `target` lives, when it is not the same place: the branch for another worktree, "Direct
- * agent, <project>" for a direct agent of another project, the folder for another folder.
+ * Where `target` lives, when it is not the same place (see `agentLocation`), as one line of text.
  */
 export function useLocationHint(target: Session, self: Session): string | null {
   const worktrees = useServerStore((s) => s.worktrees);
   const projects = useServerStore((s) => s.projects);
   const vibes = useVibesStore((s) => s.vibes);
-  const sameVibe = (target.vibeId ?? null) === (self.vibeId ?? null);
-  if (sameVibe && target.worktreeId === self.worktreeId && target.projectId === self.projectId) {
-    return (target.dir ?? "") === (self.dir ?? "") ? null : target.dir || "root";
-  }
-  if (target.worktreeId) {
-    const w = worktrees.find((x) => x.id === target.worktreeId);
-    return w ? w.branch || w.name || null : null;
-  }
-  if (target.vibeId) {
-    const vibe = vibes.find((v) => v.id === target.vibeId);
-    return vibe ? `Vibe, ${vibe.name}` : "Vibe";
-  }
-  const proj = projects.find((p) => p.id === target.projectId);
-  return proj ? `Direct agent, ${proj.name}` : "Direct agent";
+  return formatLocation(agentLocation(target, self, { worktrees, projects, vibes }));
 }
 
 /**

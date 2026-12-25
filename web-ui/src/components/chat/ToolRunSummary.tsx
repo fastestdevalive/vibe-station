@@ -12,9 +12,12 @@ import { toolFileTarget } from "@/lib/links/toolPathHints";
 import type { LinkContext } from "@/lib/links/types";
 import type { ToolDiff } from "@/api/types";
 import { ScrollRegion } from "./ScrollRegion";
-import { useRowOpen } from "./rowUiState";
+import { useRowOpen, useRowUiStore } from "./rowUiState";
 import { FileEditTool } from "./diff/FileEditTool";
 import { ToolEntryHeaderRow } from "./ToolEntryHeaderRow";
+import { SpawnedAgentsTree } from "./SpawnedAgentsTree";
+import { isCommandUnknown } from "./spawnCommand";
+import { spawnSummary, type RunSpawns } from "./spawnedAgents";
 import { hiddenLinesBetween, isFileEditTool } from "./diff/editBlockModel";
 import { useCompactToolBlocks } from "@/hooks/useCompactToolBlocks";
 import { mutationEntryDefaultOpen } from "./toolEntryDefaults";
@@ -54,6 +57,8 @@ interface ToolRunSummaryProps {
   /** Stable key for this row within the `MessageList` — used to persist the
    *  run's open/closed state across virtualized unmount/remount. */
   rowKey?: string;
+  /** Set when the run holds spawn commands: the agents they started. */
+  spawns?: RunSpawns | undefined;
 }
 
 /**
@@ -71,6 +76,8 @@ function toolEqual(a: ToolCallEntry, b: ToolCallEntry): boolean {
   if (a.toolInput !== b.toolInput) return false;
   if ((a.result?.content ?? undefined) !== (b.result?.content ?? undefined)) return false;
   if ((a.result?.isError ?? undefined) !== (b.result?.isError ?? undefined)) return false;
+  if (a.resultTs !== b.resultTs) return false;
+  if (a.toolCallId !== b.toolCallId) return false;
   if (a.diffs !== b.diffs) return false;
   if (a.locations !== b.locations) return false;
   return toolsEqual(a.children, b.children);
@@ -97,7 +104,20 @@ export function toolRunSummaryPropsEqual(a: ToolRunSummaryProps, b: ToolRunSumma
   if (a.cwd !== b.cwd) return false;
   if (a.rowKey !== b.rowKey) return false;
   if (!toolsEqual(a.tools, b.tools)) return false;
-  return true;
+  return spawnsEqual(a.spawns, b.spawns);
+}
+
+function spawnsEqual(a: RunSpawns | undefined, b: RunSpawns | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (a.loaded !== b.loaded || a.selfId !== b.selfId) return false;
+  if (a.callIds.join() !== b.callIds.join() || a.rows.length !== b.rows.length) return false;
+  return a.rows.every((x, i) => {
+    const y = b.rows[i]!;
+    if (x.key !== y.key || x.kind !== y.kind) return false;
+    if (x.kind !== "agent" || y.kind !== "agent") return true;
+    return x.session === y.session && x.record === y.record && x.ended === y.ended;
+  });
 }
 
 // Tool names that describe the same kind of action fold into one bucket so
@@ -428,26 +448,56 @@ function ToolDiffList({ diffs, cwd }: { diffs: ToolDiff[]; cwd?: string }) {
  * is a ToolRunEntryRow.
  */
 export const ToolRunSummary = memo(
-  function ToolRunSummary({ tools, live, cwd, rowKey }: ToolRunSummaryProps) {
+  function ToolRunSummary({ tools, live, cwd, rowKey, spawns }: ToolRunSummaryProps) {
   const openKey = rowKey != null ? `run:${rowKey}` : undefined;
   // A singleton run's summary line is a generic phrase ("Ran 1 shell
   // command") — start it expanded so the actual tool name + inline args
   // (in the entry row below) are visible without a click, matching what a
   // lone tool call used to show directly.
   const [open, setOpen] = useRowOpen(openKey, true);
+  // Spawn commands fold behind their own flag, closed by default; the open state never follows the records.
+  const [cmdOpen, setCmdOpen] = useRowOpen(rowKey != null ? `spawncmd:${rowKey}` : undefined, false);
+  const rowUi = useRowUiStore();
+  // Loaded and nothing to draw: the run is today's run.
+  const tree = !!spawns && spawns.callIds.length > 0 && !(spawns.loaded && spawns.rows.length === 0);
+  const isSpawn = (t: ToolCallEntry) => tree && spawns!.callIds.includes(t.id);
+  const spawnTools = tree ? tools.filter(isSpawn) : [];
+  // A call whose command has not arrived yet does not turn a spawn-only run into a mixed one.
+  const spawnOnly = spawnTools.length > 0 && tools.every((t) => isSpawn(t) || (!!live && isToolPending(t) && isCommandUnknown(t)));
+  const started = tree && spawns!.loaded ? spawnSummary(spawns!.rows) : null;
+  const expanded = spawnOnly ? cmdOpen : open;
+  const toggle = () => (spawnOnly ? setCmdOpen((v) => !v) : setOpen((v) => !v));
+  const showDetails = (callId: string) => {
+    if (spawnOnly) setCmdOpen(true);
+    else {
+      setOpen(true);
+      setCmdOpen(true);
+    }
+    rowUi?.set(`tool:${callId}`, true, false);
+  };
   const hasError = tools.some((t) => t.result?.isError || t.status === "failed");
   const hasPending = live && tools.some(isToolPending);
+  const entry = (t: ToolCallEntry) =>
+    isFileEditTool(t) ? (
+      <FileEditTool key={t.id} tool={t} live={live} cwd={cwd} />
+    ) : (
+      <ToolRunEntryRow key={t.id} tool={t} running={!!live && isToolPending(t)} cwd={cwd} />
+    );
+
+  const spawnTree = tree ? <SpawnedAgentsTree rows={spawns!.rows} selfId={spawns!.selfId} rowKey={rowKey} onDetails={showDetails} /> : null;
+  // In an open mixed run the tree sits under its fold line, else after the run.
+  const treeInFold = expanded && !spawnOnly && spawnTools.length > 0;
 
   return (
     <div className="chat-tool-run">
       <button
         type="button"
         className="chat-tool-run__summary"
-        aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
+        aria-expanded={expanded}
+        onClick={toggle}
       >
         <span className="chat-tool-run__caret" aria-hidden>
-          {open ? "▾" : "▸"}
+          {expanded ? "▾" : "▸"}
         </span>
         {/* The summary is no longer coloured red on failure (it read as alarming
             for an ordinary non-zero exit). Colour was the ONLY failure signal
@@ -462,21 +512,34 @@ export const ToolRunSummary = memo(
           </>
         ) : null}
         <span className={`chat-tool-run__text${hasError ? " chat-tool-run__text--error" : ""}`}>
-          {summarizeGroup(tools)}
+          {(spawnOnly && started) || summarizeGroup(tools)}
         </span>
         {hasPending ? <span className="chat-spinner" aria-label="running" /> : null}
       </button>
-      {open ? (
+      {expanded ? (
         <div className="chat-tool-run__body">
-          {tools.map((t) =>
-            isFileEditTool(t) ? (
-              <FileEditTool key={t.id} tool={t} live={live} cwd={cwd} />
-            ) : (
-              <ToolRunEntryRow key={t.id} tool={t} running={!!live && isToolPending(t)} cwd={cwd} />
-            ),
-          )}
+          {tools.map((t) => {
+            if (!spawnOnly && isSpawn(t)) {
+              // One fold for the run's spawn commands, where the first of them sat.
+              if (t !== spawnTools[0]) return null;
+              return (
+                <Fragment key="spawn-fold">
+                  <button type="button" className="chat-tool-run__summary spawn-fold" aria-expanded={cmdOpen} onClick={() => setCmdOpen((v) => !v)}>
+                    <span className="chat-tool-run__caret" aria-hidden>
+                      {cmdOpen ? "▾" : "▸"}
+                    </span>
+                    <span className="chat-tool-run__text">{started ?? summarizeGroup(spawnTools)}</span>
+                  </button>
+                  {cmdOpen ? spawnTools.map(entry) : null}
+                  {spawnTree}
+                </Fragment>
+              );
+            }
+            return entry(t);
+          })}
         </div>
       ) : null}
+      {treeInFold ? null : spawnTree}
     </div>
   );
   },

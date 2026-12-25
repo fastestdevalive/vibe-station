@@ -267,6 +267,10 @@ export function ChatPane({ api, session, visible, focusOnMount = true, crumb }: 
   }, [meta]);
 
   const sessionPermissions = useSessionPermissions(api, sessionId ?? undefined);
+  const pendingToolCallIds = useMemo(
+    () => new Set((sessionPermissions?.pending ?? []).map((p) => p.toolCallId)),
+    [sessionPermissions],
+  );
   const hasPendingApproval =
     (session?.pendingApprovals ?? 0) > 0 || (sessionPermissions?.pending.length ?? 0) > 0;
 
@@ -840,6 +844,7 @@ export function ChatPane({ api, session, visible, focusOnMount = true, crumb }: 
           ) : (
             <MessageList
               events={events}
+              pendingToolCallIds={pendingToolCallIds}
               pending={pendingActive}
               turnActive={turnActive}
               thinking={thinking}

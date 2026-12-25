@@ -495,6 +495,21 @@ Every harness's todo list becomes ONE persisted row kind, `plan` (`NormalizedEve
 
 **KNOWN GAPS.** cursor (above); a plan made in Terminal is not imported into Rich Chat on a terminal -> Rich Chat toggle (the native history importers read messages, not todo state), so such a session starts with no plan until the agent writes one.
 
+## Spawned agents tree
+
+The tree of agents a chat started comes from the daemon's spawn records (`GET /sessions/:id/spawns`, table `spawn_records`), matched to the `vst agent create` / `vst worktree create` tool calls by `components/chat/spawnedAgents.ts` (command parsing in `spawnCommand.ts`); never from a harness event, `parentSessionId` or `Session.createdAt`.
+
+Matching order (a record is used once; denied and unapproved calls take none):
+
+1. Session ids printed by the call.
+2. Ids printed by the call of worktrees it created.
+3. Time window: spawned while the call ran (to the turn's end if it has no result).
+4. Spawned after a successful call returned, before the next spawn call or the turn's end (backgrounded commands).
+5. A 2 s look-back before the call (late tool reports). Rules 1 and 2 use the same bound.
+6. `--no-parent` agents have no record: the printed `Created session:` line names them.
+
+A call with no match shows a status row while it is pending approval, starting, not started (denied or stopped), failed, or still loading records. A finished, successful call with no match shows the ordinary tool run.
+
 ## Claude / Codex adapters (Rust ports)
 
 Rich Chat for `claude` and `codex` runs the Rust ACP adapters `claude-acp` and `codex-acp` (no bun/node).

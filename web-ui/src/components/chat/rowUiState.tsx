@@ -56,6 +56,11 @@ export function RowUiStateProvider({ children, store }: { children: ReactNode; s
   return <RowUiStateContext.Provider value={effectiveStore}>{children}</RowUiStateContext.Provider>;
 }
 
+/** The list's row-state store, for opening another row (null outside a `MessageList`). */
+export function useRowUiStore(): RowUiStore | null {
+  return useContext(RowUiStateContext);
+}
+
 const NOOP_UNSUBSCRIBE = () => {};
 
 /**

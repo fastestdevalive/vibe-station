@@ -73,6 +73,8 @@ import type {
   ScheduleSnapshot,
   SessionMeta,
   SessionPermissions,
+  SpawnRecord,
+  SpawnsResponse,
   Settings,
   SkillsResponse,
   StarterBundleResult,
@@ -1209,6 +1211,12 @@ export function createClientApi() {
         method: "PATCH",
       });
       return parseJson<{ ok: true }>(res);
+    },
+
+    /** Spawn records of the agents this session (or one it replaced) started. */
+    async listSpawns(sessionId: string): Promise<SpawnRecord[]> {
+      const res = await apiFetch(`${baseUrl()}/sessions/${encodeURIComponent(sessionId)}/spawns`);
+      return (await parseJson<SpawnsResponse>(res)).spawns;
     },
 
     async getSessionPermissions(id: string): Promise<SessionPermissions> {

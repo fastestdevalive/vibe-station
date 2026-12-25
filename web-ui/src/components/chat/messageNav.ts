@@ -178,6 +178,8 @@ export function useMessageNav({
             };
             if (contains(it.tools)) {
               rowUiStore.set(`run:${it.id}`, true, false);
+              // Spawn commands fold behind their own flag (closed by default).
+              rowUiStore.set(`spawncmd:${it.id}`, true, false);
               break;
             }
           }

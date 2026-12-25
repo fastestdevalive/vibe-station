@@ -85,6 +85,7 @@ import type {
   ScheduleSnapshot,
   SessionMeta,
   SessionPermissions,
+  SpawnRecord,
   SettingsPermissions,
   ToolKind,
   Settings,
@@ -891,6 +892,7 @@ export function createMockApi(seed: MockSeed = {}) {
   }
 
   let daemonDown = false;
+  const spawnRecords = new Map<string, SpawnRecord[]>();
 
   /** In-memory JSON-chat transcripts keyed by sessionId (replayed on openChat). */
   const chatTranscripts = new Map<string, NormalizedEvent[]>();
@@ -955,6 +957,10 @@ export function createMockApi(seed: MockSeed = {}) {
        *  from). Mirrors the server-recomputed mode list after a bundle call. */
       seedModes(next: Mode[]) {
         modes.splice(0, modes.length, ...next);
+      },
+      /** Seed what `listSpawns(sessionId)` returns (test hook). */
+      setSpawns(sessionId: string, records: SpawnRecord[]) {
+        spawnRecords.set(sessionId, structuredClone(records));
       },
       /** Add a session to the mock's own `sessions` array so `listSessions()`
        *  keeps it (test + website-demo hook; no event is emitted). */
@@ -1833,6 +1839,10 @@ export function createMockApi(seed: MockSeed = {}) {
       s.parentSessionId = undefined;
       emit({ type: "session:updated", sessionId: id, parentSessionId: null });
       return { ok: true };
+    },
+
+    async listSpawns(sessionId: string): Promise<SpawnRecord[]> {
+      return structuredClone(spawnRecords.get(sessionId) ?? []);
     },
 
     async getSessionPermissions(id: string): Promise<SessionPermissions> {

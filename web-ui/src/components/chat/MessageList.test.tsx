@@ -3215,3 +3215,18 @@ describe("MessageList on a window cut inside one long turn", () => {
     expect(screen.getByRole("button", { name: "Load entire history" })).toBeTruthy();
   });
 });
+
+describe("groupEvents tool call end", () => {
+  it("ends a call at its terminal status, not at early content, and never reopens it", () => {
+    const events = [
+      { kind: "tool_use", toolStatus: "pending" },
+      { kind: "tool_result", toolStatus: "pending", toolResult: { content: "desc" } },
+      { kind: "tool_result", toolStatus: "completed", toolResult: { content: "out" } },
+      { kind: "tool_result", toolStatus: "pending" },
+    ].map((e, i) => ({ ...e, id: `e${i}`, ts: `2026-01-01T00:00:0${i}Z`, sessionId: "s", provider: "claude", turnId: "t", toolId: "tc", toolName: "Bash" }) as NormalizedEvent);
+    const tool = (n: number) => groupEvents(events.slice(0, n)).find((i) => i.type === "tool") as { status?: string; resultTs?: string };
+    expect(tool(2).resultTs).toBeUndefined();
+    expect(tool(3).resultTs).toBe(events[2]!.ts);
+    expect(tool(4)).toMatchObject({ status: "completed", resultTs: events[2]!.ts });
+  });
+});
