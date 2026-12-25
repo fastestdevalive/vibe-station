@@ -7427,70 +7427,6 @@ textarea.input {
   font: var(--font-size-sm) var(--font-mono);
 }
 
-/* ── Devices tool: web browser + emulators/devices as sub-tabs ──────────────── */
-.devices-panel {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-}
-
-.devices-panel__tabs {
-  display: flex;
-  align-items: stretch;
-  border-bottom: var(--border-width) solid var(--border-default);
-  background: var(--bg-secondary);
-  flex-shrink: 0;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.devices-panel__tabs::-webkit-scrollbar {
-  display: none;
-}
-
-.devices-tab {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-2) var(--space-3);
-  font-size: var(--font-size-sm);
-  color: var(--fg-secondary);
-  background: transparent;
-  border: none;
-  border-bottom: 2px solid transparent;
-  cursor: pointer;
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
-.devices-tab[data-active="true"] {
-  color: var(--fg-primary);
-  border-bottom-color: var(--accent);
-}
-
-.devices-tab--add {
-  color: var(--fg-muted);
-}
-
-.devices-tab:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-
-.devices-panel__body {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-
-.devices-panel__body > * {
-  flex: 1;
-  min-height: 0;
-}
-
 /* ── Search tool: content-search panel, grouped-by-file results ─────────────── */
 .search-panel {
   background: var(--bg-sidebar-secondary);
@@ -9048,8 +8984,7 @@ textarea.input {
   box-shadow: inset 2px 0 0 var(--accent, var(--fg-primary));
 }
 
-.files-left-rail__btn:disabled,
-.files-left-rail__btn--disabled {
+.files-left-rail__btn:disabled {
   opacity: 0.4;
   cursor: not-allowed;
 }

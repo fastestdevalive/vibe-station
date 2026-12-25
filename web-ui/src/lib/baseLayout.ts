@@ -49,6 +49,9 @@ export type TabDescriptor =
   | { id: `web:${string}`; kind: "browser"; checkout: CheckoutRef; url?: string; preview?: true }
   | { id: `vibe-draft:${string}:${string}`; kind: "vibe-draft"; vibeId: string; draftId: string }
   | { id: `new:${string}`; kind: "new-tab" }
+  /** Live device screens: one, or a group of up to four side by side (`lib/devices/group.ts`). `fit` = each cell is
+   *  scaled on its own instead of all at the same scale. */
+  | { id: `device:${string}`; kind: "device"; deviceIds: string[]; fit?: true }
   /** Written by a newer client. Kept on write, never rendered. */
   | { id: string; kind: string; [k: string]: unknown };
 
@@ -99,6 +102,7 @@ const KNOWN_KINDS = new Set([
   "vibe-draft",
   "new-tab",
   "browser",
+  "device",
 ]);
 
 export function isSessionTab(tab: TabDescriptor | null | undefined): tab is SessionTab {
@@ -171,6 +175,14 @@ export const vibeDraftTab = (vibeId: string, draftId: string): VibeDraftTab => (
   vibeId,
   draftId,
 });
+export type DeviceTab = Extract<TabDescriptor, { kind: "device"; deviceIds: string[] }>;
+export const deviceTab = (deviceId: string): DeviceTab => ({
+  id: `device:${deviceId}`,
+  kind: "device",
+  deviceIds: [deviceId],
+});
+export const isDeviceTab = (tab: TabDescriptor | null | undefined): tab is DeviceTab =>
+  !!tab && tab.kind === "device" && "deviceIds" in tab && Array.isArray(tab.deviceIds);
 /** What the layout keeps of a page address: no query or fragment (they can carry secrets). */
 export const savedBrowserUrl = (url: string): string => url.split(/[?#]/)[0]!;
 
@@ -222,7 +234,7 @@ export function firstContentGroupId(l: BaseLayoutV1): string {
   return order.find((g) => l.groups[g]?.role !== "terminal") ?? order[0]!;
 }
 
-const PLACED_CONTENT = new Set(["file", "diff", "commit", "artifact", "browser"]);
+const PLACED_CONTENT = new Set(["file", "diff", "commit", "artifact", "browser", "device"]);
 
 /** The rightmost group `accept` takes: the last child of a row, the first child of a column. */
 function rightmostGroup(node: LayoutNode, accept: (groupId: string) => boolean): string | null {

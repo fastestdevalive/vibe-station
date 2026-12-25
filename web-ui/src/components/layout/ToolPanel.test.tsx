@@ -97,6 +97,22 @@ describe("ToolPanel", () => {
     expect(screen.queryByText(/drop files here|upload/i)).not.toBeInTheDocument();
   });
 
+  it("keeps an opened Browser mounted while the Devices tool shows", async () => {
+    const show = (toolPanelTab: "browser" | "devices") =>
+      act(() => {
+        useWorkspaceStore.setState({ layoutByWorktree: { "wt-1": { ...DEFAULT_WORKTREE_LAYOUT, toolPanelTab } } });
+      });
+    show("browser");
+    const { container } = render(<ToolPanel api={api} worktreeId="wt-1" scope="worktree" />);
+    const browser = container.querySelector(".browser-panel");
+    expect(browser).not.toBeNull();
+
+    show("devices");
+    await screen.findByRole("complementary", { name: "Devices" });
+    expect(container.querySelector(".browser-panel")).toBe(browser);
+    expect(browser).not.toBeVisible();
+  });
+
   it("R1 — does not render a horizontal tab strip", () => {
     render(<ToolPanel api={api} worktreeId="wt-1" scope="worktree" />);
     expect(screen.queryByRole("tablist", { name: "Tools" })).not.toBeInTheDocument();
@@ -228,8 +244,7 @@ describe("ToolPanel", () => {
     expect(content.nextElementSibling).toBe(tileRail);
     expect(tileRail.parentElement).toBe(root);
 
-    const devices = screen.getByRole("button", { name: "Devices (coming soon)" });
-    expect(devices).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Devices" })).toBeEnabled();
 
     const artifacts = screen.getByRole("button", { name: "Artifacts" });
     expect(artifacts).toBeEnabled();

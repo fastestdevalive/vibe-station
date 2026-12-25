@@ -1,0 +1,766 @@
+/* Devices: the list in the tools pane and the device tab (board design-comment-surfaces, `.dv-*`). */
+
+/* Drawn over a device's picture: the same in every theme. */
+:root {
+  --ov-ink: #0b0d10;
+  --ov-paper: #fff;
+  --ov-mark: #ffc53d;
+  --ov-edge: 1px;
+  --ov-line: 2px;
+  --ov-pin: 24px;
+}
+
+@keyframes dv-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.dv-spin {
+  animation: dv-spin 0.9s linear infinite;
+  flex: none;
+}
+
+.btn.dv-btn {
+  height: var(--h-sm);
+  padding: 0 var(--space-3);
+  font-size: var(--fs-meta);
+}
+.btn.dv-btn--ghost {
+  border-color: transparent;
+  background: transparent;
+  color: var(--fg-secondary);
+}
+.btn.dv-btn--ghost:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--fg-primary);
+}
+.btn.dv-btn--center {
+  align-self: center;
+}
+
+/* ---------- list ---------- */
+.dv-list {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  background: var(--bg-sidebar-secondary);
+}
+.dv-list__machine {
+  margin-left: var(--space-2);
+  font-size: var(--fs-micro);
+  color: var(--fg-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dv-list__body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  padding-bottom: var(--space-2);
+}
+.dv-list__body > * {
+  flex: none;
+}
+.dv-list__section {
+  margin: 0;
+  padding: 10px 10px 4px;
+  font-size: var(--fs-micro);
+  font-weight: 400;
+  color: var(--fg-muted);
+}
+.dv-row {
+  height: 44px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 8px 0 12px;
+  cursor: pointer;
+  color: var(--fg-secondary);
+}
+.dv-row:hover {
+  background: var(--bg-hover);
+}
+.dv-row--on {
+  background: var(--bg-active);
+}
+.dv-row > svg {
+  flex: none;
+}
+.dv-row__text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  line-height: 1.3;
+}
+.dv-row__name,
+.dv-row__status {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dv-row__name {
+  font-size: var(--fs-ui);
+  color: var(--fg-primary);
+}
+.dv-row--off .dv-row__name {
+  color: var(--fg-secondary);
+}
+.dv-row__status,
+.dv-row__tag {
+  font-size: var(--fs-micro);
+  color: var(--fg-muted);
+}
+.dv-row__tag {
+  white-space: nowrap;
+}
+.dv-row__status--warn {
+  color: var(--fg-warning);
+}
+.dv-need {
+  display: flex;
+  gap: 10px;
+  margin: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--bg-card);
+}
+.dv-need > svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--fg-warning);
+}
+.dv-need b,
+.dv-need span {
+  display: block;
+}
+.dv-need span {
+  margin: 2px 0 8px;
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  color: var(--fg-secondary);
+  overflow-wrap: anywhere;
+}
+.dv-need__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.btn.dv-again {
+  align-self: flex-start;
+  margin: 0 8px;
+}
+.dv-none {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 36px 20px;
+  text-align: center;
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  color: var(--fg-secondary);
+}
+.dv-none b {
+  font-size: var(--fs-ui);
+  color: var(--fg-primary);
+}
+.dv-none > svg {
+  color: var(--fg-muted);
+}
+
+/* ---------- device tab ---------- */
+.dv {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  container: dv / inline-size;
+  background: var(--bg-primary);
+}
+.dv-bar {
+  height: 38px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 6px 0 8px;
+  border-bottom: 1px solid var(--border-subtle);
+  white-space: nowrap;
+}
+.dv-grow {
+  flex: 1;
+}
+.dv-app {
+  display: flex;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--fs-meta);
+  color: var(--fg-muted);
+}
+.dv-app b {
+  font-weight: 500;
+  color: var(--fg-primary);
+}
+.dv-app b,
+.dv-app span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dv-nav {
+  display: inline-flex;
+}
+.dv-ib {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--fg-secondary);
+  cursor: pointer;
+}
+.dv-ib:hover {
+  background: var(--bg-hover);
+  color: var(--fg-primary);
+}
+.dv-sep {
+  flex: none;
+  width: 1px;
+  height: 16px;
+  margin: 0 4px;
+  background: var(--border-default);
+}
+@container dv (max-width: 640px) {
+  .dv-bar .dv-wide {
+    display: none;
+  }
+}
+@container dv (max-width: 390px) {
+  .dv-app {
+    display: none;
+  }
+}
+@container dv (max-width: 280px) {
+  .dv-nav,
+  .dv-sep {
+    display: none;
+  }
+}
+
+/* ---------- groups ---------- */
+.dv-cells {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+}
+.dv-cell + .dv-cell {
+  border-left: 1px solid var(--border-subtle);
+}
+.dv--one .dv-cell:not(.dv-cell--on) {
+  display: none;
+}
+.dv-switch {
+  display: flex;
+  align-self: center;
+  flex: none;
+  max-width: calc(100% - 16px);
+  margin-top: 8px;
+  padding: 2px;
+  gap: 2px;
+  border-radius: var(--radius-md);
+  background: var(--bg-secondary);
+}
+.dv-switch button {
+  min-width: 0;
+  height: var(--h-sm);
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--fg-secondary);
+  font-size: var(--fs-meta);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.dv-switch button[aria-selected="true"] {
+  background: var(--bg-active);
+  color: var(--fg-primary);
+}
+.dv-ch {
+  height: 30px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 4px 0 12px;
+  font-size: var(--fs-meta);
+  color: var(--fg-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  cursor: pointer;
+}
+.dv-ch > svg {
+  flex: none;
+}
+.dv-ch__name {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.dv-ch--on .dv-ch__name {
+  color: var(--fg-primary);
+}
+/* Gives way first: the name says which device this is. */
+.dv-ch__size {
+  flex-shrink: 100;
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--fs-micro);
+  font-variant-numeric: tabular-nums;
+  color: var(--fg-muted);
+}
+.dv-ch__note {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: var(--fs-micro);
+  color: var(--fg-warning);
+}
+.dv-ch .dv-ch__remove {
+  width: 22px;
+  height: 22px;
+  margin-left: auto;
+  opacity: 0;
+}
+.dv-ch:hover .dv-ch__remove,
+.dv-ch .dv-ch__remove:focus-visible {
+  opacity: 1;
+}
+@media (hover: none) {
+  .dv-ch .dv-ch__remove {
+    opacity: 1;
+  }
+}
+.dv-cell .dv-strip {
+  min-width: 0;
+}
+.dv-row .dv-row__compare {
+  display: none;
+}
+.dv-row:hover .dv-row__compare,
+.dv-row:focus-within .dv-row__compare {
+  display: inline-flex;
+}
+.dv-row:hover:has(.dv-row__compare) .dv-row__tag,
+.dv-row:hover:has(.dv-row__compare) .dv-row__who {
+  display: none;
+}
+.btn.dv-mirror,
+.btn.dv-recb {
+  flex: none;
+  gap: 6px;
+}
+.btn.dv-mirror[aria-pressed="true"] {
+  background: var(--fg-primary);
+  color: var(--fg-inverse);
+}
+.dv-recb i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--fg-danger);
+}
+.dv-recb__time {
+  font-variant-numeric: tabular-nums;
+}
+@container dv (max-width: 470px) {
+  .dv-mirror span {
+    display: none;
+  }
+}
+.dv-cell {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.dv-strip {
+  flex: none;
+  height: 36px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 8px 5px 12px;
+  background: var(--bg-secondary);
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: var(--fs-meta);
+  line-height: var(--lh-meta);
+  color: var(--fg-secondary);
+}
+.dv-strip > svg {
+  flex: none;
+  color: var(--fg-muted);
+}
+.dv-strip b {
+  font-weight: 500;
+  color: var(--fg-primary);
+}
+.dv-strip__text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dv-strip--warn {
+  height: auto;
+  min-height: 34px;
+}
+.dv-strip--warn .dv-strip__text {
+  white-space: normal;
+}
+.dv-strip--warn > svg {
+  color: var(--fg-warning);
+}
+@keyframes dv-flash {
+  30% {
+    background: var(--fg-primary);
+    color: var(--fg-inverse);
+  }
+}
+.dv-strip--flash {
+  animation: dv-flash 0.5s;
+}
+
+.dv-stage {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+.dv-dev {
+  position: relative;
+  flex: none;
+}
+.dv-dev::before {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  border-radius: calc(var(--rd) + 4px);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-strong);
+}
+.dv-dev:has(.dv-ov:focus-visible)::before,
+.dv-dev:has(.dv-ov:focus)::before,
+.dv-dev:has(.dv-kbd:focus)::before {
+  border-color: var(--fg-secondary);
+  box-shadow: 0 0 0 1px var(--fg-secondary);
+}
+.dv-scr {
+  position: absolute;
+  inset: 0;
+  border-radius: var(--rd);
+  overflow: hidden;
+  background: var(--ov-ink);
+}
+.dv-pic {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+/* With a <video>, the canvas only ever holds the mock's pictures. */
+.dv-pic--mock:not([width]) {
+  display: none;
+}
+.dv-dev--stale .dv-scr {
+  opacity: 0.45;
+  filter: grayscale(1);
+}
+.dv-ov {
+  position: absolute;
+  inset: 0;
+  border-radius: var(--rd);
+  overflow: hidden;
+  outline: none;
+  touch-action: none;
+  user-select: none;
+  cursor: pointer;
+}
+.dv-rip {
+  position: absolute;
+  width: 36px;
+  height: 36px;
+  margin: -18px 0 0 -18px;
+  box-sizing: border-box;
+  border-radius: 50%;
+  border: 4px solid var(--ov-ink);
+  pointer-events: none;
+  animation: dv-rip 0.5s ease-out forwards;
+}
+.dv-rip::before {
+  content: "";
+  position: absolute;
+  inset: -3px;
+  border: 2px solid var(--ov-paper);
+  border-radius: 50%;
+}
+@keyframes dv-rip {
+  from {
+    transform: scale(0.3);
+    opacity: 1;
+  }
+  60% {
+    opacity: 1;
+  }
+  to {
+    transform: scale(1.2);
+    opacity: 0;
+  }
+}
+.dv-row__who {
+  display: inline-flex;
+  flex: none;
+}
+/* The agent's pointer and name, drawn over the picture. */
+.dv-ptr {
+  position: absolute;
+  z-index: 3;
+  pointer-events: none;
+  transition:
+    left 0.6s cubic-bezier(0.3, 0.7, 0.2, 1),
+    top 0.6s cubic-bezier(0.3, 0.7, 0.2, 1);
+}
+.dv-ptr svg {
+  display: block;
+  margin: -3px 0 0 -4px;
+}
+.dv-ptr path {
+  stroke-linejoin: round;
+}
+.dv-ptr__o {
+  fill: var(--ov-ink);
+  stroke: var(--ov-ink);
+  stroke-width: 5;
+}
+.dv-ptr__p {
+  fill: var(--ov-paper);
+  stroke: var(--ov-paper);
+  stroke-width: 2.5;
+}
+.dv-ptr__i {
+  fill: var(--ov-ink);
+}
+.dv-ptr em {
+  position: absolute;
+  top: 22px;
+  left: 8px;
+  padding: 0 7px;
+  border-radius: 9px;
+  background: var(--ov-ink);
+  color: var(--ov-paper);
+  box-shadow: 0 0 0 1px var(--ov-paper);
+  font: 500 11px/18px var(--font-ui);
+  white-space: nowrap;
+}
+@media (prefers-reduced-motion: reduce) {
+  .dv-ptr {
+    transition: none;
+  }
+  .dv-rip,
+  .dv-strip--flash {
+    animation-duration: 0.01s;
+  }
+}
+/* Off screen but focusable: the phone keyboard. 16px stops iOS zooming in. */
+.dv-kbd {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+  font-size: 16px;
+}
+
+/* A booting device: the frame in its final shape. */
+.dv-dev--boot {
+  --rd: 24px;
+  height: min(100% - 32px, 640px);
+  max-width: calc(100% - 32px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 8px;
+  box-sizing: border-box;
+  text-align: center;
+  font-size: var(--fs-meta);
+  color: var(--fg-muted);
+}
+.dv-dev--boot > * {
+  position: relative;
+}
+.dv-dev--boot b {
+  margin-top: 6px;
+  font-weight: 500;
+  color: var(--fg-primary);
+}
+.dv-dev--boot .btn {
+  margin-top: 8px;
+}
+.dv-msg {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 20px;
+  text-align: center;
+  font-size: var(--fs-ui);
+  line-height: var(--lh-ui);
+  color: var(--fg-secondary);
+}
+.dv-msg > b {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--fg-primary);
+}
+.dv-msg > span {
+  max-width: 36ch;
+}
+.dv-msg > svg {
+  color: var(--fg-muted);
+  margin-bottom: 4px;
+}
+.dv-msg > .btn {
+  margin-top: 8px;
+}
+
+.dv-dlg {
+  width: 230px;
+  max-width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 16px;
+  margin-bottom: 8px;
+  border: 1px solid var(--border-default);
+  border-radius: 18px;
+  background: var(--bg-card);
+  text-align: left;
+}
+.dv-dlg__buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 16px;
+  font-style: normal;
+}
+
+/* Full screen on a phone. */
+.dv-surface {
+  position: fixed;
+  inset: 0;
+  z-index: calc(var(--z-popover) - 1);
+  display: flex;
+  flex-direction: column;
+  padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom);
+  background: var(--bg-primary);
+}
+/* Touch targets: 44px for the bar's buttons (the comment switch too) and the menu rows. */
+.dv-surface .dv-ib {
+  width: 44px;
+  height: 44px;
+}
+.dv-surface .dv-bar {
+  height: 48px;
+}
+.dv-surface .dv-bar button {
+  min-width: 44px;
+  min-height: 44px;
+}
+@media (pointer: coarse) {
+  .dv-menu .menu-pop__item {
+    min-height: 44px;
+  }
+}
+
+.dv-surface .dv-app {
+  display: flex;
+}
+/* A phone's bar while recording: 44px targets still have to fit in 360px. */
+.dv-surface .dv-bar:has(.dv-recb) {
+  gap: 0;
+  padding: 0 2px;
+}
+.dv-surface .dv-bar:has(.dv-recb) :is([data-nav="recents"], .dv-sep, .dv-app > :not(.dv-hint)) {
+  display: none;
+}
+.dv-surface .dv-bar:has(.dv-recb) .cm-toggle {
+  gap: 0;
+}
+/* The kit drops the word only up to 390px; this bar has no room for it on wider phones either. */
+.dv-surface .dv-bar:has(.dv-recb) .cm-toggle__word {
+  display: none;
+}
+@container dv (max-width: 380px) {
+  .dv-surface .dv-recb__word {
+    display: none;
+  }
+  .dv-surface .dv-recb i {
+    border-radius: 2px;
+  }
+}
+
+/* Comments: the kit's layer lies over the screen's stage; a frozen or saved frame over the live picture. */
+.dv-cell .cm-stage {
+  display: flex;
+  flex-direction: column;
+}
+.dv-pic--frozen {
+  object-fit: contain;
+  background: var(--ov-ink);
+}
+.dv-dev--frozen::before {
+  box-shadow: 0 0 0 2px var(--fg-primary);
+}
+.dv-strip--frozen {
+  background: var(--bg-active);
+}
+.dv-hint {
+  white-space: nowrap;
+}

@@ -2022,6 +2022,7 @@ export interface VibeExternalActionBody {
 export type DraftTextErrorCode = "bad_scope" | "bad_client_id" | "scope_not_found" | "draft_too_large";
 
 export type WSEvent =
+  | { type: "devices:changed"; list: DeviceList }
   | {
       type: "session:created";
       sessionId: string;
@@ -3819,3 +3820,142 @@ export interface SettingsPermissions {
   default: PermissionLevel;
 }
 
+
+// ── Devices (mirrors rust/vst-types/src/devices.rs) ──────────────────────────
+
+export type DeviceKind = "emulator" | "simulator" | "phone";
+export type DevicePlatform = "android" | "ios";
+export type DeviceStatus =
+  | "stopped"
+  | "booting"
+  | "live"
+  | "unauthorized"
+  | "disconnected"
+  | "not_answering"
+  | "failed";
+/** What an agent is doing now. A closed set: never typed text or labels. */
+export type AgentAction = "looking" | "tapping" | "swiping" | "typing" | "pressing" | "installing" | "resuming";
+/** 0-1 of the upright picture. */
+export interface DevicePoint {
+  x: number;
+  y: number;
+}
+export type DeviceHolder =
+  | { by: "agent"; sessionId: string; action?: AgentAction; pointer?: DevicePoint }
+  | { by: "user"; pausedSessionId?: string };
+export interface Device {
+  /** `avd:<name>`, `phone:<hardware serial>` or `sim:<udid>`. */
+  id: string;
+  name: string;
+  kind: DeviceKind;
+  platform: DevicePlatform;
+  status: DeviceStatus;
+  osVersion?: string;
+  /** Upright size in dp (Android) or points (iOS). */
+  width?: number;
+  height?: number;
+  rotation?: number;
+  holder?: DeviceHolder;
+  app?: string;
+  screen?: string;
+  locked?: boolean;
+  appClosed?: boolean;
+  installing?: boolean;
+  viewOnly?: boolean;
+  agentsAllowed?: boolean;
+  startedByAgent?: string;
+  failure?: string;
+}
+export interface ToolingNotice {
+  platform: DevicePlatform;
+  kind: "missing_adb" | "missing_xcode" | "missing_idb";
+  detail: string;
+}
+export interface DeviceList {
+  machine: string;
+  devices: Device[];
+  notices: ToolingNotice[];
+  /** The recordings under way. */
+  recording?: DeviceRecording[];
+}
+export interface DeviceRecording extends DeviceCaptureRequest {
+  /** The device. */
+  id: string;
+  /** When it began, milliseconds since the Unix epoch. */
+  since: number;
+}
+export type DeviceButton = "back" | "home" | "recents" | "power" | "volume_up" | "volume_down";
+export type DeviceAppearance = "light" | "dark";
+export type DeviceAction =
+  | { type: "tap"; x: number; y: number }
+  | { type: "tapElement"; element: string }
+  | { type: "swipe"; x1: number; y1: number; x2: number; y2: number; ms: number }
+  | { type: "scroll"; x: number; y: number; dx: number; dy: number }
+  | { type: "type"; text: string }
+  | { type: "key"; code: string; shift?: boolean; ctrl?: boolean; meta?: boolean; alt?: boolean }
+  | { type: "press"; button: DeviceButton }
+  | { type: "rotate" }
+  | { type: "appearance"; mode: DeviceAppearance }
+  | { type: "openLink"; url: string };
+export interface DeviceInputRequest {
+  action: DeviceAction;
+  /** Repeated by "Do it on all": refused with `held` instead of taking over. */
+  mirrored?: boolean;
+}
+export interface UiElement {
+  id?: string;
+  name: string;
+  role: string;
+  rect: { x: number; y: number; w: number; h: number };
+  /** How many listed elements contain it: the nearest earlier element with a smaller depth is its parent. */
+  depth: number;
+  /** It takes presses itself. */
+  clickable?: boolean;
+  file?: string;
+  line?: number;
+}
+export interface DeviceUiResponse {
+  elements: UiElement[];
+  source: string;
+  /** The elements' source lines may not match the code as it is now. */
+  sourceOutdated?: boolean;
+}
+export interface DeviceStopRequest {
+  force?: boolean;
+}
+export interface DeviceSettings {
+  adbPath?: string;
+}
+export interface DeviceAgentsAllowedRequest {
+  allowed: boolean;
+}
+export interface DeviceInstallRequest {
+  path: string;
+  /** Don't record source file:line for this app. */
+  noSourceLines?: boolean;
+}
+export interface DeviceInstallResponse {
+  commit?: string;
+  worktree?: string;
+}
+export interface DeviceCaptureRequest {
+  scopeKind: "worktree" | "project";
+  scopeId: string;
+}
+export interface DeviceCaptureResponse {
+  path: string;
+}
+/** Daemon → viewer text frames on `/ws/device`. Video is binary:
+ *  `[u8 flags, bit0 = key][u32 BE seq][AVCC access unit]`. */
+export type DeviceStreamEvent =
+  | { type: "config"; codec: string; description: string; width: number; height: number }
+  | { type: "state"; device: Device }
+  | { type: "error"; code: string };
+export type TouchPhase = "down" | "move" | "up" | "cancel";
+/** Viewer → daemon text frames on `/ws/device`. */
+export type DeviceViewerMessage =
+  | { type: "ack"; seq: number; backlog: number }
+  | { type: "size"; long: number }
+  | { type: "visible"; visible: boolean }
+  | { type: "input"; action: DeviceAction }
+  | { type: "touch"; phase: TouchPhase; x: number; y: number };

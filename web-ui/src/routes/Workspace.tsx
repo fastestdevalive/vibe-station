@@ -17,6 +17,9 @@ import { TabsStrip } from "@/components/layout/TabsStrip";
 import { TerminalPane } from "@/components/layout/TerminalPane";
 import { AgentPaneSlot } from "@/components/layout/AgentPaneSlot";
 import { ToolPanel } from "@/components/layout/ToolPanel";
+import { DeviceDialogs } from "@/components/devices/DeviceDialogs";
+import { DeviceStopConfirm } from "@/components/devices/DeviceStopConfirm";
+import { DeviceSurface } from "@/components/devices/DeviceSurface";
 import { DashboardPanel } from "@/components/layout/DashboardPanel";
 import { ProjectHomeTab } from "@/components/layout/ProjectHomeTab";
 import { SettingsPanel } from "@/components/settings/SettingsPanel";
@@ -1265,6 +1268,9 @@ export function Workspace() {
       />
       </AppDndProvider>
       <UpdateLayer api={api} />
+      <DeviceSurface api={api} />
+      <DeviceStopConfirm api={api} />
+      <DeviceDialogs api={api} />
     </div>
     </PaneOutletProvider>
   );

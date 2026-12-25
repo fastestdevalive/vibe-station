@@ -21,7 +21,7 @@ describe("FilesLeftRail", () => {
   });
 
   describe("Rail structure and order (§3.a, §3.b)", () => {
-    it("renders Tree, Search, Outline, References on top, divider, then Browser, Devices, Artifacts, VCS below", () => {
+    it("renders Tree, Search, Outline, References, divider, Browser, Artifacts, VCS, divider, then Devices last", () => {
       render(<FilesLeftRail worktreeId={WT} />);
 
       // No standalone "Files" button
@@ -34,22 +34,19 @@ describe("FilesLeftRail", () => {
       expect(buttons[2]).toHaveAccessibleName("Outline");
       expect(buttons[3]).toHaveAccessibleName("References");
       expect(buttons[4]).toHaveAccessibleName("Browser");
-      expect(buttons[5]).toHaveAccessibleName("Devices (coming soon)");
-      expect(buttons[6]).toHaveAccessibleName("Artifacts");
-      expect(buttons[7]).toHaveAccessibleName("Version Control");
+      expect(buttons[5]).toHaveAccessibleName("Artifacts");
+      expect(buttons[6]).toHaveAccessibleName("Version Control");
+      expect(buttons[7]).toHaveAccessibleName("Devices");
 
-      expect(screen.getByRole("separator")).toBeInTheDocument();
+      expect(screen.getAllByRole("separator")).toHaveLength(2);
     });
 
-    it("Devices stays disabled and not clickable", async () => {
+    it("Devices selects the devices tool", async () => {
       const user = userEvent.setup();
       render(<FilesLeftRail worktreeId={WT} />);
 
-      const devicesBtn = screen.getByRole("button", { name: "Devices (coming soon)" });
-      expect(devicesBtn).toBeDisabled();
-
-      await user.click(devicesBtn);
-      expect(useWorkspaceStore.getState().layoutByWorktree[WT]?.toolPanelTab).toBe("files");
+      await user.click(screen.getByRole("button", { name: "Devices" }));
+      expect(useWorkspaceStore.getState().layoutByWorktree[WT]?.toolPanelTab).toBe("devices");
     });
 
     it("8.T1 — Artifacts is enabled, labelled 'Artifacts', has no badge and toggles its list mode (second press collapses)", async () => {

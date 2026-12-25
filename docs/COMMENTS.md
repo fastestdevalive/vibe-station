@@ -160,6 +160,7 @@ Old data is the `comments` table and `scheduled_messages.commentsSnapshot`.
 | `web-ui/src/components/comments/data/` | Store (`useCommentStore`), sync, actions, selectors, surface registry |
 | `web-ui/src/components/comments/surface/` | Shared overlay kit; `fixture/` is a complete wiring |
 | `web-ui/src/components/comments/text/` | File, diff and markdown surfaces |
+| `web-ui/src/components/devices/{commentSurface.ts,deviceComments.ts,useCellComments.tsx}` | Device surface ([map](DEVICES.md#where-the-code-is)) |
 | `web-ui/src/components/comments/chat/` | Composer rows, sent card, reply card in the transcript |
 | `web-ui/src/components/comments/legacy/` | Old `review` card |
 

@@ -10,6 +10,10 @@ import type { ApiInstance } from "@/api";
 import type { Session } from "@/api/types";
 import { TerminateAgentDialog } from "@/components/agent/TerminateAgentDialog";
 import { useArtifactsStore } from "@/components/artifacts/artifactsStore";
+import { DeviceTabBody } from "@/components/devices/DeviceTabBody";
+import { openCompareMenu } from "@/components/devices/groupActions";
+import { comparesDevices, useDeviceDrops } from "@/components/devices/useDeviceDrops";
+import { tabWithDevice } from "@/lib/devices/group";
 import { BaseDashboard } from "@/components/dashboard/BaseDashboard";
 import { ConfirmDialog } from "@/components/dialogs/ConfirmDialog";
 import { dndData, useDragState, useDropZone } from "@/components/dnd/AppDndProvider";
@@ -44,6 +48,7 @@ import {
   hiddenTabs,
   hideTab,
   isBrowserTab,
+  isDeviceTab,
   isSessionTab,
   isVibeDraftTab,
   moveTab,
@@ -98,7 +103,7 @@ import { TabContent } from "./TabContent";
 import { SplitTabContext } from "@/lib/splitTabContext";
 import { TerminateTerminalDialog } from "./TerminateTerminalDialog";
 
-const CONTENT_KINDS = new Set(["file", "diff", "commit", "artifact", "new-tab"]);
+const CONTENT_KINDS = new Set(["file", "diff", "commit", "artifact", "device", "new-tab"]);
 const ONLY_TAB = "This is the only tab in its split. Drag it into another split instead.";
 const NO_ROOM = "No room for another split at this window size.";
 
@@ -307,7 +312,7 @@ export function BaseWorkspace({ api, base, peek, onAgentCreated }: BaseWorkspace
   useEffect(
     () =>
       registerContentOpener({
-        openContent: (tab, { pin, quiet, agent }) => {
+        openContent: (tab, { pin, quiet, agent, split: toRight }) => {
           const current = getBaseView(base);
           if (!current) return;
           let next = tab;
@@ -325,6 +330,23 @@ export function BaseWorkspace({ api, base, peek, onAgentCreated }: BaseWorkspace
             }
             showForAgent(base, tab.id);
           };
+          if (toRight && !(isDeviceTab(tab) && tabWithDevice(current, tab.deviceIds[0]!))) {
+            const group = focusedGroupId(current, getBaseWindow(base));
+            if (canSplit(current.root, group, "right", size.current.w, size.current.h)) {
+              const id = newGroupId();
+              store().applyOp(base, splitGroup(group, "right", next, id));
+              store().focusGroup(base, id);
+              store().activateTab(base, tab.id);
+              return;
+            }
+            showToast(NO_ROOM);
+          }
+          // A device that is already in a group is shown there.
+          const grouped = isDeviceTab(tab) ? tabWithDevice(current, tab.deviceIds[0]!) : undefined;
+          if (grouped && grouped.id !== tab.id) {
+            if (!quiet) store().activateTab(base, grouped.id);
+            return;
+          }
           if (current.tabs[tab.id]) {
             store().applyOp(base, addTab(next));
             show();
@@ -441,13 +463,17 @@ export function BaseWorkspace({ api, base, peek, onAgentCreated }: BaseWorkspace
     return () => off.forEach((f) => f());
   }, [base, split, toggleTerminal]);
 
+  const boxSize = useCallback(() => size.current, []);
+  useDeviceDrops(base, boxSize);
+
   // Tab drags: onto a strip (reorder / move) or onto a split's body (move there, or a new split at that edge).
   useEffect(() => {
     const mine = (source: DragSource, target: DropTarget) =>
       source.kind === "tab" &&
       (target.kind === "strip" || target.kind === "pane") &&
       baseKey(source.base) === baseKey(base) &&
-      baseKey(target.base) === baseKey(base);
+      baseKey(target.base) === baseKey(base) &&
+      !comparesDevices(base, source, target);
     const fits = (source: DragSource, target: DropTarget) => {
       const current = getBaseView(base);
       if (!current || source.kind !== "tab") return false;
@@ -514,6 +540,15 @@ export function BaseWorkspace({ api, base, peek, onAgentCreated }: BaseWorkspace
             ],
       ),
       ...terminalItem,
+      ...(isDeviceTab(tab)
+        ? [
+            {
+              label: tab.deviceIds.length > 1 ? "Add a device…" : "Compare with…",
+              dividerBefore: true,
+              onSelect: () => openCompareMenu(base, tab.id, at),
+            },
+          ]
+        : []),
       { label: isSessionTab(tab) ? "Hide" : "Close", dividerBefore: true, onSelect: () => dismiss(tab) },
     ];
     if ("preview" in tab && tab.preview) {
@@ -643,6 +678,8 @@ export function BaseWorkspace({ api, base, peek, onAgentCreated }: BaseWorkspace
         <AgentBody key={id} api={api} base={base} sessionId={id} onAgentCreated={onAgentCreated} />
       );
     }
+    // Not keyed by the tab: a device that stays on screen keeps its stream when the tab becomes a group or back.
+    if (isDeviceTab(tab)) return <DeviceTabBody api={api} base={base} tab={tab} deviceIds={tab.deviceIds} focused={focused === groupId} />;
     const keepOpen = "preview" in tab && tab.preview ? () => store().applyOp(base, pinTab(tab.id)) : undefined;
     return (
       <SplitTabContext.Provider value={{ focused: focused === groupId, keepOpen }}>

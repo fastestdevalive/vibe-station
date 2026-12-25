@@ -13,6 +13,7 @@ import { useLayout } from "@/hooks/useLayout";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { openBlankBrowserTab } from "@/lib/openBrowser";
 import { useToolsBaseStore } from "@/lib/toolsPaneView";
+import { useDevicesStore } from "@/store/devicesStore";
 
 interface FilesLeftRailProps {
   /** Resolved context id: worktree id or direct-session project id. */
@@ -41,10 +42,10 @@ const ARTIFACT_MODES: FileModeItem[] = [{ mode: "artifacts", label: "Artifacts",
  * - Top group: Tree, Search, Outline, References (file tools and sub-modes)
  *   Clicking switches to Files tool and toggles/opens that sub-mode.
  * - Divider
- * - Bottom group: Browser (in-app browser), Devices (disabled), Artifacts (Files list mode), VCS (enabled).
+ * - Bottom group: Browser (in-app browser), Artifacts (Files list mode), VCS; then a divider and Devices, always last.
  */
 export function FilesLeftRail({ worktreeId }: FilesLeftRailProps) {
-  const { toolPanelTab, setToolPanelTab } = useLayout();
+  const { toolPanelTab, setToolPanelTab, toggleToolPanel } = useLayout();
   const effectiveTab = effectiveToolTab(toolPanelTab);
   const isMobile = useIsMobile();
   // A Vibe's folder is not a checkout: Artifacts only.
@@ -105,6 +106,20 @@ export function FilesLeftRail({ worktreeId }: FilesLeftRailProps) {
     setVcsSidebarVisible(worktreeId, !vcsSidebarVisible);
   };
 
+  const devicesPressed = effectiveTab === "devices";
+  const deviceList = useDevicesStore((st) => st.list);
+  const devicesTitle = deviceList
+    ? `Devices on ${deviceList.machine}${
+        deviceList.devices.some((d) => d.status === "unauthorized") ? ": a phone waits for you to allow it" : ""
+      }`
+    : "Devices";
+  const handleDevicesClick = () => {
+    if (!devicesPressed) setToolPanelTab("devices");
+    // A second press closes the pane; on phones the rail is inside it, so go back to the files instead.
+    else if (isMobile) setToolPanelTab("files");
+    else toggleToolPanel();
+  };
+
   return (
     <div
       className="files-left-rail files-left-rail--column"
@@ -143,7 +158,7 @@ export function FilesLeftRail({ worktreeId }: FilesLeftRailProps) {
 
       {vibeOnly ? null : <div className="files-left-rail__divider" role="separator" />}
 
-      {/* Bottom group: Browser, Devices (disabled), Artifacts (list mode), VCS (enabled) */}
+      {/* Bottom group: Browser, Artifacts (list mode), VCS */}
       <div
         className="files-left-rail__group"
         role="group"
@@ -158,16 +173,6 @@ export function FilesLeftRail({ worktreeId }: FilesLeftRailProps) {
           onClick={handleBrowserClick}
         >
           <Globe size={16} />
-        </button>}
-
-        {vibeOnly ? null : <button
-          type="button"
-          aria-label="Devices (coming soon)"
-          title="Devices (coming soon)"
-          disabled
-          className="files-left-rail__btn files-left-rail__btn--disabled"
-        >
-          <MonitorSmartphone size={16} />
         </button>}
 
         {ARTIFACT_MODES.map((fm) => {
@@ -199,6 +204,22 @@ export function FilesLeftRail({ worktreeId }: FilesLeftRailProps) {
           <GitGraph size={16} />
         </button>}
       </div>
+
+      {vibeOnly ? null : (
+        <>
+          <div className="files-left-rail__divider" role="separator" />
+          <button
+            type="button"
+            aria-label="Devices"
+            aria-pressed={devicesPressed}
+            title={devicesTitle}
+            className={`files-left-rail__btn${devicesPressed ? " files-left-rail__btn--active" : ""}`}
+            onClick={handleDevicesClick}
+          >
+            <MonitorSmartphone size={16} />
+          </button>
+        </>
+      )}
     </div>
   );
 }

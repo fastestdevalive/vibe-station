@@ -45,7 +45,7 @@ export function spacePlaces(space: Space, sessions: Session[]): Place[] {
   return [...out.values()];
 }
 
-function placeLabel(p: Place): string {
+export function placeLabel(p: Place): string {
   const root = p.baseKind === "worktree" ? worktreeName(p.baseId) : `${projectName(p.baseId)} · project root`;
   return p.dir ? `${root} ${placeName(p.baseKind, p.baseId, p.dir)}` : root;
 }

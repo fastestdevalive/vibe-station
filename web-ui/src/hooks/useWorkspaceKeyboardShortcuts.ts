@@ -51,8 +51,9 @@ export function useWorkspaceKeyboardShortcuts(
           // Exclude xterm's hidden helper textarea — it is the keyboard target
           // whenever the terminal has focus, but UI shortcuts must still fire
           // from the terminal. TerminalPane's customKeyEventHandler decides
-          // which keys reach the PTY (`isAppChord`).
-          (t.tagName === "TEXTAREA" && !t.classList.contains("xterm-helper-textarea")) ||
+          // which keys reach the PTY (`isAppChord`). The same goes for a device
+          // screen's hidden box, which forwards no ⌘/Ctrl chords.
+          (t.tagName === "TEXTAREA" && !t.classList.contains("xterm-helper-textarea") && !t.classList.contains("dv-kbd")) ||
           t.tagName === "SELECT" ||
           t.isContentEditable);
 

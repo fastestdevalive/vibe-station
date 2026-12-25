@@ -148,6 +148,7 @@ import { createMockArtifacts } from "./mockArtifacts";
 import { createMockCommentThreads } from "./mockComments";
 import { createMockDraftText } from "./mockDraftText";
 import { createMockMediaClient } from "./mockMedia";
+import { createMockDevices } from "./mockDevices";
 import { createMockDashboardLayout } from "./mockDashboardLayout";
 import {
   accountCapabilitiesFor,
@@ -923,6 +924,7 @@ export function createMockApi(seed: MockSeed = {}) {
     ...createMockAccounts(emit),
     ...createMockDraftText(emit),
     ...createMockMediaClient(),
+    ...createMockDevices(emit),
     ...createMockDashboardLayout(emit, { knownWorktreeIds: () => new Set(worktrees.map((w) => w.id)) }),
 
     __test: {
@@ -3634,7 +3636,10 @@ export function createMockApi(seed: MockSeed = {}) {
     },
   };
 
-  if (seed.revampDemo) seedRevampDemo(api, sessions, (s) => registerSession(s, { dir: s.dir }));
+  if (seed.revampDemo) {
+    seedRevampDemo(api, sessions, (s) => registerSession(s, { dir: s.dir }));
+    api.__devices.drive("sim:IPHONE-17", "sess-agent2");
+  }
 
   return api;
 }

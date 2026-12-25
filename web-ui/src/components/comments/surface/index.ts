@@ -44,6 +44,7 @@ export { CommentBox, type BoxNesting, type CommentBoxProps, type ThreadBoxProps,
 export { CommentList, type CommentListProps, type NotFinished } from "./CommentList";
 export { CommentSendButton, type CommentSendButtonProps, type SendAgent, type SendDelivery } from "./CommentSendButton";
 export { useCommentSend } from "./useCommentSend";
+export { usePictureSrc } from "./usePictureSrc";
 export {
   useSurfaceComments,
   type SurfaceComments,

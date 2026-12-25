@@ -58,17 +58,19 @@ export function showFilesTool(): void {
   if (!isSplitContent() || isToolPanelShown(s)) s.setToolPanelTab("files");
 }
 
-/** The docked list (Files list / VCS commit list) is open. */
+/** The docked list (Files list / VCS commit list / Devices) is open. */
 export function toolsListOpen(s: WorkspaceState, wt: string, tab: ToolTab): boolean {
   const t = effectiveToolTab(tab);
   if (t === "vcs") return s.vcsSidebarVisibleByWorktree[wt] ?? true;
+  if (t === "devices") return true;
   return t === "files" && isFilesLeftPaneOpen(s.fileTreeVisible, s.filesLeftPaneMode[wt] ?? "tree");
 }
 
 /** The content column has something to show: an open file tab / peek (Files), an open commit (VCS) or the Browser frame. */
 export function toolsHasContent(s: WorkspaceState, wt: string, tab: ToolTab): boolean {
   const t = effectiveToolTab(tab);
-  if (isSplitContent() && (t === "vcs" || t === "files")) return false;
+  // With splits, everything opens as tabs: the pane is only a list.
+  if (isSplitContent() && (t === "vcs" || t === "files" || t === "devices")) return false;
   if (t === "vcs") return s.vcsSelectedCommitByWorktree[wt] != null;
   if (t === "files") return (s.openFileTabsByWorktree[wt]?.length ?? 0) > 0 || s.peekFile?.worktreeId === wt;
   if (t === "browser") return true;
