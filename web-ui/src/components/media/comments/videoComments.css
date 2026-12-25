@@ -1,0 +1,58 @@
+/* Video comments: where the kit's parts sit around the player. The parts style themselves. */
+
+/* File tab: the pane's body hands its whole height to the split. */
+.preview-body:has(.video-comments) {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+}
+.video-comments:not(.video-comments--chat) {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.video-comments .preview-video {
+  flex: 1;
+  align-items: flex-start;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+}
+.video-comments__slot { display: flex; flex: none; }
+
+.video-comments__retry { display: flex; justify-content: flex-end; padding: var(--space-1) var(--space-2); }
+
+/* Chat: the list opens under the card, which is a block (an inline box beside the message text leaves a gap). */
+.video-comments--chat { display: block; width: 420px; max-width: 100%; }
+/* The card sits inside message prose, which may be italic. */
+.video-comments--chat button em { font-style: normal; }
+.video-comments__under {
+  display: flex;
+  flex-direction: column;
+  max-height: 340px;
+  overflow: hidden;
+  border: var(--border-width) solid var(--border-default);
+  border-radius: var(--radius-md);
+}
+.video-comments__under .cm-list {
+  width: auto;
+  height: auto;
+  max-height: 100%;
+  border: 0;
+}
+
+/* Chat fullscreen takes the list along (`data-video-fullscreen` on the wrapper). */
+.video-comments--chat:fullscreen {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  overflow: auto;
+}
+.video-comments--chat:fullscreen > .video-player { flex: none; width: min(100%, calc((100vh - 170px) * 16 / 9)); }
+.video-comments--chat:fullscreen:has(.video-comments__under) > .video-player { width: min(100%, calc((100vh - 500px) * 16 / 9)); }
+.video-comments--chat:fullscreen > .video-comments__under { flex: none; width: min(100%, 720px); }

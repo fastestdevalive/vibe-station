@@ -409,6 +409,16 @@ export interface Worktree {
  */
 export type FileScope = "worktree" | "project";
 
+/** `POST /:scope/:id/media-tickets` — mirrors `rust/vst-types/src/rest/media.rs`. */
+export interface MediaTicketRequest {
+  path: string;
+  absolute?: boolean;
+}
+export interface MediaTicketResponse {
+  url: string;
+  expiresAt: string;
+}
+
 export type SessionType = "agent" | "terminal";
 
 /**

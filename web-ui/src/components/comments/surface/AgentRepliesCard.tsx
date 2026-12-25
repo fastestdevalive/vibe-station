@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { Check, CornerDownRight } from "lucide-react";
 import type { CommentThread } from "@/api/types";
 import { showInvisibles } from "../visibleText";
@@ -47,11 +47,29 @@ export function AgentRepliesCard(p: AgentRepliesCardProps) {
   );
 }
 
+/** One line, and whether that hides anything (a longer answer, or one with line breaks). */
+function useOneLine(text: string | undefined) {
+  const ref = useRef<HTMLSpanElement>(null);
+  const [full, setFull] = useState(false);
+  const [cut, setCut] = useState(false);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el || full) return;
+    const measure = () => setCut(el.scrollHeight > el.clientHeight + 1);
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [text, full]);
+  return { ref, full, cut, toggle: () => setFull((v) => !v) };
+}
+
 function ReplyItem({ reply: r, ...p }: AgentRepliesCardProps & { reply: TurnReply }) {
   const [writing, setWriting] = useState(false);
   const [text, setText] = useReplyText(r.thread.id);
   const [failed, setFailed] = useState(false);
   const t = r.thread;
+  const answer = useOneLine(r.answer);
   const label = (p.describe ?? describeTarget)(currentTarget(t));
   const add = async () => {
     if (!text.trim()) return;
@@ -72,7 +90,11 @@ function ReplyItem({ reply: r, ...p }: AgentRepliesCardProps & { reply: TurnRepl
             <span className="cm-row__src">{label.place}</span>
           </span>
           <span className="cm-rc__q">{showInvisibles(r.question)}</span>
-          {r.answer ? <span className="cm-rc__answer">{showInvisibles(r.answer)}</span> : null}
+          {r.answer ? (
+            <span ref={answer.ref} className={`cm-rc__answer${answer.full ? "" : " cm-rc__answer--short"}`}>
+              {showInvisibles(r.answer)}
+            </span>
+          ) : null}
         </span>
       </button>
       <div className="cm-rc__ft">
@@ -81,6 +103,11 @@ function ReplyItem({ reply: r, ...p }: AgentRepliesCardProps & { reply: TurnRepl
           {r.state === "replied" ? <CornerDownRight size={12} aria-hidden="true" /> : null}
           {WORD[r.state]}
         </span>
+        {answer.cut ? (
+          <button type="button" className="cm-btn cm-btn--link" aria-expanded={answer.full} onClick={answer.toggle}>
+            {answer.full ? "Show less" : "Show more"}
+          </button>
+        ) : null}
         {r.unsent ? (
           <span className="cm-rc__draft">Your reply is not {r.unsent.attachedTo || r.unsent.sendId ? "sent yet" : "attached"}</span>
         ) : (r.state === "replied" || r.state === "reopened") && !open ? (
@@ -94,7 +121,8 @@ function ReplyItem({ reply: r, ...p }: AgentRepliesCardProps & { reply: TurnRepl
           <textarea
             className="cm-ta cm-ta--one"
             rows={1}
-            autoFocus
+            // Only when Reply was pressed here: words typed in the box or the list open it too.
+            autoFocus={writing}
             placeholder="Reply…"
             aria-label={`Reply to comment ${t.number}`}
             value={text}

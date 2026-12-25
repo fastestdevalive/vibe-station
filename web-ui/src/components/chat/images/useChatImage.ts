@@ -5,6 +5,7 @@ import type { FileScope } from "@/api/types";
 import { ensureArtifactScope } from "@/components/artifacts/useArtifactsSync";
 import { useArtifactsStore } from "@/components/artifacts/artifactsStore";
 import { resolveImagePath } from "@/lib/imageFile";
+import { isVideoPath } from "@/lib/videoFile";
 import { classifyChatSrc } from "./chatImageSrc";
 import { getCachedChatImage, putCachedChatImage } from "./chatImageCache";
 
@@ -75,7 +76,9 @@ export function useChatImage({ src, api, scopeId, scope }: UseChatImageArgs): Ch
   const remoteUrl = parsed.kind === "remote" ? parsed.url : null;
   const path = local ? (local.absolute ? local.path : resolveImagePath(local.path, null)) : null;
   const absolute = local?.absolute ?? false;
-  const key = path !== null && scopeId ? `${scope}:${scopeId}:${absolute ? "a" : "r"}:${path}` : null;
+  // A video is never fetched as an image (it would be downloaded whole).
+  const isVideo = path !== null && isVideoPath(path);
+  const key = path !== null && !isVideo && scopeId ? `${scope}:${scopeId}:${absolute ? "a" : "r"}:${path}` : null;
 
   // The attempt count belongs to one key: a new src / scope starts again at 0 (and so reads the cache).
   const [attempts, setAttempts] = useState<{ key: string | null; n: number }>({ key, n: 0 });
@@ -177,6 +180,7 @@ export function useChatImage({ src, api, scopeId, scope }: UseChatImageArgs): Ch
   }, [key, bumpAttempt]);
 
   if (remoteUrl) return { state: "ready", url: remoteUrl, retry, cacheKey: null };
+  if (isVideo) return { state: "failed", reason: "tooLarge", retry, cacheKey: null };
   if (!local || !api || !scopeId) return { state: "failed", reason: "unsupported", retry, cacheKey: null };
   return { ...(current ?? { state: "loading" as const }), retry, cacheKey: key };
 }

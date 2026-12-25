@@ -148,6 +148,15 @@ describe("FilePreviewPane artifact branch (8.T4)", () => {
     expect(screen.queryByText("No longer an artifact")).not.toBeInTheDocument();
   });
 
+  it("an outside video artifact streams as an absolute path, in a fullscreen-able tab", () => {
+    const path = "/home/u/demo.mp4";
+    seed([outsideRow({ path, displayPath: "~/demo.mp4" })]);
+    openTab(path);
+    const { container } = render(<FilePreviewPane api={createMockApi()} worktreeId={WT} />);
+    expect(container.querySelector("video")?.getAttribute("src")).toMatch(/\/files\/%2Fhome%2Fu%2Fdemo\.mp4\?v=\d+$/);
+    expect(container.querySelector("video")?.closest("[data-video-fullscreen]")).toBeTruthy();
+  });
+
   it("an artifact:upserted that removes the row flips the open tab to 'No longer an artifact' live", async () => {
     const api = createMockApi();
     vi.spyOn(api, "getArtifactContent").mockResolvedValue({ kind: "text", body: "# T" });
