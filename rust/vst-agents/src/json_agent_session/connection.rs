@@ -66,6 +66,18 @@ impl JsonAgentSession {
         spec: AcpLaunchSpec,
         enrich: Option<Arc<AcpEnrichHook>>,
     ) -> Result<AcpConnection, AcpTransportError> {
+        self.connect(spec, enrich, false).await
+    }
+
+    /// [`get_or_create_connection`](Self::get_or_create_connection);
+    /// `require_load` makes a failed `session/load` an error even on an
+    /// ordinary chat.
+    pub(super) async fn connect(
+        &self,
+        spec: AcpLaunchSpec,
+        enrich: Option<Arc<AcpEnrichHook>>,
+        require_load: bool,
+    ) -> Result<AcpConnection, AcpTransportError> {
         // A released session never starts an agent process.
         if self.is_released() {
             return Err(AcpTransportError::RequestFailed(
@@ -129,30 +141,6 @@ impl JsonAgentSession {
             }
         }
 
-        // Build spec with merged VST environment (Decision 1).
-        let (home, worktree, session, daemon_port) = {
-            let s = self.0.state.lock().unwrap();
-            (
-                s.home.clone(),
-                s.worktree.clone(),
-                s.session.clone(),
-                self.0.daemon_port,
-            )
-        };
-        let vst_env = build_vst_env(&BuildVstEnvOptions {
-            home,
-            worktree,
-            session: session.clone(),
-            daemon_port,
-        });
-        let mut merged_env = vst_env;
-        // spec.env wins (plugin keeps the last word on its own vars).
-        merged_env.extend(spec.env);
-        let spec_with_vst_env = AcpLaunchSpec {
-            env: merged_env,
-            ..spec
-        };
-
         // Reconnect id. Non-native plugins keep `acpSessionId` first (Option B)
         // with `agentChatId` as fallback (Option A). An `identical` plugin
         // (its ACP session id IS its native chat id) must prefer
@@ -174,6 +162,8 @@ impl JsonAgentSession {
                 ),
             )
         };
+
+        let require_load = require_load || self.chat_origin().is_some_and(|o| o.must_load);
 
         // A model switch (`set_model`) made while setup is in flight finds no
         // connection to dispose. So the final check — generation unchanged and
@@ -197,45 +187,9 @@ impl JsonAgentSession {
                 .plugin
                 .acp_session_meta(&active_model, &self.0.system_prompt_file)
                 .await;
-            // Model-derived adapter env, from the same model as `_meta` so a
-            // redone round never spawns with a stale one.
-            let mut round_spec = spec_with_vst_env.clone();
-            round_spec
-                .env
-                .extend(self.0.plugin.acp_model_env(&active_model));
-            // The account LAST: the CLI's own login dir must win over the
-            // daemon env, the launch spec and the model env (Decision 3). A
-            // resolved-account error means this session must NOT spawn (R7) —
-            // no silent fallback to another login.
-            let account_port = self.account_port();
-            let account_cli = super::provider_str(self.0.cli);
-            let account_id = session.account_id.clone();
-            let resolved = match crate::account_env::merge_account_env(
-                self.0.plugin.as_ref(),
-                account_port.as_deref(),
-                &account_cli,
-                account_id.as_deref(),
-                &mut round_spec.env,
-            ) {
-                Ok(resolved) => resolved,
-                Err(err) => {
-                    return Err(AcpTransportError::RequestFailed(account_error_message(
-                        &account_cli,
-                        account_id.as_deref(),
-                        err,
-                    )));
-                }
-            };
-            // Inherited tokens a named folder must not see: `env -u` wraps the argv.
-            let unset = crate::account_env::account_unset(self.0.plugin.as_ref(), &resolved);
-            let mut argv = vec![round_spec.command.clone()];
-            argv.extend(round_spec.args.iter().cloned());
-            let wrapped = crate::account_env::wrap_unset(argv, &unset);
-            if let Some((command, args)) = wrapped.split_first() {
-                round_spec.command = command.clone();
-                round_spec.args = args.to_vec();
-            }
-
+            // Model env from the same model as `_meta`, so a redone round
+            // never spawns with a stale one.
+            let round_spec = self.resolve_launch(spec.clone(), &active_model)?;
             // Some adapters ignore `_meta` and only take a model through an
             // explicit `session/set_config_option`, and some lose a startup race
             // and silently pick another model — see `AgentPlugin::
@@ -258,6 +212,7 @@ impl JsonAgentSession {
                 acp_meta,
                 model_option,
                 extra_options: self.0.plugin.acp_session_config_options(&active_model),
+                require_load,
                 refusal_is_final: self.0.plugin.acp_model_refusal_is_final(),
                 on_first_retry: Some(&notify_retry),
             };
@@ -440,9 +395,64 @@ impl JsonAgentSession {
         }
     }
 
+    /// The plugin's launch spec as this session really spawns it: vst env,
+    /// model env and account on top. Turns and forks share it, so a fork
+    /// reads the same login and config as the chat it copies.
+    pub(super) fn resolve_launch(
+        &self,
+        spec: AcpLaunchSpec,
+        model: &str,
+    ) -> Result<AcpLaunchSpec, AcpTransportError> {
+        let (home, worktree, session) = {
+            let s = self.0.state.lock().unwrap();
+            (s.home.clone(), s.worktree.clone(), s.session.clone())
+        };
+        let account_id = session.account_id.clone();
+        let mut env = build_vst_env(&BuildVstEnvOptions {
+            home,
+            worktree,
+            session,
+            daemon_port: self.0.daemon_port,
+        });
+        // spec.env wins (plugin keeps the last word on its own vars).
+        env.extend(spec.env.clone());
+        env.extend(self.0.plugin.acp_model_env(model));
+        let mut spec = AcpLaunchSpec { env, ..spec };
+        // The account LAST: the CLI's own login dir must win over the daemon
+        // env, the launch spec and the model env (Decision 3). A
+        // resolved-account error means this session must NOT spawn (R7) — no
+        // silent fallback to another login.
+        let account_port = self.account_port();
+        let account_cli = super::provider_str(self.0.cli);
+        let resolved = crate::account_env::merge_account_env(
+            self.0.plugin.as_ref(),
+            account_port.as_deref(),
+            &account_cli,
+            account_id.as_deref(),
+            &mut spec.env,
+        )
+        .map_err(|err| {
+            AcpTransportError::RequestFailed(account_error_message(
+                &account_cli,
+                account_id.as_deref(),
+                err,
+            ))
+        })?;
+        // Inherited tokens a named folder must not see: `env -u` wraps the argv.
+        let unset = crate::account_env::account_unset(self.0.plugin.as_ref(), &resolved);
+        let mut argv = vec![spec.command.clone()];
+        argv.extend(spec.args.iter().cloned());
+        let wrapped = crate::account_env::wrap_unset(argv, &unset);
+        if let Some((command, args)) = wrapped.split_first() {
+            spec.command = command.clone();
+            spec.args = args.to_vec();
+        }
+        Ok(spec)
+    }
+
     /// The model the session should currently run: override, else the
     /// requested one, else the plugin default.
-    fn desired_model_of(&self, s: &super::State) -> String {
+    pub(super) fn desired_model_of(&self, s: &super::State) -> String {
         s.session
             .model_override
             .clone()
@@ -515,7 +525,16 @@ impl JsonAgentSession {
         }
     }
 
-    async fn mutate_session_field<F>(&self, mutator: F)
+    /// [`Self::try_mutate_session_field`], where a failed write can be lost.
+    pub(super) async fn mutate_session_field<F>(&self, mutator: F)
+    where
+        F: Fn(&mut vst_types::SessionRecord) + Send + Sync + 'static,
+    {
+        // The next change writes the record again.
+        let _ = self.try_mutate_session_field(mutator).await;
+    }
+
+    pub(super) async fn try_mutate_session_field<F>(&self, mutator: F) -> vst_store::StoreResult<()>
     where
         F: Fn(&mut vst_types::SessionRecord) + Send + Sync + 'static,
     {
@@ -529,8 +548,7 @@ impl JsonAgentSession {
         };
         match home {
             vst_types::HomeId::Project(project_id) => {
-                let _ = self
-                    .0
+                self.0
                     .store_handle
                     .mutate_project(&project_id, move |p| {
                         if let Some(wid) = &worktree_id {
@@ -552,11 +570,10 @@ impl JsonAgentSession {
                         }
                         Ok(p.clone())
                     })
-                    .await;
+                    .await?;
             }
             vst_types::HomeId::Vibe(vibe_id) => {
-                let _ = self
-                    .0
+                self.0
                     .store_handle
                     .mutate_vibe(&vibe_id, move |v| {
                         for sess in v.chats.iter_mut() {
@@ -566,9 +583,10 @@ impl JsonAgentSession {
                         }
                         Ok(v.clone())
                     })
-                    .await;
+                    .await?;
             }
         }
+        Ok(())
     }
 
     /// Decision 6 Option B: persist `sessions.acpSessionId` to the store.

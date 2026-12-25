@@ -216,7 +216,7 @@ pub async fn handle_chat_open(
             return;
         }
         send_snapshot(conn, &ctx, registry, &session_id, since_seq);
-        let meta = read_session_meta(&ctx, registry).await;
+        let meta = read_session_meta(store, &ctx, registry).await;
         conn.send(ServerMessage::SessionMetaEvent {
             session_id: session_id.clone(),
             meta: Box::new(meta),

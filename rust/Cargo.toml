@@ -6,6 +6,7 @@ members = [
     "vst-accounts",
     "vst-machine",
     "vst-diff",
+    "vst-checkpoints",
     "vst-testkit",
     "vst-store",
     "vst-tasks",
@@ -60,6 +61,7 @@ vst-browser = { path = "vst-browser" }
 vst-accounts = { path = "vst-accounts" }
 vst-machine = { path = "vst-machine" }
 vst-diff = { path = "vst-diff" }
+vst-checkpoints = { path = "vst-checkpoints" }
 vst-testkit = { path = "vst-testkit", default-features = false }
 vst-store = { path = "vst-store" }
 vst-tasks = { path = "vst-tasks" }

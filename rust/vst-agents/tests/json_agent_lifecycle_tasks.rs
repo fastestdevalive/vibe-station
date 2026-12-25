@@ -292,7 +292,7 @@ impl H {
     }
 
     async fn start_turn(&self) {
-        self.s.enqueue("go".into(), vec![], None, None);
+        self.s.enqueue("go".into(), vec![], None);
         self.s.write_working_for_human_turn().await;
         io().await;
     }

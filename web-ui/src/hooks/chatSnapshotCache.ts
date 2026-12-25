@@ -103,7 +103,7 @@ export function restore(sessionId: string): ChatSnapshot | null {
   return cache.get(sessionId) ?? null;
 }
 
-/** Remove a specific session's snapshot (e.g. on `session:fork` or `session:error`). */
+/** Remove a specific session's snapshot (e.g. on `session:history_changed` or `session:error`). */
 export function evict(sessionId: string): void {
   cache.delete(sessionId);
 }

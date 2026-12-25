@@ -189,6 +189,9 @@ pub struct AppState {
     /// Artifacts owner (`vst-artifacts`); `run.rs` starts it and installs it as
     /// the Rich Chat capture sink.
     pub artifacts: vst_artifacts::ArtifactsHandle,
+    /// File snapshots around Rich Chat turns, for Revert; `run.rs` installs it
+    /// on the registry.
+    pub checkpoints: vst_checkpoints::CheckpointService,
     /// Wallpaper catalog + image cache owner (`vst-wallpapers`); serves the
     /// bundled CC0 catalog and same-origin image bytes.
     pub wallpapers: vst_wallpapers::WallpaperHandle,
@@ -967,6 +970,8 @@ pub fn build_state(opts: BuildServerOptions) -> AppState {
         no_auth: opts.no_auth,
     };
 
+    let checkpoints =
+        vst_checkpoints::CheckpointService::new(opts.store.clone(), opts.paths.vst_home());
     let mut state = AppState {
         port: opts.port,
         auth_state: opts.auth_state,
@@ -991,6 +996,7 @@ pub fn build_state(opts: BuildServerOptions) -> AppState {
         code_store,
         media_tickets: Default::default(),
         artifacts,
+        checkpoints,
         wallpapers,
         browser,
         devices,
@@ -1594,6 +1600,8 @@ pub fn router_from_state(state: AppState) -> Router {
         .merge(crate::media_routes::routes())
         // Comment threads (thin handlers in comment_routes.rs)
         .merge(crate::comment_routes::routes())
+        // Fork, Revert and Undo (thin handlers in chat_history_routes.rs)
+        .merge(crate::chat_history_routes::routes())
         // Machine and device identity (thin handlers in identity_routes.rs)
         .merge(crate::identity_routes::routes())
         // Devices (thin handlers in device_routes.rs)
@@ -4748,6 +4756,7 @@ async fn handle_reset_session(
             StatusCode::CONFLICT,
             Json(serde_json::json!({ "error": m, "code": "AWAITING_APPROVAL" })),
         ),
+        ResetError::UndoAvailable => undo_available_response(),
         ResetError::Internal(m) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": m })),
@@ -5050,11 +5059,20 @@ async fn handle_patch_session_mode(
                 StatusCode::BAD_REQUEST,
                 Json(serde_json::json!({ "error": m })),
             ),
+            vst_routes::sessions::PatchSessionModeError::UndoAvailable => undo_available_response(),
             vst_routes::sessions::PatchSessionModeError::Internal(m) => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(serde_json::json!({ "error": m })),
             ),
         })
+}
+
+fn undo_available_response() -> (StatusCode, Json<serde_json::Value>) {
+    let message = vst_routes::chat_history::undo_window::UNDO_AVAILABLE;
+    (
+        StatusCode::CONFLICT,
+        Json(serde_json::json!({ "error": message, "code": "undo_available" })),
+    )
 }
 
 async fn handle_patch_session_channel(
@@ -5109,6 +5127,7 @@ async fn handle_patch_session_channel(
                 StatusCode::CONFLICT,
                 Json(serde_json::json!({ "error": m, "code": "AWAITING_APPROVAL" })),
             ),
+            ChannelError::UndoAvailable => undo_available_response(),
             ChannelError::Internal(m) => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(serde_json::json!({ "error": m })),

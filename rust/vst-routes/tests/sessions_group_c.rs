@@ -816,7 +816,6 @@ async fn edit_and_resubmit_carry_mentions() {
         vec![],
         vec![agent_mention("s2", "Agent 2")],
         None,
-        None,
     );
 
     // edit echoes the queued record's mentions
@@ -1495,7 +1494,7 @@ fn new_agent(
 
 /// Start one running turn, then queue two more. Returns the queued turn ids.
 async fn seed_busy_agent(agent: &JsonAgentSession) -> (String, String) {
-    agent.enqueue("active turn".into(), vec![], None, None);
+    agent.enqueue("active turn".into(), vec![], None);
     for _ in 0..200 {
         if agent.get_meta().active_turn_id.is_some() {
             break;
@@ -1506,12 +1505,8 @@ async fn seed_busy_agent(agent: &JsonAgentSession) -> (String, String) {
         agent.get_meta().active_turn_id.is_some(),
         "active turn must start"
     );
-    let a = agent
-        .enqueue("queued one".into(), vec![], None, None)
-        .turn_id;
-    let b = agent
-        .enqueue("queued two".into(), vec![], None, None)
-        .turn_id;
+    let a = agent.enqueue("queued one".into(), vec![], None).turn_id;
+    let b = agent.enqueue("queued two".into(), vec![], None).turn_id;
     (a, b)
 }
 
@@ -1670,9 +1665,7 @@ async fn reset_busy_timeout_restores_only_moved_turns_and_keeps_pre_held() {
     );
     let (a_id, b_id) = seed_busy_agent(&old).await;
     // A turn the user was already editing before the reset.
-    let held_id = old
-        .enqueue("held message".into(), vec![], None, None)
-        .turn_id;
+    let held_id = old.enqueue("held message".into(), vec![], None).turn_id;
     assert!(old.begin_edit_queued_turn(&held_id).is_some());
 
     let r = routes(store.clone());

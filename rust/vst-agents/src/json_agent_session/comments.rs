@@ -122,6 +122,16 @@ impl JsonAgentSession {
 
     /// [`persist_turn_row`](Self::persist_turn_row) without giving the comments back.
     pub(super) fn emit_turn_row(&self, turn: &QueuedTurn) -> bool {
+        self.emit_turn_row_steered(turn, None)
+    }
+
+    /// [`emit_turn_row`](Self::emit_turn_row) for a queued turn that was
+    /// steered into the running turn `steered_into`.
+    pub(super) fn emit_turn_row_steered(
+        &self,
+        turn: &QueuedTurn,
+        steered_into: Option<String>,
+    ) -> bool {
         self.emit_user_event(
             &turn.turn_id,
             &turn.raw_message,
@@ -131,6 +141,7 @@ impl JsonAgentSession {
                 mentions: turn.mentions.clone(),
                 comments: turn.comments.clone(),
                 client_message_id: turn.client_message_id.clone(),
+                steered_into,
                 ..Default::default()
             },
         )

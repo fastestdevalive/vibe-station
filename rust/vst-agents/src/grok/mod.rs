@@ -14,13 +14,14 @@ use std::path::Path;
 use serde_json::json;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
-use vst_types::{Channel, NormalizedEvent, PaneSnapshot};
+use vst_types::{Channel, ChatIds, NormalizedEvent, PaneSnapshot};
 
+use crate::chat_fork::{ForkError, ForkRequest, ForkSupport};
 use crate::claude::format_skill_directive;
 use crate::paths::Paths;
 use crate::plugin::{
-    AgentPlugin, AsyncResult, CaptureArgs, ComposePromptInput, ComposePromptResult, LaunchConfig,
-    ListModelsResult, PromptDelivery, ReadySignal, RestoreArgs, SkillInvocation,
+    AcpLaunch, AgentPlugin, AsyncResult, CaptureArgs, ComposePromptInput, ComposePromptResult,
+    LaunchConfig, ListModelsResult, PromptDelivery, ReadySignal, RestoreArgs, SkillInvocation,
     StarterBundleEntry, TurnContext, TurnInput,
 };
 
@@ -279,6 +280,18 @@ impl AgentPlugin for GrokPlugin {
                 reason: "Grok in a plain PTY can't ask for approval.",
             },
         }
+    }
+
+    fn acp_launch(&self, ctx: &TurnContext) -> Option<AcpLaunch> {
+        Some(acp::grok_launch(ctx))
+    }
+
+    fn fork_support(&self) -> ForkSupport {
+        ForkSupport::AtTurn
+    }
+
+    fn fork_chat(&self, req: ForkRequest) -> AsyncResult<Result<ChatIds, ForkError>> {
+        Box::pin(crate::chat_fork::grok::fork(req))
     }
 
     fn run_turn(

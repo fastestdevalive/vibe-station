@@ -16,6 +16,7 @@ path = "src/main.rs"
 vst-types = { workspace = true }
 vst-machine = { workspace = true }
 vst-store = { workspace = true }
+vst-checkpoints = { workspace = true }
 vst-accounts = { workspace = true }
 vst-proc = { workspace = true }
 vst-review = { workspace = true }

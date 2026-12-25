@@ -246,8 +246,14 @@ replacement. `carryOver` decides what history survives:
   rough export, not a structured transcript. A non-tmux (direct pty) terminal
   answers 400 for `transcript`. The chain is also surfaced via the persisted
   `supersededBy` + `handoffSummary` fields in "Previous sessions".
-- **Fork**: has no production caller, so no fork guard is built; revisit if
-  forking is revived.
+- **Fork and Revert** ([flow](FORK-AND-REVERT.md)): the harness copies its chat up
+  to a past turn ([calls](PLUGINS.md#fork-and-revert)). `chat_origin` in
+  `messages.db` says how the copy is continued, until a turn reaches `result`:
+  - **Must-load** (native fork): a failed `session/load` fails the turn. Without
+    it a failed load starts an empty chat.
+  - **Transcript route** (no native copy): both chat ids are empty, the chat
+    counts as new (system prompt sent again), and the next message ends with a
+    note naming a Markdown export of the earlier conversation.
 
 ## 4. Context delivery at spawn
 
@@ -489,7 +495,7 @@ Every harness's todo list becomes ONE persisted row kind, `plan` (`NormalizedEve
 
 **Projection rule.** `SessionMeta.plan` = `vst_types::plan_projection` of the newest TOP-LEVEL plan row (no `parent_tool_use_id`), used by the live session, `last_meta` and `build_meta_from_transcript` alike, so live == rebuilt. A subagent plan never becomes `meta.plan`. The rebuild stops at the newest live `session_break`, so a reset / account switch starts with no plan (the plan rows themselves stay as history).
 
-**Clear rows.** `clear_plan()` appends an empty top-level `plan` row (no turn id) ONLY when a plan is currently set, and always resets the subagent memo. Called on a fork (`queue.rs`, after the plan was read and before the later rows are superseded) and before a channel toggle imports native history (`sessions.rs`). No row when there was no prior plan.
+**Clear rows.** `clear_plan()` appends an empty top-level `plan` row (no turn id) ONLY when a plan is currently set, and always resets the subagent memo. Called before a channel toggle imports native history (`sessions.rs`). No row when there was no prior plan. A Revert or Undo resets the plan from the remaining rows instead (`reset_plan`).
 
 **Lifecycle.** A plan never touches the lifecycle axis: in-band it counts as activity like any event; out-of-band it only refreshes an already open burst / working window and never opens one (`docs/STATUS-INDICATORS.md`).
 

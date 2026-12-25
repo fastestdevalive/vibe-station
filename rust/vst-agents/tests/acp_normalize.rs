@@ -33,6 +33,25 @@ fn maps_agent_message_chunk_to_text_event() {
 }
 
 #[test]
+fn message_chunk_keeps_the_harness_message_id() {
+    let chunk = ContentChunk::new(ContentBlock::Text(TextContent::new("hi")));
+    let ev = norm(SessionUpdate::AgentMessageChunk(
+        chunk.clone().message_id("msg-1"),
+    ))
+    .unwrap();
+    assert_eq!(
+        serde_json::to_value(&ev).unwrap()["nativeMessageId"],
+        "msg-1"
+    );
+
+    let ev = norm(SessionUpdate::AgentMessageChunk(chunk)).unwrap();
+    assert!(serde_json::to_value(&ev)
+        .unwrap()
+        .get("nativeMessageId")
+        .is_none());
+}
+
+#[test]
 fn maps_agent_thought_chunk_to_thinking_event() {
     let ev = norm(SessionUpdate::AgentThoughtChunk(ContentChunk::new(
         ContentBlock::Text(TextContent::new("hmm")),

@@ -23,6 +23,7 @@ use vst_types::activity::ActivitySink;
 use vst_types::artifacts::ArtifactSink;
 use vst_types::AccountPort;
 use vst_types::CommentSends;
+use vst_types::TurnCheckpoints;
 
 /// Lock `m`, recovering from poison.
 ///
@@ -49,6 +50,9 @@ pub struct JsonAgentRegistry<T> {
     /// Daemon-wide artifact sink (file effects of finished tool calls), set once
     /// from `run.rs`. Optional: with none installed capture is a no-op.
     artifact: OnceLock<Arc<dyn ArtifactSink>>,
+    /// Daemon-wide file checkpoints, set once from `run.rs`. With none installed
+    /// no turn is snapshotted.
+    checkpoints: OnceLock<Arc<dyn TurnCheckpoints>>,
     /// The comments owner (`vst-types` seam), installed once from `run.rs`.
     /// With none installed no turn carries comments.
     comment_sends: OnceLock<Arc<dyn CommentSends>>,
@@ -70,6 +74,7 @@ impl<T> Default for JsonAgentRegistry<T> {
             creating: Mutex::new(HashMap::new()),
             activity: OnceLock::new(),
             artifact: OnceLock::new(),
+            checkpoints: OnceLock::new(),
             comment_sends: OnceLock::new(),
             account: OnceLock::new(),
             chat_idempotency: ChatIdempotency::default(),
@@ -106,6 +111,16 @@ impl<T> JsonAgentRegistry<T> {
     /// The installed artifact sink, if any.
     pub fn artifact_sink(&self) -> Option<Arc<dyn ArtifactSink>> {
         self.artifact.get().cloned()
+    }
+
+    /// Install the file checkpoints (first call wins).
+    pub fn set_turn_checkpoints(&self, port: Arc<dyn TurnCheckpoints>) {
+        let _ = self.checkpoints.set(port);
+    }
+
+    /// The installed file checkpoints, if any.
+    pub fn turn_checkpoints(&self) -> Option<Arc<dyn TurnCheckpoints>> {
+        self.checkpoints.get().cloned()
     }
 
     /// Install the comments owner (first call wins).

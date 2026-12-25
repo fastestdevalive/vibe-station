@@ -28,19 +28,20 @@ use tokio_util::sync::CancellationToken;
 use vst_proc::sq;
 use vst_types::{
     rest::modes::AccountSwitchSupport, AccountHandover, AccountIdentity, AccountLinkMeta,
-    AskSupport, Channel, HandoverArgs, NormalizedEvent, NormalizedEventKind,
+    AskSupport, Channel, ChatIds, HandoverArgs, NormalizedEvent, NormalizedEventKind,
     NormalizedEventProvider, PaneSnapshot, PermissionLevel, ResolvedAccount, SharedEntries,
     TerminalReadiness,
 };
 
 use crate::acp_connection::AcpLaunchSpec;
 use crate::acp_run_turn::{run_turn_acp, RunTurnAcpParams};
+use crate::chat_fork::{ForkError, ForkRequest, ForkSupport};
 use crate::claude::format_skill_directive;
 use crate::cli_version::Version;
 use crate::plugin::{
-    base_event, AgentPlugin, AsyncResult, CaptureArgs, ComposePromptInput, ComposePromptResult,
-    LaunchConfig, ListModelsResult, PromptDelivery, ReadySignal, RestoreArgs, SkillInvocation,
-    TurnContext, TurnInput,
+    base_event, AcpLaunch, AgentPlugin, AsyncResult, CaptureArgs, ComposePromptInput,
+    ComposePromptResult, LaunchConfig, ListModelsResult, PromptDelivery, ReadySignal, RestoreArgs,
+    SkillInvocation, TurnContext, TurnInput,
 };
 
 /// oh-my-pi plugin.
@@ -129,7 +130,7 @@ fn ask_policy_overlay() -> std::io::Result<PathBuf> {
 
 /// Per-session omp session store, `<cwd>/.vibe-station/omp-sessions/<sessionId>`
 /// (inside `.vibe-station/`, gitignored by `setup_workspace_hooks`).
-fn session_dir(cwd: &Path, session_id: &str) -> PathBuf {
+pub(crate) fn session_dir(cwd: &Path, session_id: &str) -> PathBuf {
     cwd.join(".vibe-station")
         .join("omp-sessions")
         .join(session_id)
@@ -546,6 +547,20 @@ impl AgentPlugin for OmpPlugin {
         self.capture_chat_id(args)
     }
 
+    /// A Terminal launch resumes the newest file in the session's store, so a
+    /// given-up fork (always newer) is renamed out of the way.
+    fn discard_chat(&self, cwd: &Path, session_id: &str, chat: &ChatIds) {
+        let Some(id) = chat.acp_session_id.as_deref() else {
+            return;
+        };
+        let Some(file) = find_conversation_in(&session_dir(cwd, session_id), id) else {
+            return;
+        };
+        if let Err(e) = std::fs::rename(&file, file.with_extension("jsonl.discarded")) {
+            tracing::warn!(session_id, error = %e, "omp: discarded chat not renamed");
+        }
+    }
+
     /// Whether this session's store holds any started omp conversation (≥1 user turn on disk).
     ///
     /// Account-independent (V10): the conversation lives in
@@ -714,6 +729,18 @@ impl AgentPlugin for OmpPlugin {
         omp_terminal_readiness(pane)
     }
 
+    fn acp_launch(&self, ctx: &TurnContext) -> Option<AcpLaunch> {
+        Some(omp_launch(ctx))
+    }
+
+    fn fork_support(&self) -> ForkSupport {
+        ForkSupport::AtTurn
+    }
+
+    fn fork_chat(&self, req: ForkRequest) -> AsyncResult<Result<ChatIds, ForkError>> {
+        Box::pin(crate::chat_fork::omp::fork(req))
+    }
+
     fn run_turn(
         &self,
         input: TurnInput,
@@ -723,33 +750,7 @@ impl AgentPlugin for OmpPlugin {
         let (tx, rx) = mpsc::unbounded_channel();
         let params = RunTurnAcpParams {
             provider: NormalizedEventProvider::Omp,
-            build_spec: Box::new(|ctx| {
-                // Launch flags are forwarded to `omp acp`. `--approval-mode`
-                // selects `yolo` (AutoApprove) or `always-ask` (Ask). The model
-                // rides `--model` (read at process start).
-                let mut args = vec!["acp".to_string()];
-                args.extend(common_args(
-                    &ctx.cwd,
-                    &ctx.session.id,
-                    ctx.model.as_deref(),
-                    ctx.permission,
-                ));
-                if ctx.system_prompt_file.is_file() {
-                    args.push("--append-system-prompt".to_string());
-                    args.push(ctx.system_prompt_file.to_string_lossy().into_owned());
-                }
-                AcpLaunchSpec {
-                    command: "omp".to_string(),
-                    args,
-                    cwd: ctx.cwd.clone(),
-                    env: Default::default(),
-                    initialize_timeout_ms: None,
-                    prompt_timeout_ms: None,
-                    reap_detached_descendants: false,
-                    open_tool_idle_timeout_ms: None,
-                }
-            }),
-            enrich: None,
+            launch: omp_launch(&ctx),
             // `identical`: the ACP session id is omp's resume id.
             first_turn_session_init: Some(Arc::new(|ctx, acp_id| {
                 let mut ev = base_event(
@@ -764,29 +765,53 @@ impl AgentPlugin for OmpPlugin {
             build_prompt_blocks: Box::new(|_ctx, input, _system| {
                 vec![ContentBlock::Text(TextContent::new(input.message.clone()))]
             }),
+            prompt_meta: None,
             emit_refusal_error: false,
             stuck_turn_idle_ms: None,
             stuck_turn_cancel_grace_ms: None,
         };
-        // Reconnect loads `acp_session_id` first, else `agent_chat_id` (see
-        // `json_agent_session/connection.rs`); make that id visible to `omp acp`.
-        let resume_id = ctx
-            .session
-            .acp_session_id
-            .clone()
-            .or_else(|| ctx.session.agent_chat_id.clone());
-        let (cwd, session_id) = (ctx.cwd.clone(), ctx.session.id.clone());
-        let account_dir = ctx.account_dir.clone();
-        tokio::spawn(async move {
-            if let Some(id) = resume_id.filter(|id| !id.is_empty()) {
-                let _ = tokio::task::spawn_blocking(move || {
-                    link_into_default_store(&cwd, &session_id, &id, account_dir.as_deref());
-                })
-                .await;
-            }
-            run_turn_acp(tx, input, ctx, cancel, params).await;
-        });
+        tokio::spawn(run_turn_acp(tx, input, ctx, cancel, params));
         rx
+    }
+}
+
+fn omp_launch(ctx: &TurnContext) -> AcpLaunch {
+    // Reconnect loads `acp_session_id` first, else `agent_chat_id` (see
+    // `json_agent_session/connection.rs`); make that id visible to `omp acp`.
+    let resume_id = ctx
+        .session
+        .acp_session_id
+        .as_deref()
+        .or(ctx.session.agent_chat_id.as_deref());
+    if let Some(id) = resume_id.filter(|id| !id.is_empty()) {
+        link_into_default_store(&ctx.cwd, &ctx.session.id, id, ctx.account_dir.as_deref());
+    }
+    // Launch flags are forwarded to `omp acp`. `--approval-mode`
+    // selects `yolo` (AutoApprove) or `always-ask` (Ask). The model
+    // rides `--model` (read at process start).
+    let mut args = vec!["acp".to_string()];
+    args.extend(common_args(
+        &ctx.cwd,
+        &ctx.session.id,
+        ctx.model.as_deref(),
+        ctx.permission,
+    ));
+    if ctx.system_prompt_file.is_file() {
+        args.push("--append-system-prompt".to_string());
+        args.push(ctx.system_prompt_file.to_string_lossy().into_owned());
+    }
+    AcpLaunch {
+        spec: AcpLaunchSpec {
+            command: "omp".to_string(),
+            args,
+            cwd: ctx.cwd.clone(),
+            env: Default::default(),
+            initialize_timeout_ms: None,
+            prompt_timeout_ms: None,
+            reap_detached_descendants: false,
+            open_tool_idle_timeout_ms: None,
+        },
+        enrich: None,
     }
 }
 
@@ -1292,6 +1317,31 @@ mod tests {
             plugin.refresh_chat_id_on_toggle(capture()).await.as_deref(),
             Some("second")
         );
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// After an Undo the fork's file is still the newest in the store; once
+    /// discarded, a Terminal launch resumes the chat that was kept.
+    #[tokio::test]
+    async fn a_discarded_fork_is_not_resumed() {
+        let base = tmp();
+        let cwd = base.join("cwd");
+        let store = session_dir(&cwd, "s1");
+        fs::create_dir_all(&store).unwrap();
+        let turn = "{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":\"hi\"}}\n";
+        fs::write(store.join("1000_kept.jsonl"), turn).unwrap();
+        fs::write(store.join("2000_fork.jsonl"), turn).unwrap();
+
+        OmpPlugin.discard_chat(
+            &cwd,
+            "s1",
+            &ChatIds {
+                acp_session_id: Some("fork".into()),
+                agent_chat_id: Some("fork".into()),
+            },
+        );
+
+        assert_eq!(started_conversation(&store).as_deref(), Some("kept"));
         fs::remove_dir_all(&base).unwrap();
     }
 

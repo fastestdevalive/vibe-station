@@ -300,7 +300,7 @@ impl Env {
 
     /// Start one running (never-ending) turn so later sends stay queued.
     async fn park_active(&self) {
-        self.agent.enqueue("active".into(), vec![], None, None);
+        self.agent.enqueue("active".into(), vec![], None);
         wait_until("active turn starts", || {
             self.agent.get_meta().active_turn_id.is_some()
         })
@@ -998,7 +998,7 @@ async fn a_failed_reset_leaves_the_comments_on_the_original_turn() {
             gate: Arc::new(Mutex::new(Some(gate_rx))),
         }),
     );
-    stuck.enqueue("active".into(), vec![], None, None);
+    stuck.enqueue("active".into(), vec![], None);
     wait_until("active turn", || stuck.get_meta().active_turn_id.is_some()).await;
     env.comment("c1", 1).await;
     let t = env.send("s1", "queued", &["c1"]).await.unwrap();

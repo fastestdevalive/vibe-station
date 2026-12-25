@@ -120,5 +120,7 @@ pub fn assemble_meta(opts: &MetaOptions, found: &TranscriptMeta) -> SessionMeta 
         scheduled_turn_ids: None,
         scheduled_failed: None,
         plan: found.plan.clone(),
+        revert: None,
+        chat_memory: None,
     }
 }

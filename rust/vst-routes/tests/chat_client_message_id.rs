@@ -272,7 +272,7 @@ impl Env {
     }
 
     async fn park_active(&self) {
-        self.agent.enqueue("active".into(), vec![], None, None);
+        self.agent.enqueue("active".into(), vec![], None);
         wait_until("active turn starts", || {
             self.agent.get_meta().active_turn_id.is_some()
         })

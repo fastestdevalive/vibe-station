@@ -103,14 +103,17 @@ impl AgentPlugin for RawSdkPlugin {
         };
         let params = vst_agents::acp_run_turn::RunTurnAcpParams {
             provider: vst_types::NormalizedEventProvider::Claude,
-            build_spec: Box::new(move |_| spec.clone()),
-            enrich: None,
+            launch: vst_agents::AcpLaunch {
+                spec: spec.clone(),
+                enrich: None,
+            },
             first_turn_session_init: None,
             build_prompt_blocks: Box::new(|_c, input, _sys| {
                 vec![agent_client_protocol::schema::v1::ContentBlock::Text(
                     agent_client_protocol::schema::v1::TextContent::new(input.message.clone()),
                 )]
             }),
+            prompt_meta: None,
             emit_refusal_error: false,
             stuck_turn_idle_ms: None,
             stuck_turn_cancel_grace_ms: None,
@@ -146,7 +149,7 @@ async fn ext_notifications_during_a_turn_become_inert_task_signal_rows() {
         serde_json::from_str(&std::fs::read_to_string(capture_path()).unwrap()).unwrap();
     let expected = capture["ext"].as_array().unwrap().len();
 
-    session.enqueue("go".into(), vec![], None, None);
+    session.enqueue("go".into(), vec![], None);
     let rows = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             let rows: Vec<_> = session

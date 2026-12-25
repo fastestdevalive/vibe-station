@@ -3480,6 +3480,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "vst-checkpoints"
+version = "0.0.14-beta"
+dependencies = [
+ "chrono",
+ "sha2",
+ "tempfile",
+ "thiserror 1.0.69",
+ "tokio",
+ "tracing",
+ "vst-store",
+ "vst-types",
+]
+
+[[package]]
 name = "vst-cli"
 version = "0.0.14-beta"
 dependencies = [
@@ -3539,6 +3553,7 @@ dependencies = [
  "vst-agents",
  "vst-artifacts",
  "vst-browser",
+ "vst-checkpoints",
  "vst-daemon",
  "vst-devices",
  "vst-diffstat",
@@ -3770,6 +3785,7 @@ dependencies = [
  "vst-accounts",
  "vst-agents",
  "vst-artifacts",
+ "vst-checkpoints",
  "vst-git",
  "vst-harness-limits",
  "vst-lifecycle",

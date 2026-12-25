@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use tokio::sync::OwnedMutexGuard;
 
@@ -12,6 +12,7 @@ use vst_agents::json_agent_registry::JsonAgentRegistry;
 use vst_agents::json_agent_session::JsonAgentSession;
 use vst_agents::session_runtime::{release_session_runtime, ReleaseOpts};
 use vst_artifacts::ArtifactsHandle;
+use vst_checkpoints::CheckpointService;
 use vst_git::direct_pty::PtyKill;
 use vst_git::DirectPtyRegistry;
 use vst_lifecycle::subagent_notify::SubagentNotifyHandle;
@@ -65,6 +66,9 @@ pub struct LiveSessions {
     pub direct_streams: DirectStreamRegistry,
     pub subagent_notify: SubagentNotifyHandle,
     spawn_locks: SpawnLocks,
+    /// Set at boot by `settle_reverts`; a user send retries an unfinished
+    /// revert with it.
+    pub(crate) checkpoints: Arc<OnceLock<CheckpointService>>,
 }
 
 impl Default for LiveSessions {
@@ -74,6 +78,7 @@ impl Default for LiveSessions {
             direct_streams: DirectStreamRegistry::default(),
             subagent_notify: SubagentNotifyHandle::new(),
             spawn_locks: SpawnLocks::default(),
+            checkpoints: Arc::default(),
         }
     }
 }
@@ -281,6 +286,9 @@ pub(crate) async fn teardown_session(
         comments.session_gone(id).await;
     }
     live.remove_direct_pty(id);
+    if let Some(checkpoints) = json_registry.turn_checkpoints() {
+        checkpoints.release(id.to_string()).await;
+    }
     if let Some(sink) = json_registry.activity_sink() {
         sink.forget(id);
     }
@@ -302,6 +310,11 @@ pub(crate) async fn purge_removed_rows(
     for scope in scopes {
         if let Some(comments) = &comments {
             comments.scope_gone(scope.clone()).await;
+        }
+    }
+    if let Some(checkpoints) = json_registry.turn_checkpoints() {
+        for scope in scopes {
+            checkpoints.release_scope(scope.clone()).await;
         }
     }
     // `hide` never purges artifact rows; deleting their scope does.

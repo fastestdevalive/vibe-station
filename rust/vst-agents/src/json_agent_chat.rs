@@ -26,7 +26,8 @@ use crate::json_agent_session::{
     self, get_or_create_json_agent_session,
     meta::{build_meta_from_store_meta, MetaOptions},
     probe_disk_transcript, read_meta_from_data_dir, read_page_before_from_data_dir,
-    read_since_from_data_dir, read_tail_from_data_dir, read_transcript_from_data_dir,
+    read_revert_meta, read_since_from_data_dir, read_tail_from_data_dir,
+    read_transcript_from_data_dir,
     transcript_outline::{outline_summary_from_data_dir, outline_window_from_data_dir},
     transcript_search::{read_page_around_from_data_dir, search_from_data_dir},
     JsonAgentSession, JsonAgentSessionOptions,
@@ -404,7 +405,6 @@ pub async fn enqueue_chat_turn(
             attachments: opts.attachments,
             mentions: opts.mentions,
             system_prompt,
-            fork_from_chat_id: None,
             silent: opts.silent,
             comments: opts.comments,
             client_message_id: opts.client_message_id,
@@ -420,7 +420,6 @@ pub async fn enqueue_chat_turn(
             attachments: opts.attachments,
             mentions: opts.mentions,
             system_prompt,
-            fork_from_chat_id: None,
             client_message_id: opts.client_message_id,
             comments: opts.comments,
         };
@@ -740,7 +739,7 @@ pub async fn read_session_meta_with_schedule(
     ctx: &JsonSessionContext,
     registry: &JsonAgentRegistry<JsonAgentSession>,
 ) -> SessionMeta {
-    let mut meta = read_session_meta(ctx, registry).await;
+    let mut meta = read_session_meta(store, ctx, registry).await;
     apply_schedule_state(store, &ctx.session.id, &mut meta).await;
     meta
 }
@@ -972,6 +971,7 @@ pub async fn broadcast_scheduled_meta(
 
 /// Latest meta for a session (live if registered, else rebuilt from transcript).
 pub async fn read_session_meta(
+    store: &StoreHandle,
     ctx: &JsonSessionContext,
     registry: &JsonAgentRegistry<JsonAgentSession>,
 ) -> SessionMeta {
@@ -1018,6 +1018,10 @@ pub async fn read_session_meta(
         .is_some()
     {
         built.usage = None;
+    }
+    if let Some(port) = registry.turn_checkpoints() {
+        built.revert =
+            Some(read_revert_meta(port.as_ref(), store, &data_dir, &ctx.session.id).await);
     }
     // Dev sandbox only (VST_DEV_KEEP_WORKING): a seeded `working` row with no live turn.
     crate::json_agent_session::dev_hold::overlay_held_meta(

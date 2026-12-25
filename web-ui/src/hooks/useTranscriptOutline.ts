@@ -112,7 +112,7 @@ function sameSummary(a: OutlineSummaryState, b: OutlineSummaryState): boolean {
 const LIVE_TURN_REFETCH_MS = 150;
 
 /**
- * Whole-chat outline summary for one session. Fetched on mount, `ws:open`, and `session:fork` (which drops
+ * Whole-chat outline summary for one session. Fetched on mount, `ws:open`, and `session:history_changed` (which drops
  * the summary at once); `refreshToken` changes force a refetch (the owner bumps it on a window revision mismatch).
  * A live non-silent user event refetches the summary (debounced) instead of counting a turn
  * locally: the summary may already hold the event's turn, which a local +1 would count twice. A refetch
@@ -183,8 +183,8 @@ export function useTranscriptOutline(
       }, LIVE_TURN_REFETCH_MS);
     });
     const offOpen = api.on("ws:open", () => setTick((n) => n + 1));
-    const offFork = api.on("session:fork", (e) => {
-      if (e.type !== "session:fork" || e.sessionId !== sid) return;
+    const offHistory = api.on("session:history_changed", (e) => {
+      if (e.type !== "session:history_changed" || e.sessionId !== sid) return;
       outlineCache.evict(sid);
       commit(sid, LOADING);
       setTick((n) => n + 1);
@@ -194,7 +194,7 @@ export function useTranscriptOutline(
       if (refetchTimer != null) clearTimeout(refetchTimer);
       offMessage();
       offOpen();
-      offFork();
+      offHistory();
       offAuth();
     };
   }, [api, active, commit]);

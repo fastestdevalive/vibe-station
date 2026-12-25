@@ -62,7 +62,7 @@ async fn a_send_racing_the_reap_always_completes() {
 
     for i in 0..20 {
         let (_, _) = tokio::join!(s.reap_agent_if_idle(Duration::ZERO), async {
-            s.enqueue(format!("turn {i}"), vec![], None, None)
+            s.enqueue(format!("turn {i}"), vec![], None)
         });
         common::wait_turns(&completed, i + 1, &s).await;
     }

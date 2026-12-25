@@ -280,7 +280,7 @@ async fn unfinished_sync_subagent_is_stopped_when_its_turn_ends() {
         script: vec![subagent_start("sa", &ts, "toolu_sub")],
     });
     let s = fx.session(plugin);
-    s.enqueue("go".into(), vec![], None, None);
+    s.enqueue("go".into(), vec![], None);
 
     let (_, tasks) = fx
         .tasks_event(|t| t.iter().any(|x| x.state == TaskState::Stopped))

@@ -331,7 +331,41 @@ A **thread** is one pin (where it is, its number, open or resolved); a **message
 | POST | `/sessions/:id/schedule/:msgId/send-now` | — | `{ ok }` | Delivers a pending scheduled message immediately (same steer-or-queue behaviour). Atomically claims the row, so it cannot double-deliver against the poller. On a delivery failure (e.g. the session was archived) the message is kept as *failed* and the call returns 400 with the reason. |
 | POST | `/sessions/:id/schedule/:msgId/retry` | — | `{ ok }` | Re-queues a *failed* scheduled message to fire immediately. 404 if it isn't failed. |
 | POST | `/sessions/:id/schedule/:msgId/dismiss` | — | `{ ok }` | Deletes a *failed* scheduled message. 404 if it isn't failed. |
-| GET | `/sessions/:id/meta` | — | `SessionMeta` | Latest tokens/model/turn-state/queueDepth; rebuilt from the transcript tail after a restart. Also carries the session's scheduled-send state, authoritative (an empty array clears it; absent on a live `session:meta` means "not carried — keep what you have"): `scheduledSends` (pending, not yet in flight), `scheduledFailed` (`{ id, message, attachments?, fireAt, failureReason }[]`, newest 20 — Retry / Dismiss in the UI) and `scheduledTurnIds` (turn ids that originated from a schedule — the newest 200 — used to badge them in the transcript and mark them in the queued tray). `meta.commands?: { name, description, argumentHint? }[]` is the session's slash-command/skill catalog — the CLI's own ACP `available_commands_update` (full-replace, captured in-turn AND out-of-band) merged per-field with the directories scanned from `skillPaths`: on a name collision ACP wins `description`/`argumentHint`, and directory-only entries are withheld from CLIs whose plugin cannot dispatch them. Absent until either source has answered; `[]` once one has and the catalog is genuinely empty. `meta.plan?: { entries: { content, status, priority? }[], eventId, turnId?, ts, turnsSincePlan }` is the session's current plan (todo list): `status` is `pending` \| `in_progress` \| `completed` \| `cancelled` (a value a client does not know reads as `unknown`), `priority` is `high` \| `medium` \| `low`. It is derived from the newest TOP-LEVEL `plan` transcript row (a row with no `parentToolUseId`; a subagent's plan never becomes `meta.plan`) after the newest live `session_break`, by the one `vst_types::plan_projection` predicate used live, from the last-meta cache and when rebuilding from the transcript; absent when there is no plan or it was cleared (reset, account switch, fork, channel toggle). `turnsSincePlan` is server-owned: the number of distinct top-level user turns (silent and `parentToolUseId` rows never count; a steer shares its turn id) persisted after the plan row — 0 on a fresh plan, one primary-key range count in the store on rebuild, advanced when a user turn is persisted (`session:meta` is sent on that change only); it defaults to 0 when absent (old daemon), and the client then counts its own loaded window. There is no plan route and no plan WS event: it travels inside `session:meta`. |
+| GET | `/sessions/:id/meta` | — | `SessionMeta` | Latest tokens/model/turn-state/queueDepth; rebuilt from the transcript tail after a restart. Also carries the session's scheduled-send state, authoritative (an empty array clears it; absent on a live `session:meta` means "not carried — keep what you have"): `scheduledSends` (pending, not yet in flight), `scheduledFailed` (`{ id, message, attachments?, fireAt, failureReason }[]`, newest 20 — Retry / Dismiss in the UI) and `scheduledTurnIds` (turn ids that originated from a schedule — the newest 200 — used to badge them in the transcript and mark them in the queued tray). `meta.commands?: { name, description, argumentHint? }[]` is the session's slash-command/skill catalog — the CLI's own ACP `available_commands_update` (full-replace, captured in-turn AND out-of-band) merged per-field with the directories scanned from `skillPaths`: on a name collision ACP wins `description`/`argumentHint`, and directory-only entries are withheld from CLIs whose plugin cannot dispatch them. Absent until either source has answered; `[]` once one has and the catalog is genuinely empty. `meta.plan?: { entries: { content, status, priority? }[], eventId, turnId?, ts, turnsSincePlan }` is the session's current plan (todo list): `status` is `pending` \| `in_progress` \| `completed` \| `cancelled` (a value a client does not know reads as `unknown`), `priority` is `high` \| `medium` \| `low`. It is derived from the newest TOP-LEVEL `plan` transcript row (a row with no `parentToolUseId`; a subagent's plan never becomes `meta.plan`) after the newest live `session_break`, by the one `vst_types::plan_projection` predicate used live, from the last-meta cache and when rebuilding from the transcript; absent when there is no plan or it was cleared (reset, account switch, revert, channel toggle). `turnsSincePlan` is server-owned: the number of distinct top-level user turns (silent and `parentToolUseId` rows never count; a steer shares its turn id) persisted after the plan row — 0 on a fresh plan, one primary-key range count in the store on rebuild, advanced when a user turn is persisted (`session:meta` is sent on that change only); it defaults to 0 when absent (old daemon), and the client then counts its own loaded window. There is no plan route and no plan WS event: it travels inside `session:meta`. |
+
+#### Fork and Revert
+
+Behaviour: [Fork and Revert](FORK-AND-REVERT.md). Shapes: `rust/vst-types/src/rest/revert.rs`, mirrored in `web-ui/src/api/types.ts`. Only the user may call these.
+
+| Method | Path | Query / Body | Returns |
+|---|---|---|---|
+| POST | `/sessions/:id/fork` | `{ turnId, include: "before" \| "through" }` | `{ session, message?, memory }` |
+| GET | `/sessions/:id/revert/preview` | `?turnId=` | `{ turnId, messageText, messagesRemoved, memory, files }` |
+| GET | `/sessions/:id/revert/diff` | `?turnId=&path=` | `{ oldText?, newText?, omitted? }` (old = now) |
+| POST | `/sessions/:id/revert` | `{ turnId, files: [{ path, verdict }], replacedDraft? }` | `{ revertId, message, memory, filesReverted }` |
+| GET | `/sessions/:id/revert/undo/preview` | — | `{ revertId, messagesRestored, files, message, replacedDraft? }` |
+| GET | `/sessions/:id/revert/undo/diff` | `?path=` | as `revert/diff` |
+| POST | `/sessions/:id/revert/undo` | `{ revertId, files }` | `{ ok }` |
+
+- `files` in a POST are the ticked rows with the verdict the user saw; `[]` leaves every file as it is.
+- Errors are `{ error, code }`; `plan_changed` also carries a fresh `preview`.
+
+| Status | `code` | When |
+|---|---|---|
+| 400 | `bad_request` | the turn is steered, cancelled or queued |
+| 403 | `user_only` | the caller is an agent session |
+| 404 | `not_found` | unknown session or turn; no change for the diffed path |
+| 409 | `not_json`, `archived` | not Rich Chat; archived |
+| 409 | `agent_busy`, `tasks_running` | a turn runs or is queued; background tasks or subagents run |
+| 409 | `repo_busy` | merge or rebase in progress and files are ticked |
+| 409 | `revert_unavailable` | no checkpoint reaches back to this turn |
+| 409 | `plan_changed` | a ticked file differs from what was shown |
+| 409 | `undo_expired` | not the active revert |
+| 409 | `undo_available` | returned by mode, account and channel switches, and by a reset that carries history, while Undo is offered |
+| 502 | `fork_failed` | the harness refused; nothing changed |
+| 500 | `internal` | anything else |
+
+`SessionMeta` adds `revert?: { fromSeq?, offReason?, undoRevertId? }` (rows with `logSeq >= fromSeq` can be reverted to) and `chatMemory?: "exact" | "approximate"` (live sessions only). The transcript gains kind `revert` with `revertCard`; `text` rows carry `nativeMessageId?`, steered `user` rows `steeredInto?`.
 
 #### Transcript paging
 
@@ -501,6 +535,7 @@ Coalescing: server debounces rapid changes (~200ms) so 5 saves in a burst → 1 
 | `vibe:deleted` | `{ vibeId }` | No guaranteed order relative to per-chat `session:deleted` events. |
 | `vibe:external` | `{ vibeId, file, changedLines, previous? }` | No file watcher; external edits are detected on the next read or write (keep/revert clears `externalPending`). |
 | `session:viewed` | `{ sessionId, lastViewedAt }` | |
+| `session:history_changed` | `{ sessionId, removedTurnIds, reload }` (Revert: drop those turns. Undo: `reload`, load the chat again) |
 | `session:activity` | `{ sessionId, lastActivityAt, lastLine?, lastTool?, lastTurnEndedAt? }` | |
 | `navigate` | `{ projectId?, worktreeId?, dir?, spaceId?, newWindow }` | `/open` 3 s replay sends `newWindow: false`. |
 | `orderedList:updated` | `{ scopeKey, itemIds, updatedAt }` (`scopeKey` in `pinned-all`, `projects`, `spaces`, `vibes`) |

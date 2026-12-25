@@ -208,6 +208,74 @@ impl JsonAgentSession {
         }
     }
 
+    /// What a plugin needs to start this session's agent, for the turn
+    /// `turn_id` (a running turn, or the turn a fork cuts at).
+    pub(super) async fn turn_context(
+        &self,
+        turn_id: &str,
+        on_prompt_dispatched: Option<crate::plugin::OnPromptDispatched>,
+    ) -> TurnContext {
+        let (home, worktree, session, requested_model) = {
+            let s = self.0.state.lock().unwrap();
+            (
+                s.home.clone(),
+                s.worktree.clone(),
+                s.session.clone(),
+                s.requested_model.clone(),
+            )
+        };
+
+        let this_clone = self.clone();
+        let get_acp_connection: crate::plugin::GetAcpConnection =
+            std::sync::Arc::new(move |spec, enrich| {
+                let session = this_clone.clone();
+                Box::pin(async move { session.get_or_create_connection(spec, enrich).await })
+            });
+
+        let on_spawn: Option<crate::plugin::OnSpawn> = {
+            let this = self.clone();
+            Some(std::sync::Arc::new(move |pid: u32| {
+                let pid_file = this.0.data_dir.join("turn.pids");
+                let pids = {
+                    let mut s = this.0.state.lock().unwrap();
+                    s.live_pids.insert(pid as i32);
+                    s.live_pids.iter().copied().collect::<Vec<_>>()
+                };
+                super::pids::write_pid_file(&pid_file, &pids);
+            }))
+        };
+
+        // Fail closed: if the level can't be resolved or can't be honoured, build
+        // Ask flags. `get_or_create_connection` re-resolves and refuses to
+        // spawn in that case, so this value never reaches a running agent as
+        // Auto by accident.
+        let permission = self
+            .desired_launch_level()
+            .await
+            .unwrap_or(vst_types::PermissionLevel::Ask);
+
+        TurnContext {
+            scope_root: self.0.scope_root.clone(),
+            cwd: self.0.cwd.clone(),
+            home,
+            worktree,
+            session,
+            turn_id: turn_id.to_string(),
+            chat_id: {
+                let s = self.0.state.lock().unwrap();
+                s.session.agent_chat_id.clone()
+            },
+            model: requested_model,
+            system_prompt_file: self.0.system_prompt_file.clone(),
+            daemon_port: self.0.daemon_port,
+            account_dir: self.account_dir(),
+            on_spawn,
+            on_prompt_dispatched,
+            get_acp_connection,
+            permission,
+        }
+    }
+
     /// Run one complete turn (human message).
     pub(super) async fn run_one_turn(&self, turn: QueuedTurn) {
         // Check whether the plugin supports run_turn.
@@ -250,17 +318,7 @@ impl JsonAgentSession {
         self.finish_comments(&turn).await;
 
         // Resolve skill invocations at RUN time (never enqueue time — A1).
-        let (home, worktree, session, requested_model, first_turn_done, fork_from_chat_id) = {
-            let s = self.0.state.lock().unwrap();
-            (
-                s.home.clone(),
-                s.worktree.clone(),
-                s.session.clone(),
-                s.requested_model.clone(),
-                s.first_turn_done,
-                turn.fork_from_chat_id.clone(),
-            )
-        };
+        let first_turn_done = self.0.state.lock().unwrap().first_turn_done;
 
         let merged_catalog = {
             let s = self.0.state.lock().unwrap();
@@ -298,6 +356,7 @@ impl JsonAgentSession {
             Some(comments) => self.append_comment_block(message, comments).await,
             None => message,
         };
+        let message = self.append_history_note(message);
         let attachment_paths: Vec<String> =
             turn.attachments.iter().map(|a| a.path.clone()).collect();
         let input = TurnInput {
@@ -309,33 +368,6 @@ impl JsonAgentSession {
             } else {
                 Some(skill_invocations)
             },
-        };
-
-        // Set active_fork_from_chat_id so handle_event adopts the new forked id.
-        {
-            let mut s = self.0.state.lock().unwrap();
-            s.active_fork_from_chat_id = fork_from_chat_id.clone();
-        }
-
-        // Build TurnContext.
-        let this_clone = self.clone();
-        let get_acp_connection: crate::plugin::GetAcpConnection =
-            std::sync::Arc::new(move |spec, enrich| {
-                let session = this_clone.clone();
-                Box::pin(async move { session.get_or_create_connection(spec, enrich).await })
-            });
-
-        let on_spawn: Option<crate::plugin::OnSpawn> = {
-            let this = self.clone();
-            Some(std::sync::Arc::new(move |pid: u32| {
-                let pid_file = this.0.data_dir.join("turn.pids");
-                let pids = {
-                    let mut s = this.0.state.lock().unwrap();
-                    s.live_pids.insert(pid as i32);
-                    s.live_pids.iter().copied().collect::<Vec<_>>()
-                };
-                super::pids::write_pid_file(&pid_file, &pids);
-            }))
         };
 
         // Prompt-dispatch signal: flips `can_steer` and wakes the select below
@@ -357,37 +389,10 @@ impl JsonAgentSession {
             }))
         };
 
-        // Fail closed: if the level can't be resolved or can't be honoured, build
-        // Ask flags. `get_or_create_connection` re-resolves and refuses to
-        // spawn in that case, so this value never reaches a running agent as
-        // Auto by accident.
-        let permission = self
-            .desired_launch_level()
-            .await
-            .unwrap_or(vst_types::PermissionLevel::Ask);
-
-        let ctx = TurnContext {
-            scope_root: self.0.scope_root.clone(),
-            cwd: self.0.cwd.clone(),
-            home,
-            worktree,
-            session,
-            chat_id: {
-                let s = self.0.state.lock().unwrap();
-                s.session.agent_chat_id.clone()
-            },
-            fork_from_chat_id,
-            model: requested_model,
-            system_prompt_file: self.0.system_prompt_file.clone(),
-            daemon_port: self.0.daemon_port,
-            account_dir: self.account_dir(),
-            on_spawn,
-            on_prompt_dispatched,
-            get_acp_connection,
-            permission,
-        };
+        let ctx = self.turn_context(&turn.turn_id, on_prompt_dispatched).await;
 
         self.mark_rich_chat_start();
+        self.begin_checkpoint(&turn.turn_id, &cancel).await;
 
         // Drive the turn.
         let mut receiver = if cancel.is_cancelled() {
@@ -432,6 +437,11 @@ impl JsonAgentSession {
             s.first_turn_done = true;
         }
 
+        // The harness now holds the chat: nothing special about it any more.
+        if saw_result {
+            self.clear_chat_origin();
+        }
+
         // Decision 6 Option B: capture native chat id after the first result.
         let supports_acp = self.0.plugin.supports_acp();
         if saw_result && supports_acp {
@@ -443,10 +453,11 @@ impl JsonAgentSession {
         if cancel.is_cancelled() && !saw_result && !is_notice_turn {
             self.emit_stopped(&turn.turn_id);
         }
+        // While the turn is still active, so nothing else starts on the files.
+        self.finish_checkpoint(&turn.turn_id).await;
         {
             let mut s = self.0.state.lock().unwrap();
             s.active_turn = None;
-            s.active_fork_from_chat_id = None;
             s.live_pids.clear();
         }
         // A turn that ended (result, cancel, crash) can no longer finish its
@@ -553,7 +564,6 @@ impl JsonAgentSession {
             raw_message: wire_notice,
             attachments: vec![],
             silent: true,
-            fork_from_chat_id: None,
             mentions: vec![],
             comments: None,
         };
@@ -809,7 +819,7 @@ mod tests {
             store_handle: store,
             broadcaster: Broadcaster(tx),
         });
-        s.enqueue("hi".into(), vec![], None, None);
+        s.enqueue("hi".into(), vec![], None);
         s.kick_drain();
         for _ in 0..20 {
             tokio::time::sleep(Duration::from_millis(5)).await;

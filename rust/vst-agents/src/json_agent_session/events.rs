@@ -28,15 +28,12 @@ impl JsonAgentSession {
                 let mut s = self.0.state.lock().unwrap();
                 s.model = Some(m.clone());
             }
-            // Capture agentChatId: first time, OR if this is a fork turn.
+            // Capture agentChatId: first time only.
             let ev_chat_id = ev.agent_chat_id.clone();
             let should_capture = {
                 let s = self.0.state.lock().unwrap();
-                if let Some(ref eid) = ev_chat_id {
-                    let different = s.session.agent_chat_id.as_deref() != Some(eid.as_str());
-                    different
-                        && (s.session.agent_chat_id.is_none()
-                            || s.active_fork_from_chat_id.is_some())
+                if ev_chat_id.is_some() {
+                    s.session.agent_chat_id.is_none()
                 } else {
                     false
                 }
@@ -70,12 +67,13 @@ impl JsonAgentSession {
             s.commands = cmds;
         }
 
+        // Before the cap: the file checkpoint replays the whole diffs.
+        self.note_artifacts(ev);
         cap_tool_result_content(ev);
         self.persist_event(ev);
         self.0.stream.emit_message(ev);
         self.update_turn_state(ev.kind);
         self.note_activity(ev);
-        self.note_artifacts(ev);
         self.emit_meta();
         self.0.tasks.observe(ev);
         self.plan_from_tool_call(ev, true);
@@ -220,6 +218,7 @@ impl JsonAgentSession {
             ev.silent = Some(true);
         }
         ev.client_message_id = opts.client_message_id;
+        ev.steered_into = opts.steered_into;
         // Never set on a cancelled row: the comments went back to drafts.
         if !opts.cancelled {
             ev.comments = opts.comments;
@@ -259,6 +258,8 @@ pub(super) struct EmitUserEventOpts {
     pub comments: Option<vst_types::SentComments>,
     /// Echo of the sender's `clientMessageId`.
     pub client_message_id: Option<String>,
+    /// The running turn this message was steered into.
+    pub steered_into: Option<String>,
 }
 
 /// True when a usage record reflects a real model call (not a slash-command

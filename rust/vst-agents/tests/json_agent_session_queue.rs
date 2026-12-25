@@ -1,6 +1,5 @@
 use std::collections::VecDeque;
 
-use vst_agents::json_agent_session::queue::ForkResult;
 use vst_agents::json_agent_session::{read_transcript_from_data_dir, JsonAgentSession, QueuedTurn};
 use vst_agents::paths::Paths;
 
@@ -11,7 +10,6 @@ fn make_turn(id: &str, order: u64) -> QueuedTurn {
         enqueue_order: order,
         raw_message: format!("msg-{id}"),
         attachments: vec![],
-        fork_from_chat_id: None,
         silent: false,
         mentions: vec![],
         comments: None,
@@ -192,7 +190,7 @@ async fn test_stop_active_turn_then_enqueue_runs_turn_and_sets_log_seq() {
     }));
 
     // 1. Enqueue turn 1
-    let res1 = session.enqueue("Turn 1".into(), vec![], None, None);
+    let res1 = session.enqueue("Turn 1".into(), vec![], None);
     assert_eq!(res1.queue_position, 0);
 
     // Wait until turn 1 is active
@@ -203,7 +201,7 @@ async fn test_stop_active_turn_then_enqueue_runs_turn_and_sets_log_seq() {
     assert!(stopped);
 
     // 3. Immediately enqueue turn 2
-    let res2 = session.enqueue("Turn 2".into(), vec![], None, None);
+    let res2 = session.enqueue("Turn 2".into(), vec![], None);
 
     // 4. Wait for session to settle
     let _ = tokio::time::timeout(std::time::Duration::from_secs(2), async {
@@ -346,7 +344,7 @@ fn make_hanging_session() -> (
 #[tokio::test]
 async fn test_stop_specific_turn_writes_turn_stopped() {
     let (_dir, _home, session, emitted) = make_hanging_session();
-    let res = session.enqueue("hanging A".into(), vec![], None, None);
+    let res = session.enqueue("hanging A".into(), vec![], None);
 
     // Wait until A is running
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
@@ -389,8 +387,8 @@ async fn test_stop_specific_turn_writes_turn_stopped() {
 #[tokio::test]
 async fn test_queue_a_and_b_stale_stop_does_not_stop_b() {
     let (_dir, _home, session, emitted) = make_hanging_session();
-    let res_a = session.enqueue("hanging A".into(), vec![], None, None);
-    let res_b = session.enqueue("hanging B".into(), vec![], None, None);
+    let res_a = session.enqueue("hanging A".into(), vec![], None);
+    let res_b = session.enqueue("hanging B".into(), vec![], None);
 
     // Wait until A is active
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
@@ -449,7 +447,7 @@ async fn test_queue_a_and_b_stale_stop_does_not_stop_b() {
 #[tokio::test]
 async fn test_stop_none_stops_whatever_is_running() {
     let (_dir, _home, session, emitted) = make_hanging_session();
-    let res = session.enqueue("hanging turn".into(), vec![], None, None);
+    let res = session.enqueue("hanging turn".into(), vec![], None);
 
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
         loop {
@@ -492,7 +490,7 @@ async fn test_stop_unknown_id_or_idle_returns_false() {
     assert!(!session.stop_active_turn(Some("unknown-id")));
 
     // Running turn
-    let res = session.enqueue("hanging turn".into(), vec![], None, None);
+    let res = session.enqueue("hanging turn".into(), vec![], None);
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
         loop {
             if session.get_meta().active_turn_id.as_deref() == Some(&res.turn_id) {
@@ -517,8 +515,8 @@ async fn test_stop_unknown_id_or_idle_returns_false() {
 #[tokio::test]
 async fn test_promote_stops_active_and_runs_promoted_to_completion() {
     let (_dir, _home, session, emitted) = make_hanging_session();
-    let res_a = session.enqueue("hanging A".into(), vec![], None, None);
-    let res_x = session.enqueue("complete X".into(), vec![], None, None);
+    let res_a = session.enqueue("hanging A".into(), vec![], None);
+    let res_x = session.enqueue("complete X".into(), vec![], None);
 
     // Wait until A is active
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
@@ -569,7 +567,7 @@ async fn submit_send_now_interrupts_active_and_fronts_queue() {
     use vst_agents::json_agent_session::queue::{SubmitDelivery, SubmitSpec};
 
     let (_dir, _home, session, emitted) = make_hanging_session();
-    let res_a = session.enqueue("hanging A".into(), vec![], None, None);
+    let res_a = session.enqueue("hanging A".into(), vec![], None);
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
         loop {
             if session.get_meta().active_turn_id.as_deref() == Some(&res_a.turn_id) {
@@ -582,7 +580,7 @@ async fn submit_send_now_interrupts_active_and_fronts_queue() {
     .expect("turn A should become active");
 
     // An older queued turn that must stay behind the send-now turn.
-    let res_c = session.enqueue("complete C".into(), vec![], None, None);
+    let res_c = session.enqueue("complete C".into(), vec![], None);
     assert_eq!(
         session.get_meta().queued_turn_ids,
         vec![res_c.turn_id.clone()]
@@ -645,7 +643,7 @@ async fn submit_send_now_steers_when_eligible() {
 
     let h = SteerHarness::new(&[("STEER_PROMPT_MS", "1500")]);
     h.finish_first_turn().await;
-    h.session.enqueue("two".into(), vec![], None, None);
+    h.session.enqueue("two".into(), vec![], None);
     h.wait_dispatched().await;
 
     let r = h
@@ -670,7 +668,7 @@ async fn submit_send_now_unsteerable_payload_queues_front() {
 
     let h = SteerHarness::new(&[("STEER_PROMPT_MS", "1500")]);
     h.finish_first_turn().await;
-    h.session.enqueue("two".into(), vec![], None, None);
+    h.session.enqueue("two".into(), vec![], None);
     h.wait_dispatched().await;
 
     let mention = vst_types::Mention {
@@ -711,7 +709,7 @@ async fn test_active_turn_id_lifecycle_and_notice_turn() {
     assert_eq!(session.get_meta().active_turn_id, None);
 
     // During normal run -> active_turn_id is set
-    let res = session.enqueue("complete turn".into(), vec![], None, None);
+    let res = session.enqueue("complete turn".into(), vec![], None);
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
         loop {
             let meta = session.get_meta();
@@ -815,7 +813,7 @@ async fn wait_idle(session: &JsonAgentSession) {
 #[tokio::test]
 async fn enqueue_then_drain_persists_user_event_after_running_turn() {
     let (_dir, _home, session) = make_mock_session();
-    let res = session.enqueue("hello world".into(), vec![], None, None);
+    let res = session.enqueue("hello world".into(), vec![], None);
 
     wait_idle(&session).await;
 
@@ -849,7 +847,7 @@ async fn enqueue_then_drain_persists_user_event_after_running_turn() {
 #[tokio::test]
 async fn queued_turn_logseq_trails_active_turns_output() {
     let (_dir, _home, session, emitted) = make_hanging_session();
-    let res_a = session.enqueue("complete A".into(), vec![], None, None);
+    let res_a = session.enqueue("complete A".into(), vec![], None);
 
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
         loop {
@@ -862,7 +860,7 @@ async fn queued_turn_logseq_trails_active_turns_output() {
     .await
     .expect("turn A should become active");
 
-    let res_b = session.enqueue("complete B".into(), vec![], None, None);
+    let res_b = session.enqueue("complete B".into(), vec![], None);
     let stopped = session.stop_active_turn(None);
     assert!(stopped, "stop(None) should stop the active turn A");
 
@@ -896,7 +894,7 @@ async fn queued_turn_logseq_trails_active_turns_output() {
 #[tokio::test]
 async fn queued_turn_logseq_trails_completed_turn_result() {
     let (_dir, _home, session) = make_mock_session();
-    let res_a = session.enqueue("complete A".into(), vec![], None, None);
+    let res_a = session.enqueue("complete A".into(), vec![], None);
 
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
         loop {
@@ -909,7 +907,7 @@ async fn queued_turn_logseq_trails_completed_turn_result() {
     .await
     .expect("turn A should become active");
 
-    let res_b = session.enqueue("complete B".into(), vec![], None, None);
+    let res_b = session.enqueue("complete B".into(), vec![], None);
 
     wait_idle(&session).await;
 
@@ -941,8 +939,8 @@ async fn queued_turn_logseq_trails_completed_turn_result() {
 #[tokio::test]
 async fn promoted_turn_logseq_trails_stopped_active_turn() {
     let (_dir, _home, session, emitted) = make_hanging_session();
-    let res_a = session.enqueue("hanging A".into(), vec![], None, None);
-    let res_x = session.enqueue("complete X".into(), vec![], None, None);
+    let res_a = session.enqueue("hanging A".into(), vec![], None);
+    let res_x = session.enqueue("complete X".into(), vec![], None);
 
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
         loop {
@@ -1000,41 +998,6 @@ async fn promoted_turn_logseq_trails_stopped_active_turn() {
     );
 }
 
-/// 1.T8 — forking a completed turn defers the forked turn's persistence until it
-/// runs, like a normal queued turn.
-#[tokio::test]
-async fn fork_turn_inherits_deferred_persistence() {
-    let (_dir, _home, session) = make_mock_session();
-    let res = session.enqueue("turn 1".into(), vec![], None, None);
-
-    wait_idle(&session).await;
-
-    let ForkResult::Ok {
-        turn_id: fork_id, ..
-    } = session.fork_turn(&res.turn_id, "forked msg".into(), vec![])
-    else {
-        panic!("fork_turn should succeed on a completed turn");
-    };
-
-    let before = session.read_transcript();
-    assert!(
-        !before
-            .iter()
-            .any(|e| e.kind == NormalizedEventKind::User && e.turn_id.as_deref() == Some(&fork_id)),
-        "forked turn must not be persisted immediately after fork_turn returns"
-    );
-
-    wait_idle(&session).await;
-
-    let after = session.read_transcript();
-    assert!(
-        after
-            .iter()
-            .any(|e| e.kind == NormalizedEventKind::User && e.turn_id.as_deref() == Some(&fork_id)),
-        "forked turn must be persisted once it runs"
-    );
-}
-
 /// 1.T9 — release() persists a `cancelled` user event (with original text and a
 /// real log_seq) for every still-queued/held turn BEFORE the released latch goes
 /// up. Goes through the real `release()` path so a latch-ordering regression
@@ -1066,8 +1029,8 @@ async fn release_persists_cancelled_for_dropped_queue_and_holds() {
 
     // Enqueue A and B with nothing running and no `.await` between the two calls,
     // so both land in `s.queue` before the drain task ever gets scheduled.
-    let res_a = session.enqueue("msg A".into(), vec![], None, None);
-    let res_b = session.enqueue("msg B".into(), vec![], None, None);
+    let res_a = session.enqueue("msg A".into(), vec![], None);
+    let res_b = session.enqueue("msg B".into(), vec![], None);
 
     assert!(
         session.get_meta().queued_turn_ids.contains(&res_a.turn_id),
@@ -1097,34 +1060,6 @@ async fn release_persists_cancelled_for_dropped_queue_and_holds() {
         assert_eq!(ev.cancelled, Some(true), "{text} must be cancelled");
         assert!(ev.log_seq.is_some(), "{text} must have a log_seq");
     }
-}
-
-/// 1.T10 — forking a completed turn must NOT drop an unrun turn that's parked in
-/// the edit hold.
-#[tokio::test]
-async fn fork_while_held_turn_survives() {
-    let (_dir, _home, session) = make_mock_session();
-    let first = session.enqueue("first".into(), vec![], None, None);
-
-    wait_idle(&session).await;
-
-    // Enqueue a second turn and immediately (no `.await`) park it in the hold.
-    let held = session.enqueue("held".into(), vec![], None, None);
-    session.begin_edit_queued_turn(&held.turn_id);
-
-    assert!(
-        session.get_meta().editing_turn_ids.contains(&held.turn_id),
-        "held turn must be in the edit hold before forking"
-    );
-
-    let ForkResult::Ok { .. } = session.fork_turn(&first.turn_id, "forked".into(), vec![]) else {
-        panic!("fork_turn should succeed on the completed first turn");
-    };
-
-    assert!(
-        session.get_meta().editing_turn_ids.contains(&held.turn_id),
-        "held turn must survive the fork (a fork must not drop an unrun held turn)"
-    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1242,14 +1177,17 @@ impl AgentPlugin for SteerPlugin {
         };
         let params = vst_agents::acp_run_turn::RunTurnAcpParams {
             provider: vst_types::NormalizedEventProvider::Claude,
-            build_spec: Box::new(move |_| spec.clone()),
-            enrich: None,
+            launch: vst_agents::AcpLaunch {
+                spec: spec.clone(),
+                enrich: None,
+            },
             first_turn_session_init: None,
             build_prompt_blocks: Box::new(|_c, input, _sys| {
                 vec![agent_client_protocol::schema::v1::ContentBlock::Text(
                     agent_client_protocol::schema::v1::TextContent::new(input.message.clone()),
                 )]
             }),
+            prompt_meta: None,
             emit_refusal_error: false,
             stuck_turn_idle_ms: None,
             stuck_turn_cancel_grace_ms: None,
@@ -1311,7 +1249,7 @@ impl SteerHarness {
 
     /// Run a first (fast) turn to completion so later turns may steer.
     async fn finish_first_turn(&self) {
-        self.session.enqueue("first".into(), vec![], None, None);
+        self.session.enqueue("first".into(), vec![], None);
         wait_idle(&self.session).await;
     }
 
@@ -1345,16 +1283,23 @@ async fn sleep_ms(ms: u64) {
 /// at turn end), keeps its queued `turn_id`, and gets exactly one user row.
 #[tokio::test]
 async fn queued_head_is_steered_after_prompt_dispatch() {
-    let h = SteerHarness::new(&[("STEER_PROMPT_MS", "1500")]);
+    let h = SteerHarness::new(&[("STEER_PROMPT_MS", "3000")]);
     h.finish_first_turn().await;
 
-    h.session.enqueue("two".into(), vec![], None, None);
+    let two = h.session.enqueue("two".into(), vec![], None);
     // Queued before the prompt exists: cannot steer yet.
-    let q = h.session.enqueue("three".into(), vec![], None, None);
+    let q = h.session.enqueue("three".into(), vec![], None);
     assert!(h.session.get_meta().can_steer != Some(true) || h.steered().is_empty());
 
     h.wait_dispatched().await;
-    sleep_ms(300).await;
+    // The agent writes the steer and the daemon records it in their own time.
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while h.steered().is_empty() || h.user_events(&q.turn_id).is_empty() {
+            sleep_ms(10).await;
+        }
+    })
+    .await
+    .expect("the queued message is steered");
 
     assert_eq!(h.steered(), vec!["three".to_string()]);
     let meta = h.session.get_meta();
@@ -1363,6 +1308,12 @@ async fn queued_head_is_steered_after_prompt_dispatch() {
     let rows = h.user_events(&q.turn_id);
     assert_eq!(rows.len(), 1, "one user row under the queued turn_id");
     assert_eq!(rows[0].text.as_deref(), Some("three"));
+    assert_eq!(rows[0].steered_into.as_deref(), Some(two.turn_id.as_str()));
+    let running = h.user_events(&two.turn_id);
+    assert_eq!(
+        running[0].steered_into, None,
+        "a queued turn is not steered"
+    );
     h.session.abort_and_drain();
 }
 
@@ -1374,7 +1325,7 @@ async fn a_message_with_comments_steers_and_finishes_its_send() {
     let sends = Arc::new(fake_sends::FakeSends::default());
     h.session.attach_comment_sends(sends.clone());
     h.finish_first_turn().await;
-    h.session.enqueue("two".into(), vec![], None, None);
+    h.session.enqueue("two".into(), vec![], None);
     h.wait_dispatched().await;
 
     let r = h
@@ -1414,7 +1365,7 @@ async fn a_refused_steer_queues_the_comments_until_the_turn_runs() {
     let sends = Arc::new(fake_sends::FakeSends::default());
     h.session.attach_comment_sends(sends.clone());
     h.finish_first_turn().await;
-    h.session.enqueue("two".into(), vec![], None, None);
+    h.session.enqueue("two".into(), vec![], None);
     h.wait_dispatched().await;
 
     let r = h.session.submit_full(submit_with_comments("c1")).await;
@@ -1440,7 +1391,7 @@ async fn abort_during_steer_of_comments_finishes_the_send() {
     let sends = Arc::new(fake_sends::FakeSends::default());
     h.session.attach_comment_sends(sends.clone());
     h.finish_first_turn().await;
-    h.session.enqueue("two".into(), vec![], None, None);
+    h.session.enqueue("two".into(), vec![], None);
     let q = h
         .session
         .enqueue_full(vst_agents::json_agent_session::queue::EnqueueSpec {
@@ -1471,9 +1422,9 @@ async fn abort_during_steer_of_comments_finishes_the_send() {
 async fn steered_head_is_unescaped_but_echo_stays_wire_form() {
     let h = SteerHarness::new(&[("STEER_PROMPT_MS", "1500")]);
     h.finish_first_turn().await;
-    h.session.enqueue("two".into(), vec![], None, None);
+    h.session.enqueue("two".into(), vec![], None);
     let wire = r"C:\\temp \{a} \d";
-    let q = h.session.enqueue(wire.into(), vec![], None, None);
+    let q = h.session.enqueue(wire.into(), vec![], None);
     h.wait_dispatched().await;
     sleep_ms(300).await;
     assert_eq!(h.steered(), vec![r"C:\temp {a} \d".to_string()]);
@@ -1488,10 +1439,10 @@ async fn steered_head_is_unescaped_but_echo_stays_wire_form() {
 async fn submit_instant_steer_is_unescaped_but_echo_stays_wire_form() {
     let h = SteerHarness::new(&[("STEER_PROMPT_MS", "1500")]);
     h.finish_first_turn().await;
-    h.session.enqueue("two".into(), vec![], None, None);
+    h.session.enqueue("two".into(), vec![], None);
     h.wait_dispatched().await;
     let wire = r"C:\\temp \{a}";
-    let r = h.session.submit(wire.into(), vec![], None, None).await;
+    let r = h.session.submit(wire.into(), vec![], None).await;
     assert!(matches!(
         r.delivery,
         vst_agents::json_agent_session::queue::SubmitDelivery::Steered
@@ -1500,6 +1451,7 @@ async fn submit_instant_steer_is_unescaped_but_echo_stays_wire_form() {
     let rows = h.user_events(&r.turn_id);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].text.as_deref(), Some(wire));
+    assert!(rows[0].steered_into.is_some(), "an instant steer is marked");
     h.session.abort_and_drain();
 }
 
@@ -1521,11 +1473,11 @@ async fn submit_with_resolvable_skill_token_is_queued_not_steered_raw() {
 
     let h = SteerHarness::new(&[("STEER_PROMPT_MS", "800")]);
     h.finish_first_turn().await;
-    h.session.enqueue("two".into(), vec![], None, None);
+    h.session.enqueue("two".into(), vec![], None);
     h.wait_dispatched().await;
     let r = h
         .session
-        .submit(r"{/review a\}b}".into(), vec![], None, None)
+        .submit(r"{/review a\}b}".into(), vec![], None)
         .await;
     assert!(matches!(
         r.delivery,
@@ -1552,12 +1504,11 @@ async fn file_mention_steers_but_agent_mention_stays_queued() {
     };
     let h = SteerHarness::new(&[("STEER_PROMPT_MS", "1500")]);
     h.finish_first_turn().await;
-    h.session.enqueue("two".into(), vec![], None, None);
+    h.session.enqueue("two".into(), vec![], None);
     h.session.enqueue_with(
         "three".into(),
         vec![],
         vec![mention(vst_types::MentionKind::File)],
-        None,
         None,
     );
     h.wait_dispatched().await;
@@ -1568,12 +1519,11 @@ async fn file_mention_steers_but_agent_mention_stays_queued() {
 
     let h = SteerHarness::new(&[("STEER_PROMPT_MS", "800")]);
     h.finish_first_turn().await;
-    h.session.enqueue("two".into(), vec![], None, None);
+    h.session.enqueue("two".into(), vec![], None);
     h.session.enqueue_with(
         "agent".into(),
         vec![],
         vec![mention(vst_types::MentionKind::Agent)],
-        None,
         None,
     );
     h.wait_dispatched().await;
@@ -1589,8 +1539,8 @@ async fn file_mention_steers_but_agent_mention_stays_queued() {
 #[tokio::test]
 async fn first_ever_turn_never_steers_and_queue_runs_fifo() {
     let h = SteerHarness::new(&[("STEER_FIRST_MS", "300"), ("STEER_PROMPT_MS", "50")]);
-    h.session.enqueue("one".into(), vec![], None, None);
-    let q = h.session.enqueue("two".into(), vec![], None, None);
+    h.session.enqueue("one".into(), vec![], None);
+    let q = h.session.enqueue("two".into(), vec![], None);
     sleep_ms(200).await;
     assert!(h.steered().is_empty(), "first turn must not steer");
     assert_eq!(h.session.get_meta().queue_depth, 1);
@@ -1599,13 +1549,13 @@ async fn first_ever_turn_never_steers_and_queue_runs_fifo() {
     assert_eq!(h.user_events(&q.turn_id).len(), 1);
 }
 
-/// Attachments and fork turns are not text-steerable: the head stays queued.
+/// Attachments are not text-steerable: the head stays queued.
 #[tokio::test]
-async fn attachment_and_fork_heads_stay_queued() {
+async fn attachment_head_stays_queued() {
     let h = SteerHarness::new(&[("STEER_PROMPT_MS", "800")]);
     h.finish_first_turn().await;
 
-    h.session.enqueue("two".into(), vec![], None, None);
+    h.session.enqueue("two".into(), vec![], None);
     let att = vst_types::Attachment {
         id: "a".into(),
         name: "a.txt".into(),
@@ -1613,20 +1563,7 @@ async fn attachment_and_fork_heads_stay_queued() {
         size: 1,
         mime: "text/plain".into(),
     };
-    h.session.enqueue("with-att".into(), vec![att], None, None);
-    h.wait_dispatched().await;
-    sleep_ms(250).await;
-    assert!(h.steered().is_empty());
-    assert_eq!(h.session.get_meta().queue_depth, 1);
-    h.session.abort_and_drain();
-    // `with_home` is process-global: release the first harness's guard first.
-    drop(h);
-
-    let h = SteerHarness::new(&[("STEER_PROMPT_MS", "800")]);
-    h.finish_first_turn().await;
-    h.session.enqueue("two".into(), vec![], None, None);
-    h.session
-        .enqueue("fork".into(), vec![], None, Some("chat-x".into()));
+    h.session.enqueue("with-att".into(), vec![att], None);
     h.wait_dispatched().await;
     sleep_ms(250).await;
     assert!(h.steered().is_empty());
@@ -1642,8 +1579,8 @@ async fn cancel_during_steer_rpc_delivers_exactly_once() {
     let h = SteerHarness::new(&[("STEER_PROMPT_MS", "2000"), ("STEER_DELAY_MS", "800")]);
     h.finish_first_turn().await;
 
-    h.session.enqueue("two".into(), vec![], None, None);
-    let q = h.session.enqueue("three".into(), vec![], None, None);
+    h.session.enqueue("two".into(), vec![], None);
+    let q = h.session.enqueue("three".into(), vec![], None);
     h.wait_dispatched().await;
     sleep_ms(100).await; // steer RPC now parked in the fake agent
     assert!(h.session.stop_active_turn(None));
@@ -1662,8 +1599,8 @@ async fn promote_during_steer_rpc_delivers_exactly_once() {
     let h = SteerHarness::new(&[("STEER_PROMPT_MS", "2000"), ("STEER_DELAY_MS", "800")]);
     h.finish_first_turn().await;
 
-    h.session.enqueue("two".into(), vec![], None, None);
-    let q3 = h.session.enqueue("three".into(), vec![], None, None);
+    h.session.enqueue("two".into(), vec![], None);
+    let q3 = h.session.enqueue("three".into(), vec![], None);
     h.wait_dispatched().await;
     sleep_ms(100).await;
     assert!(h.session.promote_queued_turn(&q3.turn_id));
@@ -1682,8 +1619,8 @@ async fn abort_during_steer_rpc_still_emits_delivered_row() {
     let h = SteerHarness::new(&[("STEER_PROMPT_MS", "2000"), ("STEER_DELAY_MS", "800")]);
     h.finish_first_turn().await;
 
-    h.session.enqueue("two".into(), vec![], None, None);
-    let q = h.session.enqueue("three".into(), vec![], None, None);
+    h.session.enqueue("two".into(), vec![], None);
+    let q = h.session.enqueue("three".into(), vec![], None);
     h.wait_dispatched().await;
     sleep_ms(100).await;
     h.session.abort_and_drain();
@@ -1701,8 +1638,8 @@ async fn cancel_and_edit_of_head_during_steer_rpc_are_not_found() {
     let h = SteerHarness::new(&[("STEER_PROMPT_MS", "2000"), ("STEER_DELAY_MS", "800")]);
     h.finish_first_turn().await;
 
-    h.session.enqueue("two".into(), vec![], None, None);
-    let q = h.session.enqueue("three".into(), vec![], None, None);
+    h.session.enqueue("two".into(), vec![], None);
+    let q = h.session.enqueue("three".into(), vec![], None);
     h.wait_dispatched().await;
     sleep_ms(100).await;
     assert!(!h.session.cancel_queued_turn(&q.turn_id));
@@ -1726,8 +1663,8 @@ async fn steer_retries_prompt_required_then_injects() {
     let h = SteerHarness::new(&[("STEER_PROMPT_MS", "2000"), ("STEER_REJECT_FIRST", "2")]);
     h.finish_first_turn().await;
 
-    h.session.enqueue("two".into(), vec![], None, None);
-    let q = h.session.enqueue("three".into(), vec![], None, None);
+    h.session.enqueue("two".into(), vec![], None);
+    let q = h.session.enqueue("three".into(), vec![], None);
     h.wait_dispatched().await;
     sleep_ms(600).await;
 
@@ -1744,7 +1681,7 @@ async fn cancelling_ineligible_head_steers_the_next_one() {
     let h = SteerHarness::new(&[("STEER_PROMPT_MS", "2000")]);
     h.finish_first_turn().await;
 
-    h.session.enqueue("two".into(), vec![], None, None);
+    h.session.enqueue("two".into(), vec![], None);
     let att = vst_types::Attachment {
         id: "a".into(),
         name: "a.txt".into(),
@@ -1752,8 +1689,8 @@ async fn cancelling_ineligible_head_steers_the_next_one() {
         size: 1,
         mime: "text/plain".into(),
     };
-    let blocker = h.session.enqueue("with-att".into(), vec![att], None, None);
-    let q = h.session.enqueue("four".into(), vec![], None, None);
+    let blocker = h.session.enqueue("with-att".into(), vec![att], None);
+    let q = h.session.enqueue("four".into(), vec![], None);
     h.wait_dispatched().await;
     sleep_ms(250).await;
     assert!(h.steered().is_empty(), "blocked behind the attachment head");
@@ -1773,7 +1710,7 @@ async fn enqueue_with_mentions_populates_meta_and_allows_edit_resubmit() {
         id: "src/main.rs".to_string(),
         label: "main.rs".to_string(),
     };
-    let res = session.enqueue_with("hello".into(), vec![], vec![mention.clone()], None, None);
+    let res = session.enqueue_with("hello".into(), vec![], vec![mention.clone()], None);
     let meta = session.get_meta();
     assert_eq!(meta.queued_turns.len(), 1);
     assert_eq!(meta.queued_turns[0].turn_id, res.turn_id);
@@ -1822,7 +1759,6 @@ async fn emitted_user_event_carries_mentions() {
         vec![],
         vec![mention.clone()],
         None,
-        None,
     );
     wait_idle(&session).await;
 
@@ -1843,7 +1779,7 @@ async fn submit_with_non_file_mentions_never_steers() {
     h.finish_first_turn().await;
 
     // Start a running turn
-    h.session.enqueue("two".into(), vec![], None, None);
+    h.session.enqueue("two".into(), vec![], None);
     h.wait_dispatched().await;
 
     let mention = vst_types::Mention {
@@ -1853,7 +1789,7 @@ async fn submit_with_non_file_mentions_never_steers() {
     };
     let res = h
         .session
-        .submit_with("with-mention".into(), vec![], vec![mention], None, None)
+        .submit_with("with-mention".into(), vec![], vec![mention], None)
         .await;
     assert!(matches!(
         res.delivery,
@@ -1964,7 +1900,7 @@ fn make_capture_session() -> (
 async fn drained_turn_delivers_unescaped_text_and_keeps_wire_echo() {
     let (_dir, _home, session, seen) = make_capture_session();
     let wire = r"C:\\temp \{a}";
-    let res = session.enqueue(wire.into(), vec![], None, None);
+    let res = session.enqueue(wire.into(), vec![], None);
     wait_idle(&session).await;
     assert_eq!(
         seen.lock().unwrap().as_slice(),
@@ -2307,7 +2243,7 @@ async fn attachment_header_reaches_agent_once_and_is_not_stored() {
         size: 1,
         mime: "text/plain".into(),
     };
-    let res = session.enqueue(r"see C:\\temp".into(), vec![att], None, None);
+    let res = session.enqueue(r"see C:\\temp".into(), vec![att], None);
     wait_idle(&session).await;
 
     let msgs = seen.lock().unwrap().clone();
@@ -2334,7 +2270,7 @@ async fn a_queued_comment_head_is_steered_and_its_send_finished() {
     let sends = Arc::new(fake_sends::FakeSends::default());
     h.session.attach_comment_sends(sends.clone());
     h.finish_first_turn().await;
-    h.session.enqueue("two".into(), vec![], None, None);
+    h.session.enqueue("two".into(), vec![], None);
     let q = h
         .session
         .enqueue_full(vst_agents::json_agent_session::queue::EnqueueSpec {
@@ -2401,7 +2337,7 @@ async fn grok_context_method_not_found_is_not_retried() {
         ("CONTEXT_OUT_FILE", log.to_str().unwrap()),
     ]);
     h.finish_first_turn().await;
-    h.session.enqueue("second".into(), vec![], None, None);
+    h.session.enqueue("second".into(), vec![], None);
     wait_idle(&h.session).await;
     assert_eq!(
         std::fs::read_to_string(log)
@@ -2416,8 +2352,8 @@ async fn grok_context_method_not_found_is_not_retried() {
 #[tokio::test]
 async fn grok_context_timeout_does_not_trap_next_prompt() {
     let h = SteerHarness::new(&[("FAKE_ACP_MODE", "grok_context_timeout")]);
-    h.session.enqueue("first".into(), vec![], None, None);
-    h.session.enqueue("second".into(), vec![], None, None);
+    h.session.enqueue("first".into(), vec![], None);
+    h.session.enqueue("second".into(), vec![], None);
     tokio::time::timeout(std::time::Duration::from_secs(30), async {
         loop {
             if h.session
@@ -2447,7 +2383,7 @@ async fn grok_context_model_switch_drops_old_pair() {
         ("CONTEXT_OUT_FILE", log.to_str().unwrap()),
         ("CONTEXT_RELEASE_FILE", release.to_str().unwrap()),
     ]);
-    h.session.enqueue("first".into(), vec![], None, None);
+    h.session.enqueue("first".into(), vec![], None);
     wait_for_grok_result_probe(&log).await;
     assert_eq!(h.session.get_meta().usage.unwrap().total_tokens, 123);
 
@@ -2490,7 +2426,7 @@ async fn grok_context_cancel_during_result_probe_keeps_result() {
         ("CONTEXT_OUT_FILE", log.to_str().unwrap()),
         ("CONTEXT_RELEASE_FILE", release.to_str().unwrap()),
     ]);
-    h.session.enqueue("first".into(), vec![], None, None);
+    h.session.enqueue("first".into(), vec![], None);
     wait_for_grok_result_probe(&log).await;
     h.session.abort_and_drain();
     std::fs::write(release, "release").unwrap();
@@ -2527,7 +2463,7 @@ async fn grok_context_seeds_again_after_idle_reap_and_load() {
     .expect("first connection becomes idle");
     assert!(h.session.get_meta().usage.is_none());
 
-    h.session.enqueue("after load".into(), vec![], None, None);
+    h.session.enqueue("after load".into(), vec![], None);
     wait_idle(&h.session).await;
     assert_eq!(
         std::fs::read_to_string(log)
@@ -2598,7 +2534,7 @@ async fn grok_rules_meta_is_per_session_on_every_establish_round() {
     };
 
     for (_, session, _) in &sessions {
-        session.enqueue("first".into(), vec![], None, None);
+        session.enqueue("first".into(), vec![], None);
     }
     // s1's first session/new is held open: switch its model so the round is redone.
     let (_, s1, s1_log) = &sessions[0];
@@ -2615,7 +2551,7 @@ async fn grok_rules_meta_is_per_session_on_every_establish_round() {
     }
     for (_, session, _) in &sessions {
         assert!(session.reap_agent_if_idle(std::time::Duration::ZERO).await);
-        session.enqueue("second".into(), vec![], None, None);
+        session.enqueue("second".into(), vec![], None);
         wait_idle(session).await;
     }
 
@@ -2668,7 +2604,7 @@ async fn launch_env_warning_is_a_status_row_only_when_a_model_is_set() {
                 .unwrap(),
             broadcaster: vst_types::Broadcaster(tx.clone()),
         });
-        session.enqueue("hi".into(), vec![], None, None);
+        session.enqueue("hi".into(), vec![], None);
         wait_idle(&session).await;
         let warned = session
             .read_transcript()
@@ -2708,7 +2644,7 @@ async fn stop_spares_a_command_the_plugin_reads_as_backgrounded() {
         store_handle: vst_store::StoreHandle::open(dir.path().join("bg.db")).unwrap(),
         broadcaster: vst_types::Broadcaster(tx),
     });
-    session.enqueue("hi".into(), vec![], None, None);
+    session.enqueue("hi".into(), vec![], None);
     let wait_for = |prefix: &'static str| {
         let log = log.clone();
         async move {

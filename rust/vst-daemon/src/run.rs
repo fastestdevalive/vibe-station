@@ -653,6 +653,19 @@ pub async fn run_daemon(_opts: DaemonOptions) -> Result<()> {
     let artifacts = state.artifacts.clone();
     json_registry.set_artifact_sink(Arc::new(artifacts.clone()));
     let artifacts_task = artifacts.start();
+    // File checkpoints around Rich Chat turns, installed BEFORE serving. A turn a
+    // previous daemon never finished has no after-snapshot.
+    if let Err(e) = store.mark_open_as_interrupted().await {
+        tracing::warn!("[vst] could not close unfinished checkpoints: {e}");
+    }
+    json_registry.set_turn_checkpoints(Arc::new(state.checkpoints.clone()));
+    // Finish a Revert or Undo a previous daemon did not, before serving.
+    state
+        .session_routes
+        .settle_reverts(&state.checkpoints)
+        .await;
+    let checkpoints = state.checkpoints.clone();
+    tokio::spawn(async move { checkpoints.gc_if_due().await });
     // Comments: the watch-driven re-anchor loop (push-only; pushes only real
     // changes) and the Terminal outcome events.
     let review_for_boot = state.review.clone();

@@ -139,6 +139,7 @@ import { randomId } from "@/lib/uuid";
 import { createCommentsClient, parseReviewJson } from "./commentsClient";
 import { createMediaClient } from "./mediaClient";
 import { createDraftTextClient } from "./draftTextClient";
+import { createRevertClient } from "./revertClient";
 import { createDashboardLayoutClient } from "./dashboardLayoutClient";
 import { createDevicesClient } from "./devicesClient";
 
@@ -698,6 +699,7 @@ export function createClientApi() {
     ...createMediaClient({ baseUrl, apiFetch }),
     ...createTranscriptOutlineClient({ baseUrl, apiFetch }),
     ...createDraftTextClient({ baseUrl, apiFetch }),
+    ...createRevertClient({ baseUrl, apiFetch }),
     ...createDashboardLayoutClient({ baseUrl, apiFetch }),
     ...createDevicesClient({
       baseUrl,
@@ -2214,23 +2216,6 @@ export function createClientApi() {
         `${root}/sessions/${encodeURIComponent(sessionId)}/chat/queue/${encodeURIComponent(turnId)}/promote`,
         { method: "POST" },
       );
-      return parseJson<{ ok: true; turnId: string }>(res);
-    },
-
-    /** Edit an already-answered turn → fork (P4/R3.1). Truncates the branch after
-     *  the turn and re-runs the edited message from that point (claude only). */
-    async forkChat(
-      sessionId: string,
-      turnId: string,
-      message: string,
-      attachmentIds?: string[],
-    ): Promise<{ ok: true; turnId: string }> {
-      const root = baseUrl();
-      const res = await apiFetch(`${root}/sessions/${encodeURIComponent(sessionId)}/chat/fork`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ turnId, message, ...(attachmentIds?.length ? { attachmentIds } : {}) }),
-      });
       return parseJson<{ ok: true; turnId: string }>(res);
     },
 

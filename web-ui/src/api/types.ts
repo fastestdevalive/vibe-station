@@ -703,7 +703,118 @@ export type NormalizedEventKind =
   | "message_generated"
   | "session_break"
   | "task_signal"
-  | "plan";
+  | "plan"
+  | "revert";
+
+/** Whether a forked or reverted chat keeps the harness's own memory, or gets
+ *  the earlier chat as a file (mirror of `ChatMemory`). */
+export type ChatMemory = "exact" | "approximate";
+
+/** What a `revert` event shows (mirror of `RevertCard`). */
+export interface RevertCard {
+  revertId: string;
+  /** ISO8601 time of the message the chat was reverted to before. */
+  revertedTo: string;
+  messagesRemoved: number;
+  filesReverted: number;
+  memory: ChatMemory;
+}
+
+/** `POST /sessions/:id/fork` (mirrors `rest/revert.rs`). */
+export interface ForkBody {
+  turnId: string;
+  /** `before` a user message, or `through` an agent reply. */
+  include: "before" | "through";
+}
+
+export interface ForkResult {
+  session: Session;
+  /** The message left out of the fork, for its composer. */
+  message?: ReturnedMessage;
+  memory: ChatMemory;
+}
+
+/** A user message handed back to the composer, in wire form. */
+export interface ReturnedMessage {
+  text: string;
+  mentions: Mention[];
+  attachments: Attachment[];
+}
+
+/** `GET /sessions/:id/revert/preview?turnId=`. */
+export interface RevertPreview {
+  turnId: string;
+  messageText: string;
+  messagesRemoved: number;
+  memory: ChatMemory;
+  files: RevertFile[];
+}
+
+/** One row of the Revert or Undo dialog. */
+export interface RevertFile {
+  /** Root-relative. */
+  path: string;
+  oldPath?: string;
+  /** What the agent did. */
+  change: "modified" | "created" | "deleted" | "renamed";
+  /** Undo uses only `clean` and `edited`. */
+  verdict: "clean" | "keeps_others" | "unknown" | "conflict" | "edited";
+  additions: number;
+  deletions: number;
+  binary?: true;
+}
+
+/** `GET .../revert/diff` and `.../revert/undo/diff`: now (old) and after (new). */
+export interface RevertDiff {
+  oldText?: string;
+  newText?: string;
+  omitted?: "binary" | "too_large";
+}
+
+/** A ticked row, with the verdict the user saw. */
+export interface FileChoice {
+  path: string;
+  verdict: RevertFile["verdict"];
+}
+
+/** A composer draft in draft form. */
+export interface DraftContent {
+  text: string;
+  attachments: Attachment[];
+}
+
+/** `POST /sessions/:id/revert`; `files: []` leaves every file as it is. */
+export interface RevertBody {
+  turnId: string;
+  files: FileChoice[];
+  replacedDraft?: DraftContent;
+}
+
+export interface RevertResult {
+  revertId: string;
+  message: ReturnedMessage;
+  memory: ChatMemory;
+  filesReverted: number;
+}
+
+/** `GET /sessions/:id/revert/undo/preview`. */
+export interface UndoPreview {
+  revertId: string;
+  messagesRestored: number;
+  files: RevertFile[];
+  message: ReturnedMessage;
+  replacedDraft?: DraftContent;
+}
+
+/** `POST /sessions/:id/revert/undo`. */
+export interface UndoBody {
+  revertId: string;
+  files: FileChoice[];
+}
+
+export interface UndoResult {
+  ok: boolean;
+}
 
 export type SessionBreakKind = "reset" | "switch";
 
@@ -944,6 +1055,12 @@ export interface NormalizedEvent {
   planEntries?: PlanEntry[];
   /** `status` only — permission card answer outcome. */
   permission?: PermissionOutcomeLine;
+  /** `text` only — the harness's own id of this assistant message. */
+  nativeMessageId?: string;
+  /** `user` only — the id of the running turn this message was steered into. */
+  steeredInto?: string;
+  /** `revert` only. */
+  revertCard?: RevertCard;
 }
 
 /** Background task kinds (mirror of `TaskKind`). `monitor` is reserved. */
@@ -1238,6 +1355,20 @@ export interface SessionMeta {
   /** Scheduled sends the daemon failed to deliver. Same semantics as `scheduledSends`:
    *  a present array (even empty) is authoritative; null/absent means "not carried". */
   scheduledFailed?: ScheduledFailedMessage[];
+  /** What can be reverted; absent = this daemon takes no file checkpoints. */
+  revert?: RevertMeta;
+  /** Whether this chat's memory is the harness's own. */
+  chatMemory?: ChatMemory;
+}
+
+/** `SessionMeta.revert` (mirror of `RevertMeta`). */
+export interface RevertMeta {
+  /** Messages with `logSeq >= fromSeq` can be reverted to; absent = none can. */
+  fromSeq?: number;
+  /** Why older messages cannot. */
+  offReason?: "folder_too_large" | "git_missing" | "timed_out" | "failed" | "interrupted" | "older_chat";
+  /** The revert that can still be undone. */
+  undoRevertId?: string;
 }
 
 /** A scheduled send waiting for its time. */
@@ -2236,11 +2367,12 @@ export type WSEvent =
       clientId: string | null;
     }
   | {
-      /** JSON agent chat: an edit-a-sent-message fork truncated these turns —
-       *  other tabs drop the superseded bubbles and re-sync (P4/R3.6). */
-      type: "session:fork";
+      /** JSON agent chat: Revert or Undo changed which rows the chat has. */
+      type: "session:history_changed";
       sessionId: string;
-      supersededTurnIds: string[];
+      removedTurnIds: string[];
+      /** Rows came back: load the chat again. */
+      reload: boolean;
     }
   | {
       type: "file:open";

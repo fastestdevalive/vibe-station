@@ -320,6 +320,34 @@ Keep CLI-specific behavior in the plugin. See [the boundary and Rust example](#t
 | `version_floor()` | optional (default `None`) | Oldest CLI version vibe-station is verified against (`VersionFloor`); below-floor installs produce a doctor `Warn` only, nothing is blocked or withheld |
 | `warm_up()` | optional (default no-op) | Start a slow one-time probe that `ask_support` reads (omp's `--version`) on a background thread and return at once. The daemon calls it for every plugin at boot (`registry::warm_up_plugins`); `ask_support` itself must never wait on a subprocess |
 
+### Fork and Revert
+
+Both copy the harness's chat up to a past turn ([flow](FORK-AND-REVERT.md)). All methods are optional.
+
+| Method | Default | Purpose |
+|--------|---------|---------|
+| `acp_launch(ctx)` | `None` | Launch spec of the ACP agent. Turns and forks both start from it, so a fork reads the same account and config |
+| `fork_support()` | `None` | `AtTurn` if the CLI can cut a chat at a past turn; otherwise the transcript route is used |
+| `fork_chat(req)` | `PointNotFound` | Copy the chat into a new one and return its ids; the source is left as it is |
+| `forget_recorded_chat_id(..)` | no-op | Delete the id a launch hook recorded, so it cannot win over the newly stored one (claude, codex, opencode) |
+| `discard_chat(cwd, session, chat)` | no-op | A forked chat was given up (failed Revert, or Undo): make sure nothing resumes it. omp renames its file, because Terminal resumes the newest one |
+
+- **Prompt `_meta`:** there is no plugin method. A plugin's `run_turn` fills `RunTurnAcpParams.prompt_meta`. Grok sends `{"promptId": turn_id}`, which is how its fork finds the turn later.
+- `fork_chat` errors: `PointNotFound` falls back to the transcript route; `Failed` changes nothing and returns 502. Never guess a cut point.
+
+One file per fork protocol, in `rust/vst-agents/src/chat_fork/`; only plugins call them.
+
+| Harness | File (`rust/vst-agents/src/`) | Call |
+|---------|------|------|
+| claude, agy | `chat_fork/acp_air.rs` | ACP `session/fork` with `_meta.jetbrains.air.fork = {version: 1, messageId}` (no `fork` key = whole chat), on the source's connection |
+| codex | `chat_fork/acp_air.rs` | The same call in a side process, gone before it returns: codex allows one writer per thread and keeps a forked thread open in the process that made it |
+| grok | `chat_fork/grok.rs` | `_x.ai/rewind/points` to find the prompt index, then `_x.ai/session/fork` in a side process |
+| opencode | `chat_fork/opencode.rs` | `opencode api`: `POST /api/session/<id>/fork` with `{before}` = the next user entry |
+| omp | `chat_fork/omp.rs` | `omp --mode rpc`: `branch` at the next user entry (`fork` for the whole chat), then move the file into the new session's dir |
+| cursor | none | `ForkSupport::None`, transcript route |
+
+**Silent-copy traps:** a wrong `version`, a wrong Grok index and a top-level agy `messageId` all copy the **whole** chat without an error. Keep each file's wire-shape test, and check recall after a harness update.
+
 ### Working directory (`cwd`) vs scope root (`scope_root`)
 
 `ResolvedContext`, `LaunchContext`, `TurnContext`, `CaptureArgs`, and `RestoreArgs` separate `scope_root` (the worktree or project root, or Vibe folder) from `cwd` (`scope_root/dir`). Spawned processes receive `VST_SCOPE_ROOT=<scope_root>` and run in `cwd` so subfolder `AGENTS.md` files are picked up, while hooks and chat-id token files live at `scope_root` (Claude uses `--settings <scope_root>/.claude/vst-hooks.json` with absolute script paths; Codex uses `hook_config_overrides(scope_root)`; OpenCode writes tokens to `VST_SCOPE_ROOT`). Transcript stores and history importers continue to key on `cwd`.

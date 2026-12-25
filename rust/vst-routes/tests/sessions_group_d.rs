@@ -1206,9 +1206,7 @@ async fn vibe_channel_switch_while_busy_is_refused() {
     let agent = r.json_registry.get("s1").unwrap();
     // No `.await` between these: the turn is held before the drain task can
     // pop it, so no CLI starts.
-    let turn_id = agent
-        .enqueue("held message".into(), vec![], None, None)
-        .turn_id;
+    let turn_id = agent.enqueue("held message".into(), vec![], None).turn_id;
     assert!(agent.begin_edit_queued_turn(&turn_id).is_some());
 
     let err = r

@@ -147,6 +147,7 @@ import { ApiError } from "./errors";
 import { createMockArtifacts } from "./mockArtifacts";
 import { createMockCommentThreads } from "./mockComments";
 import { createMockDraftText } from "./mockDraftText";
+import { createMockRevert } from "./mockRevert";
 import { createMockMediaClient } from "./mockMedia";
 import { createMockDevices } from "./mockDevices";
 import { createMockDashboardLayout } from "./mockDashboardLayout";
@@ -894,6 +895,7 @@ export function createMockApi(seed: MockSeed = {}) {
 
   /** In-memory JSON-chat transcripts keyed by sessionId (replayed on openChat). */
   const chatTranscripts = new Map<string, NormalizedEvent[]>();
+  const revertMock = createMockRevert({ emit, sessions, transcripts: chatTranscripts, nowIso });
   if (seed.chat) {
     for (const [sessionId, events] of Object.entries(seed.chat)) {
       chatTranscripts.set(sessionId, structuredClone(events));
@@ -923,6 +925,7 @@ export function createMockApi(seed: MockSeed = {}) {
     ...createMockBrowser(),
     ...createMockAccounts(emit),
     ...createMockDraftText(emit),
+    ...revertMock.api,
     ...createMockMediaClient(),
     ...createMockDevices(emit),
     ...createMockDashboardLayout(emit, { knownWorktreeIds: () => new Set(worktrees.map((w) => w.id)) }),
@@ -930,6 +933,7 @@ export function createMockApi(seed: MockSeed = {}) {
     __test: {
       simulateExit,
       emit,
+      changePlanOnNextRevert: revertMock.changePlanOnNextRevert,
       /** An agent answers a comment thread, as `vst comment reply|resolve` does. */
       agentReply: commentSends.agentReply,
       setDaemonDown(v: boolean) {
@@ -3119,41 +3123,6 @@ export function createMockApi(seed: MockSeed = {}) {
 
     async promoteQueuedTurn(_sessionId: string, turnId: string): Promise<{ ok: true; turnId: string }> {
       return { ok: true, turnId };
-    },
-
-    async forkChat(
-      sessionId: string,
-      turnId: string,
-      message: string,
-      attachmentIds?: string[],
-    ): Promise<{ ok: true; turnId: string }> {
-      // Truncate at the forked turn: everything from that turn onward is dropped
-      // (superseded), then the edited message runs as a fresh turn (mirrors R3.4).
-      const events = chatTranscripts.get(sessionId) ?? [];
-      const forkIdx = events.findIndex((e) => e.turnId === turnId);
-      const supersededTurnIds = new Set<string>();
-      if (forkIdx >= 0) {
-        for (const e of events.slice(forkIdx)) if (e.turnId) supersededTurnIds.add(e.turnId);
-        chatTranscripts.set(sessionId, events.slice(0, forkIdx));
-      }
-      emit({ type: "session:fork", sessionId, supersededTurnIds: [...supersededTurnIds] });
-      const newTurnId = `turn-${++mockTurnSeq}`;
-      const userEvent: NormalizedEvent = {
-        id: `evt-${Date.now()}-${mockTurnSeq}`,
-        sessionId,
-        ts: nowIso(),
-        provider: "claude",
-        kind: "user",
-        role: "user",
-        text: message,
-        turnId: newTurnId,
-        ...(attachmentIds?.length
-          ? { attachments: attachmentIds.map((id) => ({ id, name: id, path: `/uploads/${id}`, size: 0, mime: "application/octet-stream" })) }
-          : {}),
-      };
-      api.__test.pushChatEvent(sessionId, userEvent);
-      emit({ type: "session:message", sessionId, event: userEvent });
-      return { ok: true, turnId: newTurnId };
     },
 
     async setSessionModel(

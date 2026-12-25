@@ -6,7 +6,8 @@
 //! (`vst-artifacts` implements it; this crate never depends on it). Secondary
 //! path: ACP `fs/write_text_file` writes reach the same sink through the
 //! connection's write observer. Fire-and-forget: nothing here blocks or fails
-//! a turn, and with no sink installed everything is a no-op.
+//! a turn. The running turn's file checkpoint is told the same effects (with the
+//! calls' diffs); with neither installed everything is a no-op.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -34,9 +35,9 @@ impl JsonAgentSession {
     /// Feed a tool event to the tracker; record the effects of a completed call.
     /// Called from BOTH `handle_event` and `handle_out_of_band_event`.
     pub(super) fn note_artifacts(&self, ev: &NormalizedEvent) {
-        let Some(sink) = self.0.artifacts.sink.get() else {
+        if !self.wants_file_effects() {
             return;
-        };
+        }
         if ev.role == Some(Role::User)
             || !matches!(
                 ev.kind,
@@ -53,14 +54,20 @@ impl JsonAgentSession {
             return;
         }
         let effects = self.0.plugin.extract_file_effects(&call);
-        self.record_effects(sink.as_ref(), effects);
+        self.record_checkpoint_effects(&effects, &call.diffs);
+        self.record_effects(effects);
+    }
+
+    /// Someone is listening: the artifact sink or the file checkpoints.
+    fn wants_file_effects(&self) -> bool {
+        self.0.artifacts.sink.get().is_some() || self.turn_checkpoints().is_some()
     }
 
     /// Route `fs/write_text_file` writes of `conn` to the sink (secondary path).
     /// A weak handle keeps the connection (owned by the session) from keeping
     /// the session alive.
     pub(super) fn attach_fs_write_observer(&self, conn: &AcpConnection) {
-        if self.0.artifacts.sink.get().is_none() {
+        if !self.wants_file_effects() {
             return;
         }
         let weak = Arc::downgrade(&self.0);
@@ -69,16 +76,16 @@ impl JsonAgentSession {
                 return;
             };
             let session = JsonAgentSession(inner);
-            if let Some(sink) = session.0.artifacts.sink.get() {
-                session.record_effects(
-                    sink.as_ref(),
-                    vec![FileEffect::write(path.display().to_string())],
-                );
-            }
+            let effects = vec![FileEffect::write(path.display().to_string())];
+            session.record_checkpoint_effects(&effects, &[]);
+            session.record_effects(effects);
         })));
     }
 
-    fn record_effects(&self, sink: &dyn ArtifactSink, effects: Vec<FileEffect>) {
+    fn record_effects(&self, effects: Vec<FileEffect>) {
+        let Some(sink) = self.0.artifacts.sink.get() else {
+            return;
+        };
         if effects.is_empty() {
             return;
         }

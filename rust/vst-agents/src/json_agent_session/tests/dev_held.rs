@@ -61,7 +61,7 @@ async fn dev_held_is_replaced_by_a_real_send() {
     std::fs::create_dir_all(&s.0.data_dir).unwrap();
     std::fs::write(s.0.data_dir.join(dev_hold::DEV_QUEUE_FILE), r#"["a"]"#).unwrap();
     s.set_dev_held_for_test(true);
-    let res = s.enqueue("real".into(), vec![], None, None);
+    let res = s.enqueue("real".into(), vec![], None);
     let m = s.get_meta();
     assert!(m
         .queued_turn_ids

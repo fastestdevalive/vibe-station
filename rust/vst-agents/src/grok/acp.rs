@@ -10,7 +10,7 @@ use vst_types::{NormalizedEvent, NormalizedEventKind, NormalizedEventProvider, P
 
 use crate::acp_connection::AcpLaunchSpec;
 use crate::acp_run_turn::{run_turn_acp, RunTurnAcpParams};
-use crate::plugin::{base_event, BackgroundedTask, TurnContext, TurnInput};
+use crate::plugin::{base_event, AcpLaunch, BackgroundedTask, TurnContext, TurnInput};
 
 fn launch_spec(cwd: std::path::PathBuf, permission: PermissionLevel) -> AcpLaunchSpec {
     let args = match permission {
@@ -143,6 +143,13 @@ fn single_shell_word(s: &str) -> Option<String> {
     Some(word)
 }
 
+pub fn grok_launch(ctx: &TurnContext) -> AcpLaunch {
+    AcpLaunch {
+        spec: launch_spec(ctx.cwd.clone(), ctx.permission),
+        enrich: None,
+    }
+}
+
 pub fn run_turn(
     input: TurnInput,
     ctx: TurnContext,
@@ -151,8 +158,7 @@ pub fn run_turn(
     let (tx, rx) = mpsc::unbounded_channel();
     let params = RunTurnAcpParams {
         provider: NormalizedEventProvider::Grok,
-        build_spec: Box::new(|ctx| launch_spec(ctx.cwd.clone(), ctx.permission)),
-        enrich: None,
+        launch: grok_launch(&ctx),
         first_turn_session_init: Some(Arc::new(|ctx, acp_id| {
             let mut ev = base_event(
                 &ctx.session.id,
@@ -165,6 +171,7 @@ pub fn run_turn(
         build_prompt_blocks: Box::new(|_ctx, input, _system| {
             vec![ContentBlock::Text(TextContent::new(input.message.clone()))]
         }),
+        prompt_meta: Some(serde_json::json!({ "promptId": ctx.turn_id })),
         emit_refusal_error: false,
         stuck_turn_idle_ms: None,
         stuck_turn_cancel_grace_ms: None,

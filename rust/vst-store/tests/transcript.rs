@@ -312,7 +312,7 @@ fn last_meta_finds_model_older_than_tail_window() {
 }
 
 #[test]
-fn mark_superseded_from_flags_and_hides_rows() {
+fn hide_from_flags_and_hides_rows() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = open_transcript_store(dir.path(), SESSION_ID).unwrap();
     let s1 = append_turn(&mut store, "t1");
@@ -320,7 +320,7 @@ fn mark_superseded_from_flags_and_hides_rows() {
     append_turn(&mut store, "t3");
     assert_eq!(store.first_seq_of_turn("t2"), Some(s2));
 
-    let superseded = store.mark_superseded_from(s2);
+    let superseded = store.hide_from(s2, "r1").unwrap();
     let expected: std::collections::HashSet<String> =
         ["t2", "t3"].into_iter().map(String::from).collect();
     let actual: std::collections::HashSet<String> = superseded.into_iter().collect();
@@ -351,12 +351,12 @@ fn mark_superseded_from_flags_and_hides_rows() {
 }
 
 #[test]
-fn mark_superseded_from_zero_empties_live_transcript() {
+fn hide_from_zero_empties_live_transcript() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = open_transcript_store(dir.path(), SESSION_ID).unwrap();
     append_turn(&mut store, "t1");
     append_turn(&mut store, "t2");
-    store.mark_superseded_from(0);
+    store.hide_from(0, "r1").unwrap();
     assert_eq!(store.count(), 0);
     assert!(store.read_all().is_empty());
     assert!(store.tail(20, usize::MAX).events.is_empty());
@@ -390,7 +390,7 @@ fn oversized_tool_result_backfill_caps_live_and_superseded() {
             NormalizedEventKind::ToolResult,
             serde_json::json!({"turnId": "t2", "toolId": "t2", "toolResult": {"content": big_b}}),
         ));
-        s.mark_superseded_from(fork_seq);
+        s.hide_from(fork_seq, "r1").unwrap();
     }
     // The backfill runs on the first open per process; rows appended above
     // bypass the write-time cap, so simulate a restart.
@@ -1045,7 +1045,7 @@ fn tail_is_seq_aligned_and_counts_utf8_bytes_and_excludes_superseded() {
     let mut s3 = open_transcript_store(dir3.path(), SESSION_ID).unwrap();
     append_turn_with_text(&mut s3, "live", &"B".repeat(50)); // seq 0, 1
     let dead = append_turn_with_text(&mut s3, "dead", &"A".repeat(500)); // seq 2, 3
-    s3.mark_superseded_from(dead);
+    s3.hide_from(dead, "r1").unwrap();
     let live = s3.tail(5, usize::MAX);
     assert!(live
         .events
@@ -1091,7 +1091,7 @@ fn tail_budget_ignores_superseded_rows_when_sizing() {
     let mut store = open_transcript_store(dir.path(), SESSION_ID).unwrap();
     append_turn_with_text(&mut store, "live", "b");
     let dead = append_turn_with_text(&mut store, "dead", &"A".repeat(5000));
-    store.mark_superseded_from(dead);
+    store.hide_from(dead, "r1").unwrap();
     append_turn_with_text(&mut store, "new", "c");
     let all = store.tail(5, usize::MAX);
     assert!(all.payload_bytes < 5000);
@@ -1311,7 +1311,7 @@ fn open_failure_is_an_error_not_a_panic() {
 #[test]
 fn guard_single_insert_site() {
     // Scan every store source: a new `INSERT INTO message (` anywhere fails, and the
-    // only `UPDATE message SET superseded = 1` is the outline's fork supersede.
+    // only `UPDATE message SET superseded = 1` sites are the import's and Revert's.
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let (mut inserts, mut supersedes) = (0, 0);
     for entry in std::fs::read_dir(dir).unwrap() {
@@ -1326,8 +1326,8 @@ fn guard_single_insert_site() {
     // Exactly 2 inserts: the `insert_message` helper + the legacy JSONL migration
     // (`migrate_jsonl_into_db`), which runs before the index exists.
     assert_eq!(inserts, 2, "must be exactly 2 INSERT INTO message ( sites");
-    // The one documented supersede update (turn_outline.rs, fork).
-    assert_eq!(supersedes, 1, "exactly one supersede UPDATE (turn_outline)");
+    // turn_outline.rs (native import) and transcript_revert.rs (`hide_rows`).
+    assert_eq!(supersedes, 2, "exactly two supersede UPDATEs");
 }
 
 #[test]

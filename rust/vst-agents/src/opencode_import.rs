@@ -459,6 +459,7 @@ fn import_outside(
                         Part::Text(text) => {
                             let mut ev = new(NormalizedEventKind::Text);
                             ev.text = Some(text);
+                            ev.native_message_id = Some(msg.id.clone());
                             events.push(ev);
                         }
                         Part::Reasoning(text) => {

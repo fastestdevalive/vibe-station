@@ -62,6 +62,9 @@ fn ev(kind: NormalizedEventKind, turn_id: Option<&str>, text: Option<&str>) -> N
         comments: None,
         client_message_id: None,
         permission: None,
+        native_message_id: None,
+        steered_into: None,
+        revert_card: None,
     }
 }
 
@@ -229,7 +232,7 @@ fn superseded_and_silent_never_match() {
         Some("t1"),
         Some("searchable text"),
     ));
-    store.mark_superseded_from(s0);
+    store.hide_from(s0, "r1").unwrap();
 
     let mut silent_ev = ev(
         NormalizedEventKind::User,

@@ -284,6 +284,14 @@ pub enum ServerEvent {
         rev: u64,
         tasks: Vec<crate::domain::TaskSummary>,
     },
+    /// Revert or Undo changed which rows a chat has: drop the rows of
+    /// `removed_turn_ids`; `reload` when rows came back.
+    #[serde(rename = "session:history_changed", rename_all = "camelCase")]
+    SessionHistoryChanged {
+        session_id: String,
+        removed_turn_ids: Vec<String>,
+        reload: bool,
+    },
     /// A scope's draft text changed. Sent only on a real change (including
     /// `text: ""`); clients keep the highest `revision` and ignore their own
     /// `client_id` echo. Bodies are never logged.

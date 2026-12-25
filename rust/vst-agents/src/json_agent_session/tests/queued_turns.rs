@@ -6,7 +6,7 @@ use super::*;
 #[tokio::test]
 async fn cancel_queued_turn_still_persists_cancelled_event() {
     let s = session();
-    let res = s.enqueue("hello".into(), vec![], None, None);
+    let res = s.enqueue("hello".into(), vec![], None);
 
     let cancelled = s.cancel_queued_turn(&res.turn_id);
     assert!(cancelled, "cancel of a queued turn should succeed");
@@ -30,8 +30,8 @@ async fn cancel_queued_turn_still_persists_cancelled_event() {
 #[tokio::test]
 async fn get_meta_reports_queued_turns_from_queue() {
     let s = session();
-    let a = s.enqueue("first".into(), vec![], None, None);
-    let b = s.enqueue("second".into(), vec![], None, None);
+    let a = s.enqueue("first".into(), vec![], None);
+    let b = s.enqueue("second".into(), vec![], None);
 
     let queued = s.get_meta().queued_turns;
     assert_eq!(queued.len(), 2, "both queued turns must be reported");
@@ -50,7 +50,7 @@ async fn get_meta_reports_queued_turns_from_queue() {
 #[tokio::test]
 async fn get_meta_reports_queued_turns_from_holds() {
     let s = session();
-    let res = s.enqueue("original".into(), vec![], None, None);
+    let res = s.enqueue("original".into(), vec![], None);
     let held = s.begin_edit_queued_turn(&res.turn_id);
     assert!(held.is_some(), "turn should be withdrawable into the hold");
 

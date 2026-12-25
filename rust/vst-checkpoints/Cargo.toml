@@ -1,0 +1,19 @@
+[package]
+name = "vst-checkpoints"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+vst-types = { workspace = true }
+vst-store = { workspace = true }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+sha2 = "0.11"
+tempfile = "3"
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+
+[lints]
+workspace = true

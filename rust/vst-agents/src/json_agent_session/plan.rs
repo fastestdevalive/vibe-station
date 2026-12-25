@@ -210,6 +210,16 @@ impl JsonAgentSession {
         self.emit_meta();
     }
 
+    /// The history was cut or restored: take the plan of the remaining rows and
+    /// forget what was deduped against.
+    pub(super) fn reset_plan(&self, plan: Option<vst_types::SessionPlan>) {
+        let _gate = self.0.plan.gate.lock().unwrap();
+        self.0.plan.subagents.lock().unwrap().clear();
+        let mut s = self.0.state.lock().unwrap();
+        s.plan = plan;
+        s.plan_last_user_turn = None;
+    }
+
     /// Feed a tool event to the plan tracker; when a call finishes and the
     /// plugin reads it as a plan (`plan_from_tool`), ingest that plan.
     pub(super) fn plan_from_tool_call(&self, ev: &NormalizedEvent, in_band: bool) {

@@ -9,6 +9,7 @@ pub mod artifact_boot;
 pub mod artifact_routes;
 pub mod browser_opens;
 pub mod browser_routes;
+pub mod chat_history_routes;
 pub mod cli_backfill;
 pub mod comment_boot;
 pub mod comment_routes;

@@ -70,6 +70,8 @@
 //     META_OUT_FILE, as `{ hasMeta, meta }`. The file is ALWAYS written (with
 //     hasMeta:false when `_meta` was omitted) so tests can assert absence
 //     positively rather than relying on a missing file.
+//   PROMPT_META_OUT_FILE (any mode) — the `_meta` of the last session/prompt,
+//     `null` when there was none.
 //   META_LOG_FILE (any mode) — append one JSON line per session/new and
 //     session/load, `{ method, meta }`, so a test sees every round, not just
 //     the last.
@@ -262,6 +264,23 @@ rl.on("line", (line) => {
     else answer();
     return;
   }
+  // Appends this process's pid to FORK_PID_FILE; FORK_ERROR refuses instead.
+  if (msg.method === "session/fork") {
+    if (process.env.FORK_PID_FILE) {
+      appendFileSync(process.env.FORK_PID_FILE, `${process.pid}\n`);
+    }
+    if (process.env.FORK_ERROR) {
+      write({
+        jsonrpc: "2.0",
+        id: msg.id,
+        error: { code: -32000, message: process.env.FORK_ERROR },
+      });
+    } else {
+      write({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "forked-1" } });
+    }
+    return;
+  }
+
   if (msg.method === "session/load") {
     if (mode === "grok_context_resume" && process.env.CONTEXT_OUT_FILE) {
       appendFileSync(process.env.CONTEXT_OUT_FILE, "load\n");
@@ -297,6 +316,7 @@ rl.on("line", (line) => {
     return;
   }
   if (msg.method === "session/prompt") {
+    if (process.env.PROMPT_META_OUT_FILE) writeFileSync(process.env.PROMPT_META_OUT_FILE, JSON.stringify(msg.params._meta ?? null));
     if (mode.startsWith("grok_context") && process.env.CONTEXT_OUT_FILE) appendFileSync(process.env.CONTEXT_OUT_FILE, "prompt\n");
     const sid = msg.params.sessionId;
     if (mode === "one_prompt_strict") {

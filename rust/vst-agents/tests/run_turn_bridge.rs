@@ -27,7 +27,7 @@ use tokio_util::sync::CancellationToken;
 use vst_agents::acp_connection::{AcpConnection, AcpLaunchSpec};
 use vst_agents::acp_run_turn::{run_turn_acp, RunTurnAcpParams};
 use vst_agents::acp_transport::{AcpTransport, AcpTransportError};
-use vst_agents::plugin::{GetAcpConnection, TurnContext, TurnInput};
+use vst_agents::plugin::{AgentPlugin, GetAcpConnection, TurnContext, TurnInput};
 use vst_types::{NormalizedEvent, NormalizedEventKind, NormalizedEventProvider};
 
 fn fake_agent() -> String {
@@ -76,8 +76,8 @@ fn ctx_with_spec(spec: AcpLaunchSpec) -> (TurnContext, Arc<Mutex<Option<AcpConne
             home: vst_types::SessionHome::Project(common::make_project("p1")),
             worktree: None,
             session: common::make_session("sess-1"),
+            turn_id: "turn-1".to_string(),
             chat_id: None,
-            fork_from_chat_id: None,
             model: None,
             system_prompt_file: PathBuf::from("/tmp/sp.md"),
             daemon_port: 0,
@@ -95,14 +95,17 @@ fn base_params(provider: NormalizedEventProvider, mode: &str) -> RunTurnAcpParam
     let spec = spec_for(mode);
     RunTurnAcpParams {
         provider,
-        build_spec: Box::new(move |_ctx| spec.clone()),
-        enrich: None,
+        launch: vst_agents::AcpLaunch {
+            spec: spec.clone(),
+            enrich: None,
+        },
         first_turn_session_init: None,
         build_prompt_blocks: Box::new(|_ctx, input, _system| {
             vec![ContentBlock::Text(
                 agent_client_protocol::schema::v1::TextContent::new(input.message.clone()),
             )]
         }),
+        prompt_meta: None,
         emit_refusal_error: false,
         stuck_turn_idle_ms: None,
         stuck_turn_cancel_grace_ms: None,
@@ -324,8 +327,8 @@ async fn get_acp_connection_failure_emits_error() {
         home: vst_types::SessionHome::Project(common::make_project("p1")),
         worktree: None,
         session: common::make_session("sess-1"),
+        turn_id: "turn-1".to_string(),
         chat_id: None,
-        fork_from_chat_id: None,
         model: None,
         system_prompt_file: PathBuf::from("/tmp/sp.md"),
         daemon_port: 0,
@@ -418,7 +421,7 @@ async fn stuck_turn_watchdog_recovers_when_adapter_abandons_the_turn() {
     let (ctx, captured) = ctx_with_spec(spec.clone());
     let (tx, mut rx) = mpsc::unbounded_channel();
     let mut params = base_params(NormalizedEventProvider::Claude, "prompt_stream_then_hang");
-    params.build_spec = Box::new(move |_ctx| spec.clone());
+    params.launch.spec = spec;
     params.stuck_turn_idle_ms = Some(50);
     params.stuck_turn_cancel_grace_ms = Some(50);
 
@@ -476,7 +479,7 @@ async fn run_watchdog_turn(
     let (ctx, captured) = ctx_with_spec(spec.clone());
     let (tx, mut rx) = mpsc::unbounded_channel();
     let mut params = base_params(NormalizedEventProvider::Claude, mode);
-    params.build_spec = Box::new(move |_ctx| spec.clone());
+    params.launch.spec = spec;
     params.stuck_turn_idle_ms = Some(idle_ms);
     params.stuck_turn_cancel_grace_ms = Some(100);
     let start = std::time::Instant::now();
@@ -597,4 +600,38 @@ async fn run_turn_acp_trims_a_whole_file_diff_to_hunks() {
         !diffs[0].new_text.contains("line 001"),
         "unchanged head of the file must not survive the trim"
     );
+}
+
+/// Grok names each prompt with the turn id, which is how a fork finds it again.
+#[tokio::test]
+async fn only_grok_sends_the_turn_id_with_its_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let cases: [(Box<dyn AgentPlugin>, serde_json::Value); 2] = [
+        (
+            Box::new(vst_agents::grok::create_grok_plugin()),
+            serde_json::json!({ "promptId": "turn-1" }),
+        ),
+        (
+            Box::new(vst_agents::claude::create_claude_plugin()),
+            serde_json::Value::Null,
+        ),
+    ];
+    for (plugin, expected) in cases {
+        let out = dir.path().join("prompt-meta.json");
+        let mut spec = spec_for("normal");
+        spec.env.insert(
+            "PROMPT_META_OUT_FILE".to_string(),
+            out.to_string_lossy().into_owned(),
+        );
+        let (mut ctx, captured) = ctx_with_spec(spec.clone());
+        // The fake agent in place of the plugin's own command.
+        let connect = Arc::clone(&ctx.get_acp_connection);
+        ctx.get_acp_connection = Arc::new(move |_, enrich| connect(spec.clone(), enrich));
+        let mut rx = plugin.run_turn(default_input(false), ctx, CancellationToken::new());
+        while rx.recv().await.is_some() {}
+        let sent: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&out).unwrap()).unwrap();
+        assert_eq!(sent, expected, "{}", plugin.name());
+        dispose_captured(&captured).await;
+    }
 }
