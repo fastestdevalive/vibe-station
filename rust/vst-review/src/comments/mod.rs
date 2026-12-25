@@ -8,6 +8,7 @@ pub mod handle;
 pub mod md_plain;
 pub mod pictures;
 pub(crate) mod reanchor;
+mod reanchor_follow;
 mod reanchor_threads;
 pub mod sends;
 pub mod sends_boot;

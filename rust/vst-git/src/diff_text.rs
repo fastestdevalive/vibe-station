@@ -158,6 +158,21 @@ pub async fn rename_map(
     Ok(parse_rename_map(&String::from_utf8_lossy(&out)))
 }
 
+/// The untracked files of `root` that are not ignored, relative to it.
+pub async fn untracked_files(root: &Path) -> Result<Vec<String>, DiffTextError> {
+    let out = run(
+        root,
+        &["ls-files", "-z", "--others", "--exclude-standard"],
+        &[],
+    )
+    .await?;
+    Ok(String::from_utf8_lossy(&out)
+        .split('\0')
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect())
+}
+
 /// Parse `--name-status -z`: `R<score>\0old\0new\0`, `C<score>\0old\0new\0`
 /// (copies are not moves and are skipped), `X\0path\0` for the rest.
 pub fn parse_rename_map(stdout: &str) -> HashMap<String, String> {

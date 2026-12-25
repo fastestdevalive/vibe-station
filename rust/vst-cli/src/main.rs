@@ -785,6 +785,7 @@ async fn main() {
                 };
                 finish_artifact(commands::comment::answer::run_comment_answer(answer).await);
             }
+            CommentCommand::Help => println!("{}", program::COMMENT_USAGE),
             CommentCommand::Unknown(args) => {
                 die(
                     &format!("Unknown comment command: {}", args.join(" ")),

@@ -50,7 +50,8 @@ export {
   type UnfinishedComment,
   type UnfinishedComments,
 } from "./useSurfaceComments";
-export { commentErrorText, type CommentScope, type NewComment } from "../data/threadActions";
+export { commentErrorText, isPictureUploadError, type CommentScope, type NewComment } from "../data/threadActions";
+export { useApiOnline } from "../data/useApiOnline";
 export { jumpToComment } from "../data/commentJump";
 export { registerSurfaceKind, surfaceName, type NamedThread, type SurfaceKind } from "../data/surfaceKinds";
 export { useCommentsSync, fetchCommentScope } from "../data/useCommentsSync";

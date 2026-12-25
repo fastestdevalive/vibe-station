@@ -263,8 +263,8 @@ fn text_meta(out: &mut String, t: &TextTarget, current: Option<LineSpan>) {
     }
 }
 
-/// `At:` / `Box:` / `Point:` and `Element:` of a spot on a page, video or device.
-fn region_meta(out: &mut String, r: &RegionTarget) {
+/// `At:` (video time) and `Box:` / `Point:` of a spot; `None` for a whole file.
+pub fn spot_line(r: &RegionTarget) -> Option<String> {
     let mut meta: Vec<String> = Vec::new();
     if let Some(ms) = r.time_ms {
         meta.push(format!(
@@ -286,8 +286,13 @@ fn region_meta(out: &mut String, r: &RegionTarget) {
         }
         meta.push(spot);
     }
-    if !meta.is_empty() {
-        out.push_str(&format!("   {}\n", meta.join("   ")));
+    (!meta.is_empty()).then(|| meta.join("   "))
+}
+
+/// `At:` / `Box:` / `Point:` and `Element:` of a spot on a page, video or device.
+fn region_meta(out: &mut String, r: &RegionTarget) {
+    if let Some(line) = spot_line(r) {
+        out.push_str(&format!("   {line}\n"));
     }
     if let Some(e) = &r.element {
         let line = |s: &str| sanitize_review_text(s, false);
