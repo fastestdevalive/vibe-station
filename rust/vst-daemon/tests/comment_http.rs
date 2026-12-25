@@ -990,3 +990,65 @@ async fn limits_are_refused_with_their_codes() {
     assert_eq!(refusal(&r), (409, "cap_reached"));
     add(&h, PROJ, create_body("other-scope", "f.rs", 1)).await;
 }
+
+/// The bodies the in-app browser sends: a spot on a rendered report (a `page`
+/// target on a file), a spot on a dev server page, and text selected in a report.
+#[tokio::test]
+async fn browser_targets_are_accepted_and_the_daemon_fills_file_facts() {
+    let h = H::new().await;
+    let root = Paths::with_home(h._tmp.path().join("home").join(".vibe-station"))
+        .worktree_path("p1", "w1");
+    std::fs::write(
+        root.join("report.html"),
+        "<html>\n<body>\n<p>North total</p>\n</body>\n</html>\n",
+    )
+    .unwrap();
+    let element = json!({ "name": "Export", "role": "Button", "selector": "#export" });
+    let page = |key: &str, path_kind: Option<&str>| {
+        let mut t = json!({
+            "kind": "page", "key": key, "element": element,
+            "region": { "x": 0.1, "y": 0.2, "w": 0.3, "h": 0.1 },
+            "size": { "w": 800, "h": 600 }
+        });
+        if let Some(k) = path_kind {
+            t["pathKind"] = json!(k);
+        }
+        t
+    };
+
+    let cases = [
+        ("report", page("report.html", Some("repo"))),
+        ("dev", page("http://localhost:5199/settings", None)),
+        (
+            "text",
+            json!({
+                "kind": "text", "surface": "html", "path": "report.html", "pathKind": "repo",
+                "quote": "North total", "prefix": "", "suffix": "", "occurrence": 0
+            }),
+        ),
+    ];
+    let mut threads = Vec::new();
+    for (id, target) in cases {
+        let body = json!({ "id": id, "target": target, "text": "fix", "openedBy": "s1" });
+        let (st, v) = h.json(Method::POST, WT, Some(body)).await;
+        assert_eq!(st, StatusCode::CREATED, "{id}: {v}");
+        threads.push(v["thread"].clone());
+    }
+    let [report, dev, text] = &threads[..] else {
+        panic!("three threads");
+    };
+    assert_eq!(report["key"], "report.html");
+    assert_eq!(report["target"]["pathKind"], "repo");
+    assert!(report["target"]["sourceTag"].is_string(), "{report}");
+    assert_eq!(dev["key"], "http://localhost:5199/settings");
+    assert!(dev["target"].get("sourceTag").is_none(), "{dev}");
+    assert_eq!(text["target"]["lines"], json!({ "start": 3, "end": 3 }));
+
+    // A report outside the checkout that is no artifact is refused.
+    let body = json!({ "id": "out", "target": page("/etc/hosts", Some("artifact")), "text": "x" });
+    let (st, v) = h.json(Method::POST, WT, Some(body)).await;
+    assert_eq!(
+        (st, v["error"].as_str()),
+        (StatusCode::UNPROCESSABLE_ENTITY, Some("invalid_path"))
+    );
+}

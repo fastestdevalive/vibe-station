@@ -204,6 +204,17 @@ pub fn ensure_schema(db: &Connection) -> rusqlite::Result<()> {
       lastWrittenAt TEXT NOT NULL,
       checkedAt     TEXT
     );
+
+    -- Files recorded as readable assets of an outside-root artifact row
+    -- (in-app browser reports). They die with their artifact row and do not
+    -- count toward ARTIFACT_CAP or appear in the Artifacts list. Limit 1,000
+    -- per document is enforced by the owner (`vst-artifacts`).
+    CREATE TABLE IF NOT EXISTS artifact_assets (
+      artifactId TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
+      path       TEXT NOT NULL,
+      pathKey    TEXT NOT NULL,
+      PRIMARY KEY (artifactId, pathKey)
+    );
   ",
     )?;
 

@@ -318,3 +318,82 @@ async fn pin_limit_conflict_exits_1() {
     assert_eq!(code, 1);
     assert!(msg.contains("pin limit"), "{msg}");
 }
+
+#[tokio::test]
+async fn add_assets_outside_the_report_folder_exits_1() {
+    let _g = ENV_LOCK.lock().await;
+    let t = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(t.path().join("out")).unwrap();
+    std::fs::create_dir_all(t.path().join("elsewhere")).unwrap();
+    std::fs::write(t.path().join("out/report.html"), "x").unwrap();
+    std::fs::write(t.path().join("elsewhere/a.css"), "x").unwrap();
+    let router = Router::new().route("/health", health()).route(
+        "/api/artifacts",
+        post(|Json(body): Json<Value>| async move {
+            let p = body["paths"][0].as_str().unwrap().to_string();
+            Json(json!({ "results": [{ "path": p, "artifact": row("a1", &p, false) }] }))
+        }),
+    );
+    let _env = Env::set(&serve(router).await, Some("sess-1"));
+
+    let report = t.path().join("out/report.html");
+    let assets = t.path().join("elsewhere");
+    let opts = parse_artifact_add_options(&s(&[
+        report.to_str().unwrap(),
+        "--assets",
+        assets.to_str().unwrap(),
+    ]))
+    .unwrap();
+    let (message, code) = run_artifact_add(opts).await.unwrap_err();
+    assert_eq!(code, 1);
+    assert!(message.contains("inside the report's folder"), "{message}");
+}
+
+#[tokio::test]
+async fn repeating_assets_succeeds_and_all_skipped_says_why() {
+    let _g = ENV_LOCK.lock().await;
+    let t = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(t.path().join("out")).unwrap();
+    std::fs::write(t.path().join("out/report.html"), "x").unwrap();
+    std::fs::write(t.path().join("out/a.css"), "x").unwrap();
+    let replies = Arc::new(Mutex::new(vec![
+        json!({ "added": 0, "skippedDenied": 2 }),
+        json!({ "added": 0, "alreadyAdded": 2, "skippedDenied": 0 }),
+        json!({ "added": 2, "skippedDenied": 0 }),
+    ]));
+    let router = Router::new()
+        .route("/health", health())
+        .route(
+            "/api/artifacts",
+            post(|Json(body): Json<Value>| async move {
+                let p = body["paths"][0].as_str().unwrap().to_string();
+                Json(json!({ "results": [{ "path": p, "artifact": row("a1", &p, false) }] }))
+            }),
+        )
+        .route(
+            "/api/artifacts/assets",
+            post(move || {
+                let replies = replies.clone();
+                async move { Json(replies.lock().unwrap().pop().unwrap()) }
+            }),
+        );
+    let _env = Env::set(&serve(router).await, Some("sess-1"));
+
+    let report = t.path().join("out/report.html");
+    let dir = t.path().join("out");
+    let run = || {
+        let opts = parse_artifact_add_options(&s(&[
+            report.to_str().unwrap(),
+            "--assets",
+            dir.to_str().unwrap(),
+        ]))
+        .unwrap();
+        run_artifact_add(opts)
+    };
+    run().await.expect("first run");
+    run().await.expect("second run");
+    let (message, code) = run().await.unwrap_err();
+    assert_eq!(code, 1);
+    assert!(message.contains("can be added"), "{message}");
+    assert!(!message.contains("inside the report's folder"), "{message}");
+}

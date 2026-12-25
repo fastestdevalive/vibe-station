@@ -844,6 +844,16 @@ fn pick_best_network_ip() -> Option<(String, ConnectionType)> {
     )
 }
 
+/// This machine's non-loopback IPv4 addresses. Blocking (runs a subprocess).
+pub fn own_ipv4_addrs() -> Vec<std::net::Ipv4Addr> {
+    get_system_ipv4_addrs()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|a| a.ip)
+        .filter(|ip| !ip.is_loopback() && !ip.is_unspecified())
+        .collect()
+}
+
 /// An IPv4 address and the interface it is on (`iface` is empty when the
 /// source does not say, e.g. `hostname -I`).
 #[derive(Clone, Debug, PartialEq)]

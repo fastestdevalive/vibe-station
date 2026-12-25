@@ -1,0 +1,28 @@
+[package]
+name = "vst-browser"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+# Only the wire contract crate — listeners must stay free of SQLite,
+# `vst-artifacts` and `vst-lifecycle` (injected as traits from `vst-daemon` `server.rs`).
+vst-types = { workspace = true }
+tokio = { workspace = true }
+hyper = { version = "1.11", default-features = false, features = ["http1", "server", "client"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+futures-util = "0.3"
+tokio-tungstenite = "0.24"
+uuid = { version = "1", features = ["v4"] }
+serde_json = { workspace = true }
+httpdate = "1"
+tracing = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { workspace = true, features = ["rt", "macros", "time", "net", "io-util"] }
+
+[lints]
+workspace = true

@@ -7,23 +7,26 @@
 //! batched `artifact:upserted` events with no edit bump and no reorder.
 
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Instant;
 
 use tokio::sync::Semaphore;
-use vst_store::artifacts::ArtifactRecord;
+use vst_store::artifacts::{ArtifactAssetRecord, ArtifactRecord};
 use vst_types::artifacts::{ArtifactRemoveReason, ScopeKey};
+use vst_types::rest::artifacts::AddArtifactAssetsResponse;
 
 use crate::hashing::{find_move_target, sha256_file};
+use crate::paths::{is_denied, is_not_found, is_sane_path};
 use crate::pipeline::{mtime_ms_of, ScopeCtx};
 use crate::reader::{
     open_artifact, outcome_for_error, read_opened, unreadable_internal, video_from_opened,
     ArtifactStatOutcome, ArtifactVideo, ReadError, ReadOutcome,
 };
 use crate::{
-    ArtifactChange, ArtifactError, ArtifactId, ArtifactsHandle, Inner, ListResult,
+    AddError, ArtifactChange, ArtifactError, ArtifactId, ArtifactsHandle, Inner, ListResult,
+    PageFile, PageGrant, PageReadError, ARTIFACT_ASSETS_CAP, PAGE_FILE_MAX_BYTES,
     REVALIDATE_DEBOUNCE,
 };
 
@@ -432,6 +435,130 @@ impl ArtifactsHandle {
         (!row.hidden && Path::new(&row.path) == canonical).then_some(row.id)
     }
 
+    /// Record asset files for an artifact row from the CLI
+    /// (`vst artifact add <file> --assets <dir>`). The scope comes from the
+    /// spawn token. Each asset must pass rules 2–4 (no dot component relative
+    /// to the artifact's folder, `is_denied`, web file types only). Never
+    /// collected from a document's own references.
+    pub async fn add_assets(
+        &self,
+        token: &str,
+        artifact_path: &str,
+        asset_paths: Vec<String>,
+    ) -> Result<AddArtifactAssetsResponse, AddError> {
+        if asset_paths.len() > ARTIFACT_ASSETS_CAP {
+            return Err(AddError::InvalidRequest(format!(
+                "assetPaths must hold at most {ARTIFACT_ASSETS_CAP} entries"
+            )));
+        }
+        if !is_sane_path(artifact_path) || !Path::new(artifact_path).is_absolute() {
+            return Err(AddError::InvalidRequest(
+                "artifactPath must be an absolute path".to_string(),
+            ));
+        }
+        let inner = &self.0;
+        let session = inner
+            .resolver
+            .session_scope(token)
+            .await
+            .ok_or(AddError::UnknownSession)?;
+        if session.archived {
+            return Err(AddError::SessionArchived);
+        }
+        if !inner.limiter.try_acquire(token) {
+            return Err(AddError::RateLimited);
+        }
+        let ck = inner
+            .keyer
+            .canonicalize_key(Path::new(artifact_path))
+            .map_err(|_| AddError::ArtifactNotFound)?;
+        let row = inner
+            .store
+            .find_by_path_key(&session.scope, &ck.key)
+            .await
+            .map_err(|e| AddError::Store(e.to_string()))?
+            .filter(|r| !r.hidden && r.path == ck.canonical.to_string_lossy())
+            .ok_or(AddError::ArtifactNotFound)?;
+        record_assets(inner, &row, asset_paths)
+            .await
+            .map_err(|e| AddError::Store(e.to_string()))
+    }
+
+    /// Record assets for a live artifact row of `scope` by id (browser
+    /// "Add to artifact" flow).
+    pub async fn add_assets_to_artifact(
+        &self,
+        scope: &ScopeKey,
+        artifact_id: &str,
+        asset_paths: Vec<String>,
+    ) -> Result<AddArtifactAssetsResponse, AddError> {
+        if asset_paths.len() > ARTIFACT_ASSETS_CAP {
+            return Err(AddError::InvalidRequest(format!(
+                "assetPaths must hold at most {ARTIFACT_ASSETS_CAP} entries"
+            )));
+        }
+        let inner = &self.0;
+        let row = inner
+            .store
+            .get_artifact(artifact_id)
+            .await
+            .map_err(|e| AddError::Store(e.to_string()))?
+            .filter(|r| !r.hidden && r.scope == *scope)
+            .ok_or(AddError::ArtifactNotFound)?;
+        record_assets(inner, &row, asset_paths)
+            .await
+            .map_err(|e| AddError::Store(e.to_string()))
+    }
+
+    /// Open a page document or one of its granted assets through the 5 gates
+    /// (grant, no dot component, `is_denied`, web file types only, hardened
+    /// open) with a 50 MB [`PAGE_FILE_MAX_BYTES`] cap. Bytes are not read —
+    /// the returned descriptor is the only way in.
+    pub async fn open_page_file(
+        &self,
+        scope: &ScopeKey,
+        grant: &PageGrant,
+        rel_path: &str,
+        allow_project: bool,
+    ) -> Result<PageFile, PageReadError> {
+        validate_rel_path(rel_path)?;
+        let inner = &self.0;
+        let deny = inner.deny_ctx().await;
+        match grant {
+            PageGrant::Repo { doc } => {
+                let root = inner
+                    .resolver
+                    .scope_root(scope)
+                    .await
+                    .ok_or(PageReadError::Denied)?;
+                let doc = doc.clone();
+                let rel = rel_path.to_string();
+                tokio::task::spawn_blocking(move || {
+                    open_repo_page(&root, &doc, &rel, allow_project, &deny)
+                })
+                .await
+                .map_err(|_| PageReadError::Denied)?
+            }
+            PageGrant::Artifact { artifact_id } => {
+                let rec = match inner.store.get_artifact(artifact_id).await {
+                    Ok(Some(r)) if !r.hidden && r.scope == *scope => r,
+                    Ok(Some(_)) => return Err(PageReadError::Denied),
+                    Ok(None) => return Err(PageReadError::NotFound),
+                    Err(_) => return Err(PageReadError::Denied),
+                };
+                let assets = inner
+                    .store
+                    .list_artifact_assets(&rec.id)
+                    .await
+                    .map_err(|_| PageReadError::Denied)?;
+                let rel = rel_path.to_string();
+                tokio::task::spawn_blocking(move || open_artifact_page(&rec, &assets, &rel, &deny))
+                    .await
+                    .map_err(|_| PageReadError::Denied)?
+            }
+        }
+    }
+
     /// Re-stat the rows for `paths` (hook for part 04's bounded comment
     /// watcher, R114): set/clear `missing` and emit `artifact:upserted`.
     /// Returns how many rows changed state.
@@ -464,4 +591,261 @@ impl ArtifactsHandle {
         }
         changed
     }
+}
+
+/// MIME for the allowed web file types (rule 4). Anything else — source
+/// files, extensionless files, dotfiles — is refused. These are the
+/// `Content-Type`s the browser listener sends.
+pub fn page_mime(path: &Path) -> Option<&'static str> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    Some(match ext.as_str() {
+        "html" | "htm" => "text/html; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "js" | "mjs" => "text/javascript; charset=utf-8",
+        "json" | "map" => "application/json; charset=utf-8",
+        "wasm" => "application/wasm",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        "ico" => "image/x-icon",
+        "avif" => "image/avif",
+        "woff" => "font/woff",
+        "woff2" => "font/woff2",
+        "ttf" => "font/ttf",
+        "otf" => "font/otf",
+        "eot" => "application/vnd.ms-fontobject",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "ogg" | "oga" => "audio/ogg",
+        "m4a" => "audio/mp4",
+        "aac" => "audio/aac",
+        "flac" => "audio/flac",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        "mov" => "video/quicktime",
+        "ogv" => "video/ogg",
+        "pdf" => "application/pdf",
+        "csv" => "text/csv; charset=utf-8",
+        "txt" => "text/plain; charset=utf-8",
+        "md" => "text/markdown; charset=utf-8",
+        "xml" => "application/xml; charset=utf-8",
+        _ => return None,
+    })
+}
+
+/// Rule 2: no dot component (`.git`, `.env`, `.`, `..`, ...).
+fn has_dot_component(path: &Path) -> bool {
+    path.components().any(|c| match c {
+        Component::Normal(name) => name.as_encoded_bytes().first() == Some(&b'.'),
+        _ => false,
+    })
+}
+
+/// Reject absolute paths and `.`/`..` components before any filesystem call.
+fn validate_rel_path(rel_path: &str) -> Result<(), PageReadError> {
+    if rel_path.is_empty() {
+        return Err(PageReadError::Denied);
+    }
+    let p = Path::new(rel_path);
+    if p.is_absolute() {
+        return Err(PageReadError::Denied);
+    }
+    for comp in p.components() {
+        if !matches!(comp, Component::Normal(_)) {
+            return Err(PageReadError::Denied);
+        }
+    }
+    Ok(())
+}
+
+fn map_page_open_error(e: ReadError) -> PageReadError {
+    match e {
+        ReadError::NotFound => PageReadError::NotFound,
+        ReadError::PathChanged
+        | ReadError::Denied
+        | ReadError::Unreadable(_)
+        | ReadError::Io(_) => PageReadError::Denied,
+    }
+}
+
+/// Finish the hardened open after the grant check: web type (rule 4) and
+/// `open_artifact` (rule 5), then the 50 MB cap.
+fn finish_page_file(
+    candidate: &Path,
+    allow_hardlink: bool,
+    deny: &crate::reader::DenyCtx,
+) -> Result<PageFile, PageReadError> {
+    let Some(mime) = page_mime(candidate) else {
+        return Err(PageReadError::Denied);
+    };
+    let (file, meta) =
+        open_artifact(candidate, allow_hardlink, deny).map_err(map_page_open_error)?;
+    if meta.len() > PAGE_FILE_MAX_BYTES {
+        return Err(PageReadError::TooLarge { size: meta.len() });
+    }
+    Ok(PageFile {
+        file: Arc::new(file),
+        len: meta.len(),
+        mime: mime.to_string(),
+        path: candidate.to_path_buf(),
+    })
+}
+
+fn open_repo_page(
+    root: &Path,
+    doc: &Path,
+    rel_path: &str,
+    allow_project: bool,
+    deny: &crate::reader::DenyCtx,
+) -> Result<PageFile, PageReadError> {
+    let root = std::fs::canonicalize(root).map_err(|_| PageReadError::Denied)?;
+    let doc_path = if doc.is_absolute() {
+        doc.to_path_buf()
+    } else {
+        root.join(doc)
+    };
+    let doc_canon = std::fs::canonicalize(&doc_path).map_err(|e| {
+        if is_not_found(&e) {
+            PageReadError::NotFound
+        } else {
+            PageReadError::Denied
+        }
+    })?;
+    if !doc_canon.starts_with(&root) {
+        return Err(PageReadError::Denied);
+    }
+    let grant_root = if allow_project {
+        root.clone()
+    } else {
+        doc_canon
+            .parent()
+            .ok_or(PageReadError::Denied)?
+            .to_path_buf()
+    };
+    let candidate = root.join(rel_path);
+    let candidate = std::fs::canonicalize(&candidate).map_err(|e| {
+        if is_not_found(&e) {
+            PageReadError::NotFound
+        } else {
+            PageReadError::Denied
+        }
+    })?;
+    if !candidate.starts_with(&grant_root) {
+        return Err(PageReadError::Denied);
+    }
+    let grant_rel = candidate
+        .strip_prefix(&grant_root)
+        .map_err(|_| PageReadError::Denied)?;
+    if has_dot_component(grant_rel) {
+        return Err(PageReadError::Denied);
+    }
+    if is_denied(&candidate, &deny.vst_home, &deny.registered_roots) {
+        return Err(PageReadError::Denied);
+    }
+    finish_page_file(&candidate, true, deny)
+}
+
+fn open_artifact_page(
+    rec: &ArtifactRecord,
+    assets: &[ArtifactAssetRecord],
+    rel_path: &str,
+    deny: &crate::reader::DenyCtx,
+) -> Result<PageFile, PageReadError> {
+    if has_dot_component(Path::new(rel_path)) {
+        return Err(PageReadError::Denied);
+    }
+    let parent = Path::new(&rec.path).parent().ok_or(PageReadError::Denied)?;
+    let candidate = parent.join(rel_path);
+    let candidate = std::fs::canonicalize(&candidate).map_err(|e| {
+        if is_not_found(&e) {
+            PageReadError::NotFound
+        } else {
+            PageReadError::Denied
+        }
+    })?;
+    let is_doc = candidate == Path::new(&rec.path);
+    let is_asset = assets.iter().any(|a| candidate == Path::new(&a.path));
+    if !is_doc && !is_asset {
+        return Err(PageReadError::Denied);
+    }
+    if is_denied(&candidate, &deny.vst_home, &deny.registered_roots) {
+        return Err(PageReadError::Denied);
+    }
+    finish_page_file(&candidate, rec.in_repo, deny)
+}
+
+/// Validate asset paths (rules 2–4), then record the survivors (max 1000).
+async fn record_assets(
+    inner: &Inner,
+    rec: &ArtifactRecord,
+    asset_paths: Vec<String>,
+) -> Result<AddArtifactAssetsResponse, vst_store::StoreError> {
+    let deny = inner.deny_ctx().await;
+    let keyer = inner.keyer.clone();
+    let rec_path = rec.path.clone();
+    let rec_id = rec.id.clone();
+    let (entries, skipped_denied) = tokio::task::spawn_blocking(move || {
+        let parent = Path::new(&rec_path).parent().map(Path::to_path_buf);
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut entries: Vec<(String, String)> = Vec::new();
+        let mut skipped: u32 = 0;
+        for raw in asset_paths {
+            if !is_sane_path(&raw) || !Path::new(&raw).is_absolute() {
+                skipped += 1;
+                continue;
+            }
+            let Ok(canon) = std::fs::canonicalize(&raw) else {
+                skipped += 1;
+                continue;
+            };
+            let Ok(meta) = std::fs::metadata(&canon) else {
+                skipped += 1;
+                continue;
+            };
+            if !meta.is_file() {
+                skipped += 1;
+                continue;
+            }
+            let Some(parent) = parent.as_deref() else {
+                skipped += 1;
+                continue;
+            };
+            let Ok(rel) = canon.strip_prefix(parent) else {
+                skipped += 1;
+                continue;
+            };
+            if has_dot_component(rel) {
+                skipped += 1;
+                continue;
+            }
+            if is_denied(&canon, &deny.vst_home, &deny.registered_roots) {
+                skipped += 1;
+                continue;
+            }
+            if page_mime(&canon).is_none() {
+                skipped += 1;
+                continue;
+            }
+            let key = keyer.key_for(&canon);
+            if seen.insert(key.clone()) {
+                entries.push((canon.to_string_lossy().into_owned(), key));
+            }
+        }
+        (entries, skipped)
+    })
+    .await
+    .map_err(|e| vst_store::StoreError::Mutation(e.to_string()))?;
+    let inserted = inner
+        .store
+        .insert_artifact_assets(&rec_id, entries, ARTIFACT_ASSETS_CAP)
+        .await?;
+    Ok(AddArtifactAssetsResponse {
+        added: inserted.added as u32,
+        skipped_denied,
+        already_added: inserted.already_added as u32,
+        over_limit: inserted.over_limit as u32,
+    })
 }

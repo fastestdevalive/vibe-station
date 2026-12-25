@@ -85,6 +85,8 @@ services:
       # worktree sandboxes don't fight over the same host port; defaults to
       # 5174 to match this file's original single-sandbox behavior.
       - "${VST_SANDBOX_PORT:-5174}:5173"
+      # scripts/dev-sandbox.sh also publishes a per-sandbox port range for the
+      # in-app browser listeners (VST_BROWSER_PORT_RANGE) via a generated overlay.
     environment:
       HOME: /home/vst
       # Vite proxy already points to 127.0.0.1:7421 — no change needed

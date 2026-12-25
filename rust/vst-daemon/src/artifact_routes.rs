@@ -10,8 +10,8 @@ use axum::{Json, Router};
 use vst_artifacts::{AddError, ArtifactError};
 use vst_types::artifacts::{ScopeKey, ARTIFACT_CAP};
 use vst_types::rest::artifacts::{
-    AddArtifactsRequest, ArtifactErrorCode, ArtifactListResponse, PinArtifactRequest,
-    PinArtifactResponse,
+    AddArtifactAssetsRequest, AddArtifactsRequest, ArtifactErrorCode, ArtifactListResponse,
+    PinArtifactRequest, PinArtifactResponse,
 };
 
 use crate::server::AppState;
@@ -23,6 +23,7 @@ pub fn routes() -> Router<AppState> {
         .route("/projects/:id/artifacts", get(list_project_artifacts))
         .route("/vibes/:id/artifacts", get(list_vibe_artifacts))
         .route("/artifacts", post(add_artifacts))
+        .route("/artifacts/assets", post(add_artifact_assets))
         .route("/artifacts/:id/pin", post(pin_artifact))
         .route("/artifacts/:id", axum::routing::delete(remove_artifact))
         .route("/artifacts/:id/content", get(artifact_content))
@@ -97,6 +98,44 @@ async fn list_vibe_artifacts(State(state): State<AppState>, Path(id): Path<Strin
     list_scope(&state, ScopeKey::vibe(id), "vibe").await
 }
 
+fn add_artifacts_error(e: AddError) -> Response {
+    match e {
+        AddError::InvalidRequest(m) => error_response(
+            StatusCode::BAD_REQUEST,
+            ArtifactErrorCode::ValidationError,
+            &m,
+        ),
+        AddError::UnknownSession => error_response(
+            StatusCode::NOT_FOUND,
+            ArtifactErrorCode::NotFound,
+            "Unknown session",
+        ),
+        AddError::ArtifactNotFound => error_response(
+            StatusCode::NOT_FOUND,
+            ArtifactErrorCode::NotFound,
+            "Unknown artifact",
+        ),
+        AddError::SessionArchived => error_response(
+            StatusCode::FORBIDDEN,
+            ArtifactErrorCode::SessionArchived,
+            "Session is archived",
+        ),
+        AddError::RateLimited => error_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            ArtifactErrorCode::RateLimited,
+            "Too many artifact requests",
+        ),
+        AddError::Store(e) => {
+            tracing::warn!("[vst] artifact assets store error: {e}");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": "INTERNAL", "message": "store error" })),
+            )
+                .into_response()
+        }
+    }
+}
+
 async fn add_artifacts(
     State(state): State<AppState>,
     Json(body): Json<AddArtifactsRequest>,
@@ -107,26 +146,21 @@ async fn add_artifacts(
         .await
     {
         Ok(r) => Json(r).into_response(),
-        Err(AddError::InvalidRequest(m)) => error_response(
-            StatusCode::BAD_REQUEST,
-            ArtifactErrorCode::ValidationError,
-            &m,
-        ),
-        Err(AddError::UnknownSession) => error_response(
-            StatusCode::NOT_FOUND,
-            ArtifactErrorCode::NotFound,
-            "Unknown session",
-        ),
-        Err(AddError::SessionArchived) => error_response(
-            StatusCode::FORBIDDEN,
-            ArtifactErrorCode::SessionArchived,
-            "Session is archived",
-        ),
-        Err(AddError::RateLimited) => error_response(
-            StatusCode::TOO_MANY_REQUESTS,
-            ArtifactErrorCode::RateLimited,
-            "Too many artifact requests",
-        ),
+        Err(e) => add_artifacts_error(e),
+    }
+}
+
+async fn add_artifact_assets(
+    State(state): State<AppState>,
+    Json(body): Json<AddArtifactAssetsRequest>,
+) -> Response {
+    match state
+        .artifacts
+        .add_assets(&body.spawn_token, &body.artifact_path, body.asset_paths)
+        .await
+    {
+        Ok(r) => Json(r).into_response(),
+        Err(e) => add_artifacts_error(e),
     }
 }
 

@@ -107,6 +107,15 @@ impl WsHub {
         }
     }
 
+    /// Send to the one connection with this id; a gone connection gets nothing.
+    pub fn send_to(&self, conn_id: &str, msg: &ServerMessage) {
+        self.for_each_connection(|conn| {
+            if conn.id() == conn_id {
+                conn.send(msg);
+            }
+        });
+    }
+
     /// Broadcast an event to all connected clients.
     pub fn broadcast_all(&self, msg: &ServerMessage) {
         for conn in self.connections.read().unwrap().iter() {
@@ -494,6 +503,19 @@ pub fn server_event_to_message(e: ServerEvent) -> ServerMessage {
         ServerEvent::UpdateInstalled { status } => ServerMessage::UpdateInstalled { status },
         ServerEvent::UpdateChanged { status } => ServerMessage::UpdateChanged { status },
         ServerEvent::DaemonRestarting => ServerMessage::DaemonRestarting,
+        ServerEvent::BrowserCommand {
+            conn_id: _,
+            request_id,
+            target_id,
+            command,
+            args,
+        } => ServerMessage::BrowserCommand {
+            request_id,
+            target_id,
+            command,
+            args,
+        },
+        ServerEvent::BrowserOpen(open) => ServerMessage::BrowserOpen(open),
         ServerEvent::AccountUpdated { account } => ServerMessage::AccountUpdated { account },
         ServerEvent::AccountRemoved { cli, account_id } => {
             ServerMessage::AccountRemoved { cli, account_id }
@@ -589,7 +611,16 @@ pub fn spawn_event_fanout(
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
             };
+            // An agent command must run in exactly one window.
+            let only = match &event {
+                ServerEvent::BrowserCommand { conn_id, .. } => Some(conn_id.clone()),
+                _ => None,
+            };
             let msg: ServerMessage = server_event_to_message(event);
+            if let Some(conn_id) = only {
+                hub.send_to(&conn_id, &msg);
+                continue;
+            }
             // Scheduled-send state is only meaningful to clients looking at that
             // session (chat open or explicit subscribe) — and can be sizeable —
             // so it is NOT fanned out to every connection.

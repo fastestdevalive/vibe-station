@@ -181,6 +181,66 @@ pub async fn enable_serve(port: u16) -> TailscaleResult<String> {
     }
 }
 
+/// Arguments for exposing one HTTP listener port over `tailscale serve` HTTPS.
+/// The HTTPS port mirrors the listener port (each browser listener gets its
+/// own serve rule so `https://<host>:<port>` can proxy it).
+fn serve_port_args(port: u16) -> Vec<String> {
+    vec![
+        "serve".to_string(),
+        "--bg".to_string(),
+        "--yes".to_string(),
+        format!("--https={port}"),
+        format!("http://127.0.0.1:{port}"),
+    ]
+}
+
+/// Arguments for removing one port's `tailscale serve` rule (leaves other
+/// ports' rules untouched, unlike `serve reset`).
+fn unexpose_port_args(port: u16) -> Vec<String> {
+    vec![
+        "serve".to_string(),
+        format!("--https={port}"),
+        "off".to_string(),
+    ]
+}
+
+fn run_tailscale_sync(args: &[String]) -> TailscaleResult<()> {
+    let l = locate::locate();
+    let mut cmd = match &l {
+        Located::OnPath => std::process::Command::new("tailscale"),
+        Located::OffPath(p) => std::process::Command::new(p),
+        Located::Missing => return Err(TailscaleError::NotInstalled),
+    };
+    cmd.env("TAILSCALE_BE_CLI", "1");
+    cmd.args(args);
+    let output = cmd.output().map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            TailscaleError::NotInstalled
+        } else {
+            TailscaleError::Io(e)
+        }
+    })?;
+    if !output.status.success() {
+        let msg = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(TailscaleError::Command(msg));
+    }
+    Ok(())
+}
+
+/// `vst-browser`'s per-port exposure seam, backed by the sync CLI helpers.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TailscaleServePorts;
+
+impl vst_browser::TailscalePortPort for TailscaleServePorts {
+    fn expose(&self, port: u16) -> Result<(), String> {
+        run_tailscale_sync(&serve_port_args(port)).map_err(|e| e.to_string())
+    }
+
+    fn unexpose(&self, port: u16) -> Result<(), String> {
+        run_tailscale_sync(&unexpose_port_args(port)).map_err(|e| e.to_string())
+    }
+}
+
 /// Disable Tailscale HTTPS serve for the given port.
 pub async fn disable_serve(_port: u16) -> TailscaleResult<()> {
     // `tailscale serve reset` clears all serve config; simpler and version-stable
@@ -196,6 +256,25 @@ pub async fn disable_serve(_port: u16) -> TailscaleResult<()> {
 #[cfg(test)]
 mod command_tests {
     use super::*;
+
+    #[test]
+    fn per_port_args_target_one_listener_and_leave_others_alone() {
+        assert_eq!(
+            serve_port_args(8123),
+            vec![
+                "serve",
+                "--bg",
+                "--yes",
+                "--https=8123",
+                "http://127.0.0.1:8123"
+            ]
+        );
+        assert_eq!(
+            unexpose_port_args(8123),
+            vec!["serve", "--https=8123", "off"]
+        );
+        assert!(!unexpose_port_args(8123).iter().any(|a| a == "reset"));
+    }
 
     #[test]
     fn sets_be_cli_env_and_maps_missing() {

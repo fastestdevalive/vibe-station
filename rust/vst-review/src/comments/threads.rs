@@ -233,6 +233,8 @@ impl ReviewHandle {
         let text = clean_text(&body.text)?;
         let mut target = clean_target(body.target)?;
         let mut maker = body.opened_by;
+        let mut html_file = None;
+        let html = matches!(&target, CommentTarget::Text(t) if t.surface == TextSurface::Html);
         if let Some((path, kind)) = file_of(&target) {
             let file = self.target_file(scope, path, kind).await?;
             if let Some(file) = &file {
@@ -242,6 +244,15 @@ impl ReviewHandle {
                 {
                     r.source_tag = source_tag(file);
                 }
+                if html {
+                    html_file = Some(file.clone());
+                }
+            }
+        }
+        // The daemon owns the lines of a comment on rendered HTML.
+        if let CommentTarget::Text(t) = &mut target {
+            if html {
+                t.lines = self.html_source_lines(scope, t).await;
             }
         }
         if let Some(id) = body.picture_id.as_deref() {
@@ -271,6 +282,9 @@ impl ReviewHandle {
             .await
             .map_err(internal)??;
         self.push_threads(&write.changed);
+        if let Some(file) = html_file {
+            self.recheck_path(scope, file);
+        }
         Ok((write.thread, !write.changed.is_empty()))
     }
 

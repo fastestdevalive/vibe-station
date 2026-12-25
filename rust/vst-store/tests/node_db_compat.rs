@@ -23,7 +23,7 @@ fn fixture_dir() -> std::path::PathBuf {
 fn dump_schema(conn: &Connection) -> String {
     let mut stmt = conn
         .prepare(
-            "SELECT sql FROM sqlite_master WHERE sql IS NOT NULL AND type IN ('table','index') AND name NOT LIKE '%artifacts%' AND name NOT LIKE '%comment%' AND name NOT LIKE 'permission%' ORDER BY name",
+            "SELECT sql FROM sqlite_master WHERE sql IS NOT NULL AND type IN ('table','index') AND name NOT LIKE '%artifact%' AND name NOT LIKE '%comment%' AND name NOT LIKE 'permission%' ORDER BY name",
         )
         .unwrap();
     let mut out = String::new();

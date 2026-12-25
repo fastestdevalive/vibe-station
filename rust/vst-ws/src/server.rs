@@ -12,7 +12,7 @@ use vst_agents::json_agent_registry::JsonAgentRegistry;
 use vst_agents::json_agent_session::JsonAgentSession;
 use vst_store::StoreHandle;
 use vst_types::events::Broadcaster;
-use vst_types::ws::ClientMessage;
+use vst_types::ws::{BrowserFocusUpdate, ClientMessage};
 
 use crate::broadcaster::WsHub;
 use crate::connection::WsConnection;
@@ -29,6 +29,10 @@ use crate::handlers::session_resize::handle_session_resize;
 use crate::handlers::subscribe::{handle_subscribe, handle_unsubscribe};
 use crate::handlers::tree_watch::{handle_tree_unwatch, handle_tree_watch};
 use crate::services::file_search::FileSearchIndex;
+
+/// Hook invoked when a WS connection focuses/unfocuses an in-app browser pane
+/// (first argument: connection id; `None` = anonymous/test connection).
+pub type BrowserFocusHook = Arc<dyn Fn(Option<String>, BrowserFocusUpdate) + Send + Sync>;
 
 /// Dependencies every WS handler needs, resolved once at server setup.
 #[derive(Clone)]
@@ -47,6 +51,8 @@ pub struct DispatchContext {
     pub file_search: Arc<FileSearchIndex>,
     /// Optional hook fired when a tree watcher observes a change in a worktree.
     pub tree_change_hook: Option<crate::broadcaster::TreeChangeHook>,
+    /// Optional hook for in-app browser pane focus changes.
+    pub browser_focus_hook: Option<BrowserFocusHook>,
 }
 
 impl DispatchContext {
@@ -111,6 +117,26 @@ pub async fn dispatch(conn: &WsConnection, ctx: &DispatchContext, msg: &ClientMe
         }
         ClientMessage::DebugLog { .. } => {
             handle_debug_log(conn, msg);
+        }
+        ClientMessage::BrowserPaneFocus {
+            target_id,
+            scope_kind,
+            scope_id,
+            active,
+            keepalive,
+        } => {
+            if let Some(hook) = &ctx.browser_focus_hook {
+                hook(
+                    Some(conn.id().to_string()),
+                    BrowserFocusUpdate {
+                        target_id: target_id.clone(),
+                        scope_kind: *scope_kind,
+                        scope_id: scope_id.clone(),
+                        active: *active,
+                        keepalive: *keepalive,
+                    },
+                );
+            }
         }
     }
 }

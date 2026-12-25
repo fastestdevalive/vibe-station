@@ -15,7 +15,7 @@ use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, Query, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri};
 
-use crate::origin_policy::OriginPolicy;
+use crate::origin_policy::{host_name_allowed, OriginPolicy};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
@@ -192,6 +192,8 @@ pub struct AppState {
     /// Wallpaper catalog + image cache owner (`vst-wallpapers`); serves the
     /// bundled CC0 catalog and same-origin image bytes.
     pub wallpapers: vst_wallpapers::WallpaperHandle,
+    /// In-app browser targets & listeners (`vst-browser`).
+    pub browser: crate::browser_routes::BrowserRouteState,
     /// Comments owner (`vst-review`); `run.rs` starts its event loops.
     pub review: vst_review::ReviewHandle,
     /// Draft-text owner (server-owned composer draft text). Built here so the
@@ -515,6 +517,20 @@ fn spawn_auth_expiry_sweep(hub: Arc<WsHub>) {
             }
         }
     });
+}
+
+/// Opt-in `VST_BROWSER_PORT_RANGE=start-end` for browser listeners (the Docker
+/// sandbox publishes exactly that window). Unset: ephemeral ports.
+fn browser_port_range() -> Option<vst_browser::PortRange> {
+    let value = std::env::var("VST_BROWSER_PORT_RANGE").ok()?;
+    if value.trim().is_empty() {
+        return None;
+    }
+    let range = vst_browser::PortRange::parse(&value);
+    if range.is_none() {
+        tracing::warn!("ignoring invalid VST_BROWSER_PORT_RANGE (expected start-end)");
+    }
+    range
 }
 
 /// Build all of the daemon's shared application state — every service, route
@@ -841,6 +857,20 @@ pub fn build_state(opts: BuildServerOptions) -> AppState {
 
     let watchers: WatcherRegistry = Arc::new(std::sync::Mutex::new(Default::default()));
 
+    let page_files: Arc<dyn vst_browser::PageFileReader> = Arc::new(
+        crate::browser_routes::DaemonPageFileReader::new(artifacts.clone()),
+    );
+    let browser_registry = Arc::new(
+        vst_browser::BrowserRegistry::new(opts.network.subscribe(), page_files)
+            .with_broadcaster(opts.broadcaster.clone())
+            .with_daemon_port(opts.port)
+            .with_port_range(browser_port_range())
+            .with_tailscale_port(Arc::new(
+                vst_lifecycle::tailscale_serve::TailscaleServePorts,
+            )),
+    );
+    browser_registry.spawn_sweeper();
+
     let dispatch_ctx = DispatchContext {
         hub: ws_hub.clone(),
         store: opts.store.clone(),
@@ -856,6 +886,7 @@ pub fn build_state(opts: BuildServerOptions) -> AppState {
         // (WorktreeRoutes::file_search) must observe the same index instance.
         file_search: worktree_routes.file_search.clone(),
         tree_change_hook: Some(tree_hook),
+        browser_focus_hook: Some(browser_registry.focus_hook()),
     };
 
     // Wallpaper catalog + image cache: the bundled snapshot is parsed at boot
@@ -897,13 +928,25 @@ pub fn build_state(opts: BuildServerOptions) -> AppState {
         artifacts: Some(artifacts.clone()),
         terminal_delivery: Some(terminal_delivery),
     };
+    let origin_policy = OriginPolicy::from_env();
+    let browser = crate::browser_routes::BrowserRouteState {
+        registry: browser_registry,
+        artifacts: artifacts.clone(),
+        store: opts.store.clone(),
+        paths: opts.paths.clone(),
+        broadcaster: opts.broadcaster.clone(),
+        ws_hub: ws_hub.clone(),
+        pending_opens: Default::default(),
+        origin_policy: origin_policy.clone(),
+        no_auth: opts.no_auth,
+    };
 
     let state = AppState {
         port: opts.port,
         auth_state: opts.auth_state,
         no_auth: opts.no_auth,
         network: opts.network,
-        origin_policy: OriginPolicy::from_env(),
+        origin_policy,
         stop_requested: opts.stop_requested,
         dist_path: opts
             .dist_path
@@ -923,6 +966,7 @@ pub fn build_state(opts: BuildServerOptions) -> AppState {
         media_tickets: Default::default(),
         artifacts,
         wallpapers,
+        browser,
         review,
         draft_text,
         self_name,
@@ -958,6 +1002,12 @@ pub fn build_state(opts: BuildServerOptions) -> AppState {
     };
 
     state
+}
+
+impl axum::extract::FromRef<AppState> for crate::browser_routes::BrowserRouteState {
+    fn from_ref(state: &AppState) -> Self {
+        state.browser.clone()
+    }
 }
 
 impl AppState {
@@ -1509,7 +1559,9 @@ pub fn router_from_state(state: AppState) -> Router {
         // Accounts (thin handlers in account_routes.rs)
         .merge(crate::account_routes::routes())
         // Wallpaper catalog + images (thin handlers in wallpaper_routes.rs)
-        .merge(crate::wallpaper_routes::routes());
+        .merge(crate::wallpaper_routes::routes())
+        // In-app browser targets & screenshots (thin handlers in browser_routes.rs)
+        .merge(crate::browser_routes::routes::<AppState>());
 
     Router::new()
         // Utility & protocol routes stay at root (not under /api)
@@ -2116,7 +2168,8 @@ fn dispatch_lane_key(msg: &ClientMessage) -> Option<String> {
         ClientMessage::Subscribe { .. }
         | ClientMessage::Unsubscribe { .. }
         | ClientMessage::Ping
-        | ClientMessage::DebugLog { .. } => None,
+        | ClientMessage::DebugLog { .. }
+        | ClientMessage::BrowserPaneFocus { .. } => None,
     }
 }
 
@@ -2391,6 +2444,13 @@ async fn handle_socket(
         }
     }
     dispatch_ctx.hub.unregister_connection(&conn);
+    // Clear any in-app browser pane focus this connection registered.
+    if let Some(hook) = &dispatch_ctx.browser_focus_hook {
+        hook(
+            Some(conn.id().to_string()),
+            vst_types::ws::BrowserFocusUpdate::clear_connection(),
+        );
+    }
     // Release every file watcher this connection was still holding, so a
     // reload / crashed tab / lost socket can't leak an inotify fd forever.
     // Must run BEFORE `conn.cleanup()` clears the connection's watcher maps,
@@ -6871,11 +6931,99 @@ pub fn harden_raw_file_response(mut resp: Response) -> Response {
     resp
 }
 
-pub fn with_spa_csp(mut resp: Response) -> Response {
-    resp.headers_mut().insert(
-        header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(SPA_CSP),
-    );
+/// Validate the request's `Host` header and return its host name (without
+/// port, lower-cased). Only hosts this daemon expects to be addressed as are
+/// accepted; anything else is ignored (stricter CSP rather than header
+/// injection through an attacker-controlled `Host`).
+fn validated_host_name(headers: &HeaderMap) -> Option<String> {
+    let raw = headers.get(header::HOST)?.to_str().ok()?.trim();
+    if raw.is_empty() || raw.len() > 255 {
+        return None;
+    }
+    if raw.chars().any(|c| {
+        c.is_control()
+            || c.is_whitespace()
+            || matches!(
+                c,
+                '/' | '@' | '?' | '#' | '\\' | ',' | ';' | '"' | '\'' | '<' | '>'
+            )
+    }) {
+        return None;
+    }
+    let hostname = if let Some(rest) = raw.strip_prefix('[') {
+        let (v6, after) = rest.split_once(']')?;
+        if v6.is_empty() {
+            return None;
+        }
+        if !after.is_empty() {
+            let port = after.strip_prefix(':')?;
+            if port.is_empty() || !port.chars().all(|c| c.is_ascii_digit()) {
+                return None;
+            }
+        }
+        format!("[{v6}]")
+    } else {
+        let (host, port) = match raw.rsplit_once(':') {
+            Some((h, p)) if !h.contains(':') => (h, Some(p)),
+            Some(_) => return None,
+            None => (raw, None),
+        };
+        if host.is_empty() {
+            return None;
+        }
+        if let Some(p) = port {
+            if p.is_empty() || !p.chars().all(|c| c.is_ascii_digit()) {
+                return None;
+            }
+        }
+        host.to_ascii_lowercase()
+    };
+    if !host_name_allowed(&raw.to_ascii_lowercase()) {
+        return None;
+    }
+    if !hostname
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':' | b'[' | b']'))
+    {
+        return None;
+    }
+    Some(hostname)
+}
+
+/// Non-listener schemes a framed page may navigate to: downloads and links the
+/// system handles.
+const FRAME_SCHEMES: &str = "blob: data: mailto: tel:";
+
+/// Build the SPA CSP. When a validated `Host` is present, `frame-src`
+/// permits the listener origins on that host (any port), without `'self'`:
+/// the UI never frames itself. Loopback hosts also permit the other loopback
+/// listener names, since a CLI-created target is addressed as `127.0.0.1`
+/// even when the UI was opened via `localhost` (or `[::1]`).
+pub fn spa_csp_for_host(host: Option<&str>) -> String {
+    match host.filter(|h| {
+        !h.is_empty()
+            && h.len() <= 255
+            && h.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':' | b'[' | b']'))
+    }) {
+        Some("localhost" | "127.0.0.1") => format!(
+            "{SPA_CSP}; frame-src http://127.0.0.1:* https://127.0.0.1:* http://localhost:* https://localhost:* {FRAME_SCHEMES}"
+        ),
+        Some("[::1]") => format!(
+            "{SPA_CSP}; frame-src http://[::1]:* https://[::1]:* http://127.0.0.1:* https://127.0.0.1:* http://localhost:* https://localhost:* {FRAME_SCHEMES}"
+        ),
+        Some(host) => format!(
+            "{SPA_CSP}; frame-src http://{host}:* https://{host}:* {FRAME_SCHEMES}"
+        ),
+        None => SPA_CSP.to_string(),
+    }
+}
+
+pub fn with_spa_csp(mut resp: Response, host: Option<&str>) -> Response {
+    if let Ok(value) = HeaderValue::from_str(&spa_csp_for_host(host)) {
+        resp.headers_mut()
+            .insert(header::CONTENT_SECURITY_POLICY, value);
+    }
     resp
 }
 
@@ -6961,7 +7109,11 @@ async fn handle_fallback_inner(State(state): State<AppState>, req: Request) -> R
 }
 
 async fn handle_fallback(State(state): State<AppState>, req: Request) -> Response {
-    with_spa_csp(handle_fallback_inner(State(state), req).await)
+    let host = validated_host_name(req.headers());
+    with_spa_csp(
+        handle_fallback_inner(State(state), req).await,
+        host.as_deref(),
+    )
 }
 
 mod mime_guess {

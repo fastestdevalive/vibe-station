@@ -364,6 +364,22 @@ pub enum ServerEvent {
     /// The daemon is about to restart.
     #[serde(rename = "daemon:restarting")]
     DaemonRestarting,
+    /// An agent browser command for the focused in-app browser pane.
+    /// `command` is the bridge command name (`click`, `snapshot`, ...), `args`
+    /// its JSON arguments object (camelCase fields, e.g. `{"refId":"e12"}`).
+    #[serde(rename = "browser:command", rename_all = "camelCase")]
+    BrowserCommand {
+        /// The one WS connection that runs it. Never on the wire.
+        #[serde(skip)]
+        conn_id: String,
+        request_id: String,
+        target_id: String,
+        command: String,
+        args: serde_json::Value,
+    },
+    /// An agent opened a browser target in the UI (`vst browser open`).
+    #[serde(rename = "browser:open")]
+    BrowserOpen(crate::rest::browser::BrowserOpen),
     /// An account was added or changed (upsert: add, rename, default flip,
     /// auth/limit change).
     #[serde(rename = "account:updated", rename_all = "camelCase")]

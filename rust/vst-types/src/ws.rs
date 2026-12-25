@@ -84,6 +84,41 @@ pub enum ClientMessage {
     DebugLog {
         entries: Vec<serde_json::Map<String, serde_json::Value>>,
     },
+    /// Register / clear the in-app browser pane a connection has focused.
+    #[serde(rename = "browser:pane-focus", rename_all = "camelCase")]
+    BrowserPaneFocus {
+        target_id: String,
+        scope_kind: crate::artifacts::ScopeKind,
+        scope_id: String,
+        active: bool,
+        /// Only refresh the target's idle timer; focus is unchanged.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        keepalive: bool,
+    },
+}
+
+/// Focus update delivered to the `BrowserFocusHook` on `DispatchContext`.
+/// `target_id.is_empty() && !active` clears every focus entry of the connection
+/// (used on WS disconnect).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BrowserFocusUpdate {
+    pub target_id: String,
+    pub scope_kind: crate::artifacts::ScopeKind,
+    pub scope_id: String,
+    pub active: bool,
+    pub keepalive: bool,
+}
+
+impl BrowserFocusUpdate {
+    pub fn clear_connection() -> Self {
+        Self {
+            target_id: String::new(),
+            scope_kind: crate::artifacts::ScopeKind::Worktree,
+            scope_id: String::new(),
+            active: false,
+            keepalive: false,
+        }
+    }
 }
 
 /// Server-to-client message. Tagged on `type`.
@@ -467,6 +502,18 @@ pub enum ServerMessage {
     TerminalDeliveryUpdated {
         delivery: crate::terminal_delivery::TerminalDelivery,
     },
+    /// Account-related messages map from `ServerEvent::Account*`; see below.
+    /// An agent browser command for the focused in-app browser pane.
+    #[serde(rename = "browser:command", rename_all = "camelCase")]
+    BrowserCommand {
+        request_id: String,
+        target_id: String,
+        command: String,
+        args: serde_json::Value,
+    },
+    /// An agent opened a browser target in the UI (`vst browser open`).
+    #[serde(rename = "browser:open")]
+    BrowserOpen(crate::rest::browser::BrowserOpen),
     /// An account was added or changed (upsert: add, rename, default flip,
     /// auth/limit change).
     #[serde(rename = "account:updated", rename_all = "camelCase")]

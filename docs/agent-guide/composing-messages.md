@@ -57,3 +57,13 @@ Model, state rules and file map: [Comment threads](../COMMENTS.md).
 - **Boot:** `settle_sends_at_boot` (after `recover_orphans`, before the poller fires) finishes, keeps or cancels every `sending` send.
 - **Agent replies are born `sent`** (`vst comment reply|resolve`, `vst-review/src/comments/agent_replies.rs`), carry the turn they were written in, and the chat card is built from the threads (no transcript event). The caller must be in the thread's scope.
 - **Comments don't change what Enter does.** A steered message carries the block and finishes its send on delivery; a failed steer leaves the send alone (the turn stays queued).
+
+---
+
+## `html` comment surface — the daemon finds the source lines
+
+**Files:** `rust/vst-review/src/comments/{html_plain,anchor,reanchor,threads}.rs` · `rust/vst-types/src/{comment_anchor,comment_format}.rs`
+
+`surface: "html"` is selected text of a rendered HTML file. The daemon ignores client-supplied lines on create and resolves the quote itself (`html_plain.rs`, all whitespace ignored): a static match or a unique raw-file literal (≥8 chars) gets source lines, and generated text is re-anchored to `cant_check` / `generated`.
+
+Comment threads on a rendered report or a dev page are made by `web-ui/src/components/browser/comments/` ([In-app browser §5](../IN-APP-BROWSER.md#5-comments-on-rendered-reports-and-pages)): selected report text is a `text` target with `surface: "html"`, a pick is a `page` target.

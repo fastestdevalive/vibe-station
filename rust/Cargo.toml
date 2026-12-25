@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "vst-types",
+    "vst-browser",
     "vst-accounts",
     "vst-machine",
     "vst-diff",
@@ -54,6 +55,7 @@ similar = "2"
 
 # workspace internal crates
 vst-types = { path = "vst-types" }
+vst-browser = { path = "vst-browser" }
 vst-accounts = { path = "vst-accounts" }
 vst-machine = { path = "vst-machine" }
 vst-diff = { path = "vst-diff" }
