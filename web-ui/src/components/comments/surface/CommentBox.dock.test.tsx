@@ -46,3 +46,17 @@ it("settles docked instead of flipping when docking changes the frame's height",
   }
   expect(sides).toEqual(["docked", "docked", "docked", "docked"]);
 });
+
+it("is never laid out docked before it floats, so nothing is measured on a shortened stage", () => {
+  const docked: boolean[] = [];
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    docked.push(!this.querySelector(".cm-pop--float"));
+    return new DOMRect(0, 0, 900, 800);
+  });
+  render(
+    <CommentBox mode="write" anchor={new DOMRect(250, 140, 80, 20)} number={1} label={{ name: "Row" }} onSubmit={() => {}} onCancel={() => {}} />,
+  );
+  expect(screen.getByRole("dialog").dataset.side).toBe("below");
+  expect(docked).not.toHaveLength(0);
+  expect(docked).not.toContain(true);
+});

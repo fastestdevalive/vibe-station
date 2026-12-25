@@ -51,7 +51,8 @@ export {
   type UnfinishedComment,
   type UnfinishedComments,
 } from "./useSurfaceComments";
-export { commentErrorText, type CommentScope, type NewComment } from "../data/threadActions";
+export { commentErrorText, isPictureUploadError, type CommentScope, type NewComment } from "../data/threadActions";
+export { useApiOnline } from "../data/useApiOnline";
 export { jumpToComment } from "../data/commentJump";
 export { registerSurfaceKind, surfaceName, type NamedThread, type SurfaceKind } from "../data/surfaceKinds";
 export { useCommentsSync, fetchCommentScope } from "../data/useCommentsSync";
@@ -64,5 +65,6 @@ export { useSurfaceBox, type NewBox, type OpenBox, type SurfaceBoxOptions } from
 export { PinBadge } from "./Pin";
 export { nextInMark } from "./pins";
 export { describeTarget, formatTime } from "./describe";
-export { openCount, threadStatus, type PinState } from "./status";
+export { openCount, threadStatus, turnProgress, type PinState, type TurnProgress } from "./status";
+export { TurnProgressLine } from "./TurnProgressLine";
 export { makeRect } from "./rects";

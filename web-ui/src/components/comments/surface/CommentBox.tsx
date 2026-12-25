@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowDown, ArrowUp, WifiOff, X } from "lucide-react";
-import { submitKeys } from "./platform";
+import { isMac, submitKeys } from "./platform";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { registerEscapeLayer } from "@/lib/escapeLayers";
 import { returnToRow } from "../data/useCommentsListStore";
@@ -11,12 +11,15 @@ import { isSubmitKey, ThreadCard, type ThreadCardProps } from "./ThreadCard";
 import type { TargetLabel } from "./types";
 import "./box.css";
 
+const UNPLACED: Placement = { x: 0, y: 0, side: "below" };
+
 interface Common {
   /** The target in client pixels; `null` docks the box. */
   anchor: DOMRect | null;
 }
 
-/** Move the pick to the element around or inside it, as Alt+Up / Alt+Down do while picking. */
+/** Move the pick to the element around or inside it, as Alt+Up / Alt+Down do while picking. In the text field the
+ *  keys work too, except on a Mac: Option+Up / Down move by paragraph there. */
 export interface BoxNesting {
   onParent(): void;
   onChild(): void;
@@ -63,7 +66,9 @@ export type CommentBoxProps = WriteBoxProps | ThreadBoxProps;
 export function CommentBox(props: CommentBoxProps) {
   const ref = useRef<HTMLDivElement>(null);
   const phone = useIsMobile();
-  const [place, setPlace] = useState<Placement | null>(null);
+  // Floats until measured: laid out docked even once, it would shorten the content, and what is read then (the
+  // anchor, the outline, the pins) stays wrong when the box floats and the content is back at its old size.
+  const [place, setPlace] = useState<Placement | null>(() => (props.anchor && !phone ? UNPLACED : null));
   /**
    * The width it docked at. Once docked stay docked: docking resizes the content, moving the anchor or, where the
    * frame is only as tall as its content (video), the height the placement is judged against.
@@ -137,6 +142,7 @@ function WriteBody(p: WriteBoxProps & EscRef) {
   const [asking, setAsking] = useState(false);
   const field = useRef<HTMLTextAreaElement>(null);
   const waits = p.busy || p.offline;
+  const altKeys = !isMac();
   const cancel = () => (text.trim() ? setAsking(true) : p.onCancel());
   const submit = () => {
     if (text.trim() && !waits) p.onSubmit(text.trim());
@@ -161,7 +167,7 @@ function WriteBody(p: WriteBoxProps & EscRef) {
               type="button"
               className="cm-ib"
               aria-label="Comment on the containing element"
-              title="Containing element (Alt+Up)"
+              title={altKeys ? "Containing element (Alt+Up)" : "Containing element"}
               disabled={p.nesting.atOutermost}
               onClick={() => {
                 p.nesting?.onParent();
@@ -174,7 +180,7 @@ function WriteBody(p: WriteBoxProps & EscRef) {
               type="button"
               className="cm-ib"
               aria-label="Comment on the inner element"
-              title="Inner element (Alt+Down)"
+              title={altKeys ? "Inner element (Alt+Down)" : "Inner element"}
               disabled={p.nesting.atInnermost}
               onClick={() => {
                 p.nesting?.onChild();
@@ -202,7 +208,15 @@ function WriteBody(p: WriteBoxProps & EscRef) {
           if (isSubmitKey(e)) {
             e.preventDefault();
             submit();
+            return;
           }
+          const nest = p.nesting;
+          if (!nest || !altKeys || !e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+          if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+          e.preventDefault();
+          if (e.key === "ArrowUp") {
+            if (!nest.atOutermost) nest.onParent();
+          } else if (!nest.atInnermost) nest.onChild();
         }}
       />
       <div className="cm-pop__row">

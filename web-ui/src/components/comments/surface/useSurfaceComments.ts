@@ -31,7 +31,8 @@ export interface SurfaceComments {
   /** The number a new comment will get. */
   nextNumber: number;
   actions: ThreadActions;
-  /** Uploads the picture, then creates the thread. Rejects with the text untouched: call again to retry. */
+  /** Uploads the picture, then creates the thread. Rejects with the text untouched: call again to retry.
+   *  `isPictureUploadError` tells a failed picture from a failed save; `commentErrorText` words both. */
   create(comment: NewComment): Promise<CommentThread>;
   unfinished: UnfinishedComments;
   /** A thread another part of the app asked to see; select it, then `clearWantedThread`. */
@@ -81,17 +82,22 @@ export function useSurfaceComments(api: ApiInstance, scope: CommentScope, kind: 
       // Filed under the target's own key: the tab may already show something else.
       const at = box.target && keyOf(box.target);
       const text = box.text.trim();
-      if (!box.target || !at || !text) return;
+      if (!text) return discard(box.threadId);
+      if (!box.target || !at) return;
       if (box.picture) keptPictures.set(box.threadId, box.picture);
       useUnfinishedStore.getState().keep({ id: box.threadId, scopeId, key: at, target: box.target, text });
     },
-    [scopeId],
+    [scopeId, discard],
   );
 
   const create = useCallback(
     async (comment: NewComment) => {
+      const entry = () => useUnfinishedStore.getState().items.find((u) => u.id === comment.id)?.text;
+      const before = entry();
       const thread = await createComment(api, { scopeKind, scopeId }, comment);
-      discard(comment.id);
+      // Text typed since Add stays unfinished. An entry nothing touched is what was just saved, or older.
+      const now = entry();
+      if (now === undefined || now === before || now === comment.text.trim()) discard(comment.id);
       return thread;
     },
     [api, scopeKind, scopeId, discard],
