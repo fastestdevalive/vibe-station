@@ -194,6 +194,10 @@ pub struct AppState {
     pub wallpapers: vst_wallpapers::WallpaperHandle,
     /// In-app browser targets & listeners (`vst-browser`).
     pub browser: crate::browser_routes::BrowserRouteState,
+    /// Devices owner (`vst-devices`); `run.rs` starts its poller.
+    pub devices: vst_devices::DeviceService,
+    /// Follows session events for `devices`; see `watch_device_sessions`.
+    device_watcher: Option<tokio::task::AbortHandle>,
     /// Comments owner (`vst-review`); `run.rs` starts its event loops.
     pub review: vst_review::ReviewHandle,
     /// Draft-text owner (server-owned composer draft text). Built here so the
@@ -533,6 +537,17 @@ fn browser_port_range() -> Option<vst_browser::PortRange> {
     range
 }
 
+/// Forwards each device-list change to every client as `devices:changed`.
+fn spawn_device_events(devices: &vst_devices::DeviceService, broadcaster: Broadcaster) {
+    let mut changes = devices.subscribe();
+    tokio::spawn(async move {
+        while changes.changed().await.is_ok() {
+            let list = changes.borrow_and_update().clone();
+            broadcaster.send(vst_types::events::ServerEvent::DevicesChanged { list });
+        }
+    });
+}
+
 /// Build all of the daemon's shared application state — every service, route
 /// handler bundle, the WS `DispatchContext`, and `WorktreeRoutes`.
 ///
@@ -566,6 +581,17 @@ pub fn build_state(opts: BuildServerOptions) -> AppState {
             }),
         )
     };
+
+    let devices = {
+        let machine = machine.clone();
+        vst_devices::DeviceService::new(vst_devices::ServiceConfig {
+            data_dir: opts.paths.vst_home().clone(),
+            fake: std::env::var("VST_FAKE_DEVICES").is_ok_and(|v| v == "1"),
+            machine: Arc::new(move || machine.get().name),
+            android: vst_devices::android::AndroidOptions::default(),
+        })
+    };
+    spawn_device_events(&devices, opts.broadcaster.clone());
 
     // PR-status poller: built here (not in `run.rs`) so the focus route and
     // `AppState` can reach the same handle `run.rs` starts. Hooks are bound
@@ -941,7 +967,7 @@ pub fn build_state(opts: BuildServerOptions) -> AppState {
         no_auth: opts.no_auth,
     };
 
-    let state = AppState {
+    let mut state = AppState {
         port: opts.port,
         auth_state: opts.auth_state,
         no_auth: opts.no_auth,
@@ -967,6 +993,8 @@ pub fn build_state(opts: BuildServerOptions) -> AppState {
         artifacts,
         wallpapers,
         browser,
+        devices,
+        device_watcher: None,
         review,
         draft_text,
         self_name,
@@ -1001,6 +1029,7 @@ pub fn build_state(opts: BuildServerOptions) -> AppState {
         dispatch_ctx,
     };
 
+    state.watch_device_sessions();
     state
 }
 
@@ -1030,6 +1059,26 @@ impl AppState {
         self.worktree_routes.accounts = Some(accounts.clone());
         self.project_routes.accounts = Some(accounts.clone());
         self.accounts = Some(accounts);
+        // The watcher holds its own clone of `session_routes`.
+        self.watch_device_sessions();
+    }
+
+    /// Lets go of devices as their sessions end. One watcher, on the current
+    /// devices owner.
+    fn watch_device_sessions(&mut self) {
+        let watcher = crate::device_control::watch_sessions(self);
+        if let Some(old) = self.device_watcher.replace(watcher) {
+            old.abort();
+        }
+    }
+
+    /// Replace the devices owner. Integration tests swap in the scripted one.
+    #[must_use]
+    pub fn with_devices(mut self, devices: vst_devices::DeviceService) -> Self {
+        spawn_device_events(&devices, self.broadcaster.clone());
+        self.devices = devices;
+        self.watch_device_sessions();
+        self
     }
 
     /// Replace the wallpaper owner (catalog + image cache). Integration tests
@@ -1547,6 +1596,10 @@ pub fn router_from_state(state: AppState) -> Router {
         .merge(crate::comment_routes::routes())
         // Machine and device identity (thin handlers in identity_routes.rs)
         .merge(crate::identity_routes::routes())
+        // Devices (thin handlers in device_routes.rs)
+        .merge(crate::device_routes::routes())
+        .merge(crate::device_control::routes())
+        .merge(crate::device_capture::routes())
         // Draft text (thin handlers in draft_text/routes.rs)
         .merge(crate::draft_text::routes::routes())
         // Agent self-name (thin handler in self_name/routes.rs)
@@ -1569,6 +1622,8 @@ pub fn router_from_state(state: AppState) -> Router {
         .route("/mobile-auth", get(handle_mobile_auth))
         .route("/continue", get(handle_continue_redeem))
         .route("/ws", get(handle_ws_upgrade))
+        // Device video and input; gated like `/ws` in its handler.
+        .route("/ws/device", get(crate::device_ws::handle_device_ws))
         // All REST API routes under /api
         .nest("/api", api)
         // Fallback for static SPA / dist
@@ -1976,13 +2031,26 @@ struct WsQuery {
     client_version: Option<String>,
 }
 
-async fn handle_ws_upgrade(
-    ws: WebSocketUpgrade,
-    State(state): State<AppState>,
-    Query(query): Query<WsQuery>,
-    headers: HeaderMap,
-    connect_info: Option<ConnectInfo<SocketAddr>>,
-) -> Response {
+/// Who a WebSocket upgrade is, as every socket route judges it.
+pub(crate) struct WsAuth {
+    pub scope: Option<TokenScope>,
+    pub token_id: Option<String>,
+    pub issued_at: Option<i64>,
+    pub expires_at: Option<i64>,
+    /// The token was missing, invalid, expired or off-machine: accept the
+    /// upgrade, then close with 4401.
+    pub rejected: bool,
+}
+
+/// The gate shared by `/ws` and `/ws/device`. `Err` is the 403 for a hostile
+/// Origin, refused before the upgrade.
+#[allow(clippy::result_large_err)]
+pub(crate) fn ws_gate(
+    state: &AppState,
+    headers: &HeaderMap,
+    query_token: Option<&str>,
+    peer: Option<IpAddr>,
+) -> Result<WsAuth, Response> {
     // Origin allowlist check: reject hostile Origin before upgrade (P3).
     // No-auth sandbox builds (Vite rewrites Host, no token to fall back on) get
     // the host-name-only test: any port on a known host, never a random website.
@@ -1992,14 +2060,14 @@ async fn handle_ws_upgrade(
                 .to_str()
                 .is_ok_and(|o| state.origin_policy.origin_host_allowed(o))
         } else {
-            origin_header_allowed(&state.origin_policy, origin_val, &headers)
+            origin_header_allowed(&state.origin_policy, origin_val, headers)
         };
         if !allowed {
-            return (
+            return Err((
                 StatusCode::FORBIDDEN,
                 Json(serde_json::json!({ "error": "Forbidden." })),
             )
-                .into_response();
+                .into_response());
         }
     }
 
@@ -2020,13 +2088,9 @@ async fn handle_ws_upgrade(
 
     if let Some(ref auth_state) = auth_state {
         if !no_auth {
-            if let Some(raw_token) = authenticate(&headers, query.token.as_deref()) {
+            if let Some(raw_token) = authenticate(headers, query_token) {
                 if let VerifyResult::Ok { payload } = verify_token(&raw_token, auth_state) {
-                    if tauri_token_off_machine(
-                        payload.scope,
-                        &headers,
-                        connect_info.as_ref().map(|ci| ci.0.ip()),
-                    ) {
+                    if tauri_token_off_machine(payload.scope, headers, peer) {
                         auth_rejected = true;
                     }
                     scope = Some(payload.scope);
@@ -2043,6 +2107,36 @@ async fn handle_ws_upgrade(
             }
         }
     }
+
+    Ok(WsAuth {
+        scope,
+        token_id,
+        issued_at: token_issued_at,
+        expires_at: token_expires_at,
+        rejected: auth_rejected,
+    })
+}
+
+async fn handle_ws_upgrade(
+    ws: WebSocketUpgrade,
+    State(state): State<AppState>,
+    Query(query): Query<WsQuery>,
+    headers: HeaderMap,
+    connect_info: Option<ConnectInfo<SocketAddr>>,
+) -> Response {
+    let peer = connect_info.map(|ci| ci.0.ip());
+    let auth = match ws_gate(&state, &headers, query.token.as_deref(), peer) {
+        Ok(auth) => auth,
+        Err(refused) => return refused,
+    };
+    let WsAuth {
+        scope,
+        token_id,
+        issued_at: token_issued_at,
+        expires_at: token_expires_at,
+        rejected: auth_rejected,
+    } = auth;
+    let no_auth = state.no_auth;
 
     // Record what a paired device says it is (update-only, never for auth).
     if !auth_rejected && matches!(scope, Some(TokenScope::Browser | TokenScope::Mobile)) {
@@ -2061,11 +2155,9 @@ async fn handle_ws_upgrade(
     let dispatch_ctx = state.dispatch_ctx.clone();
     let open_routes = state.open_routes.clone();
 
-    // The accepted socket's peer address (None = loopback/test) and the live
-    // network flag, so `handle_socket` can close non-loopback peers the moment
-    // a disable lands (Decision 2 — aborting the accept loop doesn't close
-    // already-accepted WebSockets).
-    let peer = connect_info.map(|ci| ci.0.ip());
+    // The live network flag, so `handle_socket` can close non-loopback peers
+    // (`peer` None = loopback/test) the moment a disable lands (Decision 2 —
+    // aborting the accept loop doesn't close already-accepted WebSockets).
     let network_rx = state.network.subscribe();
 
     ws.on_upgrade(move |socket| {

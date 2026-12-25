@@ -23,6 +23,11 @@ jobs:
       # Opt in to the tests that start a real daemon binary (vst-testkit
       # proc_guard); they are skipped on dev hosts.
       VST_NATIVE_DAEMON_TESTS: "1"
+      # Debug info fills the hosted runner's disk (the last link dies with
+      # SIGBUS). scripts/ci-local.sh turns it off too.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
     timeout-minutes: 90
     steps:
       - name: Checkout

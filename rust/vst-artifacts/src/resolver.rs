@@ -29,6 +29,9 @@ pub trait ScopeResolver: Send + Sync + 'static {
     fn vst_home(&self) -> PathBuf;
 }
 
+/// Folder under the data home for device screenshots.
+pub const DEVICE_CAPTURES_DIR: &str = "device-captures";
+
 /// Resolver over the project store; the data home is injected (`Paths`).
 pub struct StoreResolver {
     store: StoreHandle,
@@ -106,7 +109,9 @@ impl ScopeResolver for StoreResolver {
     }
 
     async fn registered_roots(&self) -> Vec<PathBuf> {
-        let mut roots = Vec::new();
+        // Screenshots the daemon saves for the user live under the data home,
+        // which is otherwise denied.
+        let mut roots = vec![self.vst_home.join(DEVICE_CAPTURES_DIR)];
         for p in self.store.get_all_projects().await {
             for w in &p.worktrees {
                 roots.push(self.worktree_path(&p.id, &w.id));

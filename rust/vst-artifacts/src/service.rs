@@ -157,6 +157,34 @@ impl ArtifactsHandle {
         })
     }
 
+    /// Records a file the daemon itself wrote for the user (a device
+    /// screenshot) as an artifact of `scope`.
+    pub async fn add_file(
+        &self,
+        scope: ScopeKey,
+        path: PathBuf,
+    ) -> Result<ArtifactRow, ArtifactError> {
+        let inner = &self.0;
+        let item = Item {
+            scope: scope.clone(),
+            path,
+            writers: Vec::new(),
+            op: PendingOp::Write,
+            moved_from: None,
+            seq: 0,
+        };
+        // Serialise with the intake drain so arrival order is preserved.
+        let outcomes = {
+            let _guard = inner.drain_lock.lock().await;
+            inner.process(vec![item], AddedVia::Capture).await
+        };
+        let ctxs = inner.scope_ctxs(vec![scope.clone()]).await;
+        match outcomes.into_iter().next() {
+            Some(ItemResult::Applied(rec)) => Ok(inner.row_of(&rec, ctxs.get(&scope))),
+            _ => Err(ArtifactError::NotFound),
+        }
+    }
+
     /// Delete every row of a scope (worktree/project deleted).
     pub async fn purge_scope(&self, scope: &ScopeKey) -> Result<usize, ArtifactError> {
         let n = self.0.store.purge_scope(scope).await?;

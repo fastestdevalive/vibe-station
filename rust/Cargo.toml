@@ -23,6 +23,7 @@ members = [
     "vst-harness-limits",
     "vst-wallpapers",
     "vst-vibes",
+    "vst-devices",
     "vst-spaces",
     "vst-ws",
     "vst-routes",
@@ -76,6 +77,7 @@ vst-diffstat = { path = "vst-diffstat" }
 vst-harness-limits = { path = "vst-harness-limits" }
 vst-wallpapers = { path = "vst-wallpapers" }
 vst-vibes = { path = "vst-vibes" }
+vst-devices = { path = "vst-devices" }
 vst-spaces = { path = "vst-spaces" }
 vst-ws = { path = "vst-ws" }
 vst-routes = { path = "vst-routes" }

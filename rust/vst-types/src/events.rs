@@ -148,6 +148,9 @@ pub enum ServerEvent {
     WorktreeUpdated {
         worktree: serde_json::Map<String, serde_json::Value>,
     },
+    /// The device list changed (a device appeared, went, or changed state).
+    #[serde(rename = "devices:changed")]
+    DevicesChanged { list: crate::devices::DeviceList },
     /// A session's permission snapshot changed (`session:permissions`).
     #[serde(rename = "session:permissions")]
     SessionPermissions(crate::SessionPermissions),

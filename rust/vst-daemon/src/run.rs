@@ -677,6 +677,8 @@ pub async fn run_daemon(_opts: DaemonOptions) -> Result<()> {
     // is consumed by the router.
     let pr_poller = state.pr_poller.clone();
     let diffstat_poller = state.diffstat_poller.clone();
+    let devices = state.devices.clone();
+    let ws_hub = state.ws_hub.clone();
     let router = router_from_state(state);
 
     // ── Pollers ───────────────────────────────────────────────────────────────
@@ -690,6 +692,9 @@ pub async fn run_daemon(_opts: DaemonOptions) -> Result<()> {
     // single abort stops all three.
     let pr_handle = pr_poller.start();
     let diffstat_handle = diffstat_poller.start();
+    // Helpers a previous run left go first; emulators stay and are listed again.
+    devices.boot_cleanup().await;
+    let devices_handle = devices.start_poller(move || ws_hub.connection_count());
 
     let fire_target = terminal_delivery.clone();
     let schedule_poller = Arc::new(
@@ -786,6 +791,8 @@ pub async fn run_daemon(_opts: DaemonOptions) -> Result<()> {
                 true
             }
         };
+        // Recordings are saved to Artifacts, so finish them first.
+        devices.stop_recordings().await;
         // Write what the artifact intake still holds (bounded), then stop it.
         artifacts.shutdown(std::time::Duration::from_secs(1)).await;
         artifacts_task.abort();
@@ -794,6 +801,9 @@ pub async fn run_daemon(_opts: DaemonOptions) -> Result<()> {
         lifecycle_handle.abort();
         pr_handle.abort();
         diffstat_handle.abort();
+        devices_handle.abort();
+        // Streams and helper processes end; emulators and simulators stay.
+        devices.shutdown().await;
         schedule_handle.abort();
         draft_text_subscriber.abort();
         dashboard_layout_subscriber.abort();
