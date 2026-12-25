@@ -70,25 +70,9 @@ pub async fn daemon_request_with_base<T: DeserializeOwned, B: Serialize>(
     body: Option<&B>,
 ) -> anyhow::Result<DaemonResult<T>> {
     let client = reqwest::Client::new();
-    let mut headers = HeaderMap::new();
-
+    let mut headers = request_headers(token);
     if body.is_some() {
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-    }
-
-    if let Some(tok) = token {
-        if let Ok(val) = HeaderValue::from_str(&format!("Bearer {tok}")) {
-            headers.insert(AUTHORIZATION, val);
-        }
-    }
-
-    if let Some(sid) = crate::env::get_vst_session() {
-        let trimmed = sid.trim();
-        if !trimmed.is_empty() {
-            if let Ok(val) = HeaderValue::from_str(trimmed) {
-                headers.insert("x-vst-session", val);
-            }
-        }
     }
 
     let full_url = format!("{base_url}{}", api_path(path));
@@ -98,19 +82,7 @@ pub async fn daemon_request_with_base<T: DeserializeOwned, B: Serialize>(
         req = req.json(b);
     }
 
-    let response = match req.send().await {
-        Ok(resp) => resp,
-        Err(err) => {
-            let msg = err.to_string();
-            if msg.contains("ECONNREFUSED") || msg.contains("connect") || err.is_connect() {
-                die(
-                    "Daemon is not running. Open the vibe-station app to start it.",
-                    Some(4),
-                );
-            }
-            return Err(err.into());
-        }
-    };
+    let response = send(req).await?;
 
     let status = response.status().as_u16();
 
@@ -138,30 +110,77 @@ pub async fn daemon_request_with_base<T: DeserializeOwned, B: Serialize>(
         })?;
         Ok(DaemonResult::Ok { status, data })
     } else {
-        let text = response.text().await.unwrap_or_default();
-        let val: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-
-        let error = val
-            .get("error")
-            .and_then(|v| v.as_str())
-            .map(str::to_string)
-            .unwrap_or_else(|| format!("HTTP {status}"));
-
-        let code = val.get("code").and_then(|v| v.as_str()).map(str::to_string);
-        let message = val
-            .get("message")
-            .and_then(|v| v.as_str())
-            .map(str::to_string);
-        let conflict_with = val.get("conflictWith").cloned();
-
-        Ok(DaemonResult::Err {
-            status,
-            error,
-            code,
-            message,
-            conflict_with,
-        })
+        Ok(failure(status, response).await)
     }
+}
+
+/// The token and, inside a vst agent, the session the call comes from.
+fn request_headers(token: Option<&str>) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    if let Some(tok) = token {
+        if let Ok(val) = HeaderValue::from_str(&format!("Bearer {tok}")) {
+            headers.insert(AUTHORIZATION, val);
+        }
+    }
+    if let Some(sid) = crate::env::get_vst_session() {
+        let trimmed = sid.trim();
+        if !trimmed.is_empty() {
+            if let Ok(val) = HeaderValue::from_str(trimmed) {
+                headers.insert("x-vst-session", val);
+            }
+        }
+    }
+    headers
+}
+
+/// Sends, ending the program when there is no daemon to talk to.
+async fn send(req: reqwest::RequestBuilder) -> anyhow::Result<reqwest::Response> {
+    match req.send().await {
+        Ok(resp) => Ok(resp),
+        Err(err) => {
+            let msg = err.to_string();
+            if msg.contains("ECONNREFUSED") || msg.contains("connect") || err.is_connect() {
+                die(
+                    "Daemon is not running. Open the vibe-station app to start it.",
+                    Some(4),
+                );
+            }
+            Err(err.into())
+        }
+    }
+}
+
+/// An error answer's parts.
+async fn failure<T>(status: u16, response: reqwest::Response) -> DaemonResult<T> {
+    let text = response.text().await.unwrap_or_default();
+    let val: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    let text_of = |key: &str| val.get(key).and_then(|v| v.as_str()).map(str::to_string);
+    DaemonResult::Err {
+        status,
+        error: text_of("error").unwrap_or_else(|| format!("HTTP {status}")),
+        code: text_of("code"),
+        message: text_of("message"),
+        conflict_with: val.get("conflictWith").cloned(),
+    }
+}
+
+/// `GET` of a file such as a screenshot.
+pub async fn daemon_get_bytes(path: &str) -> anyhow::Result<DaemonResult<Vec<u8>>> {
+    let Some(base) = get_daemon_url() else {
+        die(
+            "Daemon is not running. Open the vibe-station app to start it.",
+            Some(4),
+        );
+    };
+    let headers = request_headers(get_daemon_token().as_deref());
+    let url = format!("{base}{}", api_path(path));
+    let response = send(reqwest::Client::new().get(url).headers(headers)).await?;
+    let status = response.status().as_u16();
+    if !response.status().is_success() {
+        return Ok(failure(status, response).await);
+    }
+    let data = response.bytes().await?.to_vec();
+    Ok(DaemonResult::Ok { status, data })
 }
 
 /// Result of a non-fatal route probe (see `probe_route`).

@@ -54,6 +54,9 @@ pub type TreeChangeHook = Arc<dyn Fn(&str) + Send + Sync>;
 #[derive(Default)]
 pub struct WsHub {
     connections: RwLock<HashSet<WsConnection>>,
+    /// Sockets that revoke and expiry must be able to close but that get no
+    /// broadcasts and don't count as clients (device video).
+    cut_only: RwLock<HashSet<WsConnection>>,
     connection_observers: RwLock<Vec<ConnectionObserver>>,
 }
 
@@ -92,6 +95,23 @@ impl WsHub {
             conns.len()
         };
         self.notify_connection_observers(count);
+    }
+
+    pub fn register_cut_only(&self, conn: &WsConnection) {
+        self.cut_only.write().unwrap().insert(conn.clone());
+    }
+
+    pub fn unregister_cut_only(&self, conn: &WsConnection) {
+        self.cut_only.write().unwrap().remove(conn);
+    }
+
+    /// Invoke `f` for every socket an auth change may have to close: broadcast
+    /// connections and cut-only ones.
+    pub fn for_each_auth_connection(&self, f: impl Fn(&WsConnection)) {
+        self.for_each_connection(&f);
+        for conn in self.cut_only.read().unwrap().iter() {
+            f(conn);
+        }
     }
 
     /// Number of live WS connections (used by the harness-limits scheduler's
@@ -158,21 +178,21 @@ impl WsHub {
     /// how many connections were closed. The periodic sweep in `vst-daemon`
     /// calls this so a socket opened before expiry cannot outlive its token.
     pub fn close_expired_auth(&self, now_ms: i64) -> usize {
-        let mut closed = 0;
-        for conn in self.connections.read().unwrap().iter() {
+        let closed = std::cell::Cell::new(0);
+        self.for_each_auth_connection(|conn| {
             // Skip sockets we've already asked to close (they may still be in
             // the registry until the read loop tears them down) — otherwise the
             // sweep would re-report them every tick.
             if conn.closed().is_some() {
-                continue;
+                return;
             }
-            let expired = conn.token_expires_at().map_or(false, |exp| exp <= now_ms);
+            let expired = conn.token_expires_at().is_some_and(|exp| exp <= now_ms);
             if expired {
                 close_auth_expired(conn);
-                closed += 1;
+                closed.set(closed.get() + 1);
             }
-        }
-        closed
+        });
+        closed.get()
     }
 
     /// Force-detach every connection's open stream on `session_id`, each under
@@ -212,6 +232,7 @@ impl WsHub {
 /// types (orphan rule) — a free function avoids the impl conflict.
 pub fn server_event_to_message(e: ServerEvent) -> ServerMessage {
     match e {
+        ServerEvent::DevicesChanged { list } => ServerMessage::DevicesChanged { list },
         ServerEvent::SessionCreated {
             session_id,
             worktree_id,
@@ -689,6 +710,21 @@ mod tests {
         );
         assert_eq!(*valid_closed.lock().unwrap(), None);
         assert_eq!(*no_expiry_closed.lock().unwrap(), None);
+    }
+
+    #[test]
+    fn cut_only_sockets_expire_but_get_no_broadcasts_or_count() {
+        let hub = WsHub::new();
+        let (video, closed) = conn_with_expiry(Some(1));
+        hub.register_cut_only(&video);
+        assert_eq!(hub.connection_count(), 0);
+        assert_eq!(hub.close_expired_auth(2), 1);
+        assert_eq!(
+            closed.lock().unwrap().as_ref().map(|c| c.0),
+            Some(AUTH_EXPIRED_CLOSE_CODE)
+        );
+        hub.unregister_cut_only(&video);
+        assert_eq!(hub.close_expired_auth(2), 0);
     }
 
     #[test]

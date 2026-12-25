@@ -35,6 +35,7 @@ vst-browser = { workspace = true }
 vst-fswatch = { workspace = true }
 vst-wallpapers = { workspace = true }
 vst-vibes = { workspace = true }
+vst-devices = { workspace = true }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 anyhow = { workspace = true }
 tokio = { workspace = true, features = ["full", "signal"] }

@@ -3,6 +3,7 @@ pub mod artifact;
 pub mod browser;
 pub mod comment;
 pub mod daemon;
+pub mod device;
 pub mod doctor;
 pub mod file;
 pub mod files;

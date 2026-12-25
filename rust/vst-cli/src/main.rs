@@ -765,6 +765,14 @@ async fn main() {
                 );
             }
         },
+        Command::Device(args) => match commands::device::parse_device_command(&args) {
+            Ok(command) => {
+                if let Err((message, code)) = commands::device::run_device(command).await {
+                    die(&message, Some(code));
+                }
+            }
+            Err(message) => die(&message, Some(1)),
+        },
         Command::Comment(comment_cmd) => match comment_cmd {
             CommentCommand::List { args } => {
                 let opts = match commands::comment::list::parse_comment_list_options(&args) {

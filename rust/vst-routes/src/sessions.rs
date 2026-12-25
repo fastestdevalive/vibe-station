@@ -635,6 +635,8 @@ enum ResetPhase {
 #[derive(Debug, Default)]
 pub struct ResetFlag {
     cancelled: AtomicBool,
+    /// Set when the reset has ended, however it went.
+    finished: tokio::sync::watch::Sender<bool>,
     phase: Mutex<ResetPhase>,
 }
 
@@ -642,6 +644,13 @@ impl ResetFlag {
     /// The flag the reset's wait loops poll.
     pub fn cancelled(&self) -> &AtomicBool {
         &self.cancelled
+    }
+
+    /// Returns once the reset has ended. By then a replaced session is marked
+    /// as superseded.
+    pub async fn finished(&self) {
+        // The sender lives in `self`, so this cannot fail.
+        let _ = self.finished.subscribe().wait_for(|done| *done).await;
     }
 
     /// Pass the point of no return. `Err(())` when a cancel won the race.
@@ -685,7 +694,9 @@ impl ResetCancels {
 
     /// Drop a finished reset's flag.
     pub fn remove(&self, id: &str) {
-        self.0.lock().unwrap().remove(id);
+        if let Some(flag) = self.0.lock().unwrap().remove(id) {
+            flag.finished.send_replace(true);
+        }
     }
 
     /// Look up the in-flight flag for a session.
@@ -6142,6 +6153,49 @@ impl SessionRoutes {
         body: InputBody,
     ) -> Result<ChatActionResult, ChatRouteError> {
         self.send_session_with_caller(id, body, None).await
+    }
+
+    /// Whether the session is stopped at an approval question.
+    pub async fn is_awaiting_approval(&self, id: &str) -> bool {
+        if self
+            .json_registry
+            .get(id)
+            .is_some_and(|a| a.has_pending_permissions())
+        {
+            return true;
+        }
+        let Some(ctx) = find_session_context(&self.store, id).await else {
+            return false;
+        };
+        let base = crate::permission_routes::permission_base_id(&ctx);
+        match ctx.session() {
+            Some(session) => {
+                self.is_terminal_awaiting_approval(session, base.as_deref())
+                    .await
+            }
+            None => false,
+        }
+    }
+
+    /// A message the daemon writes itself (a device handed back): sent like the
+    /// user's, except that it never pastes over a terminal approval prompt.
+    pub async fn send_daemon_message(
+        &self,
+        id: &str,
+        data: String,
+    ) -> Result<ChatActionResult, ChatRouteError> {
+        if self.is_awaiting_approval(id).await {
+            return Err(ChatRouteError::AwaitingApproval(
+                "Waiting for approval in the terminal.".to_string(),
+            ));
+        }
+        let body = InputBody {
+            data,
+            send_enter: Some(true),
+            attachment_ids: None,
+            queue: None,
+        };
+        self.send_session(id, body).await
     }
 
     pub async fn send_session_with_caller(

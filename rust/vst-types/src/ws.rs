@@ -437,6 +437,9 @@ pub enum ServerMessage {
     RemoteConnected { session: RemoteSession },
     #[serde(rename = "remote:disconnected", rename_all = "camelCase")]
     RemoteDisconnected { token_id: String, connections: i64 },
+    /// The device list changed.
+    #[serde(rename = "devices:changed")]
+    DevicesChanged { list: crate::devices::DeviceList },
     /// The daemon's machine identity changed.
     #[serde(rename = "machine:updated", rename_all = "camelCase")]
     MachineUpdated { machine: crate::machine::Machine },

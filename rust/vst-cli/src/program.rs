@@ -29,6 +29,8 @@ Commands:
   browser    open | reload | back | forward | url | snapshot | screenshot |
              console | click | fill | press | scroll | wait | eval
              (vst browser --help: drive the in-app browser)
+  device     ls | start | stop | screenshot | tap | swipe | type | press |
+             take | release | install | ui
   open       open a path in the UI
   status     daemon and session status
   summary    summarize sessions
@@ -277,6 +279,8 @@ pub enum Command {
     Artifact(ArtifactCommand),
     Comment(CommentCommand),
     Browser(BrowserCommand),
+    /// `vst device …`; parsed in `commands::device`.
+    Device(Vec<String>),
     Open(OpenArgs),
     Status(StatusArgs),
     Summary(SummaryArgs),
@@ -956,6 +960,7 @@ where
                 }
             }
         }
+        "device" => Command::Device(iter.collect()),
         "open" => Command::Open(OpenArgs {
             args: iter.collect(),
         }),

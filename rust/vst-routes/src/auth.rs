@@ -814,7 +814,7 @@ impl AuthRoutes {
 
         let found = RefCell::new(false);
         if let Some(hub) = &self.ws_hub {
-            hub.for_each_connection(|conn| {
+            hub.for_each_auth_connection(|conn| {
                 if conn.token_id().as_deref() == Some(target_token_id) {
                     // This is an auth-caused close: emit 4401 so the client
                     // shows the login screen instead of reconnecting in a loop.
@@ -859,7 +859,7 @@ impl AuthRoutes {
             // socket would wrongly send its client to login while the token is
             // still valid. This is an auth-caused close: use 4401 so the client
             // shows the login screen.
-            hub.for_each_connection(|conn| {
+            hub.for_each_auth_connection(|conn| {
                 if conn.scope() == Some(TokenScope::Browser) {
                     close_auth_expired(conn);
                 }

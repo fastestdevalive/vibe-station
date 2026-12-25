@@ -126,6 +126,8 @@ services:
       # absolute path). The Vite dev server serves the browser, so a missing
       # dist is fine — the Rust daemon 404s the fallback route harmlessly.
       VST_DIST_PATH: "/app/web-ui/dist"
+      # "1" swaps in scripted Android/iOS devices (docs/DEVICES.md); empty = real tooling.
+      VST_FAKE_DEVICES: "${VST_FAKE_DEVICES:-}"
       # "demo" (default) seeds the same realistic 3-project/9-worktree/
       # 14-session dataset docker-compose.screenshots.yml uses, so every
       # sandbox has actual worktrees/agents to test against; "file-search"

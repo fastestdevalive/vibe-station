@@ -610,6 +610,31 @@ vst vibe ls|create|rename|icon|rm|edit ...
 vst memory add|replace|remove|read|list [--vibe=<id>] ...
 ```
 
+## 21. Devices
+
+Android emulators, iOS simulators and USB Android phones on the daemon's machine, shown live to the user. **Use `vst device`, not `adb`, `xcrun simctl` or `idb`**: those bypass who is driving and can fight the user or another agent.
+
+```bash
+vst device ls                            # id, name, status, who is using it
+vst device start|stop <device>           # boot takes a minute; you may only stop what you started
+vst device screenshot <device> [-o f.png]   # prints the file path; does not claim the device
+vst device ui <device>                      # elements: role "name" id=… at x y; does not claim
+vst device tap <device> <x> <y>          # x, y are fractions 0-1 of the screenshot
+vst device tap <device> --element <id>      # an id from `ui` (repeats are id#2, id#3)
+vst device swipe <device> <x1> <y1> <x2> <y2> [--ms 300]
+vst device type <device> "text"          # or `-` to read stdin
+vst device press <device> back|home|recents|power|volume-up|volume-down
+vst device install <device> <app.apk|App.app>
+vst device release <device>              # when you are done (`take` claims without acting)
+```
+
+- Take a screenshot before acting and after, to check the result.
+- Prefer `ui` to guessing coordinates: tap by `--element`, or at an element's `x y` when it has no id.
+- One driver per device: your first action claims it, and it is released when your turn ends or after 5 minutes without a command.
+- "… is using this device": pick another device or wait. Do not work around it.
+- "The user has taken over this device": stop using it. Continue only after they hand it back (you get a message).
+- A phone is the user's own: you are refused (`not_allowed`) until they turn on "Let agents use this phone". Ask them; do not use `adb` instead. You cannot start or stop it.
+
 ---
 
 ## 21. In-app browser (`vst browser`)

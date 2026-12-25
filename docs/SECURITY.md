@@ -29,6 +29,11 @@ What vibe-station does and does not protect against when several agents share on
 
 Formats: [Authentication](AUTH.md#client-identity).
 
+## Device control is a guardrail
+
+- "One driver per device", take-over and "agents may stop only devices they started" (`docs/DEVICES.md`) stop agents and the user tripping over each other. They are **not** a security boundary.
+- An agent with a shell can call `adb`, `xcrun simctl` or `idb` directly, or send requests without `x-vst-session` and be treated as the user. The skill tells agents to use `vst device`; nothing enforces it.
+
 ## TODO: derive the caller from the process, not the header
 
 Status: not started. Separate effort, not part of agent permissions.

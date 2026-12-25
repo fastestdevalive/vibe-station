@@ -1,0 +1,3 @@
+#!/bin/sh
+# The scripted adb of the Android tests: each test writes `answers` beside its link.
+. "$(dirname "$0")/answers"
