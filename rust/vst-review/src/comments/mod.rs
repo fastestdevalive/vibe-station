@@ -5,6 +5,7 @@ pub mod agent_replies;
 pub mod anchor;
 pub mod attach;
 pub mod handle;
+pub mod html_plain;
 pub mod md_plain;
 pub mod pictures;
 pub(crate) mod reanchor;

@@ -32,14 +32,17 @@ use std::time::Duration;
 
 use tokio::sync::{broadcast, Notify, Semaphore};
 use tokio::time::Instant;
-use vst_artifacts::{ArtifactChange, ReadOutcome, ScopeResolver};
+use vst_artifacts::{ArtifactChange, PageGrant, PageReadError, ReadOutcome, ScopeResolver};
 use vst_fswatch::path_watcher::{PathWatcher, WatchEvent};
 use vst_types::artifacts::{ScopeKey, ScopeKind};
-use vst_types::comment_anchor::{AnchorReason, DiffScope, DiffSide, PathKind};
-use vst_types::{CommentSends, ServerEvent, TextSurface};
+use vst_types::comment_anchor::{AnchorReason, DiffScope, DiffSide, LineSpan, PathKind};
+use vst_types::{CommentSends, ServerEvent, TextSurface, TextTarget};
 
-use crate::comments::anchor::{anchor_text, old_side_lines, Corpus, Outcome, MAX_ANCHOR_BYTES};
+use crate::comments::anchor::{
+    anchor_html, anchor_text, locate_html_source, old_side_lines, Corpus, Outcome, MAX_ANCHOR_BYTES,
+};
 use crate::comments::handle::{lock, or_warn, ReviewHandle};
+use crate::comments::html_plain::{html_plain_lines, MAX_HTML_BYTES};
 use crate::comments::md_plain::md_plain_lines;
 use crate::comments::reanchor_threads::{is_diff, thread_path, Spot};
 use crate::comments::threads::file_of;
@@ -131,7 +134,7 @@ fn fd_inside_root(file: &std::fs::File, canon_root: &Path) -> bool {
     }
 }
 
-fn read_text_blocking(root: &Path, path: &Path) -> FileState {
+fn read_text_blocking(root: &Path, path: &Path, max_bytes: u64) -> FileState {
     use std::io::Read;
     let meta = match std::fs::metadata(path) {
         Ok(m) => m,
@@ -152,7 +155,7 @@ fn read_text_blocking(root: &Path, path: &Path) -> FileState {
     if !inside {
         return FileState::Failed;
     }
-    if meta.len() > MAX_ANCHOR_BYTES {
+    if meta.len() > max_bytes {
         return FileState::TooLarge;
     }
     let Ok(file) = std::fs::File::open(path) else {
@@ -163,22 +166,44 @@ fn read_text_blocking(root: &Path, path: &Path) -> FileState {
     }
     let mut buf = Vec::new();
     if file
-        .take(MAX_ANCHOR_BYTES + 1)
+        .take(max_bytes.saturating_add(1))
         .read_to_end(&mut buf)
         .is_err()
     {
         return FileState::Failed;
     }
-    if buf.len() as u64 > MAX_ANCHOR_BYTES {
+    if buf.len() as u64 > max_bytes {
         return FileState::TooLarge;
     }
     FileState::Text(Arc::new(String::from_utf8_lossy(&buf).into_owned()))
+}
+
+/// Read a validated [`vst_artifacts::PageFile`] descriptor up to `max_bytes`.
+async fn read_page_file(page: vst_artifacts::PageFile, max_bytes: u64) -> FileState {
+    use std::io::Read;
+    tokio::task::spawn_blocking(move || -> FileState {
+        if page.len > max_bytes {
+            return FileState::TooLarge;
+        }
+        let mut buf = Vec::new();
+        let mut reader = page.file.as_ref().take(max_bytes.saturating_add(1));
+        if reader.read_to_end(&mut buf).is_err() {
+            return FileState::Failed;
+        }
+        if buf.len() as u64 > max_bytes {
+            return FileState::TooLarge;
+        }
+        FileState::Text(Arc::new(String::from_utf8_lossy(&buf).into_owned()))
+    })
+    .await
+    .unwrap_or(FileState::Failed)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum CorpusKind {
     Plain,
     Markdown,
+    Html,
 }
 
 fn build_corpus(text: &str, kind: CorpusKind) -> Corpus {
@@ -187,6 +212,10 @@ fn build_corpus(text: &str, kind: CorpusKind) -> Corpus {
         CorpusKind::Markdown => {
             let lines = md_plain_lines(text);
             Corpus::from_lines(lines.iter().map(|(n, t)| (*n, t.as_str())))
+        }
+        CorpusKind::Html => {
+            let lines = html_plain_lines(text);
+            Corpus::from_lines_unspaced(lines.iter().map(|(n, t)| (*n, t.as_str())))
         }
     }
 }
@@ -197,7 +226,7 @@ type Base = (DiffScope, Option<String>);
 pub(crate) struct PassCtx {
     pub(crate) root: PathBuf,
     pub(crate) scope: ScopeKey,
-    files: HashMap<PathBuf, FileState>,
+    files: HashMap<(PathBuf, u64), FileState>,
     corpora: HashMap<(PathBuf, CorpusKind), Arc<Corpus>>,
     renames: HashMap<Base, Option<HashMap<String, String>>>,
     diffs: HashMap<(String, Option<String>, Base), Option<Arc<Corpus>>>,
@@ -217,15 +246,16 @@ impl PassCtx {
         }
     }
 
-    async fn file(&mut self, path: &Path) -> FileState {
-        if let Some(f) = self.files.get(path) {
+    async fn file(&mut self, path: &Path, max_bytes: u64) -> FileState {
+        let key = (path.to_path_buf(), max_bytes);
+        if let Some(f) = self.files.get(&key) {
             return f.clone();
         }
         let (root, p) = (self.root.clone(), path.to_path_buf());
-        let state = tokio::task::spawn_blocking(move || read_text_blocking(&root, &p))
+        let state = tokio::task::spawn_blocking(move || read_text_blocking(&root, &p, max_bytes))
             .await
             .unwrap_or(FileState::Failed);
-        self.files.insert(path.to_path_buf(), state.clone());
+        self.files.insert(key, state.clone());
         state
     }
 
@@ -683,8 +713,14 @@ impl ReviewHandle {
     }
 
     async fn anchor_repo(&self, ctx: &mut PassCtx, c: &mut Spot<'_>) -> Option<Outcome> {
+        let html = c.text.surface == TextSurface::Html;
+        let max_bytes = if html {
+            MAX_HTML_BYTES
+        } else {
+            MAX_ANCHOR_BYTES
+        };
         let mut abs = ctx.root.join(&c.key);
-        let mut state = ctx.file(&abs).await;
+        let mut state = ctx.file(&abs, max_bytes).await;
         if matches!(state, FileState::Missing) {
             let moved = self
                 .find_move(ctx, &c.key, c.moved_from.as_deref(), c.base_sha())
@@ -693,7 +729,7 @@ impl ReviewHandle {
                 Some(new_rel) => {
                     c.moved_from = Some(std::mem::replace(&mut c.key, new_rel));
                     abs = ctx.root.join(&c.key);
-                    state = ctx.file(&abs).await;
+                    state = ctx.file(&abs, max_bytes).await;
                 }
                 None => return Some(Outcome::file_missing()),
             }
@@ -704,6 +740,10 @@ impl ReviewHandle {
             FileState::Missing => return Some(Outcome::file_missing()),
             FileState::Failed => return None,
         };
+        if html {
+            let corpus = ctx.corpus(&abs, &text, CorpusKind::Html);
+            return Some(anchor_html(c.text, &corpus, &text));
+        }
         let corpus = match (c.text.surface, c.text.diff.as_ref().map(|d| d.side)) {
             (TextSurface::Markdown, _) => ctx.corpus(&abs, &text, CorpusKind::Markdown),
             (TextSurface::Diff, Some(DiffSide::Old)) => self.old_side_corpus(ctx, c).await?,
@@ -824,6 +864,23 @@ impl ReviewHandle {
         let Some(id) = self.0.artifacts.authorize_read(scope, &path).await else {
             return Some(Outcome::file_missing());
         };
+        if c.text.surface == TextSurface::Html {
+            return match self.read_artifact_page(scope, &path, id).await {
+                FileState::Text(text) => {
+                    let corpus = ctx.corpus(&path, &text, CorpusKind::Html);
+                    Some(anchor_html(c.text, &corpus, &text))
+                }
+                FileState::TooLarge => Some(Outcome::cant_check(AnchorReason::FileTooLarge)),
+                FileState::Missing => {
+                    self.0
+                        .artifacts
+                        .revalidate_paths(scope, std::slice::from_ref(&path))
+                        .await;
+                    Some(Outcome::file_missing())
+                }
+                FileState::Failed => None,
+            };
+        }
         match self.0.artifacts.read_content(&id).await {
             ReadOutcome::Text {
                 bytes,
@@ -854,6 +911,67 @@ impl ReviewHandle {
             ReadOutcome::Binary { .. } | ReadOutcome::Image { .. } => Some(Outcome::outdated()),
             _ => None,
         }
+    }
+}
+
+// ── Rendered HTML (`html` surface) ────────────────────────────────────────────
+
+impl ReviewHandle {
+    /// A whole artifact page, up to [`MAX_HTML_BYTES`] (`read_content` cuts at 1 MiB).
+    async fn read_artifact_page(&self, scope: &ScopeKey, path: &Path, id: String) -> FileState {
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            return FileState::Failed;
+        };
+        let grant = PageGrant::Artifact { artifact_id: id };
+        match self
+            .0
+            .artifacts
+            .open_page_file(scope, &grant, name, false)
+            .await
+        {
+            Ok(page) => read_page_file(page, MAX_HTML_BYTES).await,
+            Err(PageReadError::TooLarge { .. }) => FileState::TooLarge,
+            Err(PageReadError::Denied | PageReadError::NotFound) => FileState::Missing,
+        }
+    }
+
+    /// Create-time lookup for a comment on rendered HTML: the source lines of
+    /// its quote, whatever lines the client sent. `None` when they can't be told.
+    pub(crate) async fn html_source_lines(
+        &self,
+        scope: &ScopeKey,
+        t: &TextTarget,
+    ) -> Option<LineSpan> {
+        let state = match t.path_kind {
+            PathKind::Artifact => {
+                let path = PathBuf::from(&t.path);
+                let id = self.0.artifacts.authorize_read(scope, &path).await?;
+                self.read_artifact_page(scope, &path, id).await
+            }
+            PathKind::Repo => {
+                let root = self.scope_root(scope).await?;
+                let file = root.join(&t.path);
+                tokio::task::spawn_blocking(move || {
+                    read_text_blocking(&root, &file, MAX_HTML_BYTES)
+                })
+                .await
+                .unwrap_or(FileState::Failed)
+            }
+        };
+        match state {
+            FileState::Text(source) => {
+                locate_html_source(&source, &t.quote, &t.prefix, &t.suffix, t.occurrence)
+            }
+            _ => None,
+        }
+    }
+
+    /// Re-check the threads on `path` soon: a new thread on an already watched
+    /// file gets no watch event of its own.
+    pub(crate) fn recheck_path(&self, scope: &ScopeKey, path: PathBuf) {
+        self.mark(scope, |d| {
+            d.paths.insert(path);
+        });
     }
 }
 

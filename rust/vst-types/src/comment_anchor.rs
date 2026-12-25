@@ -76,8 +76,10 @@ str_enum!(AnchorState { Anchored => "anchored", Outdated => "outdated", FileMiss
 pub enum AnchorReason {
     FileTooLarge,
     WatchLimit,
+    /// The quoted text is built by the page and is not in its source.
+    Generated,
 }
-str_enum!(AnchorReason { FileTooLarge => "file_too_large", WatchLimit => "watch_limit" });
+str_enum!(AnchorReason { FileTooLarge => "file_too_large", WatchLimit => "watch_limit", Generated => "generated" });
 
 // ── Spans ─────────────────────────────────────────────────────────────────────
 

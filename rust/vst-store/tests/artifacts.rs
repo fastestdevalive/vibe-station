@@ -595,3 +595,27 @@ async fn merge_artifact_into_is_all_or_nothing() {
         "/tmp/f2.md"
     );
 }
+
+#[tokio::test]
+async fn repeating_assets_at_the_limit_reports_them_as_existing() {
+    let (_d, store) = open();
+    store.upsert_artifact(write(&wt(), 1, T0)).await.unwrap();
+    let assets = |names: &[&str]| -> Vec<(String, String)> {
+        names
+            .iter()
+            .map(|n| (format!("/tmp/{n}"), format!("/tmp/{n}")))
+            .collect()
+    };
+    store
+        .insert_artifact_assets("id-1", assets(&["a", "b"]), 2)
+        .await
+        .unwrap();
+    let again = store
+        .insert_artifact_assets("id-1", assets(&["a", "b", "c"]), 2)
+        .await
+        .unwrap();
+    assert_eq!(
+        (again.added, again.already_added, again.over_limit),
+        (0, 2, 1)
+    );
+}

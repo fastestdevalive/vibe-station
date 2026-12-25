@@ -3,10 +3,17 @@
 use vst_cli::commands;
 use vst_cli::output::die;
 use vst_cli::program::{
-    self, AgentCommand, ArtifactCommand, Command, CommentCommand, DaemonCommand, FileCommand,
-    FilesCommand, MachineCommand, MemoryCommand, ModeCommand, ProjectCommand, SpaceCommand,
-    TerminalCommand, VibeCommand, WorktreeCommand,
+    self, AgentCommand, ArtifactCommand, BrowserCommand, Command, CommentCommand, DaemonCommand,
+    FileCommand, FilesCommand, MachineCommand, MemoryCommand, ModeCommand, ProjectCommand,
+    SpaceCommand, TerminalCommand, VibeCommand, WorktreeCommand,
 };
+fn unknown_browser_command(command: &str) -> ! {
+    die(
+        &format!("Unknown browser command: {command} (see `vst browser --help`)"),
+        Some(1),
+    )
+}
+
 #[tokio::main]
 async fn main() {
     let raw_args: Vec<String> = std::env::args().collect();
@@ -749,6 +756,8 @@ async fn main() {
                 };
                 finish_artifact(commands::artifact::pin::run_artifact_pin(opts).await);
             }
+            ArtifactCommand::Help { add: true } => println!("{}", program::ARTIFACT_ADD_USAGE),
+            ArtifactCommand::Help { add: false } => println!("{}", program::ARTIFACT_USAGE),
             ArtifactCommand::Unknown(args) => {
                 die(
                     &format!("Unknown artifact command: {}", args.join(" ")),
@@ -792,6 +801,39 @@ async fn main() {
                 );
             }
         },
+        Command::Browser(browser_cmd) => {
+            let (sub, args) = match browser_cmd {
+                BrowserCommand::Open { args } => ("open", args),
+                BrowserCommand::Reload { args } => ("reload", args),
+                BrowserCommand::Back { args } => ("back", args),
+                BrowserCommand::Forward { args } => ("forward", args),
+                BrowserCommand::Url { args } => ("url", args),
+                BrowserCommand::Snapshot { args } => ("snapshot", args),
+                BrowserCommand::Screenshot { args } => ("screenshot", args),
+                BrowserCommand::Console { args } => ("console", args),
+                BrowserCommand::Click { args } => ("click", args),
+                BrowserCommand::Fill { args } => ("fill", args),
+                BrowserCommand::Press { args } => ("press", args),
+                BrowserCommand::Scroll { args } => ("scroll", args),
+                BrowserCommand::Wait { args } => ("wait", args),
+                BrowserCommand::Eval { args } => ("eval", args),
+                BrowserCommand::Help { command } => {
+                    let usage = match command.as_deref() {
+                        Some(c) => program::browser_command_usage(c),
+                        None => Some(program::BROWSER_USAGE),
+                    };
+                    match usage {
+                        Some(u) => println!("{u}"),
+                        None => unknown_browser_command(&command.unwrap_or_default()),
+                    }
+                    return;
+                }
+                BrowserCommand::Unknown(args) => unknown_browser_command(&args.join(" ")),
+            };
+            if let Err((err, code)) = commands::browser::run_browser(sub, &args).await {
+                die(&err, Some(code));
+            }
+        }
         Command::Daemon(daemon_cmd) => {
             if let Some(hint) = program::hint_if_dir_collision("daemon") {
                 eprintln!("{hint}");

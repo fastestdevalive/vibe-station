@@ -31,6 +31,7 @@ vst-routes = { workspace = true }
 vst-diffstat = { workspace = true }
 vst-lsp = { workspace = true }
 vst-artifacts = { workspace = true }
+vst-browser = { workspace = true }
 vst-fswatch = { workspace = true }
 vst-wallpapers = { workspace = true }
 vst-vibes = { workspace = true }
@@ -48,6 +49,7 @@ futures = "0.3"
 ring = "0.17"
 # Decodes minisign key / signature lines (already in Cargo.lock at 0.22.1).
 base64 = "0.22"
+uuid = { version = "1", features = ["v4"] }
 percent-encoding = { workspace = true }
 rust-embed = { version = "8", optional = true }
 # First outbound-HTTPS dep for the update feature — crate-local, not the

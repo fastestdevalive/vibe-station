@@ -58,6 +58,27 @@ impl Corpus {
         c
     }
 
+    /// Build from `(line number, text)` pairs with every whitespace character
+    /// removed (the `html` surface compares ignoring whitespace completely).
+    pub fn from_lines_unspaced<'a>(lines: impl IntoIterator<Item = (u32, &'a str)>) -> Corpus {
+        let mut c = Corpus::default();
+        for (no, line) in lines {
+            c.last_line = c.last_line.max(no);
+            let mut first = true;
+            for ch in line.chars() {
+                if ch.is_whitespace() {
+                    continue;
+                }
+                if first {
+                    c.starts.push((c.text.len(), no));
+                    first = false;
+                }
+                c.text.push(ch);
+            }
+        }
+        c
+    }
+
     /// Build from file text (LF, CRLF or lone CR line breaks).
     pub fn from_text(text: &str) -> Corpus {
         let unified = text.replace("\r\n", "\n").replace('\r', "\n");
@@ -87,6 +108,12 @@ pub fn normalize(s: &str) -> String {
     Corpus::from_lines([(1, s.replace(['\r', '\n'], " ").as_str())]).text
 }
 
+/// Strip every whitespace character from a quote / prefix / suffix (the `html`
+/// surface compares ignoring whitespace completely on both sides).
+pub fn normalize_unspaced(s: &str) -> String {
+    s.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
 /// What to look for.
 #[derive(Clone, Copy, Debug)]
 pub struct Probe<'a> {
@@ -101,15 +128,33 @@ pub struct Probe<'a> {
 
 /// Find the quote; `None` when it occurs nowhere (or the quote is blank).
 pub fn locate(corpus: &Corpus, p: &Probe<'_>) -> Option<LineSpan> {
-    let quote = normalize(p.quote);
-    if quote.is_empty() {
-        return None;
+    locate_with(corpus, p, normalize)
+}
+
+/// Find an `html` surface quote in a whitespace-stripped corpus; `None` when
+/// it occurs nowhere, the quote is blank, or (without a line hint) it cannot
+/// be told which occurrence was meant.
+pub fn locate_unspaced(corpus: &Corpus, p: &Probe<'_>) -> Option<LineSpan> {
+    match find_unspaced(corpus, p) {
+        Hit::Found(span) => Some(span),
+        Hit::Unsure | Hit::Absent => None,
     }
-    let (prefix, suffix) = (normalize(p.prefix), normalize(p.suffix));
-    let hay = corpus.text.as_str();
+}
+
+/// Context characters that must agree to pick among copies of a new quote.
+const MIN_CONTEXT_CHARS: usize = 8;
+
+enum Hit {
+    Found(LineSpan),
+    /// In the text, but the selected copy may be one the source does not have.
+    Unsure,
+    Absent,
+}
+
+fn match_offsets(hay: &str, quote: &str) -> Vec<usize> {
     let mut matches: Vec<usize> = Vec::new();
     let mut from = 0;
-    while let Some(rel) = hay[from..].find(&quote) {
+    while let Some(rel) = hay[from..].find(quote) {
         let off = from + rel;
         matches.push(off);
         if matches.len() >= MAX_MATCHES {
@@ -117,6 +162,71 @@ pub fn locate(corpus: &Corpus, p: &Probe<'_>) -> Option<LineSpan> {
         }
         from = off + hay[off..].chars().next().map_or(1, char::len_utf8);
     }
+    matches
+}
+
+/// Length of the common start of two character sequences.
+fn common(a: impl Iterator<Item = char>, b: impl Iterator<Item = char>) -> usize {
+    a.zip(b).take_while(|(x, y)| x == y).count()
+}
+
+/// Scores each copy by how much surrounding text agrees (as `locateQuote.ts`
+/// does in the page), ties by nearest line hint and then occurrence. A wrong
+/// line must never be stored, so without a hint (a new comment) weak evidence
+/// is `Unsure`.
+fn find_unspaced(corpus: &Corpus, p: &Probe<'_>) -> Hit {
+    let quote = normalize_unspaced(p.quote);
+    let hay = corpus.text.as_str();
+    let matches = if quote.is_empty() {
+        Vec::new()
+    } else {
+        match_offsets(hay, &quote)
+    };
+    let (prefix, suffix) = (normalize_unspaced(p.prefix), normalize_unspaced(p.suffix));
+    let scored: Vec<(usize, usize, usize)> = matches
+        .iter()
+        .enumerate()
+        .map(|(idx, &off)| {
+            let score = common(hay[..off].chars().rev(), prefix.chars().rev())
+                + common(hay[off + quote.len()..].chars(), suffix.chars());
+            (score, idx, off)
+        })
+        .collect();
+    let Some(best) = scored.iter().map(|m| m.0).max() else {
+        return Hit::Absent;
+    };
+    let top = scored.iter().filter(|m| m.0 == best);
+    let occurrence = usize::try_from(p.occurrence).unwrap_or(usize::MAX);
+    if p.hint.is_none() {
+        let available = prefix.chars().count() + suffix.chars().count();
+        let weak = best < available.min(MIN_CONTEXT_CHARS);
+        if (weak && matches.len() > 1)
+            || ((weak || available == 0) && occurrence >= top.clone().count())
+        {
+            return Hit::Unsure;
+        }
+    }
+    let picked = top.min_by_key(|(_, idx, off)| {
+        let distance = p.hint.map_or(0, |h| corpus.line_at(*off).abs_diff(h));
+        (distance, idx.abs_diff(occurrence), *idx)
+    });
+    match picked {
+        Some(&(_, _, off)) => Hit::Found(LineSpan {
+            start: corpus.line_at(off),
+            end: corpus.line_at(off + quote.len() - 1),
+        }),
+        None => Hit::Absent,
+    }
+}
+
+fn locate_with(corpus: &Corpus, p: &Probe<'_>, norm: fn(&str) -> String) -> Option<LineSpan> {
+    let quote = norm(p.quote);
+    if quote.is_empty() {
+        return None;
+    }
+    let (prefix, suffix) = (norm(p.prefix), norm(p.suffix));
+    let hay = corpus.text.as_str();
+    let matches = match_offsets(hay, &quote);
     let best = matches
         .iter()
         .enumerate()
@@ -142,6 +252,46 @@ pub fn locate(corpus: &Corpus, p: &Probe<'_>) -> Option<LineSpan> {
         start: corpus.line_at(off),
         end: corpus.line_at(off + quote.len() - 1),
     })
+}
+
+/// Find an `html` quote: first in `corpus` (duplicates resolved by context and
+/// nearest line / occurrence), else, when it is not there at all, as a unique
+/// raw-file literal in `source`.
+pub fn locate_html(
+    corpus: &Corpus,
+    source: &str,
+    quote: &str,
+    prefix: &str,
+    suffix: &str,
+    occurrence: u32,
+    hint: Option<u32>,
+) -> Option<LineSpan> {
+    let probe = Probe {
+        quote,
+        prefix,
+        suffix,
+        occurrence,
+        hint,
+    };
+    match find_unspaced(corpus, &probe) {
+        Hit::Found(span) => Some(span),
+        Hit::Unsure => None,
+        Hit::Absent => crate::comments::html_plain::literal_span(source, quote),
+    }
+}
+
+/// Create-time `html` lookup: ignores client lines and returns the source span
+/// of the quote, if it is found statically or as a unique raw literal.
+pub fn locate_html_source(
+    source: &str,
+    quote: &str,
+    prefix: &str,
+    suffix: &str,
+    occurrence: u32,
+) -> Option<LineSpan> {
+    let lines = crate::comments::html_plain::html_plain_lines(source);
+    let corpus = Corpus::from_lines_unspaced(lines.iter().map(|(n, t)| (*n, t.as_str())));
+    locate_html(&corpus, source, quote, prefix, suffix, occurrence, None)
 }
 
 /// The anchor result for one comment.
@@ -220,6 +370,34 @@ pub fn anchor_text(t: &TextTarget, corpus: &Corpus) -> Outcome {
             current: (Some(span) != stored).then_some(span),
         },
         None => Outcome::outdated(),
+    }
+}
+
+/// Anchor the quote of an `html` target against its whitespace-free text
+/// `corpus` and raw `source`. A quote that is no longer found is `outdated` when
+/// the target had lines, else `cant_check` / `generated`.
+pub fn anchor_html(t: &TextTarget, corpus: &Corpus, source: &str) -> Outcome {
+    if normalize_unspaced(&t.quote).is_empty() {
+        return anchor_text(t, corpus);
+    }
+    let stored = stored_span(t);
+    let found = locate_html(
+        corpus,
+        source,
+        &t.quote,
+        &t.prefix,
+        &t.suffix,
+        t.occurrence,
+        stored.map(|s| s.start),
+    );
+    match found {
+        Some(span) => Outcome {
+            anchor: AnchorState::Anchored,
+            reason: None,
+            current: (Some(span) != stored).then_some(span),
+        },
+        None if stored.is_some() => Outcome::outdated(),
+        None => Outcome::cant_check(AnchorReason::Generated),
     }
 }
 

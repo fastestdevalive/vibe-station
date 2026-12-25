@@ -68,7 +68,7 @@ A session is always one of two kinds — an **agent** (`vst agent ...`) or a pla
 
 | Command | Args / Flags | Description |
 |---|---|---|
-| `vst artifact add` | `<path>... [--json]` | Adds files (max 50, one `POST /artifacts`) to the calling agent session's scope; scope comes from `$VST_SPAWN_TOKEN` (agent sessions only). Relative paths resolve against cwd. Exit `0` ok · `2` not found (every path, or the session) · `1` any other failure. |
+| `vst artifact add` | `<path>... [--assets=<dir>] [--json]` | Adds files (max 50, one `POST /artifacts`) to the calling agent session's scope; scope comes from `$VST_SPAWN_TOKEN` (agent sessions only). Relative paths resolve against cwd. `--assets=<dir>` additionally records the folder's allowed web assets (max 1,000 per artifact, `POST /artifacts/assets`) so an out-of-root HTML report can read its relative CSS/JS/images through `vst-browser`; denied files are skipped. Exit `0` ok · `2` not found (every path, or the session) · `1` any other failure. |
 | `vst artifact list` (alias `ls`) | `[--worktree=<id> \| --project=<id>] [--json]` | Lists artifacts; scope defaults to `$VST_WORKTREE`, then `$VST_PROJECT`. |
 | `vst artifact pin` | `<id\|path> [--unpin] [--worktree=<id> \| --project=<id>] [--json]` | Pins/unpins an artifact (id or path); exit `2` when nothing matches. |
 
@@ -105,6 +105,27 @@ A session is always one of two kinds — an **agent** (`vst agent ...`) or a pla
 | `vst open` | `[target] [--folder \| --new-project]` | Open browser or navigate window (`target` = path, session id, worktree id, project id, or `all`). Prompts when path is inside a registered project/worktree unless `--folder`/`--new-project` is passed. |
 | `vst status` | `[--project=<id>] [--json]` | Cross-cutting view of sessions + states across projects. |
 | `vst doctor` | — | Health checks (tmux, git, every supported agent CLI on PATH, plus `bun` when an installed `omp` needs it). |
+
+### In-app browser (`vst browser`)
+
+Drives the most recently focused Browser tab through the daemon WS broker (`POST /api/browser/command` → `ServerMessage::browser:command` → injected `bridge.js` → `POST /api/browser/command-result`). Scope defaults to `$VST_WORKTREE`, else `$VST_PROJECT`. A command runs in one window, the one that focused the pane last. With no open Browser pane commands fail `no_browser_pane`, an unknown `--target` 404; external websites are not supported (open them with `vst open`/system browser).
+
+| Command | Args / Flags | Description |
+|---|---|---|
+| `vst browser open` | `<localhost-url \| file.html>` | Open an `http://` dev app on this machine (proxied through `vst-browser`) in the Browser tab, or a report (`.html`/`.htm`, resolved against the current folder), in a window showing the worktree or project. Returns once the page is the current one (the next page command acts on it), or after 3 s. Prints the path or app URL; says `Queued` when no window took it (it opens when someone goes there); warns on stderr when nothing is listening. `--json` prints `{kind, opened, queued, targetId?, warning?}` (`targetId` for URLs only). Exit `0` also when queued. A missing file is 404, a non-HTML file 400, a file outside the scope that is not an artifact 403. |
+| `vst browser reload` / `back` / `forward` / `url` | — | Navigate the active Browser pane; `url` prints its address. |
+| `vst browser snapshot` | `[--selector=<css>]` | Print the page tree with clickable/fillable refs (`e12`). |
+| `vst browser screenshot` | `[--ref=<id>] [--full] [-o <path>]` | Capture the page/element (PNG saved under the project's `browser-shots/`); prints the saved path. |
+| `vst browser console` | `[--level=<level>] [--since=<seq>]` | Read the page's buffered console entries. |
+| `vst browser click` / `fill` | `<ref>` / `<ref> <text>` | Synthetic click / input fill (`isTrusted=false`). |
+| `vst browser press` | `<key>` | Synthetic key press on the focused element, with optional `Control+`/`Shift+`/`Alt+`/`Meta+` modifiers. |
+| `vst browser scroll` | `[<ref>] [<dy>]` | Scroll an element or the page. A negative `<dy>` scrolls up. |
+| `vst browser wait` | `--text=<t> \| --selector=<css> \| --url=<u> [--timeout=<ms>]` | Wait for text, selector, or URL (bounded timeout). |
+| `vst browser eval` | `'<js>'` | Evaluate JavaScript in the page and print the result. |
+
+`fill` and `eval` take everything after `--` literally (text that starts with `-`).
+
+REST and WS additions: `POST /api/browser/targets` is idempotent for `kind: "dev"` per (scope, dev origin). `BrowserTargetInfo` has `blockedOutside: number`, `contentStamp?: string` (single-target read) `queued?: true` and `warning?: string` (both set by `open: true`). WS `browser:pane-focus` takes `keepalive?: boolean` (refresh the idle timer only). Screenshot uploads are capped at 5 MiB decoded. Target lifetime: [In-app browser §11](IN-APP-BROWSER.md#11-rules-as-built); access rules: [§6](IN-APP-BROWSER.md#6-localhost-apps).
 
 ### Meta
 
@@ -228,9 +249,29 @@ Project and worktree file/tree/diff/changed-paths/commits routes (and worktree `
 | GET | `/worktrees/:id/artifacts` | — | `{ rev, cap, total, items: ArtifactRow[] }` | 404 `NOT_FOUND` for an unknown worktree. `cap` = 500 per scope; `total` counts hidden rows too. |
 | GET | `/projects/:id/artifacts` | — | same | Project scope (direct sessions). |
 | POST | `/artifacts` | `{ spawnToken, paths: string[] }` | `{ results: [{ path, artifact?, outsideWorktree?, error?: { code, message } }] }` | Scope from the spawn token (an identity, not a secret; CLI auth authorizes the call). 400 `VALIDATION_ERROR`, 404 `NOT_FOUND` (unknown session), 403 `SESSION_ARCHIVED`, 429 `RATE_LIMITED`. Per-path errors: `ARTIFACT_DENIED`, `ARTIFACT_INELIGIBLE`, `NOT_FOUND`. |
+| POST | `/artifacts/assets` | `{ spawnToken, artifactPath, assetPaths: string[] }` (max 1000) | `{ added, alreadyAdded, skippedDenied, overLimit }` | Records assets for an artifact HTML report (`vst artifact add <file> --assets <dir>`). `assetPaths` are absolute paths inside the report's folder; each passes the page-file gates (no dot component below that folder, `is_denied`, web file types, hardened open); denied files are skipped. `alreadyAdded` counts rows that existed, `overLimit` new files left out by the 1,000 cap. Used by `vst-browser` to serve report CSS/JS/images. |
 | POST | `/artifacts/:id/pin` | `{ pinned }` | `{ artifact }` | 409 `PIN_LIMIT` (50 per scope), 404 `ARTIFACT_NOT_FOUND`. |
 | DELETE | `/artifacts/:id` | — | `{ ok }` | Also clears the pin. 404 `ARTIFACT_NOT_FOUND`. |
 | GET | `/artifacts/:id/content` | — | text (`text/plain`, may carry `X-Vst-Truncated-Total`) or image bytes | The only way to read artifact content outside the worktree root. 404 `ARTIFACT_NOT_FOUND` · 410 `ARTIFACT_MISSING` · 403 `ARTIFACT_DENIED`/`ARTIFACT_UNREADABLE` · 415 `ARTIFACT_BINARY` · 422 `ARTIFACT_TOO_LARGE`. Error bodies are `{ error: <CODE>, message }`. |
+
+### In-app browser (`/browser`)
+
+Separate-origin listeners are owned by `vst-browser`; these daemon routes create/control targets and relay agent commands. All paths live under `/api` for CLI callers (`api_path()` adds it). Errors: `400 INVALID_TARGET`, `403 FORBIDDEN`, `404 TARGET_NOT_FOUND`, `409 PORT_CONFLICT`, `409 NO_BROWSER_PANE`, `504 TIMEOUT`.
+
+| Method | Path | Query / Body | Returns | Notes |
+|---|---|---|---|---|
+| POST | `/browser/targets` | `{ kind: "report" \| "dev", scopeKind: "worktree" \| "project", scopeId, path?, pathKind?: "repo" \| "artifact", url?, clientHost?, open? }` | `BrowserTargetInfo`; for `open: true` on a report `{ kind: "report", queued? }` | Creates/reuses a listener. `BrowserTargetInfo = { targetId, kind, scopeKind, scopeId, port, token, url, bootstrapUrl?, pathPrefix, blockedAssets, allowProject }`. Report targets load `/token/<path>`; dev targets proxy loopback only (`127.0.0.1`/`::1`). 409 `PORT_CONFLICT`. `open: true` emits a `BrowserOpen` and waits up to 2 s for a window to take it; a report then gets no listener. A taken open returns once the page is the current one, or after 3 s. |
+| GET | `/browser/targets` | — | `{ targets: BrowserTargetInfo[] }` | Live targets (UI polls `blockedAssets`/`allowProject`). |
+| GET | `/browser/targets/:id` | — | `BrowserTargetInfo` | One target, with `contentStamp` (the UI polls it to reload a report). 404 `TARGET_NOT_FOUND`. |
+| DELETE | `/browser/targets/:id` | — | `204` | Stops the listener and frees the target. |
+| GET | `/browser/local-addresses` | — | `{ addresses: string[] }` | This machine's IPv4 network addresses (LAN, Tailscale). A link to one opens like `localhost`. |
+| POST | `/browser/targets/:id/allow-project` | — | `{ allowed: true }` | Widens an in-repo report's folder grant to the scope root (gates still apply). |
+| POST | `/browser/targets/:id/add-assets` | `{ paths: string[] }` | `{ added, skippedDenied }` | Records selected blocked report assets on an artifact row. |
+| POST | `/browser/opens/take` | `{ scopeKind, scopeId }` | `{ opens: BrowserOpen[] }` | Returns **and removes** the scope's pending opens (the acknowledgement). `BrowserOpen = { openId, scopeKind, scopeId, kind: "dev" \| "report", url?, path?, targetId?, openedBy? }` (`openedBy`: the `x-vst-session` of the opening call; new comments on that page go to it); last one per scope and kind, kept 10 minutes. |
+| POST | `/browser/screenshots` | `{ scopeKind, scopeId, pngBase64 }` (decoded PNG ≤ 5 MiB, must start with the PNG signature) | `{ path }` | Saves under `~/.vibe-station/projects/<id>/browser-shots/<uuid>.png`. |
+| POST | `/browser/command` | `{ scopeKind?, scopeId?, targetId?, command: BrowserCommandKind }` | `{ requestId, ok, data?: { url?, snapshot?, screenshotPath?, logs?: { seq, level, text }[], value? }, error? }` | CLI → daemon → WS `browser:command` (one connection) → active Browser pane → bridge. `reload`/`back`/`forward`/`url`; `snapshot { selector? }`; `screenshot { refId?, full? }`; `console { level?, since? }`; `click { refId }`; `fill { refId, text }`; `press { key }`; `scroll { refId?, dy? }`; `wait { text?, selector?, url?, timeoutMs? }`; `eval { js }`. 409 `NO_BROWSER_PANE`, 504 `TIMEOUT`. |
+| POST | `/browser/command-result` | `{ requestId, ok, data?, error? }` | `{ ok: true }` | UI → daemon correlation reply (the bridge's `vst:cmd-result`). |
+| GET | `/__vst_auth` | `?token=<t>&next=<path>` | `302 Location: <next>` + `Set-Cookie: vst_browser_auth_<port>=<t>; HttpOnly; SameSite=Lax; Path=/` | Dev-proxy cookie bootstrap for remote/mobile viewers (top-level, not under `/api`). |
 
 ### Review comments
 
@@ -412,6 +453,7 @@ Backpressure: if the server's WS write buffer exceeds ~1 MB queued (slow consume
 | `tree:unwatch` | `{ worktreeId, path? }` | |
 | `chat:open` | `{ sessionId, sinceSeq? }` | Subscribe to a JSON session's normalized event stream → triggers a `chat:replay` + initial `session:meta`. |
 | `chat:close` | `{ sessionId }` | Unsubscribe from the JSON event stream. |
+| `browser:pane-focus` | `{ targetId, scopeKind, scopeId, active }` | Register/clear which open Browser pane receives `browser:command` (cleared on disconnect). |
 | `ping` | — | Server replies `pong`. |
 
 ### Server → Client — per-session (subscribers / open streams, high-frequency)
@@ -470,6 +512,8 @@ Coalescing: server debounces rapid changes (~200ms) so 5 saves in a burst → 1 
 | `artifact:removed` | `{ scopeKind, scopeId, rev, ids, reason: "cap" \| "removed" \| "merged" }` |
 | `comment-threads:changed` | `{ scopeKind, scopeId, upserted: CommentThread[], deleted: string[] }` (whole threads, coalesced ~250 ms per scope; refetch on `ws:open` / `ws:resync`) |
 | `terminal-delivery:updated` | `{ delivery: TerminalDelivery }` (`state`: `waiting` \| `pasting` \| `sent` \| `timed_out` \| `failed` \| `cancelled`; global, not subscription-gated) |
+| `browser:command` | `{ requestId, targetId, command, args }` — sent to the one connection that focused the Browser pane last (replies via REST `POST /browser/command-result`) |
+| `browser:open` | `BrowserOpen` `{ openId, scopeKind, scopeId, kind, url?, path?, targetId?, openedBy? }` — a window showing the scope takes it with `POST /browser/opens/take` |
 | `dashboard-grouping:changed` | `{ grouping, revision, updatedAt, clientId }` (all connections, only on a real change; clients keep the highest `revision` and ignore their own `clientId` echo) |
 | `dashboard-layout:changed` | `{ expandedWorktrees, hiddenDirectAgentProjects, hideDirectAgentsOnHome, revision, updatedAt, clientId }` (all connections, only on a real change; GC writes carry `clientId: null`; clients keep the highest `revision` and ignore their own `clientId` echo) |
 | `ws:resync` | — (event fan-out lagged: refetch every loaded artifact scope) |

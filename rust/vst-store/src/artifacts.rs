@@ -16,6 +16,17 @@ use vst_types::artifacts::{
 
 use crate::{StoreError, StoreHandle, StoreResult};
 
+/// What [`StoreHandle::insert_artifact_assets`] did with each asset.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AssetInsert {
+    /// New rows.
+    pub added: usize,
+    /// Assets that already had a row.
+    pub already_added: usize,
+    /// Assets left out by the per-artifact cap.
+    pub over_limit: usize,
+}
+
 /// A stored artifact row (every column). The wire [`ArtifactRow`] is derived
 /// with [`ArtifactRecord::to_row`] once the owner knows the scope root.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -72,6 +83,16 @@ impl ArtifactRecord {
             created_by: self.created_by.clone(),
         }
     }
+}
+
+/// One file recorded as an asset of an artifact row (outside-root reports).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArtifactAssetRecord {
+    pub artifact_id: String,
+    /// Canonical absolute asset path.
+    pub path: String,
+    /// Dedupe key of `path` (same keying as artifacts).
+    pub path_key: String,
 }
 
 /// One recorded write, ready to upsert. `hash`/`size`/`mtime_ms` are measured
@@ -189,6 +210,16 @@ fn find_in(
 
 fn writers_json(writers: &[String]) -> String {
     serde_json::to_string(writers).unwrap_or_else(|_| "[]".into())
+}
+
+const ASSET_COLUMNS: &str = "artifactId, path, pathKey";
+
+fn row_to_asset(r: &Row<'_>) -> rusqlite::Result<ArtifactAssetRecord> {
+    Ok(ArtifactAssetRecord {
+        artifact_id: r.get(0)?,
+        path: r.get(1)?,
+        path_key: r.get(2)?,
+    })
 }
 
 fn write_record(conn: &Connection, rec: &ArtifactRecord) -> StoreResult<()> {
@@ -593,7 +624,13 @@ impl StoreHandle {
                 Some(owner) if owner.id == new.id => {}
                 _ => return Ok(None),
             }
-            tx.execute("DELETE FROM artifacts WHERE id = ?1", params![new.id])?;
+            // Re-key the merged row's recorded assets BEFORE deleting the
+            // source artifact: the FK cascade would otherwise drop them.
+            tx.execute(
+                "UPDATE OR REPLACE artifact_assets SET artifactId = ?1 WHERE artifactId = ?2",
+                params![&rec.id, &new.id],
+            )?;
+            tx.execute("DELETE FROM artifacts WHERE id = ?1", params![&new.id])?;
             rec.path = new.path;
             rec.path_key = new.path_key;
             rec.in_repo = new.in_repo;
@@ -605,6 +642,68 @@ impl StoreHandle {
             write_record(&tx, &rec)?;
             tx.commit()?;
             Ok(Some(rec))
+        })
+        .await
+    }
+
+    /// Every recorded asset of an artifact row.
+    pub async fn list_artifact_assets(
+        &self,
+        artifact_id: &str,
+    ) -> StoreResult<Vec<ArtifactAssetRecord>> {
+        let artifact_id = artifact_id.to_string();
+        self.artifacts_db(move |conn| {
+            let mut stmt = conn.prepare(&format!(
+                "SELECT {ASSET_COLUMNS} FROM artifact_assets WHERE artifactId = ?1 ORDER BY pathKey ASC"
+            ))?;
+            let rows = stmt
+                .query_map(params![artifact_id], row_to_asset)?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
+        .await
+    }
+
+    /// Insert asset rows for `artifact_id`, ignoring duplicates and never
+    /// exceeding `cap` total assets for that artifact. A recorded asset counts
+    /// as such also when the artifact is at the cap.
+    pub async fn insert_artifact_assets(
+        &self,
+        artifact_id: &str,
+        assets: Vec<(String, String)>,
+        cap: usize,
+    ) -> StoreResult<AssetInsert> {
+        let artifact_id = artifact_id.to_string();
+        self.artifacts_db(move |conn| {
+            let tx = conn.transaction()?;
+            let existing: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM artifact_assets WHERE artifactId = ?1",
+                params![&artifact_id],
+                |r| r.get(0),
+            )?;
+            let mut room = (cap as i64 - existing).max(0);
+            let mut done = AssetInsert::default();
+            for (path, path_key) in assets {
+                let recorded: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM artifact_assets WHERE artifactId = ?1 AND pathKey = ?2)",
+                    params![&artifact_id, &path_key],
+                    |r| r.get(0),
+                )?;
+                if recorded {
+                    done.already_added += 1;
+                } else if room <= 0 {
+                    done.over_limit += 1;
+                } else {
+                    tx.execute(
+                        "INSERT INTO artifact_assets (artifactId, path, pathKey) VALUES (?1, ?2, ?3)",
+                        params![&artifact_id, &path, &path_key],
+                    )?;
+                    done.added += 1;
+                    room -= 1;
+                }
+            }
+            tx.commit()?;
+            Ok(done)
         })
         .await
     }

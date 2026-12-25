@@ -354,6 +354,31 @@ case "$CMD" in
     done
     if grep -q "/opt/rust-acp/" "$RUSTACP_OVERLAY"; then COMPOSE_ARGS+=(-f "$RUSTACP_OVERLAY"); fi
 
+    # In-app browser listeners (HTML reports, dev-server proxy): 50 ports per
+    # sandbox, derived from --port (7100 -> 17000-17049 ... 7199 -> 21950-21999).
+    # Host and container numbers must match: the UI builds <host>:<listener port>.
+    BROWSER_PORT_START=$((17000 + (PORT - 7100) * 50))
+    BROWSER_PORT_RANGE="${BROWSER_PORT_START}-$((BROWSER_PORT_START + 49))"
+    OWN_PORTS="$(docker port "${WORKTREE}-vst-dev-1" 2>/dev/null || true)"
+    for p in $(seq "$BROWSER_PORT_START" $((BROWSER_PORT_START + 49))); do
+      if ! grep -q "^${p}/tcp" <<<"$OWN_PORTS" && (exec 3<>"/dev/tcp/127.0.0.1/$p") 2>/dev/null; then
+        echo "error: browser listener port $p (range $BROWSER_PORT_RANGE) is in use; pick another --port." >&2
+        exit 1
+      fi
+    done
+    BROWSER_OVERLAY="$(mktemp "${TMPDIR:-/tmp}/vst-dev-browser.XXXXXX")"
+    trap 'rm -f "${HOSTBINS_OVERLAY:-}" "${EXTRA_OVERLAY:-}" "$RUSTACP_OVERLAY" "$BROWSER_OVERLAY"' EXIT
+    {
+      echo "services:"
+      echo "  vst-dev:"
+      echo "    ports:"
+      echo "      - '${BROWSER_PORT_RANGE}:${BROWSER_PORT_RANGE}'"
+      echo "    environment:"
+      echo "      VST_BROWSER_PORT_RANGE: '${BROWSER_PORT_RANGE}'"
+    } > "$BROWSER_OVERLAY"
+    COMPOSE_ARGS+=(-f "$BROWSER_OVERLAY")
+    echo "    browser listeners: ports $BROWSER_PORT_RANGE (published on all host interfaces)"
+
     export VST_RUST_DAEMON_BIN="$RUST_DAEMON_BIN"
     export VST_RUST_CLI_BIN="$RUST_CLI_BIN"
     echo "    daemon: RUST ($RUST_DAEMON_BIN)"

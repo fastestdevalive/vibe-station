@@ -6,13 +6,14 @@
 
 ## HTML rendering — untrusted HTML only enters an iframe via `htmlDocument.buildHtmlSrcdoc`
 
-**Files:** `web-ui/src/components/preview/htmlDocument.ts` · `web-ui/src/components/preview/HtmlView.tsx` · `rust/vst-agents/assets/agent-subagent-richchat.md`
+**Files:** `web-ui/src/components/preview/htmlDocument.ts` · `web-ui/src/components/preview/HtmlView.tsx` · `web-ui/src/components/browser/PageFrame.tsx` · `rust/vst-agents/assets/agent-subagent-richchat.md`
 
 `.html`/`.htm` file previews and Rich Chat ```` ```html ```` fences are rendered as sandboxed iframes. The sandbox is a layered boundary (iframe `sandbox` flags + a CSP meta + DOMPurify), and **`buildHtmlSrcdoc` is the single audited path from untrusted HTML to an iframe** — no component builds an iframe from raw HTML any other way.
 
 ### The invariant
 
 - **The sandbox never gains `allow-scripts` or `allow-same-origin`** (nor `allow-forms`/`allow-top-navigation*`/`allow-modals`). `HTML_IFRAME_SANDBOX` is exactly `"allow-popups allow-popups-to-escape-sandbox"`; `HtmlView.tsx` renders `<iframe sandbox={HTML_IFRAME_SANDBOX}>` with no `allow` and no `src`. Adding any of these flags is the one edit that turns a harmless preview into full script execution — treat it as a security review blocker.
+- **Named exception — `PageFrame` (in-app browser):** `web-ui/src/components/browser/PageFrame.tsx` loads a separate `vst-browser` HTTP listener origin (`http://<host>:<port>/<token>/<path>`), never the UI's own origin, and never receives HTML text. It uses `sandbox="allow-scripts allow-same-origin allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox allow-downloads"` with no `allow` attribute only after a runtime check refuses a frame URL on the UI origin; bridge messages are origin/docId/focus/rate/schema validated. Comments on the framed page ([In-app browser §5](../IN-APP-BROWSER.md#5-comments-on-rendered-reports-and-pages)) only exchange messages with it; the overlay is drawn by the parent. `HtmlView` (`buildHtmlSrcdoc`) stays strictly locked to `HTML_IFRAME_SANDBOX`; a `PageFrame` failure falls back to it.
 - **The CSP meta is always first** in the `srcdoc`, before user content, so a sanitized user `<style>` can never precede or override it. `HTML_CSP` (`default-src 'none'`; `style-src 'unsafe-inline'`; `img`/`font`/`media-src data:`) blocks all network/exfil even if a sanitizer bypass slips through.
 - **The DOMPurify instance in `htmlDocument.ts` is private** (`const purify = DOMPurify(window)`) with its own hook — never swap it for the default instance used by `MermaidView`, or the link-rewriting hook leaks into SVG sanitization (and vice-versa).
 - **`renderHtml` is only passed by the assistant `TextMessage`** (`StreamingMarkdown.tsx`'s `renderHtml?: boolean`, default `false`). User messages and `ThinkingBlock` never pass it, so an html fence there stays a plain code block.
@@ -20,27 +21,27 @@
 
 ### What to watch for
 
-- **A second path from HTML text to a rendered view.** Every new render site for untrusted HTML must go through `buildHtmlSrcdoc` — never `dangerouslySetInnerHTML`, never injecting into app DOM (a sanitizer bypass then becomes app XSS), never adding `allow-same-origin` to measure iframe height (it would give the frame the app's origin).
+- **A second path from HTML text to a rendered view.** Every new render site for untrusted HTML must go through `buildHtmlSrcdoc` — never `dangerouslySetInnerHTML`, never injecting into app DOM (a sanitizer bypass then becomes app XSS), never adding `allow-same-origin` to measure iframe height (it would give the frame the app's origin). The sole iframe exception is the listener-origin `PageFrame` above, which never receives HTML text.
 - **Editing the prompt section without the sanitizer/caps, or vice versa.** The UI lets an agent render exactly what the prompt promises (inline CSS, `data:` images, ≤256 KiB, http(s)/mailto links); they must not drift apart.
-- **Size caps have one owner:** `HtmlView.isOverHtmlCap` — callers (`FilePreviewPane`, `HtmlBlock`) only call it to pick Source vs Rendered, never re-implement thresholds.
+- **Size caps have one owner:** `HtmlView.isOverHtmlCap` — callers (`HtmlBlock`; `HtmlView` itself) only call it to pick Source vs Rendered, never re-implement thresholds.
 
 ---
 
 ## Artifacts — outside-the-root reads go through the artifact allowlist
 
-**Files:** `rust/vst-artifacts/src/paths.rs` (`is_denied`, `is_denied_prefix`) · `rust/vst-artifacts/src/maintenance.rs` (`read_content`, `authorize_read`) · `rust/vst-routes/src/artifact_gate.rs` (`gate_read`, `confine_only`, `artifact_open_path`) · `rust/vst-routes/src/worktrees.rs` / `projects.rs` (`get_file`) · `rust/vst-lsp/src/manager.rs` (`is_sensitive_path`)
+**Files:** `rust/vst-artifacts/src/paths.rs` (`is_denied`, `is_denied_prefix`) · `rust/vst-artifacts/src/maintenance.rs` (`read_content`, `open_page_file`, `authorize_read`) · `rust/vst-routes/src/artifact_gate.rs` (`gate_read`, `confine_only`, `artifact_open_path`) · `rust/vst-routes/src/worktrees.rs` / `projects.rs` (`get_file`) · `rust/vst-lsp/src/manager.rs` (`is_sensitive_path`)
 
 ### The invariant
 
 Content outside a worktree root is readable through exactly two gates:
 
-1. A scoped artifact row read through `read_content`, which checks `is_denied` (name patterns and prefix denylist).
+1. A scoped artifact row read through `read_content` — or, for in-app browser pages, a scoped artifact row, **or a file recorded as that row's asset**, read through `open_page_file` — which checks `is_denied` (name patterns and prefix denylist). Page files additionally pass the dot-component, web-file-type, hardened-open and 50 MB gates.
 2. A workspace-scoped LSP external-peek token, screened by `is_denied_prefix` on read. The daemon keeps up to 200 tokens per workspace in memory and evicts the oldest when full.
 
 ### What to watch for
 
 - **Never add a third outside-root read path.** A new route/WS handler that serves absolute paths must go through
-  `ArtifactsHandle::read_content`/`authorize_read`.
+  `ArtifactsHandle::read_content`/`authorize_read` (or `open_page_file` for browser page files).
 - **`resolve_inside_*` alone is not a content gate** for artifact paths; gutter, tree and watchers stay confined to
   the root and reject absolute / `..` paths.
 - **In-root routes confine via `artifact_gate::confine_only` / `gate_read`;** never call `read_file_response` on an un-gated path.

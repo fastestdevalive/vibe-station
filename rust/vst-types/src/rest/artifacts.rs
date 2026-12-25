@@ -71,6 +71,34 @@ pub struct AddArtifactsResponse {
     pub results: Vec<AddArtifactResult>,
 }
 
+/// `POST /artifacts/assets` body (CLI `vst artifact add <file> --assets <dir>`).
+/// Scope comes from the spawn token.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddArtifactAssetsRequest {
+    pub spawn_token: String,
+    /// Canonical absolute path of the artifact row owning the assets.
+    pub artifact_path: String,
+    /// Absolute asset paths, at most 1,000.
+    pub asset_paths: Vec<String>,
+}
+
+/// `POST /artifacts/assets` response.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddArtifactAssetsResponse {
+    /// Newly recorded asset rows.
+    pub added: u32,
+    /// Paths refused by the asset gates (rules 2–4).
+    pub skipped_denied: u32,
+    /// Paths that were recorded before.
+    #[serde(default)]
+    pub already_added: u32,
+    /// Paths left out by the per-artifact asset limit.
+    #[serde(default)]
+    pub over_limit: u32,
+}
+
 /// `POST /artifacts/:id/pin` body.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PinArtifactRequest {

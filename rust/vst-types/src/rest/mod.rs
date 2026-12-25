@@ -9,6 +9,7 @@
 pub mod artifacts;
 pub mod attachments;
 pub mod auth;
+pub mod browser;
 pub mod comment_threads;
 pub mod doctor;
 pub mod doctor_hints;

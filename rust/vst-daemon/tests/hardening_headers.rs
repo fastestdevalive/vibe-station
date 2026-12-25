@@ -26,7 +26,8 @@ use vst_types::events::Broadcaster;
 
 use vst_daemon::network::NetworkControl;
 use vst_daemon::server::{
-    build_app, harden_raw_file_response, BuildServerOptions, RAW_FILE_CSP, SPA_CSP,
+    build_app, harden_raw_file_response, spa_csp_for_host, BuildServerOptions, RAW_FILE_CSP,
+    SPA_CSP,
 };
 
 fn make_opts(tmp: &Path, dist_path: std::path::PathBuf) -> BuildServerOptions {
@@ -139,4 +140,69 @@ fn spa_csp_allows_wasm_and_forbids_inline_script() {
         .find(|d| d.starts_with("script-src"))
         .expect("SPA_CSP should have a script-src directive");
     assert!(!script_src.contains("'unsafe-inline'"));
+}
+
+fn frame_src(csp: &str) -> Option<&str> {
+    csp.split(';')
+        .map(str::trim)
+        .find(|d| d.starts_with("frame-src"))
+}
+
+#[test]
+fn spa_csp_for_loopback_hosts_permits_loopback_listener_origins() {
+    for host in ["localhost", "127.0.0.1"] {
+        let csp = spa_csp_for_host(Some(host));
+        let frame = frame_src(&csp).expect("loopback host should emit frame-src");
+        assert!(frame.contains("http://127.0.0.1:*"), "{host}: {csp}");
+        assert!(frame.contains("https://127.0.0.1:*"), "{host}: {csp}");
+        assert!(frame.contains("http://localhost:*"), "{host}: {csp}");
+        assert!(frame.contains("https://localhost:*"), "{host}: {csp}");
+        assert!(!frame.contains("'self'"), "{host}: {csp}");
+        assert!(csp.starts_with(SPA_CSP));
+    }
+
+    let csp = spa_csp_for_host(Some("[::1]"));
+    let frame = frame_src(&csp).expect("[::1] should emit frame-src");
+    for origin in [
+        "http://[::1]:*",
+        "https://[::1]:*",
+        "http://127.0.0.1:*",
+        "https://127.0.0.1:*",
+        "http://localhost:*",
+        "https://localhost:*",
+    ] {
+        assert!(frame.contains(origin), "missing {origin}: {csp}");
+    }
+    assert!(!frame.contains("'self'"), "{csp}");
+}
+
+#[test]
+fn spa_csp_for_non_loopback_host_allows_only_that_host() {
+    let csp = spa_csp_for_host(Some("box.tail1.ts.net"));
+    let frame = frame_src(&csp).expect("non-loopback host should emit frame-src");
+    assert_eq!(
+        frame,
+        "frame-src http://box.tail1.ts.net:* https://box.tail1.ts.net:* blob: data: mailto: tel:"
+    );
+    assert!(!frame.contains("127.0.0.1"), "{csp}");
+    assert!(!frame.contains("localhost"), "{csp}");
+    assert!(!frame.contains("'self'"), "{csp}");
+}
+
+#[test]
+fn spa_csp_without_host_omits_frame_src_and_self() {
+    let csp = spa_csp_for_host(None);
+    assert_eq!(csp, SPA_CSP);
+    assert!(frame_src(&csp).is_none(), "{csp}");
+    assert!(!csp.contains("frame-src"));
+}
+
+#[test]
+fn spa_csp_frame_src_allows_inline_document_schemes() {
+    let csp = spa_csp_for_host(Some("localhost"));
+    let frame = frame_src(&csp).expect("frame-src");
+    for scheme in ["blob:", "data:", "mailto:", "tel:"] {
+        assert!(frame.split_whitespace().any(|s| s == scheme), "{csp}");
+    }
+    assert!(csp.starts_with(SPA_CSP), "other directives are unchanged");
 }

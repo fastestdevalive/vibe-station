@@ -78,6 +78,8 @@ There are two separate docker setups in this repo. They look similar (both boot 
 
 **Network exposure (deliberate):** the dev sandbox publishes its port on all host interfaces so it can be used from other devices, and its daemon runs with `VST_NO_AUTH=1` — anyone who can reach the host on that port gets an unauthenticated UI/API, including terminals and agent sessions (command execution as the container user). Only run it on a trusted network; never on a shared or public one. Origin checks still apply: reach it by IP, `localhost`, or a `*.ts.net` name, or list the exact origin in `VST_ALLOWED_ORIGINS` (a plain hostname like `mybox.local` gets 403 on writes). If you need to lock one down, edit the `ports:` line in `docker-compose.dev.yml` to `127.0.0.1:${VST_SANDBOX_PORT:-5174}:5173` locally.
 
+**In-app browser ports:** `dev-sandbox.sh up` also publishes 50 ports per sandbox for report and dev-proxy listeners (`17000 + (port - 7100) * 50`, e.g. `--port=7134` gives 18700-18749), with the same number on host and container, and passes `VST_BROWSER_PORT_RANGE`. Those listeners are reachable on all host interfaces; each needs its per-target token from non-loopback viewers, but anyone who can reach the unauthenticated UI port can create targets. A plain `docker compose up` publishes no range, so reports and the Browser tab do not work from the host there.
+
 Run `scripts/dev-sandbox.sh up --port=N` or set `VST_SANDBOX_PORT`. The default seed is
 `demo`. Use `--seed=file-search` for the lightweight project. The legacy screenshot tool uses the
 fixed compose dataset. Follow [Screenshots](../screenshots/README.md#regenerate) for current README captures.

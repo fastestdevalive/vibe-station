@@ -19,6 +19,7 @@ pub mod reader;
 pub mod resolver;
 
 mod maintenance;
+pub use maintenance::page_mime;
 mod pipeline;
 mod service;
 
@@ -118,10 +119,68 @@ pub enum AddError {
     InvalidRequest(String),
     /// Unknown spawn token (404).
     UnknownSession,
+    /// Unknown artifact row for an asset add (404).
+    ArtifactNotFound,
     /// The session is archived (403).
     SessionArchived,
     /// Token bucket empty (429).
     RateLimited,
+    /// Store failure while recording assets (500).
+    Store(String),
+}
+
+/// Maximum recorded assets per artifact row (in-app browser documents).
+pub const ARTIFACT_ASSETS_CAP: usize = 1000;
+/// Largest page document or asset served by [`ArtifactsHandle::open_page_file`]
+/// (the same 50 MB `HARD_LIMIT` as in-root file serving).
+pub const PAGE_FILE_MAX_BYTES: u64 = 50 * 1024 * 1024;
+
+/// The document grant a page-file read resolves against.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PageGrant {
+    /// Document inside the scope root. `doc` is relative to the scope root
+    /// (or absolute inside it); `rel_path` is relative to the scope root,
+    /// mirroring root-relative report URLs. The grant is the document's own
+    /// folder and below, widened to the whole root when `allow_project` is true.
+    Repo { doc: PathBuf },
+    /// Artifact row outside the scope root: only the row's file and its
+    /// recorded assets are readable. `rel_path` is relative to the artifact's
+    /// parent directory (e.g. `report.html`, `assets/app.css`).
+    Artifact { artifact_id: String },
+}
+
+impl PageGrant {
+    pub fn repo(doc: impl Into<PathBuf>) -> Self {
+        Self::Repo { doc: doc.into() }
+    }
+
+    pub fn artifact(artifact_id: impl Into<String>) -> Self {
+        Self::Artifact {
+            artifact_id: artifact_id.into(),
+        }
+    }
+}
+
+/// Why a page file could not be opened (the 5 security gates).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PageReadError {
+    /// Grant, dot component, denylist, file type or hardened-open refusal.
+    Denied,
+    /// The file (or artifact row) does not exist.
+    NotFound,
+    /// Regular file larger than [`PAGE_FILE_MAX_BYTES`].
+    TooLarge { size: u64 },
+}
+
+/// A validated open descriptor for a page document or asset. Bytes are NOT
+/// read: the caller streams from `file` (the descriptor is the only way in).
+#[derive(Clone, Debug)]
+pub struct PageFile {
+    pub file: Arc<std::fs::File>,
+    pub len: u64,
+    pub mime: String,
+    /// Canonical path that passed all gates (internal only; never sent to a page).
+    pub path: PathBuf,
 }
 
 /// Visible rows of a scope plus the counters the list response carries.
