@@ -526,7 +526,7 @@ impl SessionRoutes {
                 ),
             })?;
 
-        json_session.emit_permission_outcome(choice, card.kind, &card.title);
+        json_session.emit_permission_outcome(choice, card.kind, &card.title, &card.tool_call_id);
 
         let snap = self
             .build_snapshot_for_session(&session, worktree_id.as_deref(), true)

@@ -18,12 +18,12 @@ fn fixture_dir() -> std::path::PathBuf {
 
 /// Dump `.schema` the same way the fixture generator did (tables+indexes,
 /// ordered by name) so the comparison is deterministic. Rust-only additive
-/// tables (`artifacts`, `comments`, `permission*` and their
+/// tables (`artifacts`, `comments`, `permission*`, `spawn_records` and their
 /// indexes; Node never had them) are excluded.
 fn dump_schema(conn: &Connection) -> String {
     let mut stmt = conn
         .prepare(
-            "SELECT sql FROM sqlite_master WHERE sql IS NOT NULL AND type IN ('table','index') AND name NOT LIKE '%artifact%' AND name NOT LIKE '%comment%' AND name NOT LIKE 'permission%' ORDER BY name",
+            "SELECT sql FROM sqlite_master WHERE sql IS NOT NULL AND type IN ('table','index') AND name NOT LIKE '%artifact%' AND name NOT LIKE '%comment%' AND name NOT LIKE 'permission%' AND name NOT LIKE '%spawn_records%' ORDER BY name",
         )
         .unwrap();
     let mut out = String::new();

@@ -269,6 +269,8 @@ impl SessionRoutes {
                 .map_err(|e| CreateError::Internal(e.to_string()))?;
         }
 
+        crate::session_spawns::record_spawn_for(&self.store, &record, None, false).await;
+
         let mut serialized = serialize_session(None, &vibe.id, &record);
         if permission_clamped {
             serialized.permission_clamped = Some(true);

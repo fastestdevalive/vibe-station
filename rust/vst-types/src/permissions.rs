@@ -202,6 +202,9 @@ pub struct PermissionOutcomeLine {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kind: Option<ToolKind>,
     pub title: String,
+    /// The tool call the answered approval card was for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
 }
 
 /// Request body for `PATCH /sessions/:id/permissions` and

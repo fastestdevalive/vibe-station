@@ -225,6 +225,7 @@ pub async fn run_worktree_create(opts: WorktreeCreateOptions) -> Result<(), (Str
             if data.permission_clamped == Some(true) {
                 println!("permissions: ask (kept from the calling agent)");
             }
+            // Parsed by the web UI (`web-ui/src/components/chat/spawnedAgents.ts`): keep the id on stdout.
             println!("{}", data.id);
             Ok(())
         }

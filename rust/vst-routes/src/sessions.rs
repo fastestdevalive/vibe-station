@@ -1877,6 +1877,8 @@ impl SessionRoutes {
                 .map_err(create_err)?;
         }
 
+        crate::session_spawns::record_spawn_for(&self.store, &record, None, false).await;
+
         let serialized = serialize_session(None, &project.id, &record);
         self.broadcaster.send(ServerEvent::SessionCreated {
             session_id: session_id.clone(),
@@ -2155,6 +2157,12 @@ impl SessionRoutes {
         // twice over, both by the subscriber-only routing this event never
         // qualified for, and by the missing `snapshot` every listener gates
         // on — see `spawn_event_fanout`'s and `SessionCreated`'s comments).
+        let spawn_worktree = updated_project
+            .worktrees
+            .iter()
+            .find(|w| w.id == worktree_id);
+        crate::session_spawns::record_spawn_for(&self.store, &record, spawn_worktree, false).await;
+
         let serialized = serialize_session(Some(&worktree_id), &project.id, &record);
         self.broadcaster.send(ServerEvent::SessionCreated {
             session_id: session_id.clone(),

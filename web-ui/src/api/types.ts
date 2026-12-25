@@ -764,6 +764,43 @@ export interface SessionUndoneResponse {
   session: Session;
 }
 
+/**
+ * Record of an agent that another agent spawned (`GET /sessions/:id/spawns`), kept after the child session is
+ * deleted.
+ *
+ * Who spawned it, when and where is fixed at creation (sessionId, spawnedBy, spawnedAt, createdNewWorktree,
+ * projectId, vibeId, worktreeId). The other fields follow the live session until endedAt is set.
+ */
+export interface SpawnRecord {
+  sessionId: string;
+  /** The creator; never changes on detach / re-parent. */
+  spawnedBy: string;
+  /** ISO8601. */
+  spawnedAt: string;
+  name: string | null;
+  nameSource: "auto" | "user" | "agent" | null;
+  modeIcon: string | null;
+  cli: CliId | null;
+  channel: Channel | null;
+  isMain: boolean;
+  projectId: string | null;
+  vibeId: string | null;
+  worktreeId: string | null;
+  dir: string | null;
+  worktreeName: string | null;
+  branch: string | null;
+  /** Replacement session after a reset / switch. */
+  supersededBy: string | null;
+  createdNewWorktree: boolean;
+  /** Set once the session row is gone. ISO8601. */
+  endedAt: string | null;
+}
+
+/** `GET /sessions/:id/spawns` response, `spawnedAt` ascending. */
+export interface SpawnsResponse {
+  spawns: SpawnRecord[];
+}
+
 /** `POST /sessions/:id/viewed` response. */
 export interface SessionViewedResponse {
   ok: boolean;
@@ -3814,6 +3851,8 @@ export interface PermissionOutcomeLine {
   choice: PermissionAnswerChoice;
   kind?: ToolKind;
   title: string;
+  /** The tool call the answered approval card was for. */
+  toolCallId?: string;
 }
 
 export interface SettingsPermissions {

@@ -290,6 +290,7 @@ pub async fn run_agent_create(opts: AgentCreateOptions) -> Result<(), (String, i
                 SessionOrDraft::Session(s) => (s.id, s.permission_clamped == Some(true)),
                 SessionOrDraft::GlobalDraft(g) => (g.id, false),
             };
+            // Parsed by the web UI (`web-ui/src/components/chat/spawnedAgents.ts`): keep the wording and the id.
             println!("Created session: {id}");
             if clamped {
                 println!("permissions: ask (kept from the calling agent)");
