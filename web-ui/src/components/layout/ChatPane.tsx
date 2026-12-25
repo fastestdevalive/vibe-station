@@ -9,6 +9,9 @@ import { useServerStore } from "@/hooks/useServerStore";
 import { apiErrorText } from "@/lib/apiErrorText";
 import { useIsTouch } from "@/hooks/useIsTouch";
 import { MessageList } from "@/components/chat/MessageList";
+import { useForkFlow } from "@/components/chat/revert/useForkFlow";
+import { useRevertFlow } from "@/components/chat/revert/useRevertFlow";
+import { RevertDialog } from "@/components/chat/revert/RevertDialog";
 import type { MessageNav } from "@/components/chat/messageNav";
 import { createFetchWindow, type OutlineSource } from "@/components/chat/outline/outlineSource";
 import { useTranscriptOutline } from "@/hooks/useTranscriptOutline";
@@ -265,6 +268,29 @@ export function ChatPane({ api, session, visible, focusOnMount = true, crumb }: 
     const s = meta?.turnState;
     return s === "thinking" || s === "responding" || s === "tool";
   }, [meta]);
+
+  // Fork and Revert on message rows. An archived chat takes neither.
+  const onFork = useForkFlow(api, sessionId);
+  const revertFlow = useRevertFlow(api, sessionId);
+  const { openRevert, openUndo } = revertFlow;
+  const busy = turnActive || (meta?.queueDepth ?? 0) > 0;
+  const revertMeta = meta?.revert;
+  const runningTurnId = meta?.activeTurnId;
+  const isArchived = session?.archivedAt != null;
+  const turnActions = useMemo(
+    () =>
+      isArchived
+        ? undefined
+        : {
+            busy,
+            onFork: (turnId: string, include: "before" | "through") => void onFork(turnId, include),
+            onRevert: openRevert,
+            onUndo: openUndo,
+            ...(revertMeta ? { revert: revertMeta } : {}),
+            ...(runningTurnId ? { runningTurnId } : {}),
+          },
+    [isArchived, busy, revertMeta, runningTurnId, onFork, openRevert, openUndo],
+  );
 
   const sessionPermissions = useSessionPermissions(api, sessionId ?? undefined);
   const hasPendingApproval =
@@ -861,13 +887,13 @@ export function ChatPane({ api, session, visible, focusOnMount = true, crumb }: 
               onRetry={handleRetry}
               retryBusy={retrying}
               api={api}
+              {...(turnActions ? { turnActions } : {})}
               worktreeId={contextId}
               scope={scope}
               {...(sessionId ? { sessionId } : {})}
               onAtBottomChange={setAtBottom}
               onTrimHoldChange={setTopHoldTrim}
               {...(meta?.cwd ? { cwd: meta.cwd } : {})}
-              commands={meta?.commands}
               scheduledTurnIds={meta?.scheduledTurnIds}
               onOpenPrevious={
                 predecessors.length > 0
@@ -1078,6 +1104,7 @@ export function ChatPane({ api, session, visible, focusOnMount = true, crumb }: 
           </div>
         ) : null}
       </div>
+      <RevertDialog api={api} flow={revertFlow} busy={busy} />
       {tasks.openTask && sessionId ? (
         <TaskView
           api={api}

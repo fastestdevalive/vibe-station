@@ -2,7 +2,6 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { describe, expect, it, vi } from "vitest";
 import { __resetSendForTests, armSend, hasArmedSend } from "./motion/sendRise";
 import type { NormalizedEvent } from "@/api/types";
-import { createMockApi } from "@/api/mock";
 import { MessageList, groupEvents, mergeToolRuns } from "./MessageList";
 import { useWorkspaceStore } from "@/hooks/useStore";
 import { setLinkNavigator } from "@/lib/links/linkNavigator";
@@ -2421,28 +2420,6 @@ describe("groupEvents — native Task sub-thread (Phase 6, Decision 4)", () => {
   });
 });
 
-describe("m10 — MessageList threads `commands` through to the fork editor's QueuedTurnEditor mount", () => {
-  it("the skill row renders once the fork editor for an answered turn is opened", () => {
-    const api = createMockApi();
-    render(
-      <MessageList
-        events={[userEvent("t1", "{/code-review high}and open a PR")]}
-        pending={[]}
-        api={api}
-        sessionId="s1"
-        onForkTurn={vi.fn()}
-        commands={[{ name: "code-review", description: "Review the diff", argumentHint: "[severity]" }]}
-      />,
-    );
-    fireEvent.click(screen.getByLabelText("Edit message (fork)"));
-    // Only renders if `commands` actually reached the mounted QueuedTurnEditor
-    // — nothing previously verified this crosses the MessageList -> fork
-    // QueuedTurnEditor boundary, only that QueuedTurnEditor works correctly
-    // in isolation (the plan's 5.T7 tested QueuedTurnEditor alone).
-    expect(screen.getByLabelText("Arguments for code-review")).toBeTruthy();
-  });
-});
-
 describe("groupEvents message_generated (4.T1 / 4.T2)", () => {
   it("4.T1 — notification pill (empty text) composes 'subagent <name> is now waiting for your reply'", () => {
     const items = groupEvents([
@@ -2735,46 +2712,6 @@ describe("MessageList virtual list (Phase 2)", () => {
     }
   });
 
-  it("2.T4 — a fork editor opened on a turn stays mounted (rangeExtractor pins it) after scrolling away", async () => {
-    const mountDiv = document.createElement("div");
-    document.body.appendChild(mountDiv);
-    stubScroller(mountDiv);
-    try {
-      // A forkable answered user turn as the LAST item — mounted when the list
-      // opens at the bottom (initialOffset), so its edit button is clickable.
-      const events: NormalizedEvent[] = [
-        ...bulkAssistantEvents(VIRT_SMALL - 1, 1000),
-        { id: "u-fork", sessionId: "s1", ts: "", provider: "claude", kind: "user", text: "edit me", turnId: "tfork" },
-      ];
-      const { container } = render(
-        <MessageList
-          events={events}
-          pending={[]}
-          api={createMockApi()}
-          sessionId="s1"
-          onForkTurn={vi.fn()}
-        />,
-        { container: mountDiv },
-      );
-      await act(async () => {
-        await new Promise((r) => setTimeout(r, 0));
-      });
-      fireEvent.click(screen.getByLabelText("Edit message (fork)"));
-      expect(container.querySelector(".chat-msg--forking")).toBeTruthy();
-
-      // Scroll to the very top — the fork-edited row (near the bottom) would
-      // normally unmount, but `rangeExtractor` pins the fork-editing index so it
-      // stays mounted with its draft.
-      mountDiv.scrollTop = 0;
-      fireEvent.scroll(mountDiv);
-      await act(async () => {
-        await new Promise((r) => setTimeout(r, 0));
-      });
-      expect(container.querySelector(".chat-msg--forking")).toBeTruthy();
-    } finally {
-      document.body.removeChild(mountDiv);
-    }
-  });
 });
 
 
@@ -3016,7 +2953,6 @@ describe("MessageList links", () => {
         api={mockApi as unknown as ApiInstance}
         worktreeId="B"
         sessionId="s1"
-        onForkTurn={vi.fn()}
       />,
     );
     fireEvent.click(container.querySelector("a.md-path-link")!);

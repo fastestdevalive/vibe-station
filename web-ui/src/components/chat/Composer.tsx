@@ -12,6 +12,14 @@ import { toWire } from "@/lib/mentions";
 import { ContextMeter } from "./ContextMeter";
 import { ComposerHint, ComposerShell, type HintItem } from "./ComposerShell";
 import { ModelSwitch, type ModeMenuData, type ModelAction } from "./ModelSwitch";
+import {
+  COMPOSER_READ_EVENT,
+  COMPOSER_REPLACE_EVENT,
+  takeComposerContent,
+  type ComposerContent,
+  type ComposerReadDetail,
+  type ComposerReplaceDetail,
+} from "./composerHandoff";
 import { SendStopControls } from "./SendStopControls";
 import { sendStopState } from "./sendStopModel";
 import { PermissionChip } from "@/components/permissions/PermissionChip";
@@ -176,7 +184,7 @@ export function Composer({
   const [argFocused, setArgFocused] = useState(false);
   const softKeyboardVisible = useSoftKeyboardVisible();
 
-  const { drafts, readyAttachments, error, uploadFiles, removeDraft, reset } = useAttachmentDrafts(
+  const { drafts, readyAttachments, error, uploadFiles, removeDraft, setDrafts, reset } = useAttachmentDrafts(
     api,
     sessionId,
     initialAttachments,
@@ -213,6 +221,41 @@ export function Composer({
     };
     window.addEventListener(COMPOSER_DRAFT_EXTERNAL_EVENT, onExternal);
     return () => window.removeEventListener(COMPOSER_DRAFT_EXTERNAL_EVENT, onExternal);
+  }, [sessionId]);
+
+  // `replaceComposer` swaps the whole content (Fork, Revert, Undo): claim its event, or take what
+  // was left for this session before it mounted.
+  useEffect(() => {
+    const apply = (content: ComposerContent) => {
+      internalEditorRef.current?.setText(content.text);
+      setText(content.text);
+      setHasContent(content.text.trim().length > 0);
+      setDrafts(content.attachments);
+    };
+    const onReplace = (e: Event) => {
+      const d = (e as CustomEvent<ComposerReplaceDetail>).detail;
+      if (e.defaultPrevented || d.sessionId !== sessionId || !internalEditorRef.current) return;
+      e.preventDefault();
+      apply(d.content);
+    };
+    const left = takeComposerContent(sessionId);
+    if (left) apply(left);
+    window.addEventListener(COMPOSER_REPLACE_EVENT, onReplace);
+    return () => window.removeEventListener(COMPOSER_REPLACE_EVENT, onReplace);
+  }, [sessionId, setDrafts]);
+
+  // `readComposer` asks what is in here now (Revert keeps the draft it replaces, Undo checks it).
+  const readyRef = useRef(readyAttachments);
+  readyRef.current = readyAttachments;
+  useEffect(() => {
+    const onRead = (e: Event) => {
+      const d = (e as CustomEvent<ComposerReadDetail>).detail;
+      const editor = internalEditorRef.current;
+      if (d.content || d.sessionId !== sessionId || !editor) return;
+      d.content = { text: editor.getText(), attachments: readyRef.current };
+    };
+    window.addEventListener(COMPOSER_READ_EVENT, onRead);
+    return () => window.removeEventListener(COMPOSER_READ_EVENT, onRead);
   }, [sessionId]);
 
   const sessionPermissions = useSessionPermissions(api, sessionId);

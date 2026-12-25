@@ -45,6 +45,9 @@ interface TextMessageProps {
   /** Session and turn of a sent bubble (`Restore to comments` needs both); assistant text uses the session for file links. */
   sessionId?: string;
   turnId?: string;
+  /** User: the message's `logSeq`, and whether it was steered into a running turn (both decide its row icons). */
+  seq?: number;
+  steered?: boolean;
   /** Assistant only: this message is the live tail of an active turn, so its text is revealed at a steady pace (M11). */
   live?: boolean;
   /** Assistant only: working directory that relative file links resolve against first. */
@@ -56,7 +59,7 @@ interface TextMessageProps {
  * plain-text bubble; assistant messages render GFM markdown (streaming-tolerant,
  * raw-HTML off — Decision 9).
  */
-export const TextMessage = memo(function TextMessage({ role, text, attachments, pending, api, worktreeId, scope, scheduled, rowKey, findKeyPrefix, ts, queued, noActions, review, comments, reviewParsed, sessionId, turnId, live = false, cwd }: TextMessageProps) {
+export const TextMessage = memo(function TextMessage({ role, text, attachments, pending, api, worktreeId, scope, scheduled, rowKey, findKeyPrefix, ts, queued, noActions, review, comments, reviewParsed, sessionId, turnId, seq, steered, live = false, cwd }: TextMessageProps) {
   const isUser = role === "user";
   const streaming = live && !isUser;
   const { text: shownText, fresh } = useStreamRevealFresh(text, streaming, rowKey != null ? `a:${rowKey}` : undefined);
@@ -135,7 +138,7 @@ export const TextMessage = memo(function TextMessage({ role, text, attachments, 
         ) : null}
       </div>
       {isUser && !noActions ? (
-        <MessageActions variant="user" text={copyBody} {...(pending || queued ? {} : { ts })} queued={!!queued} />
+        <MessageActions variant="user" text={copyBody} {...(pending || queued ? {} : { ts })} queued={!!queued} {...(turnId && !pending ? { turnId, seq, steered } : {})} />
       ) : null}
     </div>
   );
