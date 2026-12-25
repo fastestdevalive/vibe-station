@@ -51,11 +51,11 @@ export const TOOL_TABS: ToolTab[] = ["files", "browser", "devices", "artifacts",
 
 /**
  * The tab a panel actually renders: legacy/removed tabs fold into Files (Decision 9: Search is a Files
- * mode, Artifacts is a Files list mode, Devices has no active rail button). Browser is a real tab and
- * renders itself. The ONE place this rule lives.
+ * mode, Artifacts is a Files list mode). Browser and Devices are real tabs and render themselves. The ONE
+ * place this rule lives.
  */
 export function effectiveToolTab(tab: ToolTab): ToolTab {
-  return tab === "search" || tab === "devices" || tab === "artifacts" ? "files" : tab;
+  return tab === "search" || tab === "artifacts" ? "files" : tab;
 }
 
 /**

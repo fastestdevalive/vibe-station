@@ -10,7 +10,7 @@ describe("effectiveToolTab", () => {
     ["browser", "browser"],
     ["vcs", "vcs"],
     ["search", "files"],
-    ["devices", "files"],
+    ["devices", "devices"],
     ["artifacts", "files"],
   ])("%s renders as %s", (tab, want) => {
     expect(effectiveToolTab(tab)).toBe(want);
@@ -42,7 +42,7 @@ describe("handleToolsEsc resolves the layout of the PANEL's own context", () => 
     expect(useWorkspaceStore.getState().fileTreeVisible).toBe(true);
   });
 
-  it.each<ToolTab>(["search", "devices", "artifacts"])("a legacy %s tab in the panel's own layout counts as Files", (tab) => {
+  it.each<ToolTab>(["search", "artifacts"])("a legacy %s tab in the panel's own layout counts as Files", (tab) => {
     useWorkspaceStore.setState({
       layoutByWorktree: { "wt-B": { ...DEFAULT_WORKTREE_LAYOUT, toolPanelTab: tab } },
     });

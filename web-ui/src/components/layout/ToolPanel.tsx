@@ -57,7 +57,7 @@ interface ToolPanelProps {
  * - The Files list panel is an overlay docked on the right of the preview.
  * - Pane controls (layout toggle, fullscreen / tile Close) are portaled into this panel's
  *   registered actions host (top row of the active surface), not an absolute overlay.
- * - Devices tool is disabled in the rail (R7).
+ * - Devices lists the machine's devices (no checkout needed).
  * - Isolation and stacking context scoped (R14).
  * - Preserves state across fullscreen and implements two-step Esc handling (R16).
  */
@@ -88,10 +88,8 @@ export function ToolPanel({
   );
   const setMasterDetailVertical = useWorkspaceStore((s) => s.setMasterDetailVertical);
   // Decision 9 migration: persisted `toolPanelTab === "search"` seeds Files rail into search mode.
-  // Persisted "devices"/"artifacts" (from before they were disabled, or via direct state
-  // manipulation) are folded into "files" too — Artifacts is now a Files list MODE (not a tab)
-  // and Devices has no active rail button, so leaving the tab on one of them would render a
-  // tool with no rail highlight.
+  // A persisted "artifacts" tab is folded into "files" too — Artifacts is a Files list MODE (not a
+  // tab), so leaving the tab on it would render a tool with no rail highlight.
   // With splits a page is a tab, so the pane has no Browser: a persisted "browser" falls back to files.
   const tool = effectiveToolTab(toolPanelTab);
   const effectiveTab = toolsBase != null && !isMobile && tool === "browser" ? "files" : tool;
@@ -271,7 +269,8 @@ export function ToolPanel({
       ) : null}
     </>
   );
-  const hasBar = worktreeId == null || (effectiveTab !== "files" && effectiveTab !== "vcs" && effectiveTab !== "browser");
+  const devices = effectiveTab === "devices" && !vibeOnly;
+  const hasBar = !devices && (worktreeId == null || (effectiveTab !== "files" && effectiveTab !== "vcs" && effectiveTab !== "browser"));
 
   return (
     <ToolsInsetProvider value={insetContextValue}>
@@ -316,11 +315,13 @@ export function ToolPanel({
             position: "relative",
           }}
         >
+          {/* Not a branch of the chain below: an opened Browser stays mounted while Devices shows. */}
+          {devices ? <DevicesPanel api={api} contextId={filesWt} listOnly={listOnly} /> : null}
           {vibeOnly ? (
             // Artifacts are stored per project / worktree: a Vibe's folder has none to list yet.
             <div className="empty-state">No artifacts yet</div>
           ) : worktreeId == null ? (
-            <div className="empty-state">Select a worktree to use tools</div>
+            devices ? null : <div className="empty-state">Select a worktree to use tools</div>
           ) : (
             <>
               {effectiveTab === "files" ? (
@@ -341,7 +342,6 @@ export function ToolPanel({
                   visible={effectiveTab === "browser"}
                 />
               ) : null}
-              {effectiveTab === "devices" ? <DevicesPanel api={api} worktreeId={worktreeId} scope={scope} /> : null}
               {effectiveTab === "vcs" ? (
                 <VcsPanel
                   api={api}

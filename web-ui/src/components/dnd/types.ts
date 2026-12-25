@@ -12,6 +12,7 @@ export type DragSource = { list?: string } & (
   | { kind: "folder"; baseKind: FolderBaseKind; baseId: string; dir: string }
   | { kind: "project"; projectId: string }
   | { kind: "tab"; base: BaseRef; groupId: string; tab: TabDescriptor }
+  | { kind: "device"; deviceId: string }
   | { kind: "space-member"; spaceId: string; memberId: string }
   | { kind: "rail-tile"; tile: "project" | "space"; id: string }
 );

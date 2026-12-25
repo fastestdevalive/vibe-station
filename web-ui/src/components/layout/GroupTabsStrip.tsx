@@ -34,8 +34,10 @@ import { useEventTargets, usePortalRoot, useViewportWidth } from "@/context/Demo
 import { useMenuFocus } from "@/hooks/useMenuFocus";
 import { useServerStore } from "@/hooks/useServerStore";
 import { useWorkspaceStore } from "@/hooks/useStore";
-import { isBrowserTab, isSessionTab, isVibeDraftTab, type BaseRef, type TabDescriptor } from "@/lib/baseLayout";
+import { DeviceTabIcon } from "@/components/devices/DeviceIcon";
+import { isBrowserTab, isDeviceTab, isSessionTab, isVibeDraftTab, type BaseRef, type TabDescriptor } from "@/lib/baseLayout";
 import { browserTitle, currentUrl } from "@/lib/browserNav";
+import { deviceTabName, useDevices, useDevicesStore } from "@/store/devicesStore";
 import { draftLabel, sessionLabel } from "@/lib/sessionLabel";
 import { useSessionStatus } from "@/lib/statusBadge";
 import { isNeedsApproval } from "@/lib/worktreeStatus";
@@ -55,6 +57,7 @@ export interface MenuState {
   y: number;
   label: string;
   items: MenuItem[];
+  className?: string;
 }
 
 /** A small menu at a point: closes on Escape, an outside click or a pick. */
@@ -81,7 +84,7 @@ export function PointMenu({ menu, onClose }: { menu: MenuState; onClose: () => v
     <div
       ref={ref}
       onKeyDown={onKeyDown}
-      className="menu-pop base-menu"
+      className={`menu-pop base-menu${menu.className ? ` ${menu.className}` : ""}`}
       role="menu"
       aria-label={menu.label}
       style={{ position: "fixed", top: menu.y + 4, left: Math.max(8, Math.min(menu.x, width - 240)) }}
@@ -143,6 +146,7 @@ export function tabName(
     // This window's history, else the saved address.
     return browserTitle(currentUrl(useWorkspaceStore.getState().browserByContext[tab.id]) ?? tab.url);
   }
+  if (isDeviceTab(tab)) return deviceTabName(tab.deviceIds, useDevicesStore.getState().list);
   if (isVibeDraftTab(tab)) {
     const text = api ? readDraftText(api, vibeDraftScope(tab.vibeId, tab.draftId)) : "";
     return text.trim() ? draftLabel(text) : "New chat";
@@ -165,6 +169,7 @@ function SessionIcon({ session, active }: { session: Session; active: boolean })
 
 function TabIcon({ tab, session, active }: { tab: TabDescriptor; session: Session | undefined; active: boolean }) {
   if (tab.kind === "agent" && session) return <SessionIcon session={session} active={active} />;
+  if (isDeviceTab(tab)) return <DeviceTabIcon deviceIds={tab.deviceIds} active={active} />;
   const Icon =
     tab.kind === "dashboard"
       ? Home
@@ -320,6 +325,8 @@ export function GroupTabsStrip(props: GroupTabsStripProps) {
       if (isArtifactTab(tab) && tab.checkout.kind !== "vibe") ensureArtifactScope(api, tab.checkout.kind, tab.checkout.id);
     }
   }, [api, tabs]);
+  // Device tabs are named by the device: load the list only when the strip has one, and redraw when it changes.
+  useDevices(api, tabs.some((e) => isDeviceTab(e.tab)) || hidden.some(isDeviceTab));
   const scrollRef = useRef<HTMLDivElement>(null);
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [rename, setRename] = useState<{ id: string; value: string } | null>(null);

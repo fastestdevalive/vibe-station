@@ -140,6 +140,7 @@ import { createCommentsClient, parseReviewJson } from "./commentsClient";
 import { createMediaClient } from "./mediaClient";
 import { createDraftTextClient } from "./draftTextClient";
 import { createDashboardLayoutClient } from "./dashboardLayoutClient";
+import { createDevicesClient } from "./devicesClient";
 
 export function baseUrl() {
   const raw = import.meta.env.VITE_DAEMON_URL ?? "";
@@ -158,16 +159,16 @@ export function tauriToken(): string {
   return typeof t === "string" ? t : "";
 }
 
-function wsUrl() {
+function wsUrl(path = "/ws") {
   const base = baseUrl();
   let url: string;
   // Relative base (e.g. "/api") — connect to /ws on the same origin (Vite proxies it).
   if (base.startsWith("/")) {
-    url = `${window.location.origin.replace(/^http/, "ws")}/ws`;
+    url = `${window.location.origin.replace(/^http/, "ws")}${path}`;
   } else {
     const u = new URL(base);
     u.protocol = u.protocol === "https:" ? "wss:" : "ws:";
-    u.pathname = "/ws";
+    u.pathname = path;
     u.search = "";
     url = u.toString();
   }
@@ -698,6 +699,16 @@ export function createClientApi() {
     ...createTranscriptOutlineClient({ baseUrl, apiFetch }),
     ...createDraftTextClient({ baseUrl, apiFetch }),
     ...createDashboardLayoutClient({ baseUrl, apiFetch }),
+    ...createDevicesClient({
+      baseUrl,
+      apiFetch,
+      deviceWsUrl: (id) => {
+        const u = new URL(wsUrl("/ws/device"));
+        u.searchParams.set("id", id);
+        return u.toString();
+      },
+      onAuthExpired: () => emit({ type: "auth:expired" } as unknown as WSEvent),
+    }),
 
     async health(): Promise<HealthResponse> {
       const root = baseUrl();
