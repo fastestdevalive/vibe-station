@@ -19,6 +19,16 @@
 
 ---
 
+## Replacing composer content — one way
+
+**Files:** `web-ui/src/components/chat/composerHandoff.ts` · `web-ui/src/components/chat/Composer.tsx`
+
+- Use `replaceComposer(api, sessionId, { text, attachments })` to swap what a session's composer holds (Fork, Revert, Undo). `text` is draft form (`fromWire` first). Do not set the draft text or the editor yourself.
+- A mounted composer takes it at once. Otherwise the draft text is saved and the attachments wait in memory until it mounts; a reload keeps only the text.
+- Read the current content with `readComposer`. To append to a draft, this is not the path.
+
+---
+
 ## @-mentions — draft-form vs wire-form
 
 **Files:** `web-ui/src/lib/mentions.ts` · `web-ui/src/components/mentions/` · `web-ui/src/lexical/`

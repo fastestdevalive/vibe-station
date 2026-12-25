@@ -607,34 +607,6 @@
 .chat-user-turn .chat-msg {
   flex: 0 1 auto;
 }
-.chat-user-turn__edit {
-  /* `order` puts the button before the bubble on the visual line even though it
-     comes after it in the DOM (where it belongs for reading and tab order).
-     Laid out in DOM order it was the rightmost flex item, so its 20px box plus
-     the row `gap` reserved 24px of permanent right margin that no other message
-     has — user bubbles sat 40px from the content edge while assistant messages
-     sat flush at the list padding. On the left it eats slack the bubble is not
-     using, and the bubble lands flush like everything else. */
-  order: -1;
-  flex: 0 0 auto;
-  align-self: center;
-  border: none;
-  background: transparent;
-  color: var(--color-text-muted, currentColor);
-  cursor: pointer;
-  opacity: 0;
-  padding: var(--space-1);
-  border-radius: var(--radius-sm);
-  font-size: var(--font-size-base);
-  transition: opacity 0.12s ease;
-}
-.chat-user-turn:hover .chat-user-turn__edit,
-.chat-user-turn__edit:focus-visible {
-  opacity: 0.7;
-}
-.chat-user-turn__edit:hover {
-  opacity: 1;
-}
 /* A cancelled queued turn: kept in history, dimmed, with a "not sent" caption. */
 .chat-user-turn--cancelled {
   flex-direction: column;
@@ -689,7 +661,8 @@
 .chat-actions--user {
   justify-content: flex-end;
 }
-.chat-actions__copy {
+.chat-actions__copy,
+.chat-actions__btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -704,9 +677,17 @@
   cursor: pointer;
 }
 .chat-actions__copy:hover,
-.chat-actions__copy:focus-visible {
+.chat-actions__copy:focus-visible,
+.chat-actions__btn:hover,
+.chat-actions__btn:focus-visible {
   background: var(--bg-hover);
   color: var(--fg-primary);
+}
+.chat-actions__btn[aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: default;
+  background: none;
+  color: inherit;
 }
 /* Web: the user row fades in on hover/focus; the agent row is always visible. */
 @media (hover: hover) and (min-width: 641px) {
@@ -725,7 +706,8 @@
   .chat-actions {
     min-height: 36px;
   }
-  .chat-actions__copy {
+  .chat-actions__copy,
+  .chat-actions__btn {
     width: max(36px, calc(1.15em + 14px));
     height: max(36px, calc(1.15em + 14px));
   }
@@ -737,13 +719,6 @@
 .chat-msg--user > .chat-bubble {
   min-width: 0;
 }
-.chat-msg--forking {
-  width: 100%;
-}
-.chat-msg--forking .chat-queued-editor {
-  width: 100%;
-}
-
 .chat-bubble {
   border-radius: var(--radius-lg);
   padding: var(--space-2) var(--space-3);

@@ -2,6 +2,7 @@ import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, 
 import { Check, Copy } from "lucide-react";
 import { copyText } from "@/lib/copyText";
 import { formatChatTime, formatWorkedDuration } from "@/lib/chatTime";
+import { TurnActions } from "./revert/TurnActions";
 
 /** `say()` shows the shared "Copied" for 1.5s. Null outside a `CopyAnnouncer` (a row then keeps its own live region). */
 const CopyAnnounceContext = createContext<{ say: (text?: string) => symbol; clear: (token: symbol) => void } | null>(null);
@@ -51,10 +52,16 @@ interface MessageActionsProps {
   queued?: boolean;
   /** `text` is only the loaded part of the reply: the button and the announcement say so. */
   partial?: boolean;
+  /** The row's turn: gives it the Fork and Revert icons. */
+  turnId?: string;
+  /** User rows: the message's `logSeq`. */
+  seq?: number;
+  /** User rows: steered into a running turn. */
+  steered?: boolean;
 }
 
-/** Copy button + time (+ "Worked for") under a user bubble or at the end of an agent turn. */
-export const MessageActions = memo(function MessageActions({ variant, text, ts, durationMs, queued, partial }: MessageActionsProps) {
+/** Time (+ "Worked for"), Copy, Fork and Revert under a user bubble or at the end of an agent turn. */
+export const MessageActions = memo(function MessageActions({ variant, text, ts, durationMs, queued, partial, turnId, seq, steered }: MessageActionsProps) {
   const announce = useContext(CopyAnnounceContext);
   const [copied, setCopied] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -87,8 +94,15 @@ export const MessageActions = memo(function MessageActions({ variant, text, ts, 
     .join(" · ");
   const noun = variant === "user" ? "message" : "reply";
   const copyLabel = partial ? "Copy loaded part" : `Copy ${noun}`;
+  const meta = metaText ? (
+    <span className="chat-actions__meta" {...(time && !queued ? { title: time.full } : {})}>
+      {metaText}
+    </span>
+  ) : null;
+  // User rows read time, copy, fork, revert (Revert at the right edge); agent rows copy, fork, time.
   return (
     <div className={`chat-actions chat-actions--${variant}`}>
+      {variant === "user" ? meta : null}
       {text ? (
         <button
           type="button"
@@ -101,11 +115,8 @@ export const MessageActions = memo(function MessageActions({ variant, text, ts, 
         </button>
       ) : null}
       {announce ? null : <span className="chat-actions__sr" role="status" aria-live="polite">{copied ? (partial ? "Copy loaded part" : "Copied") : ""}</span>}
-      {metaText ? (
-        <span className="chat-actions__meta" {...(time && !queued ? { title: time.full } : {})}>
-          {metaText}
-        </span>
-      ) : null}
+      {turnId ? <TurnActions kind={variant} turnId={turnId} seq={seq} queued={queued} steered={steered} /> : null}
+      {variant === "agent" ? meta : null}
     </div>
   );
 });

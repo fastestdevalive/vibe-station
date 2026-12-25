@@ -9,6 +9,7 @@ import { engineFor } from "@/components/draftsync/engine";
 import { appendComposerDraft } from "@/hooks/useComposerDraft";
 import { __resetEnterIsSendNowForTests } from "@/hooks/useEnterIsSendNow";
 import { Composer } from "./Composer";
+import { replaceComposer } from "./composerHandoff";
 import type { SkillEditorHandle } from "./SkillEditor";
 
 /**
@@ -782,5 +783,26 @@ describe("Composer mentions (2.T7)", () => {
       fireEvent.click(sendBtn);
     });
     expect(onSend).toHaveBeenCalledWith(token, []);
+  });
+});
+
+describe("replaceComposer", () => {
+  const content = { text: "take this instead", attachments: [{ id: "a1", name: "shot.png", path: "/u/a1", size: 1, mime: "image/png" }] };
+  const box = () => document.querySelector("[contenteditable]")!.textContent;
+
+  it("replaces text and attachments of a mounted composer", async () => {
+    const api = createMockApi();
+    render(<Composer api={api} sessionId="rep-1" onSend={vi.fn()} initialText="old words" />);
+    act(() => replaceComposer(api, "rep-1", content));
+    await waitFor(() => expect(box()).toBe("take this instead"));
+    expect(screen.getByText("shot.png")).toBeTruthy();
+  });
+
+  it("hands them to a composer that mounts later", async () => {
+    const api = createMockApi();
+    replaceComposer(api, "rep-2", content);
+    render(<Composer api={api} sessionId="rep-2" onSend={vi.fn()} />);
+    await waitFor(() => expect(box()).toBe("take this instead"));
+    expect(screen.getByText("shot.png")).toBeTruthy();
   });
 });

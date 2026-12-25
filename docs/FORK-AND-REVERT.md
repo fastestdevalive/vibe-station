@@ -75,6 +75,25 @@ Undo is the mirror, with state `undoing`.
 | Transcript (`approximate`) | no native fork, the cut point is not found, or (Fork only) the source's saved chat no longer loads | a Markdown export named at the end of the next message |
 | Fresh (`exact`) | before the first turn | nothing |
 
+## Web UI
+
+All in `web-ui/src/components/chat/revert/` unless a path is given.
+
+| Part | Code |
+| --- | --- |
+| Row icons, and why one is dimmed | `TurnActions.tsx`, `turnActionsModel.ts` |
+| Fork: create, fill its composer, open it | `useForkFlow.ts` |
+| Revert and Undo dialog | `useRevertFlow.ts`, `RevertDialog.tsx`, `RevertFileList.tsx` |
+| Ticks, row words, "composer unchanged" | `revertModel.ts` |
+| Divider with "Undo revert" | `RevertCard.tsx` |
+| Composer read and replace | `web-ui/src/components/chat/composerHandoff.ts` ([rule](agent-guide/composing-messages.md#replacing-composer-content--one-way)) |
+| Drop cached rows on `session:history_changed` | `web-ui/src/hooks/evictOnHistoryChange.ts` |
+
+- Running, queued, cancelled and steered rows have no icons. Agent replies have Fork only.
+- Busy chats dim the icons. A dimmed icon says why (tooltip; toast on touch).
+- No `meta.revert` means no checkpoints: no Revert icon.
+- A `plan_changed` reply refreshes the list; rows with an unchanged verdict keep their tick.
+
 ## Limits
 
 - Not covered: Terminal mode, `pi`, `HEAD`, the index, commits, ignored files, submodule contents, files outside the folder.

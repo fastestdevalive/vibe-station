@@ -1,15 +1,15 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import { useVirtualizer, defaultRangeExtractor, type Virtualizer } from "@tanstack/react-virtual";
 import type { ApiInstance } from "@/api";
-import type { Command, FileScope, NormalizedEvent, ReviewRecord } from "@/api/types";
+import type { FileScope, NormalizedEvent, ReviewRecord } from "@/api/types";
 import { PermissionOutcomeLine } from "@/components/permissions/PermissionOutcomeLine";
 import type { PendingTurn } from "@/hooks/useChat";
 import type { RenderItem } from "./renderItem";
 import { TurnReplies } from "@/components/comments/chat/TurnReplies";
 import { TextMessage } from "./TextMessage";
 import { CopyAnnouncer, MessageActions } from "./MessageActions";
+import { TurnActionsContext, type TurnActionsContextValue } from "./revert/TurnActions";
 import { createTurnSummaryCache, turnEndsByItemKey, type TurnSummary } from "@/lib/chatTurnSummary";
-import { QueuedTurnEditor } from "./QueuedTurnEditor";
 import { ThinkingBlock } from "./ThinkingBlock";
 import { ToolRunSummary } from "./ToolRunSummary";
 import { ErrorCard } from "./ErrorCard";
@@ -19,6 +19,7 @@ import { LinkContextProvider } from "@/components/links/LinkContextReact";
 import type { LinkContext } from "@/lib/links/types";
 import { blocksToPlaceholder, isTaskName } from "./toolFormat";
 import { SessionBreakCard } from "./SessionBreakCard";
+import { RevertCard } from "./revert/RevertCard";
 import { fromWire } from "@/lib/mentions";
 import { looksLikeReviewText, parseReviewText } from "@/components/comments/legacy/parseReviewText";
 import { itemAnchorKey, type MessageNav } from "./messageNav";
@@ -193,6 +194,7 @@ export function groupEvents(events: NormalizedEvent[], seqIndex?: Map<number, st
               existing.attachments = ev.attachments;
               existing.id = ev.id;
               existing.cancelled = ev.cancelled;
+              existing.steeredInto = ev.steeredInto;
               existing.ts = ev.ts;
             }
             break;
@@ -211,6 +213,7 @@ export function groupEvents(events: NormalizedEvent[], seqIndex?: Map<number, st
           ...(ev.turnId ? { turnId: ev.turnId } : {}),
           ...(ev.logSeq != null ? { seq: ev.logSeq } : {}),
           ...(ev.cancelled ? { cancelled: true } : {}),
+          ...(ev.steeredInto ? { steeredInto: ev.steeredInto } : {}),
         });
         if (ev.turnId) userIndexByTurnId.set(ev.turnId, items.length - 1);
         break;
@@ -426,6 +429,12 @@ export function groupEvents(events: NormalizedEvent[], seqIndex?: Map<number, st
         });
         break;
       }
+      case "revert": {
+        if (!ev.revertCard) break;
+        closeOpenThinking(ev.turnId, ev.ts);
+        items.push({ type: "revert", id: ev.id, card: ev.revertCard, ts: ev.ts });
+        break;
+      }
       case "session_break": {
         // A hard era boundary: the carried rows before it and the new
         // conversation after it never merge, so close any open group.
@@ -609,16 +618,15 @@ interface MessageListProps {
   onRetry?: () => void;
   /** A retry is in progress: the Retry button is disabled. */
   retryBusy?: boolean;
-  /** API + session for the inline fork editor (edit an answered message). */
+  /** API + session for links, images and comment threads in rows. */
   api?: ApiInstance;
   sessionId?: string;
   /** Repo-image resolution context — forwarded to markdown in messages so
    *  relative, root-relative and (registered / in-root) absolute image paths resolve through the daemon's read gate (`components/chat/images`). */
   worktreeId?: string | null;
   scope?: FileScope;
-  /** Edit an already-answered user turn → fork (R3.1). When provided, answered
-   *  user bubbles show an Edit affordance; only enabled while the session is idle. */
-  onForkTurn?: (turnId: string, message: string, attachmentIds: string[]) => Promise<void> | void;
+  /** Fork and Revert on message rows; absent = no icons. */
+  turnActions?: TurnActionsContextValue;
   /** Notified whenever the tracked near-bottom state changes (the same signal
    *  that drives the jump-to-bottom button). `ChatPane` mirrors it so the
    *  footer `StatusBar` can show busy dots exactly when the in-feed
@@ -628,9 +636,6 @@ interface MessageListProps {
   onTrimHoldChange?: (hold: boolean) => void;
   /** Absolute working directory — tool-call paths are shown relative to it. */
   cwd?: string;
-  /** Session's slash-command/skill catalog, threaded into the fork editor's
-   *  `QueuedTurnEditor` mount. */
-  commands?: Command[];
   /** turnIds that came from scheduled sends — those user bubbles get a clock badge. */
   scheduledTurnIds?: string[];
   /** Opens the Previous sessions dialog (break-card "Previous sessions" link). */
@@ -682,11 +687,10 @@ export function MessageList({
   sessionId,
   worktreeId,
   scope,
-  onForkTurn,
+  turnActions,
   onAtBottomChange,
   onTrimHoldChange,
   cwd,
-  commands,
   scheduledTurnIds,
   onOpenPrevious,
   overlayHost,
@@ -708,12 +712,6 @@ export function MessageList({
     () => (scheduledTurnIds ? new Set(scheduledTurnIds) : null),
     [scheduledTurnIds],
   );
-  // Which answered user turn (if any) this tab is editing → fork. Local to the
-  // list; a fork closes the editor and the daemon truncates + re-runs (R3.1).
-  const [forkEditingTurnId, setForkEditingTurnId] = useState<string | null>(null);
-  // Forking is only offered when the session is idle (no turn in flight) — an
-  // "answered" message (J6). Attachments/composer reuse the queued-turn editor.
-  const canFork = !!onForkTurn && !!api && !!sessionId && !turnActive;
   const seqIndex = useMemo(() => new Map<number, string>(), []);
   const grouped = useMemo(() => {
     seqIndex.clear();
@@ -1269,13 +1267,9 @@ export function MessageList({
   const itemsRef = useRef(items);
   itemsRef.current = items;
 
-  // The fork-edited item and the item containing the DOM focus are pinned into
-  // the rendered range via `rangeExtractor`, so their state (a draft, keyboard
-  // focus) survives scrolling away (Decision 5).
-  const forkIndex = useMemo(() => {
-    if (!forkEditingTurnId) return -1;
-    return items.findIndex((it) => it.type === "user" && it.turnId === forkEditingTurnId);
-  }, [items, forkEditingTurnId]);
+  // The item containing the DOM focus is pinned into the rendered range via
+  // `rangeExtractor`, so its state (a draft, keyboard focus) survives scrolling
+  // away (Decision 5).
   // Track which row holds DOM focus so the rangeExtractor keeps it mounted
   // even when it scrolls out of the window (virtualizing it away would drop
   // focus). Driven by focusin/focusout, not by `items` changes.
@@ -1321,7 +1315,6 @@ export function MessageList({
     rangeExtractor: (range) => {
       const idxs = defaultRangeExtractor(range);
       const set = new Set(idxs);
-      if (forkIndex >= 0) set.add(forkIndex);
       if (focusedIndex >= 0) set.add(focusedIndex);
       return Array.from(set).sort((a, b) => a - b);
     },
@@ -1856,7 +1849,7 @@ export function MessageList({
         {renderItem(item, i)}
         {replies}
         {end ? (
-          <MessageActions variant="agent" text={end.copyText} ts={end.endTs} {...(end.durationMs != null ? { durationMs: end.durationMs } : {})} {...(end.partial ? { partial: true } : {})} />
+          <MessageActions variant="agent" turnId={end.turnId} text={end.copyText} ts={end.endTs} {...(end.durationMs != null ? { durationMs: end.durationMs } : {})} {...(end.partial ? { partial: true } : {})} />
         ) : null}
       </>
     );
@@ -1865,7 +1858,7 @@ export function MessageList({
     switch (item.type) {
       case "user": {
         // A cancelled queued turn stays in history but was never processed —
-        // render it muted with a marker, and never fork-editable.
+        // render it muted with a marker.
         if (item.cancelled) {
           return (
             <div className="chat-user-turn chat-user-turn--cancelled" data-role="user">
@@ -1876,43 +1869,8 @@ export function MessageList({
             </div>
           );
         }
-        const forkable = canFork && !!item.turnId;
         const isScheduled = !!item.turnId && !!scheduledTurnIdSet?.has(item.turnId);
-        if (forkable && forkEditingTurnId === item.turnId) {
-          return (
-            <div className="chat-msg chat-msg--user chat-msg--forking" data-role="user">
-              <QueuedTurnEditor
-                api={api!}
-                sessionId={sessionId!}
-                turnId={item.turnId}
-                initialText={item.text}
-                initialAttachments={item.attachments ?? []}
-                commands={commands}
-                onSave={async (message, attachments) => {
-                  setForkEditingTurnId(null);
-                  await onForkTurn!(item.turnId!, message, attachments.map((a) => a.id));
-                }}
-                onDiscard={() => setForkEditingTurnId(null)}
-              />
-            </div>
-          );
-        } else if (forkable) {
-          return (
-            <div className="chat-user-turn">
-              <TextMessage role="user" text={item.text} attachments={item.attachments} ts={item.ts} api={api} worktreeId={worktreeId} scope={scope} scheduled={isScheduled} {...reviewProps(item)} />
-              <button
-                type="button"
-                className="chat-user-turn__edit"
-                aria-label="Edit message (fork)"
-                title="Edit this message and re-run from here (fork)"
-                onClick={() => setForkEditingTurnId(item.turnId!)}
-              >
-                ✎
-              </button>
-            </div>
-          );
-        }
-        return <TextMessage role="user" text={item.text} attachments={item.attachments} ts={item.ts} api={api} worktreeId={worktreeId} scope={scope} scheduled={isScheduled} findKeyPrefix={itemAnchorKey(item)} {...reviewProps(item)} />;
+        return <TextMessage role="user" text={item.text} attachments={item.attachments} ts={item.ts} api={api} worktreeId={worktreeId} scope={scope} scheduled={isScheduled} findKeyPrefix={itemAnchorKey(item)} turnId={item.turnId} seq={item.seq} steered={!!item.steeredInto} {...reviewProps(item)} />;
       }
       case "assistant":
         // M11: the live tail of an active turn reveals its text at a steady pace (useStreamReveal).
@@ -1967,6 +1925,8 @@ export function MessageList({
             {item.text}
           </div>
         );
+      case "revert":
+        return <RevertCard card={item.card} />;
       case "session_break":
         return (
           <SessionBreakCard
@@ -1988,6 +1948,13 @@ export function MessageList({
     }
   };
 
+  // The running turn's rows have no icons; the daemon's answer wins over the last row's turn (a steer adds its own).
+  const turnActionsValue = useMemo<TurnActionsContextValue | null>(() => {
+    if (!turnActions) return null;
+    const runningTurnId = turnActions.busy ? (turnActions.runningTurnId ?? activeTurnId) : undefined;
+    return { ...turnActions, ...(runningTurnId ? { runningTurnId } : {}) };
+  }, [turnActions, activeTurnId]);
+
   // Link context for tool rows and command output (null context id / api = plain text).
   const linkCtx = useMemo<LinkContext>(
     () => ({ api: api ?? null, contextId: worktreeId ?? null, scope: scope ?? "worktree", ...(sessionId ? { sessionId } : {}), ...(cwd ? { cwd } : {}) }),
@@ -1997,6 +1964,7 @@ export function MessageList({
   return (
     <LinkContextProvider value={linkCtx}>
     <RowUiStateProvider store={rowUiStore}>
+    <TurnActionsContext.Provider value={turnActionsValue}>
     <CopyAnnouncer>
     <div
       ref={listRef}
@@ -2127,6 +2095,7 @@ export function MessageList({
       {outline}
     </div>
     </CopyAnnouncer>
+    </TurnActionsContext.Provider>
     </RowUiStateProvider>
     </LinkContextProvider>
   );

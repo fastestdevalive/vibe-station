@@ -1,0 +1,154 @@
+/* Revert/Undo dialog and card. Tokens only, so light and dark follow the theme. */
+
+.revert-dialog__line,
+.revert-dialog__note {
+  margin: 0;
+  font-size: var(--font-size-sm);
+  color: var(--fg-secondary);
+}
+.revert-dialog__message {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.revert-dialog__warn {
+  color: var(--warning);
+}
+.revert-dialog__note {
+  color: var(--fg-muted);
+}
+.revert-dialog__check {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--font-size-base);
+  color: var(--fg-primary);
+}
+
+.revert-list {
+  display: flex;
+  flex-direction: column;
+  height: 240px;
+  flex: none;
+  margin: 0;
+  padding: 0;
+  min-inline-size: 0;
+  border: var(--border-width) solid var(--border-default);
+  border-radius: var(--radius-md);
+}
+.revert-list:disabled {
+  opacity: 0.5;
+}
+.revert-list--empty {
+  align-items: center;
+  justify-content: center;
+  font-size: var(--font-size-sm);
+  color: var(--fg-muted);
+}
+.revert-list__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  border-bottom: var(--border-width) solid var(--border-default);
+}
+.revert-list__rows {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.revert-row__head {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+}
+.revert-row__tick {
+  display: flex;
+  padding-top: var(--space-1);
+}
+/* Enlarge the labels, not the boxes: a near miss would open the diff. */
+@media (pointer: coarse) {
+  .revert-row__tick,
+  .revert-dialog__check {
+    min-width: 36px;
+    min-height: 36px;
+  }
+  .revert-row__tick {
+    align-items: center;
+    justify-content: center;
+    padding-top: 0;
+  }
+}
+.revert-row__open {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--fg-primary);
+  font-size: var(--font-size-sm);
+  text-align: left;
+}
+.revert-row__title {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+}
+.revert-row__name {
+  white-space: nowrap;
+}
+.revert-row__folder {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-muted);
+}
+.revert-row__words {
+  color: var(--fg-muted);
+}
+.revert-row__words--warn {
+  color: var(--warning);
+}
+
+.revert-counts {
+  display: inline-flex;
+  gap: var(--space-1);
+  flex: none;
+  font-size: var(--font-size-xs);
+  color: var(--fg-muted);
+  font-variant-numeric: tabular-nums;
+}
+.revert-counts__add {
+  color: var(--success);
+}
+.revert-counts__del {
+  color: var(--destructive);
+}
+
+.revert-diff {
+  overflow-x: auto;
+  border-block: var(--border-width) solid var(--border-subtle);
+}
+.revert-diff__note {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  font-size: var(--font-size-sm);
+  color: var(--fg-muted);
+}
+
+.revert-card__undo {
+  align-self: flex-start;
+  font-size: var(--font-size-sm);
+  padding: var(--space-1) var(--space-3);
+}

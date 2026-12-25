@@ -1,4 +1,4 @@
-import type { Attachment, CarryOver, PermissionOutcomeLine, ReviewRecord, SentComments } from "@/api/types";
+import type { Attachment, CarryOver, PermissionOutcomeLine, ReviewRecord, RevertCard, SentComments } from "@/api/types";
 import type { ToolCallEntry } from "./toolFormat";
 
 /** One rendered transcript row (what `groupEvents` / `mergeToolRuns` produce). Lives here, not in MessageList, so lib/ can use it without importing a component. */
@@ -12,6 +12,8 @@ export type RenderItem =
       /** The event's seq, set on a persisted turn (absent on a row not in the log yet). */
       seq?: number;
       cancelled?: boolean;
+      /** Set on a message steered into a running turn (that turn's id). */
+      steeredInto?: string;
       ts?: string;
       /** The turn's review comments (stored snapshot, or parsed from imported history). Never on cancelled rows. */
       review?: ReviewRecord;
@@ -41,6 +43,7 @@ export type RenderItem =
     }
   | ({ type: "tool" } & ToolCallEntry)
   | { type: "toolRun"; id: string; tools: ToolCallEntry[] }
+  | { type: "revert"; id: string; card: RevertCard; ts?: string }
   | { type: "error"; id: string; text: string; ts?: string }
   | { type: "status"; id: string; text: string; permission?: PermissionOutcomeLine; ts?: string }
   | { type: "system_event"; id: string; text: string; agentName?: string; ts?: string }
