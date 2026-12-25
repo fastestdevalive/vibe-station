@@ -4,6 +4,8 @@ import type { TabDescriptor } from "@/lib/baseLayout";
 export interface OpenContentOpts {
   pin: boolean;
   quiet?: boolean;
+  /** An agent asked for it: no focus moves, and it stays behind what the user types into (`opensBehind`). */
+  agent?: boolean;
 }
 
 /** Implemented by `BaseWorkspace` and registered while a base is on screen. */

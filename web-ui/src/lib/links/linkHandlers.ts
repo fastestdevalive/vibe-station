@@ -22,7 +22,7 @@ function open(t: LinkTarget, ctx: LinkContext, ev?: MouseEvent | KeyboardEvent):
     case "system-scheme":
       return openExternal(t.url);
     case "local-dev-url":
-      return openLocalDevUrl(t.url);
+      return openLocalDevUrl(t.url, { newTab: !!ev && (ev.metaKey || ev.ctrlKey) });
     case "anchor":
       return scrollToAnchor(t.id, ev);
     case "session":

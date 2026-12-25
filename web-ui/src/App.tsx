@@ -10,11 +10,17 @@ import { startThemeSync } from "./hooks/useTheme";
 import { DevStatePanel } from "./components/dev/DevStatePanel";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { api } from "./api";
+import { useOpenFilesChanged, usePendingFileOpens } from "./hooks/usePendingFileOpens";
 import { useWorkspaceStore } from "./hooks/useStore";
-import { useOpenFilesChanged } from "./hooks/usePendingFileOpens";
+import { useBrowserOpens } from "./hooks/useBrowserOpens";
+import { useThisMachine } from "./lib/thisMachine";
+import { useIsMobile } from "./hooks/useIsMobile";
+import { useToolsBaseStore } from "./lib/toolsPaneView";
+import { useBaseView } from "./store/baseLayoutStore";
 import { useOobeGate } from "./hooks/useOobeGate";
 import { OobeFlow } from "./components/oobe/OobeFlow";
 import { setLinkNavigator } from "./lib/links/linkNavigator";
+import { installFrameFocusGuard } from "./lib/frameFocus";
 import { LinkNoticeHost } from "./components/links/LinkNoticeHost";
 import { ToastHost } from "./components/ui/ToastHost";
 
@@ -70,6 +76,23 @@ export function resolveNavigateAction(opts: {
   return "none";
 }
 
+/**
+ * `vst file open` / `vst browser open` must work whichever tool tab is showing. On desktop a file opens as a
+ * tab in the splits, so the queue is drained only once the context's splits are on screen; until then (cold load,
+ * Settings, a Vibe) it stays queued on the daemon. Its own component: a layout change must not re-render the shell.
+ */
+function PendingFileOpens() {
+  const contextId = useWorkspaceStore((s) => s.activeWorktreeId ?? s.activeDirectContextId);
+  const isMobile = useIsMobile();
+  const base = useToolsBaseStore((s) => s.base);
+  const view = useBaseView(base);
+  const ready = isMobile || (!!base && !!view && (base.kind === "space" || base.id === contextId));
+  usePendingFileOpens(api, ready ? contextId : null);
+  useThisMachine(api);
+  useBrowserOpens(api, ready ? contextId : null, ready && !isMobile && base?.kind === "space" ? base.id : null);
+  return null;
+}
+
 function AppShell() {
   const env = useDemoEnv();
   const { status, authed, loading, onLoginSuccess } = useAuth();
@@ -82,6 +105,8 @@ function AppShell() {
     return () => setLinkNavigator(null);
   }, [navigate]);
 
+  useEffect(() => installFrameFocusGuard(), []);
+
   // The saved theme applies on every page, not only once a `useTheme` consumer mounts. After sign-in only: a
   // pre-login `GET /settings` fails and the boot does not retry. Not the hook, so a theme change re-renders no shell.
   useEffect(() => {
@@ -93,7 +118,6 @@ function AppShell() {
   // while the Files tool panel is mounted), or a CLI-driven open/close made
   // while a different tool panel is open would never reach the store.
   useOpenFilesChanged(api);
-
   // Start the WS connection immediately on app mount, before auth resolves.
   // Without this, the WS only starts inside Workspace (which only renders when
   // authed=true), creating a deadlock: auth retry needs ws:open, ws:open needs
@@ -323,6 +347,7 @@ function AppShell() {
         </Routes>
       </ErrorBoundary>
       <DevStatePanel />
+      <PendingFileOpens />
       <LinkNoticeHost />
       <ToastHost />
     </>

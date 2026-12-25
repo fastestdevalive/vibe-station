@@ -5,7 +5,10 @@ mod daemon;
 mod tray;
 
 use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::Instant;
 
+use tauri::webview::{DownloadEvent, NewWindowFeatures, NewWindowResponse};
 use tauri::{Manager, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_shell::ShellExt;
 
@@ -15,7 +18,9 @@ const DEV_SERVER_PORT: u16 = 5180;
 /// localhost is internal only for the dev server origin; in-app links are intercepted in JS (web-ui/src/lib/links)
 fn is_internal_url(url: &tauri::Url) -> bool {
     match url.scheme() {
-        "tauri" | "about" | "blob" => true,
+        // `data:` is for iframes inside a page; WebKit itself refuses a page's top-level
+        // navigation to it, and the handler cannot tell the two apart.
+        "tauri" | "about" | "blob" | "data" => true,
         "http" | "https" => {
             let host = url.host_str();
             host == Some("tauri.localhost")
@@ -164,6 +169,8 @@ pre {{ background: #0d1117; padding: 12px; border-radius: 6px; overflow-x: auto;
             WebviewWindowBuilder::from_config(app.handle(), &conf)?
                 .initialization_script(&script)
                 .on_navigation(external_nav_handler(app_handle.clone()))
+                .on_new_window(external_new_window_handler(app_handle.clone()))
+                .on_download(on_download)
                 .build()?;
 
             tray::build_tray(&app_handle)?;
@@ -207,13 +214,163 @@ fn external_nav_handler(handle: tauri::AppHandle) -> impl Fn(&tauri::Url) -> boo
         if is_internal_url(url) {
             return true;
         }
-        let url_str = url.to_string();
-        let handle = handle.clone();
-        tauri::async_runtime::spawn(async move {
-            let _ = handle.shell().open(url_str, None);
-        });
+        // wry calls on_navigation for subframes too and passes only the URL.
+        // http(s) must navigate in place so embeds (maps, videos) and our
+        // localhost listener iframes can load; frame-src still confines them.
+        if matches!(url.scheme(), "http" | "https") {
+            return true;
+        }
+        open_url_in_shell(&handle, url);
         false
     }
+}
+
+/// Opens allowed at once, and the refill rate, for shell opens started by page content.
+const OPEN_BURST: f64 = 3.0;
+const OPEN_REFILL_PER_SEC: f64 = 1.0;
+
+/// Token bucket. wry gives no user-gesture flag, so this limits a flood; it cannot prove a click.
+struct OpenLimiter {
+    tokens: f64,
+    last: Option<Instant>,
+}
+
+impl OpenLimiter {
+    const fn new() -> Self {
+        Self {
+            tokens: OPEN_BURST,
+            last: None,
+        }
+    }
+
+    fn allow(&mut self, now: Instant) -> bool {
+        if let Some(last) = self.last {
+            let elapsed = now.saturating_duration_since(last).as_secs_f64();
+            self.tokens = (self.tokens + elapsed * OPEN_REFILL_PER_SEC).min(OPEN_BURST);
+        }
+        self.last = Some(now);
+        if self.tokens < 1.0 {
+            return false;
+        }
+        self.tokens -= 1.0;
+        true
+    }
+}
+
+/// One limiter for every window.
+static OPEN_LIMITER: Mutex<OpenLimiter> = Mutex::new(OpenLimiter::new());
+
+/// Open an external URL in the OS shell on behalf of page content: allowlisted schemes,
+/// only while an app window is focused, and rate limited.
+#[allow(deprecated)]
+fn open_url_in_shell(handle: &tauri::AppHandle, url: &tauri::Url) {
+    if !is_allowed_external_scheme(url.scheme()) {
+        return;
+    }
+    let focused = handle
+        .webview_windows()
+        .values()
+        .any(|window| window.is_focused().unwrap_or(false));
+    // A poisoned limiter only means a panic elsewhere; its counters stay usable.
+    let allowed = focused
+        && OPEN_LIMITER
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .allow(Instant::now());
+    if !allowed {
+        // No URL: it can carry page data.
+        eprintln!("[vst] dropped an external open (window not focused, or too many at once)");
+        return;
+    }
+    let url_str = url.to_string();
+    let handle = handle.clone();
+    tauri::async_runtime::spawn(async move {
+        let _ = handle.shell().open(url_str, None);
+    });
+}
+
+/// `window.open` / `target="_blank"`: open the target externally and never
+/// create a Tauri window for it.
+fn external_new_window_handler(
+    handle: tauri::AppHandle,
+) -> impl Fn(tauri::Url, NewWindowFeatures) -> NewWindowResponse<tauri::Wry> + Send + 'static {
+    move |url: tauri::Url, _features: NewWindowFeatures| {
+        open_url_in_shell(&handle, &url);
+        NewWindowResponse::Deny
+    }
+}
+
+/// Derive a safe download file name from the URL path.
+fn download_file_name(url: &tauri::Url) -> String {
+    let raw = url
+        .path_segments()
+        .and_then(|segments| segments.rev().find(|s| !s.is_empty()))
+        .unwrap_or("download");
+    let decoded = percent_encoding::percent_decode_str(raw).decode_utf8_lossy();
+    let name: String = decoded
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '/' | '\\') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    if name.is_empty() || name == "." || name == ".." {
+        "download".to_string()
+    } else {
+        name
+    }
+}
+
+/// Ensure a requested download lands in the user's Downloads directory,
+/// keeping wry's suggested file name when it already points there.
+fn ensure_downloads_destination(url: &tauri::Url, destination: &mut std::path::PathBuf) {
+    let Some(dir) =
+        dirs_next::download_dir().or_else(|| dirs_next::home_dir().map(|h| h.join("Downloads")))
+    else {
+        return;
+    };
+    if destination.is_absolute() && destination.parent() == Some(dir.as_path()) {
+        return;
+    }
+    let _ = std::fs::create_dir_all(&dir);
+    let name = destination
+        .file_name()
+        .filter(|n| !n.is_empty())
+        .map(|n| n.to_os_string())
+        .unwrap_or_else(|| std::ffi::OsString::from(download_file_name(url)));
+    let mut candidate = dir.join(name);
+    if candidate.exists() {
+        let stem = candidate
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "download".to_string());
+        let ext = candidate
+            .extension()
+            .map(|e| format!(".{}", e.to_string_lossy()))
+            .unwrap_or_default();
+        let mut counter = 1u32;
+        loop {
+            let next = dir.join(format!("{stem} ({counter}){ext}"));
+            if !next.exists() {
+                candidate = next;
+                break;
+            }
+            counter += 1;
+        }
+    }
+    *destination = candidate;
+}
+
+/// Download handler attached to every webview window: allow downloads and
+/// save them under Downloads.
+fn on_download(_webview: tauri::Webview<tauri::Wry>, event: DownloadEvent<'_>) -> bool {
+    if let DownloadEvent::Requested { url, destination } = event {
+        ensure_downloads_destination(&url, destination);
+    }
+    true
 }
 
 /// Focus an existing window by label if open, otherwise spawn a new OS window
@@ -244,6 +401,7 @@ fn focus_or_spawn_window(
     }
     let script = build_init_script(daemon.port, &daemon.token, detect_os_name(), &label);
     let nav_handle = app.clone();
+    let new_window_handle = app.clone();
     let builder = WebviewWindowBuilder::new(
         app,
         label,
@@ -253,7 +411,9 @@ fn focus_or_spawn_window(
     .title("vibe-station")
     .inner_size(1400.0, 900.0)
     .min_inner_size(700.0, 500.0)
-    .on_navigation(external_nav_handler(nav_handle));
+    .on_navigation(external_nav_handler(nav_handle))
+    .on_new_window(external_new_window_handler(new_window_handle))
+    .on_download(on_download);
     // Mirror the "main" window's overlay title bar from tauri.conf.json —
     // without it the web content starts below a native title bar and the
     // traffic lights get their own strip instead of overlapping the top bar.
@@ -332,10 +492,28 @@ async fn open_space_window(
 fn build_init_script(port: u16, token: &str, os_name: &str, label: &str) -> String {
     let token_json = serde_json::to_string(token).unwrap_or_else(|_| "\"\"".to_string());
     let label_json = serde_json::to_string(label).unwrap_or_else(|_| "\"\"".to_string());
+    // The token is only handed to the app's own origin (Tauri's custom
+    // protocol or the Vite dev server in debug builds). Subframes on a
+    // listener origin never receive it even if a webview ever runs the init
+    // script there.
+    let dev_origin = if cfg!(debug_assertions) {
+        format!(
+            " || (loc.protocol === 'http:' && loc.hostname === 'localhost' && loc.port === '{DEV_SERVER_PORT}')"
+        )
+    } else {
+        String::new()
+    };
     format!(
         "window.__VST_PORT__ = {port};\
-         window.__VST_TOKEN__ = {token_json};\
-         window.__VST_WINDOW_LABEL__ = {label_json};\
+         (function() {{\
+           var loc = window.location;\
+           var appOrigin = (loc.protocol === 'tauri:' && loc.hostname === 'localhost')\
+             || loc.hostname === 'tauri.localhost'{dev_origin};\
+           if (appOrigin) {{\
+             window.__VST_TOKEN__ = {token_json};\
+             window.__VST_WINDOW_LABEL__ = {label_json};\
+           }}\
+         }})();\
          (function() {{\
            function tag() {{ document.body && document.body.setAttribute('data-tauri-os', '{os_name}'); }}\
            if (document.readyState === 'loading') {{\
@@ -362,12 +540,53 @@ mod tests {
     }
 
     #[test]
+    fn open_limiter_allows_a_burst_then_one_per_second() {
+        let start = Instant::now();
+        let mut limiter = OpenLimiter::new();
+        let allowed = (0..50).filter(|_| limiter.allow(start)).count();
+        assert_eq!(allowed, 3);
+        let later = start + std::time::Duration::from_millis(1100);
+        assert!(limiter.allow(later));
+        assert!(!limiter.allow(later));
+        let idle = later + std::time::Duration::from_secs(60);
+        assert_eq!((0..50).filter(|_| limiter.allow(idle)).count(), 3);
+    }
+
+    #[test]
+    fn build_init_script_guards_token_to_app_origin() {
+        let script = build_init_script(7421, "tok\"en", "macos", "main");
+        assert!(script.contains("window.__VST_PORT__ = 7421;"));
+        assert!(script.contains("window.__VST_TOKEN__ = \"tok\\\"en\";"));
+        assert!(script.contains("window.__VST_WINDOW_LABEL__ = \"main\";"));
+        assert!(script.contains("appOrigin"));
+        let guard_pos = script.find("appOrigin =").unwrap();
+        let token_pos = script.find("window.__VST_TOKEN__").unwrap();
+        assert!(
+            guard_pos < token_pos,
+            "token assignment must be inside the origin guard"
+        );
+        assert!(script.contains("loc.protocol === 'tauri:'"));
+        assert!(script.contains("loc.hostname === 'tauri.localhost'"));
+        #[cfg(debug_assertions)]
+        assert!(script.contains("localhost") && script.contains("5180"));
+    }
+
+    #[test]
+    fn download_file_name_sanitizes_url_paths() {
+        let url = tauri::Url::parse("http://127.0.0.1:7421/tok/report%20final.pdf?x=1").unwrap();
+        assert_eq!(download_file_name(&url), "report final.pdf");
+        let url = tauri::Url::parse("http://127.0.0.1:7421/").unwrap();
+        assert_eq!(download_file_name(&url), "download");
+    }
+
+    #[test]
     fn test_is_internal_url() {
         let internal = &[
             "tauri://localhost",
             "http://tauri.localhost/",
             "https://tauri.localhost/",
             "about:blank",
+            "data:text/html,hi",
         ];
         for u in internal {
             let parsed = tauri::Url::parse(u).unwrap();

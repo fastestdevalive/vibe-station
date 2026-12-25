@@ -1,6 +1,7 @@
 import {
   Files,
   GitGraph,
+  Globe,
   List,
   ListTree,
   MonitorSmartphone,
@@ -10,6 +11,7 @@ import {
 import { effectiveToolTab, isFilesLeftPaneOpen, useWorkspaceStore, type FilesLeftPaneMode } from "@/hooks/useStore";
 import { useLayout } from "@/hooks/useLayout";
 import { useIsMobile } from "@/hooks/useIsMobile";
+import { openBlankBrowserTab } from "@/lib/openBrowser";
 import { useToolsBaseStore } from "@/lib/toolsPaneView";
 
 interface FilesLeftRailProps {
@@ -39,7 +41,7 @@ const ARTIFACT_MODES: FileModeItem[] = [{ mode: "artifacts", label: "Artifacts",
  * - Top group: Tree, Search, Outline, References (file tools and sub-modes)
  *   Clicking switches to Files tool and toggles/opens that sub-mode.
  * - Divider
- * - Bottom group: Devices (disabled), Artifacts (Files list mode), VCS (enabled).
+ * - Bottom group: Browser (in-app browser), Devices (disabled), Artifacts (Files list mode), VCS (enabled).
  */
 export function FilesLeftRail({ worktreeId }: FilesLeftRailProps) {
   const { toolPanelTab, setToolPanelTab } = useLayout();
@@ -83,6 +85,15 @@ export function FilesLeftRail({ worktreeId }: FilesLeftRailProps) {
   // Selects the VCS tab; when already there it toggles the commit dock like the Files icons do. Pressed = the VCS
   // tab is active (as for a Files mode, independent of the dock being open).
   const vcsPressed = isVcsActive;
+
+  // With splits the globe opens a page tab and is never "selected"; otherwise it selects the Browser panel.
+  const splits = useToolsBaseStore((s) => s.base != null) && !isMobile;
+  const browserActive = !splits && effectiveTab === "browser";
+  const browserLabel = splits ? "New browser tab" : "Browser";
+  const handleBrowserClick = () => {
+    if (splits) openBlankBrowserTab(worktreeId);
+    else setToolPanelTab("browser");
+  };
 
   const handleVcsClick = () => {
     if (effectiveTab !== "vcs") {
@@ -132,12 +143,23 @@ export function FilesLeftRail({ worktreeId }: FilesLeftRailProps) {
 
       {vibeOnly ? null : <div className="files-left-rail__divider" role="separator" />}
 
-      {/* Bottom group: Devices (disabled), Artifacts (list mode), VCS (enabled) */}
+      {/* Bottom group: Browser, Devices (disabled), Artifacts (list mode), VCS (enabled) */}
       <div
         className="files-left-rail__group"
         role="group"
         aria-label="Tool selection"
       >
+        {vibeOnly ? null : <button
+          type="button"
+          aria-label={browserLabel}
+          aria-pressed={splits ? undefined : browserActive}
+          title={browserLabel}
+          className={`files-left-rail__btn${browserActive ? " files-left-rail__btn--active" : ""}`}
+          onClick={handleBrowserClick}
+        >
+          <Globe size={16} />
+        </button>}
+
         {vibeOnly ? null : <button
           type="button"
           aria-label="Devices (coming soon)"

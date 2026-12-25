@@ -10,6 +10,7 @@ import {
   FileDiff,
   FileText,
   GitCommitHorizontal,
+  Globe,
   Home,
   Maximize2,
   Minimize2,
@@ -22,6 +23,9 @@ import {
 import type { ApiInstance } from "@/api";
 import type { Session } from "@/api/types";
 import { SessionHarnessIcon } from "@/components/agent/SessionHarnessIcon";
+import { baseName } from "@/components/artifacts/artifactSessions";
+import { rowsFor, useArtifactsStore } from "@/components/artifacts/artifactsStore";
+import { ensureArtifactScope } from "@/components/artifacts/useArtifactsSync";
 import { readDraftText, useDraftTextSelector, vibeDraftScope } from "@/components/draftsync";
 import { StatusBadge } from "@/components/layout/StatusBadge";
 import { ActionsHost } from "@/components/layout/TopActionsSlot";
@@ -30,7 +34,8 @@ import { useEventTargets, usePortalRoot, useViewportWidth } from "@/context/Demo
 import { useMenuFocus } from "@/hooks/useMenuFocus";
 import { useServerStore } from "@/hooks/useServerStore";
 import { useWorkspaceStore } from "@/hooks/useStore";
-import { isSessionTab, isVibeDraftTab, type BaseRef, type TabDescriptor } from "@/lib/baseLayout";
+import { isBrowserTab, isSessionTab, isVibeDraftTab, type BaseRef, type TabDescriptor } from "@/lib/baseLayout";
+import { browserTitle, currentUrl } from "@/lib/browserNav";
 import { draftLabel, sessionLabel } from "@/lib/sessionLabel";
 import { useSessionStatus } from "@/lib/statusBadge";
 import { isNeedsApproval } from "@/lib/worktreeStatus";
@@ -108,6 +113,15 @@ export function PointMenu({ menu, onClose }: { menu: MenuState; onClose: () => v
   );
 }
 
+type ArtifactTab = Extract<TabDescriptor, { kind: "artifact"; artifactId: string }>;
+const isArtifactTab = (tab: TabDescriptor): tab is ArtifactTab => tab.kind === "artifact" && "artifactId" in tab;
+
+/** The file an artifact tab shows, once its checkout's list is loaded. */
+function artifactName(s: ReturnType<typeof useArtifactsStore.getState>, tab: ArtifactTab): string {
+  const row = rowsFor(s, tab.checkout.id).find((r) => r.id === tab.artifactId);
+  return row ? baseName(row.displayPath) : "Artifact";
+}
+
 /** What a tab is called, for its button and for toasts. */
 export function tabName(
   tab: TabDescriptor,
@@ -125,11 +139,16 @@ export function tabName(
   }
   if (tab.kind === "dashboard") return "Dashboard";
   if (tab.kind === "new-tab") return "New tab";
+  if (isBrowserTab(tab)) {
+    // This window's history, else the saved address.
+    return browserTitle(currentUrl(useWorkspaceStore.getState().browserByContext[tab.id]) ?? tab.url);
+  }
   if (isVibeDraftTab(tab)) {
     const text = api ? readDraftText(api, vibeDraftScope(tab.vibeId, tab.draftId)) : "";
     return text.trim() ? draftLabel(text) : "New chat";
   }
-  const t = tab as { path?: string; sha?: string; artifactId?: string };
+  if (isArtifactTab(tab)) return artifactName(useArtifactsStore.getState(), tab);
+  const t = tab as { path?: string; sha?: string };
   if (t.path) return t.path.split("/").pop() || t.path;
   if (t.sha) return t.sha.slice(0, 7);
   return "Artifact";
@@ -157,7 +176,9 @@ function TabIcon({ tab, session, active }: { tab: TabDescriptor; session: Sessio
             ? GitCommitHorizontal
             : tab.kind === "artifact"
               ? Package
-              : tab.kind === "new-tab" || tab.kind === "vibe-draft"
+              : tab.kind === "browser"
+                ? Globe
+                : tab.kind === "new-tab" || tab.kind === "vibe-draft"
                 ? Plus
                 : FileText;
   return <Icon size={13} className="tab__icon" aria-hidden />;
@@ -290,6 +311,15 @@ export function GroupTabsStrip(props: GroupTabsStripProps) {
   useDraftTextSelector(api, () => JSON.stringify([...tabs.map((e) => e.tab), ...hidden].filter(isVibeDraftTab).map((t) => tabName(t, [], undefined, api))));
   const sessions = useServerStore((s) => s.sessions);
   const sessionStates = useWorkspaceStore((s) => s.sessionStates);
+  // Re-render when a page tab of this strip moves to another address (its title).
+  useWorkspaceStore((s) => tabs.map((e) => currentUrl(s.browserByContext[e.tab.id]) ?? "").join("\n"));
+  // An artifact tab is titled by its file, which its checkout's list holds.
+  useArtifactsStore((s) => tabs.map((e) => (isArtifactTab(e.tab) ? artifactName(s, e.tab) : "")).join("\n"));
+  useEffect(() => {
+    for (const { tab } of tabs) {
+      if (isArtifactTab(tab) && tab.checkout.kind !== "vibe") ensureArtifactScope(api, tab.checkout.kind, tab.checkout.id);
+    }
+  }, [api, tabs]);
   const scrollRef = useRef<HTMLDivElement>(null);
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [rename, setRename] = useState<{ id: string; value: string } | null>(null);

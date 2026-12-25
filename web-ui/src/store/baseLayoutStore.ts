@@ -64,7 +64,7 @@ export interface BaseLayoutState {
   /** Edit the shared layout: shown at once, saved after a short pause. */
   applyOp: (ref: BaseRef, op: LayoutOp) => void;
   /** Show a tab in its group and focus that group. Asks its pane for keyboard focus unless `focus: false`. */
-  activateTab: (ref: BaseRef, tabId: string, opts?: { focus?: boolean }) => void;
+  activateTab: (ref: BaseRef, tabId: string, opts?: { focus?: boolean; quiet?: boolean }) => void;
   focusGroup: (ref: BaseRef, groupId: string) => void;
   setFullscreenGroup: (ref: BaseRef, groupId: string | null) => void;
 }
@@ -132,6 +132,11 @@ export const useBaseLayoutStore = create<BaseLayoutState>()((set, get) => {
       const view = getBaseView(ref);
       const groupId = view && groupOfTab(view, tabId);
       if (!groupId) return;
+      // `quiet`: show the tab without moving the group focus or the keyboard.
+      if (opts?.quiet) {
+        patchWindow(ref, (w) => ({ ...w, active: { ...w.active, [groupId]: tabId } }));
+        return;
+      }
       patchWindow(ref, (w) => focused({ ...w, active: { ...w.active, [groupId]: tabId } }, groupId));
       // Covers a pane already on screen. One that is still hidden gets the signal from PaneHostLayer when it shows.
       if (opts?.focus !== false) focusPane(tabId);

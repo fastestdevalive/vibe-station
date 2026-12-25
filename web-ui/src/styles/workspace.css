@@ -7289,36 +7289,142 @@ textarea.input {
   justify-content: center;
 }
 
-/* Browser placeholder toolbar (disabled controls). */
+/* ── In-app browser ── */
+.browser-panel {
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+
 .browser-bar {
   display: flex;
+  flex: none;
   align-items: center;
-  gap: var(--space-2);
+  gap: 2px;
+  min-height: var(--pane-row-h);
+  padding: 0 var(--space-2);
+  border-bottom: var(--border-width) solid var(--border-default);
+  background: var(--bg-secondary);
 }
 
 .browser-bar__btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
+  width: 26px;
+  height: 26px;
   flex-shrink: 0;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--fg-secondary);
+}
+
+.browser-bar__btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--fg-primary);
+}
+
+.browser-bar__btn:disabled {
+  opacity: 0.4;
+}
+
+.browser-bar__form {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  margin: 0 var(--space-1);
+}
+
+/* A phone: a step that goes nowhere gives its room to the address, which is otherwise unreadable. */
+@media (pointer: coarse) and (max-width: 500px) {
+  .browser-bar__btn[aria-label="Back"]:disabled,
+  .browser-bar__btn[aria-label="Forward"]:disabled {
+    display: none;
+  }
+}
+
+.browser-panel__loading {
+  padding: var(--space-1) var(--space-2);
+  font-size: var(--font-size-sm);
+}
+
+.browser-panel__frame {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+
+.browser-panel .empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+/* Notice strips: text wraps and buttons stay on screen on narrow panes. */
+.browser-panel .banner,
+.preview-pane .banner {
+  flex-wrap: wrap;
+}
+
+.browser-panel .banner__body,
+.preview-pane .banner__body {
+  flex-basis: 180px;
+}
+
+.browser-panel .banner__actions,
+.preview-pane .banner__actions {
+  flex-wrap: wrap;
+}
+
+.report-frame {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.report-frame__bar {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+}
+
+/* Holds the focus for its iframe after a script gave it one; not a control. */
+.page-frame:focus {
+  outline: none;
+}
+
+.page-frame__slow {
+  position: absolute;
+  top: var(--space-3);
+  left: 50%;
+  transform: translateX(-50%);
+  padding: var(--space-1) var(--space-3);
   border: var(--border-width) solid var(--border-default);
   border-radius: var(--radius-sm);
   background: var(--bg-secondary);
-  color: var(--fg-muted);
+  color: var(--fg-secondary);
+  font-size: var(--font-size-sm);
 }
 
 .browser-bar__url {
   flex: 1;
   min-width: 0;
-  height: 28px;
+  height: 26px;
   padding: 0 var(--space-3);
   border: var(--border-width) solid var(--border-default);
   border-radius: var(--radius-sm);
   background: var(--bg-input);
   color: var(--fg-secondary);
-  font-size: var(--font-size-sm);
+  font: var(--font-size-sm) var(--font-mono);
 }
 
 /* ── Devices tool: web browser + emulators/devices as sub-tabs ──────────────── */
@@ -10381,6 +10487,12 @@ body[data-tauri-os="macos"] .sidebar-header {
   background: var(--border-strong);
 }
 
+/* A framed page swallows pointer events: a sash resize or a tab drag across it would stall. */
+.split[data-dragging] iframe,
+.base-workspace[data-dragging] iframe {
+  pointer-events: none;
+}
+
 .base-group {
   display: flex;
   flex-direction: column;
@@ -10391,6 +10503,41 @@ body[data-tauri-os="macos"] .sidebar-header {
 
 .base-group__body {
   overflow: hidden;
+}
+
+/* Page tabs of the splits (`BrowserTabLayer`): siblings of the splits, drawn over the split's body so that a tab
+   move never moves (and so reloads) its iframe. Under `.base-drop` and popovers; over a fullscreen split when in it. */
+.browser-layer {
+  display: contents;
+}
+
+.browser-tab {
+  position: absolute;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--bg-primary);
+}
+
+.browser-tab[data-full] {
+  position: fixed;
+  z-index: 201;
+}
+
+.browser-tab[data-hidden] {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.base-workspace[data-dragging] .browser-tab,
+.base-workspace:has(.split[data-dragging]) .browser-tab {
+  pointer-events: none;
+}
+
+/* The drop target of a fullscreen split is under its page. */
+.base-workspace[data-dragging] .browser-tab[data-full] {
+  visibility: hidden;
 }
 
 /* Dashboards and lists scroll themselves; a pane fills the body. */
@@ -10647,4 +10794,25 @@ button.global-status-bar__crumb-seg--highlight {
 }
 .quick-open-item .quick-open-file-icon {
   display: inline-flex;
+}
+
+/* ── In-app browser: narrow and touch ─────────────────────────────────────── */
+.report-frame__bar button {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+@media (pointer: coarse) {
+  .browser-bar__btn,
+  .browser-bar__url,
+  .report-frame__bar button {
+    min-height: 36px;
+  }
+
+  .browser-bar__btn,
+  .report-frame__bar button {
+    min-width: 36px;
+  }
 }

@@ -11,6 +11,7 @@ import { useServerStore } from "@/hooks/useServerStore";
 import { worktreePrStatus } from "@/lib/statusColor";
 import { useLayout } from "@/hooks/useLayout";
 import { FilesPanel } from "@/components/tools/FilesPanel";
+import { BrowserPanel } from "@/components/browser/BrowserPanel";
 import { DevicesPanel } from "@/components/tools/DevicesPanel";
 import { VcsPanel } from "@/components/tools/VcsPanel";
 import { FilesLeftRail } from "@/components/layout/FilesLeftRail";
@@ -91,18 +92,24 @@ export function ToolPanel({
   // manipulation) are folded into "files" too — Artifacts is now a Files list MODE (not a tab)
   // and Devices has no active rail button, so leaving the tab on one of them would render a
   // tool with no rail highlight.
-  const effectiveTab = effectiveToolTab(toolPanelTab);
+  // With splits a page is a tab, so the pane has no Browser: a persisted "browser" falls back to files.
+  const tool = effectiveToolTab(toolPanelTab);
+  const effectiveTab = toolsBase != null && !isMobile && tool === "browser" ? "files" : tool;
+  // Once opened, the Browser stays mounted (hidden) so the page keeps its state across tool tabs.
+  const browserKey = worktreeId ? `${scope}:${worktreeId}` : null;
+  const [openedBrowser, setOpenedBrowser] = useState<string | null>(null);
+  if (effectiveTab === "browser" && openedBrowser !== browserKey) setOpenedBrowser(browserKey);
 
   useEffect(() => {
     const isActiveContext = worktreeId != null && worktreeId === (activeWorktreeId ?? activeDirectContextId);
-    if (isActiveContext && effectiveToolTab(toolPanelTab) !== toolPanelTab) {
+    if (isActiveContext && effectiveTab !== toolPanelTab) {
       const wasSearch = toolPanelTab === "search";
       setToolPanelTab("files");
       if (wasSearch) {
         useWorkspaceStore.getState().setFilesLeftPaneMode(worktreeId, "search");
       }
     }
-  }, [toolPanelTab, worktreeId, activeWorktreeId, activeDirectContextId, setToolPanelTab]);
+  }, [toolPanelTab, effectiveTab, worktreeId, activeWorktreeId, activeDirectContextId, setToolPanelTab]);
 
   // The VCS tab always docks its commit list exactly like the Files list (right side, same size/handle), with or
   // without a commit open; the VCS rail icon owns its visibility (`vcsSidebarVisibleByWorktree`).
@@ -264,7 +271,7 @@ export function ToolPanel({
       ) : null}
     </>
   );
-  const hasBar = worktreeId == null || (effectiveTab !== "files" && effectiveTab !== "vcs");
+  const hasBar = worktreeId == null || (effectiveTab !== "files" && effectiveTab !== "vcs" && effectiveTab !== "browser");
 
   return (
     <ToolsInsetProvider value={insetContextValue}>
@@ -325,7 +332,16 @@ export function ToolPanel({
                   listOnly={listOnly}
                 />
               ) : null}
-              {effectiveTab === "devices" ? <DevicesPanel /> : null}
+              {effectiveTab === "browser" || openedBrowser === browserKey ? (
+                <BrowserPanel
+                  key={browserKey}
+                  api={api}
+                  worktreeId={worktreeId}
+                  scope={scope}
+                  visible={effectiveTab === "browser"}
+                />
+              ) : null}
+              {effectiveTab === "devices" ? <DevicesPanel api={api} worktreeId={worktreeId} scope={scope} /> : null}
               {effectiveTab === "vcs" ? (
                 <VcsPanel
                   api={api}

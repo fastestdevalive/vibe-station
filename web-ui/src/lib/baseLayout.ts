@@ -45,6 +45,8 @@ export type TabDescriptor =
   | { id: `diff:${string}`; kind: "diff"; checkout: CheckoutRef; path: string; from?: string; to?: string; preview?: true }
   | { id: `commit:${string}`; kind: "commit"; checkout: CheckoutRef; sha: string; preview?: true }
   | { id: `artifact:${string}`; kind: "artifact"; checkout: CheckoutRef; artifactId: string }
+  /** An in-app browser page. `url` is where it last was (no query or fragment): it only seeds a window with no history. */
+  | { id: `web:${string}`; kind: "browser"; checkout: CheckoutRef; url?: string; preview?: true }
   | { id: `vibe-draft:${string}:${string}`; kind: "vibe-draft"; vibeId: string; draftId: string }
   | { id: `new:${string}`; kind: "new-tab" }
   /** Written by a newer client. Kept on write, never rendered. */
@@ -96,10 +98,17 @@ const KNOWN_KINDS = new Set([
   "artifact",
   "vibe-draft",
   "new-tab",
+  "browser",
 ]);
 
 export function isSessionTab(tab: TabDescriptor | null | undefined): tab is SessionTab {
   return !!tab && (tab.kind === "agent" || tab.kind === "terminal") && "sessionId" in tab && typeof tab.sessionId === "string";
+}
+
+export type BrowserTab = Extract<TabDescriptor, { kind: "browser"; checkout: CheckoutRef }>;
+
+export function isBrowserTab(tab: TabDescriptor | null | undefined): tab is BrowserTab {
+  return !!tab && tab.kind === "browser" && "checkout" in tab;
 }
 
 export function isVibeDraftTab(tab: TabDescriptor | null | undefined): tab is VibeDraftTab {
@@ -162,7 +171,21 @@ export const vibeDraftTab = (vibeId: string, draftId: string): VibeDraftTab => (
   vibeId,
   draftId,
 });
-/** The only tab with a random id. */
+/** What the layout keeps of a page address: no query or fragment (they can carry secrets). */
+export const savedBrowserUrl = (url: string): string => url.split(/[?#]/)[0]!;
+
+export const browserTab = (checkout: CheckoutRef, opts?: { url?: string; preview?: boolean }): BrowserTab => ({
+  id: `web:${randomToken()}`,
+  kind: "browser",
+  checkout,
+  ...(opts?.url ? { url: savedBrowserUrl(opts.url) } : {}),
+  ...(opts?.preview ? { preview: true } : {}),
+});
+
+/** A page preview tab is replaced only by another page, a file-like one only by another file-like one. */
+const previewFamily = (tab: TabDescriptor): "page" | "content" => (tab.kind === "browser" ? "page" : "content");
+
+/** A blank "New tab" page (random id, like a page tab). */
 export const newTabPage = (): TabDescriptor => ({ id: `new:${randomToken()}`, kind: "new-tab" });
 
 export const newGroupId = (): string => `g_${randomToken()}`;
@@ -199,7 +222,7 @@ export function firstContentGroupId(l: BaseLayoutV1): string {
   return order.find((g) => l.groups[g]?.role !== "terminal") ?? order[0]!;
 }
 
-const PLACED_CONTENT = new Set(["file", "diff", "commit", "artifact"]);
+const PLACED_CONTENT = new Set(["file", "diff", "commit", "artifact", "browser"]);
 
 /** The rightmost group `accept` takes: the last child of a row, the first child of a column. */
 function rightmostGroup(node: LayoutNode, accept: (groupId: string) => boolean): string | null {
@@ -225,6 +248,13 @@ export function contentPlacement(l: BaseLayoutV1, focusedGroupId: string): { gro
   if (holding) return { groupId: holding, split: false };
   if (groupOrder(l).filter(open).length < 2) return { groupId: firstContentGroupId(l), split: true };
   return { groupId: rightmostGroup(l.root!, open)!, split: false };
+}
+
+/** Where a new page goes: a split already holding a page (the focused one, else the rightmost), else as content does. */
+export function browserPlacement(l: BaseLayoutV1, focusedGroupId: string): { groupId: string; split: boolean } {
+  const holds = (g: string) => l.groups[g]?.role !== "terminal" && visibleTabs(l, g).some(isBrowserTab);
+  const holding = holds(focusedGroupId) ? focusedGroupId : l.root ? rightmostGroup(l.root, holds) : null;
+  return holding ? { groupId: holding, split: false } : contentPlacement(l, focusedGroupId);
 }
 
 /**
@@ -524,7 +554,7 @@ export interface TabPlace {
 
 /**
  * Open a tab. Already open: unhide it where it is, and pin it unless `tab` is a preview. A new preview replaces the
- * group's current preview tab. A terminal goes to the terminal group unless `place.groupId` exists.
+ * group's current preview tab of its family (pages, or files and the like). A terminal goes to the terminal group unless `place.groupId` exists.
  */
 export function addTab(tab: TabDescriptor, place: TabPlace = {}): LayoutOp {
   return op((l) => {
@@ -536,7 +566,8 @@ export function addTab(tab: TabDescriptor, place: TabPlace = {}): LayoutOp {
     const wanted = place.groupId ? l.groups[place.groupId] : undefined;
     const group = wanted ?? (tab.kind === "terminal" ? ensureTerminalGroup(l) : l.groups[firstContentGroupId(l)]!);
     l.tabs[tab.id] = tab;
-    const old = isPreview(tab) ? group.tabs.find((id) => l.tabs[id] && isPreview(l.tabs[id])) : undefined;
+    const replaces = (t: TabDescriptor | undefined) => !!t && isPreview(t) && previewFamily(t) === previewFamily(tab);
+    const old = isPreview(tab) ? group.tabs.find((id) => replaces(l.tabs[id])) : undefined;
     if (old) {
       group.tabs[group.tabs.indexOf(old)] = tab.id;
       delete l.tabs[old];
@@ -561,6 +592,13 @@ export const closeTab = (tabId: string): LayoutOp =>
     if (tabId === "dashboard" || !l.tabs[tabId]) return;
     detachTab(l, tabId);
     delete l.tabs[tabId];
+  });
+
+/** Remember where a page tab is, for a window that has no history of it. */
+export const setBrowserUrl = (tabId: string, url: string): LayoutOp =>
+  op((l) => {
+    const tab = l.tabs[tabId];
+    if (isBrowserTab(tab)) l.tabs[tabId] = { ...tab, url: savedBrowserUrl(url) };
   });
 
 /** "×" on an agent or terminal tab: it keeps running and moves behind "+N". */

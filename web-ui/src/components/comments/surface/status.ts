@@ -53,6 +53,7 @@ export function anchorNote(thread: CommentThread, missing: boolean): string | nu
     const reason = thread.anchor?.reason;
     if (reason === "file_too_large") return "Can’t check for changes: the file is too large.";
     if (reason === "watch_limit") return "Can’t check for changes: too many watched files.";
+    if (reason === "generated") return "Can't check for changes: this page is built by a script.";
     return "Can’t check whether this changed.";
   }
   return state === "outdated" ? `This changed after you commented.${picture ? " The picture shows what you saw." : ""}` : null;

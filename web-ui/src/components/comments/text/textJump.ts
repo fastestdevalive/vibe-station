@@ -1,5 +1,6 @@
 import type { CommentThread } from "@/api/types";
 import { useWorkspaceStore } from "@/hooks/useStore";
+import { openReport } from "@/lib/openReport";
 import { registerSurfaceKind } from "../data/surfaceKinds";
 
 /**
@@ -17,5 +18,12 @@ export const cssEscape = (s: string): string =>
   typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(s) : s.replace(/[^\w-]/g, "\\$&");
 
 registerSurfaceKind("text", {
-  open: (t) => useWorkspaceStore.getState().setActiveFilePathAtLine(t.scopeId, t.key, commentJumpLine(t)),
+  open: (t) => {
+    // Text picked on a rendered report has no place to show in the source.
+    if (t.target.kind === "text" && t.target.surface === "html") {
+      openReport(t.scopeId, t.key, t.scopeKind === "project" ? "project" : "worktree");
+      return;
+    }
+    useWorkspaceStore.getState().setActiveFilePathAtLine(t.scopeId, t.key, commentJumpLine(t));
+  },
 });

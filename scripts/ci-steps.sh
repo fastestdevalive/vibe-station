@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # ci-steps.sh — the CI commands themselves, run from the repo root. Used by
 # scripts/ci-local.sh (inside Docker, or --native on the host). Keep in step with
-# .github/workflows/rust-ci.yml; web-ui checks are local-only (no workflow runs them).
+# .github/workflows/rust-ci.yml; web-ui checks are local-only (no workflow runs them, except
+# that bridge.js is current).
 #
 # CI_STEPS="rust web release"  (default: rust web)
 set -euo pipefail
@@ -62,6 +63,9 @@ fi
 if want web; then
   step "pnpm install --frozen-lockfile"
   pnpm install --frozen-lockfile
+  step "bridge.js is current"
+  pnpm --filter ./web-ui run build:bridge
+  git diff --exit-code rust/vst-browser/assets/bridge.js
   step "web-ui typecheck"
   pnpm typecheck
   step "web-ui lint"

@@ -5,6 +5,7 @@ import type {
   AccountUsage,
   AuthSession,
   BeginEditResponse,
+  BrowserPaneFocusMessage,
   ChangedPathEntry,
   Channel,
   CancelResetResult,
@@ -132,6 +133,7 @@ import { getClientId } from "@/components/draftsync/clientId";
 import { ApiError } from "./errors";
 import { createLatestOnly } from "./latestOnly";
 import { createArtifactsClient } from "./artifactsClient";
+import { createBrowserClient } from "./browser";
 import { createTranscriptOutlineClient } from "./transcriptOutlineClient";
 import { randomId } from "@/lib/uuid";
 import { createCommentsClient, parseReviewJson } from "./commentsClient";
@@ -690,6 +692,7 @@ export function createClientApi() {
 
   const api = {
     ...createArtifactsClient({ baseUrl, apiFetch }),
+    ...createBrowserClient({ baseUrl, apiFetch }),
     ...createCommentsClient({ baseUrl, apiFetch }),
     ...createMediaClient({ baseUrl, apiFetch }),
     ...createTranscriptOutlineClient({ baseUrl, apiFetch }),
@@ -1996,6 +1999,17 @@ export function createClientApi() {
 
     async resizeSession(sessionId: string, cols: number, rows: number): Promise<void> {
       await sendWs({ type: "session:resize", sessionId, cols, rows });
+    },
+
+    /** Tell the daemon which in-app Browser pane owns agent browser commands. */
+    async browserPaneFocus(
+      targetId: string,
+      scopeKind: BrowserPaneFocusMessage["scopeKind"],
+      scopeId: string,
+      active: boolean,
+      keepalive?: boolean,
+    ): Promise<void> {
+      await sendWs({ type: "browser:pane-focus", targetId, scopeKind, scopeId, active, ...(keepalive ? { keepalive } : {}) });
     },
 
     // ── JSON agent chat ─────────────────────────────────────────────────────────

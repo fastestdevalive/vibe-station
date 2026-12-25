@@ -7,6 +7,7 @@ const esc = () => new KeyboardEvent("keydown", { key: "Escape", cancelable: true
 describe("effectiveToolTab", () => {
   it.each<[ToolTab, ToolTab]>([
     ["files", "files"],
+    ["browser", "browser"],
     ["vcs", "vcs"],
     ["search", "files"],
     ["devices", "files"],
@@ -53,5 +54,13 @@ describe("handleToolsEsc resolves the layout of the PANEL's own context", () => 
     useWorkspaceStore.setState({ layoutByWorktree: {} });
     handleToolsEsc(esc(), "wt-B");
     expect(useWorkspaceStore.getState().fileTreeVisible).toBe(false);
+  });
+
+  it("the Browser tab is its own tab (not Files): Esc does not close the Files list", () => {
+    useWorkspaceStore.setState({
+      layoutByWorktree: { "wt-B": { ...DEFAULT_WORKTREE_LAYOUT, toolPanelTab: "browser" } },
+    });
+    handleToolsEsc(esc(), "wt-B");
+    expect(useWorkspaceStore.getState().fileTreeVisible).toBe(true);
   });
 });

@@ -34,24 +34,15 @@ export function useHtmlPreviewMode(): [HtmlPreviewMode, (m: HtmlPreviewMode) => 
 interface HtmlModeToggleProps {
   mode: HtmlPreviewMode;
   onChange: (m: HtmlPreviewMode) => void;
-  renderDisabled?: boolean;
-  renderDisabledReason?: string;
 }
 
-export function HtmlModeToggle({
-  mode,
-  onChange,
-  renderDisabled = false,
-  renderDisabledReason,
-}: HtmlModeToggleProps) {
+export function HtmlModeToggle({ mode, onChange }: HtmlModeToggleProps) {
   return (
     <div className="html-mode-toggle" role="group" aria-label="HTML view mode">
       <button
         type="button"
         className="html-mode-toggle__btn"
         aria-pressed={mode === "rendered"}
-        disabled={renderDisabled}
-        title={renderDisabled ? renderDisabledReason : undefined}
         onClick={() => onChange("rendered")}
       >
         Rendered

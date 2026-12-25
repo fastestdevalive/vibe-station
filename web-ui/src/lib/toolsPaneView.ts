@@ -65,11 +65,12 @@ export function toolsListOpen(s: WorkspaceState, wt: string, tab: ToolTab): bool
   return t === "files" && isFilesLeftPaneOpen(s.fileTreeVisible, s.filesLeftPaneMode[wt] ?? "tree");
 }
 
-/** The content column has something to show: an open file tab / peek (Files) or an open commit (VCS). */
+/** The content column has something to show: an open file tab / peek (Files), an open commit (VCS) or the Browser frame. */
 export function toolsHasContent(s: WorkspaceState, wt: string, tab: ToolTab): boolean {
   const t = effectiveToolTab(tab);
   if (isSplitContent() && (t === "vcs" || t === "files")) return false;
   if (t === "vcs") return s.vcsSelectedCommitByWorktree[wt] != null;
   if (t === "files") return (s.openFileTabsByWorktree[wt]?.length ?? 0) > 0 || s.peekFile?.worktreeId === wt;
+  if (t === "browser") return true;
   return true;
 }
