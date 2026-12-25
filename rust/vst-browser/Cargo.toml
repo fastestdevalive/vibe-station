@@ -13,6 +13,8 @@ tokio = { workspace = true }
 hyper = { version = "1.11", default-features = false, features = ["http1", "server", "client"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = "0.1"
+# Reads a page title with its entities decoded (same version as `vst-review`).
+html5ever = "0.29"
 futures-util = "0.3"
 tokio-tungstenite = "0.24"
 uuid = { version = "1", features = ["v4"] }
@@ -22,7 +24,7 @@ tracing = { workspace = true }
 
 [dev-dependencies]
 tempfile = "3"
-tokio = { workspace = true, features = ["rt", "macros", "time", "net", "io-util"] }
+tokio = { workspace = true, features = ["rt", "macros", "time", "net", "io-util", "test-util"] }
 
 [lints]
 workspace = true

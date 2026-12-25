@@ -13,6 +13,10 @@
 //!   cookie bootstrap.
 //! - Lifecycle (`conn.rs`): removal closes live connections; idle targets are
 //!   swept after [`IDLE_LIMIT`].
+//! - Port tunnel support (`ports.rs`): whose a loopback port is, and whether
+//!   the server there is another daemon.
+//! - Running ports (`running.rs`): what listens on this machine, and which
+//!   agent or folder started it.
 //! - Command broker (`broker.rs`): WS/REST requestId correlation and focused
 //!   browser pane tracking.
 
@@ -22,8 +26,10 @@ mod cookies;
 mod csp;
 mod http_util;
 mod inject;
+pub mod ports;
 pub mod proxy;
 pub mod report;
+pub mod running;
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;

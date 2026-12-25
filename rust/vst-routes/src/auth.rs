@@ -6,7 +6,7 @@
 //! Uses constant-time comparison (`subtle::ConstantTimeEq`) for HMAC signature verification.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, RwLock};
@@ -55,6 +55,9 @@ pub struct BrowserSession {
     /// `client` came from a header or query, so a User-Agent guess keeps off.
     #[serde(default)]
     pub client_explicit: bool,
+    /// Loopback ports this sign-in may tunnel to. Never sent in the sessions list.
+    #[serde(default)]
+    pub allowed_ports: BTreeSet<u16>,
 }
 
 impl std::fmt::Debug for BrowserSession {
@@ -191,6 +194,8 @@ pub struct AuthStateInner {
     browser_epoch: i64,
     revoked_token_ids: HashSet<String>,
     minted_browser_sessions: HashMap<String, BrowserSession>,
+    /// Allowed ports of callers that have no session record.
+    unrecorded_ports: HashMap<String, BTreeSet<u16>>,
 }
 
 #[derive(Clone)]
@@ -206,6 +211,7 @@ impl AuthState {
                 browser_epoch,
                 revoked_token_ids: HashSet::new(),
                 minted_browser_sessions: HashMap::new(),
+                unrecorded_ports: HashMap::new(),
             })),
         }
     }
@@ -233,6 +239,7 @@ impl AuthState {
                 browser_epoch: h.browser_epoch,
                 revoked_token_ids: revoked,
                 minted_browser_sessions: sessions_map,
+                unrecorded_ports: HashMap::new(),
             })),
         }
     }
@@ -280,6 +287,35 @@ impl AuthState {
             guard.minted_browser_sessions.remove(&drop_id);
         }
         valid
+    }
+
+    /// The ports `token_id` may tunnel to, in order.
+    pub fn allowed_ports(&self, token_id: &str) -> Vec<u16> {
+        let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        let ports = match guard.minted_browser_sessions.get(token_id) {
+            Some(session) => Some(&session.allowed_ports),
+            None => guard.unrecorded_ports.get(token_id),
+        };
+        ports.map_or_else(Vec::new, |p| p.iter().copied().collect())
+    }
+
+    /// Adds (`allow`) or takes back a port; returns the new list.
+    pub fn set_port_allowed(&self, token_id: &str, port: u16, allow: bool) -> Vec<u16> {
+        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        let inner = &mut *guard;
+        let ports = match inner.minted_browser_sessions.get_mut(token_id) {
+            Some(session) => &mut session.allowed_ports,
+            None => inner
+                .unrecorded_ports
+                .entry(token_id.to_string())
+                .or_default(),
+        };
+        if allow {
+            ports.insert(port);
+        } else {
+            ports.remove(&port);
+        }
+        ports.iter().copied().collect()
     }
 
     /// Identity of a recorded session; `None` when there is no record.
@@ -897,6 +933,7 @@ mod tests {
             client: None,
             label: Some("label-a".to_string()),
             client_explicit: false,
+            allowed_ports: [5173].into(),
         });
         auth_state.revoke_token_id("revoked-1");
 
@@ -925,6 +962,7 @@ mod tests {
         assert_eq!(restored.daemon_token(), "test-token-123");
         assert_eq!(restored.browser_epoch(), 42);
         assert!(restored.is_revoked("revoked-1"));
+        assert_eq!(restored.allowed_ports("tok-1"), vec![5173]);
 
         // Token minted before handoff is still valid against restored AuthState
         let parsed_restored = match verify_token(&token_before, &restored) {

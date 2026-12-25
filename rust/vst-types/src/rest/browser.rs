@@ -471,3 +471,41 @@ mod tests {
         assert_eq!(without.open, None);
     }
 }
+
+/// `GET /api/browser/ports`. A missing route means an older daemon.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserPorts {
+    pub version: u32,
+    pub allowed: Vec<u16>,
+    pub max_tunnels: u32,
+}
+
+/// `PUT` / `DELETE /api/browser/ports/:port`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowserAllowedPorts {
+    pub allowed: Vec<u16>,
+}
+
+/// One listening port of `GET /api/browser/ports/running`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserRunningPort {
+    pub port: u16,
+    /// The page title of `GET /`; only for a port with a session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Short program name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_id: Option<String>,
+}
+
+/// `GET /api/browser/ports/running`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowserRunningPorts {
+    pub ports: Vec<BrowserRunningPort>,
+}

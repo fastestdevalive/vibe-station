@@ -265,6 +265,9 @@ several tabs or headless runs, the skill doc points agents to Claude in Chrome o
 | Listeners, proxy, tokens, cookie jar, console buffer, command broker | `rust/vst-browser` (depends on `vst-types` only) |
 | File grants, assets table, hardened open | `rust/vst-artifacts`, injected into `vst-browser` as a trait from `vst-daemon/src/server.rs` |
 | Routes and wiring | `rust/vst-daemon/src/browser_routes.rs`, `server.rs` |
+| Port tunnel, allowed-port and running-list routes | `rust/vst-daemon/src/browser_forward.rs`, `browser_ports.rs` |
+| What a port is, the running-port scan | `rust/vst-browser/src/ports.rs`, `running.rs` |
+| Allowed ports of each sign-in | `rust/vst-routes/src/auth.rs` |
 | Page frame, browser tab and panel, injected script | `web-ui/src/components/browser/` |
 | HTML text corpus, line lookup, anchor state | `rust/vst-review` |
 
@@ -311,6 +314,36 @@ Nothing here blocks any of these later.
   `disable_serve` runs `serve reset`, which clears those too.
 - **Cloudflare tunnel:** one hostname, one port. Not supported: reports use the fallback, the Browser tab says why.
 - **Apps with a hard-coded `http://localhost:8080` API:** they call the *viewer's* machine and fail.
+
+These limits are those of the web UI, whose frames need a port of their own. A client of the port tunnel (§10) needs
+only the daemon's port, so a Cloudflare or Tailscale address works for it (not yet tried over real links). Its pages
+load as `localhost`, so a hard-coded API works once that port is allowed too.
+
+## 10. Port tunnel
+
+For the native phone app. The app listens on the phone's own loopback, and each connection its web view makes becomes
+one WebSocket to the daemon, which connects to the same port on this machine and copies bytes both ways. Nothing is
+parsed or rewritten. Routes, frames, limits and close codes:
+[API contract](API-CONTRACT.md#ports-and-the-port-tunnel). The web UI does not use it.
+
+Port rules, all checked in the daemon, for every tunnel:
+
+1. Loopback ports of this machine only. A request cannot name a host.
+2. Refused by number: the daemon's port, `VST_TUNNEL_PORT`, the port of an enabled Cloudflare tunnel, and every
+   browser listener except a live report listener.
+3. Refused by answer: a server whose `GET /health` is a vibe-station daemon's (1 s, 4 KiB, no redirects; a yes is kept
+   30 s, a no 2 s), asked on the address the tunnel connected to. A server of yours that itself passes requests on to
+   the daemon (a dev server's proxy) is not recognised; the daemon still asks for a token there.
+4. Otherwise the sign-in must have allowed the port (`PUT /api/browser/ports/:port`). The list is in its session record.
+
+- A live **report** listener needs no permission. The daemon made it to show one report, it serves only that report's granted
+  files (§4), and the address holds a random token. An open tunnel keeps the report from being swept.
+- The permission stops a page from quietly reaching a second port. It does not protect the machine from the phone, which can
+  already type into terminals there. It is for the port, not for the program now on it.
+- Revoking a sign-in, its expiry and network access off close its tunnels; so does taking the port back.
+- Logged: port, close code, byte counts. Never addresses, headers or bytes.
+- The "running now" list reads the environment of listening processes and their parents to find `VST_SESSION`. Only
+  that value is kept; nothing else of an environment or command line is stored, logged or returned.
 
 ## 11. Rules as built
 

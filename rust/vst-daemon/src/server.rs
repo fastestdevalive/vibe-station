@@ -254,6 +254,9 @@ pub struct AppState {
 
     // Dispatch context for WS
     pub dispatch_ctx: DispatchContext,
+
+    /// Open port tunnels and what their checks remember.
+    pub(crate) forward: Arc<crate::browser_forward::ForwardRegistry>,
 }
 
 /// Implementation of `vst_ws::connection::WsSink` over Axum's `WebSocket`.
@@ -1033,6 +1036,7 @@ pub fn build_state(opts: BuildServerOptions) -> AppState {
         tailscale_routes,
         lsp_routes,
         dispatch_ctx,
+        forward: Default::default(),
     };
 
     state.watch_device_sessions();
@@ -1622,7 +1626,10 @@ pub fn router_from_state(state: AppState) -> Router {
         // Wallpaper catalog + images (thin handlers in wallpaper_routes.rs)
         .merge(crate::wallpaper_routes::routes())
         // In-app browser targets & screenshots (thin handlers in browser_routes.rs)
-        .merge(crate::browser_routes::routes::<AppState>());
+        .merge(crate::browser_routes::routes::<AppState>())
+        // Port tunnel and its allowed ports
+        .merge(crate::browser_ports::routes())
+        .merge(crate::browser_forward::routes());
 
     Router::new()
         // Utility & protocol routes stay at root (not under /api)
@@ -2045,12 +2052,13 @@ pub(crate) struct WsAuth {
     pub token_id: Option<String>,
     pub issued_at: Option<i64>,
     pub expires_at: Option<i64>,
-    /// The token was missing, invalid, expired or off-machine: accept the
-    /// upgrade, then close with 4401.
+    /// The token was missing, invalid, expired or off-machine. `/ws` and
+    /// `/ws/device` accept the upgrade and close with 4401 (browsers hide a 401);
+    /// the port tunnel answers 401.
     pub rejected: bool,
 }
 
-/// The gate shared by `/ws` and `/ws/device`. `Err` is the 403 for a hostile
+/// The gate shared by `/ws`, `/ws/device` and the port tunnel. `Err` is the 403 for a hostile
 /// Origin, refused before the upgrade.
 #[allow(clippy::result_large_err)]
 pub(crate) fn ws_gate(
