@@ -363,7 +363,7 @@ impl ArtifactsHandle {
         })
         .await;
         match opened {
-            Ok(Ok(Some(res))) => res,
+            Ok(Ok(Some(video))) => Ok(video),
             Ok(Ok(None)) => Err(inner.read_by_id(id, true).await),
             // ENOENT: `allow_retry = false` skips the hash-move relocation that
             // `read_content` does, so a moved video is `Missing` (and the row

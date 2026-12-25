@@ -1200,7 +1200,7 @@ async fn test_tree_file_list_and_get_file() {
 }
 
 #[tokio::test]
-async fn test_get_file_video_in_root_too_large_and_out_of_root() {
+async fn test_get_file_video_in_root_any_size_and_out_of_root() {
     let (dir, store, _broadcaster, routes) = test_env();
     let proj_dir = dir.path().join("vid-proj");
     std::fs::create_dir_all(&proj_dir).unwrap();
@@ -1239,11 +1239,8 @@ async fn test_get_file_video_in_root_too_large_and_out_of_root() {
         }
         other => panic!("expected Video, got {other:?}"),
     }
-    let err = routes.get_file("vid-proj", "big.mp4").await.unwrap_err();
-    assert!(
-        matches!(err, ProjectRouteError::Unprocessable { .. }),
-        "{err:?}"
-    );
+    let big = routes.get_file("vid-proj", "big.mp4").await.unwrap();
+    assert!(matches!(big, FileResponse::Video { .. }), "{big:?}");
 
     // Unregistered out-of-root video: refused, never served.
     let err = routes
@@ -1442,6 +1439,34 @@ async fn test_gutter_project_scope_staged() {
     assert_eq!(result.modified, vec![1]);
     assert!(result.added.is_empty());
     assert!(result.deleted.is_empty());
+}
+
+#[tokio::test]
+async fn test_gutter_skips_videos_and_oversized_files() {
+    let dir = tempfile::tempdir().unwrap();
+    init_git_repo(dir.path());
+    // Text content, so that without the guard every one would get "added" marks.
+    let huge = vec![b'x'; vst_routes::file_serving::HARD_LIMIT as usize + 1];
+    for (name, content, staged) in [
+        ("clip.mp4", b"one\ntwo\n".as_slice(), true),
+        ("big.log", &huge, true),
+        ("new.webm", b"one\n", false),
+    ] {
+        let path = dir.path().join(name);
+        std::fs::write(&path, content).unwrap();
+        if staged {
+            let add = Command::new("git")
+                .args(["add", name])
+                .current_dir(dir.path())
+                .status()
+                .unwrap();
+            assert!(add.success());
+        }
+        let marks = vst_routes::worktrees::compute_git_gutter(dir.path(), name, &path, name)
+            .await
+            .unwrap();
+        assert!(marks.added.is_empty(), "{name}");
+    }
 }
 
 #[tokio::test]

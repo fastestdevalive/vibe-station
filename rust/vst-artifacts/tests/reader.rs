@@ -364,18 +364,6 @@ async fn video_gate_is_not_relaxed() {
         env.handle.open_video("no-such-id").await,
         Err(ReadOutcome::NotFound)
     ));
-    // Over the 50 MiB cap: TooLarge, nothing opened.
-    let big = env.out("huge.webm");
-    std::fs::File::create(&big)
-        .unwrap()
-        .set_len(vst_artifacts::reader::VIDEO_CAP_BYTES + 1)
-        .unwrap();
-    env.write_now("sess-a", &big).await;
-    let id = id_of(&env, &big).await;
-    assert!(matches!(
-        env.handle.open_video(&id).await,
-        Err(ReadOutcome::TooLarge { .. })
-    ));
     // A non-video row falls back to the ordinary read outcome.
     let txt = env.file(&env.out("n.txt"), "hello");
     env.write_now("sess-a", &txt).await;
@@ -384,4 +372,16 @@ async fn video_gate_is_not_relaxed() {
         env.handle.open_video(&id).await,
         Err(ReadOutcome::Text { .. })
     ));
+}
+
+#[tokio::test]
+async fn a_video_has_no_size_cap() {
+    let env = Env::new().await;
+    let big = env.out("huge.webm");
+    let len = 60 * 1024 * 1024;
+    std::fs::File::create(&big).unwrap().set_len(len).unwrap();
+    env.write_now("sess-a", &big).await;
+    let id = id_of(&env, &big).await;
+    let v = env.handle.open_video(&id).await.expect("any size");
+    assert_eq!(v.len, len);
 }

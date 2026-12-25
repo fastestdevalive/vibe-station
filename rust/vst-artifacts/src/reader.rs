@@ -205,9 +205,6 @@ pub fn image_mime(path: &Path) -> Option<&'static str> {
     })
 }
 
-/// Largest video served (matches the in-root `HARD_LIMIT`).
-pub const VIDEO_CAP_BYTES: u64 = 50 * 1024 * 1024;
-
 /// MIME for the video extension of `path` (compared case-insensitively).
 pub fn video_mime(path: &Path) -> Option<&'static str> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
@@ -230,24 +227,16 @@ pub struct ArtifactVideo {
     pub etag: String,
 }
 
-/// Turn an opened artifact into a video, or the refusal outcome (`TooLarge`
-/// over [`VIDEO_CAP_BYTES`]). `None`: the stored path is not a video.
-pub fn video_from_opened(
-    file: File,
-    meta: &Metadata,
-    path: &Path,
-) -> Option<Result<ArtifactVideo, ReadOutcome>> {
+/// Turn an opened artifact into a video (any size: the bytes are only ever
+/// read a range at a time). `None`: the stored path is not a video.
+pub fn video_from_opened(file: File, meta: &Metadata, path: &Path) -> Option<ArtifactVideo> {
     let mime = video_mime(path)?;
-    let size = meta.len();
-    if size > VIDEO_CAP_BYTES {
-        return Some(Err(ReadOutcome::TooLarge { size }));
-    }
-    Some(Ok(ArtifactVideo {
+    Some(ArtifactVideo {
         file: std::sync::Arc::new(file),
         mime,
-        len: size,
+        len: meta.len(),
         etag: etag_of(meta),
-    }))
+    })
 }
 
 fn etag_of(meta: &Metadata) -> String {

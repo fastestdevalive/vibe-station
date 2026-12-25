@@ -3124,6 +3124,15 @@ pub async fn compute_git_gutter_against(
     file_path: &str,
     base: &str,
 ) -> Result<GutterResult, GutterError> {
+    // No line marks for a video or an oversized file: neither it nor its diff is read into memory (clients poll).
+    let video = vst_artifacts::reader::video_mime(abs_path).is_some();
+    let skip = tokio::fs::metadata(abs_path)
+        .await
+        .is_ok_and(|m| video || m.len() > crate::file_serving::HARD_LIMIT);
+    if skip {
+        return Ok(GutterResult::default());
+    }
+
     // Explicit unborn-HEAD check: exit 128 from `git diff` is git's generic
     // fatal code (dubious ownership, a corrupt index, a bad pathspec) —
     // treating it as "unborn" paints the whole file as added even when HEAD

@@ -39,9 +39,9 @@ pub enum FileResponse {
         content: Vec<u8>,
     },
     /// A video served by byte range. The body is NOT read here: callers stream
-    /// only the requested slice through [`VideoSource::Path`] (size is already
-    /// checked against `HARD_LIMIT`). `etag` is a strong `"<len>-<mtime_ns>"`
-    /// validator, re-checked against the opened fd before any byte is sent.
+    /// only the requested slice through [`VideoSource::Path`], so a video has no
+    /// size limit. `etag` is a strong `"<len>-<mtime_ns>"` validator, re-checked
+    /// against the opened fd before any byte is sent.
     Video {
         mime: String,
         path: std::path::PathBuf,
@@ -104,9 +104,6 @@ pub const VIDEO_SLICE_CAP: u64 = 8 * 1024 * 1024;
 fn video_mime(path: &Path) -> Option<&'static str> {
     vst_artifacts::reader::video_mime(path)
 }
-
-// One cap for in-root and artifact videos.
-const _: () = assert!(HARD_LIMIT == vst_artifacts::reader::VIDEO_CAP_BYTES);
 
 /// Outcome of parsing a `Range` header against a known length.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -322,9 +319,6 @@ pub async fn read_file_response(abs_path: &Path) -> Result<FileResponse, FileSer
         if !meta.is_file() {
             return Err(FileServingError::Unprocessable("Not a regular file".into()));
         }
-        if meta.len() > HARD_LIMIT {
-            return Err(FileServingError::TooLarge);
-        }
         return Ok(FileResponse::Video {
             mime: mime.to_string(),
             path: abs_path.to_path_buf(),
@@ -450,7 +444,20 @@ pub async fn render_file_response(
     }
 }
 
-/// Render a video honouring `Range` / `If-Range`. HEAD never opens the file
+/// `If-None-Match` uses the weak comparison: `W/"x"` and `"x"` both match.
+pub fn if_none_match_matches(headers: &HeaderMap, etag: &str) -> bool {
+    headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| {
+            value.split(',').any(|candidate| {
+                let candidate = candidate.trim().trim_start_matches("W/");
+                candidate == "*" || candidate == etag
+            })
+        })
+}
+
+/// Render a video honouring `If-None-Match` / `Range` / `If-Range`. HEAD never opens the file
 /// (headers carry the planned `Content-Length`); GET streams only the planned
 /// slice from a descriptor re-validated against `len`/`etag`.
 pub async fn video_range_response(
@@ -476,7 +483,16 @@ pub async fn video_range_response(
     let builder = Response::builder()
         .header(header::CONTENT_TYPE, mime)
         .header(header::ACCEPT_RANGES, "bytes")
+        // Re-rendered videos keep their name: revalidate by ETag, never guess freshness.
+        .header(header::CACHE_CONTROL, "no-cache")
         .header(header::ETAG, etag.clone());
+    // Decided before `Range` (RFC 9110): the viewer's copy is current.
+    if if_none_match_matches(headers, &etag) {
+        return builder
+            .status(StatusCode::NOT_MODIFIED)
+            .body(Body::empty())
+            .map_err(|e| render_err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()));
+    }
     let (builder, start, n) = match outcome {
         RangeOutcome::Unsatisfiable => {
             return builder
@@ -673,6 +689,21 @@ mod render_tests {
     }
 
     #[tokio::test]
+    async fn matching_if_none_match_is_304_without_a_body() {
+        let (_d, p, _) = fixture(100);
+        let v = video(&p).await;
+        let etag = match &v {
+            FileResponse::Video { etag, .. } => etag.clone(),
+            _ => unreachable!(),
+        };
+        let headers = [("if-none-match", etag.as_str()), ("range", "bytes=0-9")];
+        let r = render(v, &headers, Method::GET).await;
+        assert_eq!(r.status(), StatusCode::NOT_MODIFIED);
+        assert_eq!(hv(&r, header::ETAG), etag);
+        assert!(bytes(r).await.is_empty());
+    }
+
+    #[tokio::test]
     async fn unsatisfiable_is_416_with_star_range() {
         let (_d, p, _) = fixture(100);
         let r = render(video(&p).await, &[("range", "bytes=500-")], Method::GET).await;
@@ -737,6 +768,40 @@ mod render_tests {
     }
 
     #[tokio::test]
+    async fn a_60mb_video_serves_first_middle_and_suffix_ranges() {
+        use std::os::unix::fs::FileExt;
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("big.mp4");
+        let len: u64 = 60 * 1024 * 1024;
+        let f = std::fs::File::create(&p).unwrap();
+        f.set_len(len).unwrap();
+        f.write_all_at(b"head", 0).unwrap();
+        f.write_all_at(b"midl", len / 2).unwrap();
+        f.write_all_at(b"tail", len - 4).unwrap();
+
+        let artifact = || {
+            FileResponse::ArtifactVideo(vst_artifacts::ArtifactVideo {
+                file: std::sync::Arc::new(std::fs::File::open(&p).unwrap()),
+                mime: "video/mp4",
+                len,
+                etag: "\"e\"".into(),
+            })
+        };
+        let ranges = [
+            ("bytes=0-3".to_string(), b"head"),
+            (format!("bytes={}-{}", len / 2, len / 2 + 3), b"midl"),
+            ("bytes=-4".to_string(), b"tail"),
+        ];
+        for (range, want) in ranges {
+            for resp in [video(&p).await, artifact()] {
+                let r = render(resp, &[("range", &range)], Method::GET).await;
+                assert_eq!(r.status(), StatusCode::PARTIAL_CONTENT, "{range}");
+                assert_eq!(bytes(r).await, want, "{range}");
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn symlink_is_refused_by_nofollow() {
         let (d, p, _) = fixture(100);
         let v = video(&p).await;
@@ -753,7 +818,7 @@ mod render_tests {
     #[tokio::test]
     async fn over_cap_is_too_large_and_missing_is_generic_404() {
         let dir = tempfile::tempdir().unwrap();
-        let p = dir.path().join("big.mp4");
+        let p = dir.path().join("big.txt");
         let f = std::fs::File::create(&p).unwrap();
         f.set_len(HARD_LIMIT + 1).unwrap();
         assert!(matches!(

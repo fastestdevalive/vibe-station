@@ -110,7 +110,7 @@ fn image_error(e: ImageError) -> Response {
 
 fn image_response(image: ServedImage, request_headers: &HeaderMap) -> Response {
     let etag = image.etag;
-    if if_none_match_matches(request_headers, &etag) {
+    if vst_routes::file_serving::if_none_match_matches(request_headers, &etag) {
         return Response::builder()
             .status(StatusCode::NOT_MODIFIED)
             .header(header::ETAG, etag)
@@ -132,17 +132,4 @@ fn image_response(image: ServedImage, request_headers: &HeaderMap) -> Response {
             std::sync::Arc::try_unwrap(image.bytes).unwrap_or_else(|shared| (*shared).clone()),
         ))
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
-}
-
-/// `If-None-Match` uses the weak comparison: `W/"x"` and `"x"` both match.
-fn if_none_match_matches(headers: &HeaderMap, etag: &str) -> bool {
-    headers
-        .get(header::IF_NONE_MATCH)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| {
-            value.split(',').any(|candidate| {
-                let candidate = candidate.trim().trim_start_matches("W/");
-                candidate == "*" || candidate == etag
-            })
-        })
 }

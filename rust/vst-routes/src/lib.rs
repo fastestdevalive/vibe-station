@@ -24,6 +24,7 @@ pub mod health;
 pub mod layouts;
 pub mod limits;
 pub mod lsp;
+pub mod media_tickets;
 pub mod mobile_auth;
 pub mod model_catalog;
 pub mod modes;
