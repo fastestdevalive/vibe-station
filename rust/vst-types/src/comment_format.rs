@@ -225,9 +225,11 @@ pub fn block_budget(cap: usize, message: &str) -> usize {
     }
 }
 
-/// The header's second line: how the agent answers.
+/// The header's second line: that an answer is expected on the comment, and how.
+/// `parseReviewText.ts` skips it by its start in old transcript rows.
 const REPLY_HELP: &str =
-    "Reply: vst comment reply <id> \"...\"   Resolve: vst comment resolve <id>\n";
+    "Answer each comment with `vst comment reply <id> \"...\"`; the user reads \
+     answers on the comment. Resolve only what you have fixed: `vst comment resolve <id>`.\n";
 
 // ── Comment threads ───────────────────────────────────────────────────────────
 
@@ -422,8 +424,9 @@ mod comment_block_tests {
         ]));
         assert_eq!(
             out,
-            "Review comments (2) · trip\nReply: vst comment reply <id> \"...\"   \
-             Resolve: vst comment resolve <id>\n\n1) File: a.kt (outdated)\n   Lines: 42\n   Id: t1\n   \
+            "Review comments (2) · trip\nAnswer each comment with `vst comment reply <id> \"...\"`; the \
+             user reads answers on the comment. Resolve only what you have fixed: \
+             `vst comment resolve <id>`.\n\n1) File: a.kt (outdated)\n   Lines: 42\n   Id: t1\n   \
              Quote: \"Row() {\"\n   Comment: Use a LazyRow.\n\n2) Reply on: demo.mp4\n   \
              At: 0:12.400   Box: x 0.370 y 0.520 w 0.260 h 0.090 of 1920x1080\n   Id: t2\n   \
              Picture: /p/9ab1.png\n   Thread: \"This label is cut off.\"\n   Comment:\n   \

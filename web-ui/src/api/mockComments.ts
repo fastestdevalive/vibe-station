@@ -428,7 +428,7 @@ export function createMockCommentThreads(
       );
       const out = [
         `Review comments (${rows.length}) · ${nameFor(scopeId)}`,
-        'Reply: vst comment reply <id> "..."   Resolve: vst comment resolve <id>',
+        'Answer each comment with `vst comment reply <id> "..."`; the user reads answers on the comment. Resolve only what you have fixed: `vst comment resolve <id>`.',
       ];
       for (const t of rows) {
         const m = unsentOf(t) ?? t.messages[t.messages.length - 1]!;

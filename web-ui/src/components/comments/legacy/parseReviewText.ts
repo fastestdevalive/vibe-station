@@ -100,6 +100,9 @@ function parseItem(pin: number, fileRest: string, lines: string[]): ReviewCommen
   };
 }
 
+/** How the help line under the header starts: today's wording, then the one in older rows. */
+const REPLY_HELP_STARTS = ["Answer each comment with `vst comment reply ", "Reply: vst comment reply "];
+
 /**
  * Tolerant parser for imported history (R75): a terminal-era user message that carries the Appendix A block
  * (`Review comments (N) · name` followed by numbered `File:` items, fixed `   | ` body prefix) becomes a
@@ -114,7 +117,7 @@ export function parseReviewText(text: string): ParsedReviewText | null {
     if (!head) continue;
     const count = Number(head[1]);
     // The line telling the agent how to answer is optional (older blocks have none).
-    const gap = lines[h + 1]?.startsWith("Reply: vst comment reply ") ? h + 2 : h + 1;
+    const gap = REPLY_HELP_STARTS.some((s) => lines[h + 1]?.startsWith(s)) ? h + 2 : h + 1;
     if (lines[gap] !== "") continue;
     const items: ReviewCommentSnapshot[] = [];
     let at = gap + 1;

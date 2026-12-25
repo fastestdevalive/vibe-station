@@ -572,7 +572,8 @@ vst artifact pin <id|path> [--unpin] [--worktree <id> | --project <id>] [--json]
 The user can comment on a diff, file or page in the UI and send the comments to you (a message with a
 `Review comments (N) · <branch>` block of numbered items: `Id`, `File`, `Lines`, `Side`, `Quote`, `Comment`, plus
 `Picture`, `Box` / `At` / `Element` for a spot on a page or video). Treat every item as an instruction about the thing
-it points at. Each comment is a thread. You can answer and resolve threads; only the user starts them:
+it points at. Each comment is a thread. Answer each comment with `vst comment reply <id> "..."`; the user reads answers on the
+comment. Resolve only what you have fixed. Only the user starts threads:
 
 ```bash
 vst comment list [--all] [--worktree <id> | --project <id>] [--json]   # open threads; defaults to $VST_WORKTREE, then $VST_PROJECT

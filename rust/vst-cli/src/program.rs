@@ -75,7 +75,10 @@ Commands:
   list       list comment threads [--all] [--worktree <id> | --project <id>] [--json]
   show       show one thread: <id> [--json]
   reply      reply to a thread: <id> \"<text>\"
-  resolve    resolve a thread: <id> [--note \"<text>\"]";
+  resolve    resolve a thread: <id> [--note \"<text>\"]
+
+The user reads answers on the comment: answer each comment with `reply`.
+Resolve only what you have fixed.";
 
 /// Text printed by `vst machine --help`.
 pub const MACHINE_USAGE: &str = "\
