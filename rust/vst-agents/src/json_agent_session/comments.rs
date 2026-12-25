@@ -17,10 +17,12 @@
 //! block and the send is finished on delivery. A failed steer leaves the send
 //! alone, since the turn is still queued.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use vst_types::artifacts::ScopeKey;
 use vst_types::comment_format::append_block;
+use vst_types::comment_threads::CommentTurn;
 use vst_types::{CommentSends, SentComments};
 
 use super::events::EmitUserEventOpts;
@@ -30,6 +32,28 @@ impl JsonAgentSession {
     /// Attach the comments owner (first call wins).
     pub fn attach_comment_sends(&self, sends: Arc<dyn CommentSends>) {
         let _ = self.0.comment_sends.set(sends);
+    }
+
+    /// The turns that carried comments, as the comment owner shows them.
+    pub fn comment_turns(&self, turn_ids: &[String]) -> HashMap<String, CommentTurn> {
+        let active = self.active_turn_id();
+        self.with_store(
+            |st| {
+                turn_ids
+                    .iter()
+                    .filter_map(|id| Some((id.clone(), st.comment_turn(id, active.as_deref())?)))
+                    .collect()
+            },
+            HashMap::new(),
+        )
+    }
+
+    /// Tell the comment owner that a turn ended (the verb runs unpolled).
+    pub(super) fn comments_turn_ended(&self) {
+        if let Some(sends) = self.0.comment_sends.get() {
+            let session_id = self.0.state.lock().unwrap().session.id.clone();
+            drop(sends.turn_ended(&session_id));
+        }
     }
 
     /// Where this session's comments live; a Vibe has none.

@@ -118,9 +118,18 @@ async fn vibe_unsupported() -> Response {
     comment_error(CommentError::UnsupportedForVibe)
 }
 
-fn thread_response(result: Result<CommentThread, CommentError>) -> Response {
+async fn thread_response(
+    state: &AppState,
+    result: Result<CommentThread, CommentError>,
+) -> Response {
     match result {
-        Ok(thread) => Json(CommentThreadResponse { thread }).into_response(),
+        Ok(mut thread) => {
+            state
+                .review
+                .with_turns(std::slice::from_mut(&mut thread))
+                .await;
+            Json(CommentThreadResponse { thread }).into_response()
+        }
         Err(e) => comment_error(e),
     }
 }
@@ -148,7 +157,7 @@ async fn create(state: &AppState, scope: ScopeKey, body: CreateCommentThreadBody
 }
 
 async fn get_thread(State(s): State<AppState>, Path(id): Path<String>) -> Response {
-    thread_response(s.review.comment_thread(&id).await)
+    thread_response(&s, s.review.comment_thread(&id).await).await
 }
 
 async fn put_draft(
@@ -156,7 +165,7 @@ async fn put_draft(
     Path(id): Path<String>,
     Json(body): Json<PutCommentDraftBody>,
 ) -> Response {
-    thread_response(s.review.put_comment_draft(&id, &body.text).await)
+    thread_response(&s, s.review.put_comment_draft(&id, &body.text).await).await
 }
 
 async fn delete_draft(State(s): State<AppState>, Path(id): Path<String>) -> Response {
@@ -203,7 +212,7 @@ async fn resolve(
     body: Bytes,
 ) -> Response {
     let Some(session) = caller_session_id(&headers) else {
-        return thread_response(s.review.resolve_comment_thread(&id).await);
+        return thread_response(&s, s.review.resolve_comment_thread(&id).await).await;
     };
     let body: ResolveCommentThreadBody = if body.is_empty() {
         Default::default()
@@ -215,14 +224,14 @@ async fn resolve(
     };
     let caller = agent_caller(&s, session);
     let note = body.note.unwrap_or_default();
-    thread_response(s.review.agent_resolve(&id, caller, &note).await)
+    thread_response(&s, s.review.agent_resolve(&id, caller, &note).await).await
 }
 
 async fn reopen(State(s): State<AppState>, headers: HeaderMap, Path(id): Path<String>) -> Response {
     if caller_session_id(&headers).is_some() {
         return comment_error(CommentError::UserOnly);
     }
-    thread_response(s.review.reopen_comment_thread(&id).await)
+    thread_response(&s, s.review.reopen_comment_thread(&id).await).await
 }
 
 async fn attach(state: &AppState, scope: ScopeKey, body: AttachCommentThreadsBody) -> Response {

@@ -341,6 +341,12 @@ impl CommentSends for ReviewHandle {
         )
     }
 
+    fn turn_ended(&self, session_id: &str) -> AsyncResult<()> {
+        let me = self.clone();
+        let session = session_id.to_string();
+        spawned(async move { me.push_turn_ended(&session).await }, || ())
+    }
+
     fn move_send(&self, send_id: &str, session_id: &str) -> AsyncResult<()> {
         let me = self.clone();
         let (send_id, session_id) = (send_id.to_string(), session_id.to_string());

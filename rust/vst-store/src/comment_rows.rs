@@ -48,6 +48,7 @@ fn message_from_row(r: &Row<'_>) -> rusqlite::Result<CommentMessage> {
         sent_to: r.get(6)?,
         turn_id: r.get(7)?,
         sent_at: r.get(8)?,
+        turn: None,
         resolves: r.get::<_, i64>(9)? != 0,
         created_at: r.get(10)?,
         updated_at: r.get(11)?,

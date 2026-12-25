@@ -654,6 +654,7 @@ pub async fn run_daemon(_opts: DaemonOptions) -> Result<()> {
     // Comments: the watch-driven re-anchor loop (push-only; pushes only real
     // changes) and the Terminal outcome events.
     let review_for_boot = state.review.clone();
+    crate::comment_boot::wire_comment_turns(&store, &json_registry, &review_for_boot);
     let review_task = Arc::new(state.review.clone()).start();
 
     // Delete exited plain terminals: sweep stale ones now, then follow events.

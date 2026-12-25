@@ -22,6 +22,29 @@ export function threadStatus(thread: CommentThread): ThreadStatus {
   return { pin, unsent, sent };
 }
 
+export interface TurnProgress {
+  /** `running` reads "Agent working", `answered` reads "Answered in chat". */
+  state: "running" | "answered";
+  messageId: string;
+  sessionId: string;
+  turnId: string;
+  seq: number;
+}
+
+/**
+ * What the turn that carried a thread's newest sent comment is doing, for every surface. `null` once the thread
+ * is resolved or the agent answered on it (those show as before), for a turn that was stopped or failed, and
+ * for a Terminal agent. `messageId`: ask about that message only (a sent card shows its own).
+ */
+export function turnProgress(thread: CommentThread, messageId?: string): TurnProgress | null {
+  if (thread.resolvedAt) return null;
+  const last = threadStatus(thread).sent.at(-1);
+  if (!last || last.author !== "user" || (messageId && last.id !== messageId)) return null;
+  const { turn, sentTo: sessionId, turnId } = last;
+  if (!turn || !sessionId || !turnId || (turn.state !== "running" && turn.state !== "answered")) return null;
+  return { state: turn.state, messageId: last.id, sessionId, turnId, seq: turn.seq };
+}
+
 /** `4m`, `2h`, `3d`; `now` under a minute. */
 export function age(iso: string, now: number = Date.now()): string {
   const min = Math.floor((now - Date.parse(iso)) / 60_000);

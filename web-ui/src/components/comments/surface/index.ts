@@ -64,5 +64,6 @@ export { useSurfaceBox, type NewBox, type OpenBox, type SurfaceBoxOptions } from
 export { PinBadge } from "./Pin";
 export { nextInMark } from "./pins";
 export { describeTarget, formatTime } from "./describe";
-export { openCount, threadStatus, type PinState } from "./status";
+export { openCount, threadStatus, turnProgress, type PinState, type TurnProgress } from "./status";
+export { TurnProgressLine } from "./TurnProgressLine";
 export { makeRect } from "./rects";

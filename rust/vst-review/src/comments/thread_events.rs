@@ -68,6 +68,7 @@ impl ReviewHandle {
             .filter(|id| !upserted.iter().any(|t| &t.id == id))
             .collect();
         upserted.sort_by_key(|t| t.number);
+        self.with_turns(&mut upserted).await;
         // The watched files follow the threads.
         if self.0.watching.is_some() {
             let (me, scope) = (self.clone(), scope.clone());

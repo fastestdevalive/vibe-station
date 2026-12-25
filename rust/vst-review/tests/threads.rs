@@ -8,8 +8,9 @@ use std::sync::Arc;
 use common::{project, Env, T0};
 use vst_fswatch::path_watcher::{DirBackend, PathWatcher};
 use vst_review::comments::attach::ScopeAgents;
-use vst_review::{ReviewHandle, SentTurnReader};
+use vst_review::{AgentCaller, ReviewHandle, SentTurnReader};
 use vst_types::artifacts::ScopeKey;
+use vst_types::comment_threads::{CommentTurn, CommentTurnState};
 use vst_types::domain::Channel;
 use vst_types::rest::comment_threads::{CommentThreadListQuery, CreateCommentThreadBody};
 use vst_types::{
@@ -224,6 +225,47 @@ async fn a_send_renders_enforces_limits_and_announces_whole_threads() {
     }
     assert_eq!(last.unwrap().messages[0].state, MessageState::Sent);
     assert_eq!(review.comments_of_send("s").await, None);
+}
+
+#[tokio::test]
+async fn a_turn_state_shows_until_the_agent_answers_on_the_comment() {
+    let (mut env, review, wt) = setup().await;
+    create(&review, &wt, "a").await;
+    review
+        .begin_send(begin(&wt, "s", "main", &["a"]))
+        .await
+        .unwrap();
+    review.finish_send("s", "main", Some("turn")).await.unwrap();
+    review.set_turn_reader(Arc::new(|_, turns| {
+        Box::pin(async move {
+            let turn = CommentTurn {
+                state: CommentTurnState::Answered,
+                seq: 4,
+            };
+            turns.into_iter().map(|id| (id, turn)).collect()
+        })
+    }));
+    let shown = || async {
+        let query = CommentThreadListQuery::default();
+        let list = review.list_comment_threads(&wt, query).await.unwrap();
+        list.threads[0].messages[0].turn.map(|t| t.state)
+    };
+    assert_eq!(shown().await, Some(CommentTurnState::Answered));
+
+    // A turn end announces the thread again, with the state on it.
+    review.flush_thread_events().await;
+    env.events();
+    review.turn_ended("main").await;
+    review.flush_thread_events().await;
+    let events = env.events();
+    assert!(events[0].0[0].messages[0].turn.is_some());
+
+    let caller = AgentCaller {
+        session_id: "main".into(),
+        turn_id: None,
+    };
+    review.agent_reply("a", caller, "done").await.unwrap();
+    assert_eq!(shown().await, None);
 }
 
 #[tokio::test]

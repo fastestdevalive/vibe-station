@@ -9,6 +9,7 @@ import { FilePreviewPane } from "@/components/layout/FilePreviewPane";
 import { useServerStore } from "@/hooks/useServerStore";
 import { useWorkspaceStore } from "@/hooks/useStore";
 import { jumpToComment } from "./data/commentJump";
+import { useTurnJumpStore } from "./data/turnJump";
 import { useUnfinishedStore } from "./data/unfinished";
 import { useCommentStore } from "./data/useCommentStore";
 import { useCommentsSync } from "./data/useCommentsSync";
@@ -175,6 +176,25 @@ describe("comment journeys", () => {
     act(() => api.__test.agentReply(thread, "sess-main", "done", { turnId, resolve: true }));
     await waitFor(() => expect(card).toHaveTextContent("Resolved"));
     expect(document.querySelector(".comment-pin")).toBeNull();
+  });
+
+  it("8: a sent comment reads working, then answered in chat, until the agent replies on it", async () => {
+    const { api, sent } = await commentOnDiff("idle");
+    await act(pressSend);
+    await waitFor(() => expect(draftsOf()[0]!.state).toBe("sent"));
+    fireEvent.click(screen.getByRole("button", { name: /Show the comment list/ }));
+    const list = screen.getByRole("complementary", { name: "Comments" });
+    expect(list).not.toHaveTextContent("Agent working");
+
+    act(() => api.__test.setCommentTurn("sess-main", sent[0]!, { state: "running", seq: 1 }));
+    await waitFor(() => expect(list).toHaveTextContent("Agent working"));
+    act(() => api.__test.setCommentTurn("sess-main", sent[0]!, { state: "answered", seq: 1 }));
+    fireEvent.click(await within(list).findByRole("button", { name: "Answered in chat" }));
+    expect(useTurnJumpStore.getState().request).toMatchObject({ sessionId: "sess-main", turnId: sent[0] });
+
+    act(() => api.__test.agentReply(threads()[0]!.id, "sess-main", "done", { turnId: sent[0]! }));
+    await waitFor(() => expect(within(list).getByRole("article", { name: "Comment 1, replied" })).toBeInTheDocument());
+    expect(list).not.toHaveTextContent("Answered in chat");
   });
 
   it("4: a send to a busy agent steers like any message: the comments are sent at once", async () => {

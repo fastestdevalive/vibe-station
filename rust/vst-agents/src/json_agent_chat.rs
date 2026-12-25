@@ -607,6 +607,27 @@ pub fn read_session_transcript(
     read_transcript_from_data_dir(&session_data_dir_for(ctx), &ctx.session.id)
 }
 
+/// What became of turns that carried comments ([`TranscriptStore::comment_turn`]).
+/// A session that is not live has no running turn.
+pub fn read_comment_turns(
+    ctx: &JsonSessionContext,
+    registry: &JsonAgentRegistry<JsonAgentSession>,
+    turn_ids: &[String],
+) -> std::collections::HashMap<String, vst_types::comment_threads::CommentTurn> {
+    if let Some(live) = registry.get(&ctx.session.id) {
+        return live.comment_turns(turn_ids);
+    }
+    let Ok(store) =
+        vst_store::transcript::open_transcript_store(&session_data_dir_for(ctx), &ctx.session.id)
+    else {
+        return Default::default();
+    };
+    turn_ids
+        .iter()
+        .filter_map(|id| Some((id.clone(), store.comment_turn(id, None)?)))
+        .collect()
+}
+
 /// Bounded tail-N turns + cursor, narrowed by a byte budget.
 /// Whether this session's history can be read: always `Ok` for a live
 /// (registered) session; otherwise probes the on-disk transcript. `chat:open`

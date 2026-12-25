@@ -2797,8 +2797,17 @@ export interface CommentMessage {
   sentTo?: string;
   turnId?: string;
   sentAt?: string;
+  /** Never stored: the daemon reads it from the transcript, on the unanswered sent comment of an open thread. */
+  turn?: CommentTurn;
   createdAt: string;
   updatedAt: string;
+}
+
+/** What became of the Rich Chat turn that carried a comment. Stopped, failed or unknown = absent. */
+export interface CommentTurn {
+  state: "running" | "answered";
+  /** `logSeq` of the turn's user row. */
+  seq: number;
 }
 
 export interface CommentThread {

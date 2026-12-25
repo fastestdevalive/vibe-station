@@ -44,6 +44,20 @@ One comment system for text (file, diff, markdown, HTML), pages, videos and devi
 
 Shown, never stored: **Not sent** (has a draft), **Agent replied** (open, last sent message is an agent's), **Resolved** (`resolvedAt` set).
 
+### While the agent has not answered on a comment
+
+For an open thread whose newest sent message is the user's, `CommentMessage.turn` (`{ state, seq }`, on the wire only) says what became of the turn that carried it. `seq` is the turn's user row, to jump to it.
+
+| `turn.state` | Shown | When (read from `sentTo`'s transcript, `TranscriptStore::comment_turn`) |
+|---|---|---|
+| `running` | **Agent working** | No end row after the turn's user row, and that run is live now. |
+| `answered` | **Answered in chat** (jumps to the turn) | The run ended with `result`, no error after it, and wrote text after the comment. |
+| absent | nothing | Stopped, failed, silent, lost in a restart, queued (**Sending**), or a Terminal agent. |
+
+- A steered turn has no end of its own: the run it joined counts.
+- `vst-review` fills it on every thread that leaves (`comments/turns.rs`, reader wired by the daemon). A turn end re-announces those threads (`CommentSends::turn_ended`).
+- Every surface reads it through `turnProgress(thread)`; `ThreadCard` and `SentCommentsCard` already show it.
+
 ## Key format per target kind
 
 `key` (column `targetKey`) is what the threads of one surface share.

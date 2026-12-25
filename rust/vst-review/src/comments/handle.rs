@@ -37,6 +37,8 @@ pub(crate) struct Inner {
     pub(crate) watching: Option<crate::comments::reanchor::Watching>,
     /// Terminal delivery seam + observer bookkeeping (`terminal_sends.rs`).
     pub(crate) terminal: crate::comments::terminal_sends::TerminalState,
+    /// The transcript seam (`turns.rs`); unset in tests that do not need it.
+    pub(crate) turns: std::sync::OnceLock<crate::comments::turns::TurnReader>,
 }
 
 /// Handle to the comment owner. Clone is cheap.
@@ -59,6 +61,7 @@ impl ReviewHandle {
             thread_events: Default::default(),
             watching: None,
             terminal: crate::comments::terminal_sends::TerminalState::default(),
+            turns: Default::default(),
         }))
     }
 

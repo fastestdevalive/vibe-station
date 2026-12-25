@@ -4,11 +4,33 @@
 use std::fmt::Display;
 use std::sync::Arc;
 
-use vst_agents::json_agent_chat::{find_json_session_context, read_session_transcript};
+use vst_agents::json_agent_chat::{
+    find_json_session_context, read_comment_turns, read_session_transcript,
+};
 use vst_agents::json_agent_registry::JsonAgentRegistry;
 use vst_agents::json_agent_session::JsonAgentSession;
 use vst_review::{ReviewHandle, SentTurnReader};
 use vst_store::StoreHandle;
+
+/// Let the comment owner read what became of the turns that carried comments.
+pub fn wire_comment_turns(
+    store: &StoreHandle,
+    registry: &Arc<JsonAgentRegistry<JsonAgentSession>>,
+    review: &ReviewHandle,
+) {
+    let (store, registry) = (store.clone(), registry.clone());
+    review.set_turn_reader(Arc::new(move |session_id, turn_ids| {
+        let (store, registry) = (store.clone(), registry.clone());
+        Box::pin(async move {
+            let Some(ctx) = find_json_session_context(&store, &session_id).await else {
+                return Default::default();
+            };
+            tokio::task::spawn_blocking(move || read_comment_turns(&ctx, &registry, &turn_ids))
+                .await
+                .unwrap_or_default()
+        })
+    }));
+}
 
 /// Drop the threads of deleted scopes, then settle every send a previous daemon
 /// left `sending`.
