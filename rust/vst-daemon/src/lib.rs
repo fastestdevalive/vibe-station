@@ -18,6 +18,7 @@ pub mod env_setup;
 pub mod identity_routes;
 pub mod limits_wiring;
 pub mod lock;
+pub mod log_setup;
 pub mod network;
 pub mod origin_policy;
 pub mod port;

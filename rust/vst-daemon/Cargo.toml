@@ -89,6 +89,8 @@ dev-keep-working = ["vst-git/dev-keep-working"]
 test-seams = []
 
 [dev-dependencies]
+log = "0.4"
+tracing-log = "0.2"
 vst-testkit = { workspace = true }
 tempfile = "3"
 tokio-util = { version = "0.7", features = ["rt"] }

@@ -29,6 +29,7 @@ use std::time::Instant;
 use anyhow::{Context, Result};
 use tokio::signal::unix::{signal, SignalKind};
 
+use tracing_subscriber::util::SubscriberInitExt;
 use vst_agents::skill_resolution;
 use vst_git::paths::Paths;
 use vst_git::recover::{recover_not_started_sessions, sweep_direct_pty_sessions_on_boot};
@@ -61,12 +62,9 @@ pub struct DaemonOptions {}
 /// can reach `run_daemon` calls this first, since `vst-cli`'s own `main()`
 /// does not otherwise set up a subscriber at all.
 pub fn init_tracing() {
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
-        .try_init();
+    let env = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    let _ = crate::log_setup::subscriber(env, std::io::stdout).try_init();
 }
 
 /// Resolve whether `no_auth` mode is enabled.

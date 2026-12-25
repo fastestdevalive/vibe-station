@@ -1843,7 +1843,9 @@ async fn do_steer(
             SteerOutcome::PromptRequired
         }
         Err(e) => {
-            tracing::warn!(error = %e, "_session/steering failed; falling back to queue");
+            // The code only: the error's `data` can hold the prompt.
+            let code = i32::from(e.code);
+            tracing::warn!(code, "_session/steering failed; falling back to queue");
             SteerOutcome::Unsupported
         }
     }
@@ -1866,11 +1868,14 @@ async fn do_set_config_option(
         ));
     };
     let req = SetSessionConfigOptionRequest::new(session_id, config_id.to_string(), value);
-    let _resp: SetSessionConfigOptionResponse = cx
-        .send_request(req)
-        .block_task()
-        .await
-        .map_err(|e| AcpTransportError::RequestFailed(e.to_string()))?;
+    let _resp: SetSessionConfigOptionResponse =
+        cx.send_request(req).block_task().await.map_err(|e| {
+            // Logged here by code: the error's text holds its `data`, so
+            // callers do not log it.
+            let code = i32::from(e.code);
+            tracing::warn!(%config_id, code, "session/set_config_option refused");
+            AcpTransportError::RequestFailed(e.to_string())
+        })?;
     Ok(())
 }
 

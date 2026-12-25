@@ -303,18 +303,19 @@ async fn establish_once<T: AcpTransport>(
                         corrected_from = reported;
                         ModelState::Confirmed
                     }
-                    Err(e) => match reported {
+                    // The error is not logged: see `do_set_config_option`.
+                    Err(_) => match reported {
                         Some(actual) => {
                             hopeless =
                                 p.refusal_is_final || refusal_is_final(&adapter_models, wanted);
-                            tracing::warn!(%config_id, %wanted, %actual, error = %e, hopeless,
+                            tracing::warn!(%config_id, %wanted, %actual, hopeless,
                                 "model option not applied; session is on a different model");
                             ModelState::Mismatch { actual }
                         }
                         // Adapter doesn't report a model, so nothing to compare:
                         // a failed set is non-fatal, as it always was.
                         None => {
-                            tracing::warn!(%config_id, %wanted, error = %e,
+                            tracing::warn!(%config_id, %wanted,
                                 "acp_initial_config_option failed (non-fatal, model unverifiable)");
                             ModelState::Unchecked
                         }
@@ -327,8 +328,8 @@ async fn establish_once<T: AcpTransport>(
     // After the model: an adapter may reset options (grok: reasoning effort)
     // to the model's default when the model is set.
     for (config_id, value) in &p.extra_options {
-        if let Err(e) = conn.set_config_option(config_id, value).await {
-            tracing::warn!(%config_id, %value, error = %e,
+        if conn.set_config_option(config_id, value).await.is_err() {
+            tracing::warn!(%config_id, %value,
                 "acp_session_config_options entry not applied (non-fatal)");
         }
     }
