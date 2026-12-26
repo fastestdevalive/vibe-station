@@ -754,7 +754,13 @@ fn wants_self_name_matches_placeholder_sources() {
 
 #[test]
 fn wants_project_icon_eligibility_and_stops_when_set() {
-    let mut proj = make_project("/tmp/p1");
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("README.md"), "new").unwrap();
+    std::fs::create_dir(root.path().join(".git")).unwrap();
+    let mut proj = make_project(root.path().to_str().unwrap());
+    // Nothing to take an icon from yet -> not asked, so no placeholder gets locked in.
+    assert!(!wants_project_icon(&session("s1"), &proj));
+    std::fs::create_dir(root.path().join("src")).unwrap();
     assert!(wants_project_icon(&session("s1"), &proj));
 
     // Worktree main agent with parent_session_id is still eligible.

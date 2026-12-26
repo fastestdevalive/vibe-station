@@ -666,6 +666,9 @@ pub async fn run_daemon(_opts: DaemonOptions) -> Result<()> {
         .await;
     let checkpoints = state.checkpoints.clone();
     tokio::spawn(async move { checkpoints.gc_if_due().await });
+    // Projects with neither an icon nor a chosen glyph get the app icon their repo holds.
+    let project_routes = state.project_routes.clone();
+    tokio::spawn(async move { project_routes.backfill_project_icons().await });
     // Comments: the watch-driven re-anchor loop (push-only; pushes only real
     // changes) and the Terminal outcome events.
     let review_for_boot = state.review.clone();

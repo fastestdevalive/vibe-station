@@ -369,7 +369,7 @@ impl OpenRoutes {
             next_worktree_num: Some(1),
             lsp_enabled: None,
             open_files: vec![],
-            icon: None,
+            icon: crate::project_icon::detect_project_icon(raw_path).await,
             icon_placeholder: None,
             pinned_at: None,
         };

@@ -176,7 +176,7 @@ pub fn wants_self_name(s: &SessionRecord) -> bool {
 /// True when the agent should be asked to find and set the project's icon:
 /// same eligibility as [`wants_self_name`] (fresh top-level Agent or worktree
 /// main agent, never subagents, first prompt only), while the project has
-/// neither `icon` nor `icon_placeholder` set.
+/// neither `icon` nor `icon_placeholder` set and holds something to take an icon from.
 #[must_use]
 pub fn wants_project_icon(s: &SessionRecord, project: &ProjectRecord) -> bool {
     s.r#type == SessionType::Agent
@@ -185,6 +185,20 @@ pub fn wants_project_icon(s: &SessionRecord, project: &ProjectRecord) -> bool {
         && s.acp_session_id.is_none()
         && project.icon.is_none()
         && project.icon_placeholder.is_none()
+        && has_project_files(&project.absolute_path)
+}
+
+/// False for an empty or just-created project. Asking there would only get a placeholder, which then stops
+/// every later agent from looking once the real icon exists.
+fn has_project_files(root: &str) -> bool {
+    std::fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|entry| {
+            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            !name.starts_with('.') && !name.starts_with("readme") && !name.starts_with("license")
+        })
 }
 
 /// Build the layered prompt for a worktree agent spawn.

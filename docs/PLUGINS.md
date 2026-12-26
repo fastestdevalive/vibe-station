@@ -210,7 +210,7 @@ plugin via `compose_launch_prompt`:
 |---|---|
 | **L1 — base** | vst's own system prompt: available `vst` CLI surface, pre-set `VST_*` env vars, git workflow rules. |
 | **L2 — context** | Project name/path/default branch; current worktree branch + base branch/SHA; working folder (`dir`) when inside a subfolder; sibling sessions in the same scope; mode-specific context. |
-| **L3 — rules** | Project rules from `<scope_root>/AGENTS.md` or `<scope_root>/.vibe-station/rules.md`, plus `<cwd>/AGENTS.md` when running in a subfolder, read at spawn time. When a project has neither `icon` nor `iconPlaceholder`, top-level agents also receive a gated first-prompt paragraph asking them to set the project icon. |
+| **L3 — rules** | Project rules from `<scope_root>/AGENTS.md` or `<scope_root>/.vibe-station/rules.md`, plus `<cwd>/AGENTS.md` when running in a subfolder, read at spawn time. The daemon first looks itself (`project_icon::detect_project_icon`, when a project is added and at startup). When a project still has neither `icon` nor `iconPlaceholder` and holds more than dotfiles, a README and a licence, top-level agents also receive a gated first-prompt paragraph asking them to set the project icon. |
 
 Vibe chats use `build_vibe_prompt` instead of the project/worktree layers: no git rules or project-icon paragraph, and includes `VIBE.md`, capped `MEMORY.md`, and topic summaries from `~/.vibe-station/vibes/<id>/`.
 

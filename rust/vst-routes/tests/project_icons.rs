@@ -56,6 +56,45 @@ fn make_project(id: &str, root: &std::path::Path) -> ProjectRecord {
 }
 
 #[tokio::test]
+async fn startup_backfill_finds_the_repo_icon_and_leaves_a_chosen_glyph_alone() {
+    let (dir, store, _broadcaster, routes) = test_env();
+    let with_icon = |name: &str| {
+        let root = dir.path().join(name);
+        std::fs::create_dir_all(root.join("web-ui/public/icons")).unwrap();
+        std::fs::write(root.join("web-ui/public/icons/icon-192.png"), b"png").unwrap();
+        std::fs::write(root.join("favicon.ico"), b"ico").unwrap();
+        root
+    };
+    let unset = make_project("p1", &with_icon("a"));
+    let mut chosen = make_project("p2", &with_icon("b"));
+    chosen.icon_placeholder = Some("code".into());
+    let ios_root = dir.path().join("c");
+    let set = ios_root.join("App/Assets.xcassets/AppIcon.appiconset");
+    std::fs::create_dir_all(&set).unwrap();
+    std::fs::write(set.join("small.png"), b"1").unwrap();
+    std::fs::write(set.join("big.png"), b"123").unwrap();
+    for p in [unset, chosen, make_project("p3", &ios_root)] {
+        store.add_project(p).await.unwrap();
+    }
+
+    routes.backfill_project_icons().await;
+
+    let icon = |id: &'static str| {
+        let store = store.clone();
+        async move { store.get_project(id).await.unwrap().icon }
+    };
+    assert_eq!(
+        icon("p1").await.as_deref(),
+        Some("file:web-ui/public/icons/icon-192.png")
+    );
+    assert_eq!(icon("p2").await, None);
+    assert_eq!(
+        icon("p3").await.as_deref(),
+        Some("file:App/Assets.xcassets/AppIcon.appiconset/big.png")
+    );
+}
+
+#[tokio::test]
 async fn post_project_icon_if_unset_race_and_exclusivity() {
     let (dir, store, _broadcaster, routes) = test_env();
     let proj_dir = dir.path().join("proj");

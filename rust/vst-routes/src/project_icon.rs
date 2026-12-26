@@ -127,6 +127,109 @@ pub async fn validate_icon_path(
     Ok(format!("file:{rel_str}"))
 }
 
+/// Folders of a repo that commonly hold its app, tried in this order.
+const APP_DIRS: &[&str] = &[
+    "", "web", "web-ui", "app", "frontend", "client", "desktop", "website", "apps/web",
+];
+
+/// Well-known icon paths, best first: a square app icon beats a logo, which beats a favicon.
+const ICON_FILES: &[&str] = &[
+    "public/icons/icon-192.png",
+    "public/apple-touch-icon.png",
+    "src-tauri/icons/128x128.png",
+    "src-tauri/icons/icon.png",
+    "app/src/main/res/mipmap-xxxhdpi/ic_launcher.png",
+    "app/src/main/res/mipmap-xxxhdpi/ic_launcher.webp",
+    "app/src/main/res/mipmap-xxhdpi/ic_launcher.png",
+    "app/src/main/res/mipmap-xxhdpi/ic_launcher.webp",
+    "build/icon.png",
+    "resources/icon.png",
+    "app/icon.png",
+    "app/icon.svg",
+    "src/app/icon.png",
+    "src/app/icon.svg",
+    "public/logo.svg",
+    "public/logo.png",
+    "public/icon.svg",
+    "public/icon.png",
+    "assets/icon.png",
+    "assets/logo.svg",
+    "assets/logo.png",
+    "icon.png",
+    "icon.svg",
+    "logo.svg",
+    "logo.png",
+    "public/favicon.svg",
+    "public/favicon.png",
+    "public/favicon.ico",
+    "static/favicon.svg",
+    "static/favicon.png",
+    "static/favicon.ico",
+    "app/favicon.ico",
+    "src/app/favicon.ico",
+    "favicon.svg",
+    "favicon.ico",
+];
+
+/// The project's own app icon as a stored `file:<rel>` value, when one sits in a usual place.
+/// Every hit goes through [`validate_icon_path`], so containment, type and size hold as for a hand-set icon.
+pub async fn detect_project_icon(project_root: &str) -> Option<String> {
+    for file in ICON_FILES {
+        for dir in APP_DIRS {
+            let rel = Path::new(dir).join(file);
+            if let Ok(icon) = validate_icon_path(project_root, &rel.to_string_lossy(), false).await
+            {
+                return Some(icon);
+            }
+        }
+    }
+    let root = project_root.to_string();
+    let found = tokio::task::spawn_blocking(move || ios_app_icon(Path::new(&root)))
+        .await
+        .ok()??;
+    validate_icon_path(project_root, &found.to_string_lossy(), false)
+        .await
+        .ok()
+}
+
+/// The largest PNG that still fits, from an `AppIcon.appiconset` at most three folders down.
+fn ios_app_icon(root: &Path) -> Option<std::path::PathBuf> {
+    let mut level = vec![root.to_path_buf()];
+    for _ in 0..4 {
+        let mut next = Vec::new();
+        for dir in &level {
+            let set = dir.join("Assets.xcassets/AppIcon.appiconset");
+            let best = std::fs::read_dir(set)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter(|e| e.path().extension().is_some_and(|x| x == "png"))
+                .filter_map(|e| Some((e.metadata().ok()?.len(), e.path())))
+                .filter(|(len, _)| *len <= MAX_PROJECT_ICON_BYTES)
+                .max_by(|a, b| a.cmp(b));
+            if let Some((_, path)) = best {
+                return Some(path);
+            }
+            let mut subdirs: Vec<_> = std::fs::read_dir(dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+                .filter(|e| {
+                    let name = e.file_name();
+                    let name = name.to_string_lossy();
+                    !name.starts_with('.') && name != "node_modules" && name != "target"
+                })
+                .map(|e| e.path())
+                .collect();
+            subdirs.sort();
+            next.extend(subdirs);
+        }
+        level = next;
+    }
+    None
+}
+
 /// Validate a placeholder glyph key.
 pub fn validate_placeholder(key: &str) -> Result<String, ProjectRouteError> {
     if is_valid_project_icon_placeholder(key) {

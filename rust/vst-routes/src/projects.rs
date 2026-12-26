@@ -670,7 +670,7 @@ impl ProjectRoutes {
             next_worktree_num: Some(1),
             lsp_enabled: None,
             open_files: vec![],
-            icon: None,
+            icon: crate::project_icon::detect_project_icon(&dir_path_str).await,
             icon_placeholder: None,
             pinned_at: None,
         };
@@ -1599,6 +1599,35 @@ impl ProjectRoutes {
             ok: true,
             project: api_project,
         })
+    }
+
+    /// Give every project without an icon or a chosen glyph its own app icon, when the repo has one.
+    pub async fn backfill_project_icons(&self) {
+        for project in self.store.get_all_projects().await {
+            if project.icon.is_some() || project.icon_placeholder.is_some() {
+                continue;
+            }
+            let Some(icon) = crate::project_icon::detect_project_icon(&project.absolute_path).await
+            else {
+                continue;
+            };
+            let updated = self
+                .store
+                .mutate_project(&project.id, move |p| {
+                    if p.icon.is_none() && p.icon_placeholder.is_none() {
+                        p.icon = Some(icon);
+                    }
+                    Ok(p.clone())
+                })
+                .await;
+            let Ok(updated) = updated else { continue };
+            if let Ok(serde_json::Value::Object(project)) =
+                serde_json::to_value(serialize_project(&updated))
+            {
+                self.broadcaster
+                    .send(ServerEvent::ProjectUpdated { project });
+            }
+        }
     }
 
     // ── 5a. POST /projects/:id/icon ──────────────────────────────────────
