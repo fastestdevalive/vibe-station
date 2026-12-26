@@ -129,15 +129,30 @@ Clients say what they are so Settings → Remote access can label them. Every va
 
 ## Session model
 
-All sessions (local QR, tunnel QR, and password — legacy) share the same store.
+A browser or phone login is a signed token in the `vst-session` cookie. There are two kinds, decided when it is paired:
 
-| Field | Value |
-|-------|-------|
-| Storage | SQLite + in-memory LRU cache (`auth-session-store.ts`) |
-| Cookie | HMAC-signed nonce — `COOKIE_NAME=<base64(nonce.hmac)>` |
-| Expiry | 7 days sliding — reset on each authenticated request |
-| Revocation | Hard-delete from store; open WebSocket connections closed immediately |
-| `createdVia` | `"qr"` (mobile) or `"password"` (desktop legacy) |
+| | Saved | Memory |
+|---|---|---|
+| Paired over | the Cloudflare tunnel, or Tailscale: the peer is loopback or `100.64.0.0/10` **and** `Host` is `*.ts.net` or a `100.64.0.0/10` address | plain-HTTP LAN, `/continue`, anything else |
+| Lifetime | 30 days | 7 days |
+| Daemon restart (cold) | stays signed in | signed out |
+| Planned restart / update | stays signed in | stays signed in |
+
+- The lifetime is fixed from pairing (token `exp`, `expires_at` and cookie `Max-Age` agree). No sliding expiry
+- **Storage:** saved logins are rows in `<vst home>/auth-sessions.json` (mode 0600, written by temp file + rename; ignored unless it is a regular file owned by the daemon user with that mode). Each row holds the SHA-256 of its token, never the token or a signing key. The signing key stays per boot: after a cold restart a saved token is accepted by its hash
+- Device name, client, label and allowed tunnel ports are kept with the row
+- **Revocation:** revoking one, revoking all and logging out remove the row, and open WebSocket connections are closed immediately. Logout revokes the browser login it was sent with. If the file cannot be written, revoke returns an error (retry it); logout still succeeds and only logs a warning
+- `cliToken` and `tauriToken` are not sessions and are re-minted at every boot
+
+**Known limits**
+
+- An agent running as the same OS user can add a row to the file. This is inside the existing boundary ([Security](SECURITY.md))
+- Logins made before this release are not saved until the device is paired again
+- The built-in Cloudflare tunnel gets a new address at every daemon restart. A saved tunnel login stays valid, but a browser's cookie belongs to the old address, so a browser must pair again. Bearer clients can keep using their token at the new address
+- `100.64.0.0/10` is also used for carrier-grade NAT
+- A revoke in the instant between a restart handoff being written and the old daemon stopping is lost
+- If the file could not be written, a revoked or logged-out device is locked out at once, but can return after a cold restart unless a later save succeeds first
+- After an update rollback the older binary ignores the file, so devices revoked there can return on the next upgrade. After a rollback followed by a warm re-upgrade, saved devices become memory logins
 
 ### One-time codes
 
@@ -170,25 +185,11 @@ Requests arriving via the Cloudflare tunnel (`CF-Connecting-IP` header present) 
 
 ---
 
-## Token lifecycle (how POST /auth/login works)
+## Token lifecycle
 
-`daemonToken` is the master secret — a 32-byte hex string generated at every daemon startup and held in memory only — it is never written to disk. It never leaves the server.
+`daemonToken` is the master secret: a 32-byte hex string generated at every cold daemon start, held in memory (it is only written to the short-lived restart handoff file, so a planned restart keeps it). It is the HMAC-SHA256 key for every token: `<base64url(JSON payload)>.<hex signature>`.
 
-`POST /auth/login` does **not** issue a new bearer token. It uses `daemonToken` as the HMAC signing key:
-
-```
-cookie value = issuedAt + "." + randomNonce + "." + HMAC-SHA256(issuedAt + "." + nonce, daemonToken)
-```
-
-The cookie is self-validating: on every request the daemon recomputes the HMAC from the cookie's own `issuedAt` and `nonce` fields. No database read is needed to authenticate — SQLite is consulted only to check revocation (is this nonce still live?).
-
-If `daemonToken` rotates (daemon restart with a new config), all existing cookies immediately become invalid because the HMAC key changed.
-
-**Tauri desktop shell flow:**
-1. Daemon reads `daemonToken` from `config.json` on startup.
-2. Rust `setup()` injects `window.__VST_TOKEN__ = '<daemonToken>'` via `win.eval()` before page JS runs.
-3. `apiFetch` (`web-ui/src/api/client.ts`) reads `__VST_TOKEN__` and sends it as `Authorization: Bearer` (REST) / `?token=` (WebSocket); `useAuth.ts` calls `api.checkAuthStatus()` on mount.
-4. From that point on the browser holds the HMAC-signed cookie — `__VST_TOKEN__` is no longer needed.
+A cold restart therefore invalidates every token signed before it. `cliToken` and `tauriToken` are re-minted and written to `config.json`; memory logins must pair again; [saved logins](#session-model) are accepted by their recorded hash.
 
 - `useAuth` is tri-state (`loading | authed | unauthenticated | unreachable`): only 401/403 from `/auth/check` shows the login screen; network errors, 5xx/530 and non-JSON 200s show "Can't reach vibe-station — retrying…". While not authed it re-checks on `visibilitychange`/`focus`/`online`/`pageshow` plus a timer (2s→15s backoff when unreachable, 5s when unauthenticated), so an installed PWA self-heals. A login completed in another app (e.g. a QR scanned in the browser) is picked up where the cookie jar is shared with the PWA (Android Chrome); an iOS home-screen PWA has its own jar and must sign in itself.
 

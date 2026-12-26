@@ -4,6 +4,7 @@
 //! Includes in-memory 20 attempts/min rate limiter and 60s stale-code background janitor.
 
 use std::collections::HashMap;
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
@@ -21,7 +22,10 @@ use vst_types::rest::mobile_auth::{
 use vst_types::ws::{RemoteSession, ServerMessage};
 use vst_ws::broadcaster::WsHub;
 
-use crate::auth::{mint_token, AuthState, BrowserSession, BROWSER_MAX_AGE_SECONDS, COOKIE_NAME};
+use crate::auth::{
+    mint_token, AuthState, BrowserSession, BROWSER_TTL_MS, COOKIE_NAME, SAVED_TTL_MS,
+};
+use crate::auth_store::token_hash;
 use crate::client_info::{client_from_user_agent, default_name, explicit_client, ClientHints};
 
 const RATE_LIMIT_WINDOW_MS: u64 = 60 * 1000;
@@ -566,17 +570,26 @@ impl MobileAuthRoutes {
         Ok(MobileQrResult { qr_url, expires_at })
     }
 
-    /// `GET /mobile-auth?code=`
+    /// `GET /mobile-auth?code=`. `host` is the request's `Host` header.
     pub async fn mobile_auth(
         &self,
         code_param: Option<String>,
         client_ip: Option<&str>,
+        host: Option<&str>,
         via_tunnel: bool,
         hints: ClientHints<'_>,
     ) -> MobileAuthRedeemResponse {
         let expected_origin = if via_tunnel { "tunnel" } else { "local" };
+        let saved = is_saved_login(via_tunnel, client_ip, host);
         match self
-            .redeem_common(code_param, client_ip, expected_origin, via_tunnel, hints)
+            .redeem_common(
+                code_param,
+                client_ip,
+                expected_origin,
+                via_tunnel,
+                saved,
+                hints,
+            )
             .await
         {
             Ok(s) => {
@@ -643,7 +656,7 @@ impl MobileAuthRoutes {
         }
 
         match self
-            .redeem_common(code_param, client_ip, "local-cli", false, hints)
+            .redeem_common(code_param, client_ip, "local-cli", false, false, hints)
             .await
         {
             Ok(s) => ContinueRedeemResponse {
@@ -703,6 +716,7 @@ impl MobileAuthRoutes {
         client_ip: Option<&str>,
         expected_origin: &str,
         secure_cookie: bool,
+        saved: bool,
         hints: ClientHints<'_>,
     ) -> Result<RedeemSuccess, RedeemError> {
         let ip_to_check = client_ip.unwrap_or("unknown");
@@ -764,7 +778,9 @@ impl MobileAuthRoutes {
         };
 
         // Mint browser token
-        let token_val = mint_token(TokenScope::Browser, auth_state, None);
+        let ttl_ms = if saved { SAVED_TTL_MS } else { BROWSER_TTL_MS };
+        let exp = now + ttl_ms;
+        let token_val = mint_token(TokenScope::Browser, auth_state, Some(exp));
         let dot = token_val.rfind('.').unwrap_or(0);
         let token_id = token_val[..dot].to_string();
 
@@ -773,7 +789,7 @@ impl MobileAuthRoutes {
         let client = explicit
             .unwrap_or_else(|| client_from_user_agent(hints.user_agent.unwrap_or_default()));
         let dev_name = default_name(&client);
-        let expires_at = Some(now + BROWSER_MAX_AGE_SECONDS * 1000);
+        let expires_at = Some(exp);
         auth_state.record_browser_session(BrowserSession {
             token_id: token_id.clone(),
             scope: "browser".to_string(),
@@ -785,7 +801,12 @@ impl MobileAuthRoutes {
             label: None,
             client_explicit,
             allowed_ports: Default::default(),
+            token_hash: saved.then(|| token_hash(&token_val)),
         });
+        if saved {
+            // A failed write is logged; the device still pairs, until a restart.
+            let _ = auth_state.save().await;
+        }
         let session = RemoteSession {
             token_id,
             scope: "browser".to_string(),
@@ -801,7 +822,10 @@ impl MobileAuthRoutes {
         let secure_attr = if secure_cookie { " Secure;" } else { "" };
         let cookie_header = format!(
             "{}={}; HttpOnly;{} SameSite=Strict; Path=/; Max-Age={}",
-            COOKIE_NAME, token_val, secure_attr, BROWSER_MAX_AGE_SECONDS
+            COOKIE_NAME,
+            token_val,
+            secure_attr,
+            ttl_ms / 1000
         );
 
         Ok(RedeemSuccess {
@@ -833,6 +857,32 @@ pub struct ContinueRedeemResponse {
     pub redirect_to: Option<String>,
     pub error_html: Option<String>,
     pub set_cookie: Option<String>,
+}
+
+/// Whether a `/mobile-auth` pairing is a saved login: through the Cloudflare
+/// tunnel, or over Tailscale (`tailscale serve` or the tailnet address). A
+/// plain-HTTP LAN pairing is not.
+fn is_saved_login(via_tunnel: bool, peer_ip: Option<&str>, host: Option<&str>) -> bool {
+    if via_tunnel {
+        return true;
+    }
+    let peer = peer_ip.and_then(|ip| ip.parse::<IpAddr>().ok());
+    let tailnet_peer = match peer.map(|ip| ip.to_canonical()) {
+        Some(IpAddr::V4(ip)) => ip.is_loopback() || is_tailscale_ipv4(ip),
+        Some(IpAddr::V6(ip)) => ip.is_loopback(),
+        None => false,
+    };
+    let Some(host) = host else {
+        return false;
+    };
+    let name = host.split(':').next().unwrap_or(host).to_ascii_lowercase();
+    tailnet_peer && (name.ends_with(".ts.net") || name.parse().is_ok_and(is_tailscale_ipv4))
+}
+
+/// Tailscale's address range, 100.64.0.0/10.
+fn is_tailscale_ipv4(ip: Ipv4Addr) -> bool {
+    let o = ip.octets();
+    o[0] == 100 && (64..=127).contains(&o[1])
 }
 
 fn pick_best_network_ip() -> Option<(String, ConnectionType)> {
@@ -881,10 +931,7 @@ fn choose_network_ip(
             .map(|a| a.ip)
             .filter(|ip| !ip.is_loopback() && !ip.is_link_local() && !ip.is_unspecified())
     };
-    if let Some(ts) = usable().find(|ip| {
-        let o = ip.octets();
-        o[0] == 100 && (64..=127).contains(&o[1])
-    }) {
+    if let Some(ts) = usable().find(|ip| is_tailscale_ipv4(*ip)) {
         return Some((ts.to_string(), ConnectionType::Tailscale));
     }
     let on_default_route = default_iface.and_then(|name| {
@@ -1055,6 +1102,29 @@ mod network_ip_tests {
 
     fn lan(a: &str) -> (String, ConnectionType) {
         (a.into(), ConnectionType::Lan)
+    }
+
+    #[test]
+    fn only_tunnel_and_tailscale_pairings_are_saved() {
+        let cases = [
+            (true, "203.0.113.9", "abc.trycloudflare.com", true),
+            (false, "127.0.0.1", "Box.tail1.TS.net", true),
+            (false, "127.0.0.1", "box.tail1.ts.net:8443", true),
+            (false, "100.101.1.2", "100.64.0.1:7421", true),
+            (false, "::ffff:100.101.1.2", "box.tail1.ts.net", true),
+            (false, "192.168.1.5", "192.168.1.2:7421", false),
+            (false, "192.168.1.5", "box.tail1.ts.net", false),
+            (false, "127.0.0.1", "localhost:7421", false),
+            (false, "127.0.0.1", "192.168.1.2:5173", false),
+            (false, "100.101.1.2", "192.168.1.2", false),
+        ];
+        for (via_tunnel, peer, host, saved) in cases {
+            assert_eq!(
+                is_saved_login(via_tunnel, Some(peer), Some(host)),
+                saved,
+                "{via_tunnel} {peer} {host}"
+            );
+        }
     }
 
     #[test]

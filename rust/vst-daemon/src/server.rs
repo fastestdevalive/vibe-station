@@ -6446,6 +6446,7 @@ async fn handle_fs_complete(
 
 async fn handle_auth_logout(
     State(state): State<AppState>,
+    headers: HeaderMap,
 ) -> (StatusCode, [(HeaderName, HeaderValue); 1], Json<OkResult>) {
     use axum::http::header::SET_COOKIE;
     if state.no_auth || state.auth_routes.is_none() {
@@ -6459,7 +6460,9 @@ async fn handle_auth_logout(
             Json(OkResult { ok: true }),
         );
     }
-    let (code, cookie, res) = state.auth_routes.as_ref().unwrap().logout().await;
+    let token = authenticate(&headers, None);
+    let routes = state.auth_routes.as_ref().unwrap();
+    let (code, cookie, res) = routes.logout(token.as_deref()).await;
     (
         StatusCode::from_u16(code).unwrap_or(StatusCode::OK),
         [(SET_COOKIE, HeaderValue::from_str(&cookie).unwrap())],
@@ -6740,9 +6743,11 @@ async fn handle_mobile_auth(
     };
     let hints = client_hints(&headers, q.client.as_deref(), q.client_version.as_deref());
 
+    let host = headers.get(header::HOST).and_then(|v| v.to_str().ok());
+
     let res = state
         .mobile_auth_routes
-        .mobile_auth(q.code, client_ip, via_tunnel, hints)
+        .mobile_auth(q.code, client_ip, host, via_tunnel, hints)
         .await;
     tracing::debug!(
         "[mobile-auth] -> {} set_cookie={}",

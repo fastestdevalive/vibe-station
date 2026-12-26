@@ -8,6 +8,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::future::Future;
+use std::path::Path;
 use std::pin::Pin;
 use std::sync::{Arc, RwLock};
 
@@ -24,11 +25,13 @@ use vst_types::ws::ServerMessage;
 use vst_types::{clean_text, ClientInfo, ClientKind, MAX_TEXT_CHARS};
 use vst_ws::broadcaster::{close_auth_expired, WsHub};
 
+use crate::auth_store::{token_hash, SessionFile};
 use crate::client_info::{client_from_user_agent, default_name, explicit_client, ClientHints};
 
 pub const COOKIE_NAME: &str = "vst-session";
 pub const BROWSER_TTL_MS: i64 = 7 * 24 * 60 * 60 * 1000;
-pub const BROWSER_MAX_AGE_SECONDS: i64 = 7 * 24 * 60 * 60;
+/// Lifetime of a saved login (Tailscale or tunnel pairing).
+pub const SAVED_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 
 /// A browser session tracked in auth state before/while it has WS connections.
 ///
@@ -58,6 +61,10 @@ pub struct BrowserSession {
     /// Loopback ports this sign-in may tunnel to. Never sent in the sessions list.
     #[serde(default)]
     pub allowed_ports: BTreeSet<u16>,
+    /// `Some` marks a saved login: it is kept in `auth-sessions.json` and this
+    /// hash of its token is accepted after a restart.
+    #[serde(default)]
+    pub token_hash: Option<String>,
 }
 
 impl std::fmt::Debug for BrowserSession {
@@ -201,6 +208,8 @@ pub struct AuthStateInner {
 #[derive(Clone)]
 pub struct AuthState {
     inner: Arc<RwLock<AuthStateInner>>,
+    /// Where saved logins persist; `None` keeps everything in memory.
+    file: Option<Arc<SessionFile>>,
 }
 
 impl AuthState {
@@ -213,6 +222,58 @@ impl AuthState {
                 minted_browser_sessions: HashMap::new(),
                 unrecorded_ports: HashMap::new(),
             })),
+            file: None,
+        }
+    }
+
+    /// Cold boot: takes in the saved logins and keeps the file up to date.
+    pub fn load_saved_sessions(mut self, vst_home: &Path) -> Self {
+        let file = SessionFile::new(vst_home);
+        {
+            let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+            for s in file.read() {
+                guard.minted_browser_sessions.insert(s.token_id.clone(), s);
+            }
+        }
+        self.file = Some(file);
+        self
+    }
+
+    /// Restart handoff: memory is newer than the file, so overwrite it.
+    pub async fn keep_saved_sessions(mut self, vst_home: &Path) -> Self {
+        self.file = Some(SessionFile::new(vst_home));
+        // A failure is logged by the write; the next change retries.
+        let _ = self.save().await;
+        self
+    }
+
+    /// Writes the saved logins as they are now. `Ok` when no file is attached.
+    ///
+    /// Changing memory does not write: whoever must know the change is on disk
+    /// awaits this.
+    pub async fn save(&self) -> std::io::Result<()> {
+        let Some(file) = self.file.clone() else {
+            return Ok(());
+        };
+        let state = self.clone();
+        tokio::task::spawn_blocking(move || {
+            file.save(|| {
+                let mut rows = state.get_active_browser_sessions();
+                rows.retain(|s| s.token_hash.is_some());
+                rows
+            })
+        })
+        .await
+        .unwrap_or_else(|e| Err(std::io::Error::other(e)))
+    }
+
+    /// `save` without waiting, for changes nothing depends on. A sync caller
+    /// with no runtime writes nothing.
+    fn save_in_background(&self) {
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let state = self.clone();
+            // A failure is logged by the write.
+            runtime.spawn(async move { state.save().await });
         }
     }
 
@@ -241,6 +302,7 @@ impl AuthState {
                 minted_browser_sessions: sessions_map,
                 unrecorded_ports: HashMap::new(),
             })),
+            file: None,
         }
     }
 
@@ -257,10 +319,21 @@ impl AuthState {
     }
 
     pub fn record_browser_session(&self, session: BrowserSession) {
-        let mut guard = self.inner.write().unwrap();
-        guard
+        self.inner
+            .write()
+            .unwrap()
             .minted_browser_sessions
             .insert(session.token_id.clone(), session);
+    }
+
+    /// Whether `token` is the recorded saved login `token_id`.
+    fn is_saved_token(&self, token_id: &str, token: &str) -> bool {
+        let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        let hash = guard
+            .minted_browser_sessions
+            .get(token_id)
+            .and_then(|s| s.token_hash.as_ref());
+        hash.is_some_and(|h| bool::from(h.as_bytes().ct_eq(token_hash(token).as_bytes())))
     }
 
     pub fn get_active_browser_sessions(&self) -> Vec<BrowserSession> {
@@ -299,23 +372,32 @@ impl AuthState {
         ports.map_or_else(Vec::new, |p| p.iter().copied().collect())
     }
 
-    /// Adds (`allow`) or takes back a port; returns the new list.
+    /// Adds (`allow`) or takes back a port; returns the new list. An added port
+    /// is written in the background; after taking one back, await [`Self::save`].
     pub fn set_port_allowed(&self, token_id: &str, port: u16, allow: bool) -> Vec<u16> {
         let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
         let inner = &mut *guard;
-        let ports = match inner.minted_browser_sessions.get_mut(token_id) {
-            Some(session) => &mut session.allowed_ports,
-            None => inner
-                .unrecorded_ports
-                .entry(token_id.to_string())
-                .or_default(),
+        let (ports, saved) = match inner.minted_browser_sessions.get_mut(token_id) {
+            Some(session) => (&mut session.allowed_ports, session.token_hash.is_some()),
+            None => (
+                inner
+                    .unrecorded_ports
+                    .entry(token_id.to_string())
+                    .or_default(),
+                false,
+            ),
         };
-        if allow {
-            ports.insert(port);
+        let changed = if allow {
+            ports.insert(port)
         } else {
-            ports.remove(&port);
+            ports.remove(&port)
+        };
+        let list = ports.iter().copied().collect();
+        drop(guard);
+        if allow && saved && changed {
+            self.save_in_background();
         }
-        ports.iter().copied().collect()
+        list
     }
 
     /// Identity of a recorded session; `None` when there is no record.
@@ -338,10 +420,16 @@ impl AuthState {
     ) -> Option<SessionIdentity> {
         let mut guard = self.inner.write().unwrap();
         let session = guard.minted_browser_sessions.get_mut(token_id)?;
-        let before = session.identity();
+        let row_before = session.clone();
         session.apply_client(explicit, ua);
         let after = session.identity();
-        (before != after).then_some(after)
+        let changed = row_before.identity() != after;
+        let save = session.token_hash.is_some() && row_before != *session;
+        drop(guard);
+        if save {
+            self.save_in_background();
+        }
+        changed.then_some(after)
     }
 
     /// Sets or clears (`None` or blank) the user label. Returns `None` for an
@@ -350,7 +438,13 @@ impl AuthState {
         let mut guard = self.inner.write().unwrap();
         let session = guard.minted_browser_sessions.get_mut(token_id)?;
         session.label = label.map(|l| clean_text(&l)).filter(|l| !l.is_empty());
-        Some(session.identity())
+        let identity = session.identity();
+        let save = session.token_hash.is_some();
+        drop(guard);
+        if save {
+            self.save_in_background();
+        }
+        Some(identity)
     }
 
     pub fn revoke_token_id(&self, token_id: &str) {
@@ -408,7 +502,7 @@ pub fn mint_token(scope: TokenScope, auth_state: &AuthState, custom_exp: Option<
 
     let (exp, epoch) = if scope == TokenScope::Browser {
         let exp = match custom_exp {
-            Some(e) => std::cmp::min(e, now + BROWSER_TTL_MS),
+            Some(e) => std::cmp::min(e, now + SAVED_TTL_MS),
             None => now + BROWSER_TTL_MS,
         };
         (Some(exp), Some(auth_state.browser_epoch()))
@@ -448,24 +542,12 @@ pub fn verify_token(token: &str, auth_state: &AuthState) -> VerifyResult {
 
     // Constant-time HMAC compare using subtle::ConstantTimeEq
     let expected_sig = hmac_payload(payload_b64, &auth_state.daemon_token());
-    let recv_buf = match hex_decode(sig) {
-        Some(b) => b,
-        None => {
-            return VerifyResult::Err {
-                reason: VerifyErrorReason::InvalidSignature,
-            }
-        }
+    let signed = match (hex_decode(sig), hex_decode(&expected_sig)) {
+        (Some(recv), Some(exp)) => recv.len() == exp.len() && bool::from(recv.ct_eq(&exp)),
+        _ => false,
     };
-    let exp_buf = match hex_decode(&expected_sig) {
-        Some(b) => b,
-        None => {
-            return VerifyResult::Err {
-                reason: VerifyErrorReason::InvalidSignature,
-            }
-        }
-    };
-
-    if recv_buf.len() != exp_buf.len() || bool::from(!recv_buf.ct_eq(&exp_buf)) {
+    // A saved login signed by an earlier boot's key is known by its recorded hash.
+    if !signed && !auth_state.is_saved_token(payload_b64, token) {
         return VerifyResult::Err {
             reason: VerifyErrorReason::InvalidSignature,
         };
@@ -488,6 +570,13 @@ pub fn verify_token(token: &str, auth_state: &AuthState) -> VerifyResult {
             }
         }
     };
+
+    // Only browser logins can be saved.
+    if !signed && payload.scope != TokenScope::Browser {
+        return VerifyResult::Err {
+            reason: VerifyErrorReason::InvalidSignature,
+        };
+    }
 
     // Scope-shape validation
     if payload.scope == TokenScope::Browser {
@@ -644,8 +733,20 @@ impl AuthRoutes {
         self
     }
 
-    /// `POST /auth/logout` -> clear session cookie (200).
-    pub async fn logout(&self) -> (u16, String, OkResult) {
+    /// `POST /auth/logout` -> revoke the presented browser login and clear the
+    /// cookie (200, also when the revocation could not be written).
+    pub async fn logout(&self, token: Option<&str>) -> (u16, String, OkResult) {
+        if let Some(token) = token {
+            if let VerifyResult::Ok { payload } = verify_token(token, &self.auth_state) {
+                if let (TokenScope::Browser, Some((token_id, _))) =
+                    (payload.scope, token.rsplit_once('.'))
+                {
+                    self.revoke_and_close(token_id);
+                    // A failed write is logged; logging out still succeeds.
+                    let _ = self.auth_state.save().await;
+                }
+            }
+        }
         let cookie_header = format!(
             "{}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0",
             COOKIE_NAME
@@ -839,19 +940,33 @@ impl AuthRoutes {
 
         // Look before revoking: the active list drops revoked rows, so a device
         // with no live socket would otherwise read as not found.
-        let was_recorded = self
-            .auth_state
-            .get_active_browser_sessions()
-            .iter()
-            .any(|s| s.token_id == target_token_id);
+        // An already revoked id counts, so a failed write can be retried.
+        let was_known = self.auth_state.is_revoked(target_token_id)
+            || self
+                .auth_state
+                .get_active_browser_sessions()
+                .iter()
+                .any(|s| s.token_id == target_token_id);
+        let found = self.revoke_and_close(target_token_id);
 
-        // Revoke token id in auth state
-        self.auth_state.revoke_token_id(target_token_id);
+        if !was_known && !found {
+            return Err(AuthRouteError::NotFound);
+        }
 
+        self.auth_state
+            .save()
+            .await
+            .map_err(|e| AuthRouteError::Internal(e.to_string()))?;
+        Ok(OkResult { ok: true })
+    }
+
+    /// Revokes one login and closes its sockets; `true` if it had any.
+    fn revoke_and_close(&self, token_id: &str) -> bool {
+        self.auth_state.revoke_token_id(token_id);
         let found = RefCell::new(false);
         if let Some(hub) = &self.ws_hub {
             hub.for_each_auth_connection(|conn| {
-                if conn.token_id().as_deref() == Some(target_token_id) {
+                if conn.token_id().as_deref() == Some(token_id) {
                     // This is an auth-caused close: emit 4401 so the client
                     // shows the login screen instead of reconnecting in a loop.
                     close_auth_expired(conn);
@@ -860,11 +975,7 @@ impl AuthRoutes {
             });
         }
 
-        if !was_recorded && !found.into_inner() {
-            return Err(AuthRouteError::NotFound);
-        }
-
-        Ok(OkResult { ok: true })
+        found.into_inner()
     }
 
     /// `POST /auth/revoke-browser` -> bump epoch, revoke all browser sessions
@@ -881,12 +992,6 @@ impl AuthRoutes {
         let new_epoch = self.auth_state.browser_epoch() + 1;
         self.auth_state.set_browser_epoch(new_epoch);
 
-        if let Some(persist) = &self.persist_epoch {
-            persist(new_epoch)
-                .await
-                .map_err(|e| AuthRouteError::Internal(e))?;
-        }
-
         if let Some(hub) = &self.ws_hub {
             // Bumping the browser epoch invalidates Browser-scope tokens, which
             // is what the remote-session/QR path mints (mobile_auth.rs). Only
@@ -901,6 +1006,13 @@ impl AuthRoutes {
                 }
             });
         }
+
+        // Both writes are tried before either failure is reported.
+        let saved = self.auth_state.save().await;
+        if let Some(persist) = &self.persist_epoch {
+            persist(new_epoch).await.map_err(AuthRouteError::Internal)?;
+        }
+        saved.map_err(|e| AuthRouteError::Internal(e.to_string()))?;
 
         Ok(RevokeBrowserResult {
             ok: true,
@@ -934,6 +1046,7 @@ mod tests {
             label: Some("label-a".to_string()),
             client_explicit: false,
             allowed_ports: [5173].into(),
+            token_hash: None,
         });
         auth_state.revoke_token_id("revoked-1");
 

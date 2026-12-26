@@ -130,8 +130,14 @@ async fn take_back(
     };
     let owner = owner(&state, &headers);
     // The list first: a tunnel opening now reads it after taking its slot.
-    let allowed = allowed_ports_store(&state).set_port_allowed(&owner, port, false);
+    let store = allowed_ports_store(&state);
+    let was_allowed = store.allowed_ports(&owner).contains(&port);
+    let allowed = store.set_port_allowed(&owner, port, false);
     state.forward.close_port(&owner, port);
+    if was_allowed {
+        // A failed write is logged; the port is taken back either way.
+        let _ = store.save().await;
+    }
     Json(BrowserAllowedPorts { allowed }).into_response()
 }
 

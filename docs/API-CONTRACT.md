@@ -285,7 +285,7 @@ For a client that reaches this machine's loopback ports through the daemon (the 
 | GET | `/browser/ports/running` | `{ ports: BrowserRunningPort[] }` | What listens on loopback or any address, ascending, one entry per port. |
 
 - Auth is as for other routes. A caller using the cookie needs `x-vst-csrf` on `PUT` and `DELETE`.
-- The allowed list lasts as long as the sign-in. It survives an update but not a normal daemon restart. Callers without a session record (CLI, desktop token) lose theirs on an update too.
+- The allowed list lasts as long as the sign-in. It survives an update; a normal daemon restart keeps it only for [saved logins](AUTH.md#session-model). Callers without a session record (CLI, desktop token) lose theirs on an update too.
 - With daemon auth off, all callers share one list and one tunnel limit.
 
 `BrowserRunningPort = { port, title?, process?, sessionId?, worktreeId? }`. Absent fields are omitted.
