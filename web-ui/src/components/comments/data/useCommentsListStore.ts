@@ -5,6 +5,8 @@ import type { CheckoutRef } from "@/lib/baseLayout";
 /** What the comment list of one scope remembers in this window. */
 export interface ScopeListState {
   open: boolean;
+  /** The open list hides the whole tool (phone or short pane): opening anything closes it. */
+  covering: boolean;
   scrollTop: number;
   /** Row heights as last measured: `scrollTop` only means the same place over the same heights. */
   measured: VirtualItem[];
@@ -41,6 +43,7 @@ const HEIGHT_KEY = "vst:comments:listHeight";
 
 const NONE: ScopeListState = {
   open: false,
+  covering: false,
   scrollTop: 0,
   measured: [],
   folds: new Set(),

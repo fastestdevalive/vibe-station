@@ -120,4 +120,17 @@ describe("comment ticks", () => {
     expect(hook.result.current.ticks.supported).toBe(false);
     expect(all).not.toHaveBeenCalled();
   });
+
+  it("reads the list again before picking an agent after a reconnect, so unticked comments stay out", async () => {
+    const { api, hook } = await setup();
+    act(() => hook.result.current.ticks.toggle("b"));
+    await waitFor(() => expect(hook.result.current.ticks.tickedIds).toEqual(["a", "c"]));
+    await waitFor(() => expect(useCommentsListStore.getState().byScope["wt-1"]?.pendingTicks).toEqual({}));
+    act(() => useCommentStore.getState().markOffline());
+    const all = vi.spyOn(api, "attachCommentThreads");
+    const some = vi.spyOn(api, "attachSomeCommentThreads");
+    act(() => hook.result.current.onPick("sess-main"));
+    await waitFor(() => expect(some).toHaveBeenCalledWith("wt-1", "worktree", "sess-main", ["a", "c"]));
+    expect(all).not.toHaveBeenCalled();
+  });
 });

@@ -5,7 +5,7 @@ import { useWorkspaceStore } from "@/hooks/useStore";
 import { useDeviceUiStore } from "@/store/deviceUiStore";
 import { useDevicesStore } from "@/store/devicesStore";
 import { useCommentFocus } from "../data/commentFocus";
-import { jumpToComment } from "../data/commentJump";
+import { jumpToComment, uncover } from "../data/commentJump";
 import { surfaceKind } from "../data/surfaceKinds";
 import type { Unfinished } from "../data/unfinished";
 import { useCommentsListStore } from "../data/useCommentsListStore";
@@ -43,6 +43,7 @@ export function openRow(thread: CommentThread, opts: Opts): void {
 /** Continue an unfinished comment where it was being written. */
 export function openUnfinished(u: Unfinished, opts: Opts): void {
   if (u.target.kind === "unknown") return;
+  uncover(u.scopeId);
   prepare(u.scopeId, u.target.kind, opts);
   const scopeKind = checkoutOf(u.scopeId).kind === "project" ? "project" : "worktree";
   const pseudo: CommentThread = {

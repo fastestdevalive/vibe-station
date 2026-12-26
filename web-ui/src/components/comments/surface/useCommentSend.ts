@@ -201,6 +201,18 @@ export function useCommentSend(
     if (stray.length) await attachSome(api, scope, null, stray);
   };
 
+  // The ticked subset to hand over, `undefined` for every unsent comment. After a reconnect the daemon's support
+  // is unknown until the list is read again: read it first, so an unticked comment is never attached along.
+  const subset = async (): Promise<string[] | undefined> => {
+    if (!tickedIds.length) return undefined;
+    const now = () => useCommentStore.getState().byScope[scopeId];
+    if (!now()?.attachByIds && now()?.hadAttachByIds) {
+      await fetchCommentScope(api, scopeKind, scopeId);
+      if (!now()?.attachByIds) throw new Error("Couldn't reload the comments. Try again.");
+    }
+    return now()?.attachByIds ? tickedIds : undefined;
+  };
+
   return {
     count: tickedIds.length,
     untickedCount: untickedIds.length,
@@ -244,8 +256,8 @@ export function useCommentSend(
         return;
       }
       patch(scopeId, { terminalPick: null });
-      const some = tickedIds.length && attachByIds ? tickedIds : undefined;
       void run(async () => {
+        const some = await subset();
         if (some) await detachUnticked();
         await attachComments(api, scope, id, some);
       });
@@ -253,7 +265,7 @@ export function useCommentSend(
     onNewAgent: () => {
       patch(scopeId, { terminalPick: null });
       void run(async () => {
-        const some = attachByIds && tickedIds.length ? tickedIds : undefined;
+        const some = await subset();
         if (some) await detachUnticked();
         await newAgentWithComments(api, scope, some);
       });

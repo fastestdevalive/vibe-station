@@ -1256,6 +1256,8 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
         </Banner>
       ) : null}
       {showTruncatedBanner && truncatedTotal != null ? <TruncatedBanner total={truncatedTotal} onCopyPath={copyPath} /> : null}
+      {/* No frame to show a report comment in: its thread docks above the script-less fallback. */}
+      {htmlFallbackShown ? threadDock : null}
       <CommentsSplit>
         <div className="preview-body-container">
           <div
