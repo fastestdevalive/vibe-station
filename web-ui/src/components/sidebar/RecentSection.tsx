@@ -30,9 +30,10 @@ function RecentRow({ entry, focused }: { entry: RecentEntry; focused: boolean })
     kind === "folder" ? ui.foldersByBase[folderListKey("project", entry.projectId ?? "")]?.find((f) => f.dir === entry.ref) : undefined;
   const vibe = useVibesStore((st) => (kind === "vibe" ? st.vibes.find((v) => v.id === entry.ref) : undefined));
   const project = focused ? "" : (ui.projectById[entry.projectId ?? ""]?.name ?? "");
-  // A direct row is named after its thread's first agent, so its menu and drag act on that one. Clicking still opens
-  // `lead`, the most urgent agent of the thread. Only direct rows use it.
+  // A direct row is named after its thread's first agent, so it opens, drags and menus that one, even while a
+  // subagent is the more urgent `lead`. Only direct rows use it.
   const namedAgent = agents.find((s) => s.id === entry.ref) ?? lead;
+  const opensAgent = kind === "direct" ? namedAgent : lead;
   const label = worktree
     ? worktreeLabel(worktree)
     : kind === "folder"
@@ -50,7 +51,7 @@ function RecentRow({ entry, focused }: { entry: RecentEntry; focused: boolean })
         ? { kind: "folder" as const, baseKind: "project" as const, baseId: entry.projectId ?? "", dir: entry.ref, list: "sb:recent" }
         : { kind: "session" as const, sessionId: namedAgent.id, list: "sb:recent" };
   const dnd = useRowDnd(`rec:${entry.id}`, item, { disabled: ui.dragDisabled || kind === "vibe", noDrop: true, label });
-  const href = ui.sessionHref(lead);
+  const href = ui.sessionHref(opensAgent);
   // Opening from here must not expand the worktree's row in the tree.
   const hold = () => {
     if (kind === "worktree") ui.holdCollapsed(entry.ref);
@@ -97,7 +98,7 @@ function RecentRow({ entry, focused }: { entry: RecentEntry; focused: boolean })
           if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
             e.preventDefault();
             hold();
-            ui.openAgent(lead);
+            ui.openAgent(opensAgent);
           }
         }}
       >
@@ -111,7 +112,7 @@ function RecentRow({ entry, focused }: { entry: RecentEntry; focused: boolean })
             if (isModifiedClick(e)) return;
             hold();
             ui.closeDrawer();
-            ui.focusAgent(lead);
+            ui.focusAgent(opensAgent);
           }}
         />
         <span className="wt-leading-slot pinned-row__leading">

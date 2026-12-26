@@ -4050,7 +4050,7 @@ describe("LeftSidebar session account badge", () => {
     return document.querySelector(".tree-row--worktree-session") as HTMLElement | null;
   }
 
-  it("acts on the agent a direct Recent row is named after, not its busier subagent", async () => {
+  it("a direct Recent row opens and acts on the agent it is named after, not its busier subagent", async () => {
     useWorkspaceStore.setState({ recentHidden: false });
     renderSidebar();
     await waitFor(() => expect(useServerStore.getState().loaded).toBe(true));
@@ -4067,6 +4067,7 @@ describe("LeftSidebar session account badge", () => {
     );
     const row = document.querySelector('[data-recent-kind="direct"]') as HTMLElement;
     expect(within(row).getByRole("button", { name: "Session actions for Root agent" })).toBeInTheDocument();
+    expect(within(row).getByRole("link", { name: "Open recent agent Root agent" }).getAttribute("href")).toContain("root");
   });
 
   it("a Recent entry shows approval over a sibling's work and an open PR", async () => {
