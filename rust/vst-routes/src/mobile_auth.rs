@@ -427,12 +427,7 @@ impl MobileAuthRoutes {
             }
         }
 
-        let tunnel_port = std::env::var("VST_TUNNEL_PORT")
-            .ok()
-            .and_then(|p| p.parse::<u16>().ok())
-            .unwrap_or(self.port);
-
-        let url = cloudflared::enable(tunnel_port, store)
+        let url = cloudflared::enable(cloudflared::tunnel_port(self.port), store)
             .await
             .map_err(cloudflared_error_to_route_error)?;
 

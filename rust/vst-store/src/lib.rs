@@ -40,6 +40,7 @@ mod comment_tables;
 pub mod comment_threads;
 pub mod folders;
 pub mod layouts;
+pub mod mcp;
 pub mod ordered_lists;
 pub mod permissions;
 pub mod spaces;

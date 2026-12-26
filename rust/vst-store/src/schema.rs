@@ -154,6 +154,65 @@ pub fn ensure_schema(db: &Connection) -> rusqlite::Result<()> {
   ",
     )?;
 
+    // MCP server (`mcp.rs`). NO foreign keys on purpose (same reason as
+    // `scheduled_messages`); new tables only, so older daemons ignore them.
+    // `mcp_sessions` rows are removed with the session's permission rows.
+    db.execute_batch(
+        "
+    CREATE TABLE IF NOT EXISTS mcp_config (
+      id             INTEGER PRIMARY KEY CHECK (id = 1),
+      enabled        INTEGER NOT NULL DEFAULT 0,
+      kind           TEXT NOT NULL,
+      port           INTEGER NOT NULL,
+      hostname       TEXT,
+      customUrl      TEXT,
+      publicUrl      TEXT,
+      deviceName     TEXT,
+      instanceId     TEXT NOT NULL,
+      serverPid      INTEGER,
+      helperPid      INTEGER,
+      tunnelPid      INTEGER
+    );
+    CREATE TABLE IF NOT EXISTS mcp_clients (
+      clientId     TEXT PRIMARY KEY,
+      name         TEXT NOT NULL,
+      redirectUris TEXT NOT NULL,
+      authMethod   TEXT NOT NULL,
+      secretHash   TEXT,
+      lastAccess   TEXT,
+      createdAt    INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS mcp_grants (
+      clientId   TEXT PRIMARY KEY,
+      access     TEXT NOT NULL,
+      createdAt  INTEGER NOT NULL,
+      lastUsedAt INTEGER NOT NULL,
+      lastAddress TEXT
+    );
+    CREATE TABLE IF NOT EXISTS mcp_tokens (
+      hash          TEXT PRIMARY KEY,
+      clientId      TEXT NOT NULL,
+      kind          TEXT NOT NULL CHECK (kind IN ('code','access','refresh')),
+      parentHash    TEXT,
+      expiresAt     INTEGER NOT NULL,
+      usedAt        INTEGER,
+      voidedAt      INTEGER,
+      redirectUri   TEXT,
+      codeChallenge TEXT,
+      supersededAt  INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS idx_mcp_tokens_clientId ON mcp_tokens(clientId);
+    CREATE INDEX IF NOT EXISTS idx_mcp_tokens_parentHash ON mcp_tokens(parentHash);
+    CREATE TABLE IF NOT EXISTS mcp_sessions (
+      sessionId  TEXT PRIMARY KEY,
+      clientId   TEXT NOT NULL,
+      clientName TEXT NOT NULL,
+      hostKind   TEXT,
+      createdAt  INTEGER NOT NULL
+    );
+  ",
+    )?;
+
     db.execute_batch(
         "CREATE INDEX IF NOT EXISTS idx_scheduled_messages_sessionId ON scheduled_messages(sessionId);",
     )?;

@@ -267,7 +267,8 @@ impl StoreHandle {
         .map_err(|e| StoreError::Mutation(e.to_string()))?
     }
 
-    /// Clear permission level and allowed kinds for a deleted session.
+    /// Clear permission level, allowed kinds and the MCP "started by" row for a
+    /// deleted session.
     pub async fn clear_session_permissions(&self, session_id: &str) -> StoreResult<()> {
         let inner = self.0.clone();
         let sid = session_id.to_string();
@@ -390,6 +391,10 @@ pub(crate) fn clear_session_rows(conn: &Connection, session_id: &str) -> rusqlit
         "DELETE FROM permissionLaunchedLevels WHERE sessionId = ?1",
         params![session_id],
     )?;
+    conn.execute(
+        "DELETE FROM mcp_sessions WHERE sessionId = ?1",
+        params![session_id],
+    )?;
     Ok(())
 }
 
@@ -407,6 +412,10 @@ pub(crate) fn clear_project_permission_rows(
     )?;
     conn.execute(
         "DELETE FROM permissionAllowedKinds WHERE sessionId IN (SELECT id FROM sessions WHERE projectId = ?1)",
+        params![project_id],
+    )?;
+    conn.execute(
+        "DELETE FROM mcp_sessions WHERE sessionId IN (SELECT id FROM sessions WHERE projectId = ?1)",
         params![project_id],
     )?;
     conn.execute(

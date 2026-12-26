@@ -441,6 +441,21 @@ Server-owned, revisioned dashboard preference (`vst-daemon/src/dashboard_groupin
 | PUT | `/modes/:id` | `{ name?, context? }` | `Mode` | `cli` is **immutable** post-create (cli switch would invalidate every session that's already running this mode). |
 | DELETE | `/modes/:id` | — | `{ ok }` | 409 if any session currently references this mode. Caller must terminate those sessions first. |
 
+### MCP server
+
+| Method | Path | Body | Returns |
+|---|---|---|---|
+| GET | `/api/mcp` | — | `{ status, canManage }` |
+| POST | `/api/mcp/enable` | `{ kind, hostname?, tunnelToken?, customUrl?, port? }` | `McpStatus` |
+| POST | `/api/mcp/disable`, `/api/mcp/retry` | — / `{ tunnelToken?, port? }` | `McpStatus` |
+| POST | `/api/mcp/sign-in` | — | `{ loginUrl }` |
+| POST | `/api/mcp/requests/:id/approve`, `/deny` | `{ access }` / — | `McpStatus` |
+| PATCH, DELETE | `/api/mcp/apps/:clientId` | `{ access }` / — | `McpStatus` |
+
+- Enable, disable, retry and sign-in are local-only; these and every change are refused (403) for the CLI token and agent calls.
+- Changes arrive as `{ type: "mcp:changed", status }` on `/ws` (full snapshot).
+- `/api/internal/mcp/*` is for the `mcp-serve` child only. The public app-facing routes are in [MCP server](MCP.md#public-routes-everything-else-is-404).
+
 ### Error codes
 
 | Status | Meaning | Body shape |

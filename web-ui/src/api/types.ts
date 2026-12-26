@@ -2604,6 +2604,11 @@ export type WSEvent =
       type: "ws:open";
     }
   | {
+      /** The MCP server's status, apps or pending requests changed (full snapshot, replace). */
+      type: "mcp:changed";
+      status: McpStatus;
+    }
+  | {
       type: "system:error";
       message: string;
     }
@@ -3942,6 +3947,10 @@ export interface SessionPermissions {
   allowedKinds: ToolKind[];
   pending: PendingPermission[];
   needsRestart?: boolean;
+  /** Name of the connected MCP app that started this agent, if one did. */
+  startedBy?: string;
+  /** Whether that app's redirect host was recognised; set with `startedBy`. */
+  startedByHost?: McpHostKind;
 }
 
 export interface PermissionChangeResult {
@@ -4099,3 +4108,120 @@ export type DeviceViewerMessage =
   | { type: "visible"; visible: boolean }
   | { type: "input"; action: DeviceAction }
   | { type: "touch"; phase: TouchPhase; x: number; y: number };
+// ── MCP server (mirrors rust/vst-types/src/rest/mcp.rs; all times are unix seconds) ──
+
+export type McpAccess = "read" | "control_ask" | "full";
+export type McpAddressKind = "tailscale" | "cloudflare_named" | "cloudflare_quick" | "custom" | "local";
+export type McpState = "off" | "starting" | "on" | "setup" | "down" | "error";
+export type McpProblemCode =
+  | "helper_missing"
+  | "needs_sign_in"
+  | "signing_in"
+  | "signed_out"
+  | "funnel_not_allowed"
+  | "needs_machine_auth"
+  | "https_not_enabled"
+  | "cloudflared_missing"
+  | "cloudflared_outdated"
+  | "token_rejected"
+  | "port_in_use"
+  | "unreachable"
+  | "disconnected"
+  | "tunnel_stopped"
+  | "internal";
+
+export interface McpProblem {
+  code: McpProblemCode;
+  message: string;
+  since: number;
+  adminUrl?: string;
+}
+
+export type McpHostKind = "known" | "local" | "unknown";
+
+/** An agent an app is waiting on: it needs an approval in vibe-station. */
+export interface McpWaitingAgent {
+  sessionId: string;
+}
+
+export interface McpApp {
+  clientId: string;
+  name: string;
+  redirectHost: string;
+  hostKind: McpHostKind;
+  access: McpAccess;
+  createdAt: number;
+  /** Equals `createdAt` until the app first uses its access. */
+  lastUsedAt: number;
+  expiresAt: number;
+  /** The public address changed since this app last connected. */
+  hasOldAddress: boolean;
+  waitingAgents: McpWaitingAgent[];
+}
+
+export interface McpPendingRequest {
+  id: string;
+  clientName: string;
+  redirectHost: string;
+  hostKind: McpHostKind;
+  /** The match code shown on both screens. */
+  code: string;
+  preselect: McpAccess;
+  createdAt: number;
+  expiresAt: number;
+}
+
+export interface McpStatus {
+  state: McpState;
+  problem?: McpProblem;
+  kind: McpAddressKind;
+  /** Ends in `/mcp`. */
+  publicUrl?: string;
+  /** `http://127.0.0.1:<port>`, no path. */
+  localUrl: string;
+  port: number;
+  nextFreePort?: number;
+  hostname?: string;
+  customUrl?: string;
+  tokenSaved: boolean;
+  deviceName: string;
+  addressChanged: boolean;
+  lastReachedAt?: number;
+  apps: McpApp[];
+  pending: McpPendingRequest[];
+  cloudflared?: CloudflaredBinary;
+  installHint?: DoctorHintDto;
+  /** Set with `installHint`. */
+  hostOs?: string;
+}
+
+/** `GET /mcp`. */
+export interface McpStatusResponse {
+  status: McpStatus;
+  canManage: boolean;
+}
+
+/** `POST /mcp/enable`. */
+export interface McpEnableBody {
+  kind: McpAddressKind;
+  hostname?: string;
+  tunnelToken?: string;
+  customUrl?: string;
+  port?: number;
+}
+
+/** `POST /mcp/retry`. */
+export interface McpRetryBody {
+  tunnelToken?: string;
+  port?: number;
+}
+
+/** `POST /mcp/sign-in`. */
+export interface McpSignInResult {
+  loginUrl: string;
+}
+
+/** `POST /mcp/requests/:id/approve` and `PATCH /mcp/apps/:clientId`. */
+export interface McpAccessBody {
+  access: McpAccess;
+}

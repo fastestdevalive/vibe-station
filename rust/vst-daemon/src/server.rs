@@ -217,6 +217,10 @@ pub struct AppState {
     /// session is the System login (tests, single-account daemons).
     pub accounts: Option<vst_accounts::AccountsHandle>,
 
+    /// The MCP server (`crate::mcp`). `run.rs` builds it after
+    /// [`AppState::install_accounts`]; `None` here and in most tests.
+    pub mcp: Option<Arc<crate::mcp::McpHandle>>,
+
     /// The PR-status poller (sole writer of `session.pr`). Built here so
     /// `run.rs` can start it off the state and the focus route can hint it.
     pub pr_poller: Arc<PrPollerHandle>,
@@ -1007,6 +1011,7 @@ pub fn build_state(opts: BuildServerOptions) -> AppState {
         dashboard_grouping,
         dashboard_layout,
         accounts: None,
+        mcp: None,
         pr_poller,
         scm: scm.clone(),
         diffstat_poller,
@@ -1622,9 +1627,12 @@ pub fn router_from_state(state: AppState) -> Router {
         // Wallpaper catalog + images (thin handlers in wallpaper_routes.rs)
         .merge(crate::wallpaper_routes::routes())
         // In-app browser targets & screenshots (thin handlers in browser_routes.rs)
-        .merge(crate::browser_routes::routes::<AppState>());
+        .merge(crate::browser_routes::routes::<AppState>())
+        // MCP server settings and approvals (`mcp/ui_routes.rs`)
+        .merge(crate::mcp::ui_routes::routes());
 
-    Router::new()
+    let mcp = state.mcp.clone();
+    let router = Router::new()
         // Utility & protocol routes stay at root (not under /api)
         .route("/health", get(handle_health))
         .route("/mobile-auth", get(handle_mobile_auth))
@@ -1647,7 +1655,14 @@ pub fn router_from_state(state: AppState) -> Router {
             state.clone(),
             network_peer_gate,
         ))
-        .with_state(state)
+        .with_state(state);
+
+    // The public MCP process's routes, merged after every layer above: they
+    // accept only its own secret, never a daemon token.
+    match mcp {
+        Some(handle) => router.merge(crate::mcp::internal_routes::router(handle)),
+        None => router,
+    }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1692,17 +1707,18 @@ fn csrf_blocked(method: &Method, headers: &HeaderMap) -> bool {
         && !headers.contains_key(CSRF_HEADER)
 }
 
-/// The desktop (`Tauri`-scope) token is only ever used by the local desktop
-/// window, which talks to the daemon directly over loopback. Refuse it when the
+/// The desktop (`Tauri`) and `vst` command (`Cli`) tokens are stored in
+/// `config.json` and only used by programs on this machine, which talk to the
+/// daemon directly over loopback. Refuse them when the
 /// request came through a tunnel/reverse proxy (`cf-connecting-ip`,
-/// `x-forwarded-*`) or from a non-loopback peer, so a copy of it that leaks off
+/// `x-forwarded-*`) or from a non-loopback peer, so a copy that leaks off
 /// the machine is useless. A missing `ConnectInfo` (tests) counts as loopback.
-fn tauri_token_off_machine(scope: TokenScope, headers: &HeaderMap, peer: Option<IpAddr>) -> bool {
-    scope == TokenScope::Tauri && came_from_off_machine(headers, peer)
+fn local_token_off_machine(scope: TokenScope, headers: &HeaderMap, peer: Option<IpAddr>) -> bool {
+    matches!(scope, TokenScope::Tauri | TokenScope::Cli) && came_from_off_machine(headers, peer)
 }
 
 /// Came through a tunnel/reverse proxy or from a non-loopback peer. Guards
-/// desktop-only credentials: the desktop token and media tickets.
+/// local-only credentials: the desktop and CLI tokens, and media tickets.
 pub(crate) fn came_from_off_machine(headers: &HeaderMap, peer: Option<IpAddr>) -> bool {
     headers.contains_key("cf-connecting-ip")
         || headers.contains_key("x-forwarded-for")
@@ -2004,7 +2020,7 @@ async fn auth_middleware(
         .get::<ConnectInfo<SocketAddr>>()
         .map(|c| c.0.ip());
     match verify_token(&raw_token, auth_state) {
-        VerifyResult::Ok { payload } if tauri_token_off_machine(payload.scope, &headers, peer) => (
+        VerifyResult::Ok { payload } if local_token_off_machine(payload.scope, &headers, peer) => (
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({ "error": "Forbidden." })),
         )
@@ -2098,7 +2114,7 @@ pub(crate) fn ws_gate(
         if !no_auth {
             if let Some(raw_token) = authenticate(headers, query_token) {
                 if let VerifyResult::Ok { payload } = verify_token(&raw_token, auth_state) {
-                    if tauri_token_off_machine(payload.scope, headers, peer) {
+                    if local_token_off_machine(payload.scope, headers, peer) {
                         auth_rejected = true;
                     }
                     scope = Some(payload.scope);

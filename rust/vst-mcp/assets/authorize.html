@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<meta name="robots" content="noindex">
+<title>Allow {{app}} in vibe-station</title>
+<link rel="stylesheet" href="/authorize.css">
+<script src="/authorize.js" defer></script>
+</head>
+<body data-poll-id="{{poll_id}}" data-expires-in="{{expires_in}}">
+<main>
+<svg class="lg" viewBox="0 0 64 64" role="img" aria-label="vibe-station" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 32H28L38 18H50M20 32H56M20 32H28L38 46H50"/><g fill="currentColor" stroke="none"><circle cx="14" cy="32" r="6"/><circle cx="50" cy="18" r="3.5"/><circle cx="56" cy="32" r="3.5"/><circle cx="50" cy="46" r="3.5"/></g></svg>
+<div class="live" role="status">
+<section id="waiting">
+<h1>Allow {{app}} in vibe-station</h1>
+<div class="code">{{code}}</div>
+<p>Open vibe-station on your computer or phone. Press Allow there if it shows this code.</p>
+<div class="w8"><span class="spn" aria-hidden="true"></span>Waiting for you to approve</div>
+<p id="unreachable" hidden>vibe-station can't be reached right now. Check that it is running and the MCP server is on. Still trying.</p>
+<noscript><p>Turn on JavaScript so this page can return to your app.</p></noscript>
+</section>
+<section id="approved" hidden>
+<h1>{{app}} is connected</h1>
+<p>Taking you back to {{app}}…</p>
+</section>
+<section id="denied" hidden>
+<h1>This request wasn't approved</h1>
+<p>It was denied. To try again, press Connect in {{app}}.</p>
+</section>
+<section id="expired" hidden>
+<h1>This request wasn't approved</h1>
+<p>This request expired. Check that the MCP server is on in vibe-station, then press Connect again.</p>
+</section>
+</div>
+</main>
+</body>
+</html>

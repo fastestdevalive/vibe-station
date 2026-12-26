@@ -23,7 +23,8 @@
 # the normal way instead.
 #
 # The CLI tarball also carries claude-acp and codex-acp (self-contained ACP adapters for
-# Rich Chat, no bun/node needed), installed beside vst. Both are self-contained Rust binaries (static on Linux, whose tarballs are musl).
+# Rich Chat, no bun/node needed; static Rust on Linux, whose tarballs are musl) and vst-tsnet
+# (static Go, the MCP server's Tailscale helper), all installed beside vst.
 #
 # Every download is verified against the release's signed manifest: SHA256SUMS
 # + SHA256SUMS.minisig (minisign/Ed25519, pinned public key below). Requires
@@ -82,7 +83,7 @@ MIN_RELEASE="v0.0.3-beta"
 # Only these executables are ever installed from the CLI tarball (both trust modes);
 # anything else in the archive is ignored. Codesign mode additionally pins the code
 # identifier of each to its own name (CI signs with `--identifier <file name>`).
-ALLOWED_BINS="vst claude-acp codex-acp"
+ALLOWED_BINS="vst claude-acp codex-acp vst-tsnet"
 
 # True ("0") if $1 (v<semver>) is strictly older than $2 per semver precedence on the
 # MAJOR.MINOR.PATCH core; with an equal core a prerelease ranks below the release.

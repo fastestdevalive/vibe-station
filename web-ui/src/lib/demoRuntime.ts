@@ -23,6 +23,7 @@ import { useThemeStore, DEFAULT_FONT } from "@/hooks/useThemeStore";
 import { useResetProgress } from "@/hooks/useResetProgress";
 import { usePaneDialogs } from "@/hooks/usePaneDialogs";
 import { useLimitsStore, __resetLimitsBootForTests as resetLimits } from "@/hooks/useLimits";
+import { useMcpStore, __resetMcpBootForTests as resetMcp } from "@/components/mcp/useMcp";
 import { useBulkWorktrees } from "@/components/bulk-worktrees/useBulkWorktrees";
 import { useScheduleDevOverride } from "@/components/schedule/scheduleDevOverride";
 import { __resetForDemo as resetBulkRunner } from "@/components/bulk-worktrees/useBulkWorktreeActions";
@@ -59,6 +60,7 @@ export const APP_STORES = [
   useResetProgress,
   usePaneDialogs,
   useLimitsStore,
+  useMcpStore,
   useBulkWorktrees,
   useTaskStore,
   useScheduleDevOverride,
@@ -97,6 +99,7 @@ export function resetAppSingletons(): void {
   resetTabsStrip();
   resetSessionReset();
   resetLimits();
+  resetMcp();
   resetBulkRunner();
   resetWorkspaceModule();
   chatSnapshotCache.clear();

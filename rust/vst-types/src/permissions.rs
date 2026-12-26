@@ -2,6 +2,7 @@
 //!
 //! Pure types only — no I/O, no harness knowledge.
 
+use crate::rest::mcp::McpHostKind;
 use serde::{Deserialize, Serialize};
 
 use crate::domain::AcpToolKind;
@@ -182,6 +183,12 @@ pub struct SessionPermissions {
     pub pending: Vec<PendingPermission>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub needs_restart: Option<bool>,
+    /// Name of the connected MCP app that started this agent, if one did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_by: Option<String>,
+    /// Whether that app's redirect host was recognised; set with `started_by`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_by_host: Option<McpHostKind>,
 }
 
 /// Response from changing worktree or global permission settings.

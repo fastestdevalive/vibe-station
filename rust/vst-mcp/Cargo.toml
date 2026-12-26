@@ -1,0 +1,31 @@
+[package]
+name = "vst-mcp"
+version.workspace = true
+edition.workspace = true
+# rmcp 3 needs 1.88; the rest of the workspace stays on the workspace value.
+rust-version = "1.88"
+license.workspace = true
+
+# The public MCP/OAuth process. It must never depend on vst-store, vst-routes,
+# vst-daemon or vst-agents: it holds no state and enforces nothing by itself.
+[dependencies]
+vst-types = { workspace = true }
+rmcp = { version = "3.16", default-features = false, features = ["server", "macros", "transport-streamable-http-server"] }
+schemars = "1"
+axum = { workspace = true }
+# The accept loop: axum's `serve` has no header read timeout.
+hyper-util = { version = "0.1", features = ["server-auto", "http1", "tokio", "service"] }
+tower = { version = "0.5", features = ["util"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+# `client_secret_basic` on /token.
+base64 = "0.22"
+percent-encoding = { workspace = true }
+
+[lints]
+workspace = true
