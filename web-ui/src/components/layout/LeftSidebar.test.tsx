@@ -4018,6 +4018,25 @@ describe("LeftSidebar session account badge", () => {
     return document.querySelector(".tree-row--worktree-session") as HTMLElement | null;
   }
 
+  it("acts on the agent a direct Recent row is named after, not its busier subagent", async () => {
+    useWorkspaceStore.setState({ recentHidden: false });
+    renderSidebar();
+    await waitFor(() => expect(useServerStore.getState().loaded).toBe(true));
+    const base = useServerStore.getState().sessions[0]!;
+    const direct = { ...base, worktreeId: null, dir: "", vibeId: null, projectId: "proj-a", pinnedAt: null };
+    act(() =>
+      useServerStore.setState({
+        sessions: [
+          ...useServerStore.getState().sessions,
+          { ...direct, id: "root", name: "Root agent", state: "idle", parentSessionId: undefined },
+          { ...direct, id: "child", name: "Child agent", state: "working", parentSessionId: "root" },
+        ],
+      }),
+    );
+    const row = document.querySelector('[data-recent-kind="direct"]') as HTMLElement;
+    expect(within(row).getByRole("button", { name: "Session actions for Root agent" })).toBeInTheDocument();
+  });
+
   it("shows the account name only for a non-default account", async () => {
     renderSidebar();
     await waitFor(() => expect(firstSessionRow() && useServerStore.getState().accountsLoaded).toBeTruthy());

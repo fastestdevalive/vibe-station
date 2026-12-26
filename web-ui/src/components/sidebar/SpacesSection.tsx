@@ -139,7 +139,7 @@ function SpaceRow({ space }: { space: Space }) {
   const needs = spaceNeedsYou(space, ui.sessions, ui.sessionStates);
   const go = () => {
     // Like a project or worktree row: the first tap opens it, a tap on the open one shows or hides its agents.
-    if (ui.pathname.startsWith(spaceHref(space.id))) {
+    if (ui.pathname === spaceHref(space.id)) {
       setOpen((v) => !v);
       return;
     }

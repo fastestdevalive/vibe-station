@@ -174,6 +174,12 @@ const ICON_FILES: &[&str] = &[
 /// The project's own app icon as a stored `file:<rel>` value, when one sits in a usual place.
 /// Every hit goes through [`validate_icon_path`], so containment, type and size hold as for a hand-set icon.
 pub async fn detect_project_icon(project_root: &str) -> Option<String> {
+    // A home folder or the disk root is no app: scanning it is slow and pokes private folders.
+    let root = Path::new(project_root);
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    if root.parent().is_none() || home.as_deref() == Some(root) {
+        return None;
+    }
     for file in ICON_FILES {
         for dir in APP_DIRS {
             let rel = Path::new(dir).join(file);
@@ -192,12 +198,23 @@ pub async fn detect_project_icon(project_root: &str) -> Option<String> {
         .ok()
 }
 
+/// Most folders the iOS search looks into, so a huge repo can't stall adding a project.
+const MAX_SCANNED_DIRS: usize = 500;
+
+/// Dependency and build output: never the project's own icon.
+const SKIPPED_DIRS: &[&str] = &["node_modules", "target", "Pods", "vendor", "build", "dist"];
+
 /// The largest PNG that still fits, from an `AppIcon.appiconset` at most three folders down.
 fn ios_app_icon(root: &Path) -> Option<std::path::PathBuf> {
     let mut level = vec![root.to_path_buf()];
+    let mut scanned = 0;
     for _ in 0..4 {
         let mut next = Vec::new();
         for dir in &level {
+            scanned += 1;
+            if scanned > MAX_SCANNED_DIRS {
+                return None;
+            }
             let set = dir.join("Assets.xcassets/AppIcon.appiconset");
             let best = std::fs::read_dir(set)
                 .into_iter()
@@ -218,7 +235,7 @@ fn ios_app_icon(root: &Path) -> Option<std::path::PathBuf> {
                 .filter(|e| {
                     let name = e.file_name();
                     let name = name.to_string_lossy();
-                    !name.starts_with('.') && name != "node_modules" && name != "target"
+                    !name.starts_with('.') && !SKIPPED_DIRS.contains(&&*name)
                 })
                 .map(|e| e.path())
                 .collect();
@@ -286,4 +303,28 @@ pub async fn read_project_icon(
     }
 
     Ok((bytes, mime))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ios_search_skips_dependency_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let put = |rel: &str| {
+            let set = dir
+                .path()
+                .join(rel)
+                .join("Assets.xcassets/AppIcon.appiconset");
+            std::fs::create_dir_all(&set).unwrap();
+            std::fs::write(set.join("icon.png"), b"png").unwrap();
+        };
+        put("Pods");
+        assert!(ios_app_icon(dir.path()).is_none());
+        put("ios");
+        assert!(ios_app_icon(dir.path())
+            .unwrap()
+            .starts_with(dir.path().join("ios")));
+    }
 }

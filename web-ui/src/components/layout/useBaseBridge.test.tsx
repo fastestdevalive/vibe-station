@@ -68,11 +68,11 @@ describe("useBaseBridge and new sessions", () => {
   });
 
   /** Another window creates an agent in the base; returns the one this window has focused afterwards. */
-  async function createdElsewhere(base: BaseRef) {
-    const session = (id: string) =>
+  async function createdElsewhere(base: BaseRef, createdType: Session["type"] = "agent") {
+    const session = (id: string, type: Session["type"] = "agent") =>
       ({
         id,
-        type: "agent",
+        type,
         state: "idle",
         projectId: "proj-a",
         worktreeId: base.kind === "worktree" ? base.id : null,
@@ -93,14 +93,18 @@ describe("useBaseBridge and new sessions", () => {
     renderHook(() => useBaseBridge(api, base, "old", true), { wrapper: MemoryRouter });
     await waitFor(() => expect(useWorkspaceStore.getState().activeSessionId).toBe("old"));
     await act(async () => {
-      useServerStore.getState().applySessionCreated(session("new"));
-      (api as ReturnType<typeof createMockApi>).__test.emit({ type: "session:created", snapshot: session("new") } as never);
+      useServerStore.getState().applySessionCreated(session("new", createdType));
+      (api as ReturnType<typeof createMockApi>).__test.emit({ type: "session:created", snapshot: session("new", createdType) } as never);
     });
     return useWorkspaceStore.getState().activeSessionId;
   }
 
   it("follows it in a worktree", async () => {
     expect(await createdElsewhere({ kind: "worktree", id: "wt-1", dir: "" })).toBe("new");
+  });
+
+  it("does not follow a shell, which starts hidden", async () => {
+    expect(await createdElsewhere({ kind: "worktree", id: "wt-1", dir: "" }, "terminal")).toBe("old");
   });
 
   it("stays put in a project", async () => {

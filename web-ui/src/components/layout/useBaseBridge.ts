@@ -307,7 +307,8 @@ export function useBaseBridge(
     const offCreated = api.on("session:created", (ev) => {
       if (!follows || ev.type !== "session:created" || !ev.snapshot) return;
       const s = ev.snapshot;
-      // Never follow one an agent spawned.
+      // Never follow a shell (whoever opens one here reveals it) or one an agent spawned.
+      if (s.type === "terminal") return;
       if (s.parentSessionId ?? ev.parentSessionId) return;
       if (s.state === "drafting" && s.draftConfig && s.draftConfig.entryPoint !== "tab") return;
       const home = baseOfSession(s);

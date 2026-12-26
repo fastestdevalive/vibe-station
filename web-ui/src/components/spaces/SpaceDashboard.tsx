@@ -382,6 +382,9 @@ export function SpaceDashboard({ api, spaceId }: { api: ApiInstance; spaceId: st
           )
         ) : narrow ? (
           <div className="space-status-list">
+            {columns.every((b) => !bucketed.has(b.key)) ? (
+              <p className="space-hint">Only finished agents. Turn on Show finished.</p>
+            ) : null}
             {columns.map((bucket) => {
               const list = bucketed.get(bucket.key);
               return list ? (

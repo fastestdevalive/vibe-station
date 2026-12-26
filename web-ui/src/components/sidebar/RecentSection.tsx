@@ -30,20 +30,24 @@ function RecentRow({ entry, focused }: { entry: RecentEntry; focused: boolean })
     kind === "folder" ? ui.foldersByBase[folderListKey("project", entry.projectId ?? "")]?.find((f) => f.dir === entry.ref) : undefined;
   const vibe = useVibesStore((st) => (kind === "vibe" ? st.vibes.find((v) => v.id === entry.ref) : undefined));
   const project = focused ? "" : (ui.projectById[entry.projectId ?? ""]?.name ?? "");
+  // A direct row is named after its thread's root, so its menu and drag act on that agent too.
+  const root = agents.find((s) => s.id === entry.ref) ?? lead;
   const label = worktree
     ? worktreeLabel(worktree)
     : kind === "folder"
       ? `/${entry.ref}`
       : kind === "vibe"
         ? (vibe?.name ?? "Vibe")
-        : sessionLabel(agents.find((s) => s.id === entry.ref) ?? lead);
-  const where = kind === "vibe" ? "Vibe" : project || "project root";
+        : sessionLabel(root);
+  // A focused project drops its name; only a direct agent is then "project root".
+  const where =
+    kind === "vibe" ? "Vibe" : project || (kind === "direct" ? "project root" : worktree && worktree.branch !== label ? worktree.branch : "");
   const item =
     kind === "worktree"
       ? { kind: "worktree" as const, worktreeId: entry.ref, list: "sb:recent" }
       : kind === "folder"
         ? { kind: "folder" as const, baseKind: "project" as const, baseId: entry.projectId ?? "", dir: entry.ref, list: "sb:recent" }
-        : { kind: "session" as const, sessionId: lead.id, list: "sb:recent" };
+        : { kind: "session" as const, sessionId: root.id, list: "sb:recent" };
   const dnd = useRowDnd(`rec:${entry.id}`, item, { disabled: ui.dragDisabled || kind === "vibe", noDrop: true, label });
   const href = ui.sessionHref(lead);
   // Opening from here must not expand the worktree's row in the tree.
@@ -56,13 +60,14 @@ function RecentRow({ entry, focused }: { entry: RecentEntry; focused: boolean })
       : folder
         ? { kind: "folder", folder, rect }
         : kind === "direct"
-          ? { kind: "session", session: lead, rect }
+          ? { kind: "session", session: root, rect }
           : null;
   const rollup = worktreeRolledUpStatusDetail(agents, ui.sessionStates);
   const badge = (icon: ReactNode) => (
     <StatusBadge
       // Any agent that needs you marks the entry, as on the phone: it is also why the entry sorts first.
-      status={entry.rank === 0 ? "waiting_for_human" : rollup.status}
+      // `needs_approval` passes through: unlike a plain wait it outranks the PR colour, as in the tree.
+      status={entry.rank === 0 && rollup.status !== "needs_approval" ? "waiting_for_human" : rollup.status}
       pr={worktree ? worktreePrStatus(ui.sessions.filter((s) => s.worktreeId === worktree.id), worktree.branch) : undefined}
       detail={workingDriversDetail(rollup)}
       size={14}
@@ -78,7 +83,7 @@ function RecentRow({ entry, focused }: { entry: RecentEntry; focused: boolean })
         data-active={agents.some((s) => isOnPath(ui.pathname, ui.sessionHref(s)))}
         data-recent-kind={kind}
         style={{ position: "relative" }}
-        title={`${label} · ${where}`}
+        title={where ? `${label} · ${where}` : label}
         data-nav-row
         role="treeitem"
         tabIndex={0}
@@ -127,7 +132,7 @@ function RecentRow({ entry, focused }: { entry: RecentEntry; focused: boolean })
         </div>
         <div className="wt-row__trail pinned-row__trail" style={{ position: "relative", zIndex: 2 }}>
           <RelativeTime className="wt-row__time" at={new Date(entry.at).toISOString()} />
-          {kind === "direct" ? <SessionMenuButton session={lead} /> : null}
+          {kind === "direct" ? <SessionMenuButton session={root} /> : null}
           {worktree || folder ? (
             <button
               type="button"

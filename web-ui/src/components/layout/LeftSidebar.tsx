@@ -675,7 +675,7 @@ export function LeftSidebar({
         if (preSearchSnapshotRef.current) preSearchSnapshotRef.current.vibesOpen = true;
         setVibesOpen(true);
       }
-      if (activeSession.projectId) {
+      if (activeSession.projectId && activeSession.projectId !== heldProjectRef.current?.id) {
         const pid = activeSession.projectId;
         if (preSearchSnapshotRef.current) preSearchSnapshotRef.current.openProj.add(pid);
         setOpenProj((prev) => (prev.has(pid) ? prev : new Set(prev).add(pid)));
