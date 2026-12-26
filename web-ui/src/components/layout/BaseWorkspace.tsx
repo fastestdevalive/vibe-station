@@ -86,6 +86,7 @@ import {
   focusedGroupId,
   getBaseView,
   getBaseWindow,
+  revealTerminal,
   useBaseLayoutStore,
   useBaseView,
   useBaseWindow,
@@ -408,6 +409,7 @@ export function BaseWorkspace({ api, base, peek, onAgentCreated }: BaseWorkspace
               ...dir,
             });
       useServerStore.getState().applySessionCreated(created);
+      revealTerminal(base, created.id);
       return created.id;
     } catch {
       showToast("Couldn't start a terminal.");

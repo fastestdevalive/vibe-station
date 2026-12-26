@@ -189,3 +189,12 @@
     min-height: 44px;
   }
 }
+
+.settings-subhead {
+  margin: var(--space-4) 0 0;
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-medium);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--fg-muted);
+}

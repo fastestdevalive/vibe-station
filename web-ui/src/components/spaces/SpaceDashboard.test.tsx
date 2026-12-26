@@ -1,5 +1,5 @@
 import { DndContext } from "@dnd-kit/core";
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ApiInstance } from "@/api";
@@ -87,6 +87,7 @@ function renderDashboard(spaceId = "sp1") {
 describe("SpaceDashboard", () => {
   beforeEach(() => {
     useServerStore.setState({ projects, worktrees, sessions: baseSessions });
+    localStorage.clear();
     useWorkspaceStore.setState({ sessionStates: {} });
     useVibesStore.setState({ vibes });
     useFoldersStore.setState({ byBase: {} });
@@ -103,19 +104,19 @@ describe("SpaceDashboard", () => {
     expect(screen.queryByRole("heading", { name: "Needs you" })).not.toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Members, by where they live" })).not.toBeInTheDocument();
 
-    const headings = screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent);
-    expect(headings).toEqual([
-      "needs you (1)",
-      "working (1)",
-      "pr created (1)",
-      "idle (2)",
-      "finished (1)",
-    ]);
+    // Finished is off until asked for, as on the project dashboard.
+    const columns = () =>
+      [...document.querySelectorAll(".dashboard-kanban__col-header")].map((h) => h.textContent);
+    expect(columns()).toEqual(["needs you1", "working1", "pr created1", "idle2"]);
+    fireEvent.click(screen.getByRole("checkbox", { name: "Show finished" }));
+    expect(columns()).toEqual(["needs you1", "working1", "pr created1", "idle2", "finished1"]);
+    expect(screen.getByRole("button", { name: "New agent" })).toBeInTheDocument();
 
     expect(screen.getByText("Need Agent")).toBeInTheDocument();
     expect(screen.getByText("Vibe Chat")).toBeInTheDocument();
     expect(screen.getByText("Vibe · Design Chat")).toBeInTheDocument();
-    expect(screen.queryByText("needs you")).not.toBeInTheDocument();
+    // No per-row badge: the column already says it.
+    expect(document.querySelector(".space-row__need")).toBeNull();
   });
 
   it("shows pinned-places hint in By status when worktree rules have no agents yet", async () => {

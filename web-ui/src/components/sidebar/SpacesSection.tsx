@@ -138,6 +138,11 @@ function SpaceRow({ space }: { space: Space }) {
   const count = spaceAgentCount(space, ui.sessions);
   const needs = spaceNeedsYou(space, ui.sessions, ui.sessionStates);
   const go = () => {
+    // Like a project or worktree row: the first tap opens it, a tap on the open one shows or hides its agents.
+    if (ui.pathname.startsWith(spaceHref(space.id))) {
+      setOpen((v) => !v);
+      return;
+    }
     navigate(spaceHref(space.id));
     ui.closeDrawer();
   };
@@ -188,6 +193,7 @@ function SpaceRow({ space }: { space: Space }) {
               setOpen((v) => !v);
             }}
           >
+            <ChevronRight size={12} className="sb-chev" data-open={expanded} aria-hidden />
             <StatusBadge status={needs ? "waiting_for_human" : "none"} size={16} surface="sidebar">
               <SpaceIcon space={space} size={16} />
             </StatusBadge>

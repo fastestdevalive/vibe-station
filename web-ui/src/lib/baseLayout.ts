@@ -522,9 +522,12 @@ export function reconcile(
   }
 
   const missing = [...mine.values()].filter((s) => !l.tabs[`${s.type}:${s.id}`]).sort(compareTabOrder);
+  // A shell nobody asked this layout to show starts hidden, so opening a place never opens a terminal by itself.
+  // Whoever opens one on purpose says so with `addTab` (see `revealTerminal`).
   for (const s of missing) {
-    const tab = s.type === "agent" ? agentTab(s.id) : terminalTab(s.id);
-    const group = s.type === "agent" ? l.groups[firstContentGroupId(l)]! : ensureTerminalGroup(l);
+    const tab: TabDescriptor = s.type === "agent" ? agentTab(s.id) : { ...terminalTab(s.id), hidden: true };
+    const content = firstContentGroupId(l);
+    const group = l.groups[(s.type === "terminal" && terminalGroupId(l)) || content]!;
     l.tabs[tab.id] = tab;
     group.tabs.push(tab.id);
   }

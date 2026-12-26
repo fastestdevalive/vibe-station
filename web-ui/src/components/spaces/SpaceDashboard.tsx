@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useDraggable, useDroppable } from "@dnd-kit/core";
 import {
   ChevronDown,
@@ -17,12 +17,15 @@ import type { ApiInstance } from "@/api";
 import type { Session, Space, SpaceMember } from "@/api/types";
 import { SessionHarnessIcon } from "@/components/agent/SessionHarnessIcon";
 import { BUCKETS } from "@/components/dashboard/buckets";
+import { useDashboardViewState } from "@/components/dashboard/useDashboardViewState";
+import { OVERVIEW_KANBAN_MIN_PX, useNarrowContainer } from "@/components/dashboard/useNarrowContainer";
 import { dndData, useDropZone } from "@/components/dnd/AppDndProvider";
 import type { DragSource } from "@/components/dnd/types";
 import { StatusBadge } from "@/components/layout/StatusBadge";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import { useServerStore } from "@/hooks/useServerStore";
 import { useWorkspaceStore } from "@/hooks/useStore";
+import { openNewAgentDraft } from "@/lib/projectDraft";
 import { openAppDialog } from "@/lib/appDialogs";
 import { openBase, openBaseInNewWindow, openSession } from "@/lib/baseRoutes";
 import { bucketForRollup, type DashboardBucket } from "@/lib/bucketForRollup";
@@ -37,6 +40,7 @@ import { removeFromSpace, spaceRef } from "./spaceActions";
 import { DASHBOARD_LIST } from "./spaceDrop";
 import { plural, projectName, sessionPlace } from "./spaceData";
 import { SpaceIcon } from "./SpaceIcon";
+import "@/components/dashboard/baseDashboard.css";
 import "@/styles/spaces.css";
 
 interface Card {
@@ -178,7 +182,7 @@ function PlaceCard({
   const title = `${projectName(card.projectId)} · ${card.baseKind === "worktree" ? (worktree ? worktreeLabel(worktree) : "worktree") : "project root"}`;
   const dirs = [...new Set([...card.agents.map((a) => a.dir ?? ""), ...card.folders.keys()])].sort();
   return (
-    <section className="space-card">
+    <section className="bdash__card space-card">
       <header className="space-card__head">
         <button type="button" className="space-card__title" onClick={() => openBase({ kind: card.baseKind, id: card.baseId, dir: "" })}>
           {card.baseKind === "worktree" ? <GitBranch size={14} aria-hidden /> : <FolderRoot size={14} aria-hidden />}
@@ -242,12 +246,16 @@ export function SpaceDashboard({ api, spaceId }: { api: ApiInstance; spaceId: st
   const vibes = useVibesStore((s) => s.vibes);
   const [grouping, setGrouping] = useState<SpaceGrouping>("status");
   const [collapsedKeys, setCollapsedKeys] = useState<Set<string>>(() => new Set());
+  const { showFinished, setShowFinished } = useDashboardViewState();
+  const dashRef = useRef<HTMLDivElement | null>(null);
+  const narrow = useNarrowContainer(dashRef, OVERVIEW_KANBAN_MIN_PX);
 
   useEffect(() => {
     setCollapsedKeys(new Set());
   }, [spaceId]);
 
-  if (!space) return loaded ? <div className="space-dash space-hint">This space was deleted.</div> : null;
+  // The same element as the loaded page, so the width watch is attached from the first render.
+  if (!space) return <div ref={dashRef} className="bdash space-hint">{loaded ? "This space was deleted." : null}</div>;
 
   const members = spaceSessionIds(space, sessions).flatMap((id) => sessions.find((s) => s.id === id) ?? []);
   const chats = members.filter((s) => s.vibeId);
@@ -279,18 +287,43 @@ export function SpaceDashboard({ api, spaceId }: { api: ApiInstance; spaceId: st
     if (list) list.push(s);
     else bucketed.set(bucket, [s]);
   }
-  const nonEmptyBuckets = BUCKETS.flatMap((bucket) => {
-    const list = bucketed.get(bucket.key);
-    return list?.length ? [{ bucket, sessions: list }] : [];
-  });
+  const columns = BUCKETS.filter((b) => b.key !== "finished" || showFinished);
+  const addExisting = () => openAppDialog({ kind: "add-agents", spaceId });
+  const newAgent = () => void openNewAgentDraft(api, { base: spaceRef(spaceId), spaceId });
+  const actions = (
+    <>
+      <button
+        type="button"
+        className="btn btn--secondary"
+        title={`Search agents and worktrees in every project (${formatShortcut("addToSpace")})`}
+        onClick={addExisting}
+      >
+        Add existing
+      </button>
+      <button type="button" className="btn btn--primary" onClick={newAgent}>
+        <Plus size={14} aria-hidden /> New agent
+      </button>
+    </>
+  );
+  const empty = (
+    <section className="bdash__card space-empty">
+      <p className="space-hint">Nothing here yet. Start an agent, add ones you already have, or drag rows from the sidebar.</p>
+      <div className="space-empty__actions">{actions}</div>
+    </section>
+  );
+  const statusCard = (s: Session) => (
+    <div key={s.id} className="bdash__card space-status-card">
+      <AgentRow api={api} space={space} session={s} note={sessionPlace(s)} showNeedBadge={false} />
+    </div>
+  );
 
   return (
-    <div className="space-dash">
-      <header className="space-dash__head">
+    <div ref={dashRef} className={narrow ? "bdash space-dash" : "bdash bdash--wide space-dash"}>
+      <header className="bdash__head">
         <SpaceIcon space={space} size={30} />
-        <div className="space-dash__title">
-          <h2 title={space.name}>{space.name}</h2>
-          <div className="space-hint">
+        <div className="bdash__title">
+          <h2 className="bdash__name" title={space.name}>{space.name}</h2>
+          <div className="bdash__meta">
             Space · {plural(spaceAgentCount(space, sessions), "agent")}
             {places ? ` from ${plural(places, "place")} in ${plural(projects, "project")}` : ""}
             {needs ? (
@@ -307,72 +340,85 @@ export function SpaceDashboard({ api, spaceId }: { api: ApiInstance; spaceId: st
         <button type="button" className="btn btn--secondary" onClick={() => openBaseInNewWindow(spaceRef(spaceId))}>
           <Copy size={14} aria-hidden /> Open in new {desktop ? "window" : "tab"}
         </button>
-        <button
-          type="button"
-          className="btn btn--primary"
-          title={`Search agents and worktrees in every project (${formatShortcut("addToSpace")})`}
-          onClick={() => openAppDialog({ kind: "add-agents", spaceId })}
-        >
-          <Plus size={14} aria-hidden /> Add agents
-        </button>
+        {actions}
       </header>
 
-      <div className="space-dash__bar">
+      <div className="bdash__toolbar">
         <SegmentedControl
           options={GROUPING_OPTIONS}
           value={grouping}
           onChange={(v) => setGrouping(v as SpaceGrouping)}
         />
-        {grouping === "projects" && hasGroups ? (
-          <button
-            type="button"
-            className="space-dash__collapse-all"
-            aria-label={anyExpanded ? "Collapse all" : "Expand all"}
-            title={anyExpanded ? "Collapse all" : "Expand all"}
-            onClick={() => setCollapsedKeys(anyExpanded ? new Set(allGroupKeys) : new Set())}
-          >
-            {anyExpanded ? <ChevronsDownUp size={15} aria-hidden /> : <ChevronsUpDown size={15} aria-hidden />}
-          </button>
-        ) : null}
+        <div className="dashboard-header__actions">
+          {grouping === "status" ? (
+            <label className="dashboard-header__show-finished">
+              <input type="checkbox" checked={showFinished} onChange={(e) => setShowFinished(e.target.checked)} />
+              Show finished
+            </label>
+          ) : null}
+          {grouping === "projects" && hasGroups ? (
+            <button
+              type="button"
+              className="space-dash__collapse-all"
+              aria-label={anyExpanded ? "Collapse all" : "Expand all"}
+              title={anyExpanded ? "Collapse all" : "Expand all"}
+              onClick={() => setCollapsedKeys(anyExpanded ? new Set(allGroupKeys) : new Set())}
+            >
+              {anyExpanded ? <ChevronsDownUp size={15} aria-hidden /> : <ChevronsUpDown size={15} aria-hidden />}
+            </button>
+          ) : null}
+        </div>
       </div>
 
       {grouping === "status" ? (
-        members.length > 0 ? (
+        members.length === 0 ? (
+          cards.length > 0 ? (
+            <section className="bdash__card space-empty">
+              <p className="space-hint">No agents in these places yet. Switch to By projects to see pinned places.</p>
+              <div className="space-empty__actions">{actions}</div>
+            </section>
+          ) : (
+            empty
+          )
+        ) : narrow ? (
           <div className="space-status-list">
-            {nonEmptyBuckets.map(({ bucket, sessions: bucketSessions }) => (
-              <section key={bucket.key} className="space-status-group">
-                <h3>
-                  {bucket.label} ({bucketSessions.length})
-                </h3>
-                <section className="space-card">
-                  {bucketSessions.map((s) => (
-                    <AgentRow
-                      key={s.id}
-                      api={api}
-                      space={space}
-                      session={s}
-                      note={sessionPlace(s)}
-                      showNeedBadge={false}
-                    />
-                  ))}
+            {columns.map((bucket) => {
+              const list = bucketed.get(bucket.key);
+              return list ? (
+                <section key={bucket.key} className="dashboard-section">
+                  <div className="dashboard-section__label">
+                    {bucket.label} ({list.length})
+                  </div>
+                  {list.map(statusCard)}
                 </section>
-              </section>
-            ))}
+              ) : null;
+            })}
           </div>
-        ) : cards.length > 0 ? (
-          <section className="space-card space-hint space-status-list">
-            No agents in these places yet. Switch to By projects to see pinned places.
-          </section>
         ) : (
-          <section className="space-card space-hint space-status-list">
-            Empty. Drag agent, worktree or folder rows from the sidebar onto this space (its sidebar row or its rail tile), or Add
-            agents.
-          </section>
+          <div className={`dashboard-kanban space-kanban${showFinished ? " dashboard-kanban--with-finished" : ""}`}>
+            {columns.map((bucket) => {
+              const list = bucketed.get(bucket.key) ?? [];
+              const Icon = bucket.icon;
+              return (
+                <div key={bucket.key} className={`dashboard-kanban__col dashboard-kanban__col--${bucket.colClass}`}>
+                  <div className="dashboard-kanban__col-header">
+                    <span className="dashboard-kanban__col-title">
+                      <Icon size={13} className="dashboard-kanban__col-icon" aria-hidden="true" />
+                      {bucket.label}
+                    </span>
+                    <span className="dashboard-kanban__col-count">{list.length}</span>
+                  </div>
+                  {list.length === 0 ? <p className="wbody__empty">{bucket.empty}</p> : null}
+                  <div className="space-kanban__list">{list.map(statusCard)}</div>
+                </div>
+              );
+            })}
+          </div>
         )
-      ) : (
+      ) : hasGroups ? (
         <div className="space-grid">
           {chats.length ? (
-            <section className="space-card">
+            <section className="bdash__card space-card">
               <header className="space-card__head">
                 <span className="space-card__title">Vibes</span>
                 <CollapseButton
@@ -400,18 +446,12 @@ export function SpaceDashboard({ api, spaceId }: { api: ApiInstance; spaceId: st
               onToggleCollapse={() => toggleCollapsed(c.key)}
             />
           ))}
-          {!hasGroups ? (
-            <section className="space-card space-hint">
-              Empty. Drag agent, worktree or folder rows from the sidebar onto this space (its sidebar row or its rail tile), or Add
-              agents.
-            </section>
-          ) : null}
         </div>
+      ) : (
+        empty
       )}
-      <p className="space-hint">
-        A space only gathers. Every agent stays in its project, worktree and folder and still shows there; removing it here doesn't
-        stop it. Tabs, splits and terminals here are this space's own. A terminal always runs in a real place: New terminal asks
-        which.
+      <p className="bdash__note">
+        A space only gathers: removing an agent here doesn't stop it or move it out of its project.
       </p>
     </div>
   );

@@ -294,7 +294,8 @@ export function ModelSwitch({
           setOpen((v) => !v);
         }}
       >
-        <span className="chat-model-switch__label">{modeMenu ? `${modeLabel} · ${shown}` : shown}</span>
+        {/* The chip names the model only; the mode is in the tooltip and at the top of the menu. */}
+        <span className="chat-model-switch__label">{hideModels && !model ? harness : shown}</span>
         <span className="chat-model-switch__caret" aria-hidden> ▾</span>
       </button>
       {open ? (

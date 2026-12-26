@@ -12,7 +12,7 @@ import { useServerStore } from "@/hooks/useServerStore";
 import { DEFAULT_WORKTREE_LAYOUT, useWorkspaceStore } from "@/hooks/useStore";
 import { projectTabIds } from "@/lib/sessionVisibility";
 import { useCommentStore } from "@/components/comments/data/useCommentStore";
-import { _resetBaseLayouts } from "@/store/baseLayoutStore";
+import { _resetBaseLayouts, revealTerminal } from "@/store/baseLayoutStore";
 import { listResponse, makeThread } from "@/components/comments/testThreads";
 
 // Workspace mounts the full app shell (Layout, TopBar, LeftSidebar, the
@@ -644,6 +644,8 @@ describe("Workspace project workspace (Phase 4)", () => {
     const listed = await api.listSessions();
     vi.spyOn(api, "listSessions").mockResolvedValue([...listed.filter((x) => x.id !== term.id), term]);
 
+    // As someone who has the shell open: on its own it would start hidden.
+    revealTerminal({ kind: "project", id: "proj-a", dir: "" }, term.id);
     renderProjectWorkspace(["/project/proj-a"], { current: null });
     // Tabs in strip order: Dashboard, the agent, then the terminal in its own split.
     await waitFor(() => expect(screen.getAllByRole("tab")).toHaveLength(3));

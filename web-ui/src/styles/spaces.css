@@ -66,26 +66,8 @@
 .space-result__state { color: var(--fg-secondary); font-size: var(--font-size-sm); }
 .space-result__state--added { color: var(--fg-muted); }
 
-.space-dash {
-  height: 100%;
-  overflow: auto;
-  box-sizing: border-box;
-  padding: var(--space-5) max(var(--space-6), calc((100% - 760px) / 2)) var(--space-6);
-}
-.space-dash h3 {
-  margin: var(--space-5) 0 var(--space-2);
-  color: var(--fg-muted);
-  font-size: var(--fs-micro);
-  font-weight: var(--font-weight-semibold);
-  text-transform: uppercase;
-}
-.space-dash__head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
-.space-dash__title { flex: 1 1 200px; min-width: 0; }
 .space-dash__needs { white-space: nowrap; }
-.space-dash__title h2 { margin: 0; font-size: var(--font-size-2xl); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
-.space-dash__bar { display: flex; align-items: center; gap: var(--space-2); margin: var(--space-4) 0 var(--space-3); }
 .space-dash__collapse-all {
-  margin-left: auto;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -96,26 +78,25 @@
   color: var(--fg-secondary);
 }
 .space-dash__collapse-all:hover { background: var(--bg-hover); color: var(--fg-primary); }
-.space-status-list { display: flex; flex-direction: column; gap: var(--space-3); margin-bottom: var(--space-4); }
-.space-status-group h3 { margin-top: 0; }
-.space-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: var(--space-3); margin-bottom: var(--space-4); }
-.space-card {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-0);
-  padding: var(--space-2);
-  border: var(--border-width) solid var(--border-default);
-  border-radius: var(--radius-md);
-  background: var(--bg-secondary);
-}
+.space-status-list { display: flex; flex-direction: column; gap: var(--space-4); margin-top: var(--space-4); }
+.space-kanban { margin-top: var(--space-4); }
+.space-kanban__list { display: flex; flex-direction: column; gap: var(--space-2); }
+.space-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); align-items: start; gap: var(--space-3); margin-top: var(--space-4); }
+.space-empty { display: flex; flex-direction: column; align-items: center; gap: var(--space-3); margin-top: var(--space-4); padding: var(--space-6) var(--space-4); text-align: center; }
+.space-empty__actions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-2); }
+.space-card { display: flex; flex-direction: column; padding: var(--space-1); }
+/* A status card is one agent: its name, and where it runs underneath. */
+.space-status-card { padding: var(--space-1); }
+.space-status-card .space-row__main { flex-wrap: wrap; padding: var(--space-1) var(--space-2); }
+.space-status-card .space-row__name { flex: 1; }
+.space-status-card .space-row__note { flex-basis: 100%; margin-left: 0; padding-left: calc(14px + var(--space-2)); font-size: var(--font-size-xs); }
+.space-status-card .space-row { align-items: flex-start; }
 .space-card__head { display: flex; align-items: center; gap: var(--space-2); }
 .space-card__body {
   display: flex;
   flex-direction: column;
-  gap: var(--space-0);
-  margin-left: var(--space-2);
-  padding-left: var(--space-3);
-  border-left: var(--border-width) solid var(--border-default);
+  border-top: var(--border-width) solid var(--border-default);
+  padding-top: var(--space-1);
 }
 .space-card__title {
   display: inline-flex;
@@ -182,3 +163,6 @@
 .space-row__need + .space-row__note { margin-left: 0; }
 .space-row__remove { flex: none; padding: var(--space-1); border: 0; background: transparent; color: var(--fg-muted); }
 .space-row__remove:hover { color: var(--fg-primary); }
+@media (hover: hover) {
+  .space-row:not(:hover, :focus-within) .space-row__remove { opacity: 0; }
+}

@@ -1,9 +1,8 @@
 import { useWorkspaceStore } from "@/hooks/useStore";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
-import { SectionHeader } from "./SectionHeader";
 import { SettingsRow } from "./SettingsRow";
 
-/** Settings › Navigation: how this device moves around (stored in the browser). */
+/** Sidebar and navigation rows of Settings › Chat & Appearance: how this device moves around (stored in the browser). */
 export function NavigationSetting() {
   const click = useWorkspaceStore((s) => s.projectClickBehaviour);
   const setClick = useWorkspaceStore((s) => s.setProjectClickBehaviour);
@@ -16,7 +15,7 @@ export function NavigationSetting() {
 
   return (
     <div>
-      <SectionHeader title="Navigation" description="How this device moves around the app." />
+      <h3 className="settings-subhead">Sidebar and navigation</h3>
       <SettingsRow
         label="Click a project in Home"
         control={
@@ -44,7 +43,7 @@ export function NavigationSetting() {
         }
       />
       <SettingsRow
-        label="Recent agents in the sidebar"
+        label="Recent in the sidebar"
         control={
           <SegmentedControl
             value={recentHidden ? "off" : String(recentCount)}

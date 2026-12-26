@@ -201,7 +201,7 @@ function VideoPlayerInner({ api, scopeId, scope, path, absolute = false, onOpenF
     >
       {failure ? (
         <>
-          <VideoFailedCard failure={failure} onRetry={onRetry} name={name} path={path} label={label} href={source.mode === "direct" ? source.directUrl : null} onOpenFile={onOpenFile}>
+          <VideoFailedCard failure={failure} onRetry={onRetry} name={name} path={path} label={label} downloadUrl={source.directUrl} mode={source.mode} onOpenFile={onOpenFile}>
             {slots?.caption}
           </VideoFailedCard>
           {/* Unsent comment text stays reachable. */}
@@ -276,7 +276,7 @@ function VideoPlayerInner({ api, scopeId, scope, path, absolute = false, onOpenF
             }}
             onFullscreen={fullscreen}
           />
-          <VideoCaption name={name} path={path} label={label} href={source.mode === "direct" ? source.directUrl : null} onOpenFile={onOpenFile}>
+          <VideoCaption name={name} path={path} label={label} downloadUrl={source.directUrl} mode={source.mode} onOpenFile={onOpenFile}>
             {slots?.caption}
           </VideoCaption>
         </>

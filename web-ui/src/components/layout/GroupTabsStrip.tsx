@@ -268,7 +268,11 @@ function Tab({ base, baseId, entry, session, label, active, renaming, ...on }: T
       data-insert={zone === String(index) ? "before" : zone === String(index + 1) ? "after" : undefined}
       className={`tab base-tab${drag.isDragging ? " base-tab--dragging" : ""}`}
       title={label}
-      onClick={on.onActivate}
+      onClick={(e) => {
+        // The second click of a double-click must not activate again: that asks the pane to take focus,
+        // which would close the rename field the double-click opens.
+        if (e.detail <= 1) on.onActivate();
+      }}
       onDoubleClick={on.onDoubleClick}
       onContextMenu={on.onContextMenu}
       onMouseDown={(e) => {
@@ -363,12 +367,21 @@ export function GroupTabsStrip(props: GroupTabsStripProps) {
   });
   const active = tabs.find((t) => t.tab.id === activeId);
 
-  const openMenu = (entry: StripTab, x: number, y: number) =>
-    setMenu({ x, y, label: "Tab actions", items: props.menuFor(entry.tab, entry.groupId, { x, y }) });
+  const startRename = (session: Session) => setRename({ id: session.id, value: sessionLabel(session) });
+
+  const openMenu = (entry: StripTab, x: number, y: number) => {
+    const session = sessionOf(entry.tab);
+    const renameItem: MenuItem[] =
+      session && session.state !== "drafting" ? [{ label: "Rename…", onSelect: () => startRename(session) }] : [];
+    setMenu({ x, y, label: "Tab actions", items: [...renameItem, ...props.menuFor(entry.tab, entry.groupId, { x, y })] });
+  };
 
   const commitRename = () => {
     if (!rename) return;
     setRename(null);
+    // Leaving the field unchanged is not a rename: it must not pin an automatic name.
+    const current = sessions.find((s) => s.id === rename.id);
+    if (current && rename.value.trim() === sessionLabel(current)) return;
     void api.renameSession(rename.id, rename.value.trim().slice(0, 60)).catch(() => {
       /* the old name stays */
     });
@@ -420,7 +433,7 @@ export function GroupTabsStrip(props: GroupTabsStripProps) {
                 onDismiss={() => props.onDismiss(entry.tab)}
                 onDoubleClick={() => {
                   if ("preview" in entry.tab && entry.tab.preview) props.onPin(entry.tab.id);
-                  else if (session) setRename({ id: session.id, value: sessionLabel(session) });
+                  else if (session) startRename(session);
                 }}
                 onContextMenu={(e) => {
                   e.preventDefault();

@@ -7,7 +7,6 @@ import { VideoPlayer } from "@/components/media/VideoPlayer";
 import { CommentableVideo } from "@/components/media/comments/CommentableVideo";
 import { OutOfParagraph } from "@/components/media/comments/OutOfParagraph";
 import { useServerStore } from "@/hooks/useServerStore";
-import { useWorkspaceStore } from "@/hooks/useStore";
 import { chipKindForTarget, lineRangeText } from "@/lib/links/chipKind";
 import { LinkChip } from "./LinkChip";
 import { CommitLink, EntityLink, ForgeRefLink } from "./EntityLinks";
@@ -99,7 +98,8 @@ function LinkedVideo({ target, ctx, children }: { target: FileTarget; ctx: LinkC
   const { api, contextId, scope, sessionId } = ctx;
   // Comments are a chat thing here, and a Vibe has none.
   const inVibe = useServerStore((s) => !!s.sessions.find((x) => x.id === sessionId)?.vibeId);
-  const onOpenFile = contextId ? () => useWorkspaceStore.getState().openFileTabNew(contextId, location.path) : undefined;
+  // The same opener as a click on a file link: a new file tab in the base on screen.
+  const onOpenFile = contextId ? () => dispatchLink(target, ctx) : undefined;
   if (api && contextId && sessionId && !inVibe && typeof api.listCommentThreads === "function") {
     return (
       <OutOfParagraph>

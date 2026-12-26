@@ -6,7 +6,6 @@ import { useIsMobile } from "@/hooks/useIsMobile";
 import { ModesSetting } from "./ModesSetting";
 import { PermissionsSetting } from "./PermissionsSetting";
 import { AppearanceSetting } from "./AppearanceSetting";
-import { NavigationSetting } from "./NavigationSetting";
 import { BackgroundSetting } from "./BackgroundSetting";
 import { MarkdownStyleSetting } from "./MarkdownStyleSetting";
 import { ProjectsSetting } from "./ProjectsSetting";
@@ -42,7 +41,6 @@ export function SettingsPanel({ api }: SettingsPanelProps) {
     { id: "modes", label: L["modes"]!, content: <ModesSetting api={api} /> },
     { id: "permissions", label: L["permissions"]!, content: <PermissionsSetting api={api} /> },
     { id: "appearance", label: L["appearance"]!, content: <AppearanceSetting /> },
-    { id: "navigation", label: L["navigation"]!, content: <NavigationSetting /> },
     { id: "background", label: L["background"]!, content: <BackgroundSetting /> },
     { id: "markdown", label: L["markdown"]!, content: <MarkdownStyleSetting /> },
     { id: "projects", label: L["projects"]!, content: <ProjectsSetting api={api} /> },
@@ -57,7 +55,9 @@ export function SettingsPanel({ api }: SettingsPanelProps) {
     { id: "about", label: L["about"]!, content: <AboutSetting api={api} /> },
   ];
 
-  const activeSection = sections.find((s) => s.id === sectionId) ?? sections[0]!;
+  // "navigation" was its own section; old links land where its rows are now.
+  const wanted = sectionId === "navigation" ? "appearance" : sectionId;
+  const activeSection = sections.find((s) => s.id === wanted) ?? sections[0]!;
   const activeId = activeSection.id;
 
   // Desktop sidebar: swap the section without stacking a history entry, so

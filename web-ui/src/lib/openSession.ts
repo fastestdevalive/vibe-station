@@ -2,7 +2,7 @@ import type { Session } from "@/api/types";
 import { useWorkspaceStore, DEFAULT_WORKTREE_LAYOUT, type TileKind } from "@/hooks/useStore";
 import { agentTab, terminalTab } from "@/lib/baseLayout";
 import { baseOfSession, parseBasePath, pathForBase } from "@/lib/baseRoutes";
-import { getBaseView } from "@/store/baseLayoutStore";
+import { getBaseView, revealTerminal } from "@/store/baseLayoutStore";
 
 /**
  * Tap behavior (Decision 6): inside the same worktree (or the same project's direct agents) a
@@ -43,6 +43,8 @@ export function openSubagentSession(
       return;
     }
   }
+  const home = target.type === "terminal" ? baseOfSession(target) : null;
+  if (home) revealTerminal(home, target.id);
   const sameContext =
     target.worktreeId === from.worktreeId &&
     (target.worktreeId != null || target.projectId === from.projectId) &&

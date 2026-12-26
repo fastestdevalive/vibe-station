@@ -47,14 +47,16 @@ describe("VideoPlayer", () => {
     expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled();
   });
 
-  it("renders one card: poster screen, control row, caption row with an open-in-tab link", () => {
+  it("renders one card: poster screen, control row, caption row with a download link", () => {
     const { container, video } = setup();
     expect(container.querySelector(".video-player__screen video")).toBe(video);
     expect(container.querySelector(".video-player__controls")).toBeTruthy();
     expect(container.querySelector(".video-player__caption")?.textContent).toContain("demo clip.mp4");
     expect(screen.getByRole("slider", { name: "Seek" })).toBeTruthy();
-    const open = screen.getByRole("link", { name: "Open in new tab" });
-    expect(open.getAttribute("target")).toBe("_blank");
+    // Nothing here leaves the app: no browser-tab link, only a download.
+    const download = screen.getByRole("link", { name: "Download" });
+    expect(download.getAttribute("download")).toBe("demo clip.mp4");
+    expect(download.getAttribute("target")).toBeNull();
     expect(container.querySelector(".video-player--playing")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Play" }));
     expect(container.querySelector(".video-player--playing")).toBeTruthy();
@@ -154,7 +156,7 @@ describe("VideoPlayer", () => {
       fireEvent.error(video);
     });
     expect(screen.getByText("demo clip.mp4")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Open in preview" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open in new tab" }));
     expect(onOpenFile).toHaveBeenCalled();
   });
 

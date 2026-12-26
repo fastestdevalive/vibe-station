@@ -200,6 +200,8 @@ export function RecentSection({ projectId }: { projectId: string | null }) {
           title="Worktrees, folders, direct agents and Vibes, as on the phone dashboard: needs you first, then working, then the most recent"
           onClick={() => {
             localStorage.setItem("sidebar:recentOpen", open ? "0" : "1");
+            // Reopened, the list is always the short one again.
+            setAll(false);
             setOpen(!open);
           }}
         >

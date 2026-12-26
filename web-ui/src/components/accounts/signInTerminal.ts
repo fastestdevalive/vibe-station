@@ -2,6 +2,7 @@ import type { ApiInstance } from "@/api";
 import type { Worktree } from "@/api/types";
 import { useServerStore } from "@/hooks/useServerStore";
 import { useWorkspaceStore } from "@/hooks/useStore";
+import { revealTerminal } from "@/store/baseLayoutStore";
 
 /**
  * Which worktree hosts a sign-in Terminal (assumption A3): the active worktree,
@@ -76,6 +77,7 @@ export function focusSignInSession(worktreeId: string, sessionId: string): void 
       );
     }
   }
+  revealTerminal({ kind: "worktree", id: worktreeId, dir: "" }, sessionId);
   useWorkspaceStore.getState().setActiveTerminalSession(sessionId);
   const dockVisible = useWorkspaceStore.getState().layoutByWorktree[worktreeId]?.terminalDockVisible;
   if (!dockVisible) useWorkspaceStore.getState().toggleTerminalDock();

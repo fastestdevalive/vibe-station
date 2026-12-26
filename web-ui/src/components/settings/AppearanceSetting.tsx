@@ -8,6 +8,7 @@ import { themes, type ThemeRegistryEntry } from "@/theme/registry";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import { SectionHeader } from "./SectionHeader";
 import { SettingsPreviewFixture } from "./SettingsPreviewFixture";
+import { NavigationSetting } from "./NavigationSetting";
 import { MINIMAP_CAP_LABEL } from "@/components/preview/scrollmap/minimapSummary";
 
 function Row({
@@ -359,6 +360,8 @@ export function AppearanceSetting() {
           />
         }
       />
+
+      <NavigationSetting />
 
       <div style={{ marginTop: "var(--space-3)" }}>
         <div

@@ -12,7 +12,7 @@ import { fileTab } from "@/lib/baseLayout";
 import { runCommand } from "@/lib/commands";
 import { openBrowserInSplits } from "@/lib/openBrowser";
 import { openContent } from "@/lib/openContent";
-import { _resetBaseLayouts } from "@/store/baseLayoutStore";
+import { _resetBaseLayouts, revealTerminal } from "@/store/baseLayoutStore";
 import { useVibesStore } from "@/store/vibesStore";
 import { Workspace } from "@/routes/Workspace";
 
@@ -72,6 +72,8 @@ function Probe() {
 
 async function open(url = "/worktree/wt-1", ready = /term-1/) {
   const user = userEvent.setup();
+  // As someone who has the shell open: on its own it would start hidden.
+  revealTerminal({ kind: "worktree", id: "wt-1", dir: "" }, "sess-term1");
   render(
     <MemoryRouter initialEntries={[url]}>
       <Probe />

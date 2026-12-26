@@ -15,12 +15,14 @@ import type { LayoutResponse, Session, SpaceMember, WSEvent } from "@/api/types"
 import { getClientId } from "@/components/draftsync/clientId";
 import { useServerStore } from "@/hooks/useServerStore";
 import {
+  addTab,
   baseKey,
   groupOfTab,
   groupOrder,
   parseBaseLayout,
   reconcile,
   resolveActiveTab,
+  terminalTab,
   type BaseLayoutV1,
   type BaseRef,
   type LayoutOp,
@@ -543,4 +545,9 @@ export function _resetBaseLayouts(): void {
   restored.clear();
   for (const hold of Object.values(holds)) hold.held = hold.offline = false;
   useBaseLayoutStore.setState({ entries: {}, windows: {} });
+}
+
+/** Show a shell the user just asked for: unseen terminals start hidden (`reconcile`). */
+export function revealTerminal(ref: BaseRef, sessionId: string): void {
+  useBaseLayoutStore.getState().applyOp(ref, addTab(terminalTab(sessionId)));
 }

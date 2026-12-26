@@ -43,7 +43,8 @@ const agents = [session("a1", { sortOrder: 1 }), session("a2", { sortOrder: 2 })
 const term = session("t1", { type: "terminal" });
 
 const ids = (l: BaseLayoutV1, g: string) => visibleTabs(l, g).map((t) => t.id);
-const base = (sessions = [...agents, term]) => reconcile(null, WT, sessions);
+// The layout of someone who has the shell open (on its own it starts hidden).
+const base = (sessions = [...agents, term]) => unhideTab("terminal:t1")(reconcile(null, WT, sessions));
 
 describe("reconcile", () => {
   it("derives the same default everywhere: agents on top (no dashboard on worktree root), terminals below at 70/30", () => {
@@ -57,6 +58,15 @@ describe("reconcile", () => {
     expect(terminalGroupId(l)).toBe(bottom);
     expect(l.root).toMatchObject({ type: "split", axis: "column", sizes: [0.7, 0.3] });
     expect(l.tabs.dashboard).toBeUndefined();
+  });
+
+  it("never opens a shell by itself: one the layout has not seen starts hidden until it is asked for", () => {
+    const fresh = reconcile(null, WT, [...agents, term]);
+    expect(groupOrder(fresh)).toHaveLength(1);
+    expect(hiddenTabs(fresh, "g_main").map((t) => t.id)).toEqual(["terminal:t1"]);
+    const shown = addTab(terminalTab("t1"))(fresh);
+    expect(ids(shown, terminalGroupId(shown)!)).toEqual(["terminal:t1"]);
+    expect(reconcile(shown, WT, [...agents, term])).toEqual(shown);
   });
 
   it("makes no terminal group without a terminal", () => {
@@ -149,14 +159,17 @@ describe("normalize", () => {
   });
 
   it("strips dashboard when withDashboard is false and keeps at least one non-terminal content group", () => {
-    const withDash = reconcile(null, PROJECT, [...agents.map((a) => ({ ...a, worktreeId: null })), term]);
+    const withDash = reconcile(null, PROJECT, [
+      ...agents.map((a) => ({ ...a, worktreeId: null })),
+      { ...term, worktreeId: null },
+    ]);
     expect(withDash.tabs.dashboard).toBeDefined();
     const stripped = normalize(withDash, false);
     expect(stripped.tabs.dashboard).toBeUndefined();
     expect(ids(stripped, "g_main")).not.toContain("dashboard");
 
     // Empty content group with a terminal group must NOT collapse into the terminal group.
-    const termOnly = reconcile(null, WT, [term]);
+    const termOnly = base([term]);
     expect(groupOrder(termOnly)).toEqual(["g_main", "g_terminal"]);
     expect(termOnly.groups.g_main?.role).toBeUndefined();
     expect(termOnly.groups.g_terminal?.role).toBe("terminal");

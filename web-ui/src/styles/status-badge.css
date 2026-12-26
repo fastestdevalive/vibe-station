@@ -64,6 +64,10 @@
 }
 .bg2--count { padding: 0 3px; }
 
+/* The spinner is an <svg> sized in percent, so the badge needs a definite width: without one WebKit
+   stretches it across the whole icon. */
+.bg2--spinner { width: var(--badge-size); }
+
 /* Glyph on the surface colour. */
 .bg2--starting,
 .bg2--exited { color: var(--tone); }

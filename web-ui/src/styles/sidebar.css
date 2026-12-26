@@ -177,6 +177,8 @@
   position: relative;
   z-index: 2;
   display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
   padding: 0;
   border: 0;
   background: none;
