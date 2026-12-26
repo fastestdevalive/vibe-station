@@ -95,7 +95,7 @@ describe("BaseWorkspace", () => {
     sessionStorage.clear();
     useServerStore.setState({ sessions: [], loaded: false });
     useVibesStore.setState({ vibes: [], loaded: false });
-    useWorkspaceStore.setState({ activeWorktreeId: null, activeSessionId: null, activeTerminalSessionId: null });
+    useWorkspaceStore.setState({ activeWorktreeId: null, activeSessionId: null, activeTerminalSessionId: null, lastSessionByWorktree: {} });
     for (const k of Object.keys(terminalMounts)) delete terminalMounts[k];
   });
 
