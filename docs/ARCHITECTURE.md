@@ -134,8 +134,12 @@ several agents at once without them colliding.
 The daemon mints an in-memory master `daemonToken` at boot (never written to
 disk). Two scoped tokens derive from it and persist to `config.json`:
 `cliToken` and `tauriToken`. Browser logins redeem a one-time continue-flow
-code (minted with the `cliToken`) for a scoped browser token. A daemon restart
-rotates everything.
+code (minted with the `cliToken`) for a scoped browser token. A cold daemon
+restart rotates the key and every token signed with it, except **saved logins**
+(phones and browsers paired over Tailscale or the Cloudflare tunnel, 30 days):
+their token hashes are kept in `auth-sessions.json`, written only by
+`AuthState`. All other logins last 7 days and end with the restart. See
+[Session model](AUTH.md#session-model).
 
 ## Build & run modes
 

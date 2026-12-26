@@ -469,10 +469,12 @@ pub async fn run_daemon(_opts: DaemonOptions) -> Result<()> {
 
     let auth_state = if let Some(auth) = restart.auth.clone() {
         AuthState::from_handoff(auth)
+            .keep_saved_sessions(&vst_home)
+            .await
     } else {
         // Fresh daemonToken in memory on startup — NEVER persisted.
         let daemon_token = gen_daemon_token().context("generate daemon token")?;
-        AuthState::new(daemon_token, browser_epoch)
+        AuthState::new(daemon_token, browser_epoch).load_saved_sessions(&vst_home)
     };
 
     // `daemon_token` is the HMAC signing key for every token: never log or print

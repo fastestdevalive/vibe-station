@@ -12,6 +12,7 @@ pub mod artifact_gate;
 pub mod artifact_response;
 pub mod attachments;
 pub mod auth;
+mod auth_store;
 pub mod chat_history;
 pub mod cleanup;
 pub mod client_info;

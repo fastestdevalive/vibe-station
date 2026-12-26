@@ -137,6 +137,7 @@ impl Daemon {
             label: None,
             client_explicit: false,
             allowed_ports: Default::default(),
+            token_hash: None,
         });
         token
     }

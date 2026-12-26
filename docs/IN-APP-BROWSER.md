@@ -334,7 +334,8 @@ Port rules, all checked in the daemon, for every tunnel:
 3. Refused by answer: a server whose `GET /health` is a vibe-station daemon's (1 s, 4 KiB, no redirects; a yes is kept
    30 s, a no 2 s), asked on the address the tunnel connected to. A server of yours that itself passes requests on to
    the daemon (a dev server's proxy) is not recognised; the daemon still asks for a token there.
-4. Otherwise the sign-in must have allowed the port (`PUT /api/browser/ports/:port`). The list is in its session record.
+4. Otherwise the sign-in must have allowed the port (`PUT /api/browser/ports/:port`). The list is in its session record, so a
+   [saved login](AUTH.md#session-model) keeps it across a restart.
 
 - A live **report** listener needs no permission. The daemon made it to show one report, it serves only that report's granted
   files (§4), and the address holds a random token. An open tunnel keeps the report from being swept.

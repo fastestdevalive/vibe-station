@@ -213,6 +213,7 @@ fn test_auth_state_active_browser_sessions() {
         label: None,
         client_explicit: false,
         allowed_ports: Default::default(),
+        token_hash: None,
     };
     let s_expired = BrowserSession {
         token_id: "tok-expired".to_string(),
@@ -225,6 +226,7 @@ fn test_auth_state_active_browser_sessions() {
         label: None,
         client_explicit: false,
         allowed_ports: Default::default(),
+        token_hash: None,
     };
     let s_wrong_epoch = BrowserSession {
         token_id: "tok-wrong-epoch".to_string(),
@@ -237,6 +239,7 @@ fn test_auth_state_active_browser_sessions() {
         label: None,
         client_explicit: false,
         allowed_ports: Default::default(),
+        token_hash: None,
     };
 
     auth_state.record_browser_session(s1);
@@ -266,7 +269,7 @@ async fn test_auth_routes_endpoints() {
     let routes = AuthRoutes::new(auth_state.clone(), persist_epoch);
 
     // Logout
-    let (status, cookie, body) = routes.logout().await;
+    let (status, cookie, body) = routes.logout(None).await;
     assert_eq!(status, 200);
     assert!(cookie.contains("Max-Age=0"));
     assert!(body.ok);
@@ -297,6 +300,7 @@ async fn test_auth_routes_endpoints() {
         label: None,
         client_explicit: false,
         allowed_ports: Default::default(),
+        token_hash: None,
     });
     assert!(routes.revoke_session("tok-offline", None).await.is_ok());
 
@@ -379,6 +383,7 @@ async fn test_mobile_auth_routes_redeem_flow() {
         .mobile_auth(
             Some(code.clone()),
             Some("198.51.100.1"),
+            None,
             false,
             ClientHints::default(),
         )
@@ -391,6 +396,7 @@ async fn test_mobile_auth_routes_redeem_flow() {
         .mobile_auth(
             Some(code.clone()),
             Some("198.51.100.2"),
+            None,
             true,
             ua_hints("Mozilla/5.0 (iPhone)"),
         )
@@ -407,6 +413,7 @@ async fn test_mobile_auth_routes_redeem_flow() {
         .mobile_auth(
             Some(code),
             Some("198.51.100.2"),
+            None,
             true,
             ua_hints("Mozilla/5.0 (iPhone)"),
         )
@@ -669,7 +676,7 @@ async fn mobile_auth_redeem_broadcasts_remote_connected_once_per_new_device() {
 
     // A rejected code announces nothing.
     let bad = routes
-        .mobile_auth(Some("nope".into()), Some("10.0.0.1"), false, ua)
+        .mobile_auth(Some("nope".into()), Some("10.0.0.1"), None, false, ua)
         .await;
     assert_eq!(bad.status, 410);
     assert!(sent_remote_connected(&sent).is_empty());
@@ -677,7 +684,7 @@ async fn mobile_auth_redeem_broadcasts_remote_connected_once_per_new_device() {
     // A valid QR redemption announces the new device exactly once.
     let (code, _) = code_store.mint_one_time_code("local");
     let ok = routes
-        .mobile_auth(Some(code.clone()), Some("10.0.0.1"), false, ua)
+        .mobile_auth(Some(code.clone()), Some("10.0.0.1"), None, false, ua)
         .await;
     assert_eq!(ok.status, 200);
     let events = sent_remote_connected(&sent);
@@ -696,7 +703,7 @@ async fn mobile_auth_redeem_broadcasts_remote_connected_once_per_new_device() {
 
     // Replaying the burned code is a 410 and announces nothing more.
     let replay = routes
-        .mobile_auth(Some(code), Some("10.0.0.1"), false, ua)
+        .mobile_auth(Some(code), Some("10.0.0.1"), None, false, ua)
         .await;
     assert_eq!(replay.status, 410);
     assert_eq!(sent_remote_connected(&sent).len(), 1);
@@ -919,7 +926,7 @@ async fn hostile_codes_get_410_without_panicking_on_both_redeem_routes() {
         "\u{1f600}\u{1f600}\u{1f600}",
     ] {
         let res = routes
-            .mobile_auth(Some(hostile.to_string()), Some("10.9.9.9"), false, ua)
+            .mobile_auth(Some(hostile.to_string()), Some("10.9.9.9"), None, false, ua)
             .await;
         assert_eq!(res.status, 410, "mobile-auth with {hostile:?}");
         let res = routes

@@ -2588,7 +2588,9 @@ export function createClientApi() {
     },
 
     async revokeAuthSession(tokenId: string): Promise<void> {
-      await apiFetch(`${baseUrl()}/auth/sessions/${encodeURIComponent(tokenId)}/revoke`, { method: "POST" });
+      const res = await apiFetch(`${baseUrl()}/auth/sessions/${encodeURIComponent(tokenId)}/revoke`, { method: "POST" });
+      // 404: the session is already gone, so the revoke has nothing left to do.
+      if (res.status !== 404) await parseJson<{ ok: boolean }>(res);
     },
 
     /** Set or clear a paired device's label (`null` clears). */
