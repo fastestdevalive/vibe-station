@@ -45,12 +45,12 @@ export function nestAgents(list: Session[], parentOf: (s: Session) => string | n
 export const RECENT_HYSTERESIS_MS = 3 * 60_000;
 
 /** Needs you (0), working (1), the rest (2); newest first, with `prevIds` held until clearly passed. */
-export function recentOrder(
-  list: Session[],
-  rank: (s: Session) => number,
-  at: (s: Session) => number,
+export function recentOrder<T extends { id: string }>(
+  list: T[],
+  rank: (s: T) => number,
+  at: (s: T) => number,
   prevIds: string[],
-): Session[] {
+): T[] {
   const pos = new Map(prevIds.map((id, i) => [id, i]));
   const out = [...list].sort((a, b) => {
     const r = rank(a) - rank(b);

@@ -1,40 +1,82 @@
-import { History, MoreHorizontal } from "lucide-react";
-import { useRef, useState } from "react";
+import { Folder as FolderIcon, History, MoreHorizontal } from "lucide-react";
+import { useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import type { Session } from "@/api/types";
 import { RelativeTime } from "@/components/layout/RelativeTime";
 import { StatusBadge } from "@/components/layout/StatusBadge";
+import { WorktreeIcon } from "@/components/shared/WorktreeIcon";
+import { VibeAvatar } from "@/components/vibes/VibeAvatar";
 import { useWorkspaceStore } from "@/hooks/useStore";
-import { sessionActivityAt } from "@/lib/sessionActivity";
+import { buildRecentEntries, type RecentEntry, type RecentKind } from "@/lib/recentEntries";
 import { sessionLabel, worktreeLabel } from "@/lib/sessionLabel";
 import { isSupersededSession } from "@/lib/sessionVisibility";
 import { recentOrder } from "@/lib/sidebarTree";
 import { isUnread } from "@/lib/unread";
-import { needsYou, sessionStatus } from "@/lib/worktreeStatus";
+import { worktreePrStatus } from "@/lib/statusColor";
+import { workingDriversDetail, worktreeRolledUpStatusDetail } from "@/lib/worktreeStatus";
+import { folderListKey } from "@/store/foldersStore";
 import { useVibesStore } from "@/store/vibesStore";
 import { AgentIcon, SessionMenuButton } from "./AgentRow";
 import { Collapse } from "./Collapse";
-import { isModifiedClick, pointRect, useSidebar } from "./context";
+import { isModifiedClick, pointRect, useSidebar, type SidebarMenu } from "./context";
 import { useRowDnd } from "./dnd";
-import { checkoutPlace, isOnPath } from "./useSidebarData";
+import { isOnPath } from "./useSidebarData";
 
-function RecentRow({ session: s, focused }: { session: Session; focused: boolean }) {
+function RecentRow({ entry, focused }: { entry: RecentEntry; focused: boolean }) {
   const ui = useSidebar();
-  const label = sessionLabel(s);
-  const dnd = useRowDnd(`rec:${s.id}`, { kind: "session", sessionId: s.id, list: "sb:recent" }, { disabled: ui.dragDisabled, noDrop: true, label });
-  const vibeName = useVibesStore((st) => (s.vibeId ? st.vibes.find((v) => v.id === s.vibeId)?.name : undefined));
-  const wt = ui.worktreeById.get(s.worktreeId ?? "");
-  const project = focused ? "" : (ui.projectById[s.projectId ?? ""]?.name ?? "");
-  const place = wt ? worktreeLabel(wt) : focused ? "project root" : "";
-  const where = s.vibeId
-    ? (vibeName ?? "Vibe")
-    : checkoutPlace(s.dir, project, place);
-  const href = ui.sessionHref(s);
+  const { kind, lead, agents } = entry;
+  const worktree = kind === "worktree" ? ui.worktreeById.get(entry.ref) : undefined;
+  const folder =
+    kind === "folder" ? ui.foldersByBase[folderListKey("project", entry.projectId ?? "")]?.find((f) => f.dir === entry.ref) : undefined;
+  const vibe = useVibesStore((st) => (kind === "vibe" ? st.vibes.find((v) => v.id === entry.ref) : undefined));
+  const project = focused ? "" : (ui.projectById[entry.projectId ?? ""]?.name ?? "");
+  const label = worktree
+    ? worktreeLabel(worktree)
+    : kind === "folder"
+      ? `/${entry.ref}`
+      : kind === "vibe"
+        ? (vibe?.name ?? "Vibe")
+        : sessionLabel(agents.find((s) => s.id === entry.ref) ?? lead);
+  const where = kind === "vibe" ? "Vibe" : project || "project root";
+  const item =
+    kind === "worktree"
+      ? { kind: "worktree" as const, worktreeId: entry.ref, list: "sb:recent" }
+      : kind === "folder"
+        ? { kind: "folder" as const, baseKind: "project" as const, baseId: entry.projectId ?? "", dir: entry.ref, list: "sb:recent" }
+        : { kind: "session" as const, sessionId: lead.id, list: "sb:recent" };
+  const dnd = useRowDnd(`rec:${entry.id}`, item, { disabled: ui.dragDisabled || kind === "vibe", noDrop: true, label });
+  const href = ui.sessionHref(lead);
+  // Opening from here must not expand the worktree's row in the tree.
+  const hold = () => {
+    if (kind === "worktree") ui.holdCollapsed(entry.ref);
+  };
+  const menu = (rect: DOMRect): SidebarMenu | null =>
+    worktree
+      ? { kind: "worktree", worktree, rect }
+      : folder
+        ? { kind: "folder", folder, rect }
+        : kind === "direct"
+          ? { kind: "session", session: lead, rect }
+          : null;
+  const rollup = worktreeRolledUpStatusDetail(agents, ui.sessionStates);
+  const badge = (icon: ReactNode) => (
+    <StatusBadge
+      // Any agent that needs you marks the entry, as on the phone: it is also why the entry sorts first.
+      status={entry.rank === 0 ? "waiting_for_human" : rollup.status}
+      pr={worktree ? worktreePrStatus(ui.sessions.filter((s) => s.worktreeId === worktree.id), worktree.branch) : undefined}
+      detail={workingDriversDetail(rollup)}
+      size={14}
+      surface="sidebar"
+    >
+      {icon}
+    </StatusBadge>
+  );
   return (
     <div ref={dnd.ref} className="wt-row-wrap sb-row" {...dnd.props}>
       <div
-        className={`tree-row pinned-row sb-recent__row${isUnread(s) ? " sb-agent--unread" : ""}`}
-        data-active={isOnPath(ui.pathname, href)}
+        className={`tree-row pinned-row sb-recent__row${agents.some(isUnread) ? " sb-agent--unread" : ""}`}
+        data-active={agents.some((s) => isOnPath(ui.pathname, ui.sessionHref(s)))}
+        data-recent-kind={kind}
         style={{ position: "relative" }}
         title={`${label} · ${where}`}
         data-nav-row
@@ -42,12 +84,14 @@ function RecentRow({ session: s, focused }: { session: Session; focused: boolean
         tabIndex={0}
         onContextMenu={(e) => {
           e.preventDefault();
-          ui.openMenu({ kind: "session", session: s, rect: pointRect(e.clientX, e.clientY) });
+          const next = menu(pointRect(e.clientX, e.clientY));
+          if (next) ui.openMenu(next);
         }}
         onKeyDown={(e) => {
           if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
             e.preventDefault();
-            ui.openAgent(s);
+            hold();
+            ui.openAgent(lead);
           }
         }}
       >
@@ -56,15 +100,24 @@ function RecentRow({ session: s, focused }: { session: Session; focused: boolean
           className="wt-row__stretch-link"
           draggable={false}
           tabIndex={-1}
-          aria-label={`Open recent agent ${label}`}
+          aria-label={`Open recent ${KIND_NAME[kind]} ${label}`}
           onClick={(e) => {
             if (isModifiedClick(e)) return;
+            hold();
             ui.closeDrawer();
-            ui.focusAgent(s);
+            ui.focusAgent(lead);
           }}
         />
         <span className="wt-leading-slot pinned-row__leading">
-          <AgentIcon session={s} />
+          {kind === "direct" ? (
+            <AgentIcon session={lead} />
+          ) : kind === "worktree" ? (
+            badge(<WorktreeIcon size={13} className="row-wt-icon row-wt-icon--tree" />)
+          ) : kind === "folder" ? (
+            badge(<FolderIcon size={13} aria-hidden />)
+          ) : (
+            badge(<VibeAvatar vibe={vibe ?? { name: label, icon: "" }} size={14} disc />)
+          )}
         </span>
         <div className="pinned-row__text">
           <span className="pinned-row__line">
@@ -73,15 +126,33 @@ function RecentRow({ session: s, focused }: { session: Session; focused: boolean
           <span className="pinned-row__subhead">{where}</span>
         </div>
         <div className="wt-row__trail pinned-row__trail" style={{ position: "relative", zIndex: 2 }}>
-          <RelativeTime className="wt-row__time" at={sessionActivityAt(s)} />
-          <SessionMenuButton session={s} />
+          <RelativeTime className="wt-row__time" at={new Date(entry.at).toISOString()} />
+          {kind === "direct" ? <SessionMenuButton session={lead} /> : null}
+          {worktree || folder ? (
+            <button
+              type="button"
+              data-wt-menu-trigger
+              className="icon-btn wt-menu-trigger tree-row__action"
+              aria-label={`${worktree ? "Worktree" : "Folder"} actions for ${label}`}
+              aria-haspopup="menu"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                ui.toggleMenu(menu(e.currentTarget.getBoundingClientRect())!);
+              }}
+            >
+              <MoreHorizontal size={16} />
+            </button>
+          ) : null}
         </div>
       </div>
     </div>
   );
 }
 
-/** Agents by last activity: needs you first, then working, then the most recent. */
+const KIND_NAME: Record<RecentKind, string> = { worktree: "worktree", folder: "folder", direct: "agent", vibe: "Vibe" };
+
+/** What the phone app's Home lists, by last activity: needs you first, then working, then the most recent. */
 export function RecentSection({ projectId }: { projectId: string | null }) {
   const ui = useSidebar();
   const count = useWorkspaceStore((s) => s.recentCount);
@@ -99,18 +170,22 @@ export function RecentSection({ projectId }: { projectId: string | null }) {
       (!projectId || s.projectId === projectId) &&
       !(s.worktreeId && ui.worktreeById.get(s.worktreeId)?.hiddenAt) &&
       !isSupersededSession(s, ui.sessionById) &&
-      (!ui.query || ui.match(sessionLabel(s))),
+      (!ui.query ||
+        ui.match(sessionLabel(s)) ||
+        ui.match(s.worktreeId ? ui.worktreeById.get(s.worktreeId)?.branch : s.dir)),
   );
-  const rank = (s: Session) => {
-    const status = sessionStatus(ui.sessionStates[s.id] ?? s.state, s.pendingApprovals, s.stateReason);
-    return needsYou(status) ? 0 : status === "working" ? 1 : 2;
-  };
-  const ordered = recentOrder(list, rank, (s) => Date.parse(sessionActivityAt(s) ?? s.createdAt) || 0, previous.current);
-  previous.current = ordered.map((s) => s.id);
+  const entries = buildRecentEntries({
+    agents: list,
+    sessionStates: ui.sessionStates,
+    parentOf: ui.parentOf,
+    worktreeProject: (id) => ui.worktreeById.get(id)?.projectId ?? null,
+  });
+  const ordered = recentOrder(entries, (e) => e.rank, (e) => e.at, previous.current);
+  previous.current = ordered.map((e) => e.id);
   if (ordered.length === 0) return null;
 
   const limit = ui.query || all || count === "all" ? ordered.length : count;
-  const needs = ordered.filter((s) => rank(s) === 0).length;
+  const needs = ordered.filter((e) => e.rank === 0).length;
   const expanded = open || ui.query.length > 0;
   return (
     <section className="sb-recent" aria-label="Recent">
@@ -122,7 +197,7 @@ export function RecentSection({ projectId }: { projectId: string | null }) {
           style={{ flex: 1 }}
           aria-expanded={expanded}
           aria-label={`${expanded ? "Collapse" : "Expand"} Recent`}
-          title="Agents by last activity, as on the phone dashboard: needs you first, then working, then the most recent"
+          title="Worktrees, folders, direct agents and Vibes, as on the phone dashboard: needs you first, then working, then the most recent"
           onClick={() => {
             localStorage.setItem("sidebar:recentOpen", open ? "0" : "1");
             setOpen(!open);
@@ -148,8 +223,8 @@ export function RecentSection({ projectId }: { projectId: string | null }) {
         </button>
       </div>
       <Collapse open={expanded} instant={ui.query.length > 0}>
-          {ordered.slice(0, limit).map((s) => (
-            <RecentRow key={s.id} session={s} focused={!!projectId} />
+          {ordered.slice(0, limit).map((e) => (
+            <RecentRow key={e.id} entry={e} focused={!!projectId} />
           ))}
           {!ui.query && count !== "all" && ordered.length > count ? (
             <button type="button" className="sb-more" onClick={() => setAll((v) => !v)}>
