@@ -84,7 +84,9 @@ async fn vibe_chat_saved_cached_and_reloaded_after_restart() {
                 &HomeId::Vibe("v1".into()),
                 "vc-1",
                 "2026-01-02T00:00:05.000Z",
-                None
+                None,
+                None,
+                None,
             )
             .await
             .unwrap());

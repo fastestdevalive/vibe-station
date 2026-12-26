@@ -497,8 +497,8 @@ export function useServerSync(api: ApiInstance): void {
     });
     const offSessActivity = sessionRepo.on("session:activity", (ev) => {
       if (ev.type === "session:activity") {
-        // A null line means "unknown" (e.g. right after a daemon restart):
-        // keep the line we already have rather than blanking the card.
+        // An absent line means "unchanged": keep the one we have rather than
+        // blanking the card. "" is a real value (cleared).
         applySessionUpdated(ev.sessionId, {
           lastActivityAt: ev.lastActivityAt,
           ...(ev.lastLine != null ? { lastLine: ev.lastLine } : {}),

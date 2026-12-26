@@ -63,6 +63,7 @@ Undo is the mirror, with state `undoing`.
 | `undoing` | yes | files put back, still `active` |
 | `undoing` | no | old chat ids stored, `undone` |
 
+- A committed Revert or Undo also clears the session's `lastLine`, so a session list never quotes a hidden message.
 - Putting back skips a file that was edited since.
 - If it fails, the record stays. The next Revert, Undo or user send (and each boot) tries again, and is refused while it still fails.
 - The record holds `repoKey` and `root`, so it does not depend on the turn's checkpoint row.

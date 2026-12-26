@@ -1,5 +1,5 @@
-//! Rich Chat activity reporting: every assistant event is proof of life; no
-//! message text is ever captured.
+//! Rich Chat activity reporting: every assistant event is proof of life; only
+//! the first line of the latest message is captured.
 
 mod common;
 
@@ -14,6 +14,7 @@ struct Recorder(
     Mutex<Vec<(String, String)>>,
     Mutex<Vec<ToolActivity>>,
     Mutex<Vec<(String, String)>>,
+    Mutex<Vec<String>>,
 );
 
 impl ActivitySink for Recorder {
@@ -26,6 +27,11 @@ impl ActivitySink for Recorder {
 
     fn record_tool(&self, home: &vst_types::HomeId, session_id: &str, tool: ToolActivity) {
         self.1.lock().unwrap().push(tool);
+        self.record(home, session_id);
+    }
+
+    fn record_line(&self, home: &vst_types::HomeId, session_id: &str, line: String) {
+        self.3.lock().unwrap().push(line);
         self.record(home, session_id);
     }
 
@@ -73,7 +79,7 @@ fn event(kind: &str, role: &str, text: Option<&str>) -> NormalizedEvent {
 }
 
 #[tokio::test]
-async fn assistant_events_report_activity_without_text() {
+async fn assistant_events_report_activity() {
     let dir = tempfile::tempdir().unwrap();
     let _home = vst_agents::home::with_home(dir.path().to_path_buf());
     let session = live_session(dir.path());
@@ -229,5 +235,56 @@ async fn rich_chat_stamps_turn_ended_only_on_non_background_working_to_waiting()
             ev,
             vst_types::ServerEvent::SessionActivity { .. }
         ));
+    }
+}
+
+#[tokio::test]
+async fn the_line_follows_the_latest_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let _home = vst_agents::home::with_home(dir.path().to_path_buf());
+    let session = live_session(dir.path());
+    let rec = Arc::new(Recorder::default());
+    session.attach_activity_sink(rec.clone());
+
+    // `(kind, text, messageId, turnId, parentToolUseId)`, then the line after it.
+    type Step = (
+        &'static str,
+        &'static str,
+        Option<&'static str>,
+        &'static str,
+        Option<&'static str>,
+    );
+    let steps: [(Step, &str); 14] = [
+        // Split deltas, without ids.
+        (("text", "## Look", None, "t1", None), "Look"),
+        (("text", "ing", None, "t1", None), "Looking"),
+        // A tool call starts a new message; a subagent's events change nothing.
+        (("tool_use", "", None, "t1", None), ""),
+        (("text", "Found it", None, "t1", None), "Found it"),
+        (("tool_use", "", None, "t1", Some("sub")), ""),
+        (("text", "nested", None, "t1", Some("sub")), ""),
+        (("text", " now", None, "t1", None), "Found it now"),
+        // So does a plan.
+        (("plan", "", None, "t1", None), ""),
+        (("text", "Planned", None, "t1", None), "Planned"),
+        // A notice, then the reply.
+        (("text", "Model changed", None, "t2", None), "Model changed"),
+        (("text", "Reply", Some("m1"), "t2", None), "Reply"),
+        // Reply, notice, reply continues.
+        (("text", "Heads up", None, "t2", None), ""),
+        (("text", " done", Some("m1"), "t2", None), "Reply done"),
+        // Once ids were seen, id-less text never takes the line, even first in a turn.
+        (("text", "Warning: metadata", None, "t3", None), ""),
+    ];
+    for ((kind, text, message, turn, parent), want) in steps {
+        let mut ev = event(kind, "assistant", (!text.is_empty()).then_some(text));
+        ev.native_message_id = message.map(str::to_string);
+        ev.turn_id = Some(turn.into());
+        ev.parent_tool_use_id = parent.map(str::to_string);
+        let before = rec.3.lock().unwrap().len();
+        session.handle_event(&mut ev).await;
+        let lines = rec.3.lock().unwrap();
+        let got = lines.get(before).map_or("", String::as_str);
+        assert_eq!(got, want, "{kind} {text:?}");
     }
 }

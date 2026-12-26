@@ -414,7 +414,7 @@ pub fn serialize_session(
         draft_prompt: s.draft_prompt.clone(),
         draft_config: s.draft_config.clone(),
         last_activity_at: s.last_activity_at.clone(),
-        last_line: None, // reserved: legacy stored lines are never served
+        last_line: s.last_line.clone(),
         last_tool: s.last_tool.clone(),
         account_id: s.account_id.clone(),
         pending_approvals: 0,
@@ -834,6 +834,15 @@ impl SessionRoutes {
         port.resolve(cli, account_id)
             .map(|_| ())
             .map_err(|e| account_sessions::stored_account_problem(e, account_id))
+    }
+
+    /// The stored row, for a reply: `lastLine` may have moved since `clone`
+    /// was taken (`clone` answers only if the row is gone).
+    pub(crate) async fn reread_session(&self, id: &str, clone: SessionRecord) -> SessionRecord {
+        find_session_context(&self.store, id)
+            .await
+            .and_then(|c| c.session().cloned())
+            .unwrap_or(clone)
     }
 
     pub(crate) fn serialize_session_live(
@@ -4137,10 +4146,11 @@ impl SessionRoutes {
                 state: LifecycleState::WaitingForHuman,
                 reason,
             });
+            let current = self.reread_session(id, updated).await;
             return Ok(serialize_session(
                 worktree.as_ref().map(|w| w.id.as_str()),
                 home.id(),
-                &updated,
+                &current,
             ));
         }
 
@@ -6999,10 +7009,11 @@ impl SessionRoutes {
             mode_icon: Some(new_mode_icon),
         });
 
+        let current = self.reread_session(id, updated_session).await;
         let serialized = serialize_session(
             worktree.as_ref().map(|w| w.id.as_str()),
             &project.id,
-            &updated_session,
+            &current,
         );
         Ok(PatchSessionModeResult {
             ok: true,
@@ -7650,6 +7661,12 @@ impl SessionRoutes {
             }
             other => ChannelError::Internal(mutate_err_str(other)),
         })?;
+        // A terminal agent reports no line: the Rich Chat one would go stale.
+        if from_json {
+            if let Some(sink) = self.json_registry.activity_sink() {
+                sink.clear_line(&session.home, id).await;
+            }
+        }
         // Unsent comments are no longer attached to a Terminal session. Only now
         // that the row says Terminal, so no new draft is attached to it again.
         if from_json {

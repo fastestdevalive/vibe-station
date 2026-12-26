@@ -229,6 +229,7 @@ to refactor it in an unrelated PR.
   - `SessionRecord.home` (`HomeId::Project | HomeId::Vibe`): immutable after create.
   - `SessionRecord.dir`: scope-relative working directory (`""` = root, always `""` for Vibe chats), immutable after create.
   - `SessionRecord.cli` + mode/model/instructions resolution: single resolver `vst-agents/src/agent_setup.rs::resolve_agent_setup` (`PATCH /sessions/:id/mode` updates `modeId`/`modeIcon` only).
+  - `SessionRecord.lastActivityAt` / `lastTool` / `lastLine`: written only by `vst-activity` (one gated flush per session). `lastLine` is built by `vst-agents/src/json_agent_session/last_line.rs` (Rich Chat only, never logged); Revert, Undo and a switch to terminal clear it.
   - `SessionRecord.lastTurnEndedAt`: written only by `vst-activity::ActivitySink::turn_ended` (bypasses 5 s activity throttle).
   - `SessionRecord.lastViewedAt`: written only by `POST /sessions/:id/viewed` (server time, monotonic).
   - `turn_checkpoints` table: written only by `vst-checkpoints`, which also clears a session's `session_reverts` rows on release.

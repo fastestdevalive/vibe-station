@@ -615,7 +615,7 @@ Coalescing: server debounces rapid changes (~200ms) so 5 saves in a burst → 1 
 | `vibe:external` | `{ vibeId, file, changedLines, previous? }` | No file watcher; external edits are detected on the next read or write (keep/revert clears `externalPending`). |
 | `session:viewed` | `{ sessionId, lastViewedAt }` | |
 | `session:history_changed` | `{ sessionId, removedTurnIds, reload }` (Revert: drop those turns. Undo: `reload`, load the chat again) |
-| `session:activity` | `{ sessionId, lastActivityAt, lastLine?, lastTool?, lastTurnEndedAt? }` | |
+| `session:activity` | `{ sessionId, lastActivityAt, lastLine?, lastTool?, lastTurnEndedAt? }` | `lastLine` (also on the REST session, where `null` or `""` = none): first plain-text line of the Rich Chat agent's latest message, at most 200 chars. Absent = unchanged, `""` = cleared. Never log it. |
 | `navigate` | `{ projectId?, worktreeId?, dir?, spaceId?, newWindow }` | `/open` 3 s replay sends `newWindow: false`. |
 | `orderedList:updated` | `{ scopeKey, itemIds, updatedAt }` (`scopeKey` in `pinned-all`, `projects`, `spaces`, `vibes`) |
 | `mode:created` | `{ mode }` |

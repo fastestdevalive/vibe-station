@@ -90,10 +90,7 @@ async fn next_activity(
             last_activity_at,
             last_line,
             ..
-        } => {
-            assert_eq!(last_line, None, "lastLine is never emitted");
-            (last_activity_at, last_line)
-        }
+        } => (last_activity_at, last_line),
         other => panic!("unexpected event {other:?}"),
     }
 }
@@ -101,7 +98,9 @@ async fn next_activity(
 #[tokio::test(start_paused = true)]
 async fn burst_collapses_to_leading_and_trailing_broadcast() {
     let (t, _store, mut rx, _d) = setup().await;
-    for _ in 0..10 {
+    t.record(&vst_types::HomeId::Project("p1".into()), "s1");
+    tokio::task::yield_now().await; // let the leading flush take its snapshot
+    for _ in 0..9 {
         t.record(&vst_types::HomeId::Project("p1".into()), "s1");
     }
     next_activity(&mut rx).await;
@@ -230,17 +229,17 @@ async fn identical_tool_repeat_is_not_resent_and_burst_is_throttled() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn forget_drops_the_entry_and_a_pending_trailing_flush() {
+async fn forget_keeps_a_pending_flush_and_drops_a_clean_entry() {
     let (t, _store, mut rx, _d) = setup().await;
     t.record(&vst_types::HomeId::Project("p1".into()), "s1");
     next_activity(&mut rx).await;
     t.record(&vst_types::HomeId::Project("p1".into()), "s1"); // inside the window: arms the trailing flush
-    assert!(t.inner.entries.lock().unwrap()["s1"].timer_armed);
+    t.forget("s1");
+    assert!(t.inner.entries.lock().unwrap().contains_key("s1"));
+    tokio::time::advance(THROTTLE * 2).await;
+    next_activity(&mut rx).await;
     t.forget("s1");
     assert!(!t.inner.entries.lock().unwrap().contains_key("s1"));
-    tokio::time::advance(THROTTLE * 2).await;
-    tokio::task::yield_now().await;
-    assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
 }
 
 #[tokio::test(start_paused = true)]
@@ -292,4 +291,71 @@ async fn turn_ended_bypasses_throttle_clears_dirty_and_stamps_store_and_cache() 
 
     let (_, persisted) = store.find_session("s1").await.unwrap();
     assert_eq!(persisted.last_turn_ended_at, cached.last_turn_ended_at);
+}
+
+/// `(lastLine, lastTurnEndedAt)` of the next push.
+async fn next_line(
+    rx: &mut tokio::sync::broadcast::Receiver<ServerEvent>,
+) -> (Option<String>, Option<String>) {
+    match rx.recv().await.unwrap() {
+        ServerEvent::SessionActivity {
+            last_line,
+            last_turn_ended_at,
+            ..
+        } => (last_line, last_turn_ended_at),
+        other => panic!("unexpected event {other:?}"),
+    }
+}
+
+async fn stored_line(store: &StoreHandle) -> Option<String> {
+    store.find_session("s1").await.unwrap().1.last_line
+}
+
+#[tokio::test(start_paused = true)]
+async fn turn_end_carries_the_final_line() {
+    let (t, store, mut rx, _d) = setup().await;
+    let home = vst_types::HomeId::Project("p1".into());
+    t.record_line(&home, "s1", "Do".into());
+    assert_eq!(next_line(&mut rx).await.0.as_deref(), Some("Do"));
+    t.record_line(&home, "s1", "Done editing".into());
+    t.turn_ended(&home, "s1");
+    let (line, ended) = next_line(&mut rx).await;
+    assert_eq!(line.as_deref(), Some("Done editing"));
+    assert!(ended.is_some());
+    assert_eq!(stored_line(&store).await.as_deref(), Some("Done editing"));
+    // The armed trailing flush has nothing left to say.
+    tokio::time::advance(THROTTLE * 2).await;
+    tokio::task::yield_now().await;
+    assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn forget_right_after_turn_end_still_writes_stamp_and_line() {
+    let (t, store, mut rx, _d) = setup().await;
+    let home = vst_types::HomeId::Project("p1".into());
+    t.record_line(&home, "s1", "Done".into());
+    t.turn_ended(&home, "s1");
+    t.forget("s1");
+    let (line, ended) = next_line(&mut rx).await;
+    assert_eq!(line.as_deref(), Some("Done"));
+    assert!(ended.is_some());
+    let (_, s) = store.find_session("s1").await.unwrap();
+    assert_eq!(s.last_line.as_deref(), Some("Done"));
+    assert_eq!(s.last_turn_ended_at, ended);
+}
+
+#[tokio::test(start_paused = true)]
+async fn clear_line_wins_over_a_pending_line() {
+    let (t, store, mut rx, _d) = setup().await;
+    let home = vst_types::HomeId::Project("p1".into());
+    t.record_line(&home, "s1", "first".into());
+    next_line(&mut rx).await;
+    t.record_line(&home, "s1", "hidden".into()); // arms the trailing flush
+    t.clear_line(&home, "s1").await;
+    assert_eq!(stored_line(&store).await.as_deref(), Some(""));
+    assert_eq!(next_line(&mut rx).await.0.as_deref(), Some(""));
+    tokio::time::advance(THROTTLE * 2).await;
+    tokio::task::yield_now().await;
+    assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
+    assert_eq!(stored_line(&store).await.as_deref(), Some(""));
 }

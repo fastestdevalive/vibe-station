@@ -1,12 +1,14 @@
 //! `vst-activity` — the single owner of per-session `lastActivityAt` / `lastTool`
-//! (the `lastLine` column is reserved and no longer written).
+//! / `lastLine` (never log the line: it is the agent's own reply text).
 //!
 //! Producers (`vst-agents` Rich Chat, `vst-lifecycle` terminal poller) call
 //! [`ActivitySink::record`] on every sign of life; this crate coalesces those
 //! calls with a leading + trailing throttle (at most one persisted write and one
-//! `session:activity` broadcast per session per [`THROTTLE`]) and is the only
-//! writer of the two columns. No poll loop: a trailing flush is one
-//! `tokio::time::sleep` armed by the first record inside the window.
+//! `session:activity` broadcast per session per [`THROTTLE`], except for
+//! `turn_ended` and `clear_line`, which flush at once) and is the only
+//! writer of these columns. No poll loop: a trailing flush is one
+//! `tokio::time::sleep` armed by the first record inside the window. Every write
+//! goes through [`flush`], serialised per session.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -14,7 +16,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tokio::time::Instant;
 use vst_store::StoreHandle;
-use vst_types::activity::{ActivitySink, ToolActivity};
+use vst_types::activity::{ActivitySink, Cleared, ToolActivity};
 use vst_types::{Broadcaster, HomeId, ServerEvent};
 
 /// Minimum spacing between flushes for one session.
@@ -35,10 +37,18 @@ struct Entry {
     /// `tool` changed since the last snapshot (only then is it persisted and
     /// broadcast; an identical repeat is a no-op for this field).
     tool_pending: bool,
-    /// A record arrived since the last snapshot.
+    /// Latest message line (`""` = cleared).
+    line: Option<String>,
+    /// `line` changed since the last snapshot.
+    line_pending: bool,
+    /// Turn-end stamp not yet written.
+    turn_ended_at: Option<String>,
+    /// Something arrived since the last snapshot.
     dirty: bool,
     last_flush: Option<Instant>,
     timer_armed: bool,
+    /// Held by [`flush`] across its write, so writes land in order.
+    gate: Arc<tokio::sync::Mutex<()>>,
 }
 
 struct Inner {
@@ -64,10 +74,10 @@ impl ActivityTracker {
         })
     }
 
-    /// Persist + broadcast one snapshot in the background.
-    fn spawn_write(&self, session_id: String, snap: Snapshot) {
+    /// Flush the session's pending changes in the background.
+    fn spawn_flush(&self, session_id: String) -> tokio::task::JoinHandle<()> {
         let inner = self.inner.clone();
-        tokio::spawn(async move { write_snapshot(&inner, session_id, snap).await });
+        tokio::spawn(async move { flush(&inner, session_id).await })
     }
 
     /// Arm the single trailing flush: sleep `due`, then flush whatever the
@@ -76,30 +86,59 @@ impl ActivityTracker {
         let inner = self.inner.clone();
         tokio::spawn(async move {
             tokio::time::sleep(due).await;
-            let snap = {
+            {
                 let mut map = inner.entries.lock().unwrap();
                 let Some(e) = map.get_mut(&session_id) else {
                     return;
                 };
                 e.timer_armed = false;
                 e.last_flush = Some(Instant::now());
-                let snap = e.take_snapshot();
                 evict_idle(&mut map, Instant::now());
-                snap
-            };
-            if let Some(snap) = snap {
-                write_snapshot(&inner, session_id, snap).await;
             }
+            flush(&inner, session_id).await;
         });
     }
 }
 
-/// `(home, at, tool)`; `tool` is `Some` only when it changed.
-type Snapshot = (HomeId, String, Option<ToolActivity>);
+/// What one [`flush`] writes; `tool` and `line` are `Some` only when changed.
+struct Snapshot {
+    home: HomeId,
+    at: String,
+    tool: Option<ToolActivity>,
+    line: Option<String>,
+    turn_ended_at: Option<String>,
+}
 
 /// Drop entries idle past [`IDLE_EVICT`] with nothing pending.
 fn evict_idle(map: &mut HashMap<String, Entry>, now: Instant) {
     map.retain(|_, e| e.timer_armed || e.dirty || now.duration_since(e.last_seen) <= IDLE_EVICT);
+}
+
+/// The session's entry, created empty if missing, stamped as seen now.
+fn touch<'a>(
+    map: &'a mut HashMap<String, Entry>,
+    home: &HomeId,
+    session_id: &str,
+    now: Instant,
+) -> &'a mut Entry {
+    let e = map.entry(session_id.to_string()).or_insert_with(|| Entry {
+        home: home.clone(),
+        at: String::new(),
+        last_seen: now,
+        tool: None,
+        tool_pending: false,
+        line: None,
+        line_pending: false,
+        turn_ended_at: None,
+        dirty: false,
+        last_flush: None,
+        timer_armed: false,
+        gate: Arc::default(),
+    });
+    e.at = now_iso();
+    e.dirty = true;
+    e.last_seen = now;
+    e
 }
 
 impl Entry {
@@ -109,28 +148,56 @@ impl Entry {
             return None;
         }
         self.dirty = false;
-        let tool = if std::mem::take(&mut self.tool_pending) {
-            self.tool.clone()
-        } else {
-            None
-        };
-        Some((self.home.clone(), self.at.clone(), tool))
+        Some(Snapshot {
+            home: self.home.clone(),
+            at: self.at.clone(),
+            tool: std::mem::take(&mut self.tool_pending)
+                .then(|| self.tool.clone())
+                .flatten(),
+            line: std::mem::take(&mut self.line_pending)
+                .then(|| self.line.clone())
+                .flatten(),
+            turn_ended_at: self.turn_ended_at.take(),
+        })
     }
 }
 
-async fn write_snapshot(inner: &Inner, session_id: String, snap: Snapshot) {
-    let (home, at, tool) = snap;
+/// Persist + broadcast whatever the session has pending. The snapshot is taken
+/// inside the session's gate, so whichever flush runs first carries the latest
+/// state and an older one can never land after it.
+async fn flush(inner: &Inner, session_id: String) {
+    let gate = match inner.entries.lock().unwrap().get(&session_id) {
+        Some(e) => e.gate.clone(),
+        None => return,
+    };
+    let _ordered = gate.lock().await;
+    let snap = inner
+        .entries
+        .lock()
+        .unwrap()
+        .get_mut(&session_id)
+        .and_then(Entry::take_snapshot);
+    let Some(snap) = snap else {
+        return;
+    };
     match inner
         .store
-        .update_session_activity(&home, &session_id, &at, tool.as_ref())
+        .update_session_activity(
+            &snap.home,
+            &session_id,
+            &snap.at,
+            snap.tool.as_ref(),
+            snap.line.as_deref(),
+            snap.turn_ended_at.as_deref(),
+        )
         .await
     {
         Ok(true) => inner.broadcaster.send(ServerEvent::SessionActivity {
             session_id,
-            last_activity_at: at,
-            last_line: None,
-            last_tool: tool,
-            last_turn_ended_at: None,
+            last_activity_at: snap.at,
+            last_line: snap.line,
+            last_tool: snap.tool,
+            last_turn_ended_at: snap.turn_ended_at,
         }),
         Ok(false) => {
             inner.entries.lock().unwrap().remove(&session_id);
@@ -139,85 +206,81 @@ async fn write_snapshot(inner: &Inner, session_id: String, snap: Snapshot) {
     }
 }
 
-async fn write_turn_ended(inner: &Inner, home: HomeId, session_id: String, at: String) {
-    match inner.store.stamp_turn_ended(&home, &session_id, &at).await {
-        Ok(true) => inner.broadcaster.send(ServerEvent::SessionActivity {
-            session_id,
-            last_activity_at: at.clone(),
-            last_line: None,
-            last_tool: None,
-            last_turn_ended_at: Some(at),
-        }),
-        Ok(false) => {
-            inner.entries.lock().unwrap().remove(&session_id);
-        }
-        Err(e) => tracing::warn!(session = %session_id, error = %e, "turn_ended write failed"),
-    }
-}
-
 impl ActivitySink for ActivityTracker {
     fn record(&self, home: &HomeId, session_id: &str) {
-        self.record_inner(home, session_id, None);
+        self.record_inner(home, session_id, None, None);
     }
 
     fn record_tool(&self, home: &HomeId, session_id: &str, tool: ToolActivity) {
-        self.record_inner(home, session_id, Some(tool));
+        self.record_inner(home, session_id, Some(tool), None);
     }
 
-    fn forget(&self, session_id: &str) {
-        self.inner.entries.lock().unwrap().remove(session_id);
+    fn record_line(&self, home: &HomeId, session_id: &str, line: String) {
+        self.record_inner(home, session_id, None, Some(line));
     }
 
-    fn turn_ended(&self, home: &HomeId, session_id: &str) {
-        let now = Instant::now();
-        let at = now_iso();
+    fn clear_line(&self, home: &HomeId, session_id: &str) -> Cleared {
         {
+            let now = Instant::now();
             let mut map = self.inner.entries.lock().unwrap();
-            let e = map.entry(session_id.to_string()).or_insert_with(|| Entry {
-                home: home.clone(),
-                at: String::new(),
-                last_seen: now,
-                tool: None,
-                tool_pending: false,
-                dirty: false,
-                last_flush: None,
-                timer_armed: false,
-            });
-            e.home = home.clone();
-            e.at = at.clone();
-            e.last_seen = now;
-            e.dirty = false;
+            let e = touch(&mut map, home, session_id, now);
+            e.line = Some(String::new());
+            e.line_pending = true;
             e.last_flush = Some(now);
             evict_idle(&mut map, now);
         }
-        let inner = self.inner.clone();
-        let home = home.clone();
-        let session_id = session_id.to_string();
-        tokio::spawn(async move { write_turn_ended(&inner, home, session_id, at).await });
+        // Spawned, so the clear happens even if the caller drops the future.
+        let flushed = self.spawn_flush(session_id.to_string());
+        Box::pin(async move {
+            if let Err(e) = flushed.await {
+                tracing::warn!(error = %e, "activity flush task failed");
+            }
+        })
+    }
+
+    fn forget(&self, session_id: &str) {
+        let mut map = self.inner.entries.lock().unwrap();
+        // Pending changes keep the entry: their flush is already on its way.
+        if map.get(session_id).is_some_and(|e| !e.dirty) {
+            map.remove(session_id);
+        }
+    }
+
+    fn turn_ended(&self, home: &HomeId, session_id: &str) {
+        {
+            let now = Instant::now();
+            let mut map = self.inner.entries.lock().unwrap();
+            let e = touch(&mut map, home, session_id, now);
+            e.home = home.clone();
+            e.turn_ended_at = Some(e.at.clone());
+            e.last_flush = Some(now);
+            evict_idle(&mut map, now);
+        }
+        self.spawn_flush(session_id.to_string());
     }
 }
 
 impl ActivityTracker {
-    fn record_inner(&self, home: &HomeId, session_id: &str, tool: Option<ToolActivity>) {
+    fn record_inner(
+        &self,
+        home: &HomeId,
+        session_id: &str,
+        tool: Option<ToolActivity>,
+        line: Option<String>,
+    ) {
         let now = Instant::now();
         let mut map = self.inner.entries.lock().unwrap();
-        let e = map.entry(session_id.to_string()).or_insert_with(|| Entry {
-            home: home.clone(),
-            at: String::new(),
-            last_seen: now,
-            tool: None,
-            tool_pending: false,
-            dirty: false,
-            last_flush: None,
-            timer_armed: false,
-        });
-        e.at = now_iso();
-        e.dirty = true;
-        e.last_seen = now;
+        let e = touch(&mut map, home, session_id, now);
         if let Some(t) = tool {
             if e.tool.as_ref() != Some(&t) {
                 e.tool = Some(t);
                 e.tool_pending = true;
+            }
+        }
+        if let Some(l) = line {
+            if e.line.as_ref() != Some(&l) {
+                e.line = Some(l);
+                e.line_pending = true;
             }
         }
         if e.timer_armed {
@@ -227,15 +290,11 @@ impl ActivityTracker {
             .last_flush
             .map_or(Duration::ZERO, |t| THROTTLE.saturating_sub(now - t));
         if due.is_zero() {
-            // Leading edge: flush now (snapshot taken here, under the lock).
-            // Does not touch `timer_armed`.
+            // Leading edge: flush now. Does not touch `timer_armed`.
             e.last_flush = Some(now);
-            let snap = e.take_snapshot();
             evict_idle(&mut map, now);
             drop(map);
-            if let Some(snap) = snap {
-                self.spawn_write(session_id.to_string(), snap);
-            }
+            self.spawn_flush(session_id.to_string());
         } else {
             e.timer_armed = true;
             drop(map);

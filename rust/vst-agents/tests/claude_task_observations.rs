@@ -229,6 +229,23 @@ fn enrich_hook_copies_parent_tool_use_id_and_nothing_else() {
 }
 
 #[test]
+fn enrich_hook_copies_parent_tool_use_id_from_a_message_chunk() {
+    use agent_client_protocol::schema::v1::{
+        ContentBlock, ContentChunk, SessionUpdate, TextContent,
+    };
+    let mut meta = serde_json::Map::new();
+    meta.insert(
+        "claudeCode".into(),
+        serde_json::json!({ "parentToolUseId": "toolu_sub1" }),
+    );
+    let mut chunk = ContentChunk::new(ContentBlock::Text(TextContent::new("hi")));
+    chunk.meta = Some(meta);
+    let upd = SessionUpdate::AgentMessageChunk(chunk);
+    let out = claude_enrich_hook()(&upd, &NormalizedEvent::default()).expect("enriched");
+    assert_eq!(out.parent_tool_use_id.as_deref(), Some("toolu_sub1"));
+}
+
+#[test]
 fn result_row_yields_turn_settled_and_text_or_usage_rows_yield_nothing() {
     assert_eq!(obs("claude_turn_result.json"), vec![O::TurnSettled]);
     let plugin = create_claude_plugin();
