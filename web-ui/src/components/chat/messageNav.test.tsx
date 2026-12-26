@@ -153,6 +153,7 @@ describe("messageNav", () => {
     await navOut.current!.scrollToAnchor("t:tool-2");
     expect(set).toHaveBeenCalledWith("tool:tool-2", true, false);
     expect(set).toHaveBeenCalledWith("run:run1", true, false);
+    expect(set).toHaveBeenCalledWith("spawncmd:run1", true, false);
   });
 
   it("jumpTurn steps to the previous / next user turn", async () => {

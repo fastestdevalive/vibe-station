@@ -40,6 +40,7 @@ pub mod resolve_link;
 pub mod rollups;
 pub mod search_util;
 pub mod session_parent;
+pub mod session_spawns;
 pub mod session_tasks;
 pub mod session_teardown;
 pub mod session_undone;

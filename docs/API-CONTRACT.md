@@ -313,6 +313,7 @@ A **thread** is one pin (where it is, its number, open or resolved); a **message
 | POST | `/sessions/:id/undone` | — | `{ ok, session }` | Resumes a `done` session with no message (`400 not_done` otherwise). |
 | POST | `/sessions/:id/send` | `{ data, sendEnter?, attachmentIds?, queue? }` | `{ ok }` | **Full-message send**, channel-agnostic: tmux/pty → named paste buffer (`tmux load-buffer -b _vst_send-<sid>` + `paste-buffer -b ... -d`, so it does not stomp on the user's clipboard); json → enqueues/steers a chat turn (steers by default unless `queue: true`). `attachmentIds` json-only — 400 on a tmux/pty target. On a tmux/pty target, empty `data` without `sendEnter` returns 400; empty `data` with `sendEnter` sends Enter only (no paste). Used by CLI (`vst agent send`). There is no `/input` alias; the browser's WS `session:input` (per-keystroke typing) is a separate path. |
 | GET | `/sessions/:id/output` | `?lines=<n>` | `{ id, output: string }` | Recent output, channel-agnostic: tmux/pty pane capture, or json assistant prose (bounded by turns, not lines). Default `lines=100`, capped at 10000. Not an event log — see `/sessions/:id/transcript`. |
+| GET | `/sessions/:id/spawns` | — | `{ spawns: SpawnRecord[] }` | Agents this session spawned, `spawnedAt` ascending, including those spawned by sessions it replaced (`supersededBy` chain) and ones since deleted (`endedAt` set). An unknown id returns an empty list, not 404. |
 
 ### JSON agent chat (`channel: "json"` sessions)
 

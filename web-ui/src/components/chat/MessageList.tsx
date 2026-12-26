@@ -17,7 +17,8 @@ import { WorkingDots } from "./WorkingDots";
 import { RowUiStateProvider, createRowUiStore } from "./rowUiState";
 import { LinkContextProvider } from "@/components/links/LinkContextReact";
 import type { LinkContext } from "@/lib/links/types";
-import { blocksToPlaceholder, isTaskName } from "./toolFormat";
+import { blocksToPlaceholder, isTaskName, type ToolCallEntry } from "./toolFormat";
+import { useSpawnRows } from "@/hooks/useSpawnRows";
 import { SessionBreakCard } from "./SessionBreakCard";
 import { RevertCard } from "./revert/RevertCard";
 import { fromWire } from "@/lib/mentions";
@@ -95,6 +96,11 @@ export function mergeToolRuns(items: RenderItem[]): RenderItem[] {
   flushRun();
   return out;
 }
+
+const isTerminalStatus = (s: ToolCallEntry["status"]): boolean => s === "completed" || s === "failed";
+/** Whether this `tool_result` is the call's real end: Claude and OMP send content while it still runs. */
+const endsToolCall = (ev: NormalizedEvent): boolean =>
+  isTerminalStatus(ev.toolStatus) || (ev.toolResult !== undefined && ev.toolStatus === undefined);
 
 /**
  * Fold the flat normalized-event stream into renderable items: consecutive
@@ -293,6 +299,8 @@ export function groupEvents(events: NormalizedEvent[], seqIndex?: Map<number, st
           locations: ev.toolLocations,
           toolKind: ev.toolKind,
           ts: ev.ts,
+          ...(ev.toolId ? { toolCallId: ev.toolId } : {}),
+          ...(isTerminalStatus(ev.toolStatus) ? { resultTs: ev.ts } : {}),
         };
         const opensTask = isTaskName(ev.toolName);
         if (openTask) {
@@ -325,7 +333,11 @@ export function groupEvents(events: NormalizedEvent[], seqIndex?: Map<number, st
           if (ev.toolResult !== undefined) {
             target.result = { content: ev.toolResult.content, isError: ev.toolResult.isError };
           }
-          if (ev.toolStatus !== undefined) target.status = ev.toolStatus;
+          // A late non-terminal update (a missing status arrives as `pending`) never reopens a finished call.
+          if (ev.toolStatus !== undefined && (isTerminalStatus(ev.toolStatus) || !isTerminalStatus(target.status))) {
+            target.status = ev.toolStatus;
+          }
+          if (endsToolCall(ev)) target.resultTs = ev.ts;
           if (ev.toolDiffs !== undefined) target.diffs = ev.toolDiffs;
           if (ev.toolLocations !== undefined) target.locations = ev.toolLocations;
           if (ev.toolKind !== undefined) target.toolKind = ev.toolKind;
@@ -348,6 +360,8 @@ export function groupEvents(events: NormalizedEvent[], seqIndex?: Map<number, st
             type: "tool", id: ev.id, toolName: ev.toolName ?? "tool", turnId: ev.turnId,
             result: ev.toolResult !== undefined ? { content: ev.toolResult.content, isError: ev.toolResult.isError } : undefined,
             status: ev.toolStatus, diffs: ev.toolDiffs, locations: ev.toolLocations, toolKind: ev.toolKind, ts: ev.ts,
+            ...(ev.toolId ? { toolCallId: ev.toolId } : {}),
+            ...(endsToolCall(ev) ? { resultTs: ev.ts } : {}),
           };
           if (openTask) (openTask.children ??= []).push(toolItem);
           else items.push(toolItem);
@@ -585,6 +599,8 @@ function estimateBaseSize(item: RenderItem): number {
   }
 }
 
+const NO_IDS: ReadonlySet<string> = new Set();
+
 interface MessageListProps {
   events: NormalizedEvent[];
   /** Optimistic user turns that are NOT queued (queued ones live in the tray). */
@@ -668,6 +684,8 @@ interface MessageListProps {
   currentSeq?: number;
   /** Whether find bar is currently open */
   findOpen?: boolean;
+  /** `toolCallId`s awaiting an approval answer. */
+  pendingToolCallIds?: ReadonlySet<string> | undefined;
 }
 
 export function MessageList({
@@ -707,6 +725,7 @@ export function MessageList({
   peekTurn,
   currentSeq,
   findOpen,
+  pendingToolCallIds = NO_IDS,
 }: MessageListProps) {
   const scheduledTurnIdSet = useMemo(
     () => (scheduledTurnIds ? new Set(scheduledTurnIds) : null),
@@ -747,6 +766,7 @@ export function MessageList({
         ((it.endedTs || !turnActive || it.turnId !== activeTurnId) && (it.endedTs || it.text.trim().length > 0)),
     );
   }, [grouped, hiddenTurnIds, turnActive, activeTurnId]);
+  const runSpawns = useSpawnRows({ api, sessionId, items, events, turnActive, activeTurnId, pendingToolCallIds });
   // End-of-turn row data, keyed by the LAST item of each finished turn. The row
   // renders INSIDE that item's `.chat-vrow` (never a separate list item) so
   // indices, aria-posinset, fork/seqIndex and find anchors stay unchanged.
@@ -1905,6 +1925,7 @@ export function MessageList({
             live={!!turnActive && i === items.length - 1}
             cwd={cwd}
             rowKey={itemKey(item)}
+            spawns={runSpawns(item.tools)}
           />
         );
       case "error":

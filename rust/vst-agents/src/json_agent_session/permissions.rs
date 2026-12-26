@@ -182,6 +182,7 @@ impl JsonAgentSession {
         choice: PermissionAnswerChoice,
         kind: Option<ToolKind>,
         title: &str,
+        tool_call_id: &str,
     ) {
         let label = match choice {
             PermissionAnswerChoice::AllowOnce => "Allowed once".to_string(),
@@ -197,6 +198,7 @@ impl JsonAgentSession {
             choice,
             kind,
             title: title.to_string(),
+            tool_call_id: Some(tool_call_id.to_string()),
         });
         let mut ev = self.new_event(NormalizedEventKind::Status, &mut ev);
         self.persist_event(&mut ev);

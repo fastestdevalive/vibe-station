@@ -43,6 +43,7 @@ pub mod layouts;
 pub mod ordered_lists;
 pub mod permissions;
 pub mod spaces;
+mod spawn_records;
 pub mod tunnel;
 pub mod vibes;
 
@@ -68,6 +69,7 @@ use crate::row_mappers::{
     session_to_row, worktree_to_row, ProjectRow, SessionRow, WorktreeRow,
 };
 use crate::schema::ensure_schema;
+use crate::spawn_records::{mark_ended_spawn_records, snapshot_spawn_records};
 
 /// Errors surfaced by `vst-store`.
 #[derive(Debug, thiserror::Error)]
@@ -466,8 +468,10 @@ impl StoreHandle {
         tokio::task::spawn_blocking(move || -> StoreResult<()> {
             let mut conn = inner.conn.lock().unwrap();
             let tx = conn.transaction()?;
+            snapshot_spawn_records(&tx, &HomeId::Vibe(id_owned.clone()))?;
             tx.execute("DELETE FROM sessions WHERE vibeId = ?1", [&id_owned])?;
             tx.execute("DELETE FROM vibes WHERE id = ?1", [&id_owned])?;
+            mark_ended_spawn_records(&tx)?;
             tx.commit()?;
             inner.vibes.write().unwrap().remove(&id_owned);
             Ok(())
@@ -552,7 +556,9 @@ impl StoreHandle {
             let mut conn = inner.conn.lock().unwrap();
             let tx = conn.transaction()?;
             permissions::clear_project_permission_rows(&tx, &id_owned)?;
+            snapshot_spawn_records(&tx, &HomeId::Project(id_owned.clone()))?;
             tx.execute("DELETE FROM projects WHERE id = ?1", [&id_owned])?;
+            mark_ended_spawn_records(&tx)?;
             tx.commit()?;
             inner.cache.write().unwrap().remove(&id_owned);
             Ok(())
@@ -1197,6 +1203,8 @@ fn write_vibe_full(conn: &Connection, record: &VibeRecord) -> StoreResult<()> {
         for s in &record.chats {
             upsert_vibe_session(&txn, s, &home)?;
         }
+        // After the upsert, before the removal: removed chats still have rows.
+        snapshot_spawn_records(&txn, &home)?;
         if record.chats.is_empty() {
             txn.execute("DELETE FROM sessions WHERE vibeId = ?1", [&record.id])?;
         } else {
@@ -1214,6 +1222,7 @@ fn write_vibe_full(conn: &Connection, record: &VibeRecord) -> StoreResult<()> {
             }
             txn.execute(&sql, params_vec.as_slice())?;
         }
+        mark_ended_spawn_records(&txn)?;
     }
     txn.commit()?;
     Ok(())
@@ -1264,6 +1273,8 @@ fn write_project_full(conn: &Connection, record: &ProjectRecord) -> StoreResult<
         // A save from a cached clone must never rewind them, so remember the
         // stored pair and re-insert the later of stored vs record.
         let stored_activity = read_stored_activity(&txn, &record.id)?;
+        let home = HomeId::Project(record.id.clone());
+        snapshot_spawn_records(&txn, &home)?;
         txn.execute("DELETE FROM sessions WHERE projectId = ?1", [&record.id])?;
         txn.execute("DELETE FROM worktrees WHERE projectId = ?1", [&record.id])?;
 
@@ -1287,6 +1298,9 @@ fn write_project_full(conn: &Connection, record: &ProjectRecord) -> StoreResult<
         for s in &record.direct_sessions {
             insert_session(&txn, s, &record.id, None, &stored_activity)?;
         }
+        // Again, so a rename in this save is in the snapshot too.
+        snapshot_spawn_records(&txn, &home)?;
+        mark_ended_spawn_records(&txn)?;
     }
     txn.commit()?;
     Ok(())

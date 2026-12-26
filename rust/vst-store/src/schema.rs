@@ -335,6 +335,30 @@ pub fn ensure_schema(db: &Connection) -> rusqlite::Result<()> {
       PRIMARY KEY (baseKind, baseId, dir)
     );
 
+    -- One row per agent spawned by another agent. NO foreign keys on purpose:
+    -- the row must outlive its session, worktree and project.
+    CREATE TABLE IF NOT EXISTS spawn_records (
+      sessionId          TEXT PRIMARY KEY,
+      spawnedBy          TEXT NOT NULL,
+      spawnedAt          TEXT NOT NULL,
+      name               TEXT,
+      nameSource         TEXT,
+      modeIcon           TEXT,
+      cli                TEXT,
+      channel            TEXT,
+      isMain             INTEGER NOT NULL,
+      projectId          TEXT,
+      vibeId             TEXT,
+      worktreeId         TEXT,
+      dir                TEXT,
+      worktreeName       TEXT,
+      branch             TEXT,
+      supersededBy       TEXT,
+      createdNewWorktree INTEGER NOT NULL DEFAULT 0,
+      endedAt            TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_spawn_records_spawnedBy ON spawn_records(spawnedBy);
+
     CREATE TABLE IF NOT EXISTS vibes (
       id             TEXT PRIMARY KEY,
       name           TEXT NOT NULL,

@@ -799,3 +799,41 @@ pub struct SessionUndoneResponse {
     pub ok: bool,
     pub session: Session,
 }
+
+/// Record of an agent that another agent spawned, kept after the child session
+/// is deleted. Absent values are `null`, never omitted.
+///
+/// Who spawned it, when and where is fixed at creation (sessionId, spawnedBy, spawnedAt, createdNewWorktree,
+/// projectId, vibeId, worktreeId). The other fields follow the live session until endedAt is set.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpawnRecord {
+    pub session_id: String,
+    /// The creator; never changes on detach / re-parent.
+    pub spawned_by: String,
+    /// ISO8601.
+    pub spawned_at: String,
+    pub name: Option<String>,
+    pub name_source: Option<String>,
+    pub mode_icon: Option<String>,
+    pub cli: Option<String>,
+    pub channel: Option<String>,
+    pub is_main: bool,
+    pub project_id: Option<String>,
+    pub vibe_id: Option<String>,
+    pub worktree_id: Option<String>,
+    pub dir: Option<String>,
+    pub worktree_name: Option<String>,
+    pub branch: Option<String>,
+    /// Replacement session after a reset / switch.
+    pub superseded_by: Option<String>,
+    pub created_new_worktree: bool,
+    /// Set once the session row is gone. ISO8601.
+    pub ended_at: Option<String>,
+}
+
+/// `GET /sessions/:id/spawns` response, `spawnedAt` ascending.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpawnsResponse {
+    pub spawns: Vec<SpawnRecord>,
+}

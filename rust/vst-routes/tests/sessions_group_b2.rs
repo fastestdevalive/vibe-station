@@ -1630,6 +1630,27 @@ async fn subagent_inherits_parent_channel_same_cli() {
 }
 
 #[tokio::test]
+async fn spawned_child_stays_listed_after_detach() {
+    let (_home, _guard, _store, r) = project_with_claude_json_parent().await;
+    let body = serde_json::json!({
+        "target": "direct",
+        "type": "agent",
+        "projectId": "p1",
+        "sourceAgentId": "parent-1",
+    });
+    let child = match r.create_session(&body).await.unwrap() {
+        SessionOrDraft::Session(s) => s,
+        SessionOrDraft::GlobalDraft(_) => panic!("expected a session"),
+    };
+    r.patch_session_parent(&child.id, None).await.unwrap();
+
+    let spawns = r.list_spawns("parent-1").await.unwrap().spawns;
+    assert_eq!(spawns.len(), 1);
+    assert_eq!(spawns[0].session_id, child.id);
+    assert_eq!(spawns[0].spawned_by, "parent-1");
+}
+
+#[tokio::test]
 async fn subagent_explicit_different_cli_uses_own_default() {
     // 2.T4b — same claude/Json parent, but child passes an explicit agy mode
     // (different CLI) and no channel -> agy's own default (Tmux), NOT the

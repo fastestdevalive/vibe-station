@@ -101,8 +101,8 @@ use vst_types::rest::sessions::{
     PatchChannelResult, PatchDraftBody, PatchModelBody, PatchModelResult, PatchSessionModeBody,
     PatchSessionModeResult, PatchSessionParentBody, PatchSessionParentResult, PinBody, PinResult,
     RenameSessionBody, RenameSessionResult, ReorderSessionBody, ReorderSessionResult, ResetBody,
-    ResubmitBody, SessionListItem, SessionOrDraft, SessionOutput, StartDraftBody, StartDraftResult,
-    StopTurnResult, TurnActionResult, WaitResult,
+    ResubmitBody, SessionListItem, SessionOrDraft, SessionOutput, SpawnsResponse, StartDraftBody,
+    StartDraftResult, StopTurnResult, TurnActionResult, WaitResult,
 };
 use vst_types::rest::settings::{PatchSettingsBody, PatchSettingsResult, Settings};
 use vst_types::rest::shared::{Mode, Project, Worktree};
@@ -1387,6 +1387,7 @@ pub fn router_from_state(state: AppState) -> Router {
             get(handle_get_session).delete(handle_delete_session),
         )
         .route("/sessions/:id/output", get(handle_session_output))
+        .route("/sessions/:id/spawns", get(handle_session_spawns))
         .route("/sessions/:id/draft", patch(handle_patch_session_draft))
         .route("/sessions/:id/start", post(handle_start_session))
         .route("/sessions/:id/pin", patch(handle_pin_session))
@@ -4267,6 +4268,23 @@ async fn handle_get_session(
             (
                 StatusCode::NOT_FOUND,
                 Json(serde_json::json!({ "error": e })),
+            )
+        })
+}
+
+async fn handle_session_spawns(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Result<Json<SpawnsResponse>, (StatusCode, Json<serde_json::Value>)> {
+    state
+        .session_routes
+        .list_spawns(&id)
+        .await
+        .map(Json)
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": e.to_string() })),
             )
         })
 }
