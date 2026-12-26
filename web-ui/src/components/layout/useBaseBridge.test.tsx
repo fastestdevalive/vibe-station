@@ -7,7 +7,7 @@ import type { Session } from "@/api/types";
 import { useServerStore } from "@/hooks/useServerStore";
 import { useWorkspaceStore } from "@/hooks/useStore";
 import { addTab, baseKey, fileTab, type BaseRef } from "@/lib/baseLayout";
-import { _resetBaseLayouts, useBaseLayoutStore } from "@/store/baseLayoutStore";
+import { _resetBaseLayouts, getBaseWindow, getFocusedTab, useBaseLayoutStore } from "@/store/baseLayoutStore";
 import { useSpacesStore } from "@/store/spacesStore";
 import { useBaseBridge } from "./useBaseBridge";
 
@@ -109,5 +109,51 @@ describe("useBaseBridge and new sessions", () => {
 
   it("stays put in a project", async () => {
     expect(await createdElsewhere({ kind: "project", id: "proj-a", dir: "" })).toBe("old");
+  });
+});
+
+describe("useBaseBridge in a window that has not shown the worktree yet", () => {
+  const base: BaseRef = { kind: "worktree", id: "wt-1", dir: "" };
+
+  async function openWith(last: Record<string, string>, urlSessionId: string | null = null) {
+    _resetBaseLayouts();
+    sessionStorage.clear();
+    const agent = (id: string, isMain = false) =>
+      ({ id, type: "agent", state: "idle", projectId: "proj-a", worktreeId: "wt-1", isMain }) as Session;
+    useWorkspaceStore.setState({ activeWorktreeId: null, activeDirectContextId: null, activeSessionId: null, lastSessionByWorktree: last });
+    useServerStore.setState({
+      sessions: [agent("main", true), agent("sub"), agent("other")],
+      worktrees: await api.listWorktrees("proj-a"),
+      loaded: true,
+    });
+    useBaseLayoutStore.setState({
+      entries: {
+        [baseKey(base)]: { ref: base, server: { rev: 0, json: null }, pending: [], inFlight: false, status: "ready", readOnly: false },
+      },
+    });
+    renderHook(() => useBaseBridge(api, base, urlSessionId, true), { wrapper: MemoryRouter });
+    await waitFor(() => expect(useWorkspaceStore.getState().activeSessionId).not.toBeNull());
+    return getFocusedTab(base)?.id;
+  }
+
+  it("opens the agent last opened in this browser", async () => {
+    expect(await openWith({ "wt-1": "sub" })).toBe("agent:sub");
+  });
+
+  it("opens the main agent when there is none, or it is gone", async () => {
+    expect(await openWith({})).toBe("agent:main");
+    expect(await openWith({ "wt-1": "deleted" })).toBe("agent:main");
+  });
+
+  it("decides once: a later session event does not move the focus", async () => {
+    expect(await openWith({})).toBe("agent:main");
+    act(() => useWorkspaceStore.setState({ lastSessionByWorktree: { "wt-1": "sub" } }));
+    act(() => useServerStore.setState((s) => ({ sessions: [...s.sessions] })));
+    expect(getFocusedTab(base)?.id).toBe("agent:main");
+    expect(getBaseWindow(base).active).toEqual({});
+  });
+
+  it("an agent named in the link wins", async () => {
+    expect(await openWith({ "wt-1": "sub" }, "other")).toBe("agent:other");
   });
 });

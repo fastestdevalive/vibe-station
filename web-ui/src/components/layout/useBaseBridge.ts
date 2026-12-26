@@ -65,6 +65,8 @@ export function useBaseBridge(
   /** The route this hook last wrote (or applied), so its own writes are not read back as a request. */
   const route = useRef<{ key: string; id: string | null } | null>(null);
   const selfWrite = useRef(false);
+  /** Base key the starting agent was decided for: once per opening, or a later session event would move the focus. */
+  const opened = useRef<string | null>(null);
   /** Base key of a redirect still on its way: this base must not write its own URL over it. */
   const redirect = useRef<string | null>(null);
 
@@ -93,6 +95,23 @@ export function useBaseBridge(
     // A "New chat" request drops the session too, but its draft tab is already focused.
     else if (prev && prev.key === key && !live.current.newChat) want({ key, id: null });
   }, [enabled, key, urlSessionId, want]);
+
+  // A window with no memory of this worktree (new browser tab, app restart) starts on the agent last opened in it.
+  useEffect(() => {
+    if (!enabled || !key) {
+      opened.current = null;
+      return;
+    }
+    if (!base || !view || opened.current === key) return;
+    opened.current = key;
+    if (base.kind !== "worktree" || (pending.current?.key === key && pending.current.id)) return;
+    if (Object.keys(getBaseWindow(base).active).length > 0) return;
+    // The saved layout can start on a file or terminal: leave that.
+    if (focused && focused.kind !== "agent") return;
+    const last = useWorkspaceStore.getState().lastSessionByWorktree[base.id];
+    const tab = last ? view.tabs[`agent:${resolveSupersededChain(last, sessions)}`] : undefined;
+    if (tab && !("hidden" in tab && tab.hidden)) useBaseLayoutStore.getState().activateTab(base, tab.id);
+  }, [enabled, base, key, view, sessions, focused]);
 
   // 2. Show the wanted tab as soon as it exists.
   useEffect(() => {
