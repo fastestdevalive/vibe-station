@@ -1,5 +1,9 @@
 import type { CommentThread } from "@/api/types";
+import { withoutStoreFileOpen } from "@/hooks/contentBridge";
 import { useWorkspaceStore } from "@/hooks/useStore";
+import { diffTab, fileTab } from "@/lib/baseLayout";
+import { openContent } from "@/lib/openContent";
+import { isSplitContent, showFilesTool } from "@/lib/toolsPaneView";
 import { openReport } from "@/lib/openReport";
 import { registerSurfaceKind } from "../data/surfaceKinds";
 
@@ -24,6 +28,21 @@ registerSurfaceKind("text", {
       openReport(t.scopeId, t.key, t.scopeKind === "project" ? "project" : "worktree");
       return;
     }
-    useWorkspaceStore.getState().setActiveFilePathAtLine(t.scopeId, t.key, commentJumpLine(t));
+    // A diff comment opens the diff in its own scope; every other one the plain file.
+    const from = t.target.kind === "text" && t.target.surface === "diff" ? t.target.diff?.scope : undefined;
+    const line = commentJumpLine(t);
+    const ws = useWorkspaceStore.getState();
+    if (isSplitContent()) {
+      const checkout = { kind: t.scopeKind === "project" ? ("project" as const) : ("worktree" as const), id: t.scopeId };
+      const tab = from ? diffTab(checkout, t.key, { from, preview: true }) : fileTab(checkout, t.key, { preview: true });
+      withoutStoreFileOpen(() => {
+        openContent(tab, { pin: false });
+        ws.setActiveFilePathAtLine(t.scopeId, t.key, line);
+      });
+      return;
+    }
+    ws.setDiffScopeForWorktree(t.scopeId, from ?? "none");
+    ws.setActiveFilePathAtLine(t.scopeId, t.key, line);
+    showFilesTool();
   },
 });

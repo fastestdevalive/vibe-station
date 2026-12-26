@@ -31,6 +31,8 @@ interface DeviceUiState {
   resumeId: string | null;
   /** The checkout of the comment last asked for; a Space's device tab shows that one's comments. */
   askedScope: { scopeKind: ArtifactScopeKind; scopeId: string } | null;
+  /** The checkout picked for new comments in a Space's device tab. */
+  pickedScope: { scopeKind: ArtifactScopeKind; scopeId: string } | null;
   /** Devices that "Open a link" is being typed for. */
   linkIds: string[] | null;
 }
@@ -45,6 +47,7 @@ export const useDeviceUiStore = create<DeviceUiState>()(() => ({
   linkIds: null,
   resumeId: null,
   askedScope: null,
+  pickedScope: null,
 }));
 
 export const selectDevice = (currentId: string) => useDeviceUiStore.setState({ currentId });

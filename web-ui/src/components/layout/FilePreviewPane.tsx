@@ -16,6 +16,7 @@ import {
 } from "@/components/artifacts/ArtifactStatePanels";
 import { segmentMarkdownWithLines } from "@/preview/mdSegments";
 import { CommentsSplit, CommentsToggleSlot } from "@/components/comments/text/CommentSlots";
+import { MissingThreadDock } from "@/components/comments/text/MissingThreadDock";
 import { TextCommentsProvider } from "@/components/comments/text/TextCommentsProvider";
 import { ReportFrame } from "@/components/browser/ReportFrame";
 import { useReportTarget } from "@/components/browser/useReportTarget";
@@ -1031,6 +1032,12 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
     />
   );
 
+  // A comment's thread opens here too when there is no content to put it on.
+  const threadDock =
+    !controlled && typeof api.listCommentThreads === "function" ? (
+      <MissingThreadDock api={api} scopeKind={fileScope} scopeId={worktreeId} path={path} viewScope={viewScope} />
+    ) : null;
+
   if (artifactSourced && artifactPanel) {
     const closeTab = () => {
       const st = useWorkspaceStore.getState();
@@ -1053,6 +1060,7 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
           </Banner>
         ) : null}
         <ArtifactStatePanel state={artifactPanel} onCopyPath={copyPath} onCloseTab={closeTab} onRemove={artifactRow ? removeRow : undefined} onRetry={() => void fetchArtifactScope(api, fileScope, worktreeId)} />
+        {threadDock}
       </div>
     );
   }
@@ -1062,6 +1070,7 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
       <div className="pane pane-stack">
         {strip}
         <div className="empty-state">File too large to preview</div>
+        {threadDock}
       </div>
     );
   }
@@ -1071,6 +1080,7 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
       <div className="pane pane-stack">
         {strip}
         <div className="empty-state">{error}</div>
+        {threadDock}
       </div>
     );
   }
@@ -1221,6 +1231,7 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
       diffScope={viewScope}
       // The worktree's `baseSha` is not the old side of a default-branch diff, so none is recorded there.
       baseSha={viewScope === "branch" && compareBase === "default" ? undefined : baseSha}
+      contentReady={fileBody != null || diffBody != null}
       fileText={fileBody}
       onCommentStart={onCommentStart}
     >
@@ -1245,7 +1256,7 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
         </Banner>
       ) : null}
       {showTruncatedBanner && truncatedTotal != null ? <TruncatedBanner total={truncatedTotal} onCopyPath={copyPath} /> : null}
-      <CommentsSplit noList={frameCommenting}>
+      <CommentsSplit>
         <div className="preview-body-container">
           <div
             ref={setBodyRef}

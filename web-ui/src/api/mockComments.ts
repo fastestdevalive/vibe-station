@@ -296,6 +296,7 @@ export function createMockCommentThreads(
         resolvedCount: s.threads.filter((t) => t.resolvedAt).length,
         attachedTo: attachedIn(s) ?? null,
         terminalDeliveries: [...deliveries.values()].filter((d) => d.scopeId === scopeId && live(d)),
+        attachByThreadIds: true,
       });
     },
 
@@ -416,6 +417,37 @@ export function createMockCommentThreads(
       }
       if (hit.length) changed(s, hit);
       return { attachedTo: hit.length ? sessionId : null, threadIds: hit.map((t) => t.id) };
+    },
+
+    async attachSomeCommentThreads(
+      scopeId: string,
+      scopeKind: ArtifactScopeKind,
+      sessionId: string | null,
+      threadIds: string[],
+    ): Promise<AttachCommentThreadsResponse> {
+      const s = scopeOf(scopeKind, scopeId);
+      if (!threadIds.length) throw fail(400, "invalid_target", "No comments given");
+      if (sessionId !== null) {
+        const session = sessionsFor(scopeId).find((x) => x.id === sessionId);
+        if (session?.type !== "agent" || session.channel === "tmux") {
+          throw fail(409, "cannot_attach", "Comments cannot be attached to this session");
+        }
+      }
+      const listed = threadIds.map((id) => s.threads.find((t) => t.id === id));
+      const hits = listed.filter((t) => t && draftOf(t)) as CommentThread[];
+      if (hits.length !== threadIds.length) {
+        throw fail(409, "comments_changed", "Some comments changed", { remaining: hits.length });
+      }
+      const moved = sessionId
+        ? s.threads.filter((t) => !hits.includes(t) && draftOf(t)?.attachedTo && draftOf(t)!.attachedTo !== sessionId)
+        : [];
+      for (const t of [...hits, ...moved]) {
+        const m = draftOf(t)!;
+        if (sessionId) m.attachedTo = sessionId;
+        else delete m.attachedTo;
+      }
+      changed(s, [...hits, ...moved]);
+      return { attachedTo: attachedIn(s) ?? null, threadIds };
     },
 
     async renderCommentThreads(

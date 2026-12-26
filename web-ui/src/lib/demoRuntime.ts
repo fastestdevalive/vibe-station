@@ -12,6 +12,7 @@ import { useDetailsStore } from "@/components/details/detailsStore";
 import { useVcsCacheStore, resetVcsCache } from "@/components/vcs/vcsCacheStore";
 import { resetVcsRevalidation } from "@/components/vcs/useVcsCommits";
 import { useCommentStore } from "@/components/comments/data/useCommentStore";
+import { useCommentsListStore } from "@/components/comments/data/useCommentsListStore";
 import { useUnfinishedStore } from "@/components/comments/data/unfinished";
 import { useWorkspaceStore, __resetForDemo as resetWorkspaceModule } from "@/hooks/useStore";
 import { useServerStore } from "@/hooks/useServerStore";
@@ -63,6 +64,7 @@ export const APP_STORES = [
   useScheduleDevOverride,
   useArtifactsStore,
   useCommentStore,
+  useCommentsListStore,
   useUnfinishedStore,
   useUpdateStore,
   useDetailsStore,

@@ -2,17 +2,17 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { createPortal } from "react-dom";
 import type { ApiInstance } from "@/api";
 import type { ArtifactScopeKind, CommentPathKind, CommentTarget, ReviewSurface } from "@/api/types";
-import { SessionHarnessIcon } from "@/components/agent/SessionHarnessIcon";
 import { isHtmlPath } from "@/components/preview/htmlDocument";
-import { useServerStore } from "@/hooks/useServerStore";
-import { useWorkspaceStore } from "@/hooks/useStore";
 import { registerEscapeLayer } from "@/lib/escapeLayers";
-import { sessionLabel } from "@/lib/sessionLabel";
 import { randomId } from "@/lib/uuid";
 import { describeCodeRow, describeDiffRow, describeSelection, type DescribeContext, type SelectionResult } from "./anchorGeometry";
+import { useCommentsListStore, useScopeList } from "../data/useCommentsListStore";
+import { useWritingMark } from "../list/useListToggle";
+import { showToast } from "@/lib/toast";
 import { useCommentFocus } from "../data/commentFocus";
 import { jumpToComment } from "../data/commentJump";
 import { cssEscape } from "./textJump";
+import { inMatchingView } from "./matchingView";
 import { isTextThread, useCommentScope, useScopeThreads } from "../data/commentSelectors";
 import { TextCommentsContext, type TextCommentsValue, type DiffCorpus, type OpenOpts } from "./TextCommentsContext";
 import { linkRules } from "./commentLinkRules";
@@ -20,7 +20,8 @@ import { PinMeasurer } from "./pinMeasurer";
 import { rowComments, targetFromAnchor, type RowComment } from "./rowComment";
 import { buildSurfaceComments, DRAFT_ID } from "./rowIndex";
 import { SelectionPopover } from "./SelectionPopover";
-import { CommentBox, describeTarget, nextInMark, type AgentOf } from "../surface";
+import { CommentBox, describeTarget, nextInMark } from "../surface";
+import { useAgentOf } from "./useAgentOf";
 import { commentErrorText, createComment, threadActions } from "../data/threadActions";
 import type { CommentAnchor } from "./types";
 import { leftOpen, useUnfinishedStore, type Unfinished } from "../data/unfinished";
@@ -29,6 +30,9 @@ import { useCommentScopeLoad } from "../data/useCommentsSync";
 import { useCommentShortcut } from "./useCommentShortcut";
 import { useCommentStore } from "../data/useCommentStore";
 import { useGutterRoving } from "./useGutterRoving";
+
+/** How long a card is waited for before the box opens instead. */
+const CARD_WAIT_MS = 600;
 
 interface Props {
   api: ApiInstance;
@@ -43,6 +47,8 @@ interface Props {
   disabledReason: string | null;
   diffScope: "local" | "branch" | "none" | "commit";
   baseSha?: string;
+  /** The file or diff body is on screen (cached content counts). */
+  contentReady: boolean;
   /** Current text of the file (code surface and the diff's new side). */
   fileText: string | null;
   /** A comment box opened here: the tab keeps itself, so another file can't replace it. */
@@ -78,6 +84,7 @@ export function TextCommentsProvider({
   disabledReason,
   diffScope,
   baseSha,
+  contentReady,
   fileText,
   onCommentStart,
   children,
@@ -92,7 +99,6 @@ export function TextCommentsProvider({
   // Text only, like `threads`: another surface's box can't be continued here.
   const unfinished = useMemo(() => unfinishedAll.filter((u) => u.scopeId === scopeId && u.target.kind === "text"), [unfinishedAll, scopeId]);
   const online = useApiOnline(api);
-  const sessions = useServerStore((s) => s.sessions);
 
   const [box, setBox] = useState<Box | null>(null);
   const boxRef = useRef(box);
@@ -102,9 +108,8 @@ export function TextCommentsProvider({
   commentStart.current = onCommentStart;
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [commenting, setCommenting] = useState(false);
-  const [listOpen, setListOpen] = useState(false);
-  const [showResolved, setShowResolved] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { showResolved } = useScopeList(scopeId);
+  useWritingMark(scopeId, box?.kind === "new" ? box.id : null);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [frameEl, setFrameEl] = useState<HTMLElement | null>(null);
@@ -224,17 +229,51 @@ export function TextCommentsProvider({
     [scopeId, path, rootEl],
   );
 
-  // Asked for from outside (a composer row, a chat card).
+  // Asked for from outside (the comment list, a composer row, a chat card). Only the view the comment was written
+  // in takes it: it shows the card, or else the box (rendered markdown, a line that is gone). The request is
+  // cleared once one of them is on screen.
   const wanted = useCommentFocus((s) => s.threadId);
   useEffect(() => {
-    if (!wanted || scope?.status !== "ready") return;
+    if (!wanted || scope?.status !== "ready" || !contentReady || !rootEl || !path) return;
     const t = scope.threads.find((x) => x.id === wanted);
-    // Text of a rendered report is selected by its frame (`FrameComments`).
-    if (!t || t.target.kind !== "text" || t.target.surface === "html" || t.key !== path) return;
+    if (!t || !inMatchingView(t, path, diffScope)) return;
     setSelectedId(wanted);
-    if (t.resolvedAt) setShowResolved(true);
-    useCommentFocus.getState().focus(null);
-  }, [wanted, scope, path]);
+    if (t.resolvedAt) useCommentsListStore.getState().patch(t.scopeId, { showResolved: true });
+    const id = cssEscape(wanted);
+    let done = false;
+    const finish = (show: () => void) => {
+      if (done) return;
+      done = true;
+      stop();
+      show();
+      useCommentFocus.getState().focus(null);
+    };
+    const look = () => {
+      const card = rootEl.querySelector<HTMLElement>(`[data-comment-card="${id}"]`);
+      if (!card) return;
+      finish(() => {
+        openBox(null);
+        card.scrollIntoView?.({ block: "nearest" });
+        // Its edit field may already have the focus.
+        if (!card.contains(document.activeElement)) card.querySelector<HTMLElement>("[tabindex]")?.focus({ preventScroll: true });
+      });
+    };
+    const observer = new MutationObserver(look);
+    const timer = window.setTimeout(() => {
+      const pin = rootEl.querySelector<HTMLElement>(`.workspace-markdown-preview [data-comment-pin="${id}"]`);
+      finish(() => openBox({ kind: "thread", id: wanted, anchorEl: pin }));
+    }, CARD_WAIT_MS);
+    const stop = () => {
+      observer.disconnect();
+      window.clearTimeout(timer);
+    };
+    observer.observe(rootEl, { childList: true, subtree: true });
+    look();
+    return () => {
+      done = true;
+      stop();
+    };
+  }, [wanted, scope, path, diffScope, contentReady, rootEl, openBox]);
 
   // A new-comment box belongs to one file; its text stays as "Not finished".
   useEffect(() => {
@@ -405,40 +444,23 @@ export function TextCommentsProvider({
   );
 
   // ── Cards and list ──
-  const actions = useMemo(() => threadActions(api, setError), [api]);
-  const agentOf = useCallback<AgentOf>(
-    (id) => {
-      const s = sessions.find((x) => x.id === id);
-      return s ? { name: sessionLabel(s), icon: <SessionHarnessIcon session={s} size={12} /> } : undefined;
-    },
-    [sessions],
-  );
+  const actions = useMemo(() => threadActions(api, (m) => showToast(m)), [api]);
+  const agentOf = useAgentOf();
   const pictureUrl = useCallback((id: string) => api.commentPictureUrl(scopeId ?? "", scopeKind, id), [api, scopeId, scopeKind]);
 
   const keep = useUnfinishedStore((s) => s.keep);
   const discard = useUnfinishedStore((s) => s.remove);
-  // Handed over through a store: the comment's file may open in another preview, with its own provider.
-  const resume = useCallback(
-    (id: string) => {
-      const u = useUnfinishedStore.getState().items.find((x: Unfinished) => x.id === id);
-      if (!u) return;
-      useCommentFocus.getState().resumeUnfinished(id);
-      if (u.key !== path && u.target.kind === "text") {
-        useWorkspaceStore.getState().setActiveFilePathAtLine(u.scopeId, u.key, u.target.lines?.start ?? 1);
-      }
-    },
-    [path],
-  );
   const toResume = useCommentFocus((s) => s.unfinishedId);
   useEffect(() => {
     // Read again: another preview of the same file may have taken it in this commit.
     if (!toResume || useCommentFocus.getState().unfinishedId !== toResume) return;
     const u = useUnfinishedStore.getState().items.find((x: Unfinished) => x.id === toResume);
-    if (!u || u.scopeId !== scopeId || u.key !== path) return;
+    // Only the view it was written in, like a thread; rendered report text is its frame's.
+    if (!u || u.scopeId !== scopeId || u.key !== path || !inMatchingView(u, path, diffScope)) return;
     useCommentFocus.getState().resumeUnfinished(null);
     commentStart.current?.();
     openBox({ kind: "new", id: u.id, path: u.key, target: u.target, text: u.text, anchorEl: null, returnFocus: null });
-  }, [toResume, scopeId, path, openBox]);
+  }, [toResume, scopeId, path, diffScope, openBox]);
 
   const add = useCallback(
     (text: string) => {
@@ -488,20 +510,12 @@ export function TextCommentsProvider({
         select,
         commenting,
         setCommenting,
-        listOpen,
-        setListOpen,
-        showResolved,
-        setShowResolved,
         unfinished,
-        resume,
-        discard,
         setFrameEl,
-        error,
-        setError,
         api,
       }
         : null,
-    [enabled, scoped, scopeKind, scopeId, path, pathKind, dScope, rootEl, views, openNew, describe, describeRowEl, describeContext, setDiffCorpus, pinLabel, pinMeasurer, draft, pinnedSpan, selectedId, openPin, threads, actions, agentOf, pictureUrl, select, commenting, listOpen, showResolved, unfinished, resume, discard, error, api],
+    [enabled, scoped, scopeKind, scopeId, path, pathKind, dScope, rootEl, views, openNew, describe, describeRowEl, describeContext, setDiffCorpus, pinLabel, pinMeasurer, draft, pinnedSpan, selectedId, openPin, threads, actions, agentOf, pictureUrl, select, commenting, unfinished, api],
   );
   valueRef.current = value;
 

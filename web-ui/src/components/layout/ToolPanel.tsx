@@ -22,6 +22,11 @@ import { ToolActionsHost } from "@/components/layout/TopActionsSlot";
 import { handleToolsEsc } from "@/lib/toolsEsc";
 import { FileDetailsHost } from "@/components/details/FileDetailsHost";
 import { useIsMobile } from "@/hooks/useIsMobile";
+import { CommentsPanel, useCommentsBarHeight } from "@/components/comments/list/CommentsPanel";
+import { useScopeList } from "@/components/comments/data/useCommentsListStore";
+
+/** The width a side-by-side pane takes when only the comment list has something to show. */
+const COMMENTS_FIT_W = 320;
 
 interface ToolPanelProps {
   api: ApiInstance;
@@ -147,7 +152,23 @@ export function ToolPanel({
   useLayoutEffect(() => {
     setRailW(railRef.current?.offsetWidth ?? 0);
   }, [inPaneRail, isMobile]);
-  const fitPx = compactAxis != null && listExtent != null ? listExtent + (compactAxis === "w" ? railW : 0) : null;
+  // The comment list hangs from the bottom of the pane. An offscreen sticky pane doesn't mount its own.
+  const commentsScope = vibeOnly || toolsBase?.kind === "vibe" ? null : worktreeId;
+  const showComments = hostsGlobal || hidePanelControls || worktreeId == null;
+  const commentsBarH = useCommentsBarHeight(showComments ? commentsScope : null, isMobile);
+  const commentsOpen = useScopeList(commentsScope).open;
+  // The list never changes `compactAxis`, only the size reported: side by side the pane keeps its width, stacked
+  // an open list gives the pane back to the user's split.
+  const fitPx =
+    compactAxis == null || listExtent == null
+      ? null
+      : compactAxis === "w"
+        ? (commentsOpen && listExtent === 0 ? COMMENTS_FIT_W : listExtent) + railW
+        : commentsOpen
+          ? null
+          : listExtent === 0
+            ? 0
+            : listExtent + commentsBarH;
   useLayoutEffect(() => {
     if (fitPx == null) return;
     reportFit(fitPx);
@@ -356,6 +377,8 @@ export function ToolPanel({
             </>
           )}
         </div>
+
+        {showComments && commentsScope ? <CommentsPanel api={api} scopeId={commentsScope} scopeKind={scope === "project" ? "project" : "worktree"} /> : null}
 
         {/* One Details popup for the whole tools pane: a sibling of the content, so the agent panel never moves. */}
         <FileDetailsHost api={api} />

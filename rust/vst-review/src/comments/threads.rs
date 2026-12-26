@@ -400,6 +400,41 @@ impl ReviewHandle {
         })
     }
 
+    /// Attach (or, with `None`, detach) only the listed drafts.
+    pub async fn attach_some_comment_threads(
+        &self,
+        scope: &ScopeKey,
+        session_id: Option<String>,
+        thread_ids: Vec<String>,
+    ) -> Result<AttachCommentThreadsResponse, CommentError> {
+        self.require_comment_scope(scope).await?;
+        if thread_ids.is_empty() {
+            return Err(CommentError::InvalidTarget);
+        }
+        if let Some(id) = &session_id {
+            if !self.scope_agents(scope).await.receivable().contains(id) {
+                return Err(CommentError::CannotAttach);
+            }
+        }
+        let changed = self
+            .0
+            .store
+            .attach_some_comment_drafts(scope, session_id, thread_ids.clone())
+            .await
+            .map_err(internal)??;
+        self.push_threads(&changed);
+        let meta = self
+            .0
+            .store
+            .comment_scope_meta(scope)
+            .await
+            .map_err(internal)?;
+        Ok(AttachCommentThreadsResponse {
+            attached_to: meta.attached_to,
+            thread_ids,
+        })
+    }
+
     /// A scope's threads with what the list shows beside them.
     pub async fn list_comment_threads(
         &self,
@@ -426,6 +461,7 @@ impl ReviewHandle {
             resolved_count: meta.resolved_count,
             attached_to: meta.attached_to,
             terminal_deliveries: self.thread_terminal_deliveries(scope).await?,
+            attach_by_thread_ids: true,
         })
     }
 

@@ -15,9 +15,10 @@ use serde_json::json;
 use vst_review::{AgentCaller, TerminalError};
 use vst_types::artifacts::ScopeKey;
 use vst_types::rest::comment_threads::{
-    AttachCommentThreadsBody, CommentReplyBody, CommentThreadListQuery, CommentThreadResponse,
-    CreateCommentThreadBody, DeleteCommentDraftResponse, PutCommentDraftBody,
-    RenderCommentThreadsBody, ResolveCommentThreadBody, RestoreCommentsResponse,
+    AttachCommentThreadsBody, AttachSomeCommentThreadsBody, CommentReplyBody,
+    CommentThreadListQuery, CommentThreadResponse, CreateCommentThreadBody,
+    DeleteCommentDraftResponse, PutCommentDraftBody, RenderCommentThreadsBody,
+    ResolveCommentThreadBody, RestoreCommentsResponse,
 };
 use vst_types::rest::terminal_deliveries::{
     CreateTerminalDeliveryBody, CreateTerminalDeliveryResponse, TerminalReadinessResponse,
@@ -56,6 +57,14 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/projects/:id/comment-threads/attach", post(attach_project))
         .route(
+            "/worktrees/:id/comment-threads/attach-some",
+            post(attach_some_worktree),
+        )
+        .route(
+            "/projects/:id/comment-threads/attach-some",
+            post(attach_some_project),
+        )
+        .route(
             "/worktrees/:id/comment-threads/render",
             post(render_worktree),
         )
@@ -81,6 +90,10 @@ pub fn routes() -> Router<AppState> {
             get(vibe_unsupported).post(vibe_unsupported),
         )
         .route("/vibes/:id/comment-threads/attach", post(vibe_unsupported))
+        .route(
+            "/vibes/:id/comment-threads/attach-some",
+            post(vibe_unsupported),
+        )
         .route("/vibes/:id/comment-threads/render", post(vibe_unsupported))
         .route("/vibes/:id/comment-pictures", post(vibe_unsupported))
         .route(
@@ -236,6 +249,21 @@ async fn attach(state: &AppState, scope: ScopeKey, body: AttachCommentThreadsBod
     }
 }
 
+async fn attach_some(
+    state: &AppState,
+    scope: ScopeKey,
+    body: AttachSomeCommentThreadsBody,
+) -> Response {
+    match state
+        .review
+        .attach_some_comment_threads(&scope, body.session_id, body.thread_ids)
+        .await
+    {
+        Ok(r) => Json(r).into_response(),
+        Err(e) => comment_error(e),
+    }
+}
+
 async fn render(state: &AppState, scope: ScopeKey, body: RenderCommentThreadsBody) -> Response {
     match state.review.render_comment_threads(&scope, body).await {
         Ok(r) => Json(r).into_response(),
@@ -313,6 +341,20 @@ async fn attach_project(
     Json(b): Json<AttachCommentThreadsBody>,
 ) -> Response {
     attach(&s, ScopeKey::project(id), b).await
+}
+async fn attach_some_worktree(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Json(b): Json<AttachSomeCommentThreadsBody>,
+) -> Response {
+    attach_some(&s, ScopeKey::worktree(id), b).await
+}
+async fn attach_some_project(
+    State(s): State<AppState>,
+    Path(id): Path<String>,
+    Json(b): Json<AttachSomeCommentThreadsBody>,
+) -> Response {
+    attach_some(&s, ScopeKey::project(id), b).await
 }
 async fn render_worktree(
     State(s): State<AppState>,

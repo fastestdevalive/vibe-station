@@ -9,9 +9,11 @@ import { FilePreviewPane } from "@/components/layout/FilePreviewPane";
 import { useServerStore } from "@/hooks/useServerStore";
 import { useWorkspaceStore } from "@/hooks/useStore";
 import { jumpToComment } from "./data/commentJump";
-import { useUnfinishedStore } from "./data/unfinished";
+import { leftOpen, useUnfinishedStore } from "./data/unfinished";
 import { useCommentStore } from "./data/useCommentStore";
 import { useCommentsSync } from "./data/useCommentsSync";
+import { useCommentsListStore } from "./data/useCommentsListStore";
+import { CommentsPanel } from "./list/CommentsPanel";
 
 type Api = ReturnType<typeof createMockApi>;
 
@@ -19,6 +21,7 @@ beforeEach(() => {
   localStorage.clear();
   useCommentStore.getState().reset();
   useUnfinishedStore.setState({ items: [] });
+  useCommentsListStore.setState({ byScope: {} });
   useWorkspaceStore.setState({
     activeWorktreeId: "wt-1",
     activeSessionId: "sess-main",
@@ -39,6 +42,7 @@ function Screen({ api, onSend }: { api: Api; onSend: Parameters<typeof Composer>
     <>
       <FilePreviewPane api={api} worktreeId="wt-1" />
       <Composer api={api} sessionId="sess-main" onSend={onSend} />
+      <CommentsPanel api={api} scopeId="wt-1" scopeKind="worktree" />
     </>
   );
 }
@@ -98,14 +102,14 @@ describe("comment journeys", () => {
 
     // The list keeps the row.
     fireEvent.click(screen.getByRole("button", { name: /Show the comment list/ }));
-    expect(within(screen.getByRole("complementary", { name: "Comments" })).getByText("use a constant")).toBeInTheDocument();
+    expect(within(screen.getByRole("region", { name: "Comments" })).getByText("use a constant")).toBeInTheDocument();
 
     const user = events.find((e) => e.kind === "user")!;
     const { container } = render(<TextMessage role="user" text="" api={api} sessionId="sess-main" turnId={user.turnId} comments={user.comments} />);
     expect(container.querySelector(".cm-sent")).toHaveTextContent("use a constant");
   });
 
-  it("the list shows this file's comments, Send counts every file's, and the other tab is one press away", async () => {
+  it("the tab counts this file's comments, the list holds every file's and a row opens its file", async () => {
     const { api } = await commentOnDiff("idle");
     await act(async () => {
       const t = await api.createCommentThread("wt-1", "worktree", {
@@ -116,13 +120,12 @@ describe("comment journeys", () => {
       useCommentStore.getState().upsertThread(t);
     });
     fireEvent.click(screen.getByRole("button", { name: "Show the comment list, 1 open" }));
-    const list = screen.getByRole("complementary", { name: "Comments" });
+    const list = screen.getByRole("region", { name: "Comments" });
     expect(within(list).getByText("use a constant")).toBeInTheDocument();
-    expect(within(list).queryByText("about the readme")).toBeNull();
-    expect(list).toHaveTextContent("1 here, 1 in other tabs");
-    expect(within(list).getByRole("button", { name: /^Send 2 to/ })).toBeInTheDocument();
+    expect(within(list).getByText("about the readme")).toBeInTheDocument();
+    expect(await within(list).findByRole("button", { name: /^Send 2 to/ })).toBeInTheDocument();
 
-    fireEvent.click(within(list).getByRole("button", { name: "1 in other tabs" }));
+    fireEvent.click(within(list).getByText("about the readme"));
     expect(useWorkspaceStore.getState().activeFilePath).toBe("README.md");
   });
 
@@ -131,8 +134,8 @@ describe("comment journeys", () => {
     await act(pressSend);
     await waitFor(() => expect(draftsOf()[0]!.state).toBe("sending"));
     fireEvent.click(screen.getByRole("button", { name: /Show the comment list/ }));
-    const list = screen.getByRole("complementary", { name: "Comments" });
-    expect(list.querySelector(".cm-card--sending")).not.toBeNull();
+    const list = screen.getByRole("region", { name: "Comments" });
+    expect(list.querySelector(".cmp-row--sending")).not.toBeNull();
 
     await act(() => api.cancelQueuedTurn("sess-main", sent[0]!));
     await waitFor(() => expect(draftsOf()[0]).toMatchObject({ state: "draft", attachedTo: "sess-main" }));
@@ -229,10 +232,11 @@ describe("comment journeys", () => {
     vi.resetModules();
     const reloaded = (await import("./data/unfinished")).useUnfinishedStore.getState().items;
     useUnfinishedStore.setState({ items: reloaded });
+    leftOpen.clear();
 
     render(<Screen api={api} onSend={async () => {}} />);
     fireEvent.click(await screen.findByRole("button", { name: /Show the comment list/ }));
-    fireEvent.click(await screen.findByRole("button", { name: "Unfinished comment. Continue writing." }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Unfinished comment on .*Continue writing\.$/ }));
     const reopened = await screen.findByRole("dialog", { name: "New comment" });
     expect(within(reopened).getByRole("textbox")).toHaveValue("half typed");
   });

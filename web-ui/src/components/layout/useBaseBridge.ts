@@ -12,7 +12,9 @@ import { baseOfSession, pathForBase } from "@/lib/baseRoutes";
 import { compareTabOrder, resolveSupersededChain } from "@/lib/sessionVisibility";
 import { sessionDir } from "@/lib/sessionDir";
 import { showToast } from "@/lib/toast";
-import { toolsContextFor } from "@/lib/toolsContext";
+import { checkoutOfTab, toolsContextFor } from "@/lib/toolsContext";
+import { useCommentsListStore } from "@/components/comments/data/useCommentsListStore";
+import { useSpaceContext } from "@/components/layout/useSpaceContext";
 import { useServerStore } from "@/hooks/useServerStore";
 import { useWorkspaceStore } from "@/hooks/useStore";
 import {
@@ -55,6 +57,7 @@ export function useBaseBridge(
   const win = useBaseWindow(base);
   const sessions = useServerStore((s) => s.sessions);
   const focused = base && view ? activeTabOf(view, win, focusedGroupId(view, win)) : null;
+  const spaceContext = useSpaceContext(base, sessions);
 
   const [peek, setPeek] = useState<BaseBridge["peek"]>(null);
   const [tick, setTick] = useState(0);
@@ -166,7 +169,9 @@ export function useBaseBridge(
     selfWrite.current = true;
     try {
       // The checkout the rest of the app (sidebar highlight, tools pane, status bar) follows.
-      const checkout = toolsContextFor(base, focused, server.sessions);
+      const checkout = toolsContextFor(base, focused, server.sessions, spaceContext);
+      const own = base.kind === "space" ? checkoutOfTab(focused, server.sessions) : null;
+      if (own) useCommentsListStore.getState().setSpaceCheckout(base.id, own);
       const worktreeId = checkout?.kind === "worktree" ? checkout.id : null;
       const projectId = checkout?.kind === "project" ? checkout.id : null;
       if (worktreeId) {
@@ -213,7 +218,7 @@ export function useBaseBridge(
     }
     // `focused` is rebuilt on each view change; its id stands for it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabled, base, key, view, focusedId, terminalTabId, peek, tick, navigate]);
+  }, [enabled, base, key, view, focusedId, terminalTabId, peek, tick, navigate, spaceContext]);
 
   // 4. A selection made outside the tabs.
   useEffect(() => {

@@ -196,6 +196,43 @@ async fn concurrent_creates_end_on_one_session() {
 }
 
 #[tokio::test]
+async fn attach_some_moves_only_the_listed_drafts() {
+    let (_env, review, wt) = setup().await;
+    for id in ["a", "b", "c"] {
+        create(&review, &wt, id).await;
+    }
+    let attached = |id: &'static str| {
+        let review = &review;
+        async move { message(review, id).await.attached_to }
+    };
+    let ids = |ids: &[&str]| ids.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+
+    review
+        .attach_some_comment_threads(&wt, None, ids(&["a"]))
+        .await
+        .unwrap();
+    assert_eq!(attached("a").await, None);
+    assert_eq!(attached("b").await.as_deref(), Some("main"));
+
+    // Attaching to another agent moves what is attached; "a" stays out.
+    let r = review
+        .attach_some_comment_threads(&wt, Some("other".into()), ids(&["b"]))
+        .await
+        .unwrap();
+    assert_eq!(r.attached_to.as_deref(), Some("other"));
+    assert_eq!(attached("a").await, None);
+    assert_eq!(attached("c").await.as_deref(), Some("other"));
+
+    let stale = review
+        .attach_some_comment_threads(&wt, Some("main".into()), ids(&["a", "gone"]))
+        .await
+        .unwrap_err();
+    assert_eq!(stale.code(), "comments_changed");
+    assert_eq!(attached("a").await, None);
+    assert_eq!(attached("b").await.as_deref(), Some("other"));
+}
+
+#[tokio::test]
 async fn a_send_renders_enforces_limits_and_announces_whole_threads() {
     let (mut env, review, wt) = setup().await;
     create(&review, &wt, "a").await;

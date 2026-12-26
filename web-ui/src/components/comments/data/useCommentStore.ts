@@ -16,12 +16,22 @@ export interface CommentScopeState {
   stale: boolean;
   /** A GET is in flight: events landing now may predate its response. */
   fetching: boolean;
+  /** The daemon can attach a subset by thread id (from the list response; false until then). */
+  attachByIds: boolean;
+  /** Like `attachByIds`, but kept while disconnected: the ticks stay on screen, disabled. */
+  hadAttachByIds: boolean;
+  /** `attach-some` was refused on this connection, whatever the list response says. */
+  subsetRefused: boolean;
 }
 
 interface CommentStoreState {
   byScope: Record<string, CommentScopeState>;
+  /** Bumped whenever the connection drops: an older response never restores `attachByIds`. */
+  connEpoch: number;
+  markOffline: () => void;
+  markSubsetUnsupported: (scopeId: string) => void;
   setLoading: (scopeId: string, kind: ArtifactScopeKind) => void;
-  replace: (scopeId: string, kind: ArtifactScopeKind, res: CommentThreadListResponse) => void;
+  replace: (scopeId: string, kind: ArtifactScopeKind, res: CommentThreadListResponse, epoch?: number) => void;
   setError: (scopeId: string, kind: ArtifactScopeKind, message: string) => void;
   /** `comment-threads:changed`, the only thing (with a refetch) that removes a thread. */
   applyChanged: (ev: { scopeId: string; upserted: CommentThread[]; deleted: string[] }) => void;
@@ -45,6 +55,9 @@ const empty = (kind: ArtifactScopeKind): CommentScopeState => ({
   deliveries: {},
   stale: false,
   fetching: false,
+  attachByIds: false,
+  hadAttachByIds: false,
+  subsetRefused: false,
 });
 
 const MAX_FINISHED_DELIVERIES = 5;
@@ -84,6 +97,17 @@ export const useCommentStore = create<CommentStoreState>((set) => {
 
   return {
     byScope: {},
+    connEpoch: 0,
+
+    markOffline: () =>
+      set((s) => ({
+        connEpoch: s.connEpoch + 1,
+        byScope: Object.fromEntries(
+          Object.entries(s.byScope).map(([id, st]) => [id, { ...st, attachByIds: false, subsetRefused: false }]),
+        ),
+      })),
+
+    markSubsetUnsupported: (scopeId) => patch(scopeId, (cur) => ({ ...cur, attachByIds: false, hadAttachByIds: false, subsetRefused: true })),
 
     setLoading: (scopeId, kind) =>
       set((s) => {
@@ -93,7 +117,7 @@ export const useCommentStore = create<CommentStoreState>((set) => {
         return { byScope: { ...s.byScope, [scopeId]: { ...cur, status, error: undefined, stale: false, fetching: true } } };
       }),
 
-    replace: (scopeId, kind, res) =>
+    replace: (scopeId, kind, res, epoch) =>
       set((s) => {
         const cur = s.byScope[scopeId] ?? empty(kind);
         const deliveries: Record<string, TerminalDelivery> = {};
@@ -101,6 +125,8 @@ export const useCommentStore = create<CommentStoreState>((set) => {
         // Keep finished deliveries the server no longer lists (the outcome stays until dismissed).
         for (const d of Object.values(cur.deliveries)) if (!deliveries[d.id] && !live(d)) deliveries[d.id] = d;
         const threads = byNumber([...res.threads]);
+        const fresh = epoch === undefined || epoch === s.connEpoch;
+        const attachByIds = fresh ? res.attachByThreadIds === true && !cur.subsetRefused : cur.attachByIds;
         return {
           byScope: {
             ...s.byScope,
@@ -113,13 +139,24 @@ export const useCommentStore = create<CommentStoreState>((set) => {
               // An event that landed mid-fetch may postdate this response: keep the flag so one more refetch runs.
               stale: cur.fetching ? cur.stale : false,
               fetching: false,
+              attachByIds,
+              hadAttachByIds: fresh ? attachByIds : cur.hadAttachByIds,
+              subsetRefused: cur.subsetRefused,
             },
           },
         };
       }),
 
     setError: (scopeId, kind, message) =>
-      set((s) => ({ byScope: { ...s.byScope, [scopeId]: { ...empty(kind), status: "error", error: message } } })),
+      set((s) => {
+        const cur = s.byScope[scopeId];
+        // Rows already loaded stay; only the error is added.
+        const next: CommentScopeState =
+          cur?.status === "ready"
+            ? { ...cur, fetching: false, stale: false, error: message }
+            : { ...empty(kind), status: "error", error: message };
+        return { byScope: { ...s.byScope, [scopeId]: next } };
+      }),
 
     applyChanged: (ev) =>
       patch(ev.scopeId, (cur) => {

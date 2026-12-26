@@ -104,6 +104,8 @@ Where a new draft goes (`vst-review/src/comments/attach.rs`, server only):
 
 - A Done chat counts as live. A draft session is never picked, but `attach` accepts it.
 - Attach and detach move every draft of the scope at once, so a scope has at most one attached session.
+- `attach-some` moves only the listed drafts (`null` detaches just those). One agent per scope still holds: with a session, drafts attached elsewhere move too, in the same transaction. An id without a draft refuses the whole call.
+- The UI ticks through `attach-some` only and never falls back to `attach` when it fails: an older daemon would ignore the ids and move everything. A Terminal agent is never attached; its ticks live in the window.
 - Detach affects existing drafts only; the next new draft is picked again.
 - Restore picks with the last receiver as the maker.
 
@@ -159,6 +161,7 @@ Old data is the `comments` table and `scheduled_messages.commentsSnapshot`.
 | `web-ui/src/api/{types,commentsClient,mockComments}.ts` | Types, client, mock |
 | `web-ui/src/components/comments/data/` | Store (`useCommentStore`), sync, actions, selectors, surface registry |
 | `web-ui/src/components/comments/surface/` | Shared overlay kit; `fixture/` is a complete wiring |
+| `web-ui/src/components/comments/list/` | The one comment list of a worktree or project, in the tools pane (`CommentsPanel`, mounted by `layout/ToolPanel.tsx`): groups, rows, ticks, opening a row, the tab count button |
 | `web-ui/src/components/comments/text/` | File, diff and markdown surfaces |
 | `web-ui/src/components/devices/{commentSurface.ts,deviceComments.ts,useCellComments.tsx}` | Device surface ([map](DEVICES.md#where-the-code-is)) |
 | `web-ui/src/components/comments/chat/` | Composer rows, sent card, reply card in the transcript |
@@ -188,9 +191,11 @@ A browser, video or device surface adds one `CommentSurface` and no table, route
    |---|---|
    | `useSurfaceComments(api, scope, kind, key)` | `threads`, `nextNumber`, `actions`, `create`, `unfinished`, `wantedThread` |
    | `useSurfaceBox(surface, { onAbandon })` | The open box and the freeze: `box`, `startNew`, `resume`, `openThread`, `close` |
-   | `useCommentSend(api, scope)` | Props for `<CommentSendButton>`, usually the `CommentList` footer. Do not build your own Send. |
-   | `CommentToggle`, `CommentLayer`, `CommentBox`, `CommentList` | The parts. They take props and do not fetch. |
+   | `openCount`, `CommentToggle` | The tab bar's Comment switch and count. The count opens the tools pane's list (`list/useListToggle`). |
+   | `CommentLayer`, `CommentBox` | The parts. They take props and do not fetch. |
    | `CommentRows`, `SentCommentsCard`, `AgentRepliesCard`, `PinBadge` | Composer and chat parts |
+
+   A tab has no comment list and no Send button of its own: `list/CommentsPanel` lists every comment of the scope and sends. A row opens the thread through `open` above, so the surface must take `wantedThread` and show its box even when it cannot place it.
 
 4. Copy the layout from the header of `surface/index.ts` and the wiring from `surface/fixture/FixtureTab.tsx`.
 5. Check it in `web-ui/gallery.html?scene=comment-surface`.

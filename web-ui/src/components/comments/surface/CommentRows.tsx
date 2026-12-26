@@ -41,6 +41,9 @@ export interface CommentRowsProps {
   onOpen(threadId: string): void;
   onAttach(): void;
   onDetach(): void;
+  /** Open comments of the scope, sent or not: "Show all N" toggles the comment list. */
+  openCount: number;
+  onShowAll(): void;
   describe?: DescribeTarget;
   pictureUrl?: PictureUrl;
 }
@@ -48,6 +51,11 @@ export interface CommentRowsProps {
 /** The comments above a composer. Renders nothing when there is nothing to attach or detach. */
 export function CommentRows(p: CommentRowsProps) {
   const { attached, loose } = composerBatch(p.threads, p.sessionId);
+  const showAll = (
+    <button type="button" className="cm-btn cm-btn--link" title="Every comment here, sent or not" onClick={p.onShowAll}>
+      Show all {p.openCount}
+    </button>
+  );
   if (!attached.length) {
     return loose.length ? (
       <div className="cm-tray cm-tray--detached">
@@ -55,6 +63,7 @@ export function CommentRows(p: CommentRowsProps) {
           <MessageSquare size={13} aria-hidden="true" />
           {countWords(loose)} · Attach
         </button>
+        {showAll}
       </div>
     ) : null;
   }
@@ -63,11 +72,7 @@ export function CommentRows(p: CommentRowsProps) {
       <div className="cm-tray__hd">
         <MessageSquare size={12} aria-hidden="true" />
         <span className="cm-tray__count">{countWords(attached)} attached</span>
-        {loose.length ? (
-          <button type="button" className="cm-btn cm-btn--link" title="Attach the ones that are not attached" onClick={p.onAttach}>
-            {loose.length} more · Attach
-          </button>
-        ) : null}
+        {showAll}
         <button type="button" className="cm-btn cm-btn--link" onClick={p.onDetach}>
           Detach
         </button>

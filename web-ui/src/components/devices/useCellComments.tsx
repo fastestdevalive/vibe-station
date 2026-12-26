@@ -14,12 +14,12 @@ import {
   type NewComment,
   type SurfaceHit,
 } from "@/components/comments/surface";
-import { hasScreen } from "@/lib/devices/format";
 import { showToast } from "@/lib/toast";
 import { setFrozen, useDeviceUiStore } from "@/store/deviceUiStore";
 import { openDevice } from "./actions";
 import { useAgentOf } from "./agent";
 import { createDeviceSurface } from "./commentSurface";
+import { useWritingMark } from "@/components/comments/list/useListToggle";
 import { keptFrames, type CellComments, type DeviceComments } from "./deviceComments";
 import type { DeviceScreenHandle } from "./DeviceScreen";
 
@@ -92,18 +92,9 @@ export function useCellComments(
   const sc = useSurfaceComments(api, used, "device", device.id);
   const threads = sc.threads;
   const open = box?.kind === "thread" ? threads.find((t) => t.id === box.threadId) : undefined;
-  // The list marks these "not on this screen"; only the cell can tell.
-  const showing = hasScreen(device) || !!frame;
-  const missing = threads.filter((t) => !showing || !surface.rectOf(t)).map((t) => t.id).join("\n");
   useEffect(
-    () =>
-      comments.hold(device.id, {
-        threads,
-        actions: sc.actions,
-        unfinished: sc.unfinished,
-        missing: missing ? missing.split("\n") : [],
-      }),
-    [device.id, threads, sc.actions, sc.unfinished, missing],
+    () => comments.hold(device.id, { threads, unfinished: sc.unfinished }),
+    [device.id, threads, sc.unfinished],
   );
   useEffect(() => {
     if (!sc.error) return;
@@ -166,7 +157,9 @@ export function useCellComments(
     comments.resume(kept);
   }, [resumeId, sc.unfinished]);
 
-  // What the tab needs to know of the box, for the list and for "one box in the tab".
+  useWritingMark(scope?.scopeId, box?.kind === "new" ? box.threadId : null);
+
+  // What the tab needs to know of the box, for "one box in the tab".
   const openId = open?.id;
   const writing = box?.kind === "new";
   useEffect(() => {

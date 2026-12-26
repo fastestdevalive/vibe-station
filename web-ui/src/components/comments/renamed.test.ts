@@ -3,7 +3,7 @@ import { commentJumpLine } from "./text/textJump";
 import { countsByPath } from "./data/commentSelectors";
 import { rowComments } from "./text/rowComment";
 import { currentTarget } from "./surface/describe";
-import { groupThreads } from "./surface/grouping";
+import { buildGroups } from "./list/model";
 import { makeThread } from "./testThreads";
 
 describe("a commented file that was renamed", () => {
@@ -14,7 +14,7 @@ describe("a commented file that was renamed", () => {
     expect(rowComments([moved], "src/new.ts")).toHaveLength(1);
     expect(rowComments([moved], "src/old.ts")).toHaveLength(0);
     expect([...countsByPath([moved], []).keys()]).toEqual(["src/new.ts"]);
-    expect(groupThreads([moved])[0]!.label).toBe("src/new.ts");
+    expect(buildGroups([moved], [])[0]).toMatchObject({ name: "new.ts", folder: "src" });
     expect(currentTarget(moved)).toMatchObject({ path: "src/new.ts" });
   });
 });

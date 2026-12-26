@@ -2,6 +2,8 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useCommentFocus } from "@/components/comments/data/commentFocus";
 import { useCommentStore } from "@/components/comments/data/useCommentStore";
+import { useCommentsListStore } from "@/components/comments/data/useCommentsListStore";
+import { CommentsPanel } from "@/components/comments/list/CommentsPanel";
 import { createMockApi } from "@/api/mock";
 import { FrameComments } from "./FrameComments";
 import { createPagePort, type PagePort } from "./pagePort";
@@ -43,11 +45,15 @@ function click(x: number, y: number) {
 }
 
 describe("FrameComments", () => {
-  beforeEach(() => useCommentStore.getState().reset());
+  beforeEach(() => {
+    useCommentStore.getState().reset();
+    useCommentsListStore.setState({ byScope: {} });
+  });
 
   it("picking on the page saves a draft thread with a page target", async () => {
     const api = createMockApi();
     show(api, fakePage());
+    render(<CommentsPanel api={api} scopeId="wt-1" scopeKind="worktree" />);
     fireEvent.click(screen.getByRole("button", { name: "Comment" }));
     click(20, 20);
     fireEvent.change(await screen.findByRole("textbox", { name: /New comment on/ }), { target: { value: "Move it" } });
@@ -62,9 +68,9 @@ describe("FrameComments", () => {
     expect(thread?.target).toMatchObject({ kind: "page", key: KEY, element });
     expect(thread?.messages[0]?.state).toBe("draft");
 
-    // The list's footer is the kit's Send button.
+    // The count opens the comment list; its footer is the Send button.
     fireEvent.click(screen.getByRole("button", { name: /comment list|show comments/i }));
-    expect(await screen.findByRole("button", { name: /^Send 1/ })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Attach 1 to…" })).toBeInTheDocument();
   });
 
   it("drops the selection's Comment button once that selection is commented", async () => {

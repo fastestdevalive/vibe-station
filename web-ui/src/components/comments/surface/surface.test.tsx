@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { beforeEach, describe, expect, it } from "vitest";
 import { useUnfinishedStore } from "../data/unfinished";
 import { useCommentStore } from "../data/useCommentStore";
+import { useCommentsListStore } from "../data/useCommentsListStore";
 import { FixtureTab } from "./fixture/FixtureTab";
 import { createFixtureSurface } from "./fixture/fixtureSurface";
 import { createFixtureApi, seedFixture } from "./fixture/seed";
@@ -26,6 +27,7 @@ describe("comment overlay kit on the fixture surface", () => {
   beforeEach(() => {
     localStorage.clear();
     useCommentStore.getState().reset();
+    useCommentsListStore.setState({ byScope: {} });
     useUnfinishedStore.setState({ items: [] });
   });
 
@@ -36,7 +38,7 @@ describe("comment overlay kit on the fixture surface", () => {
     click(30, 120); // the "Time zone" field
     await addComment("Show the city list");
     await screen.findByRole("button", { name: "Comment 1, open: Show the city list" });
-    const list = screen.getByRole("complementary", { name: "Comments" });
+    const list = screen.getByRole("region", { name: "Comments" });
     expect(within(list).getByText("Field")).toBeInTheDocument();
     // Attached to the agent: the composer shows it.
     expect(screen.getByText("1 comment attached")).toBeInTheDocument();
@@ -114,7 +116,7 @@ describe("comment overlay kit on the fixture surface", () => {
     expect(screen.queryByText("changed")).not.toBeInTheDocument();
   });
 
-  it("keeps a comment whose target left the page in the list, without a pin", async () => {
+  it("keeps a comment whose target left the page: no pin, and its box says so", async () => {
     const api = createFixtureApi();
     const surface = createFixtureSurface();
     const turn = await seedFixture(api);
@@ -122,7 +124,9 @@ describe("comment overlay kit on the fixture surface", () => {
     await screen.findByRole("button", { name: /^Comment 3, open/ });
     act(() => surface.remove("save"));
     expect(screen.queryByRole("button", { name: /^Comment 3, open/ })).not.toBeInTheDocument();
-    expect(screen.getByText("Not on this page now.")).toBeInTheDocument();
+    const list = screen.getByRole("region", { name: "Comments" });
+    fireEvent.click(within(list).getByRole("button", { name: /^Comment 3, / }));
+    expect(await within(screen.getByRole("dialog", { name: "Comment 3" })).findByText(/Not on this page now\./)).toBeInTheDocument();
   });
 
   it("turn card: the agent's answer and resolve show, and a reply becomes a draft", async () => {
@@ -138,12 +142,13 @@ describe("comment overlay kit on the fixture surface", () => {
     await within(card).findByText("Your reply is not sent yet");
   });
 
-  it("typing a reply in the list keeps the focus there when the turn card opens its field", async () => {
+  it("typing a reply in the box keeps the focus there when the turn card opens its field", async () => {
     const api = createFixtureApi();
     const turn = await seedFixture(api);
     render(<FixtureTab api={api} turn={turn} initialListOpen />);
-    const card = await screen.findByRole("article", { name: "Comment 1, replied" });
-    fireEvent.click(card);
+    const list = screen.getByRole("region", { name: "Comments" });
+    fireEvent.click(await within(list).findByRole("button", { name: /^Comment 1, / }));
+    const card = within(await screen.findByRole("dialog", { name: "Comment 1" })).getByRole("article", { name: "Comment 1, replied" });
     const field = within(card).getByRole("textbox", { name: "Reply to comment 1" });
     field.focus();
     fireEvent.change(field, { target: { value: "I" } });
@@ -171,12 +176,12 @@ describe("comment overlay kit on the fixture surface", () => {
     await screen.findByRole("button", { name: "Comment 1, open: by keyboard" });
   });
 
-  it("the list's Send button sends the attached drafts; detached, it asks who to send to", async () => {
+  it("the list's Send button sends the attached drafts; detached, it asks who to attach to", async () => {
     render(<FixtureTab initialListOpen />);
     fireEvent.click(screen.getByRole("button", { name: "Comment" }));
     click(30, 120);
     await addComment("Show the city list");
-    const list = screen.getByRole("complementary", { name: "Comments" });
+    const list = screen.getByRole("region", { name: "Comments" });
     await within(list).findByRole("button", { name: /^Send 1 to (?!…)/ });
     fireEvent.click(within(list).getByRole("button", { name: "Choose where to send" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "Detach" }));
@@ -186,10 +191,11 @@ describe("comment overlay kit on the fixture surface", () => {
       await waitFor(() => expect(button).toBeEnabled());
       fireEvent.click(button);
     };
-    await press("Send 1 to…");
+    await press("Attach 1 to…");
     fireEvent.click(screen.getByRole("menuitemradio"));
     await press(/^Send 1 to (?!…)/);
-    expect(await within(list).findByRole("button", { name: "Send to…" })).toBeDisabled();
+    // Nothing left to send: the footer goes.
+    await waitFor(() => expect(within(list).queryByRole("button", { name: /^Send / })).not.toBeInTheDocument());
     expect(screen.queryByText("1 comment attached")).not.toBeInTheDocument();
   });
 });

@@ -16,7 +16,8 @@ export function composerBatch(threads: readonly CommentThread[], sessionId: stri
   const batch: ComposerBatch = { attached: [], loose: [] };
   for (const thread of [...threads].sort((a, b) => a.number - b.number)) {
     const draft = thread.messages.find((m) => m.state === "draft");
-    if (!draft) continue;
+    // A kind this build does not know can't be sent: one such id refuses the whole send.
+    if (!draft || thread.target?.kind === "unknown") continue;
     if (draft.attachedTo === sessionId) batch.attached.push({ thread, draft });
     else if (!draft.attachedTo) batch.loose.push({ thread, draft });
   }

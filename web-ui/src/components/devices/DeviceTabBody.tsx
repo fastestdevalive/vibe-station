@@ -1,18 +1,17 @@
 /** A device tab (and, full screen, the phone surface): one bar over one device, or over a group of them side by side. */
 import { useEffect, useRef, useState } from "react";
-import { CommentList, CommentSendButton, openCount, useCommentSend, type CommentScope } from "@/components/comments/surface";
+import { useListToggle } from "@/components/comments/list/useListToggle";
+import { openCount } from "@/components/comments/surface";
 import type { ApiInstance } from "@/api";
 import type { Device, DevicePoint } from "@/api/types";
 import type { BaseRef, CheckoutRef, DeviceTab } from "@/lib/baseLayout";
 import { hasScreen, screenRatio } from "@/lib/devices/format";
 import { useDevices } from "@/store/devicesStore";
 import { selectDevice, useDeviceUiStore } from "@/store/deviceUiStore";
-import { useIsMobile } from "@/hooks/useIsMobile";
-import { useAgentOf } from "./agent";
 import { DeviceBar } from "./DeviceBar";
 import { DeviceCell } from "./DeviceCell";
 import { DeviceCellHeader } from "./DeviceCellHeader";
-import { useDeviceComments, type DeviceComments } from "./deviceComments";
+import { useDeviceComments } from "./deviceComments";
 import type { DeviceScreenHandle } from "./DeviceScreen";
 import { removeFromGroup } from "./groupActions";
 import { useMirror } from "./useMirror";
@@ -20,8 +19,6 @@ import "@/styles/devices.css";
 
 /** A group whose cells would be narrower than this shows one device at a time. */
 const MIN_CELL_PX = 150;
-/** Below this the comment list is under the screen (the kit's breakpoint). */
-const STACKED_PX = 560;
 
 export function DeviceTabBody({
   api,
@@ -43,7 +40,6 @@ export function DeviceTabBody({
   const handles = useRef(new Map<string, DeviceScreenHandle>());
   const cells = useRef<HTMLDivElement>(null);
   const split = useRef<HTMLDivElement>(null);
-  const [splitWidth, setSplitWidth] = useState(0);
   const selected = useDeviceUiStore((s) => s.currentId);
   const [width, setWidth] = useState(0);
   const [fits, setFits] = useState<Record<string, number>>({});
@@ -57,17 +53,18 @@ export function DeviceTabBody({
     return { x: (box?.right ?? 240) - 240, y: box?.top ?? 0 };
   });
   const frozen = useDeviceUiStore((s) => s.frozen);
-  const phone = useIsMobile();
+  // The count button opens the list at the first of this tab's devices that has comments.
+  const onDevice = (id: string) => comments.threads.filter((t) => t.key === id);
+  const commented =
+    devices.find((d) => onDevice(d.id).some((t) => !t.resolvedAt)) ?? devices.find((d) => onDevice(d.id).length > 0);
+  const count = useListToggle(comments.scope?.scopeId ?? "", commented ? onDevice(commented.id) : [], comments.notFinished);
   const checkout: CheckoutRef | null =
     base?.kind === "project" || base?.kind === "worktree" ? { kind: base.kind, id: base.id } : null;
 
   useEffect(() => {
     const el = cells.current;
     if (!el || typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(() => {
-      setWidth(el.clientWidth);
-      setSplitWidth(split.current?.clientWidth ?? 0);
-    });
+    const ro = new ResizeObserver(() => setWidth(el.clientWidth));
     ro.observe(el);
     return () => ro.disconnect();
   }, [!!current]);
@@ -90,9 +87,6 @@ export function DeviceTabBody({
   // Every screen is drawn at the scale of the one with the least room for it.
   const shared = same ? devices.filter(hasScreen).flatMap((d) => fits[d.id] ?? []) : [];
   const maxScale = shared.length > 0 ? Math.min(...shared) : undefined;
-  // Under the screen (the kit stacks below 560px) a box takes the list's place, or nothing is left of the screen.
-  const stacked = phone || (splitWidth > 0 && splitWidth < STACKED_PX);
-  const noRoom = stacked && (!!comments.writing || !!comments.open);
   const fit = (d: Device) => (scale: number) => setFits((f) => (f[d.id] === scale ? f : { ...f, [d.id]: scale }));
 
   return (
@@ -112,8 +106,8 @@ export function DeviceTabBody({
                 onActiveChange: comments.toggle,
                 openCount: openCount(comments.threads),
                 hasComments: comments.threads.length > 0,
-                listOpen: comments.listOpen,
-                onListOpenChange: comments.setListOpen,
+                listOpen: count.listOpen,
+                onListOpenChange: count.setListOpen,
                 disabled: !devices.some((d) => hasScreen(d) || frozen[d.id]),
                 shortcut: focused,
               }
@@ -167,42 +161,8 @@ export function DeviceTabBody({
               />
             ))}
           </div>
-          {comments.listOpen && comments.scope && !noRoom ? (
-            <DeviceCommentList api={api} scope={comments.scope} comments={comments} />
-          ) : null}
         </div>
       </div>
     </div>
-  );
-}
-
-/** The kit's list for this tab's devices, with its Send button. */
-function DeviceCommentList({ api, scope, comments }: { api: ApiInstance; scope: CommentScope; comments: DeviceComments }) {
-  const send = useCommentSend(api, scope);
-  const agentOf = useAgentOf();
-  return (
-    <CommentList
-      threads={comments.threads}
-      actions={comments.actions}
-      selectedId={comments.open?.threadId}
-      onSelect={(id) => {
-        const thread = comments.threads.find((t) => t.id === id);
-        if (thread) comments.select(thread);
-      }}
-      showResolved={comments.showResolved}
-      onShowResolvedChange={comments.setShowResolved}
-      onClose={() => comments.setListOpen(false)}
-      groupOf={comments.nameOf}
-      missingIds={comments.missingIds}
-      notFinished={comments.notFinished}
-      onResume={(id) => {
-        const kept = comments.notFinished.find((u) => u.id === id);
-        if (kept) comments.resume(kept);
-      }}
-      onDiscard={comments.discard}
-      footer={<CommentSendButton {...send} />}
-      agentOf={agentOf}
-      pictureUrl={(id) => api.commentPictureUrl(scope.scopeId, scope.scopeKind, id)}
-    />
   );
 }

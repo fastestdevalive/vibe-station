@@ -14,6 +14,10 @@
   color: var(--fg-primary);
   z-index: 7;
 }
+/* Docked in a preview with nothing to show (`MissingThreadDock`): at the bottom of the tab, not under the message. */
+.pane-stack > .cm-pop {
+  margin-top: auto;
+}
 .cm-pop--float {
   position: absolute;
   width: 320px;

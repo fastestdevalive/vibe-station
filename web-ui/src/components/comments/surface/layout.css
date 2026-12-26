@@ -1,4 +1,4 @@
-/* Comment kit: how a tab holds the content, the box and the list. */
+/* Comment kit: how a tab holds the content and the box. */
 /* The tab's bar: `CommentToggle` drops its word when this gets narrow. */
 .cm-bar {
   container-type: inline-size;

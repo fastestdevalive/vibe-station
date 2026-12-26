@@ -24,8 +24,17 @@ export interface SendDelivery {
 }
 
 export interface CommentSendButtonProps {
-  /** Unsent comments the primary button would send. */
+  /** Ticked comments: what the primary button would send. */
   count: number;
+  /** Unsent comments left unticked. */
+  untickedCount?: number;
+  /** Too many ticked: shown, and Send is off. */
+  limitText?: string;
+  /** A muted line under the button. */
+  note?: string;
+  onOpenChange?(open: boolean): void;
+  /** "Attach K more". */
+  onAttachRest?(): void;
   /** Who gets them; `null` = nobody picked ("Send N to…" opens the menu). */
   target: { id: string; name: string; canSend: boolean; why?: string } | null;
   agents: readonly SendAgent[];
@@ -47,12 +56,19 @@ export interface CommentSendButtonProps {
   onDismissDelivery(id: string): void;
 }
 
-/** The Send split button and its menu, for `CommentList`'s footer. Props come from `useCommentSend`. */
+/** The Send split button and its menu, for the comment list's footer. Props come from `useCommentSend`. */
 export function CommentSendButton(p: CommentSendButtonProps) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   const { target, count: n } = p;
+  const rest = p.untickedCount ?? 0;
+  const { onOpenChange } = p;
+  useEffect(() => {
+    if (!open) return;
+    onOpenChange?.(true);
+    return () => onOpenChange?.(false);
+  }, [open, onOpenChange]);
 
   useEffect(() => {
     if (!open) return;
@@ -101,9 +117,13 @@ export function CommentSendButton(p: CommentSendButtonProps) {
     };
   }, [open]);
 
-  const idle = n > 0 && !p.offline && !p.busy;
-  const canSend = idle && (target ? target.canSend : true);
-  const label = `Send ${n || ""} to${target ? ` ${target.name}` : "…"}`.replace("  ", " ");
+  // With nothing ticked the button only opens the menu; it never sends.
+  const attachOnly = n === 0 && rest > 0;
+  const idle = !p.offline && !p.busy;
+  const canSend = attachOnly ? idle : idle && n > 0 && !p.limitText && (target ? target.canSend : true);
+  const label = attachOnly
+    ? `Attach ${rest} to…`
+    : `Send ${n || ""} to${target ? ` ${target.name}` : "…"}`.replace("  ", " ");
   const choose = (fn: () => void) => () => {
     setOpen(false);
     fn();
@@ -119,13 +139,23 @@ export function CommentSendButton(p: CommentSendButtonProps) {
           {p.error}
         </div>
       ) : null}
+      {p.limitText ? (
+        <div className="cm-send__note" role="alert">
+          {p.limitText}
+        </div>
+      ) : null}
+      {n > 0 && rest > 0 && p.onAttachRest ? (
+        <button type="button" className="cm-btn cm-btn--link cm-send__rest" disabled={!idle} onClick={p.onAttachRest}>
+          Attach {rest} more
+        </button>
+      ) : null}
       <div className="cm-send__split">
         <button
           type="button"
           className="cm-btn cm-btn--primary cm-send__go"
           disabled={!canSend}
-          title={target && !target.canSend ? `${target.name}: ${target.why}` : undefined}
-          onClick={() => (target ? p.onSend() : setOpen(true))}
+          title={!attachOnly && target && !target.canSend ? `${target.name}: ${target.why}` : undefined}
+          onClick={() => (target && !attachOnly ? p.onSend() : setOpen(true))}
         >
           <span>{label}</span>
         </button>
@@ -140,6 +170,7 @@ export function CommentSendButton(p: CommentSendButtonProps) {
           <ChevronDown size={14} aria-hidden="true" />
         </button>
       </div>
+      {p.note ? <div className="cm-send__hint">{p.note}</div> : null}
       {open ? createPortal(
         <div className="cm-send__menu" role="menu" aria-label="Send to" ref={menu}>
           <div className="cm-send__cap">Send to</div>

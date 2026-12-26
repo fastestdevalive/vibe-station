@@ -61,6 +61,7 @@ import { openNewAgentDraft } from "@/lib/projectDraft";
 import { showToast } from "@/lib/toast";
 import { baseKey, isSessionTab } from "@/lib/baseLayout";
 import { toolsContextFor } from "@/lib/toolsContext";
+import { useSpaceContext } from "@/components/layout/useSpaceContext";
 import { baseOfSession, openSession, parseBasePath, pathForBase } from "@/lib/baseRoutes";
 import { setToolsBase } from "@/lib/toolsPaneView";
 import { activeTabOf, focusedGroupId, useBaseView, useBaseWindow } from "@/store/baseLayoutStore";
@@ -349,7 +350,8 @@ export function Workspace() {
   const baseWindow = useBaseWindow(desktopBase);
   const focusedTab = baseView ? activeTabOf(baseView, baseWindow, focusedGroupId(baseView, baseWindow)) : null;
   const focusedPaneKey = isSessionTab(focusedTab) ? focusedTab.id : null;
-  const toolsCtx = desktopBase ? (toolsContextFor(desktopBase, focusedTab, sessions)?.id ?? null) : null;
+  const spaceContext = useSpaceContext(desktopBase, sessions);
+  const toolsCtx = desktopBase ? (toolsContextFor(desktopBase, focusedTab, sessions, spaceContext)?.id ?? null) : null;
   // Quick Open + pane shortcuts work in both worktree and direct-session modes
   // (direct sessions browse the project base dir); only full-width panes (and
   // the detached workspace view, which has no single owning worktree/project

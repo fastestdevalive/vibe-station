@@ -3,6 +3,7 @@ import { ArrowDown, ArrowUp, WifiOff, X } from "lucide-react";
 import { submitKeys } from "./platform";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { registerEscapeLayer } from "@/lib/escapeLayers";
+import { returnToRow } from "../data/useCommentsListStore";
 import { PinBadge } from "./Pin";
 import { placeBox, BOX_WIDTH, type Placement } from "./placement";
 import { toLocal } from "./rects";
@@ -72,6 +73,7 @@ export function CommentBox(props: CommentBoxProps) {
   /** Esc inside the box; the body that is shown sets it. */
   const esc = useRef<() => void>(() => {});
   const [before] = useState(() => document.activeElement as HTMLElement | null);
+  const [from] = useState(() => (props.mode === "thread" ? { scopeId: props.thread.scopeId, id: props.thread.id } : null));
   // Into the box on open (unless a field in it already has it), back where you were on close.
   useEffect(() => {
     const el = ref.current;
@@ -79,9 +81,11 @@ export function CommentBox(props: CommentBoxProps) {
     const unregister = registerEscapeLayer("comment-box", () => esc.current(), () => ref.current?.parentElement ?? null);
     return () => {
       unregister();
-      if (document.activeElement === document.body || el?.contains(document.activeElement)) before?.focus?.({ preventScroll: true });
+      if (document.activeElement !== document.body && !el?.contains(document.activeElement)) return;
+      // Back to the list row it was opened from, if the list is still open.
+      if (!from || !returnToRow(from.scopeId, from.id)) before?.focus?.({ preventScroll: true });
     };
-  }, [before]);
+  }, [before, from]);
 
   useLayoutEffect(() => {
     const el = ref.current;

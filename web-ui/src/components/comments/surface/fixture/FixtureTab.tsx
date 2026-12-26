@@ -4,20 +4,22 @@ import {
   AgentRepliesCard,
   CommentBox,
   CommentLayer,
-  CommentList,
   CommentRows,
-  CommentSendButton,
   CommentToggle,
   describeTarget,
   openCount,
+  registerSurfaceKind,
   SentCommentsCard,
-  useCommentSend,
   useCommentsSync,
   useSurfaceBox,
   useSurfaceComments,
   type AgentOf,
   type SurfaceHit,
 } from "..";
+import { useCommentFocus } from "../../data/commentFocus";
+import { listState, useCommentsListStore, useScopeList } from "../../data/useCommentsListStore";
+import { CommentsPanel } from "../../list/CommentsPanel";
+import { useListToggle } from "../../list/useListToggle";
 import { useServerStore } from "@/hooks/useServerStore";
 import { createFixtureSurface, type FixtureSurface } from "./fixtureSurface";
 import { createFixtureApi, FIXTURE_SESSION, type FixtureApi } from "./seed";
@@ -43,8 +45,6 @@ export function FixtureTab(props: FixtureTabProps) {
   const scopeId = props.scopeId ?? "wt-1";
   const sessionId = props.sessionId ?? FIXTURE_SESSION;
   const [active, setActive] = useState(false);
-  const [listOpen, setListOpen] = useState(props.initialListOpen ?? false);
-  const [showResolved, setShowResolved] = useState(false);
   const [saveFailed, setSaveFailed] = useState(false);
   const [, setTick] = useState(0);
   const scope = useMemo(() => ({ scopeKind: "worktree" as const, scopeId }), [scopeId]);
@@ -54,16 +54,23 @@ export function FixtureTab(props: FixtureTabProps) {
     surface.kind,
     surface.key,
   );
+  const { showResolved } = useScopeList(scopeId);
+  const { listOpen, setListOpen } = useListToggle(scopeId, threads, unfinished.items);
+  useEffect(() => {
+    if (props.initialListOpen) useCommentsListStore.getState().patch(scopeId, { open: true });
+  }, [scopeId, props.initialListOpen]);
   const { box, startNew, resume, setText, openThread, close, abandon, freeze, release } = useSurfaceBox(surface, {
     onAbandon: unfinished.keep,
   });
+
+  // So a row of the comment list can reach this tab; it is always on screen.
+  useEffect(() => registerSurfaceKind(surface.kind, { open: () => {} }), [surface]);
 
   // What the app shell does for every tab: keep the comment store in step and the sessions loaded.
   useCommentsSync(api);
   useEffect(() => {
     void api.listSessions().then((sessions) => useServerStore.setState({ sessions }));
   }, [api]);
-  const send = useCommentSend(api, scope);
   useEffect(() => surface.subscribe(() => setTick((n) => n + 1)), [surface]);
 
   const pictureUrl = (id: string) => api.commentPictureUrl(scopeId, "worktree", id);
@@ -93,13 +100,16 @@ export function FixtureTab(props: FixtureTabProps) {
     setSaveFailed(false);
     close();
   };
-  const resumeKept = (id: string) => {
-    const kept = unfinished.items.find((n) => n.id === id);
+  // An unfinished comment asked for by the list.
+  const toResume = useCommentFocus((s) => s.unfinishedId);
+  useEffect(() => {
+    const kept = unfinished.items.find((n) => n.threadId === toResume);
     if (!kept) return;
-    unfinished.discard(id);
+    useCommentFocus.getState().resumeUnfinished(null);
+    unfinished.discard(kept.threadId);
     setActive(true);
     resume(kept);
-  };
+  });
   // Up / down in the box: ask the surface what is around and inside the picked element.
   const hit = box?.kind === "new" ? box.pick?.hit : undefined;
   const [near, setNear] = useState<{ of: SurfaceHit; parent: SurfaceHit | null; child: SurfaceHit | null }>();
@@ -191,23 +201,6 @@ export function FixtureTab(props: FixtureTabProps) {
                 />
               ) : null}
             </div>
-            {listOpen ? (
-              <CommentList
-                threads={threads}
-                actions={actions}
-                selectedId={open?.id}
-                onSelect={select}
-                showResolved={showResolved}
-                onShowResolvedChange={setShowResolved}
-                onClose={() => setListOpen(false)}
-                missingIds={new Set(threads.filter((t) => !surface.rectOf(t)).map((t) => t.id))}
-                notFinished={unfinished.items}
-                onResume={resumeKept}
-                onDiscard={unfinished.discard}
-                footer={<CommentSendButton {...send} />}
-                {...card}
-              />
-            ) : null}
           </div>
         </div>
       </div>
@@ -232,10 +225,13 @@ export function FixtureTab(props: FixtureTabProps) {
             onOpen={select}
             onAttach={() => void api.attachCommentThreads(scopeId, "worktree", sessionId)}
             onDetach={() => void api.attachCommentThreads(scopeId, "worktree", null)}
+            openCount={openCount(threads)}
+            onShowAll={() => useCommentsListStore.getState().patch(scopeId, { open: !listState(scopeId).open })}
             pictureUrl={pictureUrl}
           />
           <span className="cmfx__placeholder">Type a message…</span>
         </div>
+        <CommentsPanel api={api} scopeId={scopeId} scopeKind="worktree" />
       </div>
     </div>
   );

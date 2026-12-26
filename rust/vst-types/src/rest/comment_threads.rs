@@ -35,6 +35,9 @@ pub struct CommentThreadListResponse {
     /// `null` when the scope's drafts are detached (or there are none).
     pub attached_to: Option<String>,
     pub terminal_deliveries: Vec<TerminalDelivery>,
+    /// This daemon has `attach-some`; an older one omits the field.
+    #[serde(default)]
+    pub attach_by_thread_ids: bool,
 }
 
 fn default_true() -> bool {
@@ -96,6 +99,15 @@ pub struct ResolveCommentThreadBody {
 #[serde(rename_all = "camelCase")]
 pub struct AttachCommentThreadsBody {
     pub session_id: Option<String>,
+}
+
+/// `POST /:scope/:id/comment-threads/attach-some`; `null` detaches the listed
+/// ones. A route of its own so an old daemon cannot read it as "attach all".
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachSomeCommentThreadsBody {
+    pub session_id: Option<String>,
+    pub thread_ids: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -80,3 +80,10 @@ export interface ThreadActions {
   putDraft(threadId: string, text: string): Promise<unknown>;
   deleteDraft(threadId: string): void;
 }
+
+/** Box text that was never added, kept by the caller in this browser. */
+export interface NotFinished {
+  id: string;
+  label: TargetLabel;
+  text: string;
+}

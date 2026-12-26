@@ -30,7 +30,7 @@ function Harness({ api, children, fileText }: { api: ReturnType<typeof createMoc
   const [root, setRoot] = useState<HTMLElement | null>(null);
   useCommentsSync(api);
   return (
-    <TextCommentsProvider api={api} scopeKind="worktree" scopeId="wt-1" path={PATH} pathKind="repo" rootEl={root} disabledReason={null} diffScope="local" fileText={fileText}>
+    <TextCommentsProvider api={api} scopeKind="worktree" scopeId="wt-1" path={PATH} pathKind="repo" rootEl={root} disabledReason={null} diffScope="local" contentReady fileText={fileText}>
       <CommentsSplit>
         <div className="preview-body" data-comment-surface="" tabIndex={-1} ref={setRoot} data-testid="root">
           <Probe />

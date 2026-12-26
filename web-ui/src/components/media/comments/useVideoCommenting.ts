@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ApiInstance } from "@/api";
 import type { FileScope } from "@/api/types";
+import { useCommentFocus } from "@/components/comments/data/commentFocus";
 import {
   commentErrorText,
   useSurfaceBox,
@@ -8,6 +9,9 @@ import {
   type CommentSurface,
   type NewBox,
 } from "@/components/comments/surface";
+import { useScopeList, useCommentsListStore } from "@/components/comments/data/useCommentsListStore";
+import { useWritingMark } from "@/components/comments/list/useListToggle";
+import { showToast } from "@/lib/toast";
 import type { VideoLocation } from "@/lib/videoFile";
 import { markUploadFailures, PictureUploadError } from "./pictureUpload";
 import { useBoxStill } from "./useBoxStill";
@@ -65,8 +69,7 @@ export function useVideoCommenting({ api, scope, scopeId, location, openedBy, ta
   const [active, setActiveState] = useState(false);
   const [playing, setPlayingState] = useState(false);
   const [failed, setFailed] = useState(false);
-  const [listOpen, setListOpen] = useState(false);
-  const [showResolved, setShowResolved] = useState(false);
+  const { showResolved } = useScopeList(scopeId);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<{ boxId: number; pick: NewBox["pick"]; text: string; upload: boolean } | null>(null);
   // Seeks and resizes move what `rectOf` answers: read it again, while there is a box to place.
@@ -94,7 +97,9 @@ export function useVideoCommenting({ api, scope, scopeId, location, openedBy, ta
   // On the failed card there is no frame to wait for: whatever is being written stays on screen.
   const showNew = !!newBox && (failed || (!playing && (!newBox.target || !!newAnchor || stranded)));
   const openAnchor = open ? place(open.id, target.rectOf(open)) : null;
-  const showThread = !!open && !listOpen && !playing && !!openAnchor;
+  // A video that failed, or one now shorter than the comment's time, has no frame to anchor to: docked.
+  const beyond = open?.target.kind === "video" && !!surface?.pastEnd(open.target.timeMs ?? 0);
+  const showThread = !!open && !playing && (!!openAnchor || failed || beyond);
 
   const setActive = (on: boolean) => {
     setActiveState(on);
@@ -119,12 +124,12 @@ export function useVideoCommenting({ api, scope, scopeId, location, openedBy, ta
 
   // A comment card elsewhere asked for one of this video's threads.
   useEffect(() => {
-    if (!takesFocus || !wantedThread || !surface) return;
-    if (wantedThread.resolvedAt) setShowResolved(true);
+    if (!takesFocus || !wantedThread || !(surface || failed)) return;
+    if (wantedThread.resolvedAt) useCommentsListStore.getState().patch(scopeId, { showResolved: true });
     select(wantedThread.id);
     clearWantedThread();
     // `select` is new on every render; a request is taken once, when its thread and the player are there.
-  }, [takesFocus, wantedThread, surface]);
+  }, [takesFocus, wantedThread, surface, failed]);
 
   // Typed text is in the shared store from the first letter, as on text surfaces.
   const { keep, discard: forget } = unfinished;
@@ -180,6 +185,24 @@ export function useVideoCommenting({ api, scope, scopeId, location, openedBy, ta
     box.resume({ ...kept, picture: null });
   };
 
+  // An unfinished comment asked for by the comment list.
+  const toResume = useCommentFocus((s) => s.unfinishedId);
+  useEffect(() => {
+    if (!takesFocus || !surface || !toResume || useCommentFocus.getState().unfinishedId !== toResume) return;
+    if (!unfinished.items.some((u) => u.id === toResume)) return;
+    useCommentFocus.getState().resumeUnfinished(null);
+    resume(toResume);
+  }, [takesFocus, surface, toResume, unfinished.items]);
+
+  useWritingMark(scopeId, newBox?.threadId);
+  // A thread action failed.
+  const { error, clearError } = comments;
+  useEffect(() => {
+    if (!error) return;
+    showToast(error);
+    clearError();
+  }, [error, clearError]);
+
   // A failure is about one pick: a new one starts clean.
   const failure = saveError && saveError.boxId === newBox?.id && saveError.pick === newBox.pick ? saveError : null;
 
@@ -205,10 +228,7 @@ export function useVideoCommenting({ api, scope, scopeId, location, openedBy, ta
     active,
     setActive,
     setPlaying,
-    listOpen,
-    setListOpen,
     showResolved,
-    setShowResolved,
     box,
     newBox: showNew ? newBox : null,
     newAnchor,
@@ -226,13 +246,9 @@ export function useVideoCommenting({ api, scope, scopeId, location, openedBy, ta
     uploadFailed: !!failure?.upload,
     online,
     discard,
-    error: comments.error,
-    clearError: comments.clearError,
-    resume,
     unfinishedCount: unfinished.items.length,
-    // The one being written is in its box, not in the list.
+    // The one being written is in its box.
     notFinished: unfinished.items.filter((u) => u.id !== newBox?.threadId),
-    drop,
     actions: comments.actions,
     playerComments,
   };

@@ -4,7 +4,10 @@
  * composer is never swallowed: those targets are outside every tools root, and a layer is only dismissed from
  * inside one.
  */
-export type EscapeLayerId = "comment-box";
+export type EscapeLayerId = "comment-box" | "comment-list";
+
+/** Which layer is on top, whatever the order they opened in: a box over the comment list. */
+const PRIORITY: Record<EscapeLayerId, number> = { "comment-list": 0, "comment-box": 1 };
 
 /** Return `false` to pass (nothing to dismiss right now); anything else means the key was handled. */
 export type EscapeLayerHandler = () => boolean | void;
@@ -41,7 +44,7 @@ export function openEscapeLayers(): EscapeLayerId[] {
 
 function orderedEntries(): Entry[] {
   // Same layer twice (two boxes): the most recently opened one is on top.
-  return [...layers].sort((a, b) => b.seq - a.seq);
+  return [...layers].sort((a, b) => PRIORITY[b.id] - PRIORITY[a.id] || b.seq - a.seq);
 }
 
 /**

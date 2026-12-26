@@ -7,11 +7,11 @@ import { createComment, threadActions, type CommentScope, type NewComment } from
 import { useUnfinishedStore } from "../data/unfinished";
 import { useCommentStore } from "../data/useCommentStore";
 import { useCommentScopeLoad } from "../data/useCommentsSync";
-import type { NotFinished } from "./CommentList";
+import type { NotFinished } from "./types";
 import { describeTarget } from "./describe";
 import type { ThreadActions } from "./types";
 
-/** A "Not finished" comment: a `CommentList` row, plus what `useSurfaceBox().resume` needs. */
+/** A "Not finished" comment: the shown parts (`NotFinished`), plus what `useSurfaceBox().resume` needs. */
 export interface UnfinishedComment extends NotFinished {
   threadId: string;
   target: CommentTarget;

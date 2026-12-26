@@ -1,6 +1,8 @@
-import { useState, type KeyboardEvent } from "react";
+import { useEffect, useState, type KeyboardEvent } from "react";
 import { Pencil, Trash2 } from "lucide-react";
 import type { CommentThread } from "@/api/types";
+import { useCommentFocus } from "../data/commentFocus";
+import { returnToRow } from "../data/useCommentsListStore";
 import { showInvisibles } from "../visibleText";
 import { CommentThumb } from "./CommentThumb";
 import { currentTarget, describeTarget } from "./describe";
@@ -39,6 +41,14 @@ export function ThreadCard(p: ThreadCardProps) {
   /** Only a draft can be edited; once it is on its way the field closes. */
   const editing = edit && thread.messages.some((m) => m.id === edit.messageId && m.state === "draft") ? edit : null;
   const draftOnly = !!unsent && thread.messages.length === 1 && unsent.state === "draft";
+  // "Edit" pressed on the comment's row in the list.
+  const editId = useCommentFocus((s) => s.editId);
+  useEffect(() => {
+    if (editId !== thread.id) return;
+    const draft = thread.messages.find((m) => m.state === "draft");
+    if (draft) setEdit({ messageId: draft.id, text: draft.text });
+    useCommentFocus.getState().requestEdit(null);
+  }, [editId, thread]);
   const note = anchorNote(thread, !!p.missing);
   const word = statusWord(thread);
 
@@ -100,6 +110,11 @@ export function ThreadCard(p: ThreadCardProps) {
       onClick={() => p.onSelect?.(thread.id)}
       onKeyDown={(e) => {
         if (e.key === "Enter" && e.target === e.currentTarget) p.onSelect?.(thread.id);
+        // Inline cards only: in a box, Esc closes the box (which goes back to the row itself).
+        if (e.key === "Escape" && e.target === e.currentTarget && !e.currentTarget.closest(".cm-pop") && returnToRow(thread.scopeId, thread.id)) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
       }}
     >
       <PinBadge state={pin} number={thread.number} />

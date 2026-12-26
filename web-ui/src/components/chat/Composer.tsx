@@ -278,7 +278,7 @@ export function Composer({
     queuedCount,
     sending,
     disabled: !!disabled,
-    sendBlockedReason,
+    sendBlockedReason: comments.limit ?? sendBlockedReason,
     accountLimited,
     hasPendingApproval,
     enterIsSendNow,
@@ -322,7 +322,12 @@ export function Composer({
       }
     }
     const ids = readyAttachments.map((a) => a.id);
-    const threadIds = comments.attachedIds;
+    // Ticks pressed just before Send are written first; `sending` blocks a second press meanwhile.
+    const waiting = comments.settle();
+    if (waiting) setSending(true);
+    const taken = waiting ? await waiting : comments.current;
+    if (!taken || (!message && !ids.length && !taken.ids.length)) return setSending(false);
+    const threadIds = taken.ids;
     // "Enter is send now": only for the plain Enter/Send path while busy, never
     // for Ctrl/Cmd+Enter or stop-pending queueing.
     const sendNow = enterIsSendNow && !!busy && !queue;
@@ -336,7 +341,7 @@ export function Composer({
       else if (sendNow) await onSend(message, ids, false, undefined, true);
       else if (queue) await onSend(message, ids, true);
       else await onSend(message, ids);
-      if (threadIds.length > 0) comments.dropSent();
+      if (threadIds.length > 0) taken.drop();
       internalEditorRef.current?.clear();
       setText("");
       setHasContent(false);
@@ -346,17 +351,22 @@ export function Composer({
       // A comment refusal (comments changed elsewhere) keeps the text and says why. Any other failure behaves as before.
       if (!(e instanceof ReviewApiError)) throw e;
       comments.setError(commentErrorText(e, "Couldn't send the comments."));
+      comments.refetchIfMoved(e);
     } finally {
       setSending(false);
     }
   }
 
   async function handleSchedule(fireAt: string) {
-    if (!onScheduleSend || sending) return;
+    if (!onScheduleSend || sending || comments.limit) return;
     comments.clearError();
     const message = internalEditorRef.current?.getText().trim() ?? text.trim();
     const ids = readyAttachments.map((a) => a.id);
-    const threadIds = comments.attachedIds;
+    const waiting = comments.settle();
+    if (waiting) setSending(true);
+    const taken = waiting ? await waiting : comments.current;
+    if (!taken) return setSending(false);
+    const threadIds = taken.ids;
     // `sending` also blocks Enter-to-send while the request is in flight, so
     // the same text can't be both scheduled and sent.
     setSending(true);
@@ -364,11 +374,12 @@ export function Composer({
     try {
       if (threadIds.length > 0) {
         await onScheduleSend(message, ids, fireAt, threadIds);
-        comments.dropSent();
+        taken.drop();
       } else {
         await onScheduleSend(message, ids, fireAt);
       }
     } catch (e) {
+      comments.refetchIfMoved(e);
       // Keep the popover open and the text untouched so the user can fix the
       // time and try again — never leave them believing it was scheduled.
       setScheduleError(
@@ -434,9 +445,10 @@ export function Composer({
       onRemoveAttachment={removeDraft}
       tray={comments.rows}
       error={
-        error || comments.error ? (
+        error || comments.error || comments.limit ? (
           <>
             {error}
+            {comments.limit ? <span role="alert">{comments.limit}</span> : null}
             {comments.error ? <span role="alert">{comments.error}</span> : null}
           </>
         ) : undefined
@@ -506,7 +518,7 @@ export function Composer({
                 className="chat-composer__schedule-btn"
                 aria-label="Schedule send"
                 title="Schedule send"
-                disabled={disabled || !hasAnyContent}
+                disabled={disabled || !hasAnyContent || !!comments.limit}
                 onClick={() => setSchedulePopoverOpen((v) => !v)}
               >
                 <Clock size={14} />

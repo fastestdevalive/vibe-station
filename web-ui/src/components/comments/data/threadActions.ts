@@ -8,6 +8,7 @@ import { copyText } from "@/lib/copyText";
 import { createProjectDirectDraft } from "@/lib/projectDraft";
 import { randomId } from "@/lib/uuid";
 import type { ThreadActions } from "../surface";
+import { RICH_SEND_MAX_COMMENTS } from "./limits";
 import { useCommentStore } from "./useCommentStore";
 import { fetchCommentScope } from "./useCommentsSync";
 
@@ -17,7 +18,18 @@ export interface CommentScope {
   scopeId: string;
 }
 
+/** Shown where single ticks need a newer daemon. */
+export const RESTART_NOTE = "Restart vibe-station to tick single comments";
+
+/** The daemon is too old to attach a subset. */
+export class SubsetUnsupportedError extends Error {}
+
+/** Another window changed the ticks: refetch, keep the typed text, let the user send again. */
+export const commentsMovedOn = (e: unknown): boolean =>
+  e instanceof ReviewApiError && (e.code === "comments_changed" || e.code === "not_attached");
+
 export function commentErrorText(e: unknown, fallback = "Couldn’t save the comment."): string {
+  if (e instanceof SubsetUnsupportedError) return RESTART_NOTE;
   if (e instanceof ReviewApiError) {
     switch (e.code) {
       case "cap_reached":
@@ -29,9 +41,12 @@ export function commentErrorText(e: unknown, fallback = "Couldn’t save the com
       case "invalid_target":
         return "Couldn’t anchor this comment.";
       case "comments_changed":
-        return "Some comments changed, review and send again";
       case "not_attached":
-        return "These comments are attached to another agent. Pick it again";
+        return "Some comments changed, review and send again";
+      case "comments_too_large":
+        return e.info.unit === "bytes"
+          ? "Too much for one message. Untick some."
+          : `${RICH_SEND_MAX_COMMENTS} comments at most in one message. Untick some.`;
       case "delivery_in_flight":
         return "A send to this agent is already in progress";
       case "delivery_pasting":
@@ -85,9 +100,40 @@ export async function createComment(api: ApiInstance, scope: CommentScope, c: Ne
   return thread;
 }
 
-/** Move every unsent comment of the scope to `sessionId`, or detach with `null`. */
-export async function attachComments(api: ApiInstance, scope: CommentScope, sessionId: string | null): Promise<void> {
-  await api.attachCommentThreads(scope.scopeId, scope.scopeKind, sessionId);
+/**
+ * Attach (or detach, `null`) just these comments. Throws `SubsetUnsupportedError` when the daemon cannot (no
+ * capability, empty list, 404/405 or a non-JSON reply). Never falls back to `attach`. No refetch.
+ */
+export async function attachSome(
+  api: ApiInstance,
+  scope: CommentScope,
+  sessionId: string | null,
+  threadIds: string[],
+): Promise<void> {
+  const store = () => useCommentStore.getState();
+  if (!threadIds.length || store().byScope[scope.scopeId]?.attachByIds !== true) throw new SubsetUnsupportedError();
+  try {
+    await api.attachSomeCommentThreads(scope.scopeId, scope.scopeKind, sessionId, threadIds);
+  } catch (e) {
+    if (e instanceof ReviewApiError && (e.status === 404 || e.status === 405)) {
+      store().markSubsetUnsupported(scope.scopeId);
+      throw new SubsetUnsupportedError();
+    }
+    throw e;
+  }
+}
+
+/**
+ * Move unsent comments to `sessionId`, or detach with `null`: every one of the scope, or only `threadIds`.
+ */
+export async function attachComments(
+  api: ApiInstance,
+  scope: CommentScope,
+  sessionId: string | null,
+  threadIds?: string[],
+): Promise<void> {
+  if (threadIds) await attachSome(api, scope, sessionId, threadIds);
+  else await api.attachCommentThreads(scope.scopeId, scope.scopeKind, sessionId);
   await fetchCommentScope(api, scope.scopeKind, scope.scopeId);
 }
 
@@ -126,8 +172,11 @@ export async function copyAsText(api: ApiInstance, scope: CommentScope, threadId
   return copyText(res.text);
 }
 
-/** "New agent…": a draft agent with every unsent comment attached. Nothing starts until the user presses Start. */
-export async function newAgentWithComments(api: ApiInstance, scope: CommentScope): Promise<void> {
+/**
+ * "New agent…": a draft agent with `ids` attached (omitted: every unsent comment). Nothing starts until the user
+ * presses Start.
+ */
+export async function newAgentWithComments(api: ApiInstance, scope: CommentScope, ids?: string[]): Promise<void> {
   const draft =
     scope.scopeKind === "project"
       ? await createProjectDirectDraft(api, scope.scopeId)
@@ -138,6 +187,6 @@ export async function newAgentWithComments(api: ApiInstance, scope: CommentScope
           draftConfig: { entryPoint: "tab" },
         });
   if (scope.scopeKind !== "project") useServerStore.getState().applySessionCreated(draft);
-  await attachComments(api, scope, draft.id);
+  await attachComments(api, scope, draft.id, ids?.length ? ids : undefined);
   useWorkspaceStore.getState().setActiveSession(draft.id);
 }

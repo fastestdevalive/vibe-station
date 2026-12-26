@@ -121,6 +121,25 @@ export function createCommentsClient({ baseUrl, apiFetch }: Deps) {
       return parseReviewJson<AttachCommentThreadsResponse>(res);
     },
 
+    /**
+     * Only the listed drafts; `null` detaches them. A daemon without the route
+     * answers 404 / 405, or 200 with its index.html: both surface as a 404.
+     */
+    async attachSomeCommentThreads(
+      scopeId: string,
+      scopeKind: ArtifactScopeKind,
+      sessionId: string | null,
+      threadIds: string[],
+    ): Promise<AttachCommentThreadsResponse> {
+      const res = await post(`${scopeUrl(scopeKind, scopeId)}/comment-threads/attach-some`, { sessionId, threadIds });
+      if (!res.ok) return reviewFailure(res);
+      try {
+        return (await res.json()) as AttachCommentThreadsResponse;
+      } catch {
+        throw new ReviewApiError("Not supported by this daemon", 404, undefined);
+      }
+    },
+
     async renderCommentThreads(
       scopeId: string,
       scopeKind: ArtifactScopeKind,

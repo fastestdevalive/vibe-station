@@ -11,18 +11,19 @@ type ListApi = Pick<ApiInstance, "listCommentThreads">;
 const requestSeq = new Map<string, number>();
 
 /**
- * Fetch one scope into `useCommentStore`. A ready scope keeps its rows while it refetches; a failure clears
- * them (never a stale list under an error). An event that raced the fetch marked the scope stale, so the
- * subscriber below refetches once more.
+ * Fetch one scope into `useCommentStore`. A ready scope keeps its rows while it refetches, and also when the
+ * refetch fails (with `error` set). An event that raced the fetch marked the scope stale, so the subscriber
+ * below refetches once more.
  */
 export async function fetchCommentScope(api: ListApi, scopeKind: ArtifactScopeKind, scopeId: string): Promise<void> {
   const seq = (requestSeq.get(scopeId) ?? 0) + 1;
   requestSeq.set(scopeId, seq);
   useCommentStore.getState().setLoading(scopeId, scopeKind);
+  const epoch = useCommentStore.getState().connEpoch;
   try {
     const res = await api.listCommentThreads(scopeId, scopeKind, { status: "all" });
     if (requestSeq.get(scopeId) !== seq) return;
-    useCommentStore.getState().replace(scopeId, scopeKind, res);
+    useCommentStore.getState().replace(scopeId, scopeKind, res, epoch);
   } catch (e) {
     if (requestSeq.get(scopeId) !== seq) return;
     useCommentStore.getState().setError(scopeId, scopeKind, e instanceof Error ? e.message : "Couldn't load comments");
@@ -82,6 +83,9 @@ export function useCommentsSync(api: ApiInstance): void {
     const offDelivery = api.on("terminal-delivery:updated", (ev) => {
       if (ev.type === "terminal-delivery:updated") store().applyDelivery(ev.delivery);
     });
+    const offConn = api.subscribeConnection?.((s) => {
+      if (s !== "online") store().markOffline();
+    });
     const offOpen = api.on("ws:open", () => store().markAllStale());
     const offResync = api.on("ws:resync", () => store().markAllStale());
     const offWt = api.on("worktree:deleted", (ev) => {
@@ -101,6 +105,7 @@ export function useCommentsSync(api: ApiInstance): void {
       offWs();
       offChanged();
       offDelivery();
+      offConn?.();
       offOpen();
       offResync();
       offWt();

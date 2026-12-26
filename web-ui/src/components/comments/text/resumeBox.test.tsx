@@ -6,10 +6,13 @@ import { useWorkspaceStore } from "@/hooks/useStore";
 import { useCommentFocus } from "../data/commentFocus";
 import { useUnfinishedStore } from "../data/unfinished";
 import { useCommentStore } from "../data/useCommentStore";
+import { useCommentsListStore } from "../data/useCommentsListStore";
+import { CommentsPanel } from "../list/CommentsPanel";
 
 beforeEach(() => {
   localStorage.clear();
   useCommentStore.getState().reset();
+  useCommentsListStore.setState({ byScope: {} });
   useCommentFocus.setState({ threadId: null, unfinishedId: null });
   useUnfinishedStore.setState({
     items: [
@@ -30,7 +33,12 @@ const api = createMockApi();
 /** Keyed by file, as a split's tabs are: another file is another preview. */
 function Tabs() {
   const path = useWorkspaceStore((s) => s.activeFilePath);
-  return <FilePreviewPane key={path} api={api} worktreeId="wt-1" />;
+  return (
+    <>
+      <FilePreviewPane key={path} api={api} worktreeId="wt-1" />
+      <CommentsPanel api={api} scopeId="wt-1" scopeKind="worktree" />
+    </>
+  );
 }
 
 const boxText = async () => (within(await screen.findByRole("dialog", { name: "New comment" })).getByRole("textbox") as HTMLTextAreaElement).value;

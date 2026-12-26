@@ -4,10 +4,11 @@
 
 use std::collections::HashSet;
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use vst_types::artifacts::ScopeKey;
+use vst_types::{CommentError, MessageState};
 
-use crate::comment_rows::{refs_where, ThreadRef};
+use crate::comment_rows::{load_thread, refs_where, scope_of, CommentResult, ThreadRef};
 use crate::{StoreHandle, StoreResult};
 
 /// The facts of an agent pick, computed before the transaction.
@@ -100,6 +101,75 @@ impl StoreHandle {
             };
             tx.commit()?;
             Ok((changed, ids))
+        })
+        .await
+    }
+
+    /// Attach the drafts of `ids` to `session`, or detach just them (`None`).
+    /// With a session, drafts attached elsewhere move too: one agent per scope.
+    /// Refuses the whole call, writing nothing, when an id has no draft in the
+    /// scope or is of an unknown kind.
+    pub async fn attach_some_comment_drafts(
+        &self,
+        scope: &ScopeKey,
+        session: Option<String>,
+        ids: Vec<String>,
+    ) -> CommentResult<Vec<ThreadRef>> {
+        let scope = scope.clone();
+        self.threads_db(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let mut drafts: Vec<&String> = Vec::new();
+            let mut seen = HashSet::new();
+            let mut missing = false;
+            for id in ids.iter().filter(|id| seen.insert(id.as_str())) {
+                let thread = load_thread(&tx, id)?.filter(|t| scope_of(t) == scope);
+                if thread.as_ref().is_some_and(|t| t.target.kind().is_none()) {
+                    return Ok(Err(CommentError::InvalidTarget));
+                }
+                let draft = thread
+                    .is_some_and(|t| t.messages.iter().any(|m| m.state == MessageState::Draft));
+                if draft {
+                    drafts.push(id);
+                } else {
+                    missing = true;
+                }
+            }
+            if missing {
+                return Ok(Err(CommentError::Changed {
+                    remaining: u32::try_from(drafts.len()).unwrap_or(u32::MAX),
+                }));
+            }
+            let mut changed = Vec::new();
+            if let Some(session) = session.as_deref() {
+                let elsewhere: [&dyn rusqlite::ToSql; 3] =
+                    [&scope.scope_kind.as_str(), &scope.scope_id, &session];
+                let filter =
+                    format!("{SCOPE_DRAFTS} AND attachedTo IS NOT NULL AND attachedTo != ?3");
+                changed.extend(refs_where(
+                    &tx,
+                    &format!("SELECT threadId FROM comment_messages WHERE {filter}"),
+                    &elsewhere,
+                )?);
+                tx.execute(
+                    &format!("UPDATE comment_messages SET attachedTo = ?3 WHERE {filter}"),
+                    elsewhere,
+                )?;
+            }
+            for id in drafts {
+                let binds: [&dyn rusqlite::ToSql; 2] = [id, &session];
+                let filter = "state = 'draft' AND threadId = ?1 AND attachedTo IS NOT ?2";
+                changed.extend(refs_where(
+                    &tx,
+                    &format!("SELECT threadId FROM comment_messages WHERE {filter}"),
+                    &binds,
+                )?);
+                tx.execute(
+                    &format!("UPDATE comment_messages SET attachedTo = ?2 WHERE {filter}"),
+                    binds,
+                )?;
+            }
+            tx.commit()?;
+            Ok(Ok(changed))
         })
         .await
     }

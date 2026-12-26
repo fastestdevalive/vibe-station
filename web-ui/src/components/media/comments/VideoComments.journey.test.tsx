@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createMockApi } from "@/api/mock";
 import { useUnfinishedStore } from "@/components/comments/data/unfinished";
 import { useCommentStore } from "@/components/comments/data/useCommentStore";
+import { useCommentsListStore } from "@/components/comments/data/useCommentsListStore";
+import { CommentsPanel } from "@/components/comments/list/CommentsPanel";
 import { jumpToComment } from "@/components/comments/surface";
 import { useWorkspaceStore } from "@/hooks/useStore";
 import { videoLocation } from "@/lib/videoFile";
@@ -15,6 +17,7 @@ const media = { length: 100, width: 1600 };
 
 beforeEach(() => {
   useCommentStore.getState().reset();
+  useCommentsListStore.setState({ byScope: {} });
   localStorage.clear();
   useUnfinishedStore.setState({ items: [] });
   // jsdom has no media: give the element a picture, a playhead and a box on screen.
@@ -107,6 +110,7 @@ describe("video comments", () => {
     const { container } = render(
       <CommentableVideo variant="tab" barSlot={bar} api={api} scope="worktree" scopeId="wt-1" location={videoLocation("demo/c.mp4")} />,
     );
+    render(<CommentsPanel api={api} scopeId="wt-1" scopeKind="worktree" />);
     fireEvent.loadedMetadata(container.querySelector("video")!);
     fireEvent.click(screen.getByRole("button", { name: "Comment" }));
     const picture = container.querySelector(".cm-layer__catch")!;
@@ -119,7 +123,7 @@ describe("video comments", () => {
     expect(threads[0]!.target).toMatchObject({ kind: "video", timeMs: 0 });
     expect(threads[0]!.target).not.toHaveProperty("region");
     fireEvent.click(screen.getByRole("button", { name: /comment list/ }));
-    expect(screen.getByRole("button", { name: /^Send 1 to/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Attach 1 to…" })).toBeTruthy();
     bar.remove();
   });
 
@@ -139,6 +143,7 @@ describe("video comments", () => {
     const { container } = render(
       <CommentableVideo variant="tab" takesFocus barSlot={bar} api={api} scope="worktree" scopeId="wt-1" location={videoLocation("demo/d.mp4")} />,
     );
+    render(<CommentsPanel api={api} scopeId="wt-1" scopeKind="worktree" />);
     const video = container.querySelector("video")!;
     fireEvent.loadedMetadata(video);
     expect(await screen.findByText("Too fast")).toBeTruthy();

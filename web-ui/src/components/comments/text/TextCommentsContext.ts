@@ -23,7 +23,7 @@ export interface DiffCorpus {
 }
 
 export interface TextCommentsValue {
-  /** The file on screen takes comments. The list and the toggle work also when it does not. */
+  /** The file on screen takes comments. The toggle works also when it does not. */
   enabled: boolean;
   scopeKind: ArtifactScopeKind;
   scopeId: string;
@@ -54,7 +54,7 @@ export interface TextCommentsValue {
   /** A pin was pressed. */
   openPin: (id: string, el: HTMLElement) => void;
 
-  // ── Cards, list and toggle ──
+  // ── Cards and toggle ──
   /** Every text thread of the scope. */
   threads: readonly TextThread[];
   actions: ThreadActions;
@@ -63,18 +63,9 @@ export interface TextCommentsValue {
   select: (threadId: string) => void;
   commenting: boolean;
   setCommenting: (on: boolean) => void;
-  listOpen: boolean;
-  setListOpen: (open: boolean) => void;
-  showResolved: boolean;
-  setShowResolved: (show: boolean) => void;
   unfinished: readonly Unfinished[];
-  resume: (id: string) => void;
-  discard: (id: string) => void;
   /** Where the box is rendered (`.cm-frame`). */
   setFrameEl: (el: HTMLElement | null) => void;
-  /** An action failed; shown until dismissed. */
-  error: string | null;
-  setError: (message: string | null) => void;
   api: import("@/api").ApiInstance;
 }
 

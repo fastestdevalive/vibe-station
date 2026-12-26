@@ -24,6 +24,15 @@
   overflow-wrap: anywhere;
 }
 
+.cm-send__rest {
+  align-self: flex-start;
+}
+
+.cm-send__hint {
+  color: var(--comment-muted);
+  font-size: var(--fs-meta);
+}
+
 .cm-send__split {
   display: flex;
   gap: 1px;

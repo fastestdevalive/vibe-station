@@ -3183,6 +3183,8 @@ export interface CommentThreadListResponse {
   resolvedCount: number;
   attachedTo: string | null;
   terminalDeliveries: TerminalDelivery[];
+  /** This daemon has `attach-some`; an older one omits the field. */
+  attachByThreadIds?: boolean;
 }
 
 export interface CreateCommentThreadRequest {
@@ -3223,6 +3225,12 @@ export interface ResolveCommentThreadRequest {
 export interface AttachCommentThreadsRequest {
   /** `null` detaches. */
   sessionId: string | null;
+}
+
+/** Body of `attach-some`; `null` detaches just the listed ones. */
+export interface AttachSomeCommentThreadsRequest {
+  sessionId: string | null;
+  threadIds: string[];
 }
 
 export interface AttachCommentThreadsResponse {

@@ -279,7 +279,7 @@ A **thread** is one pin (where it is, its number, open or resolved); a **message
 
 | Method | Path | Query / Body | Returns | Notes |
 |---|---|---|---|---|
-| GET | `/worktrees/:id/comment-threads` | `?status=open\|all&key=` | `{ threads, nextNumber, resolvedCount, attachedTo, terminalDeliveries }` | Default `open`. |
+| GET | `/worktrees/:id/comment-threads` | `?status=open\|all&key=` | `{ threads, nextNumber, resolvedCount, attachedTo, terminalDeliveries, attachByThreadIds }` | Default `open`. `attachByThreadIds: true` = this daemon has `attach-some` (absent on an older one). |
 | POST | `/worktrees/:id/comment-threads` | `{ id, target, text, pictureId?, openedBy?, attach?, number? }` | `201 { thread }` (200 on a repeat, with the first text) | 400 `invalid_target`/`unknown_picture`, 422 `invalid_path`, 409 `id_taken`/`cap_reached`, 413 `text_too_long`/`quote_too_long`. |
 | GET | `/comment-threads/:id` | — | `{ thread }` | |
 | PUT / DELETE | `/comment-threads/:id/draft` | PUT `{ text }` | `{ thread }` / `{ threadDeleted }` | 409 `sending`, `thread_full`. |
@@ -287,6 +287,7 @@ A **thread** is one pin (where it is, its number, open or resolved); a **message
 | POST | `/comment-threads/:id/resolve` | `{ note? }` (`note` is for agents) | `{ thread }` | 404, 409 `has_draft`/`not_sent`, 403 `wrong_scope` (agent). |
 | POST | `/comment-threads/:id/reopen` | — (user only) | `{ thread }` | 404, 403 `user_only`. |
 | POST | `/worktrees/:id/comment-threads/attach` | `{ sessionId \| null }` | `{ attachedTo, threadIds }` | Every draft in the scope; 409 `cannot_attach`. |
+| POST | `/worktrees/:id/comment-threads/attach-some` | `{ sessionId \| null, threadIds }` | `{ attachedTo, threadIds }` (the ids asked for) | Only those drafts; `null` detaches them. With a session, drafts attached to another session move too. 400 `invalid_target` (empty list, unknown kind), 409 `comments_changed {remaining}` (an id has no draft; nothing is written), 409 `cannot_attach`. Also under `/projects/:id`. |
 | POST | `/worktrees/:id/comment-threads/render` | `{ threadIds?, message? }` | `{ text, bytes, count }` | Copy as text. |
 | POST / GET | `/worktrees/:id/comment-pictures[/:pictureId]` | png, jpeg or webp, ≤ 10 MB | `{ pictureId, width, height }` / bytes | 400 `invalid_picture`, 413 `picture_too_large`. |
 | POST | `/sessions/:id/chat` | `+ threadIds` | existing | Comments don't change delivery (the turn may steer or send now; the steered text carries the block); the message may be empty. 409 `comments_changed {remaining}`, 413 `comments_too_large {limit, unit}`, 403 `not_attached`. |

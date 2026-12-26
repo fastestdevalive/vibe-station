@@ -1,4 +1,4 @@
-import { createElement, useMemo, useState } from "react";
+import { createElement, useEffect, useMemo, useState } from "react";
 import type { ApiInstance } from "@/api";
 import type { TerminalDelivery } from "@/api/types";
 import { SessionHarnessIcon } from "@/components/agent/SessionHarnessIcon";
@@ -7,31 +7,68 @@ import { useArtifactScope } from "@/components/artifacts/useArtifactsSync";
 import { useServerStore } from "@/hooks/useServerStore";
 import type { AgentRow } from "../data/agentRows";
 import { useScopeThreads } from "../data/commentSelectors";
+import { RICH_SEND_MAX_COMMENTS } from "../data/limits";
 import {
   attachComments,
+  attachSome,
   commentErrorText,
+  commentsMovedOn,
   copyAsText,
   newAgentWithComments,
+  RESTART_NOTE,
   retryDelivery,
   sendToRichChat,
   sendToTerminal,
   type CommentScope,
 } from "../data/threadActions";
+import { enqueueTick, ticksSettled } from "../data/tickQueue";
 import { useAgentRows } from "../data/useAgentRows";
 import { useApiOnline } from "../data/useApiOnline";
+import { useCommentsListStore, useScopeList } from "../data/useCommentsListStore";
 import { useCommentStore } from "../data/useCommentStore";
+import { fetchCommentScope, useCommentScopeLoad } from "../data/useCommentsSync";
 import { likelyRecipient } from "./recipient";
-import { useCommentScopeLoad } from "../data/useCommentsSync";
 import type { CommentSendButtonProps } from "./CommentSendButton";
 
 /** A Rich Chat or draft agent comments can be attached to. */
 const attachable = (r: AgentRow) => r.chip === "Rich Chat" || r.chip === "Draft";
 
+export const LIMIT_TEXT = `${RICH_SEND_MAX_COMMENTS} comments at most in one message. Untick some.`;
+
+/** The unsent drafts as an error saw them: any change to them makes it stale. */
+function draftsSignature(scopeId: string): string {
+  return (useCommentStore.getState().byScope[scopeId]?.threads ?? [])
+    .flatMap((t) => t.messages.filter((m) => m.state === "draft").map((m) => `${t.id}:${m.updatedAt}:${m.attachedTo ?? ""}`))
+    .join(",");
+}
+
+/** Which unsent comments are ticked, and what a tick means right now. */
+export interface CommentTicks {
+  /** `attach`: a tick attaches to the Rich Chat / draft agent. `terminal`: it goes with this send. */
+  mode: "attach" | "terminal";
+  target: AgentRow | null;
+  canToggle: boolean;
+  /** `false`: the daemon can't attach single comments (attach mode). */
+  supported: boolean;
+  isTicked(threadId: string): boolean;
+  tickedIds: string[];
+  untickedCount: number;
+  toggle(threadId: string): void;
+  attachRest(): void;
+  /** The tick queue has drained; `false` = a write failed. */
+  settled(): Promise<boolean>;
+}
+
 /**
  * Everything `CommentSendButton` needs for a scope, from the app's stores: the agents and their state, the
- * Terminal deliveries and the actions. A tab only calls this and spreads the result.
+ * Terminal deliveries, the ticks and the actions. A list only calls this and spreads the result.
  */
-export function useCommentSend(api: ApiInstance, scope: CommentScope): CommentSendButtonProps {
+export function useCommentSend(
+  api: ApiInstance,
+  scope: CommentScope,
+  /** `probe: false` while the button isn't on screen: Terminal agents aren't looked at. */
+  { probe = true }: { probe?: boolean } = {},
+): CommentSendButtonProps & { ticks: CommentTicks; sendFailed: boolean } {
   const { scopeId, scopeKind } = scope;
   useCommentScopeLoad(api, scopeKind, scopeId);
   const threads = useScopeThreads(scopeId);
@@ -39,14 +76,31 @@ export function useCommentSend(api: ApiInstance, scope: CommentScope): CommentSe
   const sessions = useServerStore((s) => s.sessions);
   const online = useApiOnline(api);
   const deliveries = useCommentStore((s) => s.byScope[scopeId]?.deliveries);
-  const [terminalPick, setTerminalPick] = useState<string | null>(null);
+  const loaded = useCommentStore((s) => s.byScope[scopeId]?.status === "ready");
+  const attachByIds = useCommentStore((s) => s.byScope[scopeId]?.attachByIds === true);
+  const hadAttachByIds = useCommentStore((s) => s.byScope[scopeId]?.hadAttachByIds === true);
+  const list = useScopeList(scopeId);
+  const { terminalPick, terminalUnticked, lastRichTarget, pendingTicks } = list;
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [failure, setFailure] = useState<{ text: string; send: boolean; drafts: string } | null>(null);
+  const fail = (text: string, send = false) => setFailure({ text, send, drafts: draftsSignature(scopeId) });
+  const signature = draftsSignature(scopeId);
+  useEffect(() => {
+    if (failure && failure.drafts !== signature) setFailure(null);
+  }, [failure, signature]);
+  // Closing the list drops what went wrong in it, except a failed send: the bar still says so.
+  useEffect(() => {
+    if (!probe) return undefined;
+    return () => {
+      setFailure((f) => (f?.send ? f : null));
+      useCommentsListStore.getState().patch(scopeId, { tickError: null });
+    };
+  }, [probe, scopeId]);
 
-  const drafted = threads.filter((t) => t.messages.some((m) => m.state === "draft"));
+  const drafted = threads.filter((t) => t.target.kind !== "unknown" && t.messages.some((m) => m.state === "draft"));
   const unfinished = Object.values(deliveries ?? {}).filter((d) => d.state !== "sent" && d.state !== "cancelled");
   // Terminal panes are probed only when there is something to send or in flight.
-  const rows = useAgentRows(api, stable, true, drafted.length > 0 || unfinished.length > 0);
+  const rows = useAgentRows(api, stable, true, probe && (drafted.length > 0 || unfinished.length > 0));
   const drafts = drafted.map((t) => ({ id: t.id, attachedTo: t.messages.find((m) => m.state === "draft")!.attachedTo }));
   const attachedTo = drafts.find((d) => d.attachedTo)?.attachedTo;
   // A file that is an artifact has a maker: the artifacts list says who. One inside the worktree is commented on by its repo path.
@@ -61,31 +115,100 @@ export function useCommentSend(api: ApiInstance, scope: CommentScope): CommentSe
     }
     return undefined;
   });
-  // A Terminal agent is picked here only (never attached); else whoever the drafts are attached to; else, with
-  // nobody attached, the agent these would go to if it is a Terminal one, which the server leaves unattached.
-  const likely = !attachedTo && drafted.length ? likelyRecipient(drafted, artifactMaker, sessions, rows) : undefined;
-  const target =
-    rows.find((r) => r.id === terminalPick && r.target === "terminal") ??
+  // The agent picked for Terminal (never attached), else whoever the drafts are attached to, else the last Rich
+  // agent they were attached to, else the likely one, else the first that takes attachments.
+  const last = rows.find((r) => r.id === lastRichTarget && attachable(r));
+  const likely =
+    !attachedTo && !last && drafted.length ? likelyRecipient(drafted, artifactMaker, sessions, rows) : undefined;
+  // A Terminal agent that can't take a paste right now stays the one aimed at: Send is off and says why.
+  const target: AgentRow | null =
+    rows.find((r) => r.id === terminalPick && r.chip === "Terminal") ??
     rows.find((r) => r.id === attachedTo) ??
-    (likely?.target === "terminal" ? likely : null);
-  const toSend = target && target.chip !== "Terminal" ? drafts.filter((d) => d.attachedTo === target.id) : drafts;
+    last ??
+    (likely && (likely.target === "terminal" || likely.canAttach || likely.pending || likely.probe) ? likely : undefined) ??
+    (drafted.length ? rows.find((r) => r.canAttach) : undefined) ??
+    null;
+  const mode = target?.chip === "Terminal" ? "terminal" : "attach";
 
-  const run = async (fn: () => Promise<unknown>) => {
+  const isTicked = (id: string): boolean => {
+    if (mode === "terminal") return !terminalUnticked.has(id);
+    const pending = pendingTicks[id];
+    const to = pending !== undefined ? pending : drafts.find((d) => d.id === id)?.attachedTo;
+    return !!target && to === target.id;
+  };
+  const tickedIds = drafts.filter((d) => isTicked(d.id)).map((d) => d.id);
+  const untickedIds = drafts.filter((d) => !isTicked(d.id)).map((d) => d.id);
+  const supported = mode === "terminal" || hadAttachByIds;
+  const canToggle = !!target && (mode === "terminal" || (attachByIds && attachable(target)));
+
+  // Remember the Rich agent in use, so unticking every comment does not forget it.
+  useEffect(() => {
+    if (attachedTo && !terminalPick && attachedTo !== lastRichTarget) {
+      useCommentsListStore.getState().patch(scopeId, { lastRichTarget: attachedTo });
+    }
+  }, [scopeId, attachedTo, terminalPick, lastRichTarget]);
+
+  // Sent and deleted comments leave the set, so a later comment starts ticked.
+  const draftKey = drafts.map((d) => d.id).join(",");
+  useEffect(() => {
+    if (!loaded || !terminalUnticked.size) return;
+    const ids = new Set(draftKey.split(","));
+    const kept = [...terminalUnticked].filter((id) => ids.has(id));
+    if (kept.length !== terminalUnticked.size) {
+      useCommentsListStore.getState().patch(scopeId, { terminalUnticked: new Set(kept) });
+    }
+  }, [scopeId, loaded, draftKey, terminalUnticked]);
+
+  const patch = useCommentsListStore.getState().patch;
+  const run = async (fn: () => Promise<unknown>, send = false) => {
     if (busy) return;
     setBusy(true);
-    setError(null);
+    setFailure(null);
+    patch(scopeId, { tickError: null });
     try {
-      await fn();
+      // Ticks still on their way go first; a failed one stops the action (its error is shown).
+      if (await ticksSettled(scopeId)) await fn();
     } catch (e) {
-      setError(commentErrorText(e, "Couldn't send the comments."));
+      // Read the list first: the message is about what is there now.
+      if (commentsMovedOn(e)) await fetchCommentScope(api, scopeKind, scopeId);
+      fail(commentErrorText(e, "Couldn't send the comments."), send);
     } finally {
       setBusy(false);
     }
   };
   const delivery = (id: string): TerminalDelivery | undefined => deliveries?.[id];
 
+  const toggle = (id: string) => {
+    if (!canToggle || !target) return;
+    if (mode === "terminal") {
+      const next = new Set(terminalUnticked);
+      if (!next.delete(id)) next.add(id);
+      patch(scopeId, { terminalUnticked: next });
+      return;
+    }
+    enqueueTick(api, stable, id, isTicked(id) ? null : target.id);
+  };
+  const attachRest = () => {
+    if (!target) return;
+    if (mode === "terminal") return patch(scopeId, { terminalUnticked: new Set() });
+    void run(() => attachComments(api, scope, target.id, attachByIds ? untickedIds : undefined));
+  };
+
+  // An unticked comment that is still attached (left out of a Terminal send) would go along, or be moved there
+  // by the daemon with the picked ones: detach it first.
+  const detachUnticked = async () => {
+    const stray = drafts.filter((d) => d.attachedTo && !tickedIds.includes(d.id)).map((d) => d.id);
+    if (stray.length) await attachSome(api, scope, null, stray);
+  };
+
   return {
-    count: toSend.length,
+    count: tickedIds.length,
+    untickedCount: untickedIds.length,
+    ...(tickedIds.length > RICH_SEND_MAX_COMMENTS ? { limitText: LIMIT_TEXT } : {}),
+    // The failed write already says it: once is enough.
+    ...(mode === "attach" && !supported && online && drafts.length && (failure?.text ?? list.tickError) !== RESTART_NOTE
+      ? { note: RESTART_NOTE }
+      : {}),
     target: target ? { id: target.id, name: target.name, canSend: target.canSend, why: target.why } : null,
     agents: rows.map((r) => {
       const s = sessions.find((x) => x.id === r.id);
@@ -99,35 +222,48 @@ export function useCommentSend(api: ApiInstance, scope: CommentScope): CommentSe
     }),
     deliveries: unfinished
       .map((d) => ({ id: d.id, state: d.state, message: d.message, agentName: rows.find((r) => r.id === d.sessionId)?.name ?? "the agent" })),
-    error,
+    error: failure?.text ?? list.tickError,
+    sendFailed: !!failure?.send,
     busy,
     offline: !online,
     canCopy: drafts.length > 0,
     canDetach: !!attachedTo,
     onSend: () =>
       void run(async () => {
-        if (!target) return;
-        const ids = toSend.map((d) => d.id);
-        if (target.target === "terminal") await sendToTerminal(api, scope, target.id, ids);
-        else await sendToRichChat(api, target.id, ids);
-      }),
+        if (!target?.canSend || !tickedIds.length) return;
+        if (target.target === "terminal") await sendToTerminal(api, scope, target.id, tickedIds);
+        else await sendToRichChat(api, target.id, tickedIds);
+      }, true),
+    onAttachRest: attachRest,
     onPick: (id) => {
       const r = rows.find((x) => x.id === id);
       if (!r) return;
-      if (r.target === "terminal") return setTerminalPick(id);
-      setTerminalPick(null);
-      void run(() => attachComments(api, scope, id));
+      if (r.target === "terminal") {
+        const unticked = tickedIds.length ? untickedIds : [];
+        patch(scopeId, { terminalPick: id, lastRichTarget: null, terminalUnticked: new Set(unticked) });
+        return;
+      }
+      patch(scopeId, { terminalPick: null });
+      const some = tickedIds.length && attachByIds ? tickedIds : undefined;
+      void run(async () => {
+        if (some) await detachUnticked();
+        await attachComments(api, scope, id, some);
+      });
     },
     onNewAgent: () => {
-      setTerminalPick(null);
-      void run(() => newAgentWithComments(api, scope));
+      patch(scopeId, { terminalPick: null });
+      void run(async () => {
+        const some = attachByIds && tickedIds.length ? tickedIds : undefined;
+        if (some) await detachUnticked();
+        await newAgentWithComments(api, scope, some);
+      });
     },
     onCopy: () =>
       void run(async () => {
-        if (!(await copyAsText(api, scope, drafts.map((d) => d.id)))) setError("Couldn't copy to the clipboard.");
+        if (!(await copyAsText(api, scope, drafts.map((d) => d.id)))) fail("Couldn't copy to the clipboard.");
       }),
     onDetach: () => {
-      setTerminalPick(null);
+      patch(scopeId, { terminalPick: null });
       void run(() => attachComments(api, scope, null));
     },
     onCancelDelivery: (id) => void run(() => api.cancelTerminalDelivery(id)),
@@ -136,5 +272,17 @@ export function useCommentSend(api: ApiInstance, scope: CommentScope): CommentSe
       if (d) void run(() => retryDelivery(api, scope, d));
     },
     onDismissDelivery: (id) => useCommentStore.getState().dropDelivery(scopeId, id),
+    ticks: {
+      mode,
+      target,
+      canToggle,
+      supported,
+      isTicked,
+      tickedIds,
+      untickedCount: untickedIds.length,
+      toggle,
+      attachRest,
+      settled: () => ticksSettled(scopeId),
+    },
   };
 }

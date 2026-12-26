@@ -9,22 +9,21 @@ import type { ArtifactScopeKind, CommentPathKind } from "@/api/types";
 import {
   CommentBox,
   CommentLayer,
-  CommentList,
-  CommentSendButton,
   CommentToggle,
   commentErrorText,
   describeTarget,
   makeRect,
   openCount,
-  useCommentSend,
   useSurfaceBox,
   useSurfaceComments,
   type AgentOf,
-  type CommentScope,
   type SurfaceHit,
   type SurfacePick,
 } from "@/components/comments/surface";
 import { isShown } from "@/components/browser/isShown";
+import { useCommentsListStore, useScopeList } from "@/components/comments/data/useCommentsListStore";
+import { useListToggle, useWritingMark } from "@/components/comments/list/useListToggle";
+import { useCommentFocus } from "@/components/comments/data/commentFocus";
 import { Banner } from "@/components/ui/Banner";
 import { useServerStore } from "@/hooks/useServerStore";
 import { sessionLabel } from "@/lib/sessionLabel";
@@ -97,8 +96,8 @@ export function FrameComments(props: FrameCommentsProps) {
   const threads = useMemo(() => [...page.threads, ...text.threads].sort((a, b) => a.number - b.number), [page.threads, text.threads]);
   const notFinished = useMemo(() => [...page.unfinished.items, ...text.unfinished.items], [page.unfinished.items, text.unfinished.items]);
   const [active, setActive] = useState(false);
-  const [listOpen, setListOpen] = useState(false);
-  const [showResolved, setShowResolved] = useState(false);
+  const { showResolved } = useScopeList(scopeId);
+  const { listOpen, setListOpen } = useListToggle(scopeId, threads, notFinished);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [selection, setSelection] = useState<PageSelection | null>(null);
@@ -126,7 +125,7 @@ export function FrameComments(props: FrameCommentsProps) {
   useEffect(() => {
     if (!wanted || disabled || !shown || !isShown(stageRef.current)) return;
     clearWantedThread();
-    if (wanted.resolvedAt) setShowResolved(true);
+    if (wanted.resolvedAt) useCommentsListStore.getState().patch(scopeId, { showResolved: true });
     openThread(wanted.id);
     toReveal.current = wanted.id;
   }, [wanted, disabled, shown, clearWantedThread, openThread]);
@@ -163,6 +162,7 @@ export function FrameComments(props: FrameCommentsProps) {
     };
   }, [revealed, shownThread, surface]);
   // A docked box (phone, narrow split) shortens the frame over the thing just picked: bring it back into view.
+  useWritingMark(scopeId, box?.kind === "new" ? box.threadId : null);
   const newTarget = box?.kind === "new" ? box.target : null;
   useEffect(() => {
     const stage = stageRef.current;
@@ -277,6 +277,14 @@ export function FrameComments(props: FrameCommentsProps) {
     props.onCompose?.();
     resume(kept);
   };
+  // An unfinished comment asked for by the comment list.
+  const toResume = useCommentFocus((s) => s.unfinishedId);
+  useEffect(() => {
+    if (!toResume || disabled || !shown || !isShown(stageRef.current)) return;
+    if (useCommentFocus.getState().unfinishedId !== toResume || !notFinished.some((n) => n.id === toResume)) return;
+    useCommentFocus.getState().resumeUnfinished(null);
+    resumeKept(toResume);
+  }, [toResume, disabled, shown, notFinished]);
   // Up / down in the box: ask the page what is around and inside the picked element (not for selected text).
   const picking = box?.kind === "new" ? box.pick?.hit : undefined;
   const hit = picking && !isSelection(picking.data) ? picking : undefined;
@@ -302,12 +310,6 @@ export function FrameComments(props: FrameCommentsProps) {
 
   const open = box?.kind === "thread" ? threads.find((t) => t.id === box.threadId) : undefined;
   const openRect = open && !disabled ? surface.rectOf(open) : null;
-  const select = (id: string) => {
-    const t = threads.find((x) => x.id === id);
-    if (t) surface.reveal(t);
-    openThread(id);
-  };
-
   return (
     <>
       {props.bar(
@@ -412,31 +414,8 @@ export function FrameComments(props: FrameCommentsProps) {
               />
             ) : null}
           </div>
-          {listOpen ? (
-            <CommentList
-              threads={threads}
-              actions={actions}
-              selectedId={open?.id}
-              onSelect={select}
-              showResolved={showResolved}
-              onShowResolvedChange={setShowResolved}
-              onClose={() => setListOpen(false)}
-              missingIds={new Set(threads.filter((t) => disabled || !surface.rectOf(t)).map((t) => t.id))}
-              notFinished={notFinished}
-              onResume={resumeKept}
-              onDiscard={unfinished.discard}
-              agentOf={agentOf}
-              pictureUrl={pictureUrl}
-              footer={<Send api={api} scopeKind={scopeKind} scopeId={scopeId} />}
-            />
-          ) : null}
         </div>
       </div>
     </>
   );
-}
-
-/** The list's footer (its own component: the list mounts only while open). */
-function Send({ api, ...scope }: { api: ApiInstance } & CommentScope) {
-  return <CommentSendButton {...useCommentSend(api, scope)} />;
 }

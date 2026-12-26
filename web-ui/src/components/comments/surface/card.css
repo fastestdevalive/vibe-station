@@ -126,19 +126,6 @@ div.cm-card__body .cm-card__place {
   div.cm-card__body .cm-card__place {
     padding-right: calc(2 * var(--h-touch) + var(--space-2));
   }
-  /* A list too narrow to leave that room: the path gets full lines below the buttons. */
-  .cm-list div.cm-card__body {
-    container-type: inline-size;
-  }
-  @container (max-width: 200px) {
-    .cm-list div.cm-card__body .cm-card__eln,
-    .cm-list div.cm-card__body .cm-card__place {
-      padding-right: 0;
-    }
-    .cm-list div.cm-card__body .cm-card__eln {
-      margin-top: var(--h-touch);
-    }
-  }
 }
 .cm-card__more {
   grid-column: 2 / -1;

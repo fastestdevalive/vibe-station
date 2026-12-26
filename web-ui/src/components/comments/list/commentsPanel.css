@@ -1,0 +1,443 @@
+/* Every comment of a workspace: a bar at the bottom of the tools pane that opens into the list. Tokens only. */
+.cmp {
+  position: relative;
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  min-height: 0;
+  border-top: 1px solid var(--border-default);
+  background: var(--bg-sidebar);
+}
+.cmp--open {
+  height: 62%;
+  max-height: calc(100% - 110px);
+  border-top-color: var(--border-strong);
+}
+/* A short pane or a phone: the list covers the tool, under the pane's title row. */
+.cmp--cover {
+  position: absolute;
+  z-index: 20;
+  top: 36px;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: auto;
+  max-height: none;
+}
+/* Hidden, not unmounted: the phone keyboard is up. */
+.cmp--keyboard {
+  display: none;
+}
+.cmp-resize {
+  position: absolute;
+  z-index: 2;
+  /* All of it inside the panel: what sticks out above is painted over by the pane's content. */
+  top: -1px;
+  right: 0;
+  left: 0;
+  height: 8px;
+  cursor: ns-resize;
+  touch-action: none;
+}
+.cmp-resize:hover,
+.cmp-resize:focus-visible {
+  background: var(--border-strong);
+  outline: none;
+}
+
+.cmp-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+  height: 32px;
+  padding-right: var(--space-1);
+}
+.cmp:not(.cmp--open) .cmp-bar:hover {
+  background: var(--bg-hover);
+}
+.cmp-bar__t {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  height: 100%;
+  padding: 0 6px 0 10px;
+  border: 0;
+  background: none;
+  color: var(--fg-secondary);
+  font: var(--fs-meta) / 18px var(--font-ui);
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.cmp-bar__t--still {
+  cursor: default;
+}
+.cmp-bar__t:focus-visible,
+.cmp-g:focus-visible {
+  outline: 2px solid var(--fg-secondary);
+  outline-offset: -2px;
+}
+.cmp-bar__t > svg {
+  flex: none;
+  color: var(--fg-muted);
+}
+.cmp-bar__t b {
+  flex: none;
+  color: var(--fg-primary);
+  font-weight: 500;
+}
+.cmp-bar__ws {
+  overflow: hidden;
+  color: var(--fg-primary);
+  text-overflow: ellipsis;
+}
+.cmp-bar__say {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+.cmp-bar__say em {
+  color: var(--fg-danger);
+  font-style: normal;
+}
+.cmp-bar__t > .cmp-bar__chev {
+  margin-left: auto;
+}
+
+.cmp-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  scroll-padding-top: 30px;
+}
+.cmp-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cmp-list--virtual {
+  position: relative;
+}
+.cmp-vi {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  list-style: none;
+}
+.cmp-vi--sticky {
+  position: sticky;
+  z-index: 1;
+}
+/* A plain list: the heading's item sticks. */
+.cmp-gli {
+  position: sticky;
+  z-index: 1;
+  top: 0;
+}
+.cmp-sr {
+  position: absolute;
+  overflow: hidden;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.cmp-g {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 9px 10px 4px;
+  border: 0;
+  background: var(--bg-sidebar);
+  color: var(--fg-secondary);
+  font: 500 var(--fs-meta) / 16px var(--font-ui);
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.cmp-g:hover {
+  color: var(--fg-primary);
+}
+.cmp-g__icon,
+.cmp-g__chev {
+  flex: none;
+  color: var(--fg-muted);
+}
+.cmp-g__chev--folded {
+  transform: rotate(-90deg);
+}
+.cmp-g__name {
+  display: inline-flex;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cmp-g__head {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cmp-g__tail {
+  flex: none;
+}
+/* Cut at the start, so the folder's last part always shows. */
+.cmp-g__folder {
+  flex: 1 6 0;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--fg-muted);
+  font-weight: 400;
+  text-align: left;
+  text-overflow: ellipsis;
+}
+.cmp-g__folder:has(bdi:not(:empty)) {
+  min-width: 64px;
+}
+.cmp-g__count {
+  flex: none;
+  color: var(--fg-muted);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+.cmp-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(20px, auto) minmax(0, 1fr) auto;
+  align-items: start;
+  column-gap: 8px;
+  padding: 6px 10px 7px;
+  cursor: pointer;
+}
+.cmp-row:hover {
+  background: var(--bg-hover);
+}
+.cmp-row:has(.cmp-open:focus-visible) {
+  outline: 2px solid var(--fg-secondary);
+  outline-offset: -2px;
+}
+.cmp-row__body {
+  min-width: 0;
+}
+.cmp-row--sending .cmp-open,
+.cmp-row--sending > .cm-pn,
+.cmp-row--sending > .cm-th {
+  opacity: 0.55;
+}
+.cmp-open {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  outline: none;
+  cursor: pointer;
+}
+.cmp-row__head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 18px;
+  color: var(--fg-muted);
+  font: var(--fs-meta) / 18px var(--font-ui);
+  white-space: nowrap;
+}
+.cmp-row__head b {
+  flex: none;
+  color: var(--fg-secondary);
+  font-weight: 500;
+}
+.cmp-row__head > svg {
+  flex: none;
+}
+.cmp-row__where {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cmp-row__where--code {
+  font-family: var(--font-mono);
+  font-size: var(--fs-micro);
+}
+.cmp-row__age {
+  flex: none;
+}
+.cmp-row__text {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  color: var(--fg-primary);
+  font: var(--fs-ui) / 18px var(--font-ui);
+  overflow-wrap: anywhere;
+}
+.cmp-row--resolved .cmp-row__text {
+  color: var(--fg-secondary);
+}
+.cmp-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin-top: 2px;
+  color: var(--fg-secondary);
+  font: var(--fs-meta) / 18px var(--font-ui);
+  white-space: nowrap;
+}
+.cmp-line > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cmp-line > svg {
+  flex: none;
+}
+.cmp-line--note {
+  color: var(--fg-muted);
+  white-space: normal;
+}
+.cmp-spin {
+  animation: cmp-spin 1s linear infinite;
+}
+@keyframes cmp-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cmp-spin {
+    animation: none;
+  }
+}
+
+.cmp-tick {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 100%;
+  margin-top: 3px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--fg-secondary);
+  font: var(--fs-meta) / 18px var(--font-ui);
+  cursor: pointer;
+}
+/* A bigger hit area than the box. */
+.cmp-tick::before {
+  content: "";
+  position: absolute;
+  inset: -4px -8px;
+}
+.cmp-tick:hover {
+  color: var(--fg-primary);
+}
+.cmp-tick:focus-visible {
+  border-radius: var(--radius-xs);
+  outline: 2px solid var(--fg-secondary);
+  outline-offset: 2px;
+}
+.cmp-tick:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.cmp-tick i {
+  display: grid;
+  flex: none;
+  box-sizing: border-box;
+  width: 14px;
+  height: 14px;
+  place-items: center;
+  border: 1.5px solid var(--fg-muted);
+  border-radius: var(--radius-xs);
+}
+.cmp-tick[aria-checked="true"] i {
+  border-color: var(--fg-primary);
+  background: var(--fg-primary);
+  color: var(--bg-primary);
+}
+
+/* Actions float at the top right; shown on hover or focus where there is a pointer to hover with. */
+.cmp-acts {
+  position: absolute;
+  top: 4px;
+  right: 10px;
+  display: none;
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+}
+.cmp-acts--always {
+  display: flex;
+}
+@media (hover: hover) {
+  .cmp-row:hover > .cmp-acts,
+  .cmp-row:focus-within > .cmp-acts {
+    display: flex;
+  }
+  .cmp-row:hover:has(> .cmp-acts) .cmp-row__age,
+  .cmp-row:focus-within:has(> .cmp-acts) .cmp-row__age {
+    display: none;
+  }
+  .cmp-row:hover:has(> .cmp-acts) .cmp-row__head,
+  .cmp-row:focus-within:has(> .cmp-acts) .cmp-row__head {
+    padding-right: 60px;
+  }
+}
+.cmp-row--unfinished .cmp-row__head {
+  padding-right: 28px;
+}
+
+.cmp-empty {
+  padding: 26px 16px;
+  color: var(--fg-secondary);
+  font: var(--fs-ui) / 20px var(--font-ui);
+  text-align: center;
+}
+.cmp-empty b {
+  display: block;
+  color: var(--fg-primary);
+  font-weight: 500;
+}
+
+.cmp-foot {
+  flex: none;
+  padding: var(--space-2) 10px;
+  border-top: 1px solid var(--border-default);
+}
+
+@media (max-width: 768px) {
+  .cmp-bar {
+    height: 44px;
+  }
+  .cmp-bar__t {
+    font-size: var(--fs-ui);
+  }
+  .cmp-row {
+    padding-block: 9px;
+  }
+  .cmp-tick {
+    min-height: 32px;
+    margin: 0;
+  }
+  .cmp-tick::before {
+    inset: -6px -12px;
+  }
+  .cmp-tick i {
+    width: 18px;
+    height: 18px;
+  }
+}

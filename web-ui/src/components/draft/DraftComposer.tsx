@@ -307,6 +307,7 @@ function DraftComposerInner({
   const commentsOn = isTier1 && entryPoint === "tab" && !!draftSessionId;
   const threadIds = commentsOn ? comments.attachedIds : [];
   const hasComments = threadIds.length > 0;
+  const commentLimit = commentsOn ? comments.limit : null;
 
   // ── Short-pane fold (Phase 2). ────────────────────────────────────────────
   const rootRef = useRef<HTMLDivElement>(null);
@@ -726,6 +727,15 @@ function DraftComposerInner({
 
   async function startTier1() {
     if (!draftSessionId) return;
+    if (commentLimit) return;
+    // Ticks pressed just before Start are written first.
+    const waiting = commentsOn ? comments.settle() : null;
+    if (waiting) setSubmitting(true);
+    const taken = waiting ? await waiting : comments.current;
+    if (!taken) return setSubmitting(false);
+    const threadIds = commentsOn ? taken.ids : [];
+    const hasComments = threadIds.length > 0;
+    if (waiting) setSubmitting(false);
     if (!prompt.trim() && !hasComments) {
       setError("Enter a prompt before starting.");
       return;
@@ -768,6 +778,7 @@ function DraftComposerInner({
         }
         if (hasComments && err instanceof ReviewApiError) {
           comments.setError(commentErrorText(err, "Couldn't start with the comments."));
+          comments.refetchIfMoved(err);
           return;
         }
         throw err;
@@ -1270,6 +1281,7 @@ function DraftComposerInner({
       disabled={
         submitting ||
         (!prompt.trim() && !hasComments) ||
+        !!commentLimit ||
         accountBlocked ||
         newNameError !== null ||
         branchError !== null ||
@@ -1626,9 +1638,10 @@ function DraftComposerInner({
                   onRemoveAttachment={(id) => setFiles((prev) => prev.filter((_, i) => stagedId(i) !== id))}
                   onFocusEditor={() => editorRef.current?.focus()}
                   error={
-                    attachmentNotice || comments.error || draftPermissionInfo.hasAskConflict ? (
+                    attachmentNotice || comments.error || commentLimit || draftPermissionInfo.hasAskConflict ? (
                       <>
                         {attachmentNotice}
+                        {commentLimit ? <span role="alert">{commentLimit}</span> : null}
                         {comments.error ? <span role="alert">{comments.error}</span> : null}
                         {draftPermissionInfo.hasAskConflict ? (
                           <div className="perm-conflict" role="alert">

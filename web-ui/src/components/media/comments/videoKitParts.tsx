@@ -1,17 +1,13 @@
-import type { ApiInstance } from "@/api";
 import { SessionHarnessIcon } from "@/components/agent/SessionHarnessIcon";
 import {
   CommentBox,
   CommentLayer,
-  CommentList,
-  CommentSendButton,
   CommentToggle,
   describeTarget,
   openCount,
-  useCommentSend,
   type AgentOf,
-  type CommentScope,
 } from "@/components/comments/surface";
+import { useListToggle } from "@/components/comments/list/useListToggle";
 import { useServerStore } from "@/hooks/useServerStore";
 import { sessionLabel } from "@/lib/sessionLabel";
 import type { VideoCommenting, VideoCommentingArgs } from "./useVideoCommenting";
@@ -21,15 +17,16 @@ import type { VideoCommenting, VideoCommentingArgs } from "./useVideoCommenting"
 const NO_PICTURE = "No picture. Adding saves it without one.";
 const RETAKEN = "The video changed: the picture is from the new one.";
 
-export function VideoToggle({ kit, shortcut }: { kit: VideoCommenting; shortcut: boolean }) {
+export function VideoToggle({ kit, scopeId, shortcut }: { kit: VideoCommenting; scopeId: string; shortcut: boolean }) {
+  const { listOpen, setListOpen } = useListToggle(scopeId, kit.threads, kit.notFinished);
   return (
     <CommentToggle
       active={kit.active}
       onActiveChange={kit.setActive}
       openCount={openCount(kit.threads) + kit.unfinishedCount}
       hasComments={kit.threads.length > 0 || kit.unfinishedCount > 0}
-      listOpen={kit.listOpen}
-      onListOpenChange={kit.setListOpen}
+      listOpen={listOpen}
+      onListOpenChange={setListOpen}
       shortcut={shortcut}
     />
   );
@@ -92,38 +89,6 @@ export function VideoBox({ kit, ...args }: { kit: VideoCommenting } & VideoComme
   return <CommentBox key={openThread.id} mode="thread" anchor={kit.openAnchor} thread={openThread} actions={kit.actions} onClose={box.close} {...card} />;
 }
 
-export function VideoList({ kit, ...args }: { kit: VideoCommenting } & VideoCommentingArgs) {
-  const card = useCardProps(args);
-  return (
-    <CommentList
-      threads={kit.threads}
-      actions={kit.actions}
-      selectedId={kit.openId}
-      onSelect={kit.select}
-      showResolved={kit.showResolved}
-      onShowResolvedChange={kit.setShowResolved}
-      onClose={() => kit.setListOpen(false)}
-      notFinished={kit.notFinished}
-      onResume={kit.resume}
-      onDiscard={kit.drop}
-      footer={
-        <>
-          {kit.error ? (
-            <div className="comment-list-error" role="alert">
-              {kit.error}
-              <button type="button" className="cm-btn cm-btn--link" onClick={kit.clearError}>
-                Dismiss
-              </button>
-            </div>
-          ) : null}
-          <Send api={args.api} scopeKind={args.scope} scopeId={args.scopeId} />
-        </>
-      }
-      {...card}
-    />
-  );
-}
-
 /** The way on when the picture won't upload. The box's own Add tries the upload again. */
 export function VideoWithoutPicture({ kit }: { kit: VideoCommenting }) {
   const text = kit.newBox?.text.trim();
@@ -135,9 +100,4 @@ export function VideoWithoutPicture({ kit }: { kit: VideoCommenting }) {
       </button>
     </span>
   );
-}
-
-/** The list's footer, wired as on text surfaces (its own component: the list mounts only while open). */
-function Send({ api, ...scope }: { api: ApiInstance } & CommentScope) {
-  return <CommentSendButton {...useCommentSend(api, scope)} />;
 }

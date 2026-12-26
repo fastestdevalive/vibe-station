@@ -19,6 +19,8 @@ export interface VideoSurface extends CommentSurface {
   frameAt(timeMs: number): Promise<Blob | null>;
   /** The element has no picture yet, so nothing can be placed on it. */
   loading(): boolean;
+  /** Loaded and at rest, and the video ends before `timeMs`: that frame can't be shown. */
+  pastEnd(timeMs: number): boolean;
 }
 
 export interface VideoSurfaceOptions {
@@ -148,6 +150,10 @@ export function createVideoSurface(options: VideoSurfaceOptions): VideoSurface {
     },
     freeze: settle,
     loading: () => !pictureBox(video()),
+    pastEnd(timeMs) {
+      const el = video();
+      return !!el && !el.seeking && !!pictureBox(el) && Number.isFinite(el.duration) && timeMs > el.duration * 1000 + NEAR_MS;
+    },
     frameAt(timeMs) {
       const el = video();
       if (!el || el.seeking || Math.abs(el.currentTime * 1000 - timeMs) > SAME_FRAME_MS) return Promise.resolve(null);

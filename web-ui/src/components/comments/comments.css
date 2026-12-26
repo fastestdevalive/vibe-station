@@ -575,26 +575,9 @@ mark.comment-hl mark.comment-hl {
   font-size: var(--fs-meta);
 }
 
-/* ── the list's footer: errors, Terminal deliveries, Send ── */
-.comment-list-error {
-  color: var(--fg-danger);
-  font-size: var(--fs-meta);
-}
-
-/* "N here, M in other tabs", above Send. */
-.comment-list-scope {
-  color: var(--comment-muted);
-  font-size: var(--fs-meta);
-}
-.comment-list-scope .cm-btn {
-  padding: 0;
-  text-decoration: underline;
-}
-
-/* Phones: the box docks and the list sits under the content. */
+/* Phones: touch-sized text buttons. */
 @media (max-width: 768px) {
-  .comment-btn,
-  .comment-list-scope .cm-btn {
+  .comment-btn {
     min-height: var(--h-touch);
   }
 }

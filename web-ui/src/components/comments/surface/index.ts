@@ -2,7 +2,8 @@
  * The shared comment overlay kit: what the browser, video and device surfaces import.
  * A surface imports from here only. Parts take threads and callbacks as props; none of them fetches. Two hooks
  * know the app's stores: `useSurfaceComments(api, scope, kind, key)` for a tab's threads and actions, and
- * `useCommentSend`: `<CommentList footer={<CommentSendButton {...useCommentSend(api, scope)} />} />`.
+ * `useCommentSend`. There is no per-tab list: the tools pane's `list/CommentsPanel` lists every comment of a scope,
+ * with the one Send button.
  * A surface also calls `registerSurfaceKind(kind, { open, name? })` once, so chat cards and composer rows can
  * reach it and name it.
  * Keyboard picking (Tab / Shift+Tab, Alt+Up / Alt+Down, Enter) is `CommentLayer`'s: a surface only adds `step`.
@@ -11,12 +12,11 @@
  * ```tsx
  * <div className="cm-bar"> … <CommentToggle/> </div>   // a size container: the word "Comment" hides when narrow
  * <div className="cm-split">                           // size container of the two below
- *   <div className="cm-split__row">                    // list beside from 560px, else under
+ *   <div className="cm-split__row">
  *     <div className="cm-frame">                       // the box is placed inside this
  *       <div className="cm-stage"> content, <CommentLayer/> </div>
  *       {box && <CommentBox/>}
  *     </div>
- *     {listOpen && <CommentList/>}
  *   </div>
  * </div>
  * ```
@@ -30,6 +30,7 @@ export type {
   AgentOf,
   CommentSurface,
   DescribeTarget,
+  NotFinished,
   PictureUrl,
   PlacedThread,
   StepDirection,
@@ -41,7 +42,6 @@ export type {
 export { CommentToggle, type CommentToggleProps } from "./CommentToggle";
 export { CommentLayer, type CommentLayerProps } from "./CommentLayer";
 export { CommentBox, type BoxNesting, type CommentBoxProps, type ThreadBoxProps, type WriteBoxProps } from "./CommentBox";
-export { CommentList, type CommentListProps, type NotFinished } from "./CommentList";
 export { CommentSendButton, type CommentSendButtonProps, type SendAgent, type SendDelivery } from "./CommentSendButton";
 export { useCommentSend } from "./useCommentSend";
 export { usePictureSrc } from "./usePictureSrc";

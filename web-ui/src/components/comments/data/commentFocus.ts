@@ -7,9 +7,14 @@ export const useCommentFocus = create<{
   /** A "Not finished" comment to continue in the preview of its file (which may not be mounted yet). */
   unfinishedId: string | null;
   resumeUnfinished: (id: string | null) => void;
+  /** A thread whose card should open with its draft in the edit field. */
+  editId: string | null;
+  requestEdit: (id: string | null) => void;
 }>((set) => ({
   threadId: null,
   focus: (threadId) => set({ threadId }),
   unfinishedId: null,
   resumeUnfinished: (unfinishedId) => set({ unfinishedId }),
+  editId: null,
+  requestEdit: (editId) => set({ editId }),
 }));

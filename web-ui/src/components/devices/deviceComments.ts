@@ -1,16 +1,15 @@
 /**
- * Comments of one device tab: the scope they belong to, the tab's list and "Comment" switch. Each cell holds its
- * device's surface and its threads (the shared kit's `useSurfaceComments`); this puts them together for the list.
+ * Comments of one device tab: the scope they belong to, the tab's count and "Comment" switch. Each cell holds its
+ * device's surface and its threads (the shared kit's `useSurfaceComments`); this puts them together for the tab.
  */
 import { useMemo, useRef, useState } from "react";
 import type { CommentThread, Device } from "@/api/types";
 import {
-  surfaceName,
   type CommentScope,
   type SurfaceComments,
-  type ThreadActions,
   type UnfinishedComment,
 } from "@/components/comments/surface";
+import { useScopeList } from "@/components/comments/data/useCommentsListStore";
 import { useWorkspaceStore } from "@/hooks/useStore";
 import type { BaseRef } from "@/lib/baseLayout";
 import { selectDevice, useDeviceUiStore } from "@/store/deviceUiStore";
@@ -39,13 +38,10 @@ function useCommentScopeOfTab(base: BaseRef | undefined) {
   const projectId = useWorkspaceStore((s) => s.activeDirectContextId);
   const space = useSpacesStore((s) => (base?.kind === "space" ? s.spaces.find((x) => x.id === base.id) : undefined));
   const sessions = useServerStore((s) => s.sessions);
-  const [picked, setPicked] = useState<CommentScope | null>(null);
+  const picked = useDeviceUiStore((s) => s.pickedScope);
   /** The checkout of a thread asked for elsewhere (a chat card); it holds until the user picks one. */
   const asked = useDeviceUiStore((s) => s.askedScope);
-  const pick = (next: CommentScope) => {
-    useDeviceUiStore.setState({ askedScope: null });
-    setPicked(next);
-  };
+  const pick = (next: CommentScope) => useDeviceUiStore.setState({ askedScope: null, pickedScope: next });
   const places = useMemo(() => {
     const all = space ? spacePlaces(space, sessions) : [];
     const checkouts = new Map(all.map((p) => [`${p.baseKind}:${p.baseId}`, p] as const));
@@ -82,8 +78,7 @@ export function useDeviceComments(
   const threads = mine.flatMap((h) => h.threads).sort((a, b) => a.number - b.number);
   const notFinished = mine.flatMap((h) => h.unfinished.items);
   const [active, setActive] = useState(false);
-  const [listOpen, setListOpen] = useState(false);
-  const [showResolved, setShowResolved] = useState(false);
+  const { showResolved } = useScopeList(scope?.scopeId);
   /** The open thread and the cell it is open in; `writing` = the cell with a new comment's box. */
   const [open, setOpen] = useState<{ deviceId: string; threadId: string } | null>(null);
   const [writing, setWriting] = useState<string | null>(null);
@@ -106,11 +101,6 @@ export function useDeviceComments(
     setActive(true);
     cells.current.get(key)?.resume(kept);
   };
-  const discard = (id: string) => {
-    keptFrames.delete(id);
-    mine[0]?.unfinished.discard(id);
-  };
-
   const toggle = (on: boolean) => {
     // A Space has several checkouts: ask where these comments go before picking starts.
     if (on && places.length > 1) {
@@ -136,10 +126,7 @@ export function useDeviceComments(
     threads,
     active,
     toggle,
-    listOpen,
-    setListOpen,
     showResolved,
-    setShowResolved,
     open,
     setOpen,
     writing,
@@ -150,24 +137,17 @@ export function useDeviceComments(
       cells.current.set(deviceId, cell);
       return () => void (cells.current.get(deviceId) === cell && cells.current.delete(deviceId));
     },
-    /** A cell's threads for the list; returns the removal. */
+    /** A cell's threads for the tab's count; returns the removal. */
     hold(deviceId: string, of: CellThreads) {
       setHeld((all) => ({ ...all, [deviceId]: of }));
       return () =>
         setHeld((all) => Object.fromEntries(Object.entries(all).filter(([id]) => id !== deviceId)));
     },
-    missingIds: new Set(mine.flatMap((h) => h.missing)),
-    // Every cell's actions do the same; the cell reports a failure.
-    actions: mine[0]?.actions ?? NO_ACTIONS,
-    nameOf: (t: CommentThread) => surfaceName(t) ?? t.key,
     notFinished,
     resume,
-    discard,
   };
 }
 
 export type DeviceComments = ReturnType<typeof useDeviceComments>;
 
-type CellThreads = Pick<SurfaceComments, "threads" | "actions" | "unfinished"> & { missing: string[] };
-
-const NO_ACTIONS: ThreadActions = { resolve() {}, reopen() {}, putDraft: async () => {}, deleteDraft() {} };
+type CellThreads = Pick<SurfaceComments, "threads" | "unfinished">;
