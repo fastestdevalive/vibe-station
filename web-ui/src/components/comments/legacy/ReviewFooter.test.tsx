@@ -1,9 +1,8 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReviewCommentSnapshot, ReviewRecord } from "@/api/types";
 import { useWorkspaceStore } from "@/hooks/useStore";
-import { ReviewFooter, restoreSummary } from "./ReviewFooter";
-import type { ApiInstance } from "@/api";
+import { ReviewFooter } from "./ReviewFooter";
 import { TextMessage } from "@/components/chat/TextMessage";
 import { MessageList } from "@/components/chat/MessageList";
 import { createMockApi } from "@/api/mock";
@@ -20,7 +19,6 @@ const snap = (over: Partial<ReviewCommentSnapshot> = {}): ReviewCommentSnapshot 
   anchor: "anchored",
   ...over,
 });
-const makeApi = (over: Record<string, unknown> = {}) => ({ restoreTurnComments: vi.fn(), ...over }) as unknown as ApiInstance;
 const record = (...comments: ReviewCommentSnapshot[]): ReviewRecord => ({ name: "feat/x", comments });
 
 describe("ReviewFooter (6.T9)", () => {
@@ -73,40 +71,13 @@ describe("ReviewFooter (6.T9)", () => {
     expect(screen.getByText("outdated")).toBeInTheDocument();
     expect(screen.getByText("file no longer exists")).toBeInTheDocument();
   });
-
-  it("Restore to comments (every sent card): reports 'N restored · M skipped'", async () => {
-    const api = makeApi({ restoreTurnComments: vi.fn().mockResolvedValue({ restored: 2, skipped: 1 }) });
-    render(<ReviewFooter record={record(snap(), snap({ id: "s2", pin: 2 }), snap({ id: "s3", pin: 3 }))} sessionId="sess" turnId="turn-9" api={api} />);
-    fireEvent.click(screen.getByRole("button", { name: /review comments/ }));
-    fireEvent.click(screen.getByRole("button", { name: "Restore to comments" }));
-    await waitFor(() => expect(api.restoreTurnComments).toHaveBeenCalledWith("sess", "turn-9"));
-    expect(await screen.findByText("2 restored · 1 skipped")).toBeInTheDocument();
-    expect(restoreSummary(0, 3)).toBe("0 restored · 3 skipped");
-  });
-
-  it("a refused restore (cancelled or superseded turn) shows the reason", async () => {
-    const api = makeApi({ restoreTurnComments: vi.fn().mockRejectedValue(new Error("turn_not_restorable")) });
-    render(<ReviewFooter record={record(snap())} sessionId="sess" turnId="t" api={api} />);
-    fireEvent.click(screen.getByRole("button", { name: /review comment/ }));
-    fireEvent.click(screen.getByRole("button", { name: "Restore to comments" }));
-    expect(await screen.findByText("turn_not_restorable")).toBeInTheDocument();
-  });
-
-  it("parsed history says so and offers no Restore (no stored snapshot)", () => {
-    const api = makeApi();
-    render(<ReviewFooter record={record(snap(), snap({ id: "p2", pin: 2 }))} parsed sessionId="sess" turnId="t" api={api} />);
-    const bar = screen.getByRole("button", { name: /2 review comments/ });
-    expect(bar).toHaveTextContent("parsed from the message text");
-    fireEvent.click(bar);
-    expect(screen.queryByRole("button", { name: "Restore to comments" })).toBeNull();
-  });
 });
 
 describe("review footer in the transcript", () => {
   beforeEach(() => localStorage.clear());
 
   it("a user bubble shows its text then the footer", () => {
-    render(<TextMessage role="user" text="Also check mobile" review={record(snap())} sessionId="s" turnId="t" worktreeId="wt-1" api={createMockApi()} />);
+    render(<TextMessage role="user" text="Also check mobile" review={record(snap())} worktreeId="wt-1" api={createMockApi()} />);
     expect(screen.getByText("Also check mobile")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /1 review comment/ })).toBeInTheDocument();
   });
@@ -138,7 +109,7 @@ describe("review footer in the transcript", () => {
     expect(screen.getByText(/Canceled/)).toBeInTheDocument();
   });
 
-  it("imported history: the block is parsed out of the text and shown as the footer (no Restore)", () => {
+  it("imported history: the block is parsed out of the text and shown as the footer", () => {
     const text = ["Also check mobile", "", "Review comments (1) · feat/x", "", "1) File: src/a.ts", "   Lines: 5", '   Quote: "foo"', "   Comment: bar"].join("\n");
     list([userEvFn({ text })]);
     expect(screen.getByText("Also check mobile")).toBeInTheDocument();
@@ -147,7 +118,6 @@ describe("review footer in the transcript", () => {
     expect(bar).toHaveTextContent("parsed from the message text");
     fireEvent.click(bar);
     expect(screen.getByText("bar")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Restore to comments" })).toBeNull();
   });
 
   it("unparsable text stays plain", () => {
@@ -155,15 +125,6 @@ describe("review footer in the transcript", () => {
     list([userEvFn({ text })]);
     expect(screen.getByText(/Review comments \(2\)/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /review comment/ })).toBeNull();
-  });
-
-  it("a stored review gets Restore with the session and turn ids", async () => {
-    const api = createMockApi();
-    const spy = vi.spyOn(api, "restoreTurnComments").mockResolvedValue({ restored: 1, skipped: 0 });
-    render(<MessageList events={[userEvFn({ text: "go", review: record(snap()) })] as never} pending={[]} turnActive={false} thinking={false} hasMore={false} loadingEarlier={false} onLoadEarlier={() => {}} onLoadAll={() => {}} onRetry={() => {}} api={api} worktreeId="wt-1" scope="worktree" sessionId="s1" />);
-    fireEvent.click(screen.getByRole("button", { name: /1 review comment/ }));
-    fireEvent.click(screen.getByRole("button", { name: "Restore to comments" }));
-    await waitFor(() => expect(spy).toHaveBeenCalledWith("s1", "t1"));
   });
 
   it("shows bidi characters in comment text literally (R1F-01)", () => {

@@ -1,5 +1,5 @@
 //! HTTP-level tests for the Rich Chat side of comments:
-//! the chat route's refusal bodies and "Restore to comments" on a sent card.
+//! the chat and schedule routes' refusal bodies.
 //!
 //! Real sqlite store, real router driven with `oneshot`; no TCP port is bound.
 
@@ -16,13 +16,10 @@ use tower::ServiceExt;
 use vst_daemon::network::NetworkControl;
 use vst_daemon::server::{build_state, router_from_state, BuildServerOptions};
 use vst_git::paths::Paths;
-use vst_store::transcript::open_transcript_store;
 use vst_store::StoreHandle;
 use vst_types::events::Broadcaster;
-use vst_types::review_legacy::{ReviewCommentSnapshot, ReviewRecord};
 use vst_types::{
-    Channel, LifecycleState, NormalizedEvent, NormalizedEventKind, NormalizedEventProvider,
-    ProjectRecord, Role, SessionLifecycle, SessionRecord, SessionType,
+    Channel, LifecycleState, ProjectRecord, SessionLifecycle, SessionRecord, SessionType,
 };
 
 const ISO: &str = "2026-01-01T00:00:00.000Z";
@@ -202,75 +199,4 @@ async fn chat_and_schedule_refusals_carry_their_status_code_and_detail() {
     }
     let (_, list) = h.json(Method::GET, THREADS, None).await;
     assert_eq!(list["threads"][0]["messages"][0]["state"], "draft");
-}
-
-fn snap(pin: u32, id: &str) -> ReviewCommentSnapshot {
-    serde_json::from_value(json!({
-        "id": id, "pin": pin, "path": "src/a.rs", "pathKind": "repo", "surface": "file",
-        "quote": format!("quote of {id}"), "text": format!("text of {id}"),
-        "anchor": "anchored", "lineStart": pin, "lineEnd": pin
-    }))
-    .unwrap()
-}
-
-fn user_row(turn: &str, cancelled: bool, review: Option<ReviewRecord>) -> NormalizedEvent {
-    let mut e = NormalizedEvent::default();
-    e.id = format!("ev-{turn}");
-    e.session_id = "sd1".into();
-    e.ts = "2026-01-01T00:00:00Z".into();
-    e.provider = NormalizedEventProvider::Claude;
-    e.kind = NormalizedEventKind::User;
-    e.role = Some(Role::User);
-    e.text = Some("m".into());
-    e.turn_id = Some(turn.into());
-    e.cancelled = cancelled.then_some(true);
-    e.review = review;
-    e
-}
-
-/// A row written before comment threads carries a `review` card: restoring it
-/// makes drafts from the card, once. Cancelled or card-less rows are refused.
-#[tokio::test]
-async fn restore_comments_reads_the_persisted_row() {
-    let h = H::new().await;
-    let dir = vst_agents::paths::Paths::default().direct_session_data_dir("p1", "sd1");
-    let mut store = open_transcript_store(&dir, "sd1").unwrap();
-    let record = ReviewRecord {
-        name: "proj1".into(),
-        comments: vec![snap(1, "a"), snap(2, "b")],
-    };
-    store.append(&mut user_row("t-ok", false, Some(record)));
-    store.append(&mut user_row("t-cancelled", true, None));
-    store.append(&mut user_row("t-plain", false, None));
-    store.close();
-
-    let url = |t: &str| format!("/api/sessions/sd1/chat/turns/{t}/restore-comments");
-    let (st, v) = h.json(Method::POST, &url("t-ok"), None).await;
-    assert_eq!(st, StatusCode::OK, "{v}");
-    assert_eq!(
-        (&v["restored"], &v["skipped"]),
-        (&json!(2), &json!(0)),
-        "{v}"
-    );
-    let (_, list) = h.json(Method::GET, THREADS, None).await;
-    assert_eq!(list["threads"].as_array().unwrap().len(), 2);
-
-    let (st, v) = h.json(Method::POST, &url("t-ok"), None).await;
-    assert_eq!(st, StatusCode::OK, "{v}");
-    assert_eq!(v["restored"], json!(0), "{v}");
-    let (_, list) = h.json(Method::GET, THREADS, None).await;
-    assert_eq!(list["threads"].as_array().unwrap().len(), 2);
-
-    for t in ["t-cancelled", "t-plain", "nope"] {
-        let (st, v) = h.json(Method::POST, &url(t), None).await;
-        assert!(st.is_client_error(), "{t}: {st} {v}");
-    }
-    let (st, _) = h
-        .json(
-            Method::POST,
-            "/api/sessions/ghost/chat/turns/t-ok/restore-comments",
-            None,
-        )
-        .await;
-    assert_eq!(st, StatusCode::NOT_FOUND);
 }

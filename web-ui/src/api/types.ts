@@ -3037,7 +3037,6 @@ export type CommentErrorCode =
   | "cannot_attach"
   | "invalid_picture"
   | "picture_too_large"
-  | "no_such_turn"
   | "no_comments"
   | "unavailable"
   | "comments_too_large"
@@ -3253,11 +3252,6 @@ export interface CommentPictureResponse {
   pictureId: string;
   width: number;
   height: number;
-}
-
-export interface RestoreCommentsResponse {
-  restored: number;
-  skipped: number;
 }
 
 export interface AuthSession {

@@ -13,7 +13,6 @@ import type {
   DeleteCommentDraftResponse,
   RenderCommentThreadsRequest,
   RenderCommentThreadsResponse,
-  RestoreCommentsResponse,
   TerminalReadiness,
   TerminalReadinessResponse,
   ThreadStatusFilter,
@@ -167,10 +166,6 @@ export function createCommentsClient({ baseUrl, apiFetch }: Deps) {
       return `${scopeUrl(scopeKind, scopeId)}/comment-pictures/${enc(pictureId)}`;
     },
 
-    async restoreTurnComments(sessionId: string, turnId: string): Promise<RestoreCommentsResponse> {
-      const res = await post(`${baseUrl()}/sessions/${enc(sessionId)}/chat/turns/${enc(turnId)}/restore-comments`, {});
-      return parseReviewJson<RestoreCommentsResponse>(res);
-    },
 
     async createTerminalDelivery(
       scopeId: string,

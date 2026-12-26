@@ -18,13 +18,13 @@ use vst_types::rest::comment_threads::{
     AttachCommentThreadsBody, AttachSomeCommentThreadsBody, CommentReplyBody,
     CommentThreadListQuery, CommentThreadResponse, CreateCommentThreadBody,
     DeleteCommentDraftResponse, PutCommentDraftBody, RenderCommentThreadsBody,
-    ResolveCommentThreadBody, RestoreCommentsResponse,
+    ResolveCommentThreadBody,
 };
 use vst_types::rest::terminal_deliveries::{
     CreateTerminalDeliveryBody, CreateTerminalDeliveryResponse, TerminalReadinessResponse,
 };
 use vst_types::MAX_COMMENT_PICTURE_BYTES;
-use vst_types::{CommentError, CommentThread, NormalizedEvent, NormalizedEventKind};
+use vst_types::{CommentError, CommentThread};
 
 use crate::server::{caller_session_id, chat_err_to_response, AppState};
 
@@ -101,10 +101,6 @@ pub fn routes() -> Router<AppState> {
             get(vibe_unsupported),
         )
         .route("/vibes/:id/terminal-deliveries", post(vibe_unsupported))
-        .route(
-            "/sessions/:id/chat/turns/:turn_id/restore-comments",
-            post(restore_comments),
-        )
         .route(
             "/worktrees/:id/terminal-deliveries",
             post(create_delivery_worktree),
@@ -395,60 +391,6 @@ async fn picture_project(
     Path((id, picture_id)): Path<(String, String)>,
 ) -> Response {
     picture(&s, ScopeKey::project(id), &picture_id).await
-}
-
-/// The live `user` row of a turn; a cancelled or superseded one cannot be
-/// restored from.
-fn restorable_row<'a>(
-    events: &'a [NormalizedEvent],
-    turn_id: &str,
-) -> Result<&'a NormalizedEvent, CommentError> {
-    let mut rows = events
-        .iter()
-        .filter(|e| e.kind == NormalizedEventKind::User && e.turn_id.as_deref() == Some(turn_id))
-        .peekable();
-    if rows.peek().is_none() {
-        return Err(CommentError::NoSuchTurn);
-    }
-    rows.find(|e| e.cancelled != Some(true))
-        .filter(|e| e.superseded != Some(true))
-        .ok_or(CommentError::Unavailable)
-}
-
-/// `POST /sessions/:id/chat/turns/:turnId/restore-comments`: the unanswered
-/// messages of that turn's send become drafts again. A row written before
-/// comment threads (a `review` field) makes new threads from the card.
-async fn restore_comments(
-    State(s): State<AppState>,
-    Path((id, turn_id)): Path<(String, String)>,
-) -> Response {
-    let Some(ctx) = vst_agents::json_agent_chat::find_json_session_context(&s.store, &id).await
-    else {
-        return comment_error(CommentError::NotFound);
-    };
-    let scope = match (&ctx.home, &ctx.worktree) {
-        (_, Some(w)) => ScopeKey::worktree(w.id.clone()),
-        (vst_types::SessionHome::Project(project), None) => ScopeKey::project(project.id.clone()),
-        (vst_types::SessionHome::Vibe(_), None) => {
-            return comment_error(CommentError::UnsupportedForVibe)
-        }
-    };
-    let events = vst_agents::json_agent_chat::read_session_transcript(&ctx, &s.json_registry);
-    let row = match restorable_row(&events, &turn_id) {
-        Ok(row) => row,
-        Err(e) => return comment_error(e),
-    };
-    let restored = match (&row.comments, &row.review) {
-        (Some(comments), _) => s.review.restore_send_comments(&comments.send_id).await,
-        (None, Some(record)) => s.review.restore_review_card(&scope, record.clone()).await,
-        (None, None) => Err(CommentError::NoComments),
-    };
-    match restored {
-        Ok((restored, skipped)) => {
-            Json(RestoreCommentsResponse { restored, skipped }).into_response()
-        }
-        Err(e) => comment_error(e),
-    }
 }
 
 /// Map a Terminal owner error to its HTTP status and code.

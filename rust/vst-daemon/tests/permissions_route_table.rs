@@ -69,7 +69,6 @@ const DECISIONS: &[(&str, Decision)] = &[
     ("/sessions/:id/chat/stop", Exempt("stops a turn")),
     ("/sessions/:id/chat/stop/:turnId", Exempt("stops a turn")),
     ("/sessions/:id/chat/queue/:turnId", Exempt("DELETE: cancels a queued turn")),
-    ("/sessions/:id/chat/turns/:turn_id/restore-comments", Exempt("makes sent comments drafts again; sends nothing")),
     ("/sessions/:id/schedule/:msgId", Exempt("DELETE: cancels a scheduled send")),
     ("/sessions/:id/schedule/:msgId/dismiss", Exempt("clears a finished row")),
     ("/sessions/:id/attachments", Exempt("stores a file; nothing is delivered")),

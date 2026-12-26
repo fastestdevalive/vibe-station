@@ -36,7 +36,6 @@ One comment system for text (file, diff, markdown, HTML), pages, videos and devi
 | `draft -> sending` | `begin_send` | All or nothing. Sets `sendId`, `sentTo`. |
 | `sending -> sent` | `finish_send` | Sets `sentTo`, `turnId`, `sentAt`; clears `attachedTo`; reopens a resolved thread. |
 | `sending -> draft` | `cancel_send` | Clears `sendId`, `sentTo`. Keeps `attachedTo` only if that session can still receive; follows the scope's other drafts if attached elsewhere. |
-| `sent -> draft` | restore comments | Only the thread's last message. Reopens the thread. |
 | Draft on a resolved thread | user | Reopens it. |
 | Agent reply | agent | Inserted `sent`. Reopens a resolved thread. |
 | Resolve / reopen | user or agent / user | A thread with a `draft` or `sending` message cannot be resolved (`has_draft`). An agent resolve always adds a message (the note, may be empty). |
@@ -107,7 +106,6 @@ Where a new draft goes (`vst-review/src/comments/attach.rs`, server only):
 - `attach-some` moves only the listed drafts (`null` detaches just those). One agent per scope still holds: with a session, drafts attached elsewhere move too, in the same transaction. An id without a draft refuses the whole call.
 - The UI ticks through `attach-some` only and never falls back to `attach` when it fails: an older daemon would ignore the ids and move everything. A Terminal agent is never attached; its ticks live in the window.
 - Detach affects existing drafts only; the next new draft is picked again.
-- Restore picks with the last receiver as the maker.
 
 ## Existing data
 

@@ -239,51 +239,6 @@ impl ReviewHandle {
         }
         self.remove_scope_pictures(scope).await;
     }
-
-    /// "Restore comments" on a sent turn: its still unanswered messages become
-    /// drafts again. Returns `(restored, skipped)`.
-    pub async fn restore_send_comments(&self, send_id: &str) -> Result<(u32, u32), CommentError> {
-        let origin = self
-            .0
-            .store
-            .comment_send_origin(send_id)
-            .await
-            .map_err(internal)?;
-        let Some((scope, receiver)) = origin else {
-            return Ok((0, 0));
-        };
-        let pick = self.scope_agents(&scope).await.pick(receiver.as_deref());
-        let done = self
-            .0
-            .store
-            .restore_comment_send(send_id, pick, &self.now_iso())
-            .await
-            .map_err(internal)?;
-        self.push_threads(&done.changed);
-        Ok((done.restored, done.skipped))
-    }
-
-    /// "Restore comments" on a card from before threads: new threads with drafts
-    /// from its snapshot. Returns `(restored, skipped)`.
-    pub async fn restore_review_card(
-        &self,
-        scope: &ScopeKey,
-        record: vst_types::review_legacy::ReviewRecord,
-    ) -> Result<(u32, u32), CommentError> {
-        self.require_comment_scope(scope).await?;
-        let total = u32::try_from(record.comments.len()).unwrap_or(u32::MAX);
-        let pick = self.scope_agents(scope).await.pick(None);
-        let (changed, created) = self
-            .0
-            .store
-            .import_card_comments(scope, record.comments, pick, &self.now_iso())
-            .await
-            .map_err(internal)?;
-        self.push_threads(&changed);
-        // The snapshot says where the text was when the card was sent.
-        self.mark_all_now(scope);
-        Ok((created, total.saturating_sub(created)))
-    }
 }
 
 impl CommentSends for ReviewHandle {

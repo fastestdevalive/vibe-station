@@ -545,22 +545,6 @@ mark.comment-hl mark.comment-hl {
   overflow-wrap: anywhere;
 }
 
-.comment-footer__restore {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 8px;
-}
-
-.comment-footer__note {
-  font-size: var(--fs-meta);
-  color: var(--comment-muted);
-}
-
-.comment-footer__note--err {
-  color: var(--fg-danger);
-}
-
 .comment-queued-line {
   display: flex;
   align-items: center;

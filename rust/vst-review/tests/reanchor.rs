@@ -222,32 +222,6 @@ async fn edits_move_the_span_and_a_removed_quote_goes_outdated() {
 }
 
 #[tokio::test]
-async fn a_restored_old_card_finds_where_its_text_is_now() {
-    let env = Env::new().await;
-    let review = env.review_with(null_watcher(200), vec![env.wt.clone()]);
-    // The file is already watched, so nothing else would re-check it.
-    std::fs::write(env.root().join("a.rs"), format!("new\nnew\n{FILE}")).unwrap();
-    create(&review, &env.wt, file_comment("c1", "a.rs", "gamma", 5)).await;
-    review.flush_thread_events().await;
-    review.sync_watches(&env.wt).await;
-    review.flush_reanchor().await;
-
-    let card = serde_json::from_value(json!({"name": "main", "comments": [{
-        "id": "old", "pin": 1, "path": "a.rs", "pathKind": "repo", "surface": "file",
-        "lineStart": 2, "lineEnd": 2, "lines": {"start": 2, "end": 2},
-        "quote": "beta quote here", "text": "why?", "anchor": "anchored"
-    }]}))
-    .unwrap();
-    assert_eq!(
-        review.restore_review_card(&env.wt, card).await.unwrap(),
-        (1, 0)
-    );
-    review.flush_reanchor().await;
-    let c = row(&review, &env.wt, "old").await;
-    assert_eq!(c.current, Some(LineSpan { start: 4, end: 4 }));
-}
-
-#[tokio::test]
 async fn a_file_over_2_mb_is_cant_check_and_recovers() {
     let env = Env::new().await;
     let review = env.review_with(null_watcher(200), vec![env.wt.clone()]);

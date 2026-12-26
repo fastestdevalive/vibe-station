@@ -141,10 +141,3 @@ pub struct CommentPictureResponse {
     pub width: u32,
     pub height: u32,
 }
-
-/// `POST /sessions/:id/chat/turns/:turnId/restore-comments`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RestoreCommentsResponse {
-    pub restored: u32,
-    pub skipped: u32,
-}

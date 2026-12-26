@@ -207,7 +207,7 @@ export function FixtureTab(props: FixtureTabProps) {
       <div className="cmfx__chat">
         {props.turn ? (
           <>
-            <SentCommentsCard comments={props.turn.comments} threads={threads} onOpen={select} onRestore={() => {}} pictureUrl={pictureUrl} />
+            <SentCommentsCard comments={props.turn.comments} threads={threads} onOpen={select} pictureUrl={pictureUrl} />
             <AgentRepliesCard
               threads={threads}
               sessionId={sessionId}

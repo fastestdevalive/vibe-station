@@ -335,10 +335,6 @@ pub enum CommentError {
     InvalidPicture,
     #[error("picture too large")]
     PictureTooLarge,
-    #[error("no such turn")]
-    NoSuchTurn,
-    #[error("the turn has no comments")]
-    NoComments,
     #[error("not available right now")]
     Unavailable,
     /// Some threads no longer have a draft; `remaining` of them do.
@@ -389,8 +385,6 @@ impl CommentError {
             Self::CannotAttach => ("cannot_attach", 409),
             Self::InvalidPicture => ("invalid_picture", 400),
             Self::PictureTooLarge => ("picture_too_large", 413),
-            Self::NoSuchTurn => ("no_such_turn", 404),
-            Self::NoComments => ("no_comments", 404),
             Self::Unavailable => ("unavailable", 409),
             Self::Changed { .. } => ("comments_changed", 409),
             Self::TooLarge { .. } => ("comments_too_large", 413),

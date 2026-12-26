@@ -118,7 +118,7 @@ async fn begin_is_all_or_nothing_and_repeats_the_same_answer() {
 }
 
 #[tokio::test]
-async fn finish_sends_once_and_restore_takes_back_only_unanswered_messages() {
+async fn finish_sends_once() {
     let (_d, store) = open();
     create(&store, "t1", Some(pick("s1", &["s1"]))).await;
     begin(&store, "send", "s1", &["t1"]).await.unwrap();
@@ -141,28 +141,6 @@ async fn finish_sends_once_and_restore_takes_back_only_unanswered_messages() {
     let m = thread(&store, "t1").await.messages[0].clone();
     assert_eq!(m.state, MessageState::Sent);
     assert_eq!((m.attached_to, m.turn_id.as_deref()), (None, Some("turn")));
-
-    store
-        .resolve_comment_thread("t1", "user", NOW)
-        .await
-        .unwrap()
-        .unwrap();
-    let done = store
-        .restore_comment_send("send", pick("s1", &["s1"]), NOW)
-        .await
-        .unwrap();
-    assert_eq!((done.restored, done.skipped), (1, 0));
-    let t = thread(&store, "t1").await;
-    assert_eq!(t.resolved_at, None);
-    assert_eq!(t.messages[0].state, MessageState::Draft);
-    assert_eq!(t.messages[0].attached_to.as_deref(), Some("s1"));
-
-    // Nothing left in the send.
-    let gone = store
-        .finish_comment_send("send", "s1", None, NOW)
-        .await
-        .unwrap();
-    assert_eq!(gone, Err(CommentError::Changed { remaining: 0 }));
 }
 
 #[tokio::test]

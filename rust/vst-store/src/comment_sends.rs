@@ -6,11 +6,11 @@
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, Connection, TransactionBehavior};
 use vst_types::artifacts::ScopeKey;
 use vst_types::{CommentError, CommentThread, MessageState, SentComment, MAX_SEND_COMMENTS};
 
-use crate::comment_attach::{apply_pick, attached_of, AttachPick};
+use crate::comment_attach::attached_of;
 use crate::comment_rows::{
     load_thread, ref_of, refs_where, scope_of, sent_item, thread_scope, CommentResult, ThreadRef,
 };
@@ -62,14 +62,6 @@ pub struct SendingSend {
     pub send_id: String,
     pub scope: ScopeKey,
     pub sent_to: Option<String>,
-}
-
-/// Result of [`StoreHandle::restore_comment_send`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RestoredSend {
-    pub restored: u32,
-    pub skipped: u32,
-    pub changed: Vec<ThreadRef>,
 }
 
 fn thread_ids_of_send(conn: &Connection, send_id: &str) -> rusqlite::Result<Vec<String>> {
@@ -411,77 +403,6 @@ impl StoreHandle {
                 }
             }
             Ok(out)
-        })
-        .await
-    }
-
-    /// The scope of a send and the receiver last recorded on it, in any state.
-    pub async fn comment_send_origin(
-        &self,
-        send_id: &str,
-    ) -> StoreResult<Option<(ScopeKey, Option<String>)>> {
-        let send_id = send_id.to_string();
-        self.threads_db(move |conn| {
-            let row: Option<(String, Option<String>)> = conn
-                .query_row(
-                    "SELECT threadId, sentTo FROM comment_messages WHERE sendId = ?1 LIMIT 1",
-                    params![send_id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .optional()?;
-            let Some((thread_id, sent_to)) = row else {
-                return Ok(None);
-            };
-            Ok(thread_scope(conn, &thread_id)?.map(|scope| (scope, sent_to)))
-        })
-        .await
-    }
-
-    /// `sent -> draft` for the send's messages that are still unanswered (no
-    /// later message, no other unsent one), attached by `pick`.
-    pub async fn restore_comment_send(
-        &self,
-        send_id: &str,
-        pick: AttachPick,
-        now: &str,
-    ) -> StoreResult<RestoredSend> {
-        let (send_id, now) = (send_id.to_string(), now.to_string());
-        self.threads_db(move |conn| {
-            let tx = conn.transaction()?;
-            let (mut restored, mut skipped) = (0, 0);
-            let mut changed = Vec::new();
-            for id in thread_ids_of_send(&tx, &send_id)? {
-                let Some(thread) = load_thread(&tx, &id)? else {
-                    continue;
-                };
-                // Messages are in thread order, so "no later message" = last.
-                let last = thread.messages.last();
-                let Some(m) = last.filter(|m| {
-                    m.send_id.as_deref() == Some(send_id.as_str()) && m.state == MessageState::Sent
-                }) else {
-                    skipped += 1;
-                    continue;
-                };
-                let attached = apply_pick(&tx, &scope_of(&thread), &pick, &mut changed)?;
-                tx.execute(
-                    "UPDATE comment_messages SET state = 'draft', sendId = NULL, sentTo = NULL, \
-                     turnId = NULL, sentAt = NULL, attachedTo = ?2, updatedAt = ?3 WHERE id = ?1",
-                    params![m.id, attached, now],
-                )?;
-                tx.execute(
-                    "UPDATE comment_threads SET resolvedAt = NULL, resolvedBy = NULL, \
-                     updatedAt = ?2 WHERE id = ?1",
-                    params![id, now],
-                )?;
-                restored += 1;
-                changed.push(ref_of(&thread));
-            }
-            tx.commit()?;
-            Ok(RestoredSend {
-                restored,
-                skipped,
-                changed,
-            })
         })
         .await
     }

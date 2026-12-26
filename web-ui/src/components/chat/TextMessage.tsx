@@ -40,9 +40,9 @@ interface TextMessageProps {
   comments?: SentComments;
   /** User bubbles of old transcript rows: the review comments this turn carried (footer `N review comments · M files`). */
   review?: ReviewRecord;
-  /** The footer's record came from parsing imported history: no stored snapshot, nothing to restore. */
+  /** The footer's record came from parsing imported history: no stored snapshot. */
   reviewParsed?: boolean;
-  /** Session and turn of a sent bubble (`Restore to comments` needs both); assistant text uses the session for file links. */
+  /** Session and turn of the bubble (a sent one reads its comments' scope; assistant text uses the session for file links). */
   sessionId?: string;
   turnId?: string;
   /** User: the message's `logSeq`, and whether it was steered into a running turn (both decide its row icons). */
@@ -118,16 +118,13 @@ export const TextMessage = memo(function TextMessage({ role, text, attachments, 
           </div>
         ) : null}
         {isUser && comments && api && sessionId ? (
-          <TurnComments api={api} sessionId={sessionId} comments={comments} {...(turnId ? { turnId } : {})} />
+          <TurnComments api={api} sessionId={sessionId} comments={comments} />
         ) : null}
         {isUser && review ? (
           <ReviewFooter
             record={review}
             scopeId={worktreeId ?? null}
-            api={api ?? null}
             {...(reviewParsed ? { parsed: true } : {})}
-            {...(sessionId ? { sessionId } : {})}
-            {...(turnId ? { turnId } : {})}
           />
         ) : null}
         {isUser && scheduled ? (

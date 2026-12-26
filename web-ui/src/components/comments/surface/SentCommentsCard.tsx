@@ -3,7 +3,6 @@ import { CommentRow } from "./CommentRows";
 import { CommentThumb } from "./CommentThumb";
 import { currentTarget, describeTarget } from "./describe";
 import { threadStatus } from "./status";
-import { isRestorable } from "./turnReplies";
 import type { DescribeTarget, PictureUrl } from "./types";
 import "./rows.css";
 
@@ -15,15 +14,12 @@ export interface SentCommentsCardProps {
   /** The message typed with them. */
   message?: string;
   onOpen(threadId: string): void;
-  /** "Restore to comments"; shown while a comment here is still unanswered. */
-  onRestore?(): void;
   describe?: DescribeTarget;
   pictureUrl?: PictureUrl;
 }
 
 /** The sent message in the transcript. */
 export function SentCommentsCard(p: SentCommentsCardProps) {
-  const restorable = p.onRestore && p.comments.items.some((i) => isRestorable(i, p.threads));
   return (
     <div className="cm-sent">
       {p.message ? <span className="cm-sent__msg">{p.message}</span> : null}
@@ -41,11 +37,6 @@ export function SentCommentsCard(p: SentCommentsCardProps) {
           />
         );
       })}
-      {restorable ? (
-        <button type="button" className="cm-btn cm-btn--link cm-sent__restore" title="Make them drafts again" onClick={p.onRestore}>
-          Restore to comments
-        </button>
-      ) : null}
     </div>
   );
 }

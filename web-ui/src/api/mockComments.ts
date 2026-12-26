@@ -19,7 +19,6 @@ import type {
   DeleteCommentDraftResponse,
   RenderCommentThreadsRequest,
   RenderCommentThreadsResponse,
-  RestoreCommentsResponse,
   SentComments,
   TerminalDelivery,
   TerminalDeliveryState,
@@ -491,30 +490,6 @@ export function createMockCommentThreads(
 
     commentPictureUrl(_scopeId: string, _scopeKind: ArtifactScopeKind, pictureId: string): string {
       return pictures.get(pictureId) ?? "";
-    },
-
-    async restoreTurnComments(sessionId: string, turnId: string): Promise<RestoreCommentsResponse> {
-      const hits = [...scopes.values()].flatMap((s) =>
-        s.threads.flatMap((t) =>
-          t.messages
-            .filter((m) => m.author === "user" && m.sentTo === sessionId && m.turnId === turnId)
-            .map((m) => ({ s, t, m })),
-        ),
-      );
-      if (!hits.length) throw fail(404, "no_comments", "No comments on this turn");
-      const back = hits.filter(({ t, m }) => t.messages[t.messages.length - 1] === m && !unsentOf(t));
-      for (const { s, t, m } of back) {
-        const to = pick(s, sessionId);
-        m.state = "draft";
-        delete m.sendId;
-        delete m.sentTo;
-        delete m.turnId;
-        delete m.sentAt;
-        if (to) m.attachedTo = to;
-        reopen(t);
-      }
-      changedEach(back);
-      return { restored: back.length, skipped: hits.length - back.length };
     },
 
     async createTerminalDelivery(

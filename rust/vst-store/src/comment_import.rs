@@ -16,10 +16,9 @@ use vst_types::comment_anchor::{
 use vst_types::review_legacy::{CommentSurface, ReviewCommentSnapshot};
 use vst_types::{Anchor, CommentTarget, TextDiff, TextSurface, TextTarget, USER_AUTHOR};
 
-use crate::comment_attach::{apply_pick, attached_of, AttachPick};
-use crate::comment_rows::{free_number, load_thread, ref_of, ThreadRef};
+use crate::comment_attach::attached_of;
+use crate::comment_rows::free_number;
 use crate::comment_tables::create_comment_tables;
-use crate::{StoreHandle, StoreResult};
 
 /// The `commentsSnapshot` object an old scheduled row holds.
 #[derive(serde::Deserialize)]
@@ -397,40 +396,4 @@ fn import_scheduled(
         }
     }
     Ok(())
-}
-
-impl StoreHandle {
-    /// Restore an old sent card: new threads with drafts from its snapshots,
-    /// skipping ids that already have a thread. Returns the changed threads (the
-    /// attach pick may move others) and how many were created.
-    pub async fn import_card_comments(
-        &self,
-        scope: &ScopeKey,
-        snapshots: Vec<ReviewCommentSnapshot>,
-        pick: AttachPick,
-        now: &str,
-    ) -> StoreResult<(Vec<ThreadRef>, u32)> {
-        let (scope, now) = (scope.clone(), now.to_string());
-        self.threads_db(move |conn| {
-            let tx = conn.transaction()?;
-            let mut changed = Vec::new();
-            let attached = apply_pick(&tx, &scope, &pick, &mut changed)?;
-            let message = Message {
-                attached_to: attached.as_deref(),
-                sending: None,
-            };
-            let mut created = 0;
-            for s in &snapshots {
-                if insert_one(&tx, &scope, s, &message, &now)? {
-                    created += 1;
-                    if let Some(thread) = load_thread(&tx, &s.id)? {
-                        changed.push(ref_of(&thread));
-                    }
-                }
-            }
-            tx.commit()?;
-            Ok((changed, created))
-        })
-        .await
-    }
 }

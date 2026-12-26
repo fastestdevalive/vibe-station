@@ -1,4 +1,4 @@
-import type { CommentMessage, CommentThread, SentComment } from "@/api/types";
+import type { CommentMessage, CommentThread } from "@/api/types";
 import { isUnsent, threadStatus } from "./status";
 
 export type ReplyState = "resolved" | "reopened" | "replied" | "open";
@@ -31,10 +31,4 @@ export function turnReplies(threads: readonly CommentThread[], sessionId: string
     });
   }
   return out;
-}
-
-/** A sent comment can be restored while nothing came after it (docs/COMMENTS.md). */
-export function isRestorable(item: SentComment, threads: readonly CommentThread[]): boolean {
-  const last = threads.find((t) => t.id === item.threadId)?.messages.at(-1);
-  return !!last && last.id === item.messageId && !isUnsent(last);
 }

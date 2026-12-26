@@ -19,8 +19,8 @@ beforeEach(() => {
 });
 
 describe("comment client routes", () => {
-  it("threads, terminal deliveries, readiness and restore hit their routes", async () => {
-    fetchMock.mockResolvedValue(res(200, { thread: { id: "t" }, threads: [], delivery: { id: "d" }, readiness: "ready", ok: true, restored: 1 }));
+  it("threads, terminal deliveries and readiness hit their routes", async () => {
+    fetchMock.mockResolvedValue(res(200, { thread: { id: "t" }, threads: [], delivery: { id: "d" }, readiness: "ready", ok: true }));
     const api = createClientApi();
     const url = (n: number) => (fetchMock.mock.calls[n] as Call)[0];
     await api.listCommentThreads("w 1", "worktree", { status: "all" });
@@ -28,12 +28,10 @@ describe("comment client routes", () => {
     await api.attachCommentThreads("p", "project", null);
     expect(url(1)).toBe("/api/projects/p/comment-threads/attach");
     expect(body(1)).toEqual({ sessionId: null });
-    await api.restoreTurnComments("s1", "t1");
-    expect(url(2)).toBe("/api/sessions/s1/chat/turns/t1/restore-comments");
     await api.createTerminalDelivery("w", "worktree", { terminalDeliveryId: "d", sessionId: "s", threadIds: ["a"] });
-    expect(url(3)).toBe("/api/worktrees/w/terminal-deliveries");
+    expect(url(2)).toBe("/api/worktrees/w/terminal-deliveries");
     await api.cancelTerminalDelivery("d");
-    expect(url(4)).toBe("/api/terminal-deliveries/d");
+    expect(url(3)).toBe("/api/terminal-deliveries/d");
     expect(await api.terminalReadiness("s")).toBe("ready");
   });
 
