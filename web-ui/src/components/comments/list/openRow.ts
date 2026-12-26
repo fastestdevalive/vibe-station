@@ -14,9 +14,8 @@ interface Opts {
   isMobile: boolean;
 }
 
-/** Make room for the thread's tab: leave full screen, and on a phone get the list out of the way. */
+/** Make room for the thread's tab: leave full screen, and on a phone show the pane it opens in (or close it). */
 function prepare(scopeId: string, kind: TargetKind | "unknown", { isMobile }: Opts): void {
-  if (isMobile) useCommentsListStore.getState().patch(scopeId, { open: false });
   if (document.fullscreenElement) void document.exitFullscreen?.();
   if (useDevicesStore.getState().surfaceId) useDevicesStore.getState().setSurface(null);
   if (!isMobile) return;

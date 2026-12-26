@@ -120,3 +120,9 @@ describe("comment list journeys", () => {
     await waitFor(() => expect(thread("g").resolvedAt).toBeTruthy());
   });
 });
+
+it("a covering list closes when something is opened under it, even the file already shown", () => {
+  useCommentsListStore.getState().patch("wt-1", { open: true, covering: true });
+  act(() => useWorkspaceStore.getState().setActiveFile("src/App.tsx"));
+  expect(useCommentsListStore.getState().byScope["wt-1"]?.open).toBe(false);
+});

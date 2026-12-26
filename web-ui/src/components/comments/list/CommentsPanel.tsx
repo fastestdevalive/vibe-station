@@ -4,11 +4,11 @@ import type { ApiInstance } from "@/api";
 import type { ArtifactScopeKind } from "@/api/types";
 import { placeLabel } from "@/components/spaces/SpaceTerminalDialog";
 import { useIsMobile } from "@/hooks/useIsMobile";
-import { useWorkspaceStore } from "@/hooks/useStore";
 import { useVirtualKeyboardVisible } from "@/hooks/useVirtualKeyboardVisible";
 import { registerEscapeLayer } from "@/lib/escapeLayers";
 import { useToolsBaseStore } from "@/lib/toolsPaneView";
-import { uncover } from "../data/commentJump";
+// Loaded for its subscription too: it closes a covering list when something is opened under it.
+import "../data/commentJump";
 import { useCommentScope, useScopeThreads } from "../data/commentSelectors";
 import { useUnfinishedStore } from "../data/unfinished";
 import { useCommentsListStore, useScopeList } from "../data/useCommentsListStore";
@@ -65,15 +65,6 @@ function Panel({ api, scopeId, scopeKind }: CommentsPanelProps) {
   const height = useListHeight(root, open && !loadFailed);
   const cover = open && (isMobile || height.short);
   useEffect(() => useCommentsListStore.getState().patch(scopeId, { covering: cover }), [scopeId, cover]);
-  // Picking another tool or file under a covering list closes it, or the pick would seem to do nothing.
-  const under = useWorkspaceStore((s) => `${s.layoutByWorktree[scopeId]?.toolPanelTab}|${s.activeFilePath}`);
-  const wasUnder = useRef(under);
-  useEffect(() => {
-    if (wasUnder.current === under) return;
-    wasUnder.current = under;
-    uncover(scopeId);
-  }, [scopeId, under]);
-
   const counts = listCounts(threads, unfinished);
   const shown = threads.length > 0 || unfinished.length > 0 || open;
 

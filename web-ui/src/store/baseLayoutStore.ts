@@ -551,3 +551,11 @@ export function _resetBaseLayouts(): void {
 export function revealTerminal(ref: BaseRef, sessionId: string): void {
   useBaseLayoutStore.getState().applyOp(ref, addTab(terminalTab(sessionId)));
 }
+
+/** Bring a base's dashboard tab to the front. False when it already is, or the base has no layout yet. */
+export function showDashboard(ref: BaseRef): boolean {
+  const focused = getFocusedTab(ref);
+  if (!focused || focused.id === "dashboard") return false;
+  useBaseLayoutStore.getState().activateTab(ref, "dashboard");
+  return true;
+}

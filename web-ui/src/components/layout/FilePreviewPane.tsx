@@ -16,7 +16,7 @@ import {
 } from "@/components/artifacts/ArtifactStatePanels";
 import { segmentMarkdownWithLines } from "@/preview/mdSegments";
 import { CommentsSplit, CommentsToggleSlot } from "@/components/comments/text/CommentSlots";
-import { MissingThreadDock } from "@/components/comments/text/MissingThreadDock";
+import { DockedThread } from "@/components/comments/text/DockedThread";
 import { TextCommentsProvider } from "@/components/comments/text/TextCommentsProvider";
 import { ReportFrame } from "@/components/browser/ReportFrame";
 import { useReportTarget } from "@/components/browser/useReportTarget";
@@ -1035,7 +1035,14 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
   // A comment's thread opens here too when there is no content to put it on.
   const threadDock =
     !controlled && typeof api.listCommentThreads === "function" ? (
-      <MissingThreadDock api={api} scopeKind={fileScope} scopeId={worktreeId} path={path} viewScope={viewScope} />
+      <DockedThread
+        api={api}
+        scopeKind={fileScope}
+        scopeId={worktreeId}
+        path={path}
+        viewScope={viewScope}
+        contentMissing={!htmlFallbackShown}
+      />
     ) : null;
 
   if (artifactSourced && artifactPanel) {

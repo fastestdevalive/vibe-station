@@ -17,21 +17,24 @@ const fits = (t: Pick<CommentThread, "target" | "key">, path: string, viewScope:
   t.key === path && (t.target.kind !== "text" || t.target.surface !== "diff" || viewScope === t.target.diff?.scope);
 
 /**
- * A preview that shows no content (file gone, too large) still opens the thread asked for, docked under the
- * message, so it can be read and resolved.
+ * A preview with nothing to point at (file gone, too large, report frame unavailable) still opens the thread asked
+ * for, docked with its message, so it can be read and resolved.
  */
-export function MissingThreadDock({
+export function DockedThread({
   api,
   scopeKind,
   scopeId,
   path,
   viewScope,
+  contentMissing,
 }: {
   api: ApiInstance;
   scopeKind: ArtifactScopeKind;
   scopeId: string;
   path: string;
   viewScope: string;
+  /** The content itself is gone, not just out of view: the thread says so. */
+  contentMissing: boolean;
 }) {
   useCommentScopeLoad(api, scopeKind, scopeId);
   const scope = useCommentScope(scopeId);
@@ -111,7 +114,7 @@ export function MissingThreadDock({
       anchor={null}
       thread={thread}
       actions={actions}
-      missing
+      missing={contentMissing}
       agentOf={agentOf}
       pictureUrl={(id) => api.commentPictureUrl(scopeId, scopeKind, id)}
       onClose={() => setOpen(null)}

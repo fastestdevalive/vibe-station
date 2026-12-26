@@ -133,4 +133,32 @@ describe("comment ticks", () => {
     await waitFor(() => expect(some).toHaveBeenCalledWith("wt-1", "worktree", "sess-main", ["a", "c"]));
     expect(all).not.toHaveBeenCalled();
   });
+
+  it("attaches nothing when the daemon it reconnects to can't leave the unticked out", async () => {
+    const { api, hook } = await setup();
+    act(() => hook.result.current.ticks.toggle("b"));
+    await waitFor(() => expect(hook.result.current.ticks.tickedIds).toEqual(["a", "c"]));
+    await waitFor(() => expect(useCommentsListStore.getState().byScope["wt-1"]?.pendingTicks).toEqual({}));
+    const list = api.listCommentThreads.bind(api);
+    vi.spyOn(api, "listCommentThreads").mockImplementation(async (...args) => ({ ...(await list(...args)), attachByThreadIds: false }));
+    act(() => useCommentStore.getState().markOffline());
+    const all = vi.spyOn(api, "attachCommentThreads");
+    act(() => hook.result.current.onPick("sess-main"));
+    await waitFor(() => expect(hook.result.current.error).toBe("Restart vibe-station to tick single comments"));
+    expect(all).not.toHaveBeenCalled();
+  });
+
+  it("detaches a comment attached elsewhere while offline, instead of taking it along", async () => {
+    const { api, hook } = await setup();
+    act(() => hook.result.current.ticks.toggle("b"));
+    await waitFor(() => expect(hook.result.current.ticks.tickedIds).toEqual(["a", "c"]));
+    await waitFor(() => expect(useCommentsListStore.getState().byScope["wt-1"]?.pendingTicks).toEqual({}));
+    act(() => useCommentStore.getState().markOffline());
+    // Another window attaches `b` again; this one only learns of it from the refetch.
+    await api.attachSomeCommentThreads("wt-1", "worktree", "sess-main", ["b"]);
+    const some = vi.spyOn(api, "attachSomeCommentThreads");
+    act(() => hook.result.current.onPick("sess-main"));
+    await waitFor(() => expect(some).toHaveBeenCalledWith("wt-1", "worktree", "sess-main", ["a", "c"]));
+    expect(some).toHaveBeenCalledWith("wt-1", "worktree", null, ["b"]);
+  });
 });

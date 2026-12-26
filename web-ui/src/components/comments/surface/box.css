@@ -14,7 +14,7 @@
   color: var(--fg-primary);
   z-index: 7;
 }
-/* Docked in a preview with nothing to show (`MissingThreadDock`): at the bottom of the tab, not under the message. */
+/* Docked in a preview with nothing to show (`DockedThread`): at the bottom of the tab, not under the message. */
 .pane-stack > .cm-pop {
   margin-top: auto;
 }

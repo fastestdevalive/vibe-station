@@ -301,7 +301,7 @@ export function useBaseBridge(
   // 5. What a new session or a deletion does to the focus.
   useEffect(() => {
     if (!enabled || !base) return undefined;
-    // A worktree follows a new session wherever it was made. Project, folder and Vibe views stay put: whatever creates
+    // A worktree follows a new agent wherever it was made. Project, folder and Vibe views stay put: whatever creates
     // one in this window also focuses it, so anything else here was made elsewhere.
     const follows = base.kind === "worktree" && !base.dir;
     const offCreated = api.on("session:created", (ev) => {

@@ -605,6 +605,9 @@ export interface WorkspaceState {
   revealToolsPane: (contextId: string, tab: ToolTab) => void;
   /** Bumped by `revealToolsPane`; not persisted. */
   revealSeq: number;
+  /** Bumped when the user opens something (a file, a tool tab, a browser page), even the one already shown;
+   *  not persisted. */
+  contentOpenSeq: number;
   /** Context of the latest `revealToolsPane` (for the canvas fullscreen exit). */
   revealContextId: string | null;
   /** Folder reveal request for a context's file tree (link taps); consumed by `FileTreeSidebar`. Not persisted. */
@@ -1046,6 +1049,7 @@ const initial = {
   themeAgentTerminals: true,
   mobileSidebarOpen: false,
   revealSeq: 0,
+  contentOpenSeq: 0,
   revealContextId: null as string | null,
   pendingTreeReveal: null as { contextId: string; path: string; seq: number } | null,
   pendingTileFocus: null as { docId: string; tileId: string; seq: number } | null,
@@ -1222,6 +1226,8 @@ export const useWorkspaceStore = create<WorkspaceState>()(
         return { patch, hint: cur.layoutMode !== "workspace" && !cur.toolPanelVisible };
       }
 
+      const noteContentOpened = () => set((s) => ({ contentOpenSeq: s.contentOpenSeq + 1 }));
+
       return {
         ...initial,
         toggleToolPanel: () =>
@@ -1237,8 +1243,10 @@ export const useWorkspaceStore = create<WorkspaceState>()(
             }
             return withTransitionHint("split", next);
           }),
-        setToolPanelTab: (tab) =>
-          set((s) => patchLayout(s, { toolPanelTab: tab, toolPanelVisible: true })),
+        setToolPanelTab: (tab) => {
+          noteContentOpened();
+          set((s) => patchLayout(s, { toolPanelTab: tab, toolPanelVisible: true }));
+        },
         toggleTerminalDock: () =>
           set((s) => {
             const key = layoutKey(s);
@@ -1488,6 +1496,7 @@ export const useWorkspaceStore = create<WorkspaceState>()(
           const key = state.activeWorktreeId ?? state.activeDirectContextId;
           const scope: FileScope =
             state.activeWorktreeId === key ? "worktree" : "project";
+          if (path !== null) noteContentOpened();
           set((s) => {
             const history = key && !opts?.skipHistory ? recordHistoryEntry(s, key) : {};
             if (!key) return { ...history, activeFilePath: path, peekFile: null, pendingLineTarget: null };
@@ -1570,6 +1579,7 @@ export const useWorkspaceStore = create<WorkspaceState>()(
         },
         openFileTabNew: (worktreeId, path, opts) => {
           const activate = opts?.activate ?? true;
+          if (activate) noteContentOpened();
           const scope: FileScope =
             opts?.scope ?? (useWorkspaceStore.getState().activeWorktreeId === worktreeId ? "worktree" : "project");
           set((s) => {
@@ -2042,6 +2052,7 @@ export const useWorkspaceStore = create<WorkspaceState>()(
           if (!key) return;
           const full = normalizeInputUrl(url)?.href ?? url;
           if (openBrowserInSplits(full, key, intent)) return;
+          noteContentOpened();
           set((s) => {
             const { patch, hint } = revealToolsPatch(s, key, "browser");
             const cur = s.browserByContext[key] ?? EMPTY_NAV;

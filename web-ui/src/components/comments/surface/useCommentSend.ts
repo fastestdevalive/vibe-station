@@ -20,6 +20,7 @@ import {
   sendToRichChat,
   sendToTerminal,
   type CommentScope,
+  SubsetUnsupportedError,
 } from "../data/threadActions";
 import { enqueueTick, ticksSettled } from "../data/tickQueue";
 import { useAgentRows } from "../data/useAgentRows";
@@ -194,23 +195,26 @@ export function useCommentSend(
     void run(() => attachComments(api, scope, target.id, attachByIds ? untickedIds : undefined));
   };
 
-  // An unticked comment that is still attached (left out of a Terminal send) would go along, or be moved there
-  // by the daemon with the picked ones: detach it first.
-  const detachUnticked = async () => {
-    const stray = drafts.filter((d) => d.attachedTo && !tickedIds.includes(d.id)).map((d) => d.id);
-    if (stray.length) await attachSome(api, scope, null, stray);
-  };
-
-  // The ticked subset to hand over, `undefined` for every unsent comment. After a reconnect the daemon's support
-  // is unknown until the list is read again: read it first, so an unticked comment is never attached along.
-  const subset = async (): Promise<string[] | undefined> => {
-    if (!tickedIds.length) return undefined;
+  // Hand the unsent comments to an agent. Nothing left out, or nothing ticked: all of them (`give(undefined)`).
+  // Otherwise exactly the ticked ones: an unticked comment never goes along, whatever changed meanwhile.
+  const handOver = async (give: (threadIds?: string[]) => Promise<unknown>) => {
+    if (!tickedIds.length || !untickedIds.length) return give(undefined);
     const now = () => useCommentStore.getState().byScope[scopeId];
+    // After a reconnect the daemon's support is unknown until the list is read again, which also brings the drafts
+    // up to date.
     if (!now()?.attachByIds && now()?.hadAttachByIds) {
       await fetchCommentScope(api, scopeKind, scopeId);
-      if (!now()?.attachByIds) throw new Error("Couldn't reload the comments. Try again.");
+      if (!now()?.attachByIds && now()?.hadAttachByIds) throw new Error("Couldn't reload the comments. Try again.");
     }
-    return now()?.attachByIds ? tickedIds : undefined;
+    if (!now()?.attachByIds) throw new SubsetUnsupportedError();
+    const unsent = (now()?.threads ?? []).flatMap((t) => {
+      const draft = t.messages.find((m) => m.state === "draft");
+      return draft ? [{ id: t.id, attachedTo: draft.attachedTo }] : [];
+    });
+    // The daemon moves every attached draft along with the picked ones: detach the unticked ones first.
+    const stray = unsent.filter((d) => d.attachedTo && !tickedIds.includes(d.id)).map((d) => d.id);
+    if (stray.length) await attachSome(api, scope, null, stray);
+    await give(tickedIds.filter((id) => unsent.some((d) => d.id === id)));
   };
 
   return {
@@ -256,19 +260,11 @@ export function useCommentSend(
         return;
       }
       patch(scopeId, { terminalPick: null });
-      void run(async () => {
-        const some = await subset();
-        if (some) await detachUnticked();
-        await attachComments(api, scope, id, some);
-      });
+      void run(() => handOver((threadIds) => attachComments(api, scope, id, threadIds)));
     },
     onNewAgent: () => {
       patch(scopeId, { terminalPick: null });
-      void run(async () => {
-        const some = await subset();
-        if (some) await detachUnticked();
-        await newAgentWithComments(api, scope, some);
-      });
+      void run(() => handOver((threadIds) => newAgentWithComments(api, scope, threadIds)));
     },
     onCopy: () =>
       void run(async () => {

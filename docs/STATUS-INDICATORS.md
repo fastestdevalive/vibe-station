@@ -139,6 +139,9 @@ test `state === "waiting_for_human"` alone: a Rich Chat agent asking for approva
 `pendingApprovals > 0`. Archived sessions are not counted. The daemon's `Vibe.needsYou` / `Space.needsYou`
 fields still test the state alone and are not displayed.
 
+A Recent entry covers several agents and shows "needs you" over "working": if any of them needs you, its badge
+does too, while the tree row would keep the spinner.
+
 ## The matrix
 
 Colour class resolved by `resolveStatusClass()` — `web-ui/src/lib/statusColor.ts`.

@@ -3264,6 +3264,38 @@ describe("LeftSidebar - global Workspaces section", () => {
       expect(await screen.findByText("1 agent")).toBeInTheDocument();
     });
 
+    it("a first tap leaves a project folded through its landing; opening an agent there afterwards unfolds it", async () => {
+      let go!: ReturnType<typeof useNavigate>;
+      function Nav() {
+        go = useNavigate();
+        return null;
+      }
+      const user = userEvent.setup();
+      localStorage.setItem("sidebar:openProj", "[]");
+      useWorkspaceStore.setState({ projectClickBehaviour: "dashboard", activeProjectId: null, activeSessionId: null });
+      const localApi = createMockApi();
+      render(
+        <MemoryRouter initialEntries={["/"]}>
+          <Harness api={localApi}>
+            <LeftSidebar api={localApi} />
+          </Harness>
+          <Nav />
+        </MemoryRouter>,
+      );
+      await user.click(await screen.findByRole("link", { name: /Open project Proj A/i }));
+      expect(screen.queryByRole("link", { name: /^Open worktree wt-1$/i })).toBeNull();
+      // The redirect onto the agent the window was last on, as `useBaseBridge` does it.
+      act(() => go("/project/proj-a/sess-main", { replace: true }));
+      expect(screen.queryByRole("link", { name: /^Open worktree wt-1$/i })).toBeNull();
+      // A selection the user makes, even one that only replaces the URL (a tab of the base).
+      fireEvent.pointerDown(window);
+      act(() => {
+        useWorkspaceStore.setState({ activeProjectId: "proj-a", activeSessionId: "sess-main" });
+        go("/project/proj-a/sess-main", { replace: true });
+      });
+      expect(await screen.findByRole("link", { name: /^Open worktree wt-1$/i })).toBeInTheDocument();
+    });
+
     it("Requirement 3 — entire project folder closes when tapping selected project again, while folder icon only collapses/opens without selection", async () => {
       function LocationProbe() {
         const location = useLocation();
@@ -4035,6 +4067,30 @@ describe("LeftSidebar session account badge", () => {
     );
     const row = document.querySelector('[data-recent-kind="direct"]') as HTMLElement;
     expect(within(row).getByRole("button", { name: "Session actions for Root agent" })).toBeInTheDocument();
+  });
+
+  it("a Recent entry shows approval over a sibling's work and an open PR", async () => {
+    useWorkspaceStore.setState({ recentHidden: false });
+    renderSidebar();
+    await waitFor(() => expect(useServerStore.getState().loaded).toBe(true));
+    const main = useServerStore.getState().sessions.find((s) => s.id === "sess-main")!;
+    act(() =>
+      useServerStore.setState({
+        sessions: [
+          { ...main, state: "working", pendingApprovals: 1 },
+          { ...main, id: "busy", state: "working" },
+        ],
+        worktrees: useServerStore.getState().worktrees.map((w) => (w.id === main.worktreeId ? { ...w, branch: "feat/x" } : w)),
+      }),
+    );
+    act(() =>
+      useServerStore.setState({
+        sessions: useServerStore.getState().sessions.map((s) => ({ ...s, pr: { number: 1, state: "open", headRef: "feat/x" } as never })),
+      }),
+    );
+    const row = document.querySelector('[data-recent-kind="worktree"]') as HTMLElement;
+    // The red alert: a plain wait would lose to the open PR's colour.
+    expect(row.querySelector(".bg2")).toHaveClass("bg2--alert", "bg2--red");
   });
 
   it("shows the account name only for a non-default account", async () => {

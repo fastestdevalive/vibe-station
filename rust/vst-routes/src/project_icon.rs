@@ -174,10 +174,8 @@ const ICON_FILES: &[&str] = &[
 /// The project's own app icon as a stored `file:<rel>` value, when one sits in a usual place.
 /// Every hit goes through [`validate_icon_path`], so containment, type and size hold as for a hand-set icon.
 pub async fn detect_project_icon(project_root: &str) -> Option<String> {
-    // A home folder or the disk root is no app: scanning it is slow and pokes private folders.
-    let root = Path::new(project_root);
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-    if root.parent().is_none() || home.as_deref() == Some(root) {
+    if is_home_or_disk_root(Path::new(project_root), home.as_deref()) {
         return None;
     }
     for file in ICON_FILES {
@@ -198,10 +196,18 @@ pub async fn detect_project_icon(project_root: &str) -> Option<String> {
         .ok()
 }
 
+/// A home folder or the disk root is no app: scanning it is slow and pokes private folders. Both sides are
+/// resolved, so a symlink to home counts.
+fn is_home_or_disk_root(root: &Path, home: Option<&Path>) -> bool {
+    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let root = real(root);
+    root.parent().is_none() || home.is_some_and(|h| real(h) == root)
+}
+
 /// Most folders the iOS search looks into, so a huge repo can't stall adding a project.
 const MAX_SCANNED_DIRS: usize = 500;
 
-/// Dependency and build output: never the project's own icon.
+/// Folders the iOS search stays out of: dependency and build output holds no icon of this project's own.
 const SKIPPED_DIRS: &[&str] = &["node_modules", "target", "Pods", "vendor", "build", "dist"];
 
 /// The largest PNG that still fits, from an `AppIcon.appiconset` at most three folders down.
@@ -223,7 +229,7 @@ fn ios_app_icon(root: &Path) -> Option<std::path::PathBuf> {
                 .filter(|e| e.path().extension().is_some_and(|x| x == "png"))
                 .filter_map(|e| Some((e.metadata().ok()?.len(), e.path())))
                 .filter(|(len, _)| *len <= MAX_PROJECT_ICON_BYTES)
-                .max_by(|a, b| a.cmp(b));
+                .max();
             if let Some((_, path)) = best {
                 return Some(path);
             }
@@ -326,5 +332,32 @@ mod tests {
         assert!(ios_app_icon(dir.path())
             .unwrap()
             .starts_with(dir.path().join("ios")));
+    }
+
+    #[test]
+    fn a_symlink_to_home_counts_as_home() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        std::fs::create_dir(&home).unwrap();
+        let link = tmp.path().join("link");
+        std::os::unix::fs::symlink(&home, &link).unwrap();
+        assert!(is_home_or_disk_root(&link, Some(&home)));
+        assert!(is_home_or_disk_root(Path::new("/"), Some(&home)));
+        assert!(!is_home_or_disk_root(tmp.path(), Some(&home)));
+    }
+
+    #[test]
+    fn ios_search_stops_at_its_folder_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        for i in 0..MAX_SCANNED_DIRS {
+            std::fs::create_dir(dir.path().join(format!("a{i:04}"))).unwrap();
+        }
+        let set = dir.path().join("z/Assets.xcassets/AppIcon.appiconset");
+        std::fs::create_dir_all(&set).unwrap();
+        std::fs::write(set.join("icon.png"), b"png").unwrap();
+        assert!(ios_app_icon(dir.path()).is_none());
+        std::fs::remove_dir(dir.path().join("a0000")).unwrap();
+        std::fs::remove_dir(dir.path().join("a0001")).unwrap();
+        assert!(ios_app_icon(dir.path()).is_some());
     }
 }

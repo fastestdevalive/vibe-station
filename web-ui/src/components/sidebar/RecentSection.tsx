@@ -13,7 +13,7 @@ import { isSupersededSession } from "@/lib/sessionVisibility";
 import { recentOrder } from "@/lib/sidebarTree";
 import { isUnread } from "@/lib/unread";
 import { worktreePrStatus } from "@/lib/statusColor";
-import { workingDriversDetail, worktreeRolledUpStatusDetail } from "@/lib/worktreeStatus";
+import { needsYou, workingDriversDetail, worktreeRolledUpStatusDetail } from "@/lib/worktreeStatus";
 import { folderListKey } from "@/store/foldersStore";
 import { useVibesStore } from "@/store/vibesStore";
 import { AgentIcon, SessionMenuButton } from "./AgentRow";
@@ -30,15 +30,16 @@ function RecentRow({ entry, focused }: { entry: RecentEntry; focused: boolean })
     kind === "folder" ? ui.foldersByBase[folderListKey("project", entry.projectId ?? "")]?.find((f) => f.dir === entry.ref) : undefined;
   const vibe = useVibesStore((st) => (kind === "vibe" ? st.vibes.find((v) => v.id === entry.ref) : undefined));
   const project = focused ? "" : (ui.projectById[entry.projectId ?? ""]?.name ?? "");
-  // A direct row is named after its thread's root, so its menu and drag act on that agent too.
-  const root = agents.find((s) => s.id === entry.ref) ?? lead;
+  // A direct row is named after its thread's first agent, so its menu and drag act on that one. Clicking still opens
+  // `lead`, the most urgent agent of the thread. Only direct rows use it.
+  const namedAgent = agents.find((s) => s.id === entry.ref) ?? lead;
   const label = worktree
     ? worktreeLabel(worktree)
     : kind === "folder"
       ? `/${entry.ref}`
       : kind === "vibe"
         ? (vibe?.name ?? "Vibe")
-        : sessionLabel(root);
+        : sessionLabel(namedAgent);
   // A focused project drops its name; only a direct agent is then "project root".
   const where =
     kind === "vibe" ? "Vibe" : project || (kind === "direct" ? "project root" : worktree && worktree.branch !== label ? worktree.branch : "");
@@ -47,7 +48,7 @@ function RecentRow({ entry, focused }: { entry: RecentEntry; focused: boolean })
       ? { kind: "worktree" as const, worktreeId: entry.ref, list: "sb:recent" }
       : kind === "folder"
         ? { kind: "folder" as const, baseKind: "project" as const, baseId: entry.projectId ?? "", dir: entry.ref, list: "sb:recent" }
-        : { kind: "session" as const, sessionId: root.id, list: "sb:recent" };
+        : { kind: "session" as const, sessionId: namedAgent.id, list: "sb:recent" };
   const dnd = useRowDnd(`rec:${entry.id}`, item, { disabled: ui.dragDisabled || kind === "vibe", noDrop: true, label });
   const href = ui.sessionHref(lead);
   // Opening from here must not expand the worktree's row in the tree.
@@ -60,14 +61,14 @@ function RecentRow({ entry, focused }: { entry: RecentEntry; focused: boolean })
       : folder
         ? { kind: "folder", folder, rect }
         : kind === "direct"
-          ? { kind: "session", session: root, rect }
+          ? { kind: "session", session: namedAgent, rect }
           : null;
   const rollup = worktreeRolledUpStatusDetail(agents, ui.sessionStates);
   const badge = (icon: ReactNode) => (
     <StatusBadge
-      // Any agent that needs you marks the entry, as on the phone: it is also why the entry sorts first.
-      // `needs_approval` passes through: unlike a plain wait it outranks the PR colour, as in the tree.
-      status={entry.rank === 0 && rollup.status !== "needs_approval" ? "waiting_for_human" : rollup.status}
+      // An entry that needs you (rank 0, why it sorts first) shows it, as on the phone, even while another of its
+      // agents works. A rolled-up `needs_approval` is kept: it also outranks the PR colour.
+      status={entry.rank === 0 && !needsYou(rollup.status) ? "waiting_for_human" : rollup.status}
       pr={worktree ? worktreePrStatus(ui.sessions.filter((s) => s.worktreeId === worktree.id), worktree.branch) : undefined}
       detail={workingDriversDetail(rollup)}
       size={14}
@@ -132,7 +133,7 @@ function RecentRow({ entry, focused }: { entry: RecentEntry; focused: boolean })
         </div>
         <div className="wt-row__trail pinned-row__trail" style={{ position: "relative", zIndex: 2 }}>
           <RelativeTime className="wt-row__time" at={new Date(entry.at).toISOString()} />
-          {kind === "direct" ? <SessionMenuButton session={root} /> : null}
+          {kind === "direct" ? <SessionMenuButton session={namedAgent} /> : null}
           {worktree || folder ? (
             <button
               type="button"

@@ -8,12 +8,14 @@ import { ProjectIcon } from "@/components/projects/ProjectIcon";
 import { StatusBadge } from "@/components/layout/StatusBadge";
 import { RelativeTime } from "@/components/layout/RelativeTime";
 import type { WorkspaceDoc } from "@/hooks/useStore";
+import { useIsMobile } from "@/hooks/useIsMobile";
 import { pathForBase } from "@/lib/baseRoutes";
 import { sessionActivityAt } from "@/lib/sessionActivity";
 import { sessionLabel, worktreeLabel } from "@/lib/sessionLabel";
 import { coveringMember, spaceAgentCount, spaceNeedsYou, spaceSessionIds } from "@/lib/spaceMembership";
 import { isUnread } from "@/lib/unread";
 import { sessionPlace } from "@/components/spaces/spaceData";
+import { showDashboard } from "@/store/baseLayoutStore";
 import { AgentIcon, RenameInput, SessionMenuButton } from "./AgentRow";
 import { Collapse } from "./Collapse";
 import { pointRect, useSidebar } from "./context";
@@ -133,14 +135,17 @@ function SpaceRow({ space }: { space: Space }) {
   const ui = useSidebar();
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
+  const isMobile = useIsMobile();
   const expanded = open || ui.query.length > 0;
   const dnd = useRowDnd(`spacerow:${space.id}`, { kind: "rail-tile", tile: "space", id: space.id, list: "sb:spaces" }, { disabled: ui.dragDisabled, spaceId: space.id, label: space.name });
   const count = spaceAgentCount(space, ui.sessions);
   const needs = spaceNeedsYou(space, ui.sessions, ui.sessionStates);
   const go = () => {
-    // Like a project or worktree row: the first tap opens it, a tap on the open one shows or hides its agents.
+    // Like a project row: a tap goes to the space's dashboard; on the dashboard it shows or hides the agents.
     if (ui.pathname === spaceHref(space.id)) {
-      setOpen((v) => !v);
+      // The URL can be current while a file or terminal tab is in front: go to the dashboard before folding.
+      if (!isMobile && showDashboard({ kind: "space", id: space.id, dir: "" })) ui.closeDrawer();
+      else setOpen((v) => !v);
       return;
     }
     navigate(spaceHref(space.id));

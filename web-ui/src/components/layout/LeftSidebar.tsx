@@ -11,6 +11,7 @@ import type { Folder as FolderRecord, Project, Session, Worktree } from "@/api/t
 import { useDoctorStatus } from "@/hooks/useDoctorStatus";
 import { doctorSummary } from "@/components/doctor/doctorSummary";
 import { useGlobalDraftStore } from "@/store/globalDraftStore";
+import { showDashboard } from "@/store/baseLayoutStore";
 import { useWorkspaceStore, type WorkspaceDoc } from "@/hooks/useStore";
 import { useServerStore } from "@/hooks/useServerStore";
 import { createProjectDirectDraft, createProjectWorktreeDraft, openNewAgentDraft } from "@/lib/projectDraft";
@@ -554,21 +555,28 @@ export function LeftSidebar({
   }, [location.pathname]);
 
   // A row only expands once it is already selected. Selecting one also selects an agent or project, and the
-  // reveal effects below would expand it anyway, so the tapped row is held until the route has left it.
-  const heldWorktreeRef = useRef<{ id: string; arrived: boolean } | null>(null);
-  const heldProjectRef = useRef<{ id: string; arrived: boolean } | null>(null);
+  // reveal effects below would expand it anyway, so the tapped row is held while the app lands on it (redirects,
+  // restored tabs). The next thing the user does, anywhere, releases it.
+  const heldRef = useRef<string | null>(null);
+  const hold = (base: "worktree" | "project", id: string) => {
+    heldRef.current = `${base}:${id}`;
+  };
+  const isHeld = (base: "worktree" | "project", id: string) => heldRef.current === `${base}:${id}`;
   useEffect(() => {
-    for (const [ref, base] of [[heldWorktreeRef, "worktree"], [heldProjectRef, "project"]] as const) {
-      const held = ref.current;
-      if (!held) continue;
-      const root = `/${base}/${held.id}`;
-      if (location.pathname === root || location.pathname.startsWith(`${root}/`)) held.arrived = true;
-      else if (held.arrived) ref.current = null;
-    }
-  }, [location.pathname]);
+    const release = () => {
+      heldRef.current = null;
+    };
+    // Capture: before the handler of this very tap or key press sets the next hold.
+    window.addEventListener("pointerdown", release, true);
+    window.addEventListener("keydown", release, true);
+    return () => {
+      window.removeEventListener("pointerdown", release, true);
+      window.removeEventListener("keydown", release, true);
+    };
+  }, []);
 
   useEffect(() => {
-    if (!activeProjectId || heldProjectRef.current?.id === activeProjectId) return;
+    if (!activeProjectId || isHeld("project", activeProjectId)) return;
     if (preSearchSnapshotRef.current) {
       preSearchSnapshotRef.current.openProj.add(activeProjectId);
     }
@@ -675,12 +683,12 @@ export function LeftSidebar({
         if (preSearchSnapshotRef.current) preSearchSnapshotRef.current.vibesOpen = true;
         setVibesOpen(true);
       }
-      if (activeSession.projectId && activeSession.projectId !== heldProjectRef.current?.id) {
+      if (activeSession.projectId && !isHeld("project", activeSession.projectId)) {
         const pid = activeSession.projectId;
         if (preSearchSnapshotRef.current) preSearchSnapshotRef.current.openProj.add(pid);
         setOpenProj((prev) => (prev.has(pid) ? prev : new Set(prev).add(pid)));
       }
-      if (activeSession.worktreeId && activeSession.worktreeId !== heldWorktreeRef.current?.id) {
+      if (activeSession.worktreeId && !isHeld("worktree", activeSession.worktreeId)) {
         const wid = activeSession.worktreeId;
         if (preSearchSnapshotRef.current) preSearchSnapshotRef.current.openWorktrees.add(wid);
         setOpenWorktrees((prev) => (prev.has(wid) ? prev : new Set(prev).add(wid)));
@@ -720,7 +728,7 @@ export function LeftSidebar({
   }
 
   function holdCollapsed(worktreeId: string) {
-    if (!isWorktreeActive(worktreeId)) heldWorktreeRef.current = { id: worktreeId, arrived: false };
+    if (!isWorktreeActive(worktreeId)) hold("worktree", worktreeId);
   }
 
   function parentOf(s: Session): string | null {
@@ -754,11 +762,13 @@ export function LeftSidebar({
 
   function selectProject(p: Project) {
     if (location.pathname === `/project/${p.id}` && !routeDir) {
-      toggleProj(p.id);
+      // Its URL can be current while a file or terminal tab is in front: go to the dashboard before folding.
+      if (!isMobile && showDashboard({ kind: "project", id: p.id, dir: "" })) closeDrawer();
+      else toggleProj(p.id);
       return;
     }
     navigate(`/project/${p.id}`);
-    if (projectClickBehaviour !== "focus" || isMobile) heldProjectRef.current = { id: p.id, arrived: false };
+    if (projectClickBehaviour !== "focus" || isMobile) hold("project", p.id);
     if (projectClickBehaviour === "focus" && !isMobile) {
       // A focused project is the whole list: it shows open.
       setOpenProj((prev) => new Set(prev).add(p.id));
