@@ -70,8 +70,8 @@ const RAW_SDK_METHOD: &str = "_claude/sdkMessage";
 const ID_MARKER: &str = "running in background with id:";
 const PATH_MARKER: &str = "output is being written to:";
 
-/// Enrich hook copying `_meta.claudeCode.parentToolUseId` (tool calls and plans)
-/// onto `parent_tool_use_id`. Touches nothing else (in particular not `tool_name`).
+/// Enrich hook copying `_meta.claudeCode.parentToolUseId` (tool calls, plans,
+/// message and thought chunks) onto `parent_tool_use_id`. Touches nothing else (in particular not `tool_name`).
 #[must_use]
 pub fn claude_enrich_hook() -> Arc<AcpEnrichHook> {
     Arc::new(|update: &SessionUpdate, ev: &NormalizedEvent| {
@@ -79,6 +79,9 @@ pub fn claude_enrich_hook() -> Arc<AcpEnrichHook> {
             SessionUpdate::ToolCall(c) => c.meta.as_ref(),
             SessionUpdate::ToolCallUpdate(u) => u.meta.as_ref(),
             SessionUpdate::Plan(p) => p.meta.as_ref(),
+            SessionUpdate::AgentMessageChunk(c) | SessionUpdate::AgentThoughtChunk(c) => {
+                c.meta.as_ref()
+            }
             _ => None,
         }?;
         let parent = meta

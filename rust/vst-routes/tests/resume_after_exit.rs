@@ -3,12 +3,16 @@
 //! Real tmux on a private socket + a stub `claude` in the temp home's
 //! `.vibe-station/bin` (which `build_vst_env` puts first on the agent's PATH).
 //!
-//! Manual-only: `#[ignore]`d (needs real tmux), run with `cargo test -p vst-routes
-//! --test resume_after_exit -- --ignored`; no CI script runs it.
+//! The tmux tests are manual-only: `#[ignore]`d (need real tmux), run with
+//! `cargo test -p vst-routes --test resume_after_exit -- --ignored`; no CI script
+//! runs them. The other tests here need no tmux and run normally.
+
+mod clear_counter;
 
 use std::sync::Arc;
 use std::time::Duration;
 
+use clear_counter::ClearCounter;
 use tempfile::tempdir;
 use vst_agents::home::with_home;
 use vst_agents::json_agent_registry::JsonAgentRegistry;
@@ -354,4 +358,36 @@ async fn vibe_switch_and_resume_launch_in_tmux() {
         argv.contains("original prompt") || pane.contains("original prompt"),
         "the create prompt must be replayed"
     );
+}
+
+#[tokio::test]
+async fn a_switch_from_rich_chat_to_a_terminal_clears_the_line() {
+    let home = tempdir().unwrap();
+    seed_home(home.path());
+    let _home = with_home(home.path().to_path_buf());
+    let stub_dir = home.path().join(".vibe-station/bin");
+    let _path = PathGuard::prepend(&stub_dir);
+    let cwd = tempdir().unwrap();
+    let dbdir = tempdir().unwrap();
+    let store = StoreHandle::open(dbdir.path().join("vibe-station.db")).unwrap();
+    let mut chat = session("s1", "p1");
+    chat.channel = Some(Channel::Json);
+    chat.use_tmux = false;
+    chat.tmux_name = "__direct__-s1".into();
+    chat.initial_prompt = None;
+    let mut p = project("p1", cwd.path());
+    p.direct_sessions.push(chat);
+    store.add_project(p).await.unwrap();
+    let r = routes(store, vst_proc::test_support::isolated_tmux());
+    let cleared = Arc::new(ClearCounter::default());
+    r.json_registry.set_activity_sink(cleared.clone());
+
+    let body = PatchChannelBody {
+        channel: Channel::Pty,
+        mode_id: None,
+    };
+    let out = r.patch_session_channel("s1", body).await;
+
+    assert!(out.is_ok(), "switch failed: {:?}", out.err());
+    assert_eq!(cleared.count(), 1, "lastLine not cleared");
 }

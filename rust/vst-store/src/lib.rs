@@ -679,8 +679,9 @@ impl StoreHandle {
 
     /// Fast-path activity write (`lastActivityAt` / `lastTool*`). Only
     /// `vst-activity`'s tracker calls this. `last_tool = None` keeps the stored
-    /// tool. `lastLine` is a reserved column: never written here. Updates the
-    /// cached `SessionRecord` in place (no home reload). Returns false if the
+    /// tool and `last_line = None` the stored line (`Some("")` clears it; never
+    /// log it). `turn_ended_at = Some` also stamps `lastTurnEndedAt`, in the same
+    /// statement. Updates the cached `SessionRecord` in place (no home reload). Returns false if the
     /// session isn't in the DB.
     pub async fn update_session_activity(
         &self,
@@ -688,6 +689,8 @@ impl StoreHandle {
         session_id: &str,
         at: &str,
         last_tool: Option<&vst_types::activity::ToolActivity>,
+        last_line: Option<&str>,
+        turn_ended_at: Option<&str>,
     ) -> StoreResult<bool> {
         let _lock = self.project_lock(&home.lock_key()).await;
         self.ensure_loaded().await;
@@ -696,6 +699,8 @@ impl StoreHandle {
         let session_id = session_id.to_string();
         let at = at.to_string();
         let tool = last_tool.cloned();
+        let line = last_line.map(str::to_string);
+        let ended = turn_ended_at.map(str::to_string);
         let tool_name = tool.as_ref().map(|t| t.name.clone());
         let tool_detail = tool.as_ref().and_then(|t| t.detail.clone());
         tokio::task::spawn_blocking(move || -> StoreResult<bool> {
@@ -703,9 +708,11 @@ impl StoreHandle {
             let changes = conn.execute(
                 "UPDATE sessions SET lastActivityAt = ?1, \
                  lastToolName = COALESCE(?2, lastToolName), \
-                 lastToolDetail = CASE WHEN ?2 IS NULL THEN lastToolDetail ELSE ?3 END \
+                 lastToolDetail = CASE WHEN ?2 IS NULL THEN lastToolDetail ELSE ?3 END, \
+                 lastLine = COALESCE(?5, lastLine), \
+                 lastTurnEndedAt = COALESCE(?6, lastTurnEndedAt) \
                  WHERE id = ?4",
-                params![at, tool_name, tool_detail, session_id],
+                params![at, tool_name, tool_detail, session_id, line, ended],
             )?;
             if changes == 0 {
                 return Ok(false);
@@ -726,6 +733,12 @@ impl StoreHandle {
                             if let Some(t) = tool.clone() {
                                 s.last_tool = Some(t);
                             }
+                            if let Some(l) = line.clone() {
+                                s.last_line = Some(l);
+                            }
+                            if let Some(e) = ended.clone() {
+                                s.last_turn_ended_at = Some(e);
+                            }
                         })
                         .is_some()
                 }
@@ -739,48 +752,18 @@ impl StoreHandle {
                             if let Some(t) = tool.clone() {
                                 s.last_tool = Some(t);
                             }
+                            if let Some(l) = line.clone() {
+                                s.last_line = Some(l);
+                            }
+                            if let Some(e) = ended.clone() {
+                                s.last_turn_ended_at = Some(e);
+                            }
                         })
                         .is_some()
                 }
             };
             if !patched {
                 // Cache doesn't hold the session (cold/stale): fall back to a reload.
-                refresh_home_cache(&conn, &inner, &home);
-            }
-            Ok(true)
-        })
-        .await
-        .map_err(|e| StoreError::Mutation(e.to_string()))?
-    }
-
-    /// Stamp `lastTurnEndedAt` and `lastActivityAt` to `at` for a session,
-    /// patching the in-memory cache. Returns `false` if the session isn't in DB.
-    pub async fn stamp_turn_ended(
-        &self,
-        home: &HomeId,
-        session_id: &str,
-        at: &str,
-    ) -> StoreResult<bool> {
-        let _lock = self.project_lock(&home.lock_key()).await;
-        self.ensure_loaded().await;
-        let inner = self.0.clone();
-        let home = home.clone();
-        let session_id = session_id.to_string();
-        let at = at.to_string();
-        tokio::task::spawn_blocking(move || -> StoreResult<bool> {
-            let conn = inner.conn.lock().unwrap();
-            let changes = conn.execute(
-                "UPDATE sessions SET lastTurnEndedAt = ?1, lastActivityAt = ?1 WHERE id = ?2",
-                params![at, session_id],
-            )?;
-            if changes == 0 {
-                return Ok(false);
-            }
-            let patched = patch_cached_session(&inner, &home, &session_id, |s| {
-                s.last_turn_ended_at = Some(at.clone());
-                s.last_activity_at = Some(at.clone());
-            });
-            if !patched {
                 refresh_home_cache(&conn, &inner, &home);
             }
             Ok(true)

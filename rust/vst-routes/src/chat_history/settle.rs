@@ -41,6 +41,7 @@ impl SessionRoutes {
                     .swap_chat_ids(&record.new_chat)
                     .await
                     .map_err(ChatHistoryError::internal)?;
+                self.clear_last_line(&record.session_id).await;
                 agent.seal_native_watermark().await;
                 agent.dismiss_notice_slot();
                 Some(RevertState::Active)
@@ -57,6 +58,7 @@ impl SessionRoutes {
                     .swap_chat_ids(&record.old_chat)
                     .await
                     .map_err(ChatHistoryError::internal)?;
+                self.clear_last_line(&record.session_id).await;
                 Some(RevertState::Undone)
             }
             _ => return Ok(()),
@@ -68,6 +70,16 @@ impl SessionRoutes {
         .map_err(ChatHistoryError::internal)?;
         agent.revert_state_changed().await;
         Ok(())
+    }
+
+    /// The session row's line may quote text the history change just hid.
+    async fn clear_last_line(&self, session_id: &str) {
+        let Some(sink) = self.json_registry.activity_sink() else {
+            return;
+        };
+        if let Some((_, session)) = self.store.find_session(session_id).await {
+            sink.clear_line(&session.home, session_id).await;
+        }
     }
 
     /// At boot, before serving: finish what a crash left half done.

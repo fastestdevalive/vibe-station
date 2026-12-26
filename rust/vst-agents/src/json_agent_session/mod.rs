@@ -23,6 +23,7 @@ pub mod drain;
 pub mod events;
 pub mod fork;
 pub mod idle_reaper;
+mod last_line;
 pub mod lifecycle;
 pub mod meta;
 pub mod model_race;
@@ -281,6 +282,8 @@ pub(super) struct State {
     // ---- activity tail (see `activity.rs`) ----
     /// Most recent tool call `(tool_id, summary)`; kept until the next one.
     pub(super) last_tool: Option<(Option<String>, vst_types::activity::ToolActivity)>,
+    /// Head of the message currently streaming (see `last_line.rs`).
+    line: last_line::LineBuffer,
 
     // ---- notice slot ----
     pub(super) notice_slot: Option<NoticeSlotInner>,
@@ -527,6 +530,7 @@ impl JsonAgentSession {
             bg_deadline: None,
             bg_timer_active: false,
             last_tool: None,
+            line: Default::default(),
             notice_slot: None,
             active_notice: None,
         };

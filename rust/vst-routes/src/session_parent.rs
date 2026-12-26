@@ -136,7 +136,8 @@ impl SessionRoutes {
             draft_config: None,
         });
 
-        let wire = self.serialize_session_live(worktree_id, home_id, &updated_record);
+        let current = self.reread_session(id, updated_record).await;
+        let wire = self.serialize_session_live(worktree_id, home_id, &current);
         Ok(PatchSessionParentResult {
             ok: true,
             session: wire,

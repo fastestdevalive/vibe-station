@@ -56,7 +56,8 @@ pub struct Session {
     /// seen since upgrade; clients fall back to `createdAt`).
     #[serde(default)]
     pub last_activity_at: Option<String>,
-    /// Reserved, no longer written or served (always null).
+    /// First line of the agent's latest message (`null` or `""` = none). The
+    /// agent's own reply text: authenticated clients only, never logged.
     #[serde(default)]
     pub last_line: Option<String>,
     /// Tool call the Rich Chat agent most recently made (`{name, detail?}`).
@@ -125,7 +126,7 @@ pub struct GlobalDraft {
     /// seen since upgrade; clients fall back to `createdAt`).
     #[serde(default)]
     pub last_activity_at: Option<String>,
-    /// Reserved, no longer written or served (always null).
+    /// Always `null` for a draft.
     #[serde(default)]
     pub last_line: Option<String>,
     /// Tool call the Rich Chat agent most recently made (`{name, detail?}`).

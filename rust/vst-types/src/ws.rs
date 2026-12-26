@@ -153,7 +153,8 @@ pub enum ServerMessage {
     SessionActivity {
         session_id: String,
         last_activity_at: String,
-        /// Reserved, no longer written (never emitted).
+        /// First line of the agent's latest message: absent = unchanged,
+        /// `""` = cleared. Never logged.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         last_line: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]

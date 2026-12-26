@@ -1289,8 +1289,9 @@ pub struct SessionRecord {
     /// `vst-activity`'s `ActivityTracker`.
     #[serde(default)]
     pub last_activity_at: Option<String>,
-    /// Reserved, no longer written (it could carry secrets and nothing displays
-    /// it). Kept readable so old rows / JSON still load.
+    /// First plain-text line of the Rich Chat agent's latest message (at most
+    /// 200 chars; `""` = cleared). The agent's own reply text: sent only to
+    /// authenticated clients, never logged. Same writer.
     #[serde(default)]
     pub last_line: Option<String>,
     /// Tool call the Rich Chat agent most recently made. Same writer.

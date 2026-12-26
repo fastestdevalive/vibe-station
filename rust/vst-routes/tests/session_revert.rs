@@ -1,11 +1,13 @@
 //! Revert and Undo through `SessionRoutes`, on a real folder: files, rows and
 //! chat ids, the crash record, and when Undo ends.
 
+mod clear_counter;
 mod history_support;
 
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
+use clear_counter::ClearCounter;
 use history_support::{chat_body, session_record, Env};
 use tokio::sync::Notify;
 use vst_agents::json_agent_chat::{enqueue_chat_turn, EnqueueChatTurnOpts};
@@ -21,6 +23,7 @@ use vst_types::{ChatIds, LifecycleState, NormalizedEventKind};
 struct Chat {
     env: Env,
     checkpoints: CheckpointService,
+    cleared: Arc<ClearCounter>,
 }
 
 const SECOND: &str = "write a.txt two";
@@ -28,7 +31,9 @@ const SECOND: &str = "write a.txt two";
 impl Chat {
     async fn new() -> Self {
         let mut service = None;
+        let cleared = Arc::new(ClearCounter::default());
         let env = Env::with_setup(|routes, vst| {
+            routes.json_registry.set_activity_sink(cleared.clone());
             let checkpoints = CheckpointService::new(routes.store.clone(), vst);
             routes
                 .json_registry
@@ -41,6 +46,7 @@ impl Chat {
         Self {
             env,
             checkpoints: service.unwrap(),
+            cleared,
         }
     }
 
@@ -135,6 +141,7 @@ async fn revert_puts_the_file_back_and_undo_brings_it_again() {
     assert_eq!(chat.file(), "one");
     assert!(chat.has_card());
     assert_eq!(chat.env.texts(), FIRST_TURN);
+    assert_eq!(chat.cleared.count(), 1);
     assert_eq!(
         chat.env.agent.get_meta().revert.unwrap().undo_revert_id,
         Some(result.revert_id)
@@ -142,6 +149,7 @@ async fn revert_puts_the_file_back_and_undo_brings_it_again() {
 
     chat.undo().await;
 
+    assert_eq!(chat.cleared.count(), 2);
     assert_eq!(chat.file(), "two");
     assert!(!chat.has_card());
     assert_eq!(chat.env.texts(), BOTH_TURNS);

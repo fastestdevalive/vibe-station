@@ -18,6 +18,9 @@ impl JsonAgentSession {
     pub async fn handle_event(&self, ev: &mut NormalizedEvent) {
         // Plan rows have their own writer (dedupe, projection, no turn state).
         if ev.kind == NormalizedEventKind::Plan {
+            if ev.parent_tool_use_id.is_none() {
+                self.break_line_message();
+            }
             self.ingest_plan(ev, true);
             return;
         }
@@ -218,6 +221,10 @@ impl JsonAgentSession {
             ev.silent = Some(true);
         }
         ev.client_message_id = opts.client_message_id;
+        // A steered message splits the running reply; a queued one does not.
+        if opts.steered_into.is_some() {
+            self.break_line_message();
+        }
         ev.steered_into = opts.steered_into;
         // Never set on a cancelled row: the comments went back to drafts.
         if !opts.cancelled {

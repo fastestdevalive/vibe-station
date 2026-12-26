@@ -109,16 +109,20 @@ async fn activity_persists_across_reopen() {
                 "s1",
                 "2026-10-21T10:00:00Z",
                 Some(&tool("Edit", Some("a.ts"))),
+                Some("Done"),
+                None,
             )
             .await
             .unwrap();
         assert!(ok);
-        // `None` keeps the stored line.
+        // `None` keeps the stored line and tool.
         store
             .update_session_activity(
                 &vst_types::HomeId::Project("p1".into()),
                 "s1",
                 "2026-10-21T10:00:05Z",
+                None,
+                None,
                 None,
             )
             .await
@@ -127,10 +131,28 @@ async fn activity_persists_across_reopen() {
     let store = StoreHandle::open(&db).unwrap();
     let (_, s) = store.find_session("s1").await.unwrap();
     assert_eq!(s.last_activity_at.as_deref(), Some("2026-10-21T10:00:05Z"));
-    // `lastLine` is reserved: never written by the activity path.
-    assert_eq!(s.last_line, None);
+    assert_eq!(s.last_line.as_deref(), Some("Done"));
     // `None` keeps the stored tool.
     assert_eq!(s.last_tool, Some(tool("Edit", Some("a.ts"))));
+
+    // `""` clears the line.
+    store
+        .update_session_activity(
+            &vst_types::HomeId::Project("p1".into()),
+            "s1",
+            "2026-10-21T10:00:06Z",
+            None,
+            Some(""),
+            Some("2026-10-21T10:00:06Z"),
+        )
+        .await
+        .unwrap();
+    let (_, s) = store.find_session("s1").await.unwrap();
+    assert_eq!(s.last_line.as_deref(), Some(""));
+    assert_eq!(
+        s.last_turn_ended_at.as_deref(),
+        Some("2026-10-21T10:00:06Z")
+    );
 }
 
 #[tokio::test]
@@ -147,6 +169,8 @@ async fn tool_without_detail_clears_old_detail() {
             "s1",
             "2026-10-21T10:00:00Z",
             Some(&tool("Read", Some("a.md"))),
+            None,
+            None,
         )
         .await
         .unwrap();
@@ -156,6 +180,8 @@ async fn tool_without_detail_clears_old_detail() {
             "s1",
             "2026-10-21T10:00:01Z",
             Some(&tool("Grep", None)),
+            None,
+            None,
         )
         .await
         .unwrap();
@@ -184,6 +210,8 @@ async fn unknown_session_returns_false() {
             "nope",
             "2026-10-21T10:00:00Z",
             Some(&tool("Bash", Some("ls"))),
+            None,
+            None,
         )
         .await
         .unwrap();
@@ -204,6 +232,8 @@ async fn full_save_from_stale_clone_does_not_rewind_activity() {
             "s1",
             "2026-10-21T10:00:00Z",
             Some(&tool("Bash", Some("ls"))),
+            None,
+            None,
         )
         .await
         .unwrap();
@@ -252,7 +282,9 @@ async fn activity_write_updates_cache_in_place_for_direct_and_worktree_sessions(
             &vst_types::HomeId::Project("p1".into()),
             "s1",
             "2026-10-21T10:00:00Z",
-            Some(&tool("Edit", None))
+            Some(&tool("Edit", None)),
+            None,
+            None,
         )
         .await
         .unwrap());
@@ -261,7 +293,9 @@ async fn activity_write_updates_cache_in_place_for_direct_and_worktree_sessions(
             &vst_types::HomeId::Project("p1".into()),
             "w1",
             "2026-10-21T10:00:01Z",
-            None
+            None,
+            None,
+            None,
         )
         .await
         .unwrap());

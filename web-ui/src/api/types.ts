@@ -517,7 +517,8 @@ export interface Session {
    *  `session:activity`, throttled to one push per 5 s). null/absent = never
    *  seen since upgrade — fall back to `createdAt`. */
   lastActivityAt?: string | null;
-  /** Last meaningful output line (single line, <= 200 chars). */
+  /** First plain-text line of the Rich Chat agent's latest message (<= 200
+   *  chars). null or "" = no line. */
   lastLine?: string | null;
   /** Tool call the Rich Chat agent most recently made (kept until the next
    *  one). Absent for terminal agents. `name` is a canonical (Claude) tool
@@ -2212,7 +2213,7 @@ export type WSEvent =
       type: "session:activity";
       sessionId: string;
       lastActivityAt: string;
-      /** Reserved: the daemon no longer emits it; clients keep whatever they have. */
+      /** Absent = unchanged; "" = cleared; else the new line. */
       lastLine?: string | null;
       /** Present only when the tool changed; absent = keep the last one. */
       lastTool?: ToolActivity;
