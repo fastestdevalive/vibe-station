@@ -2,6 +2,7 @@ import { Folder as FolderIcon, History, MoreHorizontal } from "lucide-react";
 import { useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import type { Session } from "@/api/types";
+import { SessionHarnessIcon } from "@/components/agent/SessionHarnessIcon";
 import { RelativeTime } from "@/components/layout/RelativeTime";
 import { StatusBadge } from "@/components/layout/StatusBadge";
 import { WorktreeIcon } from "@/components/shared/WorktreeIcon";
@@ -16,7 +17,7 @@ import { worktreePrStatus } from "@/lib/statusColor";
 import { needsYou, workingDriversDetail, worktreeRolledUpStatusDetail } from "@/lib/worktreeStatus";
 import { folderListKey } from "@/store/foldersStore";
 import { useVibesStore } from "@/store/vibesStore";
-import { AgentIcon, SessionMenuButton } from "./AgentRow";
+import { SessionMenuButton } from "./AgentRow";
 import { Collapse } from "./Collapse";
 import { isModifiedClick, pointRect, useSidebar, type SidebarMenu } from "./context";
 import { useRowDnd } from "./dnd";
@@ -30,10 +31,9 @@ function RecentRow({ entry, focused }: { entry: RecentEntry; focused: boolean })
     kind === "folder" ? ui.foldersByBase[folderListKey("project", entry.projectId ?? "")]?.find((f) => f.dir === entry.ref) : undefined;
   const vibe = useVibesStore((st) => (kind === "vibe" ? st.vibes.find((v) => v.id === entry.ref) : undefined));
   const project = focused ? "" : (ui.projectById[entry.projectId ?? ""]?.name ?? "");
-  // A direct row is named after its thread's first agent, so it opens, drags and menus that one, even while a
-  // subagent is the more urgent `lead`. Only direct rows use it.
+  // A direct row is named after its thread's first agent, so it shows, opens, drags and menus that one, even while
+  // a subagent is the more urgent `lead`. Other kinds' `ref` is not an agent id, so they get `lead`.
   const namedAgent = agents.find((s) => s.id === entry.ref) ?? lead;
-  const opensAgent = kind === "direct" ? namedAgent : lead;
   const label = worktree
     ? worktreeLabel(worktree)
     : kind === "folder"
@@ -51,7 +51,7 @@ function RecentRow({ entry, focused }: { entry: RecentEntry; focused: boolean })
         ? { kind: "folder" as const, baseKind: "project" as const, baseId: entry.projectId ?? "", dir: entry.ref, list: "sb:recent" }
         : { kind: "session" as const, sessionId: namedAgent.id, list: "sb:recent" };
   const dnd = useRowDnd(`rec:${entry.id}`, item, { disabled: ui.dragDisabled || kind === "vibe", noDrop: true, label });
-  const href = ui.sessionHref(opensAgent);
+  const href = ui.sessionHref(namedAgent);
   // Opening from here must not expand the worktree's row in the tree.
   const hold = () => {
     if (kind === "worktree") ui.holdCollapsed(entry.ref);
@@ -98,7 +98,7 @@ function RecentRow({ entry, focused }: { entry: RecentEntry; focused: boolean })
           if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
             e.preventDefault();
             hold();
-            ui.openAgent(opensAgent);
+            ui.openAgent(namedAgent);
           }
         }}
       >
@@ -112,12 +112,12 @@ function RecentRow({ entry, focused }: { entry: RecentEntry; focused: boolean })
             if (isModifiedClick(e)) return;
             hold();
             ui.closeDrawer();
-            ui.focusAgent(opensAgent);
+            ui.focusAgent(namedAgent);
           }}
         />
         <span className="wt-leading-slot pinned-row__leading">
           {kind === "direct" ? (
-            <AgentIcon session={lead} />
+            badge(<SessionHarnessIcon session={namedAgent} size={14} />)
           ) : kind === "worktree" ? (
             badge(<WorktreeIcon size={13} className="row-wt-icon row-wt-icon--tree" />)
           ) : kind === "folder" ? (

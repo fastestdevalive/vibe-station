@@ -605,9 +605,10 @@ export interface WorkspaceState {
   revealToolsPane: (contextId: string, tab: ToolTab) => void;
   /** Bumped by `revealToolsPane`; not persisted. */
   revealSeq: number;
-  /** Bumped when the user opens something (a file, a tool tab, a browser page), even the one already shown;
-   *  not persisted. */
-  contentOpenSeq: number;
+  /** The latest time something (a file, a tool tab, a browser page) was brought to the front in a context, by
+   *  anyone (the user, an agent, a migration), even when it was already shown. `revealToolsPane` alone doesn't
+   *  count. Not persisted. */
+  lastContentOpen: { contextId: string; seq: number } | null;
   /** Context of the latest `revealToolsPane` (for the canvas fullscreen exit). */
   revealContextId: string | null;
   /** Folder reveal request for a context's file tree (link taps); consumed by `FileTreeSidebar`. Not persisted. */
@@ -1049,7 +1050,7 @@ const initial = {
   themeAgentTerminals: true,
   mobileSidebarOpen: false,
   revealSeq: 0,
-  contentOpenSeq: 0,
+  lastContentOpen: null,
   revealContextId: null as string | null,
   pendingTreeReveal: null as { contextId: string; path: string; seq: number } | null,
   pendingTileFocus: null as { docId: string; tileId: string; seq: number } | null,
@@ -1226,7 +1227,10 @@ export const useWorkspaceStore = create<WorkspaceState>()(
         return { patch, hint: cur.layoutMode !== "workspace" && !cur.toolPanelVisible };
       }
 
-      const noteContentOpened = () => set((s) => ({ contentOpenSeq: s.contentOpenSeq + 1 }));
+      /** Every action that brings something to the front calls this with the context it opened it in. */
+      const noteContentOpened = (contextId: string | null) => {
+        if (contextId) set((s) => ({ lastContentOpen: { contextId, seq: (s.lastContentOpen?.seq ?? 0) + 1 } }));
+      };
 
       return {
         ...initial,
@@ -1244,7 +1248,7 @@ export const useWorkspaceStore = create<WorkspaceState>()(
             return withTransitionHint("split", next);
           }),
         setToolPanelTab: (tab) => {
-          noteContentOpened();
+          noteContentOpened(layoutKey(get()));
           set((s) => patchLayout(s, { toolPanelTab: tab, toolPanelVisible: true }));
         },
         toggleTerminalDock: () =>
@@ -1496,7 +1500,7 @@ export const useWorkspaceStore = create<WorkspaceState>()(
           const key = state.activeWorktreeId ?? state.activeDirectContextId;
           const scope: FileScope =
             state.activeWorktreeId === key ? "worktree" : "project";
-          if (path !== null) noteContentOpened();
+          if (path !== null) noteContentOpened(key);
           set((s) => {
             const history = key && !opts?.skipHistory ? recordHistoryEntry(s, key) : {};
             if (!key) return { ...history, activeFilePath: path, peekFile: null, pendingLineTarget: null };
@@ -1579,7 +1583,7 @@ export const useWorkspaceStore = create<WorkspaceState>()(
         },
         openFileTabNew: (worktreeId, path, opts) => {
           const activate = opts?.activate ?? true;
-          if (activate) noteContentOpened();
+          if (activate) noteContentOpened(worktreeId);
           const scope: FileScope =
             opts?.scope ?? (useWorkspaceStore.getState().activeWorktreeId === worktreeId ? "worktree" : "project");
           set((s) => {
@@ -1617,6 +1621,7 @@ export const useWorkspaceStore = create<WorkspaceState>()(
         },
         setActiveFilePathAtLine: (worktreeId, path, line, matchText, opts) => {
           const activate = opts?.activate ?? true;
+          if (activate) noteContentOpened(worktreeId);
           const scope: FileScope =
             opts?.scope ?? (useWorkspaceStore.getState().activeWorktreeId === worktreeId ? "worktree" : "project");
           set((s) => {
@@ -1675,7 +1680,8 @@ export const useWorkspaceStore = create<WorkspaceState>()(
             }
             return { peekFile: null };
           }),
-        pushJump: (next) =>
+        pushJump: (next) => {
+          noteContentOpened(next.worktreeId || layoutKey(get()));
           set((s) => {
             const key = next.worktreeId || layoutKey(s) || "";
             const column = next.column ?? null;
@@ -1766,7 +1772,8 @@ export const useWorkspaceStore = create<WorkspaceState>()(
               ...history,
               peekFile: peekValue,
             };
-          }),
+          });
+        },
         navigateBack: (key) => {
           const s = get();
           const stack = s.backStack[key] ?? [];
@@ -1788,6 +1795,7 @@ export const useWorkspaceStore = create<WorkspaceState>()(
           const nextForward = currentSnapshot ? [...curForward, currentSnapshot] : curForward;
 
           if (popped.kind === "peek") {
+            noteContentOpened(key);
             set({
               backStack: { ...s.backStack, [key]: nextBack },
               forwardStack: { ...s.forwardStack, [key]: nextForward },
@@ -1834,6 +1842,7 @@ export const useWorkspaceStore = create<WorkspaceState>()(
           const nextBack = currentSnapshot ? [...curBack, currentSnapshot] : curBack;
 
           if (popped.kind === "peek") {
+            noteContentOpened(key);
             set({
               backStack: { ...s.backStack, [key]: nextBack },
               forwardStack: { ...s.forwardStack, [key]: nextForward },
@@ -1908,7 +1917,8 @@ export const useWorkspaceStore = create<WorkspaceState>()(
           });
           enqueueDurable(worktreeId, () => api.closeAllFilesDurable(worktreeId, scope));
         },
-        setActiveFileTabIdx: (worktreeId, idx) =>
+        setActiveFileTabIdx: (worktreeId, idx) => {
+          if (get().openFileTabsByWorktree[worktreeId]?.[idx] !== undefined) noteContentOpened(worktreeId);
           set((s) => {
             const tabs = s.openFileTabsByWorktree[worktreeId] ?? [];
             if (idx < 0 || idx >= tabs.length) return s;
@@ -1922,7 +1932,8 @@ export const useWorkspaceStore = create<WorkspaceState>()(
               peekFile: null,
               pendingLineTarget: null,
             };
-          }),
+          });
+        },
         setFocusedPane: (id) => set({ focusedPane: id }),
         setVcsSelectedCommit: (worktreeId, sha, submodule) =>
           set((s) => ({
@@ -1999,7 +2010,9 @@ export const useWorkspaceStore = create<WorkspaceState>()(
           }),
         setPendingReferencesQuery: (query) =>
           set({ pendingReferencesQuery: query }),
-        revealReferences: (layoutKey, query) =>
+        revealReferences: (layoutKey, query) => {
+          const cur = get();
+          noteContentOpened(layoutKey || cur.activeWorktreeId || cur.activeDirectContextId);
           set((s) => {
             const key = layoutKey || s.activeWorktreeId || s.activeDirectContextId;
             const base = revealToolsPatch(s, key, "files");
@@ -2015,7 +2028,8 @@ export const useWorkspaceStore = create<WorkspaceState>()(
               pendingReferencesQuery: query,
             };
             return base.hint ? withTransitionHint("split", basePatch) : basePatch;
-          }),
+          });
+        },
         revealToolsPane: (contextId, tab) =>
           set((s) => {
             const { patch, hint } = revealToolsPatch(s, contextId, tab);
@@ -2052,7 +2066,7 @@ export const useWorkspaceStore = create<WorkspaceState>()(
           if (!key) return;
           const full = normalizeInputUrl(url)?.href ?? url;
           if (openBrowserInSplits(full, key, intent)) return;
-          noteContentOpened();
+          noteContentOpened(key);
           set((s) => {
             const { patch, hint } = revealToolsPatch(s, key, "browser");
             const cur = s.browserByContext[key] ?? EMPTY_NAV;

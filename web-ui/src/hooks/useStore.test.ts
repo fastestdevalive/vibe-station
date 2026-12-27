@@ -1912,3 +1912,40 @@ describe("useWorkspaceStore - openFileTabNew opts (clickable links)", () => {
     });
   });
 });
+
+describe("lastContentOpen", () => {
+  const openers: [string, () => void][] = [
+    ["setToolPanelTab", () => useWorkspaceStore.getState().setToolPanelTab("files")],
+    ["setActiveFile", () => useWorkspaceStore.getState().setActiveFile("a.ts")],
+    ["openFileTabNew", () => useWorkspaceStore.getState().openFileTabNew("wt-1", "a.ts")],
+    ["setActiveFilePathAtLine", () => useWorkspaceStore.getState().setActiveFilePathAtLine("wt-1", "a.ts", 3)],
+    ["setActiveFileTabIdx", () => useWorkspaceStore.getState().setActiveFileTabIdx("wt-1", 0)],
+    ["pushJump", () => useWorkspaceStore.getState().pushJump({ worktreeId: "wt-1", path: "a.ts", line: 3, matchText: null, source: "search" })],
+    ["revealReferences", () => useWorkspaceStore.getState().revealReferences("wt-1", {} as never)],
+    ["openBrowserUrl", () => useWorkspaceStore.getState().openBrowserUrl("https://example.com", "wt-1")],
+    [
+      "navigateBack",
+      () => {
+        useWorkspaceStore.setState({ backStack: { "wt-1": [{ kind: "peek", value: {} as never }] } });
+        useWorkspaceStore.getState().navigateBack("wt-1");
+      },
+    ],
+    [
+      "navigateForward",
+      () => {
+        useWorkspaceStore.setState({ forwardStack: { "wt-1": [{ kind: "peek", value: {} as never }] } });
+        useWorkspaceStore.getState().navigateForward("wt-1");
+      },
+    ],
+  ];
+
+  it.each(openers)("%s says which context it opened in", (_name, open) => {
+    useWorkspaceStore.setState({
+      activeWorktreeId: "wt-1",
+      openFileTabsByWorktree: { "wt-1": ["a.ts"] },
+      lastContentOpen: null,
+    });
+    open();
+    expect(useWorkspaceStore.getState().lastContentOpen?.contextId).toBe("wt-1");
+  });
+});

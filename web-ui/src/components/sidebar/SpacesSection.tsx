@@ -143,9 +143,7 @@ function SpaceRow({ space }: { space: Space }) {
   const go = () => {
     // Like a project row: a tap goes to the space's dashboard; on the dashboard it shows or hides the agents.
     if (ui.pathname === spaceHref(space.id)) {
-      // The URL can be current while a file or terminal tab is in front: go to the dashboard before folding.
-      if (!isMobile && showDashboard({ kind: "space", id: space.id, dir: "" })) ui.closeDrawer();
-      else setOpen((v) => !v);
+      if (isMobile || !showDashboard({ kind: "space", id: space.id, dir: "" })) setOpen((v) => !v);
       return;
     }
     navigate(spaceHref(space.id));

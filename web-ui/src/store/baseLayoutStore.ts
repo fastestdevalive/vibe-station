@@ -552,7 +552,10 @@ export function revealTerminal(ref: BaseRef, sessionId: string): void {
   useBaseLayoutStore.getState().applyOp(ref, addTab(terminalTab(sessionId)));
 }
 
-/** Bring a base's dashboard tab to the front. False when it already is, or the base has no layout yet. */
+/**
+ * Bring a base's dashboard tab to the front. False when it already is, or the base has no layout yet. A sidebar row
+ * whose URL is current calls this before folding, as a file or terminal tab can still be in front.
+ */
 export function showDashboard(ref: BaseRef): boolean {
   const focused = getFocusedTab(ref);
   if (!focused || focused.id === "dashboard") return false;

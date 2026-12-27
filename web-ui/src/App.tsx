@@ -20,6 +20,7 @@ import { useBaseView } from "./store/baseLayoutStore";
 import { useOobeGate } from "./hooks/useOobeGate";
 import { OobeFlow } from "./components/oobe/OobeFlow";
 import { setLinkNavigator } from "./lib/links/linkNavigator";
+import { installCommentCover } from "@/components/comments/data/commentJump";
 import { installFrameFocusGuard } from "./lib/frameFocus";
 import { LinkNoticeHost } from "./components/links/LinkNoticeHost";
 import { ToastHost } from "./components/ui/ToastHost";
@@ -106,6 +107,7 @@ function AppShell() {
   }, [navigate]);
 
   useEffect(() => installFrameFocusGuard(), []);
+  useEffect(() => installCommentCover(), []);
 
   // The saved theme applies on every page, not only once a `useTheme` consumer mounts. After sign-in only: a
   // pre-login `GET /settings` fails and the boot does not retry. Not the hook, so a theme change re-renders no shell.

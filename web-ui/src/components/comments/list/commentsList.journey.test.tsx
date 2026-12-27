@@ -1,3 +1,4 @@
+import { installCommentCover } from "../data/commentJump";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createMockApi } from "@/api/mock";
@@ -122,7 +123,9 @@ describe("comment list journeys", () => {
 });
 
 it("a covering list closes when something is opened under it, even the file already shown", () => {
+  const uninstall = installCommentCover();
   useCommentsListStore.getState().patch("wt-1", { open: true, covering: true });
   act(() => useWorkspaceStore.getState().setActiveFile("src/App.tsx"));
   expect(useCommentsListStore.getState().byScope["wt-1"]?.open).toBe(false);
+  uninstall();
 });

@@ -26,15 +26,12 @@ export function DockedThread({
   scopeId,
   path,
   viewScope,
-  contentMissing,
 }: {
   api: ApiInstance;
   scopeKind: ArtifactScopeKind;
   scopeId: string;
   path: string;
   viewScope: string;
-  /** The content itself is gone, not just out of view: the thread says so. */
-  contentMissing: boolean;
 }) {
   useCommentScopeLoad(api, scopeKind, scopeId);
   const scope = useCommentScope(scopeId);
@@ -114,7 +111,6 @@ export function DockedThread({
       anchor={null}
       thread={thread}
       actions={actions}
-      missing={contentMissing}
       agentOf={agentOf}
       pictureUrl={(id) => api.commentPictureUrl(scopeId, scopeKind, id)}
       onClose={() => setOpen(null)}

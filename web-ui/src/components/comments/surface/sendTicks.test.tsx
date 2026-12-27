@@ -161,4 +161,20 @@ describe("comment ticks", () => {
     await waitFor(() => expect(some).toHaveBeenCalledWith("wt-1", "worktree", "sess-main", ["a", "c"]));
     expect(some).toHaveBeenCalledWith("wt-1", "worktree", null, ["b"]);
   });
+
+  it("starts no agent when the only ticked comment is gone after a reconnect", async () => {
+    const { api, hook } = await setup();
+    act(() => hook.result.current.ticks.toggle("b"));
+    act(() => hook.result.current.ticks.toggle("c"));
+    await waitFor(() => expect(hook.result.current.ticks.tickedIds).toEqual(["a"]));
+    await waitFor(() => expect(useCommentsListStore.getState().byScope["wt-1"]?.pendingTicks).toEqual({}));
+    act(() => useCommentStore.getState().markOffline());
+    await api.deleteCommentDraft("a");
+    const create = vi.spyOn(api, "createDraftSession");
+    const all = vi.spyOn(api, "attachCommentThreads");
+    act(() => hook.result.current.onNewAgent());
+    await waitFor(() => expect(hook.result.current.error).toBe("Some comments changed, review and send again."));
+    expect(create).not.toHaveBeenCalled();
+    expect(all).not.toHaveBeenCalled();
+  });
 });

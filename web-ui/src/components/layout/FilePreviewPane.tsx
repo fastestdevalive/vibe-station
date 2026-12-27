@@ -1041,7 +1041,6 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
         scopeId={worktreeId}
         path={path}
         viewScope={viewScope}
-        contentMissing={!htmlFallbackShown}
       />
     ) : null;
 

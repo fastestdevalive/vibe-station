@@ -327,7 +327,7 @@ impl ReviewHandle {
         w.wake.notify_one();
     }
 
-    /// Make `scope` due right now (boot, resync, a restored old card).
+    /// Make `scope` due right now (boot, resync).
     pub(crate) fn mark_all_now(&self, scope: &ScopeKey) {
         self.mark(scope, |d| d.all = true);
         if let Some(w) = self.watching() {

@@ -14,7 +14,7 @@ interface Opts {
   isMobile: boolean;
 }
 
-/** Make room for the thread's tab: leave full screen, and on a phone show the pane it opens in (or close it). */
+/** Make room for the thread's tab: leave full screen, and on a phone show the pane it opens in, or, for a device comment, close the tools pane. */
 function prepare(scopeId: string, kind: TargetKind | "unknown", { isMobile }: Opts): void {
   if (document.fullscreenElement) void document.exitFullscreen?.();
   if (useDevicesStore.getState().surfaceId) useDevicesStore.getState().setSurface(null);

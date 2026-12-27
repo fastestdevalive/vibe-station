@@ -762,9 +762,7 @@ export function LeftSidebar({
 
   function selectProject(p: Project) {
     if (location.pathname === `/project/${p.id}` && !routeDir) {
-      // Its URL can be current while a file or terminal tab is in front: go to the dashboard before folding.
-      if (!isMobile && showDashboard({ kind: "project", id: p.id, dir: "" })) closeDrawer();
-      else toggleProj(p.id);
+      if (isMobile || !showDashboard({ kind: "project", id: p.id, dir: "" })) toggleProj(p.id);
       return;
     }
     navigate(`/project/${p.id}`);

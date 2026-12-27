@@ -1,5 +1,5 @@
 //! The send verbs as transactions: `draft -> sending -> sent`, cancel back to
-//! draft, move to another session, and the restore of sent messages. Every
+//! draft, and move to another session. Every
 //! transition is conditional on the state it leaves, so of two racing callers
 //! exactly one wins.
 

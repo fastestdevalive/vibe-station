@@ -1,6 +1,6 @@
 import { createElement, useEffect, useMemo, useState } from "react";
 import type { ApiInstance } from "@/api";
-import type { TerminalDelivery } from "@/api/types";
+import type { CommentThread, TerminalDelivery } from "@/api/types";
 import { SessionHarnessIcon } from "@/components/agent/SessionHarnessIcon";
 import { useArtifactsStore } from "@/components/artifacts/artifactsStore";
 import { useArtifactScope } from "@/components/artifacts/useArtifactsSync";
@@ -35,6 +35,16 @@ import type { CommentSendButtonProps } from "./CommentSendButton";
 const attachable = (r: AgentRow) => r.chip === "Rich Chat" || r.chip === "Draft";
 
 export const LIMIT_TEXT = `${RICH_SEND_MAX_COMMENTS} comments at most in one message. Untick some.`;
+
+/** Each thread's unsent comment. The list and the ticks leave out `unknown` targets, which can't be shown. */
+function unsentDrafts(threads: CommentThread[]): { id: string; attachedTo?: string | null }[] {
+  return threads.flatMap((t) => {
+    const draft = t.messages.find((m) => m.state === "draft");
+    return draft ? [{ id: t.id, attachedTo: draft.attachedTo }] : [];
+  });
+}
+
+const listable = (t: CommentThread) => t.target.kind !== "unknown";
 
 /** The unsent drafts as an error saw them: any change to them makes it stale. */
 function draftsSignature(scopeId: string): string {
@@ -98,11 +108,11 @@ export function useCommentSend(
     };
   }, [probe, scopeId]);
 
-  const drafted = threads.filter((t) => t.target.kind !== "unknown" && t.messages.some((m) => m.state === "draft"));
+  const drafted = threads.filter((t) => listable(t) && t.messages.some((m) => m.state === "draft"));
   const unfinished = Object.values(deliveries ?? {}).filter((d) => d.state !== "sent" && d.state !== "cancelled");
   // Terminal panes are probed only when there is something to send or in flight.
   const rows = useAgentRows(api, stable, true, probe && (drafted.length > 0 || unfinished.length > 0));
-  const drafts = drafted.map((t) => ({ id: t.id, attachedTo: t.messages.find((m) => m.state === "draft")!.attachedTo }));
+  const drafts = unsentDrafts(drafted);
   const attachedTo = drafts.find((d) => d.attachedTo)?.attachedTo;
   // A file that is an artifact has a maker: the artifacts list says who. One inside the worktree is commented on by its repo path.
   const files = attachedTo ? [] : drafted.filter((t) => t.target.kind === "text");
@@ -195,27 +205,31 @@ export function useCommentSend(
     void run(() => attachComments(api, scope, target.id, attachByIds ? untickedIds : undefined));
   };
 
-  // Hand the unsent comments to an agent. Nothing left out, or nothing ticked: all of them (`give(undefined)`).
-  // Otherwise exactly the ticked ones: an unticked comment never goes along, whatever changed meanwhile.
-  const handOver = async (give: (threadIds?: string[]) => Promise<unknown>) => {
-    if (!tickedIds.length || !untickedIds.length) return give(undefined);
-    const now = () => useCommentStore.getState().byScope[scopeId];
+  // Hand the unsent comments to an agent. Nothing ticked, or nothing left out: "all". Otherwise exactly the ticked
+  // ones: an unticked comment never goes along, whatever changed meanwhile.
+  const handOver = async (give: (threadIds: "all" | string[]) => Promise<unknown>) => {
+    if (!tickedIds.length) return give("all");
+    const current = () => useCommentStore.getState().byScope[scopeId];
     // After a reconnect the daemon's support is unknown until the list is read again, which also brings the drafts
     // up to date.
-    if (!now()?.attachByIds && now()?.hadAttachByIds) {
+    if (!current()?.attachByIds && current()?.hadAttachByIds) {
       await fetchCommentScope(api, scopeKind, scopeId);
-      if (!now()?.attachByIds && now()?.hadAttachByIds) throw new Error("Couldn't reload the comments. Try again.");
+      if (!current()?.attachByIds && current()?.hadAttachByIds) throw new Error("Couldn't reload the comments. Try again.");
     }
-    if (!now()?.attachByIds) throw new SubsetUnsupportedError();
-    const unsent = (now()?.threads ?? []).flatMap((t) => {
-      const draft = t.messages.find((m) => m.state === "draft");
-      return draft ? [{ id: t.id, attachedTo: draft.attachedTo }] : [];
-    });
+    const threadsNow = current()?.threads ?? [];
+    const listed = unsentDrafts(threadsNow.filter(listable));
+    const ticked = listed.filter((d) => tickedIds.includes(d.id)).map((d) => d.id);
+    if (!ticked.length) throw new Error("Some comments changed, review and send again.");
+    if (ticked.length === listed.length) return give("all");
+    if (!current()?.attachByIds) throw new SubsetUnsupportedError();
     // The daemon moves every attached draft along with the picked ones: detach the unticked ones first.
-    const stray = unsent.filter((d) => d.attachedTo && !tickedIds.includes(d.id)).map((d) => d.id);
+    const stray = unsentDrafts(threadsNow)
+      .filter((d) => d.attachedTo && !tickedIds.includes(d.id))
+      .map((d) => d.id);
     if (stray.length) await attachSome(api, scope, null, stray);
-    await give(tickedIds.filter((id) => unsent.some((d) => d.id === id)));
+    await give(ticked);
   };
+  const only = (ids: "all" | string[]) => (ids === "all" ? undefined : ids);
 
   return {
     count: tickedIds.length,
@@ -260,11 +274,11 @@ export function useCommentSend(
         return;
       }
       patch(scopeId, { terminalPick: null });
-      void run(() => handOver((threadIds) => attachComments(api, scope, id, threadIds)));
+      void run(() => handOver((ids) => attachComments(api, scope, id, only(ids))));
     },
     onNewAgent: () => {
       patch(scopeId, { terminalPick: null });
-      void run(() => handOver((threadIds) => newAgentWithComments(api, scope, threadIds)));
+      void run(() => handOver((ids) => newAgentWithComments(api, scope, only(ids))));
     },
     onCopy: () =>
       void run(async () => {

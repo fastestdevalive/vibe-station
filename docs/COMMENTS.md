@@ -120,7 +120,7 @@ Where a new draft goes (`vst-review/src/comments/attach.rs`, server only):
 | Same, Terminal send or failed row | Detached drafts |
 
 - The import is one transaction. On failure the daemon still boots with empty tables plus `comment_import_retry`, and retries each boot.
-- Old transcripts keep rendering their `review` field (read-only). Restoring such a card makes new threads.
+- Old transcripts keep rendering their `review` field (read-only).
 - Downgrade: an old daemon sees the old comments as they were at upgrade. Newer comments are not synced back.
 
 ### Old-table drop rule

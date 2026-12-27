@@ -1,3 +1,5 @@
+import { addTab, fileTab } from "@/lib/baseLayout";
+import { _bindBaseLayoutApi, _resetBaseLayouts, _watchBase, getFocusedTab, useBaseLayoutStore } from "@/store/baseLayoutStore";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { DemoEnvProvider } from "@/context/DemoEnv";
@@ -3341,6 +3343,38 @@ describe("LeftSidebar - global Workspaces section", () => {
       expect(screen.queryByRole("link", { name: /^Open worktree wt-1$/i })).toBeNull();
       // Still on /project/proj-a (not altered or re-navigated)
       expect(screen.getByTestId("loc").textContent).toBe("/project/proj-a");
+    });
+
+    it("tapping the selected project with a file tab in front shows its dashboard before folding it", async () => {
+      const user = userEvent.setup();
+      const localApi = createMockApi();
+      const ref = { kind: "project" as const, id: "proj-a", dir: "" };
+      render(
+        <MemoryRouter initialEntries={["/project/proj-a"]}>
+          <Harness api={localApi}>
+            <LeftSidebar api={localApi} />
+          </Harness>
+        </MemoryRouter>,
+      );
+      const worktree = await screen.findByRole("link", { name: /^Open worktree wt-1$/i });
+      _bindBaseLayoutApi(localApi);
+      act(() => void _watchBase(ref));
+      await waitFor(() => expect(getFocusedTab(ref)).not.toBeNull());
+      const file = fileTab({ kind: "project", id: "proj-a" }, "README.md");
+      act(() => {
+        useBaseLayoutStore.getState().applyOp(ref, addTab(file));
+        useBaseLayoutStore.getState().activateTab(ref, file.id);
+      });
+      expect(getFocusedTab(ref)?.id).toBe(file.id);
+
+      const projLink = screen.getByRole("link", { name: /Open project Proj A/i });
+      await user.click(projLink);
+      expect(getFocusedTab(ref)?.id).toBe("dashboard");
+      expect(worktree).toBeInTheDocument();
+      await user.click(projLink);
+      expect(screen.queryByRole("link", { name: /^Open worktree wt-1$/i })).toBeNull();
+      _bindBaseLayoutApi(null);
+      _resetBaseLayouts();
     });
 
     it("Requirement 4 — clicking an agent row inside a worktree selects the worktree and session", async () => {

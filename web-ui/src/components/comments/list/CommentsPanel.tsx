@@ -7,8 +7,6 @@ import { useIsMobile } from "@/hooks/useIsMobile";
 import { useVirtualKeyboardVisible } from "@/hooks/useVirtualKeyboardVisible";
 import { registerEscapeLayer } from "@/lib/escapeLayers";
 import { useToolsBaseStore } from "@/lib/toolsPaneView";
-// Loaded for its subscription too: it closes a covering list when something is opened under it.
-import "../data/commentJump";
 import { useCommentScope, useScopeThreads } from "../data/commentSelectors";
 import { useUnfinishedStore } from "../data/unfinished";
 import { useCommentsListStore, useScopeList } from "../data/useCommentsListStore";

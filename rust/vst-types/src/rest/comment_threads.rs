@@ -1,6 +1,6 @@
 //! REST shapes of the comment-thread routes (`/:scope/:id/comment-threads*`,
-//! `/comment-threads/:id*`, `/:scope/:id/comment-pictures*`,
-//! `.../restore-comments`). `terminal-deliveries` keeps its own shapes.
+//! `/comment-threads/:id*`, `/:scope/:id/comment-pictures*`).
+//! `terminal-deliveries` keeps its own shapes.
 
 use serde::{Deserialize, Serialize};
 use serde_with::skip_serializing_none;

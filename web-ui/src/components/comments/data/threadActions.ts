@@ -187,6 +187,6 @@ export async function newAgentWithComments(api: ApiInstance, scope: CommentScope
           draftConfig: { entryPoint: "tab" },
         });
   if (scope.scopeKind !== "project") useServerStore.getState().applySessionCreated(draft);
-  await attachComments(api, scope, draft.id, ids?.length ? ids : undefined);
+  await attachComments(api, scope, draft.id, ids);
   useWorkspaceStore.getState().setActiveSession(draft.id);
 }
