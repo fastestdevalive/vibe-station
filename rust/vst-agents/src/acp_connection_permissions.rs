@@ -252,8 +252,8 @@ pub(super) fn record_update_for_permissions(
                     Ok(Ok(())) => {
                         *shared2.current_mode.lock().unwrap() = Some(target.to_string());
                     }
-                    Ok(Err(e)) => {
-                        tracing::error!(error = %e, "permission mode drift reset failed; cancelling turn");
+                    Ok(Err(_)) => {
+                        tracing::error!("permission mode drift reset failed; cancelling turn");
                         do_cancel(&cx2, &shared2);
                     }
                     Err(_) => {

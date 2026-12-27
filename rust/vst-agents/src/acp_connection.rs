@@ -1934,7 +1934,7 @@ async fn do_steer(
             SteerOutcome::PromptRequired
         }
         Err(e) => {
-            tracing::warn!(error = %e, "_session/steering failed; falling back to queue");
+            crate::acp_log::steer_failed(&e);
             SteerOutcome::Unsupported
         }
     }
@@ -1961,7 +1961,7 @@ async fn do_set_config_option(
         .send_request(req)
         .block_task()
         .await
-        .map_err(|e| AcpTransportError::RequestFailed(e.to_string()))?;
+        .map_err(|e| crate::acp_log::config_refused(config_id, e))?;
     Ok(())
 }
 

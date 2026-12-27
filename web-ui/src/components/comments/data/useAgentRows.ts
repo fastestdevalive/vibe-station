@@ -72,11 +72,13 @@ export function useAgentRows(api: ApiInstance, scope: CommentScope, active: bool
       scoped.map((session) => {
         const state = states[session.id] ?? session.state;
         const mode = session.modeId ? modes.get(session.modeId) : undefined;
+        // As the daemon resolves it: an agent started without a preset carries its own CLI.
+        const cli = session.cli ?? mode?.cli;
         return buildAgentRow({
           session,
           state,
-          supportsTerminalComments: mode && caps ? (caps.get(mode.cli) ?? false) : undefined,
-          modeMissing: modesLoaded && isSessionModeMissing(session, modes),
+          supportsTerminalComments: cli && caps ? (caps.get(cli) ?? false) : undefined,
+          modeMissing: !session.cli && modesLoaded && isSessionModeMissing(session, modes),
           readiness: readiness[session.id],
           readinessPending: !settled.has(session.id),
         });

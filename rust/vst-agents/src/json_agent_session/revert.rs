@@ -239,6 +239,8 @@ impl JsonAgentSession {
         card: Option<&NormalizedEvent>,
     ) {
         self.reset_meta_from_transcript();
+        // Comments carried by a hidden turn lose their status; Undo brings it back.
+        self.comments_turn_ended();
         self.0.broadcaster.send(ServerEvent::SessionHistoryChanged {
             session_id: self.0.session_id.clone(),
             removed_turn_ids,

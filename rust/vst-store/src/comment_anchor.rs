@@ -16,8 +16,9 @@ pub struct ThreadAnchorUpdate {
 }
 
 impl StoreHandle {
-    /// Write re-anchor results. Resolved threads are left alone; returns only the
-    /// threads whose key or anchor actually changed.
+    /// Write re-anchor results. A resolved thread is written only when its key
+    /// changed (its file was followed); returns only the threads whose key or
+    /// anchor actually changed.
     pub async fn apply_thread_anchors(
         &self,
         updates: Vec<ThreadAnchorUpdate>,
@@ -29,7 +30,9 @@ impl StoreHandle {
                 let Some(old) = load_thread(&tx, &u.id)? else {
                     continue;
                 };
-                if old.resolved_at.is_some() || (old.key == u.key && old.anchor == u.anchor) {
+                // A resolved thread changes only to follow its file.
+                let same_key = old.key == u.key;
+                if same_key && (old.resolved_at.is_some() || old.anchor == u.anchor) {
                     continue;
                 }
                 let anchor = u

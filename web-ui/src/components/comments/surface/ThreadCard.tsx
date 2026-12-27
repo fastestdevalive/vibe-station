@@ -8,7 +8,8 @@ import { CommentThumb } from "./CommentThumb";
 import { currentTarget, describeTarget } from "./describe";
 import { PinBadge } from "./Pin";
 import { submitReply, useReplyText } from "./replyText";
-import { age, anchorNote, statusWord, threadStatus, isUnsent } from "./status";
+import { age, anchorNote, statusWord, threadStatus, turnProgress, isUnsent } from "./status";
+import { TurnProgressLine } from "./TurnProgressLine";
 import type { AgentOf, DescribeTarget, PictureUrl, ThreadActions } from "./types";
 import "./card.css";
 
@@ -51,6 +52,7 @@ export function ThreadCard(p: ThreadCardProps) {
   }, [editId, thread]);
   const note = anchorNote(thread, !!p.missing);
   const word = statusWord(thread);
+  const progress = turnProgress(thread);
 
   const saveEdit = async () => {
     if (!editing?.text.trim()) return;
@@ -193,6 +195,7 @@ export function ThreadCard(p: ThreadCardProps) {
             </div>
           ) : null;
         })}
+        {progress ? <TurnProgressLine progress={progress} /> : null}
         {pin === "resolved" ? <div className="cm-card__by">Resolved by {thread.resolvedBy === "user" ? "you" : "the agent"}</div> : null}
         {selected && !unsent && pin !== "resolved" ? (
           <div className="cm-rbox" onClick={(e) => e.stopPropagation()}>

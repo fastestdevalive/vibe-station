@@ -1,7 +1,8 @@
 //! `vst comment show <id> [--json]`
 
+use vst_types::comment_format::spot_line;
 use vst_types::rest::comment_threads::CommentThreadResponse;
-use vst_types::CommentThread;
+use vst_types::{CommentTarget, CommentThread};
 
 use super::list::fetch_threads;
 use super::{
@@ -38,6 +39,9 @@ pub fn render_detail(t: &CommentThread) -> Vec<String> {
     ];
     if t.resolved_at.is_some() {
         out.push("Status:  resolved".to_string());
+    }
+    if let CommentTarget::Page(r) | CommentTarget::Video(r) | CommentTarget::Device(r) = &t.target {
+        out.extend(spot_line(r).map(|spot| format!("Spot:    {spot}")));
     }
     if let Some(quote) = quote_of(&t.target).filter(|q| !q.is_empty()) {
         out.push("Quote:".to_string());

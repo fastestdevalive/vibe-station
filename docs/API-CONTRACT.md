@@ -81,6 +81,8 @@ A session is always one of two kinds — an **agent** (`vst agent ...`) or a pla
 | `vst comment reply` | `<id> "<text>"` | Adds the agent's reply (author from `x-vst-session`). |
 | `vst comment resolve` | `<id> [--note "<text>"]` | Resolves the thread, with an optional note. |
 
+The message an agent gets (and `vst comment --help`) asks for an answer on each comment with `reply`, and a resolve only for what was fixed.
+
 ### Daemon
 
 | Command | Args / Flags | Description |

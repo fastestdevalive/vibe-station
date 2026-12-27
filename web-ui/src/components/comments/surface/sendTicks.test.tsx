@@ -21,7 +21,7 @@ beforeEach(() => {
 async function setup() {
   const sessions = await createMockApi().listSessions();
   Object.assign(sessions.find((s) => s.id === "sess-main")!, { channel: "json", state: "idle" });
-  Object.assign(sessions.find((s) => s.id === "sess-agent2")!, { channel: "tmux", state: "idle", modeId: "mode-1" });
+  Object.assign(sessions.find((s) => s.id === "sess-agent2")!, { channel: "tmux", state: "idle", modeId: "mode-1", cli: undefined });
   const api = createMockApi({ sessions });
   useServerStore.setState({ sessions: await api.listSessions(), worktrees: await api.listWorktrees() } as never);
   for (const id of ["a", "b", "c"]) {

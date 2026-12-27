@@ -53,6 +53,7 @@ pub mod account_cmd;
 pub mod account_env;
 pub mod acp_connection;
 pub mod acp_file_system;
+mod acp_log;
 pub mod acp_run_turn;
 pub mod acp_terminal_manager;
 pub mod acp_transport;

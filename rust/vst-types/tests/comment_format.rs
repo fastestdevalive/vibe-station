@@ -57,7 +57,7 @@ fn hostile_quote_cannot_forge_an_item_or_carry_controls() {
             l.is_empty()
                 || l.starts_with("   ")
                 || l.starts_with("Review comments (1)")
-                || l.starts_with("Reply: vst comment reply <id>")
+                || l.starts_with("Answer each comment with `vst comment reply <id>")
                 || l.starts_with("1) File: "),
             "unindented body line forged: {l:?}"
         );

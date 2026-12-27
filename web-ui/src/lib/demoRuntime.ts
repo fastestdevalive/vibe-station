@@ -14,6 +14,7 @@ import { resetVcsRevalidation } from "@/components/vcs/useVcsCommits";
 import { useCommentStore } from "@/components/comments/data/useCommentStore";
 import { useCommentsListStore } from "@/components/comments/data/useCommentsListStore";
 import { useUnfinishedStore } from "@/components/comments/data/unfinished";
+import { useTurnJumpStore } from "@/components/comments/data/turnJump";
 import { useWorkspaceStore, __resetForDemo as resetWorkspaceModule } from "@/hooks/useStore";
 import { useServerStore } from "@/hooks/useServerStore";
 import { useTaskStore } from "@/hooks/useTaskStore";
@@ -83,6 +84,7 @@ export const APP_STORES = [
   usePageOpenerStore,
   useDevicesStore,
   useDeviceUiStore,
+  useTurnJumpStore,
 ] as const;
 
 /** Return every module-level singleton to its freshly-imported state (persisted stores re-read the storage). */
