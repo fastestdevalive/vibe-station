@@ -42,6 +42,11 @@ use vst_types::{
 };
 
 fn test_env() -> (tempfile::TempDir, StoreHandle, WorktreeRoutes) {
+    let (dir, store, _, routes) = test_env_with_events();
+    (dir, store, routes)
+}
+
+fn test_env_with_events() -> (tempfile::TempDir, StoreHandle, Broadcaster, WorktreeRoutes) {
     let dir = tempdir().unwrap();
     let store = StoreHandle::open(dir.path().join("vibe-station.db")).unwrap();
     let broadcaster = Broadcaster::new(16);
@@ -49,14 +54,14 @@ fn test_env() -> (tempfile::TempDir, StoreHandle, WorktreeRoutes) {
     let tmux = vst_proc::test_support::isolated_tmux();
     let routes = WorktreeRoutes::new(
         store.clone(),
-        broadcaster,
+        broadcaster.clone(),
         json_registry,
         tmux,
         4000,
         Arc::new(vst_scm::Multi::with_providers(Vec::new())),
         Default::default(),
     );
-    (dir, store, routes)
+    (dir, store, broadcaster, routes)
 }
 
 fn init_git_repo(path: &Path) {
@@ -1088,6 +1093,40 @@ async fn test_worktree_done_and_delete() {
     // Now worktree is gone
     let list_after = routes.list_worktrees(Some("proj-1")).await.unwrap();
     assert!(list_after.is_empty());
+}
+
+/// A refused store write: the others are still marked done and announced, the
+/// failed one is neither, and the request errors.
+#[tokio::test]
+async fn test_worktree_done_reports_a_failed_write() {
+    let (_dir, store, broadcaster, routes) = test_env_with_events();
+    let wt_dir = tempdir().unwrap();
+    let mut project = make_sample_project("proj-1", "wt-1", wt_dir.path());
+    let mut second = project.worktrees[0].sessions[0].clone();
+    second.id = "sess-2".into();
+    second.is_main = false;
+    second.tmux_name = "vst-sess-2".into();
+    project.worktrees[0].sessions.push(second);
+    store.add_project(project).await.unwrap();
+    store
+        .raw_conn()
+        .execute_batch(
+            "CREATE TRIGGER refuse BEFORE UPDATE OF state ON sessions WHEN NEW.id = 'sess-1' \
+             BEGIN SELECT RAISE(ABORT, 'no'); END",
+        )
+        .unwrap();
+    let mut events = broadcaster.subscribe();
+
+    let result = routes.worktree_done("wt-1").await;
+
+    assert!(matches!(result, Err(WorktreeRouteError::Internal(_))));
+    let mut announced = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        if let ServerEvent::SessionState { session_id, .. } = event {
+            announced.push(session_id);
+        }
+    }
+    assert_eq!(announced, vec!["sess-2".to_string()]);
 }
 
 /// Deleting a worktree frees its file-search index: the next query for the

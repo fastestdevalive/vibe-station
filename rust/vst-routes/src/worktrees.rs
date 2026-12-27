@@ -1581,6 +1581,18 @@ impl WorktreeRoutes {
         &self,
         wt_id: &str,
     ) -> Result<WorktreeDoneResult, WorktreeRouteError> {
+        let (routes, wt_id) = (self.clone(), wt_id.to_string());
+        detached(
+            async move { routes.worktree_done_inner(&wt_id).await },
+            WorktreeRouteError::Internal,
+        )
+        .await
+    }
+
+    async fn worktree_done_inner(
+        &self,
+        wt_id: &str,
+    ) -> Result<WorktreeDoneResult, WorktreeRouteError> {
         let project = self.find_project_for_worktree(wt_id).await?;
         let worktree = project
             .worktrees
@@ -1588,56 +1600,33 @@ impl WorktreeRoutes {
             .find(|w| w.id == wt_id)
             .ok_or_else(|| WorktreeRouteError::NotFound(format!("Worktree '{wt_id}' not found")))?;
 
+        // Together: releasing a running agent takes seconds, and clients time out.
+        let finished = futures::future::join_all(
+            worktree
+                .sessions
+                .iter()
+                .map(|s| async move { (s, self.finish_session(s).await) }),
+        )
+        .await;
+
         let mut updated = 0;
         let mut terminals_released = 0;
-
-        for session in &worktree.sessions {
-            if session.r#type == SessionType::Agent {
-                // As in `done_session`: a Done agent being resumed is rewritten.
-                if session.lifecycle.state == LifecycleState::Done
-                    && !self.live.is_spawning(&session.id)
-                {
-                    continue;
+        let mut failed = None;
+        for (session, outcome) in finished {
+            match outcome {
+                Ok(false) => {}
+                Ok(true) if session.r#type == SessionType::Agent => updated += 1,
+                Ok(true) => terminals_released += 1,
+                Err(e) => {
+                    tracing::warn!(session_id = %session.id, error = %e, "could not mark session done");
+                    failed = Some(e);
                 }
-                let _ = release_and_mark_done(
-                    session,
-                    true,
-                    &self.store,
-                    &self.json_registry,
-                    &self.live,
-                    &self.tmux,
-                )
-                .await;
-                self.broadcaster.send(ServerEvent::SessionState {
-                    session_id: session.id.clone(),
-                    state: LifecycleState::Done,
-                    reason: None,
-                });
-                updated += 1;
-            } else {
-                if session.lifecycle.state == LifecycleState::Exited {
-                    continue;
-                }
-                let _ = self
-                    .store
-                    .update_session_lifecycle(
-                        &session.home,
-                        &session.id,
-                        SessionLifecycle {
-                            state: LifecycleState::Exited,
-                            reason: None,
-                            last_transition_at: now_iso(),
-                        },
-                    )
-                    .await;
-                self.release_worktree_session(session).await;
-                self.broadcaster.send(ServerEvent::SessionState {
-                    session_id: session.id.clone(),
-                    state: LifecycleState::Exited,
-                    reason: None,
-                });
-                terminals_released += 1;
             }
+        }
+        if let Some(e) = failed {
+            return Err(WorktreeRouteError::Internal(format!(
+                "Some sessions could not be marked done: {e}"
+            )));
         }
 
         Ok(WorktreeDoneResult {
@@ -1645,6 +1634,54 @@ impl WorktreeRoutes {
             updated,
             terminals_released,
         })
+    }
+
+    /// Mark an agent done, or a terminal exited, and announce it once stored.
+    /// `false` when it already was.
+    async fn finish_session(&self, session: &SessionRecord) -> Result<bool, StoreError> {
+        let state = if session.r#type == SessionType::Agent {
+            // As in `done_session`: a Done agent being resumed is rewritten.
+            if session.lifecycle.state == LifecycleState::Done
+                && !self.live.is_spawning(&session.id)
+            {
+                return Ok(false);
+            }
+            release_and_mark_done(
+                session,
+                true,
+                &self.store,
+                &self.json_registry,
+                &self.live,
+                &self.tmux,
+            )
+            .await?;
+            LifecycleState::Done
+        } else {
+            if session.lifecycle.state == LifecycleState::Exited {
+                return Ok(false);
+            }
+            let written = self
+                .store
+                .update_session_lifecycle(
+                    &session.home,
+                    &session.id,
+                    SessionLifecycle {
+                        state: LifecycleState::Exited,
+                        reason: None,
+                        last_transition_at: now_iso(),
+                    },
+                )
+                .await;
+            self.release_worktree_session(session).await;
+            written?;
+            LifecycleState::Exited
+        };
+        self.broadcaster.send(ServerEvent::SessionState {
+            session_id: session.id.clone(),
+            state,
+            reason: None,
+        });
+        Ok(true)
     }
 
     // --- 8. DELETE /worktrees/:id ---
