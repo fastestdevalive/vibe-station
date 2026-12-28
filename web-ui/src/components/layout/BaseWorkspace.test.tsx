@@ -195,7 +195,7 @@ describe("BaseWorkspace", () => {
   it("opens a second shell from the split's menu", async () => {
     const user = await open();
     const create = vi.spyOn(api, "createSession");
-    await user.click(screen.getAllByRole("button", { name: "Tab actions" })[0]!);
+    fireEvent.contextMenu(screen.getAllByRole("tab")[0]!);
     await user.click(await screen.findByRole("menuitem", { name: "New terminal" }));
     await waitFor(() =>
       expect(create).toHaveBeenCalledWith(expect.objectContaining({ worktreeId: "wt-1", type: "terminal" })),

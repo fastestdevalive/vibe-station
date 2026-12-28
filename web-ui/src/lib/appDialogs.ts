@@ -12,7 +12,8 @@ export type AppDialogRequest =
   | { kind: "add-agents"; spaceId: string }
   /** A terminal in a space: ask which place it runs in. */
   | { kind: "space-terminal"; spaceId: string; placeInGroup?: string }
-  | { kind: "new-vibe" };
+  | { kind: "new-vibe" }
+  | { kind: "rename-session"; sessionId: string };
 
 /** Open a dialog (replaces any open one). */
 export function openAppDialog(dialog: AppDialogRequest): void {

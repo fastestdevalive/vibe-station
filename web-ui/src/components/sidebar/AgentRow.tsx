@@ -50,7 +50,7 @@ export function RenameInput({ className }: { className: string }) {
   );
 }
 
-export function SessionMenuButton({ session, spaceId }: { session: Session; spaceId?: string }) {
+export function SessionMenuButton({ session, spaceId, fromPinned }: { session: Session; spaceId?: string; fromPinned?: boolean }) {
   const ui = useSidebar();
   const label = sessionLabel(session);
   return (
@@ -66,7 +66,7 @@ export function SessionMenuButton({ session, spaceId }: { session: Session; spac
       onClick={(e) => {
         e.preventDefault();
         e.stopPropagation();
-        ui.toggleMenu({ kind: "session", session, spaceId, rect: e.currentTarget.getBoundingClientRect() });
+        ui.toggleMenu({ kind: "session", session, spaceId, fromPinned, rect: e.currentTarget.getBoundingClientRect() });
       }}
     >
       <MoreHorizontal size={16} />

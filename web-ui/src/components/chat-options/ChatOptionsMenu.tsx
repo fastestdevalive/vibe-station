@@ -172,15 +172,6 @@ export function ChatOptionsButton({ sessionId, variant, paneBusy }: ChatOptionsB
   }
 
   function onMenuKeyDown(e: React.KeyboardEvent) {
-    if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
-      e.preventDefault();
-      const move = agent.actions.find((a) => a.key === (e.key === "ArrowUp" ? "move-up" : "move-down"));
-      if (move && !move.disabled) {
-        close(true);
-        move.run?.();
-      }
-      return;
-    }
     const keys = ["ArrowDown", "ArrowUp", "Home", "End"];
     if (!keys.includes(e.key)) return;
     const items = Array.from(menuRef.current?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? []);

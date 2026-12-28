@@ -929,7 +929,7 @@ export function LeftSidebar({
   useNewRowFlash(scrollRef, [...sessions.map((s) => s.id), ...worktrees.map((w) => w.id)]);
 
   const topProjects = orderedTopLevelItems.flatMap((x) => (x.kind === "project" ? [x.data] : []));
-  const { neighbour, move } = useSidebarDnd({
+  const { move } = useSidebarDnd({
     api,
     sessions,
     projects,
@@ -1009,7 +1009,6 @@ export function LeftSidebar({
   ];
   const menuActions: MenuActions = {
     close: () => setMenu(null),
-    canMove: (source, delta) => !trimmedQuery && neighbour(scrollRef.current, source, delta) != null,
     move: (source, delta) => move(scrollRef.current, source, delta),
     deleteWorktree: setPendingDelete,
     terminate: setPendingTerminateSession,

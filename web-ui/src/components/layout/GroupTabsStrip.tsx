@@ -14,7 +14,6 @@ import {
   Home,
   Maximize2,
   Minimize2,
-  MoreHorizontal,
   Package,
   Plus,
   SquareTerminal,
@@ -217,7 +216,7 @@ interface GroupTabsStripProps {
   onNewTab: () => void;
   onPin: (tabId: string) => void;
   onToggleFullscreen: () => void;
-  /** Items of the tab's ⋯ / right-click menu. */
+  /** Items of the tab's right-click menu. */
   menuFor: (tab: TabDescriptor, groupId: string, at: { x: number; y: number }) => MenuItem[];
 }
 
@@ -365,8 +364,6 @@ export function GroupTabsStrip(props: GroupTabsStripProps) {
     const s = sessionOf(t);
     return !!s && isNeedsApproval(sessionStates[s.id] ?? s.state, s.pendingApprovals, s.stateReason);
   });
-  const active = tabs.find((t) => t.tab.id === activeId);
-
   const startRename = (session: Session) => setRename({ id: session.id, value: sessionLabel(session) });
 
   const openMenu = (entry: StripTab, x: number, y: number) => {
@@ -476,21 +473,6 @@ export function GroupTabsStrip(props: GroupTabsStripProps) {
         {props.folded ? <span className="base-strip__folded">Splits folded to fit this window</span> : null}
       </div>
       <div className="tabs-strip__tools">
-        {active ? (
-          <button
-            type="button"
-            className="tab tab--icon tool-bar-btn"
-            aria-label="Tab actions"
-            title="Tab actions"
-            aria-haspopup="menu"
-            onClick={(e) => {
-              const r = e.currentTarget.getBoundingClientRect();
-              openMenu(active, r.right - 220, r.bottom);
-            }}
-          >
-            <MoreHorizontal size={13} aria-hidden />
-          </button>
-        ) : null}
         <button
           type="button"
           className={`tab tab--icon tool-bar-btn${props.fullscreen ? " tab--fs-active" : ""}`}

@@ -29,8 +29,7 @@ import { spaceHref } from "./SpacesSection";
 
 export interface MenuActions {
   close: () => void;
-  /** ⌥↑/↓ and "Move up/down": whether a neighbour exists, and moving. */
-  canMove: (source: DragSource, delta: -1 | 1) => boolean;
+  /** ⌥↑/↓ on a focused row. */
   move: (source: DragSource, delta: -1 | 1) => void;
   deleteWorktree: (w: Worktree) => void;
   terminate: (s: Session) => void;
@@ -54,26 +53,6 @@ function newAgent(ui: ReturnType<typeof useSidebar>, request: Parameters<typeof 
   void openNewAgentDraft(ui.api, request);
 }
 
-function MoveItems({ source, actions }: { source: DragSource; actions: MenuActions }) {
-  const up = actions.canMove(source, -1);
-  const down = actions.canMove(source, 1);
-  if (!up && !down) return null;
-  const move = (delta: -1 | 1) => {
-    actions.close();
-    actions.move(source, delta);
-  };
-  return (
-    <>
-      <MenuItem hint="⌥↑" disabled={!up} onClick={() => move(-1)}>
-        Move up
-      </MenuItem>
-      <MenuItem hint="⌥↓" disabled={!down} onClick={() => move(1)}>
-        Move down
-      </MenuItem>
-    </>
-  );
-}
-
 /** The worktree or folder rule that pulled an agent into a space. */
 function joinedWith(space: Space, session: Session, ui: ReturnType<typeof useSidebar>): string {
   const rule = space.members.find((m) => m.kind !== "session" && ruleCovers(m, session));
@@ -83,7 +62,7 @@ function joinedWith(space: Space, session: Session, ui: ReturnType<typeof useSid
   return `worktree ${w ? worktreeLabel(w) : (rule.baseId ?? "")}`;
 }
 
-function SessionMenu({ session, spaceId, rect, actions }: { session: Session; spaceId?: string; rect: DOMRect; actions: MenuActions }) {
+function SessionMenu({ session, spaceId, fromPinned, rect, actions }: { session: Session; spaceId?: string; fromPinned?: boolean; rect: DOMRect; actions: MenuActions }) {
   const ui = useSidebar();
   const [view, setView] = useState<"report" | "report-vibe" | "space" | null>(null);
   const live = ui.sessionById.get(session.id) ?? session;
@@ -95,7 +74,8 @@ function SessionMenu({ session, spaceId, rect, actions }: { session: Session; sp
   const actionItem = (a: (typeof list)[number]) => (
     <MenuItem
       key={a.key}
-      hint={a.submenu ? "›" : a.hint}
+      hint={a.hint}
+      submenu={!!a.submenu}
       disabled={a.disabled}
       danger={a.danger}
       dividerBefore={a.dividerBefore}
@@ -114,6 +94,8 @@ function SessionMenu({ session, spaceId, rect, actions }: { session: Session; sp
     <PopupMenu rect={rect} label="Session actions" panelAttr="data-sess-menu-panel" triggerAttr="data-sess-menu-trigger" height={260} onClose={actions.close}>
       {view === null ? (
         <>
+          {/* Opened from a Pinned row: Unpin comes first. */}
+          {fromPinned ? list.filter((a) => a.key === "pin").map(actionItem) : null}
           <MenuItem
             onClick={() => {
               actions.close();
@@ -122,7 +104,7 @@ function SessionMenu({ session, spaceId, rect, actions }: { session: Session; sp
           >
             Open
           </MenuItem>
-          {list.filter((a) => a.confirm !== "terminate").map(actionItem)}
+          {list.filter((a) => a.confirm !== "terminate" && !(fromPinned && a.key === "pin")).map(actionItem)}
           {space && member && canRemoveMember(member, space.members, live) ? (
             <MenuItem
               onClick={() => {
@@ -165,7 +147,7 @@ function SessionMenu({ session, spaceId, rect, actions }: { session: Session; sp
   );
 }
 
-function WorktreeMenu({ worktree: snapshot, rect, actions }: { worktree: Worktree; rect: DOMRect; actions: MenuActions }) {
+function WorktreeMenu({ worktree: snapshot, fromPinned, rect, actions }: { worktree: Worktree; fromPinned?: boolean; rect: DOMRect; actions: MenuActions }) {
   const ui = useSidebar();
   const navigate = useNavigate();
   const portalRoot = usePortalRoot();
@@ -176,6 +158,19 @@ function WorktreeMenu({ worktree: snapshot, rect, actions }: { worktree: Worktre
     actions.close();
     fn();
   };
+  const pinItem = (
+    <MenuItem
+      icon={<Pin size={13} aria-hidden fill={w.pinnedAt != null ? "currentColor" : "none"} />}
+      onClick={run(() => {
+        const pinned = w.pinnedAt != null;
+        void (pinned ? ui.api.unpinWorktree(w.id) : ui.api.pinWorktree(w.id))
+          .then(() => showToast(pinned ? "Unpinned." : "Pinned to the top of the sidebar."))
+          .catch(fail(pinned ? "Couldn't unpin the worktree." : "Couldn't pin the worktree."));
+      })}
+    >
+      {w.pinnedAt != null ? "Unpin" : "Pin to top"}
+    </MenuItem>
+  );
   return (
     <PopupMenu rect={rect} label="Worktree actions" panelAttr="data-wt-menu-panel" triggerAttr="data-wt-menu-trigger" height={330} onClose={actions.close}>
       {view === "permissions" ? (
@@ -194,6 +189,7 @@ function WorktreeMenu({ worktree: snapshot, rect, actions }: { worktree: Worktre
         </>
       ) : (
         <>
+          {fromPinned ? pinItem : null}
           <div className="wt-menu__info-row">
             <span className="wt-menu__info-label">ID</span>
             <span className="wt-menu__info-value">
@@ -206,21 +202,10 @@ function WorktreeMenu({ worktree: snapshot, rect, actions }: { worktree: Worktre
           })}>
             Open
           </MenuItem>
-          <MoveItems source={{ kind: "worktree", worktreeId: w.id, list: `sb:wt:${w.projectId}` }} actions={actions} />
-          <MenuItem
-            icon={<Pin size={13} aria-hidden fill={w.pinnedAt != null ? "currentColor" : "none"} />}
-            onClick={run(() => {
-              const pinned = w.pinnedAt != null;
-              void (pinned ? ui.api.unpinWorktree(w.id) : ui.api.pinWorktree(w.id))
-                .then(() => showToast(pinned ? "Unpinned." : "Pinned to the top of the sidebar."))
-                .catch(fail(pinned ? "Couldn't unpin the worktree." : "Couldn't pin the worktree."));
-            })}
-          >
-            {w.pinnedAt != null ? "Unpin" : "Pin to top"}
-          </MenuItem>
+          {fromPinned ? null : pinItem}
           <MenuItem onClick={run(() => newAgent(ui, { base: { kind: "worktree", id: w.id, dir: "" } }))}>New agent here…</MenuItem>
           <MenuItem onClick={run(() => newAgent(ui, { base: { kind: "worktree", id: w.id, dir: "" }, anotherFolder: true }))}>New agent in folder…</MenuItem>
-          <MenuItem hint="›" onClick={() => setView("space")}>
+          <MenuItem submenu onClick={() => setView("space")}>
             Add to space…
           </MenuItem>
           <WallpaperMenuRow scope={`worktree:${w.id}`} label={w.name ?? w.branch} kind="worktree" onDone={actions.close} />
@@ -273,13 +258,9 @@ function FolderMenu({ folder: f, rect, actions }: { folder: Folder; rect: DOMRec
         </>
       ) : (
         <>
-          <MoveItems
-            source={{ kind: "folder", baseKind: f.baseKind, baseId: f.baseId, dir: f.dir, list: f.baseKind === "project" ? `sb:wt:${f.baseId}` : `sb:folders:${f.baseId}` }}
-            actions={actions}
-          />
           <MenuItem onClick={run(() => newAgent(ui, { base: { kind: f.baseKind, id: f.baseId, dir: f.dir }, anotherFolder: false }))}>New agent here…</MenuItem>
           <MenuItem onClick={run(() => newAgent(ui, { base: { kind: f.baseKind, id: f.baseId, dir: "" }, anotherFolder: true }))}>New agent in folder…</MenuItem>
-          <MenuItem hint="›" onClick={() => setView("space")}>
+          <MenuItem submenu onClick={() => setView("space")}>
             Add to space…
           </MenuItem>
           <MenuItem onClick={run(() => ui.selectFolder(current))}>Open dashboard</MenuItem>
@@ -360,7 +341,6 @@ function SpaceMenu({ spaceId, rect, actions }: { spaceId: string; rect: DOMRect;
   return (
     <PopupMenu rect={rect} label="Space actions" panelAttr="data-space-menu-panel" triggerAttr="data-space-menu-trigger" height={220} onClose={actions.close}>
       <MenuItem onClick={run(() => navigate(spaceHref(space.id)))}>Open</MenuItem>
-      <MoveItems source={{ kind: "rail-tile", tile: "space", id: space.id, list: "sb:spaces" }} actions={actions} />
       {ui.isMobile ? null : <MenuItem onClick={run(() => openBaseInNewWindow({ kind: "space", id: space.id, dir: "" }))}>{newWindowLabel()}</MenuItem>}
       <MenuItem onClick={run(() => openAppDialog({ kind: "add-agents", spaceId: space.id }))}>Add agents…</MenuItem>
       <MenuItem onClick={run(() => openAppDialog({ kind: "space-name", spaceId: space.id }))}>Rename or change icon…</MenuItem>
@@ -446,9 +426,9 @@ export function RowMenus({ actions }: { actions: MenuActions }) {
   if (!menu) return null;
   switch (menu.kind) {
     case "session":
-      return <SessionMenu key={menu.session.id} session={menu.session} spaceId={menu.spaceId} rect={menu.rect} actions={actions} />;
+      return <SessionMenu key={menu.session.id} session={menu.session} spaceId={menu.spaceId} fromPinned={menu.fromPinned} rect={menu.rect} actions={actions} />;
     case "worktree":
-      return <WorktreeMenu key={menu.worktree.id} worktree={menu.worktree} rect={menu.rect} actions={actions} />;
+      return <WorktreeMenu key={menu.worktree.id} worktree={menu.worktree} fromPinned={menu.fromPinned} rect={menu.rect} actions={actions} />;
     case "folder":
       return <FolderMenu key={menu.folder.dir} folder={menu.folder} rect={menu.rect} actions={actions} />;
     case "project":

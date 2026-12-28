@@ -8,6 +8,7 @@ import { closeAppDialog } from "@/lib/appDialogs";
 import { parseBasePath, registerNavigator } from "@/lib/baseRoutes";
 import { registerCommand } from "@/lib/commands";
 import { openNewAgentDraft } from "@/lib/projectDraft";
+import { RenameAgentDialog } from "@/components/agent/RenameAgentDialog";
 import { AddAgentsDialog } from "@/components/spaces/AddAgentsDialog";
 import { SaveSpaceDialog } from "@/components/spaces/SaveSpaceDialog";
 import { SpaceNameDialog } from "@/components/spaces/SpaceNameDialog";
@@ -36,7 +37,7 @@ function useNewWorktreeShortcut(api: ApiInstance) {
   }, [api, isMobile, pathname, search]);
 }
 
-/** The Space and Vibe dialogs; this host (mounted once in `Workspace`) shows the requested one. */
+/** The app-level dialogs (Space, Vibe, agent rename); this host (mounted once in `Workspace`) shows the requested one. */
 export function AppDialogs({ api }: { api: ApiInstance }) {
   const navigate = useNavigate();
   useEffect(() => registerNavigator(navigate), [navigate]);
@@ -55,5 +56,7 @@ export function AppDialogs({ api }: { api: ApiInstance }) {
       return <SpaceTerminalDialog {...common} spaceId={dialog.spaceId} placeInGroup={dialog.placeInGroup} />;
     case "new-vibe":
       return <NewVibeDialog {...common} />;
+    case "rename-session":
+      return <RenameAgentDialog {...common} sessionId={dialog.sessionId} />;
   }
 }

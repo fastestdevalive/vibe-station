@@ -80,6 +80,8 @@ const shortcutGroups = (): ShortcutGroup[] => [
       { keys: ["Alt+Shift+N"], action: "New worktree" },
       cmd("newAgent", "New agent"),
       cmd("newWorktree", "New worktree"),
+      { keys: ["Alt+ArrowUp", "Alt+ArrowDown"], action: "Move the focused sidebar row" },
+      { keys: ["F2"], action: "Rename the focused sidebar row" },
     ],
   },
   {

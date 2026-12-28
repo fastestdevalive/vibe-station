@@ -173,6 +173,8 @@
 }
 .sb-group__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sb-space { gap: var(--space-2); cursor: pointer; }
+/* Under the "Vibes" header, Vibes sit where a project's agents do (.direct-sessions-group). */
+.sb-vibes .sb-vibes__list { margin-left: 22px; }
 .sb-space__toggle {
   position: relative;
   z-index: 2;
@@ -204,6 +206,10 @@
 
 .sb-menu__sep { height: var(--border-width); margin: var(--space-1) 0; background: var(--border-default); }
 .sb-menu__hint { margin-left: auto; padding-left: var(--space-3); color: var(--fg-muted); font-size: var(--font-size-xs); }
+/* Full-width rows, so the hint and the submenu chevron reach the right edge. */
+.menu-pop.wt-menu-pop--portal button.menu-pop__item { display: flex; gap: var(--space-2); width: 100%; }
+.sb-menu__chevron { margin-left: auto; flex: none; color: var(--fg-muted); }
+.sb-menu__hint + .sb-menu__chevron { margin-left: var(--space-1); }
 .sb-menu__check { width: var(--space-4); display: inline-block; }
 
 .sb-picon { border-radius: var(--radius-sm); object-fit: cover; }

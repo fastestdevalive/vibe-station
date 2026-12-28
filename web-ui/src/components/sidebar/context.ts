@@ -7,8 +7,8 @@ export type RenameKind = "worktree" | "session" | "workspace";
 export type RenameSite = "pinned" | "tree";
 
 export type SidebarMenu =
-  | { kind: "session"; session: Session; rect: DOMRect; spaceId?: string }
-  | { kind: "worktree"; worktree: Worktree; rect: DOMRect }
+  | { kind: "session"; session: Session; rect: DOMRect; spaceId?: string; fromPinned?: boolean }
+  | { kind: "worktree"; worktree: Worktree; rect: DOMRect; fromPinned?: boolean }
   | { kind: "project"; project: Project; rect: DOMRect }
   | { kind: "folder"; folder: Folder; rect: DOMRect }
   | { kind: "space"; spaceId: string; rect: DOMRect }

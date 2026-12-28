@@ -10,6 +10,7 @@ import { computeNewSortOrder, useWorkspaceStore } from "@/hooks/useStore";
 import { useServerStore } from "@/hooks/useServerStore";
 import { useSpacesStore } from "@/store/spacesStore";
 import { apiErrorText } from "@/lib/apiErrorText";
+import { openAppDialog } from "@/lib/appDialogs";
 import { openNewSubagent } from "@/lib/baseRoutes";
 import { parseBasePath } from "@/lib/baseRoutes";
 import { sessionLabel } from "@/lib/sessionLabel";
@@ -69,7 +70,7 @@ function inSubtree(id: string, session: Session, all: Session[], seen = new Set<
 
 /**
  * The `sortOrder` that moves an agent one step among those of the same place and parent (the link never
- * changes), or null when the step would do nothing. The one rule behind "Move up/down" and ⌥↑/↓.
+ * changes), or null when the step would do nothing. The rule behind the sidebar's ⌥↑/↓.
  */
 export function planAgentMove(sessions: Session[], id: string, delta: -1 | 1): number | null {
   const a = sessions.find((s) => s.id === id);
@@ -174,22 +175,14 @@ export function useAgentActions(
         run: () => openNewSubagent(session.id),
       },
     ];
+    if (session.state !== "drafting") {
+      actions.push({ key: "rename", label: "Rename…", run: () => openAppDialog({ kind: "rename-session", sessionId: session.id }) });
+    }
     if (reportTargets.length > 0) {
       actions.push({ key: "report", label: parent ? "Report to another agent…" : "Report to…", submenu: "report" });
     }
     if (vibeTargets.length > 0) {
       actions.push({ key: "report-vibe", label: "Report to a Vibe chat…", submenu: "report-vibe" });
-    }
-
-    // Offered when the agent shares its place and parent with another; each direction only when it moves.
-    const up = planAgentMove(sessions, session.id, -1) !== null;
-    const down = planAgentMove(sessions, session.id, 1) !== null;
-    if (up || down) {
-      const move = (delta: -1 | 1) => moveAgent(api, sessions, session.id, delta);
-      actions.push(
-        { key: "move-up", label: "Move up", hint: "⌥↑", disabled: !up, run: () => move(-1) },
-        { key: "move-down", label: "Move down", hint: "⌥↓", disabled: !down, run: () => move(1) },
-      );
     }
 
     if (parent) {

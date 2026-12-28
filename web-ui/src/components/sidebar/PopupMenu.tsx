@@ -1,5 +1,6 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { ChevronRight } from "lucide-react";
 import { useDemoEnv, useEventTargets, usePortalRoot, useViewportWidth } from "@/context/DemoEnv";
 import { useMenuFocus } from "@/hooks/useMenuFocus";
 import { clampPopupPosition } from "@/lib/popupPosition";
@@ -92,6 +93,7 @@ export function PopupMenu({ rect, label, panelAttr, triggerAttr, width = 160, he
 export function MenuItem({
   icon,
   hint,
+  submenu,
   danger,
   checked,
   disabled,
@@ -101,6 +103,8 @@ export function MenuItem({
 }: {
   icon?: ReactNode;
   hint?: string;
+  /** Opens a second level: a chevron at the right end. */
+  submenu?: boolean;
   danger?: boolean;
   /** Present = a checkable item. */
   checked?: boolean;
@@ -127,6 +131,7 @@ export function MenuItem({
         {checked !== undefined ? <span className="sb-menu__check" aria-hidden>{checked ? "✓" : ""}</span> : null}
         {children}
         {hint ? <span className="sb-menu__hint">{hint}</span> : null}
+        {submenu ? <ChevronRight size={12} className="sb-menu__chevron" aria-hidden /> : null}
       </button>
     </>
   );

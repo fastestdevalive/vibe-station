@@ -2510,7 +2510,7 @@ describe("LeftSidebar", () => {
       expect(screen.queryByLabelText("Rename")).toBeNull();
     });
 
-    it("does not render a 'Rename' item in the worktree or session ⋯ menus", async () => {
+    it("does not render a 'Rename' item in the worktree ⋯ menu", async () => {
       const localApi = createMockApi();
       const user = userEvent.setup();
       render(
@@ -2523,23 +2523,6 @@ describe("LeftSidebar", () => {
       const wtRow = (await screen.findByRole("link", { name: /Open worktree wt-1/i })).closest(".tree-row")!;
       const wtTrigger = wtRow.querySelector("[data-wt-menu-trigger]")! as HTMLElement;
       await user.click(wtTrigger);
-      expect(await screen.findByRole("menuitem", { name: /pin to top/i })).toBeInTheDocument();
-      expect(screen.queryByRole("menuitem", { name: /^rename$/i })).toBeNull();
-
-      // Close the worktree menu, then check the session ⋯ menu too — the
-      // modal RenameDialog was the only consumer of a "Rename" menuitem on
-      // EITHER menu, so both need the same regression coverage.
-      await user.click(wtTrigger);
-      await waitFor(() => expect(screen.queryByRole("menuitem", { name: /pin to top/i })).toBeNull());
-
-      await screen.findByText("Proj A");
-      emitDirectAgent(localApi, "proj-a-menu-check", "menu check session");
-      await screen.findByRole("button", { name: /Collapse direct agents/i });
-      const sessRow = (
-        await screen.findByRole("link", { name: /Open direct session menu check session/i })
-      ).closest(".tree-row")!;
-      const sessTrigger = sessRow.querySelector("[data-sess-menu-trigger]")! as HTMLElement;
-      await user.click(sessTrigger);
       expect(await screen.findByRole("menuitem", { name: /pin to top/i })).toBeInTheDocument();
       expect(screen.queryByRole("menuitem", { name: /^rename$/i })).toBeNull();
     });

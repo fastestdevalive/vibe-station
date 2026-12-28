@@ -57,7 +57,7 @@ function PinnedAgent({ session: sess }: { session: Session }) {
         onClickCapture={suppressDoubleClickNavigation}
         onContextMenu={(e) => {
           e.preventDefault();
-          ui.openMenu({ kind: "session", session: sess, rect: pointRect(e.clientX, e.clientY) });
+          ui.openMenu({ kind: "session", session: sess, fromPinned: true, rect: pointRect(e.clientX, e.clientY) });
         }}
         onDoubleClick={(e) => {
           e.preventDefault();
@@ -97,7 +97,7 @@ function PinnedAgent({ session: sess }: { session: Session }) {
         <AccountBadge session={sess} api={ui.api} />
         <div className="wt-row__trail pinned-row__trail" style={{ position: "relative", zIndex: 2 }}>
           <RelativeTime className="wt-row__time" at={sessionActivityAt(sess)} />
-          <SessionMenuButton session={sess} />
+          <SessionMenuButton session={sess} fromPinned />
         </div>
       </div>
     </div>
@@ -131,7 +131,7 @@ function PinnedWorktree({ worktree: w, activity }: { worktree: Worktree; activit
         onClickCapture={suppressDoubleClickNavigation}
         onContextMenu={(e) => {
           e.preventDefault();
-          ui.openMenu({ kind: "worktree", worktree: w, rect: pointRect(e.clientX, e.clientY) });
+          ui.openMenu({ kind: "worktree", worktree: w, fromPinned: true, rect: pointRect(e.clientX, e.clientY) });
         }}
         onDoubleClick={(e) => {
           e.preventDefault();
@@ -184,7 +184,7 @@ function PinnedWorktree({ worktree: w, activity }: { worktree: Worktree; activit
             onPointerDown={(e) => e.stopPropagation()}
             onClick={(e) => {
               e.stopPropagation();
-              ui.toggleMenu({ kind: "worktree", worktree: w, rect: e.currentTarget.getBoundingClientRect() });
+              ui.toggleMenu({ kind: "worktree", worktree: w, fromPinned: true, rect: e.currentTarget.getBoundingClientRect() });
             }}
           >
             <MoreHorizontal size={16} />

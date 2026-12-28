@@ -1,4 +1,4 @@
-/** Sidebar and rail reordering, re-parenting: the drop rules, ⌥↑/↓ and "Move up/down" all go through here. */
+/** Sidebar and rail reordering, re-parenting: the drop rules, ⌥↑/↓ all go through here. */
 import { useEffect, useRef } from "react";
 import type { ApiInstance } from "@/api";
 import type { Project, Session, Worktree } from "@/api/types";
@@ -297,5 +297,5 @@ export function useSidebarDnd(data: SidebarDndData) {
     const to = neighbour(root, source, delta);
     if (to) applySidebarDrop(ref.current, source, to, delta < 0 ? "before" : "after");
   };
-  return { neighbour, move };
+  return { move };
 }

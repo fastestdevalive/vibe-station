@@ -65,7 +65,7 @@ export function VibesList({ vibes }: { vibes: Vibe[] }) {
     if (activeVibe) setOpen((o) => (o[activeVibe.id] ? o : { ...o, [activeVibe.id]: true }));
   }, [ui.pathname, vibes]);
   return (
-    <section aria-label="Vibes">
+    <section className="sb-vibes__list" aria-label="Vibes">
       {vibes.map((vibe) => {
         const { chats, needsYou } = vibeRollup(vibe.id, ui.sessions, ui.sessionStates);
         const hit = !ui.query || ui.match(vibe.name);
