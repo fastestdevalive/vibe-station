@@ -1,3 +1,4 @@
+import { create } from "zustand";
 import type { ApiInstance } from "@/api";
 import type { Session } from "@/api/types";
 import type { BaseRef } from "@/lib/baseLayout";
@@ -8,9 +9,14 @@ import { useServerStore } from "@/hooks/useServerStore";
 
 const anotherFolderDrafts = new Set<string>();
 
+/** Every draft opened with "New agent in folder…". Reactive, because the daemon's push can mount the
+ *  composer before the create call returns and the draft gets marked. */
+export const useFolderPickDrafts = create<{ ids: ReadonlySet<string> }>(() => ({ ids: new Set() }));
+
 /** Mark a draft so `WhereField` opens in "Another folder…" typing mode on mount. */
 export function markDraftAnotherFolder(sessionId: string): void {
   anotherFolderDrafts.add(sessionId);
+  useFolderPickDrafts.setState((s) => ({ ids: new Set(s.ids).add(sessionId) }));
 }
 
 /** Consume the one-shot "Another folder…" flag for a draft. */

@@ -36,7 +36,7 @@ import { useShortPane } from "./useShortPane";
 import { useServerStore } from "@/hooks/useServerStore";
 import { useSpacesStore } from "@/store/spacesStore";
 import { useWorkspaceStore } from "@/hooks/useStore";
-import { consumeDraftAnotherFolder } from "@/lib/projectDraft";
+import { consumeDraftAnotherFolder, useFolderPickDrafts } from "@/lib/projectDraft";
 import { useGlobalDraftStore, type GlobalDraftState } from "@/store/globalDraftStore";
 import { sendJsonFirstTurn } from "@/api/firstTurn";
 import { armPromotion, disarmPromotion, navigateWithPromotion } from "./promotionTransition";
@@ -264,7 +264,11 @@ function DraftComposerInner({
   const [useWorktree, setUseWorktree] = useState(initialConfig?.useWorktree ?? true);
   // Folder the agent starts in, and the space it joins on start. Carried through every rebuilt config.
   const [dir, setDir] = useState(initialConfig?.dir ?? "");
-  const [anotherFolder] = useState(() => consumeDraftAnotherFolder(draftSessionId));
+  // A plain "new agent" tab has no Folder row; one opened on a folder does. The preset folder is read
+  // once, so the row cannot vanish while it is being edited.
+  const [presetFolder] = useState(() => !!initialConfig?.dir);
+  const pickedFolder = useFolderPickDrafts((s) => !!draftSessionId && s.ids.has(draftSessionId));
+  const [anotherFolder, setAnotherFolder] = useState(false);
   const [originSpaceId] = useState(() => initialConfig?.spaceId ?? "");
   const [spaceId, setSpaceId] = useState(initialConfig?.spaceId ?? "");
   const originSpaceName = useSpacesStore((s) => s.spaces.find((x) => x.id === originSpaceId)?.name);
@@ -321,7 +325,13 @@ function DraftComposerInner({
     const payload = { ...result, ...(spaceId ? { spaceId } : {}) };
     navigateWithPromotion(result.sessionId, () => onStarted(payload));
   };
-  const [fieldsExpanded, setFieldsExpanded] = useState(anotherFolder);
+  const [fieldsExpanded, setFieldsExpanded] = useState(false);
+  // One-shot: only the first mount after "New agent in folder…" opens typing.
+  useEffect(() => {
+    if (!pickedFolder || !consumeDraftAnotherFolder(draftSessionId)) return;
+    setAnotherFolder(true);
+    setFieldsExpanded(true);
+  }, [pickedFolder, draftSessionId]);
 
   // ── Worktree-tab join header data (entryPoint "tab"). ─────────────────────
   // The "+" on a worktree's agent tabs creates a draft with the project and
@@ -1314,7 +1324,11 @@ function DraftComposerInner({
   // With a new worktree the folder is a path inside it, not inside the project root.
   const newWorktree = entryPoint !== "tab" && (entryPoint === "worktree" || useWorktree) && worktreeChoice === "new";
   // A project being created has no folders to list yet.
-  const showFolder = whereBase !== null && comboMode !== "create" && comboMode !== "add-path";
+  const showFolder =
+    whereBase !== null &&
+    (entryPoint !== "tab" || presetFolder || pickedFolder) &&
+    comboMode !== "create" &&
+    comboMode !== "add-path";
 
   return (
     <div
@@ -1595,7 +1609,7 @@ function DraftComposerInner({
               ) : null}
               {showFolder && whereBase ? (
                 <WhereField
-                  key={`${whereBase.kind}:${whereBase.id}`}
+                  key={`${whereBase.kind}:${whereBase.id}:${anotherFolder}`}
                   api={api}
                   baseKind={whereBase.kind}
                   baseId={whereBase.id}
