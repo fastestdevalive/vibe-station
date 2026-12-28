@@ -30,6 +30,8 @@ export interface NewAgentDraftRequest {
   anotherFolder?: boolean;
   spaceId?: string;
   useWorktree?: boolean;
+  /** Project bases only: preselect this existing worktree. */
+  existingWorktreeId?: string;
 }
 
 /**
@@ -66,27 +68,43 @@ export async function createProjectDirectDraft(api: ApiInstance, projectId: stri
   return s;
 }
 
+export interface ProjectDraftDefaults {
+  /** Preselects "Use worktree". Always off for a project that isn't a git repo. */
+  useWorktree: boolean;
+  /** Preselects "Existing" and this worktree. */
+  existingWorktreeId?: string;
+  spaceId?: string;
+}
+
 /**
- * Create a "new agent in a new worktree" DRAFT for a project — the shared
- * path for the sidebar's project "+" → "Agent in worktree" item and
- * ProjectHomeTab's "New agent in worktree" button. No worktree exists yet:
- * the draft hangs off the project (`target: "direct"`), and the daemon
- * creates the worktree only when the draft is started
- * (`worktreeChoice: "new"`), so an abandoned draft leaves no orphan worktree.
- *
- * Like `createProjectDirectDraft`, registers the full HTTP response with the
- * store before returning, and does NOT navigate — callers route to
- * `/draft/:id` themselves.
+ * A DRAFT on the full new-agent screen for a project. Every project-level start opens this one screen;
+ * only the preselection differs. Nothing is created until Start, so an abandoned draft leaves no
+ * worktree behind. Registers the draft with the store and does NOT navigate.
  */
-export async function createProjectWorktreeDraft(api: ApiInstance, projectId: string): Promise<Session> {
+export async function createProjectDraft(api: ApiInstance, projectId: string, defaults: ProjectDraftDefaults): Promise<Session> {
+  const { existingWorktreeId, spaceId } = defaults;
+  const isGit = useServerStore.getState().projects.find((p) => p.id === projectId)?.isGit !== false;
+  const useWorktree = isGit && defaults.useWorktree;
   const s = await api.createDraftSession({
     target: "direct",
     projectId,
     type: "agent",
-    draftConfig: { entryPoint: "worktree", worktreeChoice: "new", channel: "json" },
+    draftConfig: {
+      entryPoint: "direct",
+      channel: "json",
+      useWorktree,
+      ...(useWorktree ? { worktreeChoice: existingWorktreeId ? "existing" : "new" } : {}),
+      ...(useWorktree && existingWorktreeId ? { existingWorktreeId } : {}),
+      ...(spaceId ? { spaceId } : {}),
+    },
   });
   useServerStore.getState().applySessionCreated(s);
   return s;
+}
+
+/** The full screen with a new worktree preselected ("Agent in worktree"). */
+export function createProjectWorktreeDraft(api: ApiInstance, projectId: string): Promise<Session> {
+  return createProjectDraft(api, projectId, { useWorktree: true });
 }
 
 /** A "new tab" in a project, worktree or folder: a draft agent in that place, shown as a composer. */
@@ -124,8 +142,14 @@ export async function openNewAgentDraft(api: ApiInstance, request: NewAgentDraft
       openSession(s.id);
       return s;
     }
-    if (base.kind === "project" && request.useWorktree) {
-      const s = await createProjectWorktreeDraft(api, base.id);
+    // A project (not one of its folders) gets the full screen; "in folder…" starts with the worktree off.
+    if (base.kind === "project" && !base.dir) {
+      const s = await createProjectDraft(api, base.id, {
+        useWorktree: request.useWorktree ?? !request.anotherFolder,
+        ...(request.existingWorktreeId ? { existingWorktreeId: request.existingWorktreeId } : {}),
+        ...(spaceId ? { spaceId } : {}),
+      });
+      if (request.anotherFolder) markDraftAnotherFolder(s.id);
       openSession(s.id);
       return s;
     }

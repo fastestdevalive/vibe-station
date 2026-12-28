@@ -14,7 +14,7 @@ import { useGlobalDraftStore } from "@/store/globalDraftStore";
 import { showDashboard } from "@/store/baseLayoutStore";
 import { useWorkspaceStore, type WorkspaceDoc } from "@/hooks/useStore";
 import { useServerStore } from "@/hooks/useServerStore";
-import { createProjectDirectDraft, createProjectWorktreeDraft, openNewAgentDraft } from "@/lib/projectDraft";
+import { createProjectDraft, createProjectWorktreeDraft, openNewAgentDraft } from "@/lib/projectDraft";
 import { useLayout } from "@/hooks/useLayout";
 import { useSubscription } from "@/hooks/useSubscription";
 import { Logo } from "@/components/shared/Logo";
@@ -832,13 +832,8 @@ export function LeftSidebar({
     setDraftError(null);
     void (async () => {
       try {
-        const s = await createProjectDirectDraft(api, project.id);
-        setClosedDirectAgents((prev) => {
-          const next = new Set(prev);
-          next.delete(project.id);
-          return next;
-        });
-        navigate(`/project/${project.id}/${s.id}`);
+        const s = await createProjectDraft(api, project.id, { useWorktree: false });
+        gotoDraft(s.id);
       } catch (err) {
         setDraftError(err instanceof Error ? err.message : "Couldn't start a new draft. Please try again.");
       }
@@ -1068,7 +1063,15 @@ export function LeftSidebar({
     const here = focusProject
       ? { kind: "project" as const, id: focusProject.id, dir: "" }
       : parseBasePath(location.pathname, location.search);
-    if (here && (here.kind === "project" || here.kind === "worktree")) void openNewAgentDraft(api, { base: here });
+    // The sidebar button always opens the full screen; a focused worktree is preselected on it.
+    const worktree = here?.kind === "worktree" && !here.dir ? useServerStore.getState().worktrees.find((w) => w.id === here.id) : undefined;
+    if (worktree) {
+      void openNewAgentDraft(api, {
+        base: { kind: "project", id: worktree.projectId, dir: "" },
+        useWorktree: true,
+        existingWorktreeId: worktree.id,
+      });
+    } else if (here && (here.kind === "project" || here.kind === "worktree")) void openNewAgentDraft(api, { base: here });
     else handleGlobalNewAgent();
   }
 

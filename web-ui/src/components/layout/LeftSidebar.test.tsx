@@ -2990,7 +2990,7 @@ describe("LeftSidebar - global Workspaces section", () => {
       expect(screen.getByTestId("location-probe").textContent).toBe("/project/proj-a");
     });
 
-    it("on desktop, sidebar '+' → 'Agent in project folder' opens a direct draft tab, not a dialog", async () => {
+    it("on desktop, sidebar '+' → 'Agent in project folder' opens the full screen with the worktree off, not a dialog", async () => {
       const user = userEvent.setup();
       const localApi = createMockApi();
       const draftSpy = vi.spyOn(localApi, "createDraftSession");
@@ -3011,7 +3011,7 @@ describe("LeftSidebar - global Workspaces section", () => {
           target: "direct",
           projectId: "proj-a",
           type: "agent",
-          draftConfig: { entryPoint: "tab", channel: "json" },
+          draftConfig: { entryPoint: "direct", channel: "json", useWorktree: false },
         }),
       );
       expect(useWorkspaceStore.getState().appDialog).toBeNull();

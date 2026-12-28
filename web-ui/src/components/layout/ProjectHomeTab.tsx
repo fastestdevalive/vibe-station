@@ -13,7 +13,7 @@ import { WorktreeDashboardBody } from "@/components/dashboard/WorktreeDashboardB
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { useServerStore } from "@/hooks/useServerStore";
 import { useWorkspaceStore } from "@/hooks/useStore";
-import { createProjectDirectDraft, createProjectWorktreeDraft } from "@/lib/projectDraft";
+import { createProjectDraft, createProjectWorktreeDraft } from "@/lib/projectDraft";
 import { buildWorktreeCards, directAgentsOf } from "@/lib/worktreeCards";
 
 export interface ProjectHomeTabProps {
@@ -136,17 +136,13 @@ export function ProjectHomeTab({
     }
   };
 
-  // Opens a DRAFT direct-agent tab — same path as the tab-strip "+" button
-  // (`createProjectDirectDraft`) — instead of creating a live agent
-  // immediately, for consistency between the two "new direct agent" entry
-  // points. `DraftComposer` (rendered by `Workspace.tsx`'s drafting branch once
-  // the tab is active) resolves its own default mode.
+  // The same full screen as "Agent in worktree", with the worktree switched off.
   const handleNewDirectAgent = async () => {
     setActionError(null);
     try {
       setCreating("direct");
-      const s = await createProjectDirectDraft(api, project.id);
-      useWorkspaceStore.getState().setActiveSession(s.id);
+      const s = await createProjectDraft(api, project.id, { useWorktree: false });
+      navigate(`/draft/${s.id}`);
     } catch {
       setActionError("Could not create the agent. Please try again.");
     } finally {

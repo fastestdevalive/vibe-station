@@ -271,6 +271,10 @@ export function BaseWorkspace({ api, base, peek, onAgentCreated }: BaseWorkspace
         openVibeDraft(groupId);
         return;
       }
+      if (base.kind === "project" && !base.dir) {
+        void openNewAgentDraft(api, { base });
+        return;
+      }
       if (base.kind === "project" || base.kind === "worktree") {
         if (creatingDraft.current) return;
         creatingDraft.current = true;

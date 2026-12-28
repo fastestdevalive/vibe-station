@@ -609,7 +609,7 @@ describe("Workspace project workspace (Phase 4)", () => {
     );
   });
 
-  it("4.T13 — the project Dashboard's 'New agent' creates a draft tab in this project", async () => {
+  it("4.T13 — the project Dashboard's 'New agent' opens the full new-agent screen for this project", async () => {
     const user = userEvent.setup();
     const draftSpy = vi.spyOn(api, "createDraftSession");
     renderProjectWorkspace(["/project/proj-a"], { current: null });
@@ -619,7 +619,7 @@ describe("Workspace project workspace (Phase 4)", () => {
         target: "direct",
         projectId: "proj-a",
         type: "agent",
-        draftConfig: { entryPoint: "tab", channel: "json" },
+        draftConfig: { entryPoint: "direct", channel: "json", useWorktree: true, worktreeChoice: "new" },
       }),
     );
     const created = await draftSpy.mock.results[0]!.value;

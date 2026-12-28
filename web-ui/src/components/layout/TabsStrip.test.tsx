@@ -1789,7 +1789,7 @@ describe("TabsStrip", () => {
     useModesStore.getState()._reset();
   });
 
-  it("4.T5 (revised, item 3) — the project-scope '+' button opens a DRAFT direct-agent tab, never creates a live session", async () => {
+  it("4.T5 (revised, item 3) — the project-scope '+' button opens a DRAFT on the full screen, never creates a live session", async () => {
     useModesStore.getState()._reset();
     const localApi = createMockApi();
     useServerStore.setState({ sessions: [] });
@@ -1817,25 +1817,14 @@ describe("TabsStrip", () => {
       target: string;
       projectId: string;
       type: string;
-      draftConfig: { entryPoint: string };
+      draftConfig: { entryPoint: string; useWorktree?: boolean };
     };
     expect(arg).toMatchObject({
       target: "direct",
       projectId: "proj-a",
       type: "agent",
-      draftConfig: { entryPoint: "tab" },
+      draftConfig: { entryPoint: "direct", useWorktree: true },
     });
-
-    // The new draft is activated immediately, and
-    // renders with the Draft chip (TabsStrip.tsx:758-759,901 — existing
-    // drafting-session chip, unchanged by this fix).
-    const newId = useWorkspaceStore.getState().activeSessionId;
-    expect(newId).toBeTruthy();
-    expect(useWorkspaceStore.getState().activeSessionId).toBe(newId);
-    await waitFor(() => {
-      expect(screen.getByText("Draft")).toBeInTheDocument();
-    });
-    useModesStore.getState()._reset();
   });
 
   it("project strip: a tab-entry draft renders with a Draft chip; a non-tab draft does not render", async () => {

@@ -198,27 +198,25 @@ const NEW_DIRECT = "New direct agent";describe("ProjectHomeTab — Phase 2 (git 
     spy.mockRestore();
   });
 
-  it("2.T5 (revised, item 3 DECIDED) — New direct agent opens a DRAFT tab, never creates a live session", async () => {
+  it("2.T5 (revised, item 3 DECIDED) — New direct agent opens a DRAFT on the full screen, never creates a live session", async () => {
     const { api } = renderTab();
-    const draft = makeSession({ id: "sess-new", state: "drafting", draftConfig: { entryPoint: "tab", channel: "json" } });
+    const draft = makeSession({ id: "sess-new", state: "drafting", draftConfig: { entryPoint: "direct", channel: "json", useWorktree: false } });
     const draftSpy = vi.spyOn(api, "createDraftSession").mockResolvedValue(draft);
     const directSpy = vi.spyOn(api, "createDirectSession");
-    const setActiveSpy = vi.spyOn(useWorkspaceStore.getState(), "setActiveSession");
 
     await userEvent.click(screen.getByRole("button", { name: NEW_DIRECT }));
 
-    await waitFor(() => expect(setActiveSpy).toHaveBeenCalledWith("sess-new"));
+    await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith("/draft/sess-new"));
     expect(draftSpy).toHaveBeenCalledWith({
       target: "direct",
       projectId: "p1",
       type: "agent",
-      draftConfig: { entryPoint: "tab", channel: "json" },
+      draftConfig: { entryPoint: "direct", channel: "json", useWorktree: false },
     });
     expect(directSpy).not.toHaveBeenCalled();
 
     draftSpy.mockRestore();
     directSpy.mockRestore();
-    setActiveSpy.mockRestore();
   });
 
   it("2.T6 (revised) — both quick actions are enabled without a mode check (DraftComposer resolves its own mode)", () => {
@@ -240,7 +238,7 @@ const NEW_DIRECT = "New direct agent";describe("ProjectHomeTab — Phase 2 (git 
     const draft = makeSession({
       id: "draft-wt",
       state: "drafting",
-      draftConfig: { entryPoint: "worktree", worktreeChoice: "new", channel: "json" },
+      draftConfig: { entryPoint: "direct", channel: "json", useWorktree: true, worktreeChoice: "new" },
     });
     const draftSpy = vi.spyOn(api, "createDraftSession").mockResolvedValue(draft);
     const createWtSpy = vi.spyOn(api, "createWorktree");
@@ -253,7 +251,7 @@ const NEW_DIRECT = "New direct agent";describe("ProjectHomeTab — Phase 2 (git 
       target: "direct",
       projectId: "p1",
       type: "agent",
-      draftConfig: { entryPoint: "worktree", worktreeChoice: "new", channel: "json" },
+      draftConfig: { entryPoint: "direct", channel: "json", useWorktree: true, worktreeChoice: "new" },
     });
     // No worktree is created until the draft is started.
     expect(createWtSpy).not.toHaveBeenCalled();
