@@ -12,11 +12,12 @@ import { useServerStore } from "@/hooks/useServerStore";
 import { useWorkspaceStore } from "@/hooks/useStore";
 import { useGlobalDraftStore } from "@/store/globalDraftStore";
 
+import { markDraftAnotherFolder, useFolderPickDrafts } from "@/lib/projectDraft";
+
 // DraftComposer renders the Lexical-backed SkillEditor and the directory
 // auto-complete ProjectCombobox, neither of which is needed to exercise the
 // new-directory creation + navigation logic under test. Stub both to simple,
 // controllable controls.
-import { markDraftAnotherFolder, useFolderPickDrafts } from "@/lib/projectDraft";
 vi.mock("../chat/SkillEditor", () => ({
   useSoftKeyboardVisible: () => false,
   SkillEditor: ({
@@ -2054,15 +2055,6 @@ describe("Phase 7 — the draft's own wallpaper follows its Start", () => {
         }),
       }),
     );
-  });
-
-  it("a plain new-agent tab has no Folder row; one opened on a folder does", () => {
-    const plain = renderTier1(draftSession({ draftConfig: { entryPoint: "tab" } }));
-    expect(screen.queryByText("Folder")).not.toBeInTheDocument();
-    plain.unmount();
-
-    renderTier1(draftSession({ draftConfig: { entryPoint: "tab", dir: "scenes/intro" } }));
-    expect(screen.getByText("Folder")).toBeInTheDocument();
   });
 
   it("a plain new-agent tab has no Folder row; a folder preset or a late folder pick adds it", () => {

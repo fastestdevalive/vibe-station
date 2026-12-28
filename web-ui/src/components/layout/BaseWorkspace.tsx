@@ -75,7 +75,7 @@ import {
 import { registerCommand } from "@/lib/commands";
 import { canSplit, fitTree, storedSizes } from "@/lib/fitTree";
 import { registerContentOpener } from "@/lib/openContent";
-import { createTabDraft, openNewAgentDraft } from "@/lib/projectDraft";
+import { createTabDraft, openNewAgentDraft, opensFullScreen } from "@/lib/projectDraft";
 import { sessionDir } from "@/lib/sessionDir";
 import { sessionLabel, worktreeLabel } from "@/lib/sessionLabel";
 import { canRemoveMember, ruleCovers } from "@/lib/spaceMembership";
@@ -271,8 +271,13 @@ export function BaseWorkspace({ api, base, peek, onAgentCreated }: BaseWorkspace
         openVibeDraft(groupId);
         return;
       }
-      if (base.kind === "project" && !base.dir) {
-        void openNewAgentDraft(api, { base });
+      // A project's root leaves the split for the full screen.
+      if (opensFullScreen(base)) {
+        if (creatingDraft.current) return;
+        creatingDraft.current = true;
+        void openNewAgentDraft(api, { base }).finally(() => {
+          creatingDraft.current = false;
+        });
         return;
       }
       if (base.kind === "project" || base.kind === "worktree") {

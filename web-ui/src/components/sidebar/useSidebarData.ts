@@ -1,3 +1,4 @@
+import { isDirectDraft } from "@/lib/projectDraft";
 import { baseOfSession, pathForBase } from "@/lib/baseRoutes";
 import { useMemo } from "react";
 import type { Project, Session, Worktree } from "@/api/types";
@@ -230,7 +231,7 @@ export function useSidebarData() {
   }, [visibleProjects, sessions, sortOrders]);
 
   /** Draft sessions (state === "drafting") under a given project, partitioned
-   *  into direct drafts (entryPoint === "direct" OR a worktree-less "tab"
+   *  into direct drafts (entryPoint === "direct" without a worktree, OR a worktree-less "tab"
    *  draft — item 4's project-workspace draft tabs — merged into the direct
    *  session list) and worktree drafts (any other entry point, merged into
    *  the worktree list). A worktree-scope "tab" draft (has a `worktreeId`)
@@ -248,7 +249,7 @@ export function useSidebarData() {
         (m[s.projectId] ??= { direct: [], worktree: [] }).direct.push(s);
         continue;
       }
-      const bucket = entryPoint === "direct" ? "direct" : "worktree";
+      const bucket = isDirectDraft(s) ? "direct" : "worktree";
       (m[s.projectId] ??= { direct: [], worktree: [] })[bucket].push(s);
     }
     return m;

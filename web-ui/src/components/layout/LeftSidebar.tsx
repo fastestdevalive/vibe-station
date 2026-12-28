@@ -14,7 +14,7 @@ import { useGlobalDraftStore } from "@/store/globalDraftStore";
 import { showDashboard } from "@/store/baseLayoutStore";
 import { useWorkspaceStore, type WorkspaceDoc } from "@/hooks/useStore";
 import { useServerStore } from "@/hooks/useServerStore";
-import { createProjectDraft, createProjectWorktreeDraft, openNewAgentDraft } from "@/lib/projectDraft";
+import { createProjectDraft, createProjectWorktreeDraft, draftBase, draftHomePath, isDirectDraft, openNewAgentDraft } from "@/lib/projectDraft";
 import { useLayout } from "@/hooks/useLayout";
 import { useSubscription } from "@/hooks/useSubscription";
 import { Logo } from "@/components/shared/Logo";
@@ -539,20 +539,23 @@ export function LeftSidebar({
     }
   }
 
+  const draftOnScreenId = location.pathname.match(/^\/draft\/([^/]+)$/)?.[1];
+  const draftProjectId = useServerStore((s) => {
+    const draft = s.sessions.find((x) => x.id === draftOnScreenId);
+    return draft && isDirectDraft(draft) ? draft.projectId : undefined;
+  });
+
+  // Open the direct-agents group holding the agent or draft on screen.
   useEffect(() => {
-    const match = location.pathname.match(/^\/project\/([^/]+)\/([^/]+)$/);
-    if (match) {
-      const pid = match[1];
-      if (pid) {
-        setClosedDirectAgents((prev) => {
-          if (!prev.has(pid)) return prev;
-          const next = new Set(prev);
-          next.delete(pid);
-          return next;
-        });
-      }
-    }
-  }, [location.pathname]);
+    const pid = location.pathname.match(/^\/project\/([^/]+)\/[^/]+$/)?.[1] ?? draftProjectId;
+    if (!pid) return;
+    setClosedDirectAgents((prev) => {
+      if (!prev.has(pid)) return prev;
+      const next = new Set(prev);
+      next.delete(pid);
+      return next;
+    });
+  }, [location.pathname, draftProjectId]);
 
   // A row only expands once it is already selected. Selecting one also selects an agent or project, and the
   // reveal effects below would expand it anyway, so the tapped row is held while the app lands on it (redirects,
@@ -825,7 +828,7 @@ export function LeftSidebar({
     })();
   }
 
-  /** Project "+" → "Agent in project folder" → same draft-tab path as the project workspace's "+" button. */
+  /** Project "+" → "Agent in project folder": the full screen with the worktree off. */
   function handleNewDirectAgent(project: Project) {
     setPlusMenu(null);
     if (isMobile) setMobileSidebarOpen(false);
@@ -855,7 +858,7 @@ export function LeftSidebar({
         navigate(neighbourPath(s.projectId, next), { replace: true });
       }
     } else if (location.pathname === `/draft/${s.id}`) {
-      navigate("/", { replace: true });
+      navigate(draftHomePath(s), { replace: true });
     }
     void (async () => {
       try {
@@ -1060,12 +1063,14 @@ export function LeftSidebar({
       void openNewAgentDraft(api, { base: { kind: "project", id: "", dir: "" }, spaceId: focusedSpace.id });
       return;
     }
-    const here = focusProject
-      ? { kind: "project" as const, id: focusProject.id, dir: "" }
-      : parseBasePath(location.pathname, location.search);
-    // The sidebar button always opens the full screen; a focused worktree is preselected on it.
-    const worktree = here?.kind === "worktree" && !here.dir ? useServerStore.getState().worktrees.find((w) => w.id === here.id) : undefined;
-    if (worktree) {
+    // A draft on screen stands for the place it was started from, so a second press stays there.
+    const draft = draftOnScreenId ? useServerStore.getState().sessions.find((s) => s.id === draftOnScreenId) : undefined;
+    const onScreen = (draft && draftBase(draft)) || parseBasePath(location.pathname, location.search);
+    // The full screen, with a worktree on screen preselected. A folder opens a draft tab there instead.
+    const worktree =
+      onScreen?.kind === "worktree" && !onScreen.dir ? useServerStore.getState().worktrees.find((w) => w.id === onScreen.id) : undefined;
+    const here = focusProject ? { kind: "project" as const, id: focusProject.id, dir: "" } : onScreen;
+    if (worktree && (!focusProject || worktree.projectId === focusProject.id)) {
       void openNewAgentDraft(api, {
         base: { kind: "project", id: worktree.projectId, dir: "" },
         useWorktree: true,

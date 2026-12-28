@@ -57,7 +57,7 @@ import { useSpaceIntegration } from "@/components/spaces/useSpaceIntegration";
 import { VibePage } from "@/components/vibes/VibePage";
 import { VibesPage } from "@/components/vibes/VibesPage";
 import { useBaseLayoutSync } from "@/hooks/useBaseLayoutSync";
-import { openNewAgentDraft } from "@/lib/projectDraft";
+import { openNewAgentDraft, createProjectWorktreeDraft, draftHomePath } from "@/lib/projectDraft";
 import { showToast } from "@/lib/toast";
 import { baseKey, isSessionTab } from "@/lib/baseLayout";
 import { toolsContextFor } from "@/lib/toolsContext";
@@ -237,17 +237,8 @@ export function Workspace() {
   // the old modal dialogs are gone.
   const openNewWorktreeShortcut = useCallback(() => {
     if (!activeWorktreeProject) return;
-    void api
-      .createDraftSession({
-        target: "direct",
-        projectId: activeWorktreeProject.id,
-        type: "agent",
-        draftConfig: { entryPoint: "worktree", worktreeChoice: "new" },
-      })
-      .then((s) => {
-        useServerStore.getState().applySessionCreated(s);
-        navigate(`/draft/${s.id}`);
-      })
+    void createProjectWorktreeDraft(api, activeWorktreeProject.id)
+      .then((s) => navigate(`/draft/${s.id}`))
       .catch(() => {
         /* surface later */
       });
@@ -1188,6 +1179,8 @@ export function Workspace() {
                   openSession(subagentParentId);
                   return;
                 }
+                // Read before terminating: the record is what says where it came from.
+                const home = draftHomePath(useServerStore.getState().sessions.find((s) => s.id === draftSessionId));
                 if (draftSessionId) {
                   try {
                     await api.terminateSession(draftSessionId);
@@ -1195,7 +1188,7 @@ export function Workspace() {
                     /* ignore */
                   }
                 }
-                navigate("/", { replace: true });
+                navigate(home, { replace: true });
               }}
             />
           ) : isWorkspaceView ? (

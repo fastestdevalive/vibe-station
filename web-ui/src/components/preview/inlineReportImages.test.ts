@@ -9,6 +9,12 @@ describe("report images in the static preview", () => {
     }
   });
 
+  it("asks the file route for a path that cannot climb out once it is in a URL", async () => {
+    const load = vi.fn(async () => new Blob(["x"]));
+    await inlineReportImages('<img src="%252e%252e/a%23b.png">', "reports", load);
+    expect(load).toHaveBeenCalledWith("reports/%252e%252e/a%23b.png");
+  });
+
   it("embeds what it can read and leaves a missing file alone", async () => {
     const load = vi.fn(async (path: string) => {
       if (path.endsWith("gone.png")) throw new Error("404");

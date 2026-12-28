@@ -117,11 +117,7 @@ export function ProjectHomeTab({
     }
   };
 
-  // Opens a DRAFT that creates its worktree only on Start — the same path as
-  // the sidebar's project "+" → "Agent in worktree" (`createProjectWorktreeDraft`),
-  // so an abandoned draft never leaves an orphan worktree behind.
-  // `DraftComposer` resolves its own default mode, so no `resolveDefaultModeId`
-  // gate here (same reasoning as `handleNewDirectAgent` below).
+  // The full screen with a new worktree preselected; the worktree is created only on Start.
   const handleNewWorktreeAgent = async () => {
     setActionError(null);
     if (!isGit) return;

@@ -38,7 +38,7 @@ import { NewTerminalDialog } from "@/components/dialogs/NewTerminalDialog";
 import { ConfirmDialog } from "@/components/dialogs/ConfirmDialog";
 import { StatusDot } from "@/components/layout/StatusDot";
 import { PaneTools } from "@/components/layout/PaneTools";
-import { createTabDraft, openNewAgentDraft } from "@/lib/projectDraft";
+import { createTabDraft, openNewAgentDraft, opensFullScreen } from "@/lib/projectDraft";
 import { parseBasePath } from "@/lib/baseRoutes";
 import { ActionsHost } from "@/components/layout/TopActionsSlot";
 
@@ -931,8 +931,9 @@ export function TabsStrip({ api, worktreeId, kind, scope = "worktree" }: TabsStr
               // A DRAFT tab (not a live agent) in the folder on screen (`?dir=`), else the root.
               const onScreen = parseBasePath(location.pathname, location.search);
               const dir = onScreen?.id === worktreeId ? onScreen.dir : "";
-              if (isProject && !dir) {
-                void openNewAgentDraft(api, { base: { kind: "project", id: worktreeId, dir } });
+              const root = { kind: "project" as const, id: worktreeId, dir };
+              if (isProject && opensFullScreen(root)) {
+                void openNewAgentDraft(api, { base: root });
                 return;
               }
               void createTabDraft(api, { kind: isProject ? "project" : "worktree", id: worktreeId, dir })

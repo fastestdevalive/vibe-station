@@ -45,7 +45,8 @@ function toDataUrl(blob: Blob): Promise<string> {
   });
 }
 
-/** `html` with its local images embedded; unchanged when it has none that can be read. */
+/** `html` with its local images embedded; unchanged when it has none that can be read.
+ *  `load` gets each path URL-encoded, ready for the file route. */
 export async function inlineReportImages(
   html: string,
   reportDir: string,
@@ -61,7 +62,8 @@ export async function inlineReportImages(
   let changed = false;
   for (const [path, elements] of images) {
     try {
-      const blob = await load(path);
+      // Encoded per segment: a name holding "%", "#" or "?" must not be re-read as URL syntax (nor "%2e%2e" as "..").
+      const blob = await load(path.split("/").map(encodeURIComponent).join("/"));
       if (used + blob.size > INLINE_IMAGES_MAX_BYTES) continue;
       used += blob.size;
       const type = MIME[path.split(".").pop()!.toLowerCase()]!;
