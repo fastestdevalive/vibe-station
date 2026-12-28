@@ -1318,9 +1318,8 @@ function DraftComposerInner({
     : projectId
       ? { kind: "project" as const, id: projectId }
       : null;
-  const whereRootLabel = joinedWorktreeId
-    ? `${worktrees.find((w) => w.id === joinedWorktreeId)?.branch ?? "Worktree"} root`
-    : "Project root";
+  // The worktree is already named above; repeating its branch here reads like a subfolder.
+  const whereRootLabel = joinedWorktreeId ? "Worktree root" : "Project root";
   // With a new worktree the folder is a path inside it, not inside the project root.
   const newWorktree = entryPoint !== "tab" && (entryPoint === "worktree" || useWorktree) && worktreeChoice === "new";
   // A project being created has no folders to list yet.
