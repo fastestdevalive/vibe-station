@@ -5,6 +5,7 @@
 - **Fork:** a new session with the chat from before a message, or through a reply. Same working directory; no file changes.
 - **Revert:** put this agent's file changes back, fork the agent's chat before the message, hide the rows from it on.
 - **Undo:** bring back rows, memory and files. Offered until the next user send.
+- Fork asks for confirmation first, from a message and from a reply.
 - Only the user can do these: a request from an agent session is refused. Rich Chat only.
 
 ## Owners
@@ -83,7 +84,7 @@ All in `web-ui/src/components/chat/revert/` unless a path is given.
 | Part | Code |
 | --- | --- |
 | Row icons, and why one is dimmed | `TurnActions.tsx`, `turnActionsModel.ts` |
-| Fork: create, fill its composer, open it | `useForkFlow.ts` |
+| Fork: confirm, create, fill its composer, open it | `useForkFlow.ts`, `ForkConfirm.tsx` |
 | Revert and Undo dialog | `useRevertFlow.ts`, `RevertDialog.tsx`, `RevertFileList.tsx` |
 | Ticks, row words, "composer unchanged" | `revertModel.ts` |
 | Divider with "Undo revert" | `RevertCard.tsx` |
