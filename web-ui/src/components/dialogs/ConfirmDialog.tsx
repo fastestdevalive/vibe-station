@@ -15,6 +15,8 @@ interface ConfirmDialogProps {
    * Defaults `false` — fully backward-compatible with existing callers.
    */
   confirmDisabled?: boolean;
+  /** False: the confirm deletes or stops nothing, so it is a neutral primary button, not red. */
+  destructive?: boolean;
 }
 
 export function ConfirmDialog({
@@ -25,6 +27,7 @@ export function ConfirmDialog({
   onConfirm,
   onCancel,
   confirmDisabled = false,
+  destructive = true,
 }: ConfirmDialogProps) {
   return (
     <Dialog
@@ -33,14 +36,16 @@ export function ConfirmDialog({
       onClose={onCancel}
       footer={
         <>
-          <button type="button" onClick={onCancel}>
+          <button type="button" className={destructive ? undefined : "btn btn--secondary"} onClick={onCancel}>
             Cancel
           </button>
           <button
             type="button"
             onClick={onConfirm}
             disabled={confirmDisabled}
-            style={{ borderColor: "var(--destructive)", color: "var(--destructive)" }}
+            {...(destructive
+              ? { style: { borderColor: "var(--destructive)", color: "var(--destructive)" } }
+              : { className: "btn btn--primary" })}
           >
             {confirmLabel}
           </button>

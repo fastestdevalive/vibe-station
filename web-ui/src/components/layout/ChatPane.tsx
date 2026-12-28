@@ -9,6 +9,7 @@ import { useServerStore } from "@/hooks/useServerStore";
 import { apiErrorText } from "@/lib/apiErrorText";
 import { useIsTouch } from "@/hooks/useIsTouch";
 import { MessageList } from "@/components/chat/MessageList";
+import { ForkConfirm } from "@/components/chat/revert/ForkConfirm";
 import { useForkFlow } from "@/components/chat/revert/useForkFlow";
 import { useRevertFlow } from "@/components/chat/revert/useRevertFlow";
 import { RevertDialog } from "@/components/chat/revert/RevertDialog";
@@ -270,7 +271,8 @@ export function ChatPane({ api, session, visible, focusOnMount = true, crumb }: 
   }, [meta]);
 
   // Fork and Revert on message rows. An archived chat takes neither.
-  const onFork = useForkFlow(api, sessionId);
+  const forkFlow = useForkFlow(api, sessionId);
+  const askFork = forkFlow.ask;
   const revertFlow = useRevertFlow(api, sessionId);
   const { openRevert, openUndo } = revertFlow;
   const busy = turnActive || (meta?.queueDepth ?? 0) > 0;
@@ -283,13 +285,13 @@ export function ChatPane({ api, session, visible, focusOnMount = true, crumb }: 
         ? undefined
         : {
             busy,
-            onFork: (turnId: string, include: "before" | "through") => void onFork(turnId, include),
+            onFork: askFork,
             onRevert: openRevert,
             onUndo: openUndo,
             ...(revertMeta ? { revert: revertMeta } : {}),
             ...(runningTurnId ? { runningTurnId } : {}),
           },
-    [isArchived, busy, revertMeta, runningTurnId, onFork, openRevert, openUndo],
+    [isArchived, busy, revertMeta, runningTurnId, askFork, openRevert, openUndo],
   );
 
   const sessionPermissions = useSessionPermissions(api, sessionId ?? undefined);
@@ -1107,6 +1109,7 @@ export function ChatPane({ api, session, visible, focusOnMount = true, crumb }: 
         ) : null}
       </div>
       <RevertDialog api={api} flow={revertFlow} busy={busy} />
+      <ForkConfirm flow={forkFlow} busy={busy} archived={isArchived} />
       {tasks.openTask && sessionId ? (
         <TaskView
           api={api}

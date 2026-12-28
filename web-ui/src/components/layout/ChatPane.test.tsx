@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { render, screen, within, act, waitFor, fireEvent } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi, beforeEach, afterEach, type Mock } from "vitest";
 import { createMockApi } from "@/api/mock";
 import type { AccountSummary, NormalizedEvent, Session, SessionMeta } from "@/api/types";
@@ -1446,6 +1447,20 @@ describe("ChatPane account surfaces", () => {
     act(() => useServerStore.setState({ accounts: [SYSTEM], accountsLoaded: true }));
     await waitFor(() => expect(screen.getByRole("button", { name: /send message/i })).not.toHaveAttribute("title", "Signed out"));
     expect(screen.queryByTestId("account-banner")).toBeNull();
+  });
+
+  it("asks before forking from a message's Fork icon", async () => {
+    const api = createMockApi();
+    const fork = vi.spyOn(api, "forkSession");
+    api.__test.pushChatEvent("js-fork", ev("u1", { kind: "user", role: "user", text: "try another way", turnId: "t1" }));
+    render(
+      <MemoryRouter>
+        <ChatPane api={api} session={jsonSession("js-fork")} visible />
+      </MemoryRouter>,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Fork from before this message" }));
+    expect(screen.getByRole("dialog", { name: "Fork this chat?" })).toBeTruthy();
+    expect(fork).not.toHaveBeenCalled();
   });
 
   it("disables sending when the session's account was removed", async () => {
