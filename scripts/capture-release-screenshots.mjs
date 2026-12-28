@@ -17,6 +17,8 @@
  *   RELEASE            release tag: selects the shots below and the folder under docs/screenshots/release/ (default v0.0.4-beta)
  *   PLAYWRIGHT_MODULE  module to import Playwright from (default "@playwright/test")
  *   CHROMIUM_PATH      optional explicit chromium / headless-shell executable
+ *   LIVE_CODE          one-time sign-in code, when LIVE_URL's daemon runs with auth on (v1.0.0-beta 04 only; one shot per code)
+ *   DEVICE_IDS         v1.0.0-beta 04: the two live device ids, comma-separated (`vst device ls`)
  *   ONLY               comma-separated output file names to produce (default: all)
  *   KEEP_RAW=1         keep the unframed crops in the temp dir
  *
@@ -24,6 +26,9 @@
  * artifacts list are injected for this browser only (REST + WS interception), so no real accounts are needed. The
  * review-comment shots (v0.0.4-beta 05/06) create real comments in the sandbox through the UI and delete exactly
  * those afterwards: point LIVE_URL at a throwaway sandbox, never at a daemon you use.
+ *
+ * v1.0.0-beta creates real Spaces, Vibes, tab layouts and comments in the sandbox (docs/screenshots/README.md has
+ * its preparation steps). Its 04 shot shows real devices, so it runs against a separate native daemon.
  */
 
 import { mkdir, writeFile, rm } from "node:fs/promises";
@@ -190,6 +195,46 @@ async function latencyChartPng(browser) {
   return png;
 }
 
+/** v1.0.0-beta 04: the chat beside the devices. */
+const CHAT_DEVICES = [
+  { kind: "user", role: "user", text: "Check the revenue page on Android and iOS." },
+  { kind: "text", role: "assistant", text: "Both are open on `localhost:4173`, side by side in the Devices tab.\n\n- The cards fall back to two columns on both phones.\n- The chart keeps its height, and the last bar is highlighted.\n- The navigation links are hidden below 560px." },
+  { kind: "user", role: "user", text: "Good. Is anything cut off on the smaller screen?" },
+  { kind: "text", role: "assistant", text: "No. **Export CSV** and the plan totals fit on both, with room to spare." },
+];
+
+/** v1.0.0-beta 01: the reviewer (a Cursor agent) next to the agent whose diff it reviews. */
+const CHAT_REVIEW = [
+  { kind: "user", role: "user", text: "Review the auth middleware diff for gaps." },
+  { kind: "text", role: "assistant", text: [
+    "The middleware and the role guard look right. Three things to settle before merging:",
+    "",
+    "1. **Expired tokens** get the same 401 as malformed ones, so clients can't tell when to refresh.",
+    "2. **`requireRole()`** has no test for a user without roles.",
+    "3. **`docs/API.md`** doesn't mention the `Authorization` header yet.",
+    "",
+    "The first one changes the API, so I'd fix it in this branch.",
+  ].join("\n") },
+];
+
+/** v1.0.0-beta 06: an agent set to Ask, waiting for an answer. The request is injected; the card is the real one. */
+const CHAT_ASK = [
+  { kind: "user", role: "user", text: "Add the sessions table and run the migration." },
+  { kind: "text", role: "assistant", text: "The migration is written in `src/db/migrations/002_create_sessions.sql`. I'll run it against the local database next." },
+];
+const ASK_PERMISSIONS = {
+  sessionId: SESSION, rev: 9_000_000_000_000, permissionChoice: "ask", effective: { level: "ask", source: "agent" }, cannotAskReason: null, allowedKinds: [],
+  pending: [{
+    id: "demo-req-1", toolCallId: "demo-tool-1", kind: "execute", title: "Run the migration",
+    preview: { type: "command", command: "pnpm db:migrate --env local" }, note: null,
+    choices: ["allow_once", "allow_kind", "deny"], createdAt: new Date().toISOString(),
+  }],
+};
+
+/** Only the System logins, signed in: the sandbox itself has no accounts, so its agents would show a sign-in banner. */
+const SIGNED_IN_ROUTE = ["**/api/accounts", (r) => (r.request().method() === "GET"
+  ? r.fulfill({ json: { accounts: ["claude", "cursor"].map((cli) => ({ ...ACCOUNTS[0], cli })) } }) : r.continue())];
+
 /** Artifacts list (08): rows for real demo files, injected for this browser only (the sandbox has no captured runs). */
 function artifactRows() {
   const at = (min) => new Date(Date.now() - min * 60_000).toISOString();
@@ -329,6 +374,7 @@ function patchById(node, patch) {
 
 async function openApp(browser, { chat, chats, inject, route, routes = [], path = `/worktree/${WORKTREE}`, patchSessions = false, hideTools = false, theme = THEME, viewport = VIEW, isMobile = false, background = SOLID }) {
   const ctx = await browser.newContext({ viewport: { width: viewport.w, height: viewport.h }, deviceScaleFactor: RAW_DSF, isMobile, hasTouch: isMobile });
+  if (process.env.LIVE_CODE) await ctx.request.get(`${LIVE_URL}/continue?code=${process.env.LIVE_CODE}`);
   await ctx.addInitScript((t) => localStorage.setItem("vibestation:theme", t), theme);
   // Background prefs live in this browser's storage (keyed by daemon origin). Seed them once per context so a shot
   // never shows the random first-run wallpaper; later picks made through the UI are kept across navigations.
@@ -517,9 +563,284 @@ async function decorateSessions(route) {
   await route.fulfill({ response: res, json: out });
 }
 
+// ── v1.0.0-beta helpers: real Spaces, Vibes, tab layouts and comments, made through the sandbox's REST API ──
+
+async function rest(page, method, path, data) {
+  const res = await page.request.fetch(`${LIVE_URL}/api${path}`, { method, headers: { "x-vst-csrf": "1" }, ...(data ? { data } : {}) });
+  if (!res.ok()) throw new Error(`${method} ${path}: ${res.status()} ${await res.text()}`);
+  return res.status() === 204 ? null : res.json();
+}
+
+const agentTab = (sessionId) => ({ id: `agent:${sessionId}`, kind: "agent", sessionId });
+const checkoutOf = (id) => ({ kind: "worktree", id });
+
+/** Save a worktree's tab layout: `groups` left to right, each `{ tabs, active, size }`. The active tab of each split is
+ *  per window, so it is seeded in this page's sessionStorage; reload or navigate afterwards. */
+async function splitLayout(page, worktreeId, groups) {
+  const q = `?baseKind=worktree&baseId=${worktreeId}&dir=`;
+  const { rev } = await rest(page, "GET", `/bases/layout${q}`);
+  const ids = groups.map((_, i) => `g_shot${i}`);
+  const leaf = (i) => ({ id: `leaf-shot${i}`, type: "leaf", tileId: ids[i] });
+  const json = {
+    version: 1,
+    root: groups.length === 1 ? leaf(0) : { id: "split-shot", type: "split", axis: "row", children: groups.map((_, i) => leaf(i)), sizes: groups.map((g) => g.size) },
+    groups: Object.fromEntries(groups.map((g, i) => [ids[i], { id: ids[i], tabs: g.tabs.map((t) => t.id), lastActive: g.active ?? g.tabs[0].id }])),
+    tabs: Object.fromEntries(groups.flatMap((g) => g.tabs.map((t) => [t.id, t]))),
+  };
+  await rest(page, "PUT", `/bases/layout${q}`, { rev, clientId: "release-screenshots", json });
+  await page.evaluate(([key, w]) => sessionStorage.setItem(key, JSON.stringify(w)), [`vst:baseView:worktree:${worktreeId}:`, {
+    active: Object.fromEntries(groups.map((g, i) => [ids[i], g.active ?? g.tabs[0].id])), mru: ids, fullscreenGroup: null,
+  }]);
+}
+
+const DEMO_SPACES = [
+  { name: "Launch week", icon: "rocket", members: ["napi-1-m", "napi-2-m", "atls-4-m", "atls-2-m", "frge-1-m", "ldoc-2-m"] },
+  { name: "Docs refresh", icon: "book", members: ["ldoc-1-m", "frge-2-m"] },
+];
+const DEMO_VIBES = [
+  { name: "Research", icon: "scholar" },
+  { name: "Release notes", icon: "nova" },
+  { name: "Home lab", icon: "beep" },
+];
+/** Create the demo Spaces and Vibes once (matched by name on reruns). Returns the spaces by name. */
+async function seedSpacesAndVibes(page) {
+  const vibes = await rest(page, "GET", "/vibes");
+  for (const v of DEMO_VIBES) if (!vibes.some((x) => x.name === v.name)) await rest(page, "POST", "/vibes", { ...v, defaultCli: "claude" });
+  const spaces = await rest(page, "GET", "/spaces");
+  for (const s of DEMO_SPACES) {
+    if (spaces.some((x) => x.name === s.name)) continue;
+    spaces.push(await rest(page, "POST", "/spaces", { name: s.name, icon: s.icon, members: s.members.map((sessionId) => ({ kind: "session", sessionId })) }));
+  }
+  return Object.fromEntries(spaces.map((s) => [s.name, s]));
+}
+
+async function reopen(page, path) {
+  await page.goto(`${LIVE_URL}${path}`);
+  await page.waitForSelector('button[aria-label="Hide projects sidebar"]');
+  // The sidebar prints the checkout's version, which is only bumped after the notes are written: leave it out.
+  await page.addStyleTag({ content: ".agent-pane-slot { border-color: var(--border-default) !important; } .left-sidebar__brand-version { visibility: hidden; }" });
+  await page.waitForTimeout(2500);
+}
+
+const REVIEW_THREAD = {
+  question: "Can a client tell an expired token from a malformed one?",
+  reply: "Yes. The code is now expired or malformed, so the client knows when to refresh.",
+  drafts: [
+    [20, "Use the same code in the login route."],
+    [25, "Good. List both codes in docs/API.md."],
+    [34, "Add a test for a user without roles."],
+  ],
+};
+
+/** Delete a worktree's unsent comments: a thread goes with its only message. */
+async function deleteThreads(page, worktreeId) {
+  const { threads } = await rest(page, "GET", `/worktrees/${worktreeId}/comment-threads`);
+  for (const t of threads) await rest(page, "DELETE", `/comment-threads/${encodeURIComponent(t.id)}/draft`);
+}
+
+const full = (page, file) => (process.env.FULL ? page.screenshot({ path: join(RAW_DIR, `full-${file}`) }) : null);
+
 // ── shots ───────────────────────────────────────────────────────────────────
 
 const SHOTS = [
+  // ── v1.0.0-beta ──
+  {
+    release: "v1.0.0-beta",
+    file: "01-workspace.png",
+    title: "workspace",
+    async run(browser) {
+      // The hero: the whole window. Sidebar with Spaces and Vibes, two agents of one worktree split side by side.
+      const { ctx, page } = await openApp(browser, {
+        patchSessions: true, routes: [SIGNED_IN_ROUTE], chats: { "napi-1-a1": CHAT_REVIEW },
+        inject: { meta: { "napi-1-a1": { cli: "cursor", model: "auto", modeName: "Cursor Agent" } } },
+      });
+      await seedSpacesAndVibes(page);
+      await splitLayout(page, "napi-1", [
+        { tabs: [agentTab("napi-1-m")], size: 0.5 },
+        { tabs: [agentTab("napi-1-a1"), agentTab("napi-1-a2")], size: 0.5 },
+      ]);
+      await reopen(page, "/worktree/napi-1/napi-1-m");
+      const vibes = page.getByRole("button", { name: "Expand Vibes" });
+      if (await vibes.count()) await vibes.first().click();
+      await page.waitForTimeout(500);
+      await page.locator('section[aria-label="Vibes"]').first().evaluate((el) => {
+        for (let n = el; n; n = n.parentElement) n.scrollTop = 0;
+      });
+      await page.mouse.move(700, 805);
+      await page.waitForTimeout(800);
+      await full(page, this.file);
+      const clip = { x: 0, y: 0, width: VIEW.w, height: VIEW.h };
+      await page.screenshot({ path: join(RAW_DIR, this.file), clip });
+      await closeCtx(ctx);
+      return clip;
+    },
+  },
+  {
+    release: "v1.0.0-beta",
+    file: "02-space-dashboard.png",
+    title: "space",
+    async run(browser) {
+      const { ctx, page } = await openApp(browser, { patchSessions: true });
+      const spaces = await seedSpacesAndVibes(page);
+      await reopen(page, `/spaces/${spaces["Launch week"].id}`);
+      await page.mouse.move(5, 805);
+      await page.waitForTimeout(800);
+      await full(page, this.file);
+      // The dashboard without the sidebar and the window's tab strip, down to the note under the columns.
+      const h = await box(page.getByRole("heading", { name: "Launch week" }).first());
+      const note = await box(page.getByText("A space only gathers", { exact: false }).first());
+      const clip = inView({ x: note.x - 22, y: h.y - 16, width: VIEW.w - (note.x - 22), height: note.y - 12 - (h.y - 16) });
+      await page.screenshot({ path: join(RAW_DIR, this.file), clip });
+      await closeCtx(ctx);
+      return clip;
+    },
+  },
+  {
+    release: "v1.0.0-beta",
+    file: "03-browser-comment.png",
+    title: "browser",
+    async run(browser) {
+      // A demo app served inside the sandbox on localhost:4173, proxied into a browser tab. The comment is real.
+      const { ctx, page } = await openApp(browser, { path: "/worktree/atls-1", routes: [SIGNED_IN_ROUTE] });
+      await deleteThreads(page, "atls-1");
+      await splitLayout(page, "atls-1", [
+        { tabs: [agentTab("atls-1-m")], size: 0.36 },
+        { tabs: [{ id: "web:shot", kind: "browser", checkout: checkoutOf("atls-1"), url: "http://localhost:4173/" }], size: 0.64 },
+      ]);
+      await reopen(page, "/worktree/atls-1/atls-1-m");
+      const frame = page.frameLocator("iframe").first();
+      await frame.locator("#export").waitFor({ timeout: 20_000 });
+      await page.waitForTimeout(800);
+      await full(page, `a-${this.file}`);
+      await page.getByRole("button", { name: "Comment", exact: true }).first().click();
+      await page.waitForTimeout(500);
+      const target = await box(frame.locator("#export"));
+      await page.mouse.move(target.x + target.width / 2, target.y + target.height / 2, { steps: 4 });
+      await page.waitForTimeout(400);
+      await page.mouse.click(target.x + target.width / 2, target.y + target.height / 2);
+      await page.getByRole("dialog", { name: "New comment" }).waitFor();
+      await page.keyboard.type("Export only the plans shown below, not every order.", { delay: 5 });
+      await page.keyboard.press("Meta+Enter");
+      const pin = page.getByRole("button", { name: /^Comment 1, / }).first();
+      await pin.waitFor();
+      await page.waitForTimeout(400);
+      if ((await page.getByRole("dialog", { name: "Comment 1" }).count()) === 0) await pin.click();
+      await page.waitForTimeout(800);
+      await full(page, this.file);
+      const chat = await box(page.locator(".agent-pane-slot").first());
+      const clip = inView({ x: chat.x + chat.width + 1, y: 0, width: VIEW.w, height: chat.y + chat.height + 1 });
+      await page.screenshot({ path: join(RAW_DIR, this.file), clip });
+      await deleteThreads(page, "atls-1");
+      await closeCtx(ctx);
+      return clip;
+    },
+  },
+  {
+    release: "v1.0.0-beta",
+    file: "04-devices.png",
+    title: "devices",
+    async run(browser) {
+      const deviceIds = (process.env.DEVICE_IDS ?? "").split(",").filter(Boolean);
+      if (deviceIds.length !== 2) throw new Error("DEVICE_IDS must name two live devices");
+      const { ctx, page } = await openApp(browser, { path: "/worktree/atls-1", chats: { "atls-1-m": CHAT_DEVICES } });
+      await splitLayout(page, "atls-1", [
+        { tabs: [agentTab("atls-1-m")], size: 0.42 },
+        { tabs: [{ id: "device:+shot", kind: "device", deviceIds }], size: 0.58 },
+      ]);
+      await reopen(page, "/worktree/atls-1/atls-1-m");
+      await page.waitForTimeout(4000);
+      await page.mouse.move(700, 805);
+      await full(page, this.file);
+      // The chat and the Devices tab, without the sidebar and the status bar.
+      const chat = await box(page.locator(".agent-pane-slot").first());
+      const clip = inView({ x: chat.x, y: 0, width: VIEW.w - chat.x, height: chat.y + chat.height + 1 });
+      await page.screenshot({ path: join(RAW_DIR, this.file), clip });
+      await closeCtx(ctx);
+      return clip;
+    },
+  },
+  {
+    release: "v1.0.0-beta",
+    file: "05-diff-comments.png",
+    title: "review",
+    async run(browser) {
+      // An uncommitted edit of authMiddleware.ts (made in the sandbox beforehand). The three comments are added through
+      // the UI; the already-sent question and the agent's reply above the second one are added for this browser only.
+      const path = "src/middleware/authMiddleware.ts";
+      const line = (n) => page.locator(`button[aria-label="Add comment on line ${n}"]`).last(); // the new side
+      const ago = (min) => new Date(Date.now() - min * 60_000).toISOString();
+      const withReply = async (route) => {
+        if (route.request().method() !== "GET") return route.continue();
+        const res = await route.fetch();
+        const json = await res.json();
+        const second = json.threads?.find((t) => t.number === 2);
+        second?.messages.unshift(
+          { id: "shot-q", author: "user", text: REVIEW_THREAD.question, state: "sent", sentTo: "napi-1-m", sentAt: ago(9), createdAt: ago(10), updatedAt: ago(9) },
+          { id: "shot-a", author: "napi-1-m", text: REVIEW_THREAD.reply, state: "sent", sentAt: ago(6), createdAt: ago(6), updatedAt: ago(6) },
+        );
+        return route.fulfill({ response: res, json });
+      };
+      const { ctx, page } = await openApp(browser, {
+        patchSessions: true, hideTools: false, routes: [SIGNED_IN_ROUTE, ["**/api/worktrees/napi-1/comment-threads*", withReply]],
+      });
+      await deleteThreads(page, "napi-1");
+      await splitLayout(page, "napi-1", [
+        { tabs: [{ id: `diff:worktree:napi-1:${path}`, kind: "diff", checkout: checkoutOf("napi-1"), path }, agentTab("napi-1-m"), agentTab("napi-1-a1"), agentTab("napi-1-a2")], size: 1 },
+      ]);
+      await reopen(page, "/worktree/napi-1");
+      for (const [n, text] of REVIEW_THREAD.drafts) {
+        await line(n).click({ force: true });
+        const box = page.locator("textarea:focus");
+        await box.waitFor({ timeout: 5000 }).catch(async (e) => { await full(page, `fail-${this.file}`); throw e; });
+        await page.keyboard.type(text, { delay: 5 });
+        await page.keyboard.press("Meta+Enter");
+        await page.waitForTimeout(700);
+      }
+      await reopen(page, "/worktree/napi-1");
+      const tools = page.locator('button[aria-label^="Toggle tool panel"]').first();
+      if ((await tools.getAttribute("aria-pressed")) !== "true") await tools.click();
+      await page.waitForTimeout(800);
+      await full(page, `a-${this.file}`);
+      const bar = page.locator(".cmp-bar__t").first();
+      await bar.waitFor({ timeout: 5000 });
+      if ((await bar.getAttribute("aria-expanded")) !== "true") await bar.click();
+      await page.mouse.move(700, 805);
+      await page.waitForTimeout(800);
+      await full(page, this.file);
+      // The diff and the tools pane with the list, without the sidebar and the status bar.
+      const diff = await box(page.locator("pre").filter({ has: page.locator(".diff-gutter") }).first());
+      const list = await box(page.locator(".cmp").first());
+      const clip = inView({ x: diff.x, y: 0, width: VIEW.w - diff.x, height: list.y + list.height });
+      await page.screenshot({ path: join(RAW_DIR, this.file), clip });
+      await deleteThreads(page, "napi-1");
+      await closeCtx(ctx);
+      return clip;
+    },
+  },
+  {
+    release: "v1.0.0-beta",
+    file: "06-ask-approval.png",
+    title: "ask",
+    async run(browser) {
+      const { ctx, page } = await openApp(browser, {
+        chats: { [SESSION]: CHAT_ASK }, hideTools: false, viewport: { w: VIEW.w, h: 560 }, // short, so the chat sits right above the card
+        routes: [SIGNED_IN_ROUTE, [`**/api/sessions/${SESSION}/permissions`, (r) => (r.request().method() === "GET" ? r.fulfill({ json: ASK_PERMISSIONS }) : r.continue())]],
+      });
+      await splitLayout(page, "napi-1", [{ tabs: [agentTab("napi-1-m"), agentTab("napi-1-a1"), agentTab("napi-1-a2")], size: 1 }]);
+      await reopen(page, "/worktree/napi-1/napi-1-m");
+      const card = page.locator(".perm-card").first();
+      await card.waitFor();
+      await page.mouse.move(5, 550);
+      await page.waitForTimeout(600);
+      await full(page, this.file);
+      const c = await box(page.locator(".chat-composer").first());
+      const top = 72; // under the tab strip and the pane header
+      const clip = inView({ x: c.x - 24, y: top, width: c.width + 48, height: c.y + c.height + 2 - top });
+      await page.screenshot({ path: join(RAW_DIR, this.file), clip });
+      await closeCtx(ctx);
+      return clip;
+    },
+  },
   // ── v0.0.1-beta ──
   {
     release: "v0.0.1-beta",

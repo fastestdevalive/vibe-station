@@ -97,3 +97,13 @@ afterwards, so always point `LIVE_URL` at a throwaway sandbox.
 scripts/dev-sandbox.sh up <name> --port=71NN          # then finish onboarding once: POST /api/oobe/step1 + /api/oobe/complete
 LIVE_URL=http://localhost:71NN RELEASE=v0.0.4-beta node scripts/capture-release-screenshots.mjs
 ```
+
+`v1.0.0-beta` needs some preparation, all in throwaway places:
+
+- Its shots save Spaces, Vibes and tab layouts in the sandbox. `01`, `05` and `06` share one layout, so run them one after another.
+- `03`: serve any demo page with an `#export` element on port 4173 inside the sandbox.
+- `05`: leave an uncommitted edit of `src/middleware/authMiddleware.ts` in worktree `napi-1`, changing lines 20, 25 and 34.
+  The three unsent comments are real; the sent question and the agent's reply are injected.
+- `04`: a Docker sandbox cannot see devices. Run a second native daemon with its own `VST_HOME` and port, seed it with the demo
+  data, boot one emulator and one simulator, and pass `LIVE_URL`, `DEVICE_IDS` and, with auth on, `LIVE_CODE`. Keep `TMPDIR`
+  short, or `idb_companion` cannot open its socket. Use Google Chrome for `CHROMIUM_PATH`: the video is H.264.
