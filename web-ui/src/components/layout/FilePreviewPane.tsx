@@ -1152,8 +1152,18 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
       );
     }
     if (isHtml && htmlRendered) {
+      // A report outside the repo has no file route to read its images through.
+      const images =
+        worktreeId && !artifactSourced && !isExternalPeek
+          ? {
+              dir: dirOfPath(submodule ? `${submodule}/${path}` : path),
+              load: (p: string) => api.getFileBlob(worktreeId, p, fileScope),
+            }
+          : undefined;
       const fallback =
-        htmlFallbackShown && fileBody != null ? <HtmlView source={fileBody} variant="file" title={path} /> : null;
+        htmlFallbackShown && fileBody != null ? (
+          <HtmlView source={fileBody} variant="file" title={path} {...(images ? { images } : {})} />
+        ) : null;
       // The frame stays mounted behind the fallback, so a page that turns up late comes back.
       if (frameTarget) {
         return (

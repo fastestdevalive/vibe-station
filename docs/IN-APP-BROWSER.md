@@ -49,7 +49,8 @@ Size: Tauri shell about +0; daemon about +0.3 MB (estimate). hyper and hyper-uti
   served file is capped at 50 MB, the existing `HARD_LIMIT`. Source keeps its limits, so an artifact cut at 1 MiB no
   longer forces Source.
 - **Fallback:** if the listener is unreachable (Cloudflare tunnel, §9), show `HtmlView` with the notice
-  "Scripts are off here". That is the only use of `HtmlView variant="file"`.
+  "Scripts are off here". That is the only use of `HtmlView variant="file"`. Its CSP loads `data:` images only, so
+  `inlineReportImages` first embeds the images of a repo report (its folder and below, 10 MB in total).
 - Scripts run as soon as a report is opened, including HTML in a cloned repo, as in a normal browser.
 - Reload on file change, keeping the scroll position. "Open in system browser" uses the same URL while the
   document is open.

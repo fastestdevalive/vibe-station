@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTheme } from "@/hooks/useTheme";
 import { defaultThemeId, themeById } from "@/theme/registry";
 import {
@@ -8,6 +8,7 @@ import {
   buildHtmlSrcdoc,
   byteLength,
 } from "./htmlDocument";
+import { inlineReportImages } from "./inlineReportImages";
 
 export interface HtmlViewProps {
   source: string;
@@ -18,6 +19,8 @@ export interface HtmlViewProps {
   /** Optional externally-held UI state (chat keeps it in its row store so it
    *  survives the virtualized list unmounting the card). Local state otherwise. */
   ui?: HtmlViewUi;
+  /** Set for a report file: lets its neighbouring images be read and embedded. */
+  images?: { dir: string; load: (path: string) => Promise<Blob> };
 }
 
 export interface HtmlViewUi {
@@ -49,7 +52,7 @@ function formatKb(bytes: number): string {
   return String(Math.ceil(bytes / 1024));
 }
 
-export function HtmlView({ source, variant, title, ui }: HtmlViewProps) {
+export function HtmlView({ source, variant, title, ui, images }: HtmlViewProps) {
   const { themeId } = useTheme();
   const [localLight, setLocalLight] = useState(false);
   const [localExpanded, setLocalExpanded] = useState(false);
@@ -61,6 +64,23 @@ export function HtmlView({ source, variant, title, ui }: HtmlViewProps) {
 
   const overCap = useMemo(() => isOverHtmlCap(source, variant), [source, variant]);
 
+  const imageDir = images?.dir;
+  const loadRef = useRef(images?.load);
+  loadRef.current = images?.load;
+  const [embedded, setEmbedded] = useState<{ source: string; html: string } | null>(null);
+  useEffect(() => {
+    const load = loadRef.current;
+    if (overCap || imageDir == null || !load) return;
+    let cancelled = false;
+    void inlineReportImages(source, imageDir, load).then((html) => {
+      if (!cancelled) setEmbedded({ source, html });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [source, imageDir, overCap]);
+  const html = embedded?.source === source ? embedded.html : source;
+
   const srcdoc = useMemo(() => {
     if (overCap) return ""; // never sanitize content we are not going to show
     const entry = themeById[themeId] ?? themeById[defaultThemeId];
@@ -71,8 +91,8 @@ export function HtmlView({ source, variant, title, ui }: HtmlViewProps) {
           bg: entry?.cssVars["--bg-primary"],
           fg: entry?.cssVars["--fg-primary"],
         };
-    return buildHtmlSrcdoc(source, opts);
-  }, [source, themeId, lightCanvas, overCap]);
+    return buildHtmlSrcdoc(html, opts);
+  }, [html, themeId, lightCanvas, overCap]);
 
   if (overCap) {
     const limit = variant === "chat" ? formatKb(CHAT_MAX) : formatKb(FILE_MAX);
