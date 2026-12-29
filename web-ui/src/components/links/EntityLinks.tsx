@@ -1,17 +1,17 @@
 import { useEffect, type MouseEvent, type ReactNode } from "react";
-import { StatusDot } from "@/components/layout/StatusDot";
-import { useServerStore } from "@/hooks/useServerStore";
-import { useWorkspaceStore } from "@/hooks/useStore";
-import { sessionStatus } from "@/lib/worktreeStatus";
+import { EntityChipIcon } from "./EntityIcon";
 import { LinkChip } from "./LinkChip";
 import type { ChipKind } from "@/lib/links/chipKind";
+import { entityHref } from "@/lib/links/classifyLink";
+import { entityLabel, useEntity, type EntityRef } from "@/lib/links/entity";
 import { dispatchLink } from "@/lib/links/linkHandlers";
 import { isTauri } from "@/lib/links/openExternal";
+import { reactText } from "@/lib/reactText";
 import { requestRefs, useConfirmedCommit, useForge } from "@/lib/links/refStore";
-import type { LinkContext, LinkTarget } from "@/lib/links/types";
+import type { EntityKind, LinkContext, LinkTarget } from "@/lib/links/types";
 
 /**
- * Mentions that are only CANDIDATES in the text (`vst://session|worktree|commit|ref`): each component
+ * Mentions that are only CANDIDATES in the text (`vst://session|worktree|project|commit|ref`): each component
  * renders its children unchanged until the target is confirmed, then an anchor.
  */
 interface Props {
@@ -19,54 +19,55 @@ interface Props {
   children: ReactNode;
 }
 
-function AppAnchor({ target, kind, leading, href, title, ctx, children }: Props & { target: LinkTarget; kind: ChipKind; leading?: ReactNode; href: string; title: string }) {
+/** A chip that opens `target` in the app. */
+export function AppAnchor({ target, kind, leading, fileName, href, title, ctx, children }: Props & { target: LinkTarget; kind: ChipKind; leading?: ReactNode; fileName?: string; href: string; title: string }) {
   const onClick = (ev: MouseEvent<HTMLAnchorElement>) => {
     ev.preventDefault();
     dispatchLink(target, ctx, ev.nativeEvent);
   };
+  // `vst://` means nothing to the browser: a middle click opens in the app too, as on file links.
+  const onAuxClick = (ev: MouseEvent<HTMLAnchorElement>) => {
+    if (ev.button === 1) onClick(ev);
+  };
   return (
-    <LinkChip kind={kind} leading={leading} href={href} className="md-path-link md-entity-link" title={title} onClick={onClick}>
+    <LinkChip kind={kind} leading={leading} fileName={fileName} href={href} className="md-path-link md-entity-link" title={title} onClick={onClick} onAuxClick={onAuxClick}>
       {children}
     </LinkChip>
   );
 }
 
-/**
- * One id Set per store array reference, so each candidate is an O(1) `has` instead of a `.some()` scan
- * on every store update (a long message can hold dozens of candidates).
- */
-const idSets = new WeakMap<ReadonlyArray<{ id: string }>, Set<string>>();
-function idSetOf(list: ReadonlyArray<{ id: string }>): Set<string> {
-  let set = idSets.get(list);
-  if (!set) {
-    set = new Set(list.map((x) => x.id));
-    idSets.set(list, set);
-  }
-  return set;
-}
+const ENTITY_NOUN: Record<EntityKind, string> = { session: "Session", worktree: "Worktree", project: "Project" };
 
-/** A session / worktree id: a link once the id is known to the server store. Needs no `ctx.api`. */
-export function EntityLink({ kind, id, ctx, children }: Props & { kind: "session" | "worktree"; id: string }) {
-  const known = useServerStore((s) => idSetOf(kind === "session" ? s.sessions : s.worktrees).has(id));
-  const session = useServerStore((s) => (kind === "session" && known ? s.sessions.find((x) => x.id === id) : undefined));
-  const worktree = useServerStore((s) => (kind === "worktree" && known ? s.worktrees.find((x) => x.id === id) : undefined));
-  // Pane status rule: the live map first, the server snapshot second (never `lifecycleState`).
-  const liveState = useWorkspaceStore((s) => (kind === "session" ? s.sessionStates[id] : undefined));
-  if (!known) return <>{children}</>;
-  const state = liveState ?? session?.state;
-  const descriptive = kind === "session" ? (session?.name ?? "") : (worktree?.name ?? worktree?.branch ?? "");
-  const noun = kind === "session" ? "Session" : "Worktree";
+/** The chip of a known session / worktree / project: its icon and `children`, or its name when there are none. */
+export function EntityChip({ entity, ctx, children }: { entity: EntityRef; ctx: LinkContext; children?: ReactNode }) {
+  const { kind, record } = entity;
+  const label = entityLabel(entity);
   return (
     <AppAnchor
-      target={{ kind, id }}
+      target={{ kind, id: record.id }}
       kind={kind}
-      leading={kind === "session" && state ? <StatusDot status={sessionStatus(state)} pr={null} /> : undefined}
-      href={`vst://${kind}?id=${encodeURIComponent(id)}`}
-      title={descriptive ? `${noun} ${descriptive} (${id})` : `${noun} ${id}`}
+      leading={entity.kind === "worktree" ? undefined : <EntityChipIcon entity={entity} />}
+      href={entityHref(kind, record.id)}
+      title={`${ENTITY_NOUN[kind]} ${label} (${record.id})`}
       ctx={ctx}
     >
-      {children}
+      {children ?? <span className="link-chip__name">{label}</span>}
     </AppAnchor>
+  );
+}
+
+/**
+ * A session / worktree / project id: a link once the id is known to the server store. Needs no `ctx.api`.
+ * Where `ctx.entityNames` is set, a bare id reads as the entity's name; link text the author wrote stays.
+ */
+export function EntityLink({ kind, id, ctx, children }: Props & { kind: EntityKind; id: string }) {
+  const entity = useEntity(kind, id);
+  if (!entity) return <>{children}</>;
+  const named = ctx.entityNames && reactText(children) === id;
+  return (
+    <EntityChip entity={entity} ctx={ctx}>
+      {named ? undefined : children}
+    </EntityChip>
   );
 }
 

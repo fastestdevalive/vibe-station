@@ -12,6 +12,8 @@ export interface LinkContext {
   cwd?: string;
   /** Root-relative dir of the previewed .md file — preview/diff only. */
   fileDir?: string | null;
+  /** Show a bare session/worktree/project id as its name. Chat prose only: tool output and files keep their exact text. */
+  entityNames?: boolean;
 }
 
 export type FileTarget = {
@@ -24,10 +26,14 @@ export type FileTarget = {
   worktreeId?: string;
 };
 
+/** Things with a page of their own that text can refer to by id. */
+export type EntityKind = "session" | "worktree" | "project";
+
 export type LinkTarget =
   | FileTarget
   | { kind: "session"; id: string } // an agent/terminal session id (shown only when known to the server store)
   | { kind: "worktree"; id: string }
+  | { kind: "project"; id: string }
   | { kind: "commit"; sha: string } // shown as a link only after the daemon confirms it (refStore)
   | { kind: "forge-ref"; number: number } // `#123` on a repo with a known GitHub/GitLab remote
   | { kind: "external"; url: string } // http(s) public hosts (normalised by new URL().href)

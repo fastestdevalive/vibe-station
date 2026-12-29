@@ -42,14 +42,20 @@
 .link-chip[data-chip-hue="artifact"] { --chip-hue: var(--link-artifact); }
 .link-chip[data-chip-hue="git"] { --chip-hue: var(--link-git); }
 .link-chip[data-chip-hue="ext"] { --chip-hue: var(--link-ext); }
-/* Session chip: status dot + name, no tint. */
+/* Session and project chips: their own icon + name, no tint. */
 .link-chip[data-chip-hue="none"] {
   background: var(--bg-secondary);
-  border-color: var(--border-subtle);
+  border-color: var(--border-default);
 }
 .link-chip[data-chip-hue="none"]:hover {
+  --badge-cut: var(--bg-hover);
   background: var(--bg-hover);
-  border-color: var(--border-default);
+  border-color: var(--border-strong);
+}
+
+/* A bubble's own line height is tighter than a chip: wrapped lines of chips would touch. */
+.chat-bubble__text:has(> .link-chip) {
+  line-height: 1.9;
 }
 
 .link-chip__icon,
@@ -66,6 +72,14 @@
 }
 .link-chip[data-chip-hue="none"] .link-chip__icon {
   color: inherit;
+}
+/* Room for the status badge that overhangs the icon. */
+.link-chip[data-chip-kind="session"] .link-chip__icon {
+  margin-right: 0.55em;
+}
+/* The terminal frame is taller than a bare mark: it overhangs its line box so the label stays put. */
+.link-chip .mode-icon--terminal {
+  margin-block: -3px;
 }
 .link-chip__ext {
   margin-left: 0.36em;
@@ -121,13 +135,13 @@ a.link-chip code {
 :is(.chat-tool-entry__dir, .chat-tool-entry__pre, .chat-tool-entry__md) .link-chip__icon,
 :is(.chat-tool-entry__dir, .chat-tool-entry__pre, .chat-tool-entry__md) .link-chip__label {
   display: inline;
-  margin-right: 0;
   vertical-align: baseline;
 }
-:is(.chat-tool-entry__dir, .chat-tool-entry__pre, .chat-tool-entry__md) .link-chip__icon svg {
-  display: inline-block;
-  vertical-align: -0.15em;
+:is(.chat-tool-entry__dir, .chat-tool-entry__pre, .chat-tool-entry__md) .link-chip__icon {
   margin-right: 0.3em;
+}
+:is(.chat-tool-entry__dir, .chat-tool-entry__pre, .chat-tool-entry__md) .link-chip__icon > * {
+  vertical-align: -0.15em;
 }
 :is(.chat-tool-entry__dir, .chat-tool-entry__pre, .chat-tool-entry__md) .link-chip__name,
 :is(.chat-tool-entry__dir, .chat-tool-entry__pre, .chat-tool-entry__md) .link-chip__name:has(+ .link-chip__range) {

@@ -43,7 +43,8 @@ Do not open a PR unless the task explicitly asks for one or the project's `AGENT
 - Line ranges: `path/to/file.md:10-20` (also `src/a.md#L10-L20`; the `#L` form needs a `/` in the path) scrolls to line 10 and highlights 10-20.
 - Folders: inline code with a trailing slash, `src/lib/` (or `docs/`), reveals the folder in the file tree.
 - A file outside the worktree opens only if registered: run `vst artifact add <absolute-path>` FIRST, then write that absolute path.
-- Other agents/worktrees: write their id (`vs-12-a-0123abcd`, `vs-12`) and it becomes a link once it exists; names and branches do not link.
+- Other agents/worktrees: write their id (`vs-12-a-0123abcd`, `vs-12`); in Rich Chat it shows as a link with their icon and current name once it exists, so don't repeat the name next to it. Names and branches do not link.
+- Projects: `[name](vst://project?id=<project-id>)`; a project id on its own does not link.
 - Commits: write the short sha (`abc1234`) as plain text; it links only if it is a real commit in this repo.
 - Forge issues/PRs: write `PR #123` or `fixes #123` as plain text, not in backticks; it links to the forge page when the repo has a GitHub/GitLab remote. A lone `#7` does not link, it needs `PR`/`issue`/`fixes` before it.
 - Web links: full `https://` URLs; dev servers: `http://localhost:PORT`.

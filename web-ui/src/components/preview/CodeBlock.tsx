@@ -8,19 +8,12 @@ import {
   type ReactNode,
 } from "react";
 import { copyText } from "@/lib/copyText";
+import { reactText } from "@/lib/reactText";
 import { usePortalRoot } from "../../context/DemoEnv";
 
 interface CodeElementProps {
   className?: string;
   children?: ReactNode;
-}
-
-function extractText(node: ReactNode): string {
-  if (node === null || node === undefined || typeof node === "boolean") return "";
-  if (typeof node === "string" || typeof node === "number") return String(node);
-  if (Array.isArray(node)) return node.map(extractText).join("");
-  if (isValidElement<{ children?: ReactNode }>(node)) return extractText(node.props.children);
-  return "";
 }
 
 function findCodeChild(children: ReactNode) {
@@ -50,7 +43,7 @@ export function CodeBlock({ children, scroller: Scroller }: { children?: ReactNo
 
   const codeChild = findCodeChild(children);
   const language = languageFromClassName(codeChild?.props.className);
-  const rawText = codeChild ? extractText(codeChild.props.children) : extractText(children);
+  const rawText = codeChild ? reactText(codeChild.props.children) : reactText(children);
   const displayLang = language ?? "text";
 
   const handleCopy = useCallback(async () => {

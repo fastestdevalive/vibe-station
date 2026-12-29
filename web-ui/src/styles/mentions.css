@@ -1,7 +1,7 @@
 /* Soft chip, no border, sits on the text line. The fill is a translucent fg tint
    (not --bg-hover, which is ~identical to --bg-input / --bg-elevated in dark
    themes), so it shows on the composer, user bubbles and the queued editor.
-   Mentions differ only by the leading kind icon (accent) and a neutral label,
+   Mentions differ only by the leading icon (the target's own, else the kind's in accent) and a neutral label,
    since a mention is a reference, not a command. */
 .chat-mention-chip {
   display: inline-flex;
@@ -20,7 +20,8 @@
   box-sizing: border-box;
 }
 
-.chat-mention-chip svg {
+/* Direct child only: a harness mark keeps its own colours. */
+.chat-mention-chip > svg {
   flex-shrink: 0;
   color: var(--chat-accent);
 }

@@ -1,6 +1,7 @@
 import type { ComponentType } from "react";
 import { AtSign, Bot, FileText, FolderOpen, GitBranch } from "lucide-react";
 import type { MentionKind } from "@/api/types";
+import type { EntityKind } from "@/lib/links/types";
 
 export interface MentionKindDef {
   kind: MentionKind;
@@ -13,6 +14,8 @@ export interface MentionKindDef {
   plainPrefix: string;
   /** Which mention field follows the prefix in plain text. */
   plainValue: "id" | "label";
+  /** What the id names in the server store (own icon, live name, link); absent for files. */
+  entity?: EntityKind;
 }
 
 export const MENTION_KINDS: MentionKindDef[] = [
@@ -35,6 +38,7 @@ export const MENTION_KINDS: MentionKindDef[] = [
     caption: "this project",
     plainPrefix: "@agent:",
     plainValue: "label",
+    entity: "session",
   },
   {
     kind: "worktree",
@@ -45,6 +49,7 @@ export const MENTION_KINDS: MentionKindDef[] = [
     caption: "this project",
     plainPrefix: "@worktree:",
     plainValue: "label",
+    entity: "worktree",
   },
   {
     kind: "project",
@@ -55,6 +60,7 @@ export const MENTION_KINDS: MentionKindDef[] = [
     caption: "all projects",
     plainPrefix: "@project:",
     plainValue: "label",
+    entity: "project",
   },
 ];
 

@@ -28,7 +28,7 @@ export function MarkdownLink({ href, children, ctx }: MarkdownLinkProps) {
   const target = classifyLink(href);
 
   // Candidates: plain text until the server store / daemon / forge confirms them (EntityLinks).
-  if (target.kind === "session" || target.kind === "worktree") {
+  if (target.kind === "session" || target.kind === "worktree" || target.kind === "project") {
     return <EntityLink kind={target.kind} id={target.id} ctx={ctx}>{children}</EntityLink>;
   }
   if (target.kind === "commit") return <CommitLink sha={target.sha} ctx={ctx}>{children}</CommitLink>;

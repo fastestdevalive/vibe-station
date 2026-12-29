@@ -4,7 +4,7 @@ import type { Attachment, ReviewRecord, SentComments } from "@/api/types";
 import type { ApiInstance } from "@/api";
 import type { FileScope } from "@/api/types";
 import { parseDraftSegments } from "@/lib/mentions";
-import { MentionChipView } from "@/components/mentions/MentionChipView";
+import { MentionLink } from "@/components/links/MentionLink";
 import { FindText } from "./find/FindText";
 import { StreamingMarkdown } from "./StreamingMarkdown";
 import { useStreamRevealFresh } from "./motion/useStreamReveal";
@@ -86,7 +86,7 @@ export const TextMessage = memo(function TextMessage({ role, text, attachments, 
           <div className="chat-bubble__text">
             {parseDraftSegments(text).map((seg, i) =>
               seg.type === "mention" ? (
-                <MentionChipView key={i} mention={seg.mention} />
+                <MentionLink key={i} mention={seg.mention} />
               ) : seg.type === "text" ? (
                 <span key={i}>
                   <FindText text={seg.text} keyPrefix={`${findKeyPrefix ?? rowKey ?? "u"}/${i}`} />

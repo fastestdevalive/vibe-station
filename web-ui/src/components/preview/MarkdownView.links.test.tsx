@@ -143,7 +143,7 @@ describe("MarkdownView links", () => {
     expect(c.textContent).toContain("vs-243 or vs-999, encoding utf-8");
 
     act(() => useServerStore.setState({ worktrees: [{ id: "vs-243" }] as never, sessions: [{ id: "vs-243-a-0123abcd" }] as never }));
-    expect(Array.from(c.querySelectorAll("a")).map((a) => [a.textContent, a.getAttribute("href")])).toEqual([
+    expect(Array.from(c.querySelectorAll("a")).map((a) => [a.querySelector(".link-chip__label")?.textContent, a.getAttribute("href")])).toEqual([
       ["vs-243", "vst://worktree?id=vs-243"],
       ["vs-243-a-0123abcd", "vst://session?id=vs-243-a-0123abcd"],
     ]);

@@ -2,9 +2,9 @@ import { isVideoPath } from "@/lib/videoFile";
 import type { FileTarget, LinkTarget } from "./types";
 
 /** What a link chip looks like: one icon + hue per kind (see `components/links/LinkChip`). */
-export type ChipKind = "file" | "folder" | "video" | "artifact" | "commit" | "worktree" | "session" | "pr" | "web" | "email" | "phone";
+export type ChipKind = "file" | "folder" | "video" | "artifact" | "commit" | "worktree" | "session" | "project" | "pr" | "web" | "email" | "phone";
 
-/** Hue token group per kind (`--link-*`); `session` has none (status dot, no tint). */
+/** Hue token group per kind (`--link-*`); `session` and `project` have none (own icon, no tint). */
 export function chipHueGroup(kind: ChipKind): "file" | "folder" | "media" | "artifact" | "git" | "ext" | null {
   switch (kind) {
     case "file": return "file";
@@ -17,7 +17,8 @@ export function chipHueGroup(kind: ChipKind): "file" | "folder" | "media" | "art
     case "web":
     case "email":
     case "phone": return "ext";
-    case "session": return null;
+    case "session":
+    case "project": return null;
   }
 }
 
@@ -47,6 +48,7 @@ export function chipKindForTarget(target: LinkTarget, opts: { cwd?: string } = {
     case "file": return fileChipKind(target.path, opts);
     case "session": return "session";
     case "worktree": return "worktree";
+    case "project": return "project";
     case "commit": return "commit";
     case "forge-ref": return "pr";
     case "external":

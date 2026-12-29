@@ -152,6 +152,7 @@ export const StreamingMarkdown = memo(function StreamingMarkdown({
       scope={scope}
       sessionId={sessionId}
       cwd={cwd}
+      entityNames
       {...(chatImages ? { renderImage } : {})}
       find={findMarks && findMarks.terms.length > 0 ? { terms: findMarks.terms, keyPrefix: `${findKeyPrefix ?? rowKey ?? "a"}/${key}` } : undefined}
     />

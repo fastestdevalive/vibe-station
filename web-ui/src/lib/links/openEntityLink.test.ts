@@ -56,6 +56,15 @@ describe("openEntityLink", () => {
     expect(navigate).toHaveBeenCalledWith("/worktree/w2");
   });
 
+  it("a project id navigates to /project/<id>, and nowhere once the project is gone", () => {
+    useServerStore.setState({ projects: [{ id: "my app" }] as never });
+    openEntityLink({ kind: "project", id: "my app" }, ctx);
+    expect(navigate).toHaveBeenCalledWith("/project/my%20app");
+    navigate.mockClear();
+    openEntityLink({ kind: "project", id: "gone" }, ctx);
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
   describe("inside a saved workspace", () => {
     beforeEach(() => {
       window.history.pushState({}, "", "/workspaces/d1");
