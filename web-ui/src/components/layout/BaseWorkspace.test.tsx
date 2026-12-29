@@ -12,7 +12,7 @@ import { fileTab } from "@/lib/baseLayout";
 import { runCommand } from "@/lib/commands";
 import { openBrowserInSplits } from "@/lib/openBrowser";
 import { openContent } from "@/lib/openContent";
-import { _resetBaseLayouts, revealTerminal } from "@/store/baseLayoutStore";
+import { _resetBaseLayouts, useBaseLayoutStore, revealTerminal } from "@/store/baseLayoutStore";
 import { useVibesStore } from "@/store/vibesStore";
 import { Workspace } from "@/routes/Workspace";
 
@@ -177,6 +177,18 @@ describe("BaseWorkspace", () => {
     await open("/worktree/wt-1/sess-agent2");
     await waitFor(() => expect(selected().some((t) => t?.includes("agent-2"))).toBe(true));
     expect(path).toBe("/worktree/wt-1/sess-agent2");
+  });
+
+  it("a Space while renaming a tab does not press the tab and end the rename", async () => {
+    const user = await open();
+    await user.dblClick(screen.getByRole("tab", { name: /main/ }));
+    const input = screen.getByRole("textbox", { name: "Rename" });
+    // What Safari/WKWebView (and old Chrome) do for a Space typed in a field inside a button: keyup presses the button.
+    expect(fireEvent.keyUp(input, { key: " " })).toBe(false);
+    const activate = vi.spyOn(useBaseLayoutStore.getState(), "activateTab");
+    act(() => input.closest<HTMLElement>('[role="tab"]')!.click());
+    expect(activate).not.toHaveBeenCalled();
+    expect(screen.getByRole("textbox", { name: "Rename" })).toHaveFocus();
   });
 
   it("still starts a terminal when the daemon serves no next name", async () => {

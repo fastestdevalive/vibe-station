@@ -270,7 +270,9 @@ function Tab({ base, baseId, entry, session, label, active, renaming, ...on }: T
       onClick={(e) => {
         // The second click of a double-click must not activate again: that asks the pane to take focus,
         // which would close the rename field the double-click opens.
-        if (e.detail <= 1) on.onActivate();
+        // While renaming, the field is inside this button: a Space in it must not count as pressing the tab
+        // (Safari/WKWebView and older Chrome click the button on Space's keyup), which would take focus and end the rename.
+        if (!renaming && e.detail <= 1) on.onActivate();
       }}
       onDoubleClick={on.onDoubleClick}
       onContextMenu={on.onContextMenu}
@@ -422,6 +424,9 @@ export function GroupTabsStrip(props: GroupTabsStripProps) {
                         e.stopPropagation();
                         if (e.key === "Enter") commitRename();
                         if (e.key === "Escape") setRename(null);
+                      }}
+                      onKeyUp={(e) => {
+                        if (e.key === " ") e.preventDefault();
                       }}
                     />
                   ) : null

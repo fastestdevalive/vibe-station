@@ -858,6 +858,10 @@ export function TabsStrip({ api, worktreeId, kind, scope = "worktree" }: TabsStr
                               if (e.key === "Enter") { e.preventDefault(); commitRename(); }
                               if (e.key === "Escape") { e.preventDefault(); setRenamingId(null); }
                             }}
+                            // The field is inside the tab button: Space's keyup must not press it (WebKit, old Chrome).
+                            onKeyUp={(e) => {
+                              if (e.key === " ") e.preventDefault();
+                            }}
                             maxLength={60}
                             style={{ font: "inherit", width: `${Math.max(4, renameValue.length)}ch` }}
                           />
