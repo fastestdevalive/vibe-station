@@ -67,9 +67,9 @@ function RecentRow({ entry, focused }: { entry: RecentEntry; focused: boolean })
   const rollup = worktreeRolledUpStatusDetail(agents, ui.sessionStates);
   const badge = (icon: ReactNode) => (
     <StatusBadge
-      // An entry that needs you (rank 0, why it sorts first) shows it, as on the phone, even while another of its
-      // agents works. A rolled-up `needs_approval` is kept: it also outranks the PR colour.
-      status={entry.rank === 0 && !needsYou(rollup.status) ? "waiting_for_human" : rollup.status}
+      // Worktree, folder and thread rows show the same rollup as the tree, Pinned and the dashboard, so one can sort
+      // first (an agent waits) yet show working. A Vibe says who needs you first, as its list row and rail tile do.
+      status={kind === "vibe" && entry.rank === 0 && !needsYou(rollup.status) ? "waiting_for_human" : rollup.status}
       pr={worktree ? worktreePrStatus(ui.sessions.filter((s) => s.worktreeId === worktree.id), worktree.branch) : undefined}
       detail={workingDriversDetail(rollup)}
       size={14}

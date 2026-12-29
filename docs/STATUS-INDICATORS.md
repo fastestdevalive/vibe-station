@@ -139,8 +139,9 @@ test `state === "waiting_for_human"` alone: a Rich Chat agent asking for approva
 `pendingApprovals > 0`. Archived sessions are not counted. The daemon's `Vibe.needsYou` / `Space.needsYou`
 fields still test the state alone and are not displayed.
 
-A Recent entry covers several agents and shows "needs you" over "working": if any of them needs you, its badge
-does too, while the tree row would keep the spinner.
+A Recent entry covers several agents. It sorts first if any of them needs you, but its badge is the same
+rollup as the tree row: a working agent keeps the spinner over another that only waits, and `needs_approval`
+still wins. A Vibe entry is the exception: like its Vibe list row and rail tile, it shows "needs you" first.
 
 ## The matrix
 

@@ -4111,6 +4111,24 @@ describe("LeftSidebar session account badge", () => {
     expect(row.querySelector(".bg2")).toHaveClass("bg2--alert", "bg2--red");
   });
 
+  it("a Recent worktree shows working while another of its agents only waits for a reply", async () => {
+    useWorkspaceStore.setState({ recentHidden: false });
+    renderSidebar();
+    await waitFor(() => expect(useServerStore.getState().loaded).toBe(true));
+    const main = useServerStore.getState().sessions.find((s) => s.id === "sess-main")!;
+    act(() =>
+      useServerStore.setState({
+        sessions: [
+          { ...main, state: "waiting_for_human" },
+          { ...main, id: "busy", state: "working" },
+        ],
+      }),
+    );
+    act(() => useWorkspaceStore.setState({ sessionStates: {} }));
+    const row = document.querySelector('[data-recent-kind="worktree"]') as HTMLElement;
+    expect(row.querySelector(".bg2")).toHaveClass("bg2--spinner");
+  });
+
   it("shows the account name only for a non-default account", async () => {
     renderSidebar();
     await waitFor(() => expect(firstSessionRow() && useServerStore.getState().accountsLoaded).toBeTruthy());
