@@ -111,7 +111,7 @@ export const MessageActions = memo(function MessageActions({ variant, text, ts, 
           title={copyLabel}
           onClick={onCopy}
         >
-          {copied ? <Check size="1.15em" aria-hidden className="chat-actions__check" /> : <Copy size="1.15em" aria-hidden />}
+          {copied ? <Check size="0.95em" aria-hidden className="chat-actions__check" /> : <Copy size="0.95em" aria-hidden />}
         </button>
       ) : null}
       {announce ? null : <span className="chat-actions__sr" role="status" aria-live="polite">{copied ? (partial ? "Copy loaded part" : "Copied") : ""}</span>}

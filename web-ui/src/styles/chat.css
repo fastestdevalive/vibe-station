@@ -636,9 +636,10 @@
 .chat-actions {
   display: flex;
   align-items: center;
-  gap: var(--space-1);
+  /* No flex gap: each button's own padding already spaces the icons. */
+  gap: 0;
   min-height: calc(1.15em + 10px);
-  /* The row keeps the chat base size (font choice + Aa zoom) as its em; the text is 0.86x of it, the copy icon 1.15em. */
+  /* The row keeps the chat base size (font choice + Aa zoom) as its em; the text is 0.86x of it, the copy icon 0.95em. */
   font-family: inherit;
   font-size: inherit;
   line-height: 1.5;
@@ -651,6 +652,7 @@
 .chat-actions__meta {
   display: inline-flex;
   align-items: center;
+  margin-inline: var(--space-1);
   font-size: 0.86em;
   font-variant-numeric: tabular-nums;
   color: inherit;
@@ -666,7 +668,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  /* Icon is 1.15em of the chat base (was 1.3em, read as too big next to the 0.86x text); the hit area is the icon plus padding, never below 24px. */
+  /* Icon is 0.95em of the chat base (was 1.3em, read as too big next to the 0.86x text); the hit area is the icon plus padding, never below 24px. */
   width: max(24px, calc(1.15em + 8px));
   height: max(24px, calc(1.15em + 8px));
   padding: 0;

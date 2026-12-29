@@ -55,12 +55,12 @@ export function TurnActions(row: Omit<TurnRow, "running">) {
           state={fork}
           onClick={() => ctx.onFork(row.turnId, user ? "before" : "through")}
         >
-          <ForkIcon size="1.15em" />
+          <ForkIcon size="0.95em" />
         </ActionButton>
       ) : null}
       {revert && ctx.onRevert ? (
         <ActionButton label="Revert to before this message" state={revert} onClick={() => ctx.onRevert?.(row.turnId)}>
-          <Undo2 size="1.15em" aria-hidden />
+          <Undo2 size="0.95em" aria-hidden />
         </ActionButton>
       ) : null}
     </>
