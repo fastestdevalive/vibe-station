@@ -120,6 +120,19 @@ function SessionMenu({ session, spaceId, fromPinned, rect, actions }: { session:
             </MenuItem>
           ) : null}
           {list.filter((a) => a.confirm === "terminate").map(actionItem)}
+          {/* A shell has no agent actions; ending it is its one. */}
+          {live.type === "terminal" ? (
+            <MenuItem
+              danger
+              dividerBefore
+              onClick={() => {
+                actions.close();
+                actions.terminate(live);
+              }}
+            >
+              Terminate terminal…
+            </MenuItem>
+          ) : null}
         </>
       ) : (
         <>

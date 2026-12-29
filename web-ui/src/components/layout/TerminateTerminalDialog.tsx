@@ -12,15 +12,18 @@ export function TerminateTerminalDialog({
   sessionId,
   onClose,
 }: {
-  api: ApiInstance;
+  api: Pick<ApiInstance, "terminateSession">;
   sessionId: string;
   onClose: () => void;
 }) {
+  // A Vibe has no "New terminal" of its own, so its confirm doesn't promise one.
+  const inVibe = useServerStore((s) => !!s.sessions.find((x) => x.id === sessionId)?.vibeId);
+  const reopen = inVibe ? "" : ` A new one opens from ⋯ › Terminal (${shortcutHints().terminal}).`;
   return (
     <ConfirmDialog
       open
       title="Terminate this terminal?"
-      message={`Its shell and anything running in it stop. Hide the tab instead to keep it running. A new one opens from ⋯ › Terminal (${shortcutHints().terminal}).`}
+      message={`Its shell and anything running in it stop. Hide the tab instead to keep it running.${reopen}`}
       confirmLabel="Terminate terminal"
       onCancel={onClose}
       onConfirm={() => {

@@ -2,7 +2,7 @@
  * The tab strip of one split of a base (desktop). `TabsStrip` is still the phone's strip. Tabs are draggable through the
  * app's one `AppDndProvider`; × hides an agent or terminal (it keeps running) and closes anything else.
  */
-import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useDraggable, useDroppable } from "@dnd-kit/core";
 import {
@@ -29,7 +29,7 @@ import { readDraftText, useDraftTextSelector, vibeDraftScope } from "@/component
 import { StatusBadge } from "@/components/layout/StatusBadge";
 import { ActionsHost } from "@/components/layout/TopActionsSlot";
 import { dndData, useDropZone } from "@/components/dnd/AppDndProvider";
-import { useEventTargets, usePortalRoot, useViewportWidth } from "@/context/DemoEnv";
+import { useDemoEnv, useEventTargets, usePortalRoot, useViewportWidth } from "@/context/DemoEnv";
 import { useMenuFocus } from "@/hooks/useMenuFocus";
 import { useServerStore } from "@/hooks/useServerStore";
 import { useWorkspaceStore } from "@/hooks/useStore";
@@ -64,7 +64,14 @@ export function PointMenu({ menu, onClose }: { menu: MenuState; onClose: () => v
   const portalRoot = usePortalRoot();
   const { doc } = useEventTargets();
   const width = useViewportWidth();
+  const demoEnv = useDemoEnv();
+  const height = demoEnv.viewport?.h ?? window.innerHeight;
   const { ref, onKeyDown } = useMenuFocus();
+  // A tab near the bottom (the terminal split): move the menu up so every item stays on screen.
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (el) el.style.top = `${Math.max(8, Math.min(menu.y + 4, height - el.offsetHeight - 8))}px`;
+  }, [menu, height, ref]);
   useEffect(() => {
     const onDown = (e: Event) => {
       if (!ref.current?.contains(e.target as Node)) onClose();
@@ -86,7 +93,7 @@ export function PointMenu({ menu, onClose }: { menu: MenuState; onClose: () => v
       className={`menu-pop base-menu${menu.className ? ` ${menu.className}` : ""}`}
       role="menu"
       aria-label={menu.label}
-      style={{ position: "fixed", top: menu.y + 4, left: Math.max(8, Math.min(menu.x, width - 240)) }}
+      style={{ position: "fixed", top: menu.y + 4, left: Math.max(8, Math.min(menu.x, width - 240)), maxHeight: height - 16, overflowY: "auto" }}
     >
       {menu.items.map((item) => (
         <div key={item.label}>

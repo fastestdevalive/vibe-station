@@ -25,6 +25,7 @@ import { pickNextDirectAgent, projectTabIds, isSupersededSession, resolveSuperse
 import { ConfirmDialog } from "@/components/dialogs/ConfirmDialog";
 import { ArchivedDialog } from "@/components/dialogs/ArchivedDialog";
 import { TerminateAgentDialog } from "@/components/agent/TerminateAgentDialog";
+import { TerminateTerminalDialog } from "@/components/layout/TerminateTerminalDialog";
 import { CollapsedProjectRail } from "@/components/layout/CollapsedProjectRail";
 import { ProjectPlusMenu } from "@/components/layout/ProjectPlusMenu";
 import { ChangeIconDialog } from "@/components/projects/ChangeIconDialog";
@@ -1608,7 +1609,9 @@ export function LeftSidebar({
         onCancel={() => setPendingDelete(null)}
       />
 
-      {pendingTerminateSession ? (
+      {pendingTerminateSession?.type === "terminal" ? (
+        <TerminateTerminalDialog api={terminateApi} sessionId={pendingTerminateSession.id} onClose={() => setPendingTerminateSession(null)} />
+      ) : pendingTerminateSession ? (
         <TerminateAgentDialog
           api={terminateApi}
           session={pendingTerminateSession}
