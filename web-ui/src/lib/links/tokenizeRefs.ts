@@ -1,4 +1,4 @@
-import { SESSION_ID_REGEX, WORKTREE_ID_REGEX, fileTargetHref } from "./classifyLink";
+import { SESSION_ID_REGEX, WORKTREE_ID_REGEX, entityHref, fileTargetHref } from "./classifyLink";
 import { splitLineSuffix, stripTrailing } from "./parsePathRef";
 
 /**
@@ -75,8 +75,8 @@ export const MAX_ENTITY_CANDIDATES_PER_BLOCK = 200;
 /** `vst://session|worktree?id=` for a session / worktree id token, else null. */
 export function entityHrefFor(token: string): string | null {
   if (token.length > 128) return null;
-  if (SESSION_ID_REGEX.test(token)) return `vst://session?id=${encodeURIComponent(token)}`;
-  if (WORKTREE_ID_REGEX.test(token)) return `vst://worktree?id=${encodeURIComponent(token)}`;
+  if (SESSION_ID_REGEX.test(token)) return entityHref("session", token);
+  if (WORKTREE_ID_REGEX.test(token)) return entityHref("worktree", token);
   return null;
 }
 
@@ -173,13 +173,13 @@ export function tokenize(text: string, opts: TokenizeOptions = {}): Segment[] {
 
     // A session / worktree id, commit sha or `#N` candidate: rendered as a link only once the id is known
     // to the server store / the daemon confirms the commit / the repo has a known forge (EntityLinks).
-    const entityHref =
+    const href =
       !refType && entityBudget > 0
         ? (entityHrefFor(token) ?? commitHrefFor(token) ?? forgeRefHrefFor(token, prevWordOf(parts, i)))
         : null;
-    if (entityHref) {
+    if (href) {
       entityBudget--;
-      pushLink(at, prefix, token, entityHref, suffix);
+      pushLink(at, prefix, token, href, suffix);
       continue;
     }
 

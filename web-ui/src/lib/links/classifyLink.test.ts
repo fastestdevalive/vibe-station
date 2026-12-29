@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { classifyLink, isSafeHref, linkUrlTransform } from "./classifyLink";
+import { classifyLink, entityHref, isSafeHref, linkUrlTransform } from "./classifyLink";
 
 const BLOCKED = ["javascript:alert(1)", "java\tscript:x", "java%09script:x", " JAVASCRIPT:x", "data:text/html,x", "vbscript:x", "blob:x", "slack://x", "ssh://h"];
 
@@ -86,5 +86,10 @@ describe("linkUrlTransform", () => {
     expect(linkUrlTransform("javascript:alert(1)", "src")).toBe("");
     expect(linkUrlTransform("https://e.com/a.png", "src")).toBe("https://e.com/a.png");
     expect(linkUrlTransform("javascript:alert(1)", "href")).toBeNull();
+  });
+
+  it("a project link round-trips any id the daemon allows and blocks path-like ones", () => {
+    expect(classifyLink(entityHref("project", "R&D app"))).toEqual({ kind: "project", id: "R&D app" });
+    for (const id of ["", ".", "..", "a/b", "a\\b"]) expect(classifyLink(entityHref("project", id)).kind, id).toBe("blocked");
   });
 });

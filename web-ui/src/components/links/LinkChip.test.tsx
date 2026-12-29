@@ -1,9 +1,13 @@
-import { act, render } from "@testing-library/react";
-import { beforeEach, describe, expect, it } from "vitest";
+import { act, fireEvent, render, waitFor } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useServerStore } from "@/hooks/useServerStore";
 import { useWorkspaceStore } from "@/hooks/useStore";
 import { useRefStore } from "@/lib/links/refStore";
+import type { LinkContext } from "@/lib/links/types";
+import { LinkContextProvider } from "./LinkContextReact";
 import { MarkdownLink } from "./MarkdownLink";
+import { MentionLink } from "./MentionLink";
 
 const api = { getFileBlob: async () => new Blob() } as never;
 const ctx = { api, contextId: "wt1", scope: "worktree" as const, cwd: "/repo" };
@@ -13,7 +17,7 @@ const kindOf = (c: HTMLElement) => c.querySelector("a")?.getAttribute("data-chip
 
 beforeEach(() => {
   useRefStore.setState({ commits: {}, forges: {} });
-  useServerStore.setState({ sessions: [], worktrees: [] });
+  useServerStore.setState({ sessions: [], worktrees: [], projects: [] });
   useWorkspaceStore.setState({ sessionStates: {} });
 });
 
@@ -79,7 +83,7 @@ describe("LinkChip via MarkdownLink", () => {
     expect(container.querySelector("a")!.className).toBe("");
   });
   it("unconfirmed commit / session / worktree / PR ids are plain text", () => {
-    for (const href of ["vst://commit?sha=abc1234", "vst://session?id=vs-a-0123abcd", "vst://worktree?id=vs-12", "vst://ref?n=12"]) {
+    for (const href of ["vst://commit?sha=abc1234", "vst://session?id=vs-a-0123abcd", "vst://worktree?id=vs-12", "vst://project?id=web", "vst://ref?n=12"]) {
       const { container } = render(<MarkdownLink href={href} ctx={ctx}>x</MarkdownLink>);
       expect(container.querySelector("a")).toBeNull();
     }
@@ -104,14 +108,69 @@ describe("LinkChip via MarkdownLink", () => {
     expect(container.querySelector("a")!.title).toContain("Big refactor");
     expect(container.querySelector("a")!.textContent).toBe("w1");
   });
-  it("known session: status dot from sessionStates before session.state, no tint", () => {
-    useServerStore.setState({ sessions: [{ id: "vs-a-0123abcd", name: "Fixer", state: "idle", lifecycleState: "done" }] as never });
+  it("known session: harness icon with a status badge from sessionStates before session.state, no tint", () => {
+    useServerStore.setState({ sessions: [{ id: "vs-a-0123abcd", name: "Fixer", type: "agent", state: "idle", lifecycleState: "done" }] as never });
     const { container } = render(<MarkdownLink href="vst://session?id=vs-a-0123abcd" ctx={ctx}>Fixer</MarkdownLink>);
     expect(kindOf(container)).toBe("session");
     expect(container.querySelector("a")!.getAttribute("data-chip-hue")).toBe("none");
-    expect(container.querySelector(".link-chip__icon [aria-label], .link-chip__icon [class*='status']")).toBeTruthy();
+    expect(container.querySelector(".link-chip__icon .mode-icon")).toBeTruthy();
     expect(container.querySelector(".link-chip__icon")!.innerHTML).not.toContain("status: working");
     act(() => useWorkspaceStore.setState({ sessionStates: { "vs-a-0123abcd": "working" } }));
     expect(container.querySelector(".link-chip__icon")!.innerHTML).toContain("status: working");
+  });
+  it("a bare id reads as the current name in chat prose; written link text and other places keep theirs", () => {
+    useServerStore.setState({
+      sessions: [{ id: "vs-a-0123abcd", name: "Fixer", type: "agent", modeIcon: "claude", state: "idle" }, { id: "vs-a-99999999", isMain: true, type: "agent", worktreeId: "vs-12", state: "idle" }],
+      worktrees: [{ id: "vs-12", name: null, branch: "feat/x" }],
+      projects: [{ id: "web", name: "Web App" }],
+    } as never);
+    const chat = { ...ctx, entityNames: true };
+    const text = (href: string, children: ReactNode, c: LinkContext = chat) =>
+      render(<MarkdownLink href={href} ctx={c}>{children}</MarkdownLink>).container.querySelector("a .link-chip__label")!.textContent;
+    expect(text("vst://session?id=vs-a-0123abcd", <code>vs-a-0123abcd</code>)).toBe("Fixer");
+    expect(text("vst://worktree?id=vs-12", ["vs-", <mark key="m">12</mark>])).toBe("feat/x");
+    expect(text("vst://project?id=web", "web")).toBe("Web App");
+    expect(text("vst://session?id=vs-a-99999999", "vs-a-99999999")).toBe("feat/x / main");
+    expect(text("vst://session?id=vs-a-0123abcd", "the reviewer")).toBe("the reviewer");
+    expect(text("vst://session?id=vs-a-0123abcd", "vs-a-0123abcd", ctx)).toBe("vs-a-0123abcd");
+  });
+});
+
+describe("MentionLink", () => {
+  const mention = { kind: "agent", id: "vs-a-0123abcd", label: "Old name" } as const;
+  const show = () => render(<LinkContextProvider value={ctx}><MentionLink mention={mention} /></LinkContextProvider>).container;
+
+  it("links to the target under its current name", () => {
+    useServerStore.setState({ sessions: [{ id: "vs-a-0123abcd", name: "Fixer", type: "agent", modeIcon: "claude", state: "idle" }] as never });
+    const a = show().querySelector("a")!;
+    expect(a.querySelector(".link-chip__label")!.textContent).toBe("Fixer");
+    expect(a.getAttribute("href")).toBe("vst://session?id=vs-a-0123abcd");
+  });
+  it("says the worktree of an agent called Main", () => {
+    useServerStore.setState({
+      sessions: [{ id: "vs-a-0123abcd", name: "Main", type: "agent", worktreeId: "wt1", modeIcon: "claude", state: "idle" }] as never,
+      worktrees: [{ id: "wt1", branch: "feat/x" }] as never,
+    });
+    expect(show().querySelector(".link-chip__label")!.textContent).toBe("feat/x / Main");
+  });
+  it("a target that is gone keeps the name as sent, with no link", () => {
+    const c = show();
+    expect(c.querySelector("a")).toBeNull();
+    expect(c.textContent).toBe("Old name");
+  });
+  it("a file opens from the checkout root, not the chat's folder", async () => {
+    const resolveLink = vi.fn(async () => ({ status: "not_found" }));
+    const c = { ...ctx, api: { resolveLink } as never, cwd: "/repo/web-ui" };
+    const file = { kind: "file", id: "README.md", label: "README.md" } as const;
+    const { container } = render(<LinkContextProvider value={c}><MentionLink mention={file} /></LinkContextProvider>);
+    fireEvent.click(container.querySelector("a")!);
+    await waitFor(() => expect(resolveLink).toHaveBeenCalled());
+    expect(resolveLink.mock.calls[0]).toEqual(["wt1", { path: "README.md" }, "worktree"]);
+  });
+  it("a file opens where files can open, else stays plain", () => {
+    const file = { kind: "file", id: "src/my a.ts", label: "my a.ts" } as const;
+    const at = (c: LinkContext) => render(<LinkContextProvider value={c}><MentionLink mention={file} /></LinkContextProvider>).container.querySelector("a");
+    expect(at(ctx)?.getAttribute("href")).toBe("vst://open?path=src%2Fmy+a.ts");
+    expect(at(noApi)).toBeNull();
   });
 });

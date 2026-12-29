@@ -1,5 +1,5 @@
 import { defaultUrlTransform } from "react-markdown";
-import type { FileTarget, LinkTarget } from "./types";
+import type { EntityKind, FileTarget, LinkTarget } from "./types";
 import { parsePathRef } from "./parsePathRef";
 
 /** C0 controls / DEL, literal or percent-encoded (`java%09script:`). */
@@ -67,11 +67,14 @@ export const WORKTREE_ID_REGEX = /^[A-Za-z][\w-]*-\d+$/;
 /** `vst://open?worktree=` is routed into `/worktree/<id>/...`: any id-safe token (prefixes may start with a digit), never a path. */
 const OPEN_WORKTREE_PARAM_REGEX = /^[\w-]+$/;
 
+/** Same rule as the daemon's `is_safe_project_id`. */
+const isProjectId = (id: string) => id !== "" && id !== "." && id !== ".." && !/[\\/]/.test(id);
+
 const blocked = (reason: string): LinkTarget => ({ kind: "blocked", reason });
 
-/** `vst://open|session|worktree|commit|ref?...`; every parameter is validated, anything else is blocked. */
+/** `vst://open|session|worktree|project|commit|ref?...`; every parameter is validated, anything else is blocked. */
 function classifyVst(raw: string): LinkTarget {
-  const m = /^vst:\/\/(open|session|worktree|commit|ref)\?(.*)$/.exec(raw);
+  const m = /^vst:\/\/(open|session|worktree|project|commit|ref)\?(.*)$/.exec(raw);
   if (!m) return blocked("unsupported vst action");
   const params = new URLSearchParams(m[2]);
   const get = (k: string) => params.get(k) ?? "";
@@ -84,6 +87,8 @@ function classifyVst(raw: string): LinkTarget {
       return SESSION_ID_REGEX.test(get("id")) ? { kind: "session", id: get("id") } : blocked("invalid session id");
     case "worktree":
       return WORKTREE_ID_REGEX.test(get("id")) ? { kind: "worktree", id: get("id") } : blocked("invalid worktree id");
+    case "project":
+      return isProjectId(get("id")) ? { kind: "project", id: get("id") } : blocked("invalid project id");
     case "commit":
       return /^[0-9a-f]{7,40}$/.test(get("sha")) ? { kind: "commit", sha: get("sha") } : blocked("invalid commit sha");
     case "ref":
@@ -172,4 +177,9 @@ export function fileTargetHref(target: Pick<FileTarget, "path" | "line" | "col" 
   if (target.endLine !== undefined) query.set("end", String(target.endLine));
   if (target.worktreeId) query.set("worktree", target.worktreeId);
   return `vst://open?${query.toString()}`;
+}
+
+/** The one `vst://session|worktree|project?id=` serialiser; `classifyLink` parses it back. */
+export function entityHref(kind: EntityKind, id: string): string {
+  return `vst://${kind}?id=${encodeURIComponent(id)}`;
 }

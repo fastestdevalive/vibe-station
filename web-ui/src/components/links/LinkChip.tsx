@@ -6,11 +6,11 @@ import "./linkChip.css";
 
 interface LinkChipProps extends Omit<AnchorHTMLAttributes<HTMLAnchorElement>, "children"> {
   kind: ChipKind;
-  /** The label: the agent's own link text, always rendered as given (selection, find marks, streaming spans keep working). */
+  /** The label, always rendered as given (selection, find marks, streaming spans keep working). */
   children?: ReactNode;
   /** File name used only to pick the lined-page vs plain-page icon. */
   fileName?: string;
-  /** Replaces the kind icon (the session chip's status dot). */
+  /** Replaces the kind icon (a session's or project's own icon). */
   leading?: ReactNode;
   /** Extra class hooks (`md-path-link`, `md-entity-link`) kept for tests and selectors. */
   className?: string;
@@ -29,7 +29,8 @@ function KindIcon({ kind, fileName }: { kind: ChipKind; fileName?: string }) {
     case "web": return <Globe {...p} />;
     case "email": return <Mail {...p} />;
     case "phone": return <Phone {...p} />;
-    case "session": return null;
+    case "session":
+    case "project": return null; // always `leading`
   }
 }
 

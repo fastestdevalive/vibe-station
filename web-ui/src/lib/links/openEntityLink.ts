@@ -1,6 +1,7 @@
 import { useServerStore } from "../../hooks/useServerStore";
 import { useWorkspaceStore, type TileSpec } from "../../hooks/useStore";
 import { commitTab } from "../baseLayout";
+import { pathForBase } from "../baseRoutes";
 import { openContent } from "../openContent";
 import { openSubagentSession, routeForSession } from "../openSession";
 import { isSplitContent, useToolsBaseStore } from "../toolsPaneView";
@@ -10,7 +11,7 @@ import { emitLinkNotice } from "./linkNotice";
 import { confirmedCommit } from "./refStore";
 import type { LinkContext, LinkTarget } from "./types";
 
-type EntityTarget = Extract<LinkTarget, { kind: "session" | "worktree" | "commit" }>;
+type EntityTarget = Extract<LinkTarget, { kind: "session" | "worktree" | "project" | "commit" }>;
 
 /** The saved workspace the user is viewing (`/workspaces/:id`), if any. */
 function currentDocId(): string | null {
@@ -78,6 +79,15 @@ export function openEntityLink(t: EntityTarget, ctx: LinkContext): void {
     }
     if (focusTileInCurrentDoc((tile, key) => (tile.worktreeId ?? key) === t.id)) return;
     if (!navigateTo(`/worktree/${t.id}`)) emitLinkNotice("Could not open link");
+    return;
+  }
+
+  if (t.kind === "project") {
+    if (!server.projects.some((p) => p.id === t.id)) {
+      emitLinkNotice("This project no longer exists");
+      return;
+    }
+    if (!navigateTo(pathForBase({ kind: "project", id: t.id, dir: "" }))) emitLinkNotice("Could not open link");
     return;
   }
 

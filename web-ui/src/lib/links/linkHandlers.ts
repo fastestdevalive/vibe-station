@@ -27,6 +27,7 @@ function open(t: LinkTarget, ctx: LinkContext, ev?: MouseEvent | KeyboardEvent):
       return scrollToAnchor(t.id, ev);
     case "session":
     case "worktree":
+    case "project":
     case "commit":
       return openEntityLink(t, ctx);
     default:

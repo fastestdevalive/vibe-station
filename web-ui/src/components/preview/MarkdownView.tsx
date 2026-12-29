@@ -273,6 +273,8 @@ interface MarkdownViewProps {
   /** Session and working directory that file links in the source resolve against. */
   sessionId?: string;
   cwd?: string;
+  /** `LinkContext.entityNames`: the chat shows ids as names; a file keeps its own text. */
+  entityNames?: boolean;
   /** The file lives outside the repo (an artifact): relative images show "blocked", local links are inert unless they name an artifact. */
   external?: boolean;
   /**
@@ -293,7 +295,7 @@ interface MarkdownViewProps {
   scroller?: WideScroller;
 }
 
-export function MarkdownView({ source, blocks, fresh, api = null, worktreeId = null, scope = "worktree", filePath = null, external = false, commentSource, find, scroller: Scroller, renderImage, sessionId, cwd }: MarkdownViewProps) {
+export function MarkdownView({ source, blocks, fresh, api = null, worktreeId = null, scope = "worktree", filePath = null, external = false, commentSource, find, scroller: Scroller, renderImage, sessionId, cwd, entityNames }: MarkdownViewProps) {
   const cs = useTextComments();
   const startLine = commentSource?.startLine;
   const commentsOn = startLine != null && !!cs && cs.enabled && (filePath === cs.path || filePath?.endsWith(`/${cs.path}`) === true);
@@ -347,8 +349,8 @@ export function MarkdownView({ source, blocks, fresh, api = null, worktreeId = n
   const rowsByPath = useRowsByPath(worktreeId, external);
 
   const linkCtx: LinkContext = useMemo(
-    () => ({ api, contextId: worktreeId, scope, sessionId, cwd, fileDir }),
-    [api, worktreeId, scope, sessionId, cwd, fileDir],
+    () => ({ api, contextId: worktreeId, scope, sessionId, cwd, fileDir, entityNames }),
+    [api, worktreeId, scope, sessionId, cwd, fileDir, entityNames],
   );
   // Outside-repo files never get paths auto-linked: their local links stay inert unless they name an artifact.
   const remarkPlugins = api && worktreeId && !external ? REMARK_PLUGINS_LINKIFY : PLUGINS_PLAIN;
