@@ -1,6 +1,6 @@
 {
   "name": "@vibestation/web",
-  "version": "1.0.0-beta",
+  "version": "1.0.1-beta",
   "private": true,
   "type": "module",
   "scripts": {
