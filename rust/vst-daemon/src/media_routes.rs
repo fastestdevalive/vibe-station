@@ -24,6 +24,7 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/worktrees/:id/media-tickets", post(mint_for_worktree))
         .route("/projects/:id/media-tickets", post(mint_for_project))
+        .route("/vibes/:id/media-tickets", post(mint_for_vibe))
         // `get` also answers HEAD.
         .route("/media/:ticket", get(serve_ticket))
 }
@@ -45,6 +46,16 @@ async fn mint_for_project(
     Json(body): Json<MediaTicketRequest>,
 ) -> Response {
     let target = MediaTarget::new(MediaScope::Project, id, &body.path, body.absolute);
+    mint(state, token, target).await
+}
+
+async fn mint_for_vibe(
+    State(state): State<AppState>,
+    token: Option<Extension<TokenPayload>>,
+    Path(id): Path<String>,
+    Json(body): Json<MediaTicketRequest>,
+) -> Response {
+    let target = MediaTarget::new(MediaScope::Vibe, id, &body.path, body.absolute);
     mint(state, token, target).await
 }
 
@@ -117,6 +128,11 @@ async fn read_video(state: &AppState, target: &MediaTarget) -> Result<FileRespon
             .get_file(id, path)
             .await
             .map_err(worktree_err_to_response),
+        MediaScope::Vibe => state
+            .vibe_routes
+            .get_file(id, path)
+            .await
+            .map_err(crate::server::vibe_file_err),
     };
     match read.map_err(|e| Box::new(e.into_response()))? {
         video @ (FileResponse::Video { .. } | FileResponse::ArtifactVideo(_)) => Ok(video),

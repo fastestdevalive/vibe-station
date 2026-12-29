@@ -39,6 +39,7 @@ pub fn index_key(scope: WatchScope, id: &str) -> String {
     match scope {
         WatchScope::Worktree => format!("wt:{id}"),
         WatchScope::Project => format!("proj:{id}"),
+        WatchScope::Vibe => format!("vibe:{id}"),
     }
 }
 

@@ -620,6 +620,7 @@ pub enum WatchScope {
     #[default]
     Worktree,
     Project,
+    Vibe,
 }
 
 /// The `session` payload of `remote:connected`.

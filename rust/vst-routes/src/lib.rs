@@ -55,6 +55,7 @@ pub mod terminal_delivery;
 pub mod terminal_reaper;
 pub mod transcript_outline;
 pub mod transcript_search;
+pub mod vibe_files;
 pub mod vibe_sessions;
 pub mod vibes;
 pub mod worktrees;

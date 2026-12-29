@@ -24,6 +24,7 @@ const MAX_TICKETS: usize = 512;
 pub enum MediaScope {
     Project,
     Worktree,
+    Vibe,
 }
 
 /// The file a ticket stands for, as the file route receives it.

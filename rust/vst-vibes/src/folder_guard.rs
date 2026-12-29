@@ -61,6 +61,27 @@ pub fn create_unique_vibe_folder(
     Ok(candidate)
 }
 
+/// Whether `folder` is a real (non-symlink) directory directly inside `vibes_root`. Reads no entries.
+fn is_safe_direct_child(vibes_root: &Path, folder: &Path) -> bool {
+    if !std::fs::symlink_metadata(folder).is_ok_and(|m| m.file_type().is_dir()) {
+        return false;
+    }
+    let (Some(parent), Some(name)) = (folder.parent(), folder.file_name()) else {
+        return false;
+    };
+    let (Ok(canon_root), Ok(canon_parent)) = (
+        std::fs::canonicalize(vibes_root),
+        std::fs::canonicalize(parent),
+    ) else {
+        return false;
+    };
+    canon_parent == canon_root
+        && matches!(
+            Path::new(name).components().collect::<Vec<_>>().as_slice(),
+            [Component::Normal(_)]
+        )
+}
+
 /// Result of inspecting a Vibe folder for `delete-preview` or guarded delete.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FolderInspection {
@@ -88,25 +109,7 @@ pub fn inspect_vibe_folder(vibes_root: &Path, folder: &Path, file_cap: usize) ->
     let is_symlink = meta.file_type().is_symlink();
     let is_dir = meta.file_type().is_dir();
 
-    let is_safe_direct_child = if is_symlink || !is_dir {
-        false
-    } else if let (Ok(canon_root), Some(parent), Some(name)) = (
-        std::fs::canonicalize(vibes_root),
-        folder.parent(),
-        folder.file_name(),
-    ) {
-        if let Ok(canon_parent) = std::fs::canonicalize(parent) {
-            canon_parent == canon_root
-                && matches!(
-                    Path::new(name).components().collect::<Vec<_>>().as_slice(),
-                    [Component::Normal(_)]
-                )
-        } else {
-            false
-        }
-    } else {
-        false
-    };
+    let is_safe_direct_child = is_safe_direct_child(vibes_root, folder);
 
     let file_count = if is_dir && !is_symlink {
         count_files_capped(folder, file_cap)
@@ -120,6 +123,38 @@ pub fn inspect_vibe_folder(vibes_root: &Path, folder: &Path, file_cap: usize) ->
         is_safe_direct_child,
         file_count,
     }
+}
+
+/// The canonical root a Vibe's working folder may be read from, or `None` when
+/// the folder is not a real (non-symlink) direct child of `vibes_root`: an agent
+/// could otherwise swap it for a link to anywhere. Blocking.
+#[must_use]
+pub fn canonical_vibe_root(vibes_root: &Path, folder: &Path) -> Option<PathBuf> {
+    if !is_safe_direct_child(vibes_root, folder) {
+        return None;
+    }
+    std::fs::canonicalize(folder).ok()
+}
+
+/// Whether the tree entry at `rel` is only the daemon's own hook plumbing: one
+/// of its files, or a directory on the way to them holding no user file.
+/// Blocking.
+#[must_use]
+pub fn is_daemon_only(root: &Path, rel: &str, is_dir: bool) -> bool {
+    if !is_dir {
+        return DAEMON_WRITTEN_FILES.contains(&rel);
+    }
+    let prefix = format!("{rel}/");
+    if !DAEMON_WRITTEN_FILES.iter().any(|p| p.starts_with(&prefix)) {
+        return false;
+    }
+    let dir = root.join(rel);
+    // A link on the way would make the walk below read outside the folder.
+    let Ok(real_root) = std::fs::canonicalize(root) else {
+        return false;
+    };
+    std::fs::canonicalize(&dir).is_ok_and(|real| real == real_root.join(rel))
+        && count_user_files(root, &dir, 1) == 0
 }
 
 /// Remove `folder` ONLY if it is a real, non-symlink direct child of canonical
@@ -156,8 +191,13 @@ const DAEMON_WRITTEN_FILES: &[&str] = &[
 ];
 
 fn count_files_capped(root: &Path, cap: usize) -> usize {
+    count_user_files(root, root, cap)
+}
+
+/// User files under `start`, a directory inside the Vibe folder `root`.
+fn count_user_files(root: &Path, start: &Path, cap: usize) -> usize {
     let mut count = 0usize;
-    let mut stack = vec![root.to_path_buf()];
+    let mut stack = vec![start.to_path_buf()];
     while let Some(dir) = stack.pop() {
         let Ok(rd) = std::fs::read_dir(&dir) else {
             continue;
@@ -217,6 +257,49 @@ mod tests {
         taken2.insert(root.join("scout-3").to_string_lossy().to_string());
         let p3 = create_unique_vibe_folder(&root, "scout", &taken2).unwrap();
         assert_eq!(p3.file_name().unwrap(), "scout-4");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_plumbing_directory_is_listed_not_walked() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("vibe");
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join(".claude")).unwrap();
+        // Walked, the empty target would count as plumbing and be hidden.
+        assert!(!is_daemon_only(&root, ".claude", true));
+    }
+
+    #[test]
+    fn daemon_plumbing_is_hidden_until_a_user_file_joins_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join(".claude/commands")).unwrap();
+        std::fs::write(root.join(".claude/commands/vst.md"), "x").unwrap();
+        assert!(is_daemon_only(root, ".claude", true));
+        assert!(is_daemon_only(root, ".claude/commands/vst.md", false));
+
+        std::fs::write(root.join(".claude/commands/mine.md"), "x").unwrap();
+        assert!(!is_daemon_only(root, ".claude", true));
+        assert!(!is_daemon_only(root, "notes", true));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn vibe_root_refuses_a_symlinked_or_outside_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let vibes = tmp.path().join("vibes");
+        let outside = tmp.path().join("precious");
+        std::fs::create_dir_all(vibes.join("real")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, vibes.join("sneaky")).unwrap();
+
+        assert!(canonical_vibe_root(&vibes, &vibes.join("real")).is_some());
+        assert_eq!(canonical_vibe_root(&vibes, &vibes.join("sneaky")), None);
+        assert_eq!(canonical_vibe_root(&vibes, &outside), None);
+        assert_eq!(canonical_vibe_root(&vibes, &vibes.join("real/..")), None);
     }
 
     #[cfg(unix)]

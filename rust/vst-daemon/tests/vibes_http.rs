@@ -5,7 +5,7 @@ mod common;
 
 use std::path::Path;
 
-use axum::http::StatusCode;
+use axum::http::{Method, StatusCode};
 use serde_json::json;
 use vst_store::layouts::LayoutRow;
 use vst_types::events::ServerEvent;
@@ -93,6 +93,30 @@ async fn vibes_journey() {
     assert_eq!(fetched["memoryCount"], 2);
     assert_eq!(fetched["folderFileCount"], 1);
     assert_eq!(fetched["chatCount"], 1);
+
+    // The working folder is served read-only under /api, and nothing outside it.
+    let (status, tree) = env.get_json(&format!("/api/vibes/{vibe_id}/tree")).await;
+    assert_eq!(status, StatusCode::OK, "tree: {tree}");
+    assert!(tree.to_string().contains("readme.txt"), "{tree}");
+    let (status, bytes) = env
+        .request(
+            Method::GET,
+            &format!("/api/vibes/{vibe_id}/files/readme.txt"),
+            None,
+        )
+        .await;
+    assert_eq!((status, bytes.as_slice()), (StatusCode::OK, &b"hi"[..]));
+    let (status, err) = env
+        .get_json(&format!("/api/vibes/{vibe_id}/files/..%2F..%2Foutside.txt"))
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{err}");
+    let (status, link) = env
+        .post_json(
+            &format!("/api/vibes/{vibe_id}/resolve-link"),
+            json!({ "path": "readme.txt" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "resolve-link: {link}");
 
     // 4. home_conflict & unknown vibeId -> 404.
     let (status, err) = env

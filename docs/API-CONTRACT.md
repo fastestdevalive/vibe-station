@@ -239,6 +239,8 @@ Project and worktree file/tree/diff/changed-paths/commits routes (and worktree `
 | GET / POST / PATCH / DELETE | `/vibes/:id/memory` · `.../memory/:entryId` | `{ text }` | `MemoryEntry[]` / `MemoryEntry` | `409 memory_entry_gone`. API writes check hash first, emit `vibe:external` if changed outside (reapplying the op to `.shadow/` while flagged), and emit `vibe:upserted`. |
 | GET / PUT / DELETE | `/vibes/:id/topics/:name` | `{ text }` | `VibeTopicSummary[]` / `VibeTopicResponse` | `VibeTopicResponse` includes `externalPending?`. `PUT`/`DELETE` emit `vibe:upserted`; `PUT` supersedes external edits and clears `externalPending`. |
 | POST | `/vibes/:id/external/keep` · `/revert` | `{ file }` | `{ ok }` | Clears `externalPending` and resolves `vibe:external` using `.shadow/` copies (revert restores the last version saved via the API), then emits `vibe:upserted`. |
+| GET | `/vibes/:id/tree` · `/files/*path` · `/stat/*path` · `/artifacts/:artifactId/stat` | `?path=&showHidden=` (tree) | as the `/projects/:id` routes | Read-only, rooted at the Vibe's working folder (`rust/vst-routes/src/vibe_files.rs`). 403 `access_denied` when the folder is not a real direct child of the vibes root. The tree omits the daemon's own hook files. No git routes. |
+| POST | `/vibes/:id/resolve-link` · `/media-tickets` | as the `/projects/:id` routes | same | `WatchScope` `vibe` watches the same folder. |
 | GET | `/vibes/:id/artifacts` | — | `{ rev, cap, total, items }` | `/vibes/:id/comment-threads*` returns `400 comments_unsupported_for_vibe`. |
 | GET / PUT | `/user/ordered-lists/:scopeKey` | `{ itemIds: string[] }` | `OrderedList` | `scopeKey` in `pinned-all`, `projects`, `spaces`, `vibes`. |
 
@@ -576,14 +578,16 @@ Backpressure: if the server's WS write buffer exceeds ~1 MB queued (slow consume
 | `session:input` | `{ sessionId, data }` | Keystrokes → pty stdin. |
 | `session:resize` | `{ sessionId, cols, rows }` | Viewport changed → server applies `TIOCSWINSZ`. |
 | `session:close` | `{ sessionId }` | Stop streaming output (state subscription unaffected). |
-| `file:watch` | `{ worktreeId, path }` | Watch one file (preview pane just opened it). |
+| `file:watch` | `{ worktreeId, path, scope? }` | Watch one file (preview pane just opened it). |
 | `file:unwatch` | `{ worktreeId, path }` | |
-| `tree:watch` | `{ worktreeId, path? }` | Watch tree under `path` (default = worktree root). |
+| `tree:watch` | `{ worktreeId, path?, scope? }` | Watch tree under `path` (default = worktree root). |
 | `tree:unwatch` | `{ worktreeId, path? }` | |
 | `chat:open` | `{ sessionId, sinceSeq? }` | Subscribe to a JSON session's normalized event stream → triggers a `chat:replay` + initial `session:meta`. |
 | `chat:close` | `{ sessionId }` | Unsubscribe from the JSON event stream. |
 | `browser:pane-focus` | `{ targetId, scopeKind, scopeId, active }` | Register/clear which open Browser pane receives `browser:command` (cleared on disconnect). |
 | `ping` | — | Server replies `pong`. |
+
+`scope` is `"worktree"` (default), `"project"` or `"vibe"`; `worktreeId` then carries the project or Vibe id.
 
 ### Server → Client — per-session (subscribers / open streams, high-frequency)
 
