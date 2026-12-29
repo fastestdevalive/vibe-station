@@ -45,6 +45,7 @@ use vst_types::rest::browser::{
     CreateBrowserTargetRequest, SaveScreenshotRequest, SaveScreenshotResponse,
     TakeBrowserOpensRequest, TakeBrowserOpensResponse,
 };
+use vst_vibes::folder_guard::canonical_vibe_root;
 use vst_ws::broadcaster::WsHub;
 
 use crate::browser_opens::PendingBrowserOpens;
@@ -92,6 +93,7 @@ pub struct BrowserRouteState {
     pub pending_opens: PendingBrowserOpens,
     pub origin_policy: OriginPolicy,
     pub no_auth: bool,
+    pub vibes_root: PathBuf,
 }
 
 /// Routes relative to `/api`, so `server.rs` can `.merge(browser_routes::routes::<AppState>())`
@@ -172,11 +174,14 @@ async fn resolve_scope_root(
             }
             None
         }
-        ScopeKind::Vibe => state
-            .store
-            .get_vibe(scope_id)
-            .await
-            .map(|v| PathBuf::from(v.folder)),
+        ScopeKind::Vibe => {
+            let folder = PathBuf::from(state.store.get_vibe(scope_id).await?.folder);
+            let vibes_root = state.vibes_root.clone();
+            tokio::task::spawn_blocking(move || canonical_vibe_root(&vibes_root, &folder))
+                .await
+                .ok()
+                .flatten()
+        }
     }
 }
 

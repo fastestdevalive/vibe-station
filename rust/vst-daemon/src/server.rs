@@ -871,15 +871,28 @@ pub fn build_state(opts: BuildServerOptions) -> AppState {
 
     let paths_for_ws = opts.paths.clone();
     let store_for_ws = opts.store.clone();
+    let vibes_root = std::env::var_os("VST_VIBES_ROOT")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join("vibes")))
+        .unwrap_or_else(|| opts.paths.vst_home().join("vibes-folders"));
+    let vibes_root_for_ws = vibes_root.clone();
     let worktree_path_resolver = Arc::new(move |id: &str, scope: WatchScope| {
-        let projects = futures::executor::block_on(store_for_ws.get_all_projects());
+        let projects = || futures::executor::block_on(store_for_ws.get_all_projects());
         match scope {
-            WatchScope::Project => projects
+            WatchScope::Vibe => {
+                futures::executor::block_on(store_for_ws.get_vibe(id)).and_then(|vibe| {
+                    vst_vibes::folder_guard::canonical_vibe_root(
+                        &vibes_root_for_ws,
+                        std::path::Path::new(&vibe.folder),
+                    )
+                })
+            }
+            WatchScope::Project => projects()
                 .into_iter()
                 .find(|p| p.id == id)
                 .map(|p| PathBuf::from(&p.absolute_path)),
             WatchScope::Worktree => {
-                for p in projects {
+                for p in projects() {
                     for w in p.worktrees {
                         if w.id == id {
                             return Some(paths_for_ws.worktree_path(&p.id, &w.id));
@@ -942,14 +955,10 @@ pub fn build_state(opts: BuildServerOptions) -> AppState {
         wallpaper_catalog,
     );
 
-    let vibes_root = std::env::var_os("VST_VIBES_ROOT")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join("vibes")))
-        .unwrap_or_else(|| opts.paths.vst_home().join("vibes-folders"));
     let vibe_service = vst_vibes::VibeService::new(
         opts.store.clone(),
         opts.broadcaster.clone(),
-        vibes_root,
+        vibes_root.clone(),
         opts.paths.vst_home().join("vibes"),
     );
     let space_routes = SpaceRoutes::new(opts.store.clone(), opts.broadcaster.clone());
@@ -975,6 +984,7 @@ pub fn build_state(opts: BuildServerOptions) -> AppState {
         pending_opens: Default::default(),
         origin_policy: origin_policy.clone(),
         no_auth: opts.no_auth,
+        vibes_root,
     };
 
     let checkpoints =
@@ -1260,6 +1270,14 @@ pub fn router_from_state(state: AppState) -> Router {
                 .patch(handle_patch_vibe)
                 .delete(handle_delete_vibe),
         )
+        .route("/vibes/:id/tree", get(handle_vibe_tree))
+        .route("/vibes/:id/files/*path", get(handle_vibe_get_file))
+        .route("/vibes/:id/stat/*path", get(handle_vibe_stat))
+        .route(
+            "/vibes/:id/artifacts/:artifact_id/stat",
+            get(handle_vibe_artifact_stat),
+        )
+        .route("/vibes/:id/resolve-link", post(handle_vibe_resolve_link))
         .route("/vibes/:id/delete-preview", get(handle_vibe_delete_preview))
         .route("/vibes/:id/pin", patch(handle_vibe_pin))
         .route(
@@ -5370,6 +5388,85 @@ async fn handle_patch_vibe_permissions(
 
 fn vibe_err(err: VibeRouteError) -> (StatusCode, Json<serde_json::Value>) {
     err.into_http_pair()
+}
+
+/// Errors of the Vibe file routes, shaped like the project file routes' errors.
+pub(crate) fn vibe_file_err(err: VibeRouteError) -> (StatusCode, Json<serde_json::Value>) {
+    let status = StatusCode::from_u16(err.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    (
+        status,
+        Json(serde_json::json!({ "error": err.message, "reason": err.code })),
+    )
+}
+
+async fn handle_vibe_tree(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    Query(query): Query<PathQuery>,
+) -> Result<Json<Vec<TreeEntry>>, (StatusCode, Json<serde_json::Value>)> {
+    state
+        .vibe_routes
+        .tree(&id, query.path.as_deref(), query.show_hidden)
+        .await
+        .map(Json)
+        .map_err(vibe_file_err)
+}
+
+async fn handle_vibe_get_file(
+    State(state): State<AppState>,
+    method: Method,
+    headers: HeaderMap,
+    axum::extract::Path((id, file_path)): axum::extract::Path<(String, String)>,
+) -> Result<Response, (StatusCode, Json<serde_json::Value>)> {
+    let resp = state
+        .vibe_routes
+        .get_file(&id, &file_path)
+        .await
+        .map_err(vibe_file_err)?;
+    vst_routes::file_serving::render_file_response(
+        resp,
+        &headers,
+        &method,
+        harden_raw_file_response,
+    )
+    .await
+}
+
+async fn handle_vibe_stat(
+    State(state): State<AppState>,
+    axum::extract::Path((id, file_path)): axum::extract::Path<(String, String)>,
+) -> Result<Json<vst_types::rest::worktrees::FileStat>, (StatusCode, Json<serde_json::Value>)> {
+    state
+        .vibe_routes
+        .stat_file(&id, &file_path)
+        .await
+        .map(Json)
+        .map_err(vibe_file_err)
+}
+
+async fn handle_vibe_artifact_stat(
+    State(state): State<AppState>,
+    axum::extract::Path((id, artifact_id)): axum::extract::Path<(String, String)>,
+) -> Result<Json<vst_types::rest::worktrees::FileStat>, (StatusCode, Json<serde_json::Value>)> {
+    state
+        .vibe_routes
+        .stat_artifact(&id, &artifact_id)
+        .await
+        .map(Json)
+        .map_err(vibe_file_err)
+}
+
+async fn handle_vibe_resolve_link(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    Json(body): Json<ResolveLinkBody>,
+) -> Result<Json<ResolveLinkResult>, (StatusCode, Json<serde_json::Value>)> {
+    state
+        .vibe_routes
+        .resolve_link(&id, &body.path, body.cwd.as_deref())
+        .await
+        .map(Json)
+        .map_err(vibe_file_err)
 }
 
 async fn handle_list_vibes(
