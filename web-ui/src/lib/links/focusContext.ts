@@ -1,6 +1,8 @@
 import type { FileScope } from "../../api/types";
+import { MOBILE_QUERY } from "../../hooks/useIsMobile";
 import { useServerStore } from "../../hooks/useServerStore";
 import { useWorkspaceStore, type ToolTab } from "../../hooks/useStore";
+import { useVibesStore } from "../../store/vibesStore";
 import { baseOfSession, pathForBase } from "../baseRoutes";
 import { isSplitContent, isToolPanelShown } from "../toolsPaneView";
 import { navigateTo } from "./linkNavigator";
@@ -22,6 +24,7 @@ export function isContextActive(id: string, scope: FileScope): boolean {
   const s = useWorkspaceStore.getState();
   const p = window.location.pathname;
   const under = (base: string) => p === base || p.startsWith(base + "/");
+  if (scope === "vibe") return under(`/vibes/${id}`) && s.activeVibeContextId === id;
   return scope === "worktree"
     ? under(`/worktree/${id}`) && s.activeWorktreeId === id
     : under(`/project/${id}`) && s.activeDirectContextId === id && s.activeWorktreeId == null;
@@ -46,7 +49,7 @@ export function waitForActiveContext(id: string, scope: FileScope, ms: number): 
 }
 
 export interface FocusRequest {
-  /** Link's context id (worktree or project id). */
+  /** Link's context id (worktree, project or Vibe id). */
   id: string;
   scope: FileScope;
   /** Originating session: navigation target when the context is not active. */
@@ -82,10 +85,29 @@ export async function focusContext(r: FocusRequest): Promise<void> {
   };
   const background = (notice: boolean) => {
     write({ activate: false });
-    if (notice) emitLinkNotice(`Opened in ${id}'s files`);
+    if (!notice) return;
+    // A Vibe's id is opaque: name it.
+    const name = scope === "vibe" ? useVibesStore.getState().vibes.find((v) => v.id === id)?.name : undefined;
+    emitLinkNotice(`Opened in ${name ?? id}'s files`);
   };
 
   if (isSuperseded(token)) return background(false);
+  // A phone has no tools pane beside a Vibe: its files are the full-screen view of the Vibe page.
+  if (scope === "vibe" && window.matchMedia?.(MOBILE_QUERY).matches) {
+    const files = `${pathForBase({ kind: "vibe", id, dir: "" })}?browse=files`;
+    // A link inside that view is already there: a second entry would take two Backs to leave.
+    const there = window.location.pathname + window.location.search === files;
+    if (!there && !navigateTo(files)) return background(true);
+    // Activating a context drops any pending line jump, so write only once the Vibe is the active one.
+    if (!isContextActive(id, scope)) {
+      const ready = await waitForActiveContext(id, scope, 3000);
+      if (isSuperseded(token)) return background(false);
+      if (!ready) return background(true);
+      await new Promise((res) => setTimeout(res, 0));
+    }
+    write({ activate: true });
+    return;
+  }
   if (isContextActive(id, scope)) return activate();
   // Detached /workspaces/:id view: add the tab, never set the global active file.
   if (window.location.pathname.startsWith("/workspaces/")) return background(true);

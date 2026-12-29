@@ -5,13 +5,7 @@ import { Panel, PanelGroup, PanelResizeHandle, type ImperativePanelHandle } from
 import { useLayout } from "@/hooks/useLayout";
 import { useWorktreeFocusHint } from "@/hooks/useWorktreeFocusHint";
 import { PaneFullscreenChrome, type PaneFullscreenPlacement } from "@/components/layout/PaneFullscreenChrome";
-import {
-  useWorkspaceStore,
-  DEFAULT_WORKTREE_LAYOUT,
-  effectiveToolTab,
-  LEFT_SIDEBAR_MIN_WIDTH,
-  LEFT_SIDEBAR_MAX_WIDTH,
-} from "@/hooks/useStore";
+import { useWorkspaceStore, DEFAULT_WORKTREE_LAYOUT, effectiveToolTab, LEFT_SIDEBAR_MIN_WIDTH, LEFT_SIDEBAR_MAX_WIDTH, contextKey } from "@/hooks/useStore";
 import { ToolsRailColumn } from "@/components/layout/ToolsRailColumn";
 import { useToolsPaneMachine, useToolsSlide } from "@/components/layout/useToolsSlide";
 import { toolsHasContent, toolsListOpen } from "@/lib/toolsPaneView";
@@ -90,8 +84,6 @@ export function Layout({
     terminalDockVisible,
     toolSplitOrientation,
     toolSplitOrientationUserSet,
-    activeWorktreeId,
-    activeDirectContextId,
     toolPanelTab,
     // ⚠️ `layoutMode` here is the per-worktree pane-arrangement mode
     // ("classic" | "workspace") from useLayout()/WorktreeLayout — unrelated to
@@ -189,7 +181,7 @@ export function Layout({
   // Tools pane machine (M12, `toolsPaneMachine.ts`): what the window's tools pane shows (the same store rule its
   // ToolPanel renders), so the change and what it animates are decided in this one render. A toggled close keeps the
   // pane (its fit, rail and chip zone) until its slide has reached zero (`holdPane`); `toolsShown` is that state.
-  const toolsCtx = activeWorktreeId ?? activeDirectContextId ?? null;
+  const toolsCtx = useWorkspaceStore(contextKey);
   const toolsCtxKey = toolsCtx ?? "__none__";
   const toolsList = useWorkspaceStore((s) => toolsListOpen(s, toolsCtxKey, toolPanelTab));
   const toolsContent = useWorkspaceStore((s) => toolsHasContent(s, toolsCtxKey, toolPanelTab));
@@ -228,7 +220,7 @@ export function Layout({
   // (in a microtask, not re-entrantly inside the library's callback loop, and flushed so the fix commits before
   // the next paint instead of a scheduled render a frame later). Collapsing (not a 0
   // `defaultSize`, cf. the dock below) keeps 60 as the size the first open restores.
-  const topGroupKey = dashboardPane == null && hasToolPanel ? (activeWorktreeId ?? activeDirectContextId ?? "__none__") : null;
+  const topGroupKey = dashboardPane == null && hasToolPanel ? (toolsCtx ?? "__none__") : null;
   const toolsInSplitRef = useRef(toolsInSplit);
   useLayoutEffect(() => {
     toolsInSplitRef.current = toolsInSplit;
@@ -449,7 +441,7 @@ export function Layout({
   // have no worktree — the direct context (project) id. Matches how useLayout
   // keys region visibility, so each context keeps its own split sizes instead
   // of every direct session sharing one "__none__" bucket.
-  const wt = activeWorktreeId ?? activeDirectContextId ?? "__none__";
+  const wt = toolsCtx ?? "__none__";
 
   // Canvas mode is `workspace` WITH a canvas node. A project route can be in workspace mode
   // with no canvas and renders the classic split, so `paneLayoutMode` alone is not enough.

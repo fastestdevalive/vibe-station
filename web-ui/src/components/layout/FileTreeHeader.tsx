@@ -14,6 +14,8 @@ interface FileTreeHeaderProps {
    *  itself still shows: a direct session's git status is always "local",
    *  so there's nothing to pick, just something to view. */
   isProject?: boolean;
+  /** A Vibe's folder: no git, so only the title. */
+  isPlainFolder?: boolean;
 }
 
 /** One "Compare against" menu entry. */
@@ -32,7 +34,7 @@ interface CompareOption {
  * `FileTreeSidebar` renders it internally by default AND `FilesLeftPane`/any other
  * caller can render it standalone without duplicating the markup or the logic.
  */
-export function FileTreeHeader({ contextId, isProject = false }: FileTreeHeaderProps) {
+export function FileTreeHeader({ contextId, isProject = false, isPlainFolder = false }: FileTreeHeaderProps) {
   const setDiffScopeForWorktree = useWorkspaceStore((s) => s.setDiffScopeForWorktree);
   const setTreeScopeForWorktree = useWorkspaceStore((s) => s.setTreeScopeForWorktree);
 
@@ -108,6 +110,10 @@ export function FileTreeHeader({ contextId, isProject = false }: FileTreeHeaderP
   // Before the server store loads there is no default entry yet, even if the stored compare base is "default".
   const selectedKey = effectiveTreeScope === "local" ? "local" : defaultBranch ? compareBase : "base";
   const selectedLabel = compareOptions.find((o) => o.key === selectedKey)?.label ?? "vs HEAD";
+
+  if (isPlainFolder) {
+    return <RailHeader mode="tree" className="file-tree-sidebar-header" left={<span className="rail-header__title">Files</span>} />;
+  }
 
   return (
     <RailHeader

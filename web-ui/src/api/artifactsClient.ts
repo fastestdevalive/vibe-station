@@ -29,7 +29,7 @@ async function failure(res: Response): Promise<never> {
 export function createArtifactsClient({ baseUrl, apiFetch }: Deps) {
   return {
     async listArtifacts(scopeId: string, scope: ArtifactScopeParam = "worktree"): Promise<ArtifactListResponse> {
-      const seg = scope === "project" ? "projects" : scope === "vibe" ? "vibes" : "worktrees";
+      const seg = `${scope}s`;
       const res = await apiFetch(`${baseUrl()}/${seg}/${encodeURIComponent(scopeId)}/artifacts`);
       if (!res.ok) return failure(res);
       return res.json() as Promise<ArtifactListResponse>;

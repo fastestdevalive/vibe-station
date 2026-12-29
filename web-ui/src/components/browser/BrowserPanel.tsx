@@ -72,7 +72,7 @@ interface Frame {
 export function BrowserPanel(props: BrowserPanelProps) {
   const { api, worktreeId = null, scope = "worktree", initialUrl, visible = true, variant = "panel" } = props;
   const client = api ?? defaultApi;
-  const scopeKind: ArtifactScopeKind = scope === "project" ? "project" : "worktree";
+  const scopeKind: ArtifactScopeKind = scope;
   const scopeId = worktreeId ?? "";
   const historyKey = props.historyKey ?? scopeId;
   const containerRef = useRef<HTMLDivElement>(null);

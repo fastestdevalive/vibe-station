@@ -11,7 +11,18 @@ import type { VibeFiles } from "./useVibeFiles";
 import { tildePath } from "./vibeModel";
 
 /** Who it is, Memory, Topics, Working folder. */
-export function VibeSideColumn({ api, vibe, files }: { api: ApiInstance; vibe: Vibe; files: VibeFiles }) {
+export function VibeSideColumn({
+  api,
+  vibe,
+  files,
+  onBrowse,
+}: {
+  api: ApiInstance;
+  vibe: Vibe;
+  files: VibeFiles;
+  /** Phones only: with no tools pane, the folder is browsed from here. */
+  onBrowse?: () => void;
+}) {
   const [editingAbout, setEditingAbout] = useState(false);
   const memoryEdit = files.external.find((e) => e.file === "MEMORY.md");
 
@@ -69,6 +80,11 @@ export function VibeSideColumn({ api, vibe, files }: { api: ApiInstance; vibe: V
           {tildePath(vibe.folder)}
         </div>
         <p className="vibe-note">A plain folder: no version control, no PR. Its chats read and write it.</p>
+        {onBrowse ? (
+          <button type="button" className="btn vibe-folder__browse" onClick={onBrowse}>
+            Browse files and artifacts
+          </button>
+        ) : null}
       </section>
     </aside>
   );

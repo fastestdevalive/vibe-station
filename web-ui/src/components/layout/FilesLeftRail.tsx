@@ -17,6 +17,7 @@ import { openBlankBrowserTab } from "@/lib/openBrowser";
 import { shortcutHints } from "@/lib/shortcutHints";
 import { useToolsBaseStore } from "@/lib/toolsPaneView";
 import { useDevicesStore } from "@/store/devicesStore";
+import { useVibesStore } from "@/store/vibesStore";
 
 interface FilesLeftRailProps {
   /** Resolved context id: worktree id or direct-session project id. */
@@ -52,10 +53,13 @@ export function FilesLeftRail({ worktreeId }: FilesLeftRailProps) {
   const { toolPanelTab, setToolPanelTab, toggleToolPanel } = useLayout();
   const effectiveTab = effectiveToolTab(toolPanelTab);
   const isMobile = useIsMobile();
-  // A Vibe's folder is not a checkout: Artifacts only.
-  const vibeOnly = useToolsBaseStore((s) => s.base?.kind === "vibe") && !isMobile;
+  // A Vibe's folder is not a checkout: the file tree and Artifacts only.
+  // Also from the Vibes list: the context is bound an effect after the first paint.
+  const listed = useVibesStore((s) => s.vibes.some((v) => v.id === worktreeId));
+  const isVibe = useWorkspaceStore((s) => s.activeVibeContextId === worktreeId) || listed;
 
-  const mode = useWorkspaceStore((s) => s.filesLeftPaneMode[worktreeId] ?? "tree");
+  const savedMode = useWorkspaceStore((s) => s.filesLeftPaneMode[worktreeId] ?? "tree");
+  const mode = isVibe && savedMode !== "artifacts" ? "tree" : savedMode;
   const setFilesLeftPaneMode = useWorkspaceStore((s) => s.setFilesLeftPaneMode);
   const fileTreeVisible = useWorkspaceStore((s) => s.fileTreeVisible);
   const toggleFileTree = useWorkspaceStore((s) => s.toggleFileTree);
@@ -132,12 +136,12 @@ export function FilesLeftRail({ worktreeId }: FilesLeftRailProps) {
       aria-orientation="vertical"
     >
       {/* Top group: Tree, Search, Outline, References */}
-      {vibeOnly ? null : <div
+      <div
         className="files-left-rail__group"
         role="group"
         aria-label="Files modes"
       >
-        {FILE_MODES.map((fm) => {
+        {(isVibe ? FILE_MODES.slice(0, 1) : FILE_MODES).map((fm) => {
           const Icon = fm.icon;
           // Active whenever the Files tool is selected AND this is the current
           // sub-mode — independent of the panel's open/closed visibility, so a
@@ -158,9 +162,9 @@ export function FilesLeftRail({ worktreeId }: FilesLeftRailProps) {
             </button>
           );
         })}
-      </div>}
+      </div>
 
-      {vibeOnly ? null : <div className="files-left-rail__divider" role="separator" />}
+      <div className="files-left-rail__divider" role="separator" />
 
       {/* Bottom group: Browser, Artifacts (list mode), VCS */}
       <div
@@ -168,7 +172,7 @@ export function FilesLeftRail({ worktreeId }: FilesLeftRailProps) {
         role="group"
         aria-label="Tool selection"
       >
-        {vibeOnly ? null : <button
+        {isVibe ? null : <button
           type="button"
           aria-label={browserLabel}
           aria-pressed={splits ? undefined : browserActive}
@@ -197,7 +201,7 @@ export function FilesLeftRail({ worktreeId }: FilesLeftRailProps) {
           );
         })}
 
-        {vibeOnly ? null : <button
+        {isVibe ? null : <button
           type="button"
           aria-label="Version Control"
           aria-pressed={vcsPressed}
@@ -209,7 +213,7 @@ export function FilesLeftRail({ worktreeId }: FilesLeftRailProps) {
         </button>}
       </div>
 
-      {vibeOnly ? null : (
+      {isVibe ? null : (
         <>
           <div className="files-left-rail__divider" role="separator" />
           <button
@@ -226,7 +230,7 @@ export function FilesLeftRail({ worktreeId }: FilesLeftRailProps) {
       )}
 
       {/* Pinned to the rail's bottom edge. Phones and canvas tiles have a terminal dock or tile instead. */}
-      {splits && !vibeOnly ? (
+      {splits && !isVibe ? (
         <button
           type="button"
           aria-label="Terminal"

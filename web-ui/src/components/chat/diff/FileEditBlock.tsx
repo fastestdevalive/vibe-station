@@ -4,7 +4,7 @@ import { countLines } from "@/preview/diffFromTexts";
 import { ScrollRegion } from "../ScrollRegion";
 import { DiffView } from "@/components/preview/DiffView";
 import { api } from "@/api";
-import { useWorkspaceStore } from "@/hooks/useStore";
+import { useWorkspaceStore, contextKey, isVibeContext } from "@/hooks/useStore";
 import { dispatchLink } from "@/lib/links/linkHandlers";
 import { useLinkContext } from "@/components/links/LinkContextReact";
 import type { LinkContext } from "@/lib/links/types";
@@ -63,9 +63,8 @@ export function FileEditBlock({ tool, diffs, index = 0, cwd, defaultOpen = true,
   const long = c.lineCount > LONG_LINES;
   const [open, setOpen] = useRowOpen(key, defaultOpen && !c.collapsedByDefault);
   const [showAll, setShowAll] = useState(false);
-  // The tools pane's context key: the worktree, or for a direct agent its project (`activeDirectContextId`) —
-  // the same `activeWorktreeId ?? activeDirectContextId` key `useLayout` uses, so Open file works in both.
-  const activeContext = useWorkspaceStore((s) => s.activeWorktreeId ?? s.activeDirectContextId);
+  // The tools pane's context key, the same one `useLayout` uses, so Open file works in every kind of context.
+  const activeContext = useWorkspaceStore(contextKey);
   const activeIsWorktree = useWorkspaceStore((s) => s.activeWorktreeId != null);
   const chatLinkCtx = useLinkContext();
   const wt = worktreeId ?? chatLinkCtx?.contextId ?? activeContext;
@@ -130,7 +129,10 @@ export function FileEditBlock({ tool, diffs, index = 0, cwd, defaultOpen = true,
   const canOpenFile = !!wt && !!rawPath && c.kind !== "delete";
   const openFile = () => {
     if (!wt) return;
-    const scope: FileScope = worktreeId ? "worktree" : (chatLinkCtx?.scope ?? (activeIsWorktree ? "worktree" : "project"));
+    // The chat's own link context wins: a Vibe chat passes its Vibe id as `worktreeId`.
+    const linkScope = chatLinkCtx && chatLinkCtx.contextId === wt ? chatLinkCtx.scope : undefined;
+    const scope: FileScope =
+      linkScope ?? (isVibeContext(wt) ? "vibe" : worktreeId || activeIsWorktree ? "worktree" : "project");
     const ctx: LinkContext = {
       api: chatLinkCtx?.api ?? api,
       contextId: wt,

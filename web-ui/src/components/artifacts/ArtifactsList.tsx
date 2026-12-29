@@ -270,6 +270,7 @@ export function ArtifactsList({ api, worktreeId: scopeId, scope, selectedPath = 
         <AddedNotice
           key={`a${addedNotice.seq}`}
           row={addedNotice.row}
+          scope={scope}
           writer={writerLabel(addedNotice.row, byId) ?? "An agent"}
           onRemove={() => {
             void removeRow(addedNotice.row);
@@ -408,9 +409,7 @@ export function ArtifactsList({ api, worktreeId: scopeId, scope, selectedPath = 
           onTogglePin={(r) => void togglePin(r)}
           onCopyPath={copyPath}
           onDetails={(r) => {
-            if (scope !== "vibe") {
-              useDetailsStore.getState().open({ scope, scopeId, path: r.path, name: baseName(r.displayPath), artifact: r });
-            }
+            useDetailsStore.getState().open({ scope, scopeId, path: r.path, name: baseName(r.displayPath), artifact: r });
           }}
           onRemove={(r) => void removeRow(r)}
         />
@@ -419,10 +418,10 @@ export function ArtifactsList({ api, worktreeId: scopeId, scope, selectedPath = 
   );
 }
 
-function AddedNotice({ row, writer, onRemove, onDismiss }: { row: Row; writer: string; onRemove: () => void; onDismiss: () => void }) {
+function AddedNotice({ row, scope, writer, onRemove, onDismiss }: { row: Row; scope: ArtifactScopeKind; writer: string; onRemove: () => void; onDismiss: () => void }) {
   return (
     <Toast onDismiss={onDismiss}>
-      {writer} added {row.displayPath} (outside the repo) ·{" "}
+      {writer} added {row.displayPath} (outside the {scope === "vibe" ? "Vibe folder" : "repo"}) ·{" "}
       <button type="button" className="toast__action" onClick={onRemove}>
         Remove
       </button>

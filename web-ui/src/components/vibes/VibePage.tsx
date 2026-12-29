@@ -1,5 +1,5 @@
-import { useCallback, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import type { ApiInstance } from "@/api";
 import type { Vibe } from "@/api/types";
 import { LocalDraftComposer } from "@/components/draft/LocalDraftComposer";
@@ -8,10 +8,12 @@ import { useServerStore } from "@/hooks/useServerStore";
 import { useNewVibeChatRequest } from "@/hooks/useNewVibeChatRequest";
 import { pathForBase } from "@/lib/baseRoutes";
 import { useVibesStore } from "@/store/vibesStore";
+import { useIsMobile } from "@/hooks/useIsMobile";
 import { ExternalEditBanner } from "./ExternalEditBanner";
 import { useVibeFiles } from "./useVibeFiles";
 import { VibeChatList } from "./VibeChatList";
 import { VibeChatView } from "./VibeChatView";
+import { VibeFilesOverlay } from "./VibeFilesOverlay";
 import { VibeHeader } from "./VibeHeader";
 import { needsYou } from "@/lib/worktreeStatus";
 import { chatStatus, vibeChats } from "./vibeModel";
@@ -36,6 +38,24 @@ export function VibeHome({
   const [composing, setComposing] = useState(false);
   const startComposing = useCallback(() => setComposing(true), []);
   useNewVibeChatRequest(!onNewChat, startComposing);
+  const isMobile = useIsMobile();
+  // In the URL so the phone's Back closes the files.
+  const [params, setParams] = useSearchParams();
+  const browsing = isMobile && params.get("browse") === "files";
+  const location = useLocation();
+  // Reached inside the app: leaving is a Back (to the Vibe page or the chat). A directly loaded URL has no
+  // entry to go back to.
+  // Once per opening: a second tap or Escape before the Back lands would leave the Vibe too.
+  const closing = useRef(false);
+  useEffect(() => {
+    if (!browsing) closing.current = false;
+  }, [browsing]);
+  const closeBrowse = () => {
+    if (closing.current) return;
+    closing.current = true;
+    if (location.key !== "default") navigate(-1);
+    else setParams({}, { replace: true });
+  };
 
   if (composing) {
     return (
@@ -74,8 +94,14 @@ export function VibeHome({
           />
           <VibeChatList api={api} chats={chats} />
         </section>
-        <VibeSideColumn api={api} vibe={vibe} files={files} />
+        <VibeSideColumn
+          api={api}
+          vibe={vibe}
+          files={files}
+          {...(isMobile ? { onBrowse: () => setParams({ browse: "files" }) } : {})}
+        />
       </div>
+      {browsing ? <VibeFilesOverlay api={api} vibe={vibe} onClose={closeBrowse} /> : null}
     </div>
   );
 }

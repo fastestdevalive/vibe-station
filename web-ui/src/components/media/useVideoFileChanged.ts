@@ -25,7 +25,7 @@ export function useVideoFileChanged(api: ApiInstance | null, scopeId: string | n
   const { lastChanged } = useFileWatch(api as ApiInstance, watched, path, scope);
 
   const listed = absolute && api && typeof api.listArtifacts === "function" ? scopeId : null;
-  useArtifactScope(api as ApiInstance, scope === "project" ? "project" : "worktree", listed);
+  useArtifactScope(api as ApiInstance, scope, listed);
   const row = useArtifactRow(scopeId, path, absolute);
   const artifactId = row?.id;
   const rowStamp = row ? `${row.lastWrittenAt} ${row.size ?? ""} ${row.state}` : null;

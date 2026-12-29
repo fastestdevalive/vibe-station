@@ -3,7 +3,7 @@ import { useCommentsSync } from "@/components/comments/data/useCommentsSync";
 import "@/components/media/comments/videoJump";
 import { useVcsSync } from "@/components/vcs/useVcsSync";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { useLocation, useMatch, useNavigate, useParams } from "react-router-dom";
+import { useLocation, useMatch, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useDemoEnv } from "../context/DemoEnv";
 import { api } from "@/api";
 import { Layout } from "@/components/layout/Layout";
@@ -26,7 +26,7 @@ import { SettingsPanel } from "@/components/settings/SettingsPanel";
 import { PaneOutletProvider, PaneOutlet } from "@/components/layout/paneOutlets";
 import { PaneHostLayer, type PaneKey } from "@/components/layout/PaneHostLayer";
 import { WorkspaceCanvas } from "@/components/layout/WorkspaceCanvas";
-import { useWorkspaceStore, removeTileFromCanvas } from "@/hooks/useStore";
+import { useWorkspaceStore, removeTileFromCanvas, contextKey, isVibeContext } from "@/hooks/useStore";
 import { useLayout } from "@/hooks/useLayout";
 import { useServerStore } from "@/hooks/useServerStore";
 import { useServerSync } from "@/hooks/useServerSync";
@@ -73,6 +73,7 @@ export function Workspace() {
   const env = useDemoEnv();
   const location = useLocation();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const params = useParams<{ projectId?: string; sessionId?: string; directSessionId?: string; workspaceId?: string; draftSessionId?: string }>();
   const isMobile = useIsMobile();
   const isDashboard = location.pathname === "/";
@@ -124,7 +125,7 @@ export function Workspace() {
 
   const activeWorktreeId = useWorkspaceStore((s) => s.activeWorktreeId);
   const activeSessionId = useWorkspaceStore((s) => s.activeSessionId);
-  const toolsBadgeScope = useWorkspaceStore((s) => s.activeWorktreeId ?? s.activeDirectContextId) ?? "__none__";
+  const toolsBadgeScope = useWorkspaceStore(contextKey) ?? "__none__";
   // Unsent comments count on the top-bar tools toggle while tools are hidden (same scope as Layout's `wt`).
   const toolsToggleCount = useCommentCount(toolsBadgeScope === "__none__" ? null : toolsBadgeScope);
   const activeSession = sessions.find((s) => s.id === activeSessionId) ?? null;
@@ -398,6 +399,13 @@ export function Workspace() {
       });
     }
   }, [isWorkspaceView]);
+
+  // A Vibe is a tools-pane context of its own (its working folder): bound while it is on screen.
+  // A desktop space binds it from its focused tab instead (`useBaseBridge`).
+  useEffect(() => {
+    if (spaceId && !isMobile) return;
+    useWorkspaceStore.getState().setActiveVibeContext(vibeId);
+  }, [vibeId, spaceId, isMobile]);
 
   // Bind the direct-session layout context (project id) so the tool panel /
   // terminal dock toggles persist per project, and the Files tree + terminals
@@ -724,6 +732,9 @@ export function Workspace() {
       if (projects.some((p) => p.id === wtId) || wtId === projectId) {
         return <ToolPanel api={api} worktreeId={wtId} scope="project" onOpenQuickOpen={() => setQuickOpen(true)} />;
       }
+      if (isVibeContext(wtId)) {
+        return <ToolPanel api={api} worktreeId={wtId} scope="vibe" />;
+      }
       const onCloseToolsTile = inWorkspaceCanvas
         ? () => {
             const store = useWorkspaceStore.getState();
@@ -1044,7 +1055,9 @@ export function Workspace() {
   // The stored width is the panel's; the column also holds the always-visible rail.
   const leftColumnPx = isMobile ? 280 : leftSidebarCollapsed ? collapsedPx : leftSidebarWidthPx + SIDEBAR_RAIL_W;
   // One Quick Open for the whole route, searching the files of whatever is on screen.
-  const quickOpenContext = desktopBase ? toolsCtx : isProjectView ? projectId : isFullWidthPane || isWorkspaceView ? null : activeWorktreeId;
+  // A phone's Vibe is full-width, but its files view has open files to jump in.
+  const phoneVibeFiles = isMobile && searchParams.get("browse") === "files" ? vibeId : null;
+  const quickOpenContext = desktopBase ? toolsCtx : isProjectView ? projectId : (phoneVibeFiles ?? (isFullWidthPane || isWorkspaceView ? null : activeWorktreeId));
   const hasTools = !desktopBase || toolsCtx !== null;
   const focusedSession = isSessionTab(focusedTab) ? (sessions.find((s) => s.id === focusedTab.sessionId) ?? null) : null;
 
@@ -1055,7 +1068,13 @@ export function Workspace() {
       <QuickOpen
         api={api}
         worktreeId={quickOpenContext}
-        scope={projects.some((p) => p.id === quickOpenContext) ? "project" : "worktree"}
+        scope={
+          quickOpenContext && isVibeContext(quickOpenContext)
+            ? "vibe"
+            : projects.some((p) => p.id === quickOpenContext)
+              ? "project"
+              : "worktree"
+        }
         base={desktopBase}
         open={quickOpen !== null}
         initialQuery={quickOpen ?? ""}

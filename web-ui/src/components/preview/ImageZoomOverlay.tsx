@@ -29,13 +29,17 @@ export function ImageZoomOverlay({ src, alt, onClose }: ImageZoomOverlayProps) {
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key !== "Escape") return;
+      // The top layer takes it: a view underneath must not close too.
+      e.preventDefault();
+      e.stopPropagation();
+      onClose();
     };
-    win.addEventListener("keydown", onKey);
+    win.addEventListener("keydown", onKey, true);
     const prev = document.body.style.overflow;
     if (!env.demo) document.body.style.overflow = "hidden";
     return () => {
-      win.removeEventListener("keydown", onKey);
+      win.removeEventListener("keydown", onKey, true);
       if (!env.demo) document.body.style.overflow = prev;
     };
   }, [open, onClose, env.demo]);

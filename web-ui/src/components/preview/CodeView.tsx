@@ -13,7 +13,7 @@ import {
 import { useEventTargets } from "@/context/DemoEnv";
 import { useTheme } from "@/hooks/useTheme";
 import { themeById } from "@/theme/registry";
-import { useWorkspaceStore } from "@/hooks/useStore";
+import { useWorkspaceStore, contextKey } from "@/hooks/useStore";
 import { languageForFilePath } from "./codeHighlight";
 import { pickShikiLang } from "./previewLang";
 import { highlightDocumentLines } from "./shikiHighlighter";
@@ -645,7 +645,7 @@ export const CodeView = forwardRef<CodeViewHandle, CodeViewProps>(function CodeV
     ) => {
       const store = useWorkspaceStore.getState();
       const layoutKey =
-        worktreeId ?? store.activeWorktreeId ?? store.activeDirectContextId ?? "";
+        worktreeId ?? contextKey(store) ?? "";
       store.revealReferences(layoutKey, {
         worktreeId: layoutKey,
         path: lspFileRef && lspFileRef.kind === "workspace" ? lspFileRef.path : (filePath ?? ""),
@@ -834,7 +834,7 @@ export const CodeView = forwardRef<CodeViewHandle, CodeViewProps>(function CodeV
           const loc = locations[0]!;
           const store = useWorkspaceStore.getState();
           const layoutKey =
-            worktreeId ?? store.activeWorktreeId ?? store.activeDirectContextId ?? "";
+            worktreeId ?? contextKey(store) ?? "";
           store.pushJump({
             worktreeId: layoutKey,
             path: loc.path!,
@@ -853,7 +853,7 @@ export const CodeView = forwardRef<CodeViewHandle, CodeViewProps>(function CodeV
           if (loc.token) {
             const store = useWorkspaceStore.getState();
             const layoutKey =
-              worktreeId ?? store.activeWorktreeId ?? store.activeDirectContextId ?? "";
+              worktreeId ?? contextKey(store) ?? "";
             store.pushJump({
               worktreeId: layoutKey,
               path: loc.displayPath ?? "",
@@ -923,7 +923,7 @@ export const CodeView = forwardRef<CodeViewHandle, CodeViewProps>(function CodeV
         if (loc.token) {
           const store = useWorkspaceStore.getState();
           const layoutKey =
-            worktreeId ?? store.activeWorktreeId ?? store.activeDirectContextId ?? "";
+            worktreeId ?? contextKey(store) ?? "";
           store.pushJump({
             worktreeId: layoutKey,
             path: loc.displayPath ?? "",
@@ -946,7 +946,7 @@ export const CodeView = forwardRef<CodeViewHandle, CodeViewProps>(function CodeV
       } else {
         const store = useWorkspaceStore.getState();
         const layoutKey =
-          worktreeId ?? store.activeWorktreeId ?? store.activeDirectContextId ?? "";
+          worktreeId ?? contextKey(store) ?? "";
         store.pushJump({
           worktreeId: layoutKey,
           path: loc.path!,

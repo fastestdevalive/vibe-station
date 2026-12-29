@@ -27,7 +27,7 @@ import { checkoutOfTab, toolsContextFor } from "@/lib/toolsContext";
 import { useCommentsListStore } from "@/components/comments/data/useCommentsListStore";
 import { useSpaceContext } from "@/components/layout/useSpaceContext";
 import { useServerStore } from "@/hooks/useServerStore";
-import { useWorkspaceStore } from "@/hooks/useStore";
+import { useWorkspaceStore, contextKey } from "@/hooks/useStore";
 import {
   activeTabOf,
   focusedGroupId,
@@ -225,7 +225,8 @@ export function useBaseBridge(
       // The checkout the rest of the app (sidebar highlight, tools pane, status bar) follows.
       const checkout = toolsContextFor(base, focused, server.sessions, spaceContext);
       const own = base.kind === "space" ? checkoutOfTab(focused, server.sessions) : null;
-      if (own) useCommentsListStore.getState().setSpaceCheckout(base.id, own);
+      // Vibes have no comments: the space keeps the last checkout that does.
+      if (own && own.kind !== "vibe") useCommentsListStore.getState().setSpaceCheckout(base.id, own);
       const worktreeId = checkout?.kind === "worktree" ? checkout.id : null;
       const projectId = checkout?.kind === "project" ? checkout.id : null;
       if (worktreeId) {
@@ -242,8 +243,11 @@ export function useBaseBridge(
         if (useWorkspaceStore.getState().activeDirectContextId !== projectId) {
           useWorkspaceStore.getState().setActiveDirectContext(projectId);
         }
-      } else if (!checkout && (state.activeWorktreeId || state.activeDirectContextId || state.activeFilePath)) {
-        useWorkspaceStore.setState({ activeWorktreeId: null, activeDirectContextId: null, activeFilePath: null });
+      } else if (checkout?.kind === "vibe") {
+        // The Vibe page's route binds this too; a space has no such route, only its focused tab.
+        useWorkspaceStore.getState().setActiveVibeContext(checkout.id);
+      } else if (!checkout && (state.activeWorktreeId || state.activeDirectContextId || state.activeVibeContextId || state.activeFilePath)) {
+        useWorkspaceStore.setState({ activeWorktreeId: null, activeDirectContextId: null, activeVibeContextId: null, activeFilePath: null });
       }
 
       const now = useWorkspaceStore.getState();
@@ -317,7 +321,7 @@ export function useBaseBridge(
     };
     return useWorkspaceStore.subscribe((s, prev) => {
       if (selfWrite.current) return;
-      const context = s.activeWorktreeId ?? s.activeDirectContextId;
+      const context = contextKey(s);
       // Another worktree picked from outside the tabs (palette, notification): go there, or the mirror would undo it.
       const shownBase = live.current.base;
       const picked = s.activeWorktreeId;
@@ -351,8 +355,7 @@ export function useBaseBridge(
         return;
       }
       if (s.activeSessionId === prev.activeSessionId) return;
-      const sameContext =
-        s.activeWorktreeId === prev.activeWorktreeId && s.activeDirectContextId === prev.activeDirectContextId;
+      const sameContext = contextKey(s) === contextKey(prev);
       const { base: cur, key: curKey } = live.current;
       if (cur && sameContext && s.activeSessionId === null && sessionById(prev.activeSessionId)) {
         // A cleanup clearing the old selection must not replace a request (URL, row) that names a session.

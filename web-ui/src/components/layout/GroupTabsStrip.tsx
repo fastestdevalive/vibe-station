@@ -362,7 +362,7 @@ export function GroupTabsStrip(props: GroupTabsStripProps) {
   useArtifactsStore((s) => tabs.map((e) => (isArtifactTab(e.tab) ? artifactName(s, e.tab) : "")).join("\n"));
   useEffect(() => {
     for (const { tab } of tabs) {
-      if (isArtifactTab(tab) && tab.checkout.kind !== "vibe") ensureArtifactScope(api, tab.checkout.kind, tab.checkout.id);
+      if (isArtifactTab(tab)) ensureArtifactScope(api, tab.checkout.kind, tab.checkout.id);
     }
   }, [api, tabs]);
   // Device tabs are named by the device: load the list only when the strip has one, and redraw when it changes.

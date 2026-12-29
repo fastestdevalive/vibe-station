@@ -14,7 +14,7 @@ import {
   type LspFileRef,
   type OutlineSymbol,
 } from "@/lib/lspApi";
-import { useWorkspaceStore } from "@/hooks/useStore";
+import { useWorkspaceStore, contextKey } from "@/hooks/useStore";
 import { ModeHeaderActionsHost } from "@/components/layout/TopActionsSlot";
 import { usePreviewedPath } from "@/hooks/usePreviewedPath";
 import { useLspStatus } from "@/hooks/useLspStatus";
@@ -229,9 +229,8 @@ function computeDefaultCollapsed(
 export function OutlinePanel({ api, worktreeId, scope = "worktree" }: OutlinePanelProps) {
   const { path, fileScope, isWorkingTreeView, external } = usePreviewedPath(worktreeId, scope);
 
-  const activeWorktreeId = useWorkspaceStore((s) => s.activeWorktreeId);
-  const activeDirectContextId = useWorkspaceStore((s) => s.activeDirectContextId);
-  const layoutKey = worktreeId ?? activeWorktreeId ?? activeDirectContextId ?? "__none__";
+  const activeContext = useWorkspaceStore(contextKey);
+  const layoutKey = worktreeId ?? activeContext ?? "__none__";
 
   const mode = useWorkspaceStore((s) => s.filesLeftPaneMode[worktreeId ?? "__none__"] ?? "tree");
   const pushJump = useWorkspaceStore((s) => s.pushJump);

@@ -37,6 +37,17 @@ describe("HtmlView sandbox invariant (2.T6)", () => {
     }
   });
 
+  it("uses a new sandboxed frame for each new document, so none navigates", () => {
+    const { container, rerender } = renderView();
+    const first = container.querySelector("iframe")!;
+    rerender(<HtmlView source="<p>hi</p>" variant="file" />);
+    expect(container.querySelector("iframe")).toBe(first);
+    rerender(<HtmlView source="<p>other</p>" variant="file" />);
+    const next = container.querySelector("iframe")!;
+    expect(next).not.toBe(first);
+    expect(next.getAttribute("sandbox")).toBe(HTML_IFRAME_SANDBOX);
+  });
+
   it("has no src attribute", () => {
     const { container } = renderView();
     const frame = container.querySelector("iframe")!;

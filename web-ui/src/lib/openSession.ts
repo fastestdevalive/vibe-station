@@ -1,5 +1,5 @@
 import type { Session } from "@/api/types";
-import { useWorkspaceStore, DEFAULT_WORKTREE_LAYOUT, type TileKind } from "@/hooks/useStore";
+import { useWorkspaceStore, DEFAULT_WORKTREE_LAYOUT, type TileKind, contextKey } from "@/hooks/useStore";
 import { agentTab, terminalTab } from "@/lib/baseLayout";
 import { baseOfSession, parseBasePath, pathForBase } from "@/lib/baseRoutes";
 import { getBaseView, revealTerminal } from "@/store/baseLayoutStore";
@@ -69,7 +69,7 @@ export function openSubagentSession(
       const key = target.worktreeId ?? target.projectId;
       const apply = () => {
         const st = useWorkspaceStore.getState();
-        if ((st.activeWorktreeId ?? st.activeDirectContextId) !== key) return false;
+        if (contextKey(st) !== key) return false;
         store.setActiveTerminalSession(target.id);
         return true;
       };

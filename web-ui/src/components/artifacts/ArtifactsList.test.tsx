@@ -336,6 +336,20 @@ describe("ArtifactsList notices (7.T3, 7.T7)", () => {
     expect(names()).toEqual(["a.md"]);
   });
 
+  it("says a Vibe's outside artifact is outside the Vibe folder", () => {
+    useServerStore.setState({ sessions: [], loaded: true });
+    useArtifactsStore.getState().replace(S, "vibe", { rev: 1, cap: 500, total: 0, items: [] });
+    renderList(makeApi(), { scope: "vibe" });
+    act(() => {
+      useArtifactsStore.getState().applyUpserted({
+        scopeId: S,
+        rev: 2,
+        rows: [upsert({ id: "o", path: "/tmp/o.md", displayPath: "/tmp/o.md", inRepo: false, addedVia: "cli" }, true)],
+      });
+    });
+    expect(screen.getByRole("status")).toHaveTextContent("/tmp/o.md (outside the Vibe folder)");
+  });
+
   it("an in-repo or non-created upsert shows no notice", () => {
     seed([makeRow({ id: "a" })]);
     renderList();

@@ -1,7 +1,7 @@
 import type { Session } from "@/api/types";
 import { isSessionTab, type BaseRef, type CheckoutRef, type TabDescriptor } from "@/lib/baseLayout";
 
-type ToolsContext = { kind: "project" | "worktree"; id: string };
+type ToolsContext = { kind: "project" | "worktree" | "vibe"; id: string };
 
 /** What a Space falls back to on a tab without a checkout of its own. */
 export interface SpaceContext {
@@ -19,10 +19,11 @@ export function checkoutOfTab(focused: TabDescriptor | null, sessions: Session[]
   if (isSessionTab(focused)) {
     const s = sessions.find((x) => x.id === focused.sessionId);
     if (s?.worktreeId) return { kind: "worktree", id: s.worktreeId };
+    if (s?.vibeId) return { kind: "vibe", id: s.vibeId };
     return s?.projectId ? { kind: "project", id: s.projectId } : null;
   }
   const checkout = (focused as { checkout?: CheckoutRef }).checkout;
-  return checkout && checkout.kind !== "vibe" ? { kind: checkout.kind, id: checkout.id } : null;
+  return checkout ? { kind: checkout.kind, id: checkout.id } : null;
 }
 
 /** The checkout whose tools pane goes with the focused tab. */
@@ -32,8 +33,7 @@ export function toolsContextFor(
   sessions: Session[],
   space?: SpaceContext,
 ): ToolsContext | null {
-  if (base.kind === "project" || base.kind === "worktree") return { kind: base.kind, id: base.id };
-  if (base.kind === "vibe") return null;
+  if (base.kind !== "space") return { kind: base.kind, id: base.id };
   const own = checkoutOfTab(focused, sessions);
   if (own || !space) return own;
   const inSpace = (c: CheckoutRef | null): ToolsContext | null =>

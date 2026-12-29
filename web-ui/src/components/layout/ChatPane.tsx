@@ -90,9 +90,10 @@ export function ChatPane({ api, session, visible, focusOnMount = true, crumb }: 
   const enabled = visible && isJson && !!sessionId;
   // Repo-image resolution context for markdown in chat: a worktree session
   // resolves images against the worktree; a direct session (no worktreeId)
-  // against the project scope (its project id serves as the context id).
-  const contextId = session?.worktreeId ?? session?.projectId ?? null;
-  const scope: FileScope = session?.worktreeId ? "worktree" : "project";
+  // against the project scope (its project id serves as the context id); a Vibe
+  // chat against the Vibe's working folder.
+  const contextId = session?.worktreeId ?? session?.vibeId ?? session?.projectId ?? null;
+  const scope: FileScope = session?.worktreeId ? "worktree" : session?.vibeId ? "vibe" : "project";
 
   // Live lifecycle state for this session, resolved exactly the way
   // `TerminalPane`/`LeftSidebar`/`DashboardPanel` do: the WS-fed `sessionStates`

@@ -405,9 +405,10 @@ export interface Worktree {
 /**
  * File-browsing scope. "worktree" hits /worktrees/:id/... (git-aware);
  * "project" hits /projects/:id/... (plain files in the project base dir, used
- * by direct sessions which have no worktree).
+ * by direct sessions which have no worktree). "vibe" hits /vibes/:id/... (the
+ * Vibe's working folder: tree, files, stat and resolve-link only; no git).
  */
-export type FileScope = "worktree" | "project";
+export type FileScope = "worktree" | "project" | "vibe";
 
 /** `POST /:scope/:id/media-tickets` — mirrors `rust/vst-types/src/rest/media.rs`. */
 export interface MediaTicketRequest {

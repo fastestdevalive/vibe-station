@@ -12,7 +12,7 @@ import { baseKey, diffTab, fileTab, type BaseLayoutV1, type CheckoutRef, type Ta
 import { openContent } from "@/lib/openContent";
 import { isSplitContent, useToolsBaseStore } from "@/lib/toolsPaneView";
 import { useServerStore } from "@/hooks/useServerStore";
-import { setPreviewSlot, useWorkspaceStore, type WorkspaceState } from "@/hooks/useStore";
+import { setPreviewSlot, useWorkspaceStore, type WorkspaceState, contextKey, isVibeContext } from "@/hooks/useStore";
 import { viewOfTab } from "@/lib/baseViews";
 import { getBaseView, getFocusedTab, getFullBaseView, useBaseLayoutStore } from "@/store/baseLayoutStore";
 
@@ -35,6 +35,9 @@ export function withoutStoreFileOpen(fn: () => void): void {
 }
 
 export function checkoutOf(contextId: string): CheckoutRef {
+  if (isVibeContext(contextId)) {
+    return { kind: "vibe", id: contextId };
+  }
   const isWorktree = useServerStore.getState().worktrees.some((w) => w.id === contextId);
   return { kind: isWorktree ? "worktree" : "project", id: contextId };
 }
@@ -80,7 +83,7 @@ function previewSlot(contextId: string, tabs: string[], activeIdx: number): numb
 export function openIntent(s: WorkspaceState, prev: WorkspaceState): { contextId: string; path: string } | null {
   if (s.lastFileByWorktree === prev.lastFileByWorktree || !s.activeFilePath) return null;
   const path = s.activeFilePath;
-  const current = s.activeWorktreeId ?? s.activeDirectContextId;
+  const current = contextKey(s);
   const keys = Object.keys(s.lastFileByWorktree).filter((k) => s.lastFileByWorktree[k] === path);
   const contextId =
     keys.find((k) => prev.lastFileByWorktree[k] !== path) ?? (current && keys.includes(current) ? current : keys[0]);
@@ -121,7 +124,6 @@ export function installContentBridge(): () => void {
           const st = useWorkspaceStore.getState();
           const external = st.peekFile?.external && st.peekFile.path === tab.path;
           if (external || (st.openFileTabsByWorktree[tab.checkout.id] ?? []).includes(tab.path)) continue;
-          if (tab.checkout.kind === "vibe") continue;
           st.openFileTabNew(tab.checkout.id, tab.path, { activate: false, scope: tab.checkout.kind });
         }
         if (base.kind !== "space") {
