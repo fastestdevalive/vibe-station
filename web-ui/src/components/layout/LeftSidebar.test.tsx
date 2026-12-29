@@ -4067,6 +4067,26 @@ describe("LeftSidebar session account badge", () => {
     return document.querySelector(".tree-row--worktree-session") as HTMLElement | null;
   }
 
+  it("a project's rail tile returns to the agent last shown in it", async () => {
+    useWorkspaceStore.setState({ lastAgentByProject: {} });
+    function Where() {
+      return <div data-testid="where">{useLocation().pathname}</div>;
+    }
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter>
+        <Harness api={api}>
+          <LeftSidebar api={api} />
+          <Where />
+        </Harness>
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(useWorkspaceStore.getState().lastAgentByProject["proj-a"]).toBe("sess-main"));
+    const rail = screen.getByRole("navigation", { name: "Projects" });
+    await user.click(within(rail).getByRole("button", { name: /^Proj A/ }));
+    expect(screen.getByTestId("where")).toHaveTextContent("/worktree/wt-1/sess-main");
+  });
+
   it("a direct Recent row opens and acts on the agent it is named after, not its busier subagent", async () => {
     useWorkspaceStore.setState({ recentHidden: false });
     renderSidebar();

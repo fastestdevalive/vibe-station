@@ -48,6 +48,8 @@ import { folderKey, SidebarProvider, type RenameKind, type RenameSite, type Side
 import { ProjectBody, ProjectRow, type BulkRows, type ProjectContent } from "@/components/sidebar/ProjectTree";
 import { PinnedSection, type PinnedItem } from "@/components/sidebar/PinnedSection";
 import { RecentSection } from "@/components/sidebar/RecentSection";
+import { getBaseView } from "@/store/baseLayoutStore";
+import { hasAgentTab, projectRailPath } from "@/lib/projectResume";
 import { LegacyWorkspaces, SpaceMembers, SpacesSection } from "@/components/sidebar/SpacesSection";
 import { orderVibes, VibesList } from "@/components/sidebar/VibesList";
 import { openAppDialog } from "@/lib/appDialogs";
@@ -590,6 +592,27 @@ export function LeftSidebar({
       return next;
     });
   }, [activeProjectId]);
+
+  // Remember the agent on screen for its project: the project's rail tile goes back to it.
+  const shownAgent = useServerStore((s) => (activeSessionId ? s.sessions.find((x) => x.id === activeSessionId) : undefined));
+  const shownProjectId = shownAgent && hasAgentTab(shownAgent) ? shownAgent.projectId : null;
+  const shownAgentId = shownAgent?.id;
+  useEffect(() => {
+    if (shownProjectId && shownAgentId) useWorkspaceStore.getState().rememberProjectAgent(shownProjectId, shownAgentId);
+  }, [shownProjectId, shownAgentId]);
+  const railPath = (p: Project) => {
+    const { sessions: all, worktrees: trees } = useServerStore.getState();
+    return projectRailPath(p.id, {
+      pathname: location.pathname,
+      lastAgentId: useWorkspaceStore.getState().lastAgentByProject[p.id],
+      sessions: all,
+      worktrees: trees,
+      isTabHidden: (base, sessionId) => {
+        const tab = getBaseView(base)?.tabs[`agent:${sessionId}`];
+        return !!tab && "hidden" in tab && !!tab.hidden;
+      },
+    });
+  };
 
   /** `reopened`: the list was hidden, so a tapped row may be out of view by now. */
   const scheduleScrollActiveIntoView = useCallback((reopened = false) => {
@@ -1220,12 +1243,13 @@ export function LeftSidebar({
           sessionMap={sessionMap}
           sessionStates={sessionStates}
           activeProjectId={mode === "home" || mode === "focus" ? (focusProject?.id ?? activeProjectId) : null}
+          projectHref={railPath}
           onSelectProject={(p) => {
             setOpenProj((prev) => new Set(prev).add(p.id));
             if (!collapsed) {
               setFocusProjectId(p.id);
               setFocusMode(null);
-              navigate(`/project/${p.id}`);
+              navigate(railPath(p));
             }
           }}
           onSelectWorktree={(p, w) => selectWorktree(p.id, w)}

@@ -375,6 +375,9 @@ export interface WorkspaceState {
   sessionStates: Record<string, SessionState>;
   /** Last selected agent tab per worktree (persisted) */
   lastSessionByWorktree: Record<string, string>;
+  /** The agent last shown in each project, wherever it lives (project rail tile). */
+  lastAgentByProject: Record<string, string>;
+  rememberProjectAgent: (projectId: string, sessionId: string) => void;
   /** Last selected terminal tab per worktree (persisted) */
   lastTerminalByWorktree: Record<string, string>;
   diffScopeByWorktree: Record<string, DiffScope>;
@@ -1015,6 +1018,7 @@ const initial = {
   showDotFiles: true,
   sessionStates: {} as Record<string, SessionState>,
   lastSessionByWorktree: {} as Record<string, string>,
+  lastAgentByProject: {} as Record<string, string>,
   lastTerminalByWorktree: {} as Record<string, string>,
   diffScopeByWorktree: {} as Record<string, DiffScope>,
   diffLayoutMode: "inline" as "inline" | "side-by-side",
@@ -1475,6 +1479,12 @@ export const useWorkspaceStore = create<WorkspaceState>()(
                 : s.lastSessionByWorktree;
             return { activeSessionId: sessionId, lastSessionByWorktree: nextLast };
           }),
+        rememberProjectAgent: (projectId, sessionId) =>
+          set((s) =>
+            s.lastAgentByProject[projectId] === sessionId
+              ? s
+              : { lastAgentByProject: { ...s.lastAgentByProject, [projectId]: sessionId } },
+          ),
         setActiveTerminalSession: (sessionId) =>
           set((s) => {
             const key = layoutKey(s);
@@ -2783,6 +2793,7 @@ export const useWorkspaceStore = create<WorkspaceState>()(
         showDotFiles: s.showDotFiles,
         sessionStates: s.sessionStates,
         lastSessionByWorktree: s.lastSessionByWorktree,
+        lastAgentByProject: s.lastAgentByProject,
         lastTerminalByWorktree: s.lastTerminalByWorktree,
         diffScopeByWorktree: s.diffScopeByWorktree,
         treeScopeByWorktree: s.treeScopeByWorktree,

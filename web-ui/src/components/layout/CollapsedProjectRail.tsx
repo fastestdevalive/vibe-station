@@ -54,6 +54,8 @@ interface CollapsedProjectRailProps {
   activeProjectId: string | null;
   projectById: Record<string, Project | undefined>;
   onSelectProject: (p: Project) => void;
+  /** Where a project's flyout title goes: the same place its tile picks with the panel open. */
+  projectHref?: (p: Project) => string;
   onSelectWorktree: (p: Project, w: Worktree) => void;
   onSelectSpace?: (space: Space) => void;
   onSelectVibe?: (vibe: Vibe) => void;
@@ -93,6 +95,7 @@ export function CollapsedProjectRail({
   activeProjectId,
   projectById,
   onSelectProject,
+  projectHref,
   onSelectWorktree,
   onSelectSpace,
   onSelectVibe,
@@ -351,7 +354,7 @@ export function CollapsedProjectRail({
                 <>
                   <div className="collapsed-rail__flyout-head">
                     <Link
-                      to={`/project/${openProject.id}`}
+                      to={projectHref?.(openProject) ?? `/project/${openProject.id}`}
                       className="collapsed-rail__flyout-title"
                       onClick={() => onSelectProject(openProject)}
                     >
