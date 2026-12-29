@@ -1,4 +1,4 @@
-import { useWorkspaceStore } from "@/hooks/useStore";
+import { useWorkspaceStore, contextKey } from "@/hooks/useStore";
 import { isLoopbackHost } from "./classifyLink";
 import { asLocalhost } from "@/lib/thisMachine";
 import { openExternal, isTauri } from "./openExternal";
@@ -36,8 +36,9 @@ export function openLocalDevUrl(url: string, opts: { newTab?: boolean } = {}): v
   const local = isDesktopWidth() ? asLocalhost(u) : u;
   if (isLoopbackHost(local.hostname)) {
     const s = useWorkspaceStore.getState();
-    const contextId = s.activeWorktreeId ?? s.activeDirectContextId;
-    if (contextId) {
+    const contextId = contextKey(s);
+    // A Vibe has no in-app browser: its link opens outside, like one with no workspace.
+    if (contextId && s.activeVibeContextId == null) {
       s.openBrowserUrl(local.href, contextId, opts.newTab ? "new-tab" : "link");
       return;
     }

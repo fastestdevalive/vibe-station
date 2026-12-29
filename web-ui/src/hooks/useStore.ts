@@ -12,6 +12,7 @@ import {
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { api } from "@/api";
+import { useVibesStore } from "@/store/vibesStore";
 import type { DiffScope, FileScope, Session, SessionState, CompareBase } from "@/api/types";
 import type { LspFailure } from "@/lib/lspApi";
 import { findLeafId, insertPane, removePane, type LayoutNode } from "@/lib/tiling";
@@ -122,6 +123,26 @@ export function reconcileActiveFileForContext(
     peekFile: null,
     pendingLineTarget: null,
   };
+}
+
+/** The context the tools pane and open files belong to: a Vibe, a worktree, or a direct agent's project. */
+export function contextKey(s: {
+  activeVibeContextId?: string | null;
+  activeWorktreeId: string | null;
+  activeDirectContextId: string | null;
+}): string | null {
+  return s.activeVibeContextId ?? s.activeWorktreeId ?? s.activeDirectContextId;
+}
+
+/** A Vibe is a Vibe whether or not it is the one on screen. */
+export function isVibeContext(id: string): boolean {
+  return useWorkspaceStore.getState().activeVibeContextId === id || useVibesStore.getState().vibes.some((v) => v.id === id);
+}
+
+/** Which file routes serve context `id`. */
+function scopeOfContext(s: { activeVibeContextId: string | null; activeWorktreeId: string | null }, id: string | null): FileScope {
+  if (id != null && (s.activeVibeContextId === id || isVibeContext(id))) return "vibe";
+  return s.activeWorktreeId === id ? "worktree" : "project";
 }
 
 let jumpSeq = 0;
@@ -313,6 +334,8 @@ export interface WorkspaceState {
    * terminal-dock toggles work just like a worktree. Null outside direct sessions.
    */
   activeDirectContextId: string | null;
+  /** The Vibe on screen, the third kind of tools-pane context. Not persisted: the URL restores it. */
+  activeVibeContextId: string | null;
   /** Active *agent* session (drives the agent pane + file preview). */
   activeSessionId: string | null;
   /** Active *terminal* session shown in the bottom terminal dock. */
@@ -396,7 +419,7 @@ export interface WorkspaceState {
   compareBaseByWorktree: Record<string, CompareBase>;
   /** Which left-pane mode the Files tool shows per worktree/direct-context:
    *  "tree" (default), "search", "references", "outline" or "artifacts". Keyed by the same resolved context id as
-   *  `layoutKey` (activeWorktreeId ?? activeDirectContextId) — NOT a bare
+   *  `layoutKey` (`contextKey`) — NOT a bare
    *  activeWorktreeId, which is null for direct sessions (B5). */
   filesLeftPaneMode: Record<string, FilesLeftPaneMode>;
   /** Left-pane width (in pixels) for the Files tool overlay, per worktree/direct-context. Defaults to 240. */
@@ -526,6 +549,7 @@ export interface WorkspaceState {
   setActiveWorktree: (projectId: string, worktreeId: string, sessions?: Session[]) => void;
   /** Set (or clear with null) the direct-session layout context (project id). */
   setActiveDirectContext: (projectId: string | null) => void;
+  setActiveVibeContext: (vibeId: string | null) => void;
   /** Select a project as the active context (Decision 6) — drives the
    *  single-project-filtered `/project/:id` dashboard. Clears any worktree/
    *  session selection. */
@@ -1001,6 +1025,7 @@ const initial = {
   activeProjectId: null as string | null,
   activeWorktreeId: null as string | null,
   activeDirectContextId: null as string | null,
+  activeVibeContextId: null as string | null,
   activeSessionId: null as string | null,
   activeTerminalSessionId: null as string | null,
   activeFilePath: null as string | null,
@@ -1118,10 +1143,7 @@ function recordTabWithoutActivating(s: WorkspaceState, worktreeId: string, path:
 export const useWorkspaceStore = create<WorkspaceState>()(
   persist(
     (set, get) => {
-      /** Active layout key: worktree id, or the direct-session project id. */
-      function layoutKey(s: WorkspaceState): string | null {
-        return s.activeWorktreeId ?? s.activeDirectContextId;
-      }
+      const layoutKey = contextKey;
 
       /** Snapshot current peek-or-committed state onto backStack, clear forwardStack. */
       function recordHistoryEntry(
@@ -1383,6 +1405,7 @@ export const useWorkspaceStore = create<WorkspaceState>()(
             return {
               activeProjectId: projectId,
               activeWorktreeId: worktreeId,
+              activeVibeContextId: null,
               activeSessionId: defaultSessionId,
               activeTerminalSessionId: defaultTerminalId,
               activeFilePath: restoredFile,
@@ -1412,6 +1435,25 @@ export const useWorkspaceStore = create<WorkspaceState>()(
             }
           })();
         },
+        setActiveVibeContext: (vibeId) => {
+          set((s) => {
+            // Called again on every tab change: it must not reset a line jump or peek of this Vibe.
+            if (vibeId != null && s.activeVibeContextId === vibeId) return {};
+            if (vibeId == null) return s.activeVibeContextId == null ? {} : { activeVibeContextId: null, peekFile: null, pendingLineTarget: null };
+            const tabs = s.openFileTabsByWorktree[vibeId] ?? [];
+            const idx = s.activeFileTabIdxByWorktree[vibeId] ?? -1;
+            return {
+              activeVibeContextId: vibeId,
+              activeWorktreeId: null,
+              activeDirectContextId: null,
+              activeFilePath: idx >= 0 ? (tabs[idx] ?? null) : null,
+              peekFile: null,
+              pendingLineTarget: null,
+              ...clearTransitionHint(),
+            };
+          });
+        },
+
         // Restore the last file for this project context, mirroring what
         // setActiveWorktree does for worktrees. Entering a direct session used
         // to leave activeFilePath at whatever the previous context had.
@@ -1426,6 +1468,7 @@ export const useWorkspaceStore = create<WorkspaceState>()(
             const restoredFile = dcIdx >= 0 ? (dcTabs[dcIdx] ?? null) : null;
             return {
               activeDirectContextId: projectId,
+              activeVibeContextId: null,
               activeFilePath: restoredFile,
               peekFile: null,
               pendingLineTarget: null,
@@ -1462,6 +1505,7 @@ export const useWorkspaceStore = create<WorkspaceState>()(
           set(() => ({
             activeProjectId: projectId,
             activeWorktreeId: null,
+            activeVibeContextId: null,
             activeSessionId: null,
             activeDirectContextId: null,
             peekFile: null,
@@ -1507,9 +1551,8 @@ export const useWorkspaceStore = create<WorkspaceState>()(
           // WS event REPLACES the local list and silently deletes tabs the
           // daemon never learned about.
           const state = useWorkspaceStore.getState();
-          const key = state.activeWorktreeId ?? state.activeDirectContextId;
-          const scope: FileScope =
-            state.activeWorktreeId === key ? "worktree" : "project";
+          const key = contextKey(state);
+          const scope = scopeOfContext(state, key);
           if (path !== null) noteContentOpened(key);
           set((s) => {
             const history = key && !opts?.skipHistory ? recordHistoryEntry(s, key) : {};
@@ -1595,7 +1638,7 @@ export const useWorkspaceStore = create<WorkspaceState>()(
           const activate = opts?.activate ?? true;
           if (activate) noteContentOpened(worktreeId);
           const scope: FileScope =
-            opts?.scope ?? (useWorkspaceStore.getState().activeWorktreeId === worktreeId ? "worktree" : "project");
+            opts?.scope ?? scopeOfContext(useWorkspaceStore.getState(), worktreeId);
           set((s) => {
             const tabs = s.openFileTabsByWorktree[worktreeId] ?? [];
             const existingIdx = tabs.indexOf(path);
@@ -1633,7 +1676,7 @@ export const useWorkspaceStore = create<WorkspaceState>()(
           const activate = opts?.activate ?? true;
           if (activate) noteContentOpened(worktreeId);
           const scope: FileScope =
-            opts?.scope ?? (useWorkspaceStore.getState().activeWorktreeId === worktreeId ? "worktree" : "project");
+            opts?.scope ?? scopeOfContext(useWorkspaceStore.getState(), worktreeId);
           set((s) => {
             const tabs = s.openFileTabsByWorktree[worktreeId] ?? [];
             const existingIdx = tabs.indexOf(path);
@@ -1756,7 +1799,7 @@ export const useWorkspaceStore = create<WorkspaceState>()(
               // Report the permanent tab to the daemon's durable set, or the
               // next `openFiles:changed` echo deletes it.
               const jumpScope: FileScope =
-                useWorkspaceStore.getState().activeWorktreeId === next.worktreeId ? "worktree" : "project";
+                scopeOfContext(useWorkspaceStore.getState(), next.worktreeId);
               enqueueDurable(next.worktreeId, () =>
                 api.openFileDurable(next.worktreeId, next.path, jumpScope),
               );
@@ -1882,7 +1925,7 @@ export const useWorkspaceStore = create<WorkspaceState>()(
           const tabs = useWorkspaceStore.getState().openFileTabsByWorktree[worktreeId] ?? [];
           const closingPath = idx >= 0 && idx < tabs.length ? tabs[idx] : undefined;
           const scope: FileScope =
-            useWorkspaceStore.getState().activeWorktreeId === worktreeId ? "worktree" : "project";
+            scopeOfContext(useWorkspaceStore.getState(), worktreeId);
           set((s) => {
             const tabs = s.openFileTabsByWorktree[worktreeId] ?? [];
             if (idx < 0 || idx >= tabs.length) return s;
@@ -1916,7 +1959,7 @@ export const useWorkspaceStore = create<WorkspaceState>()(
         closeAllFileTabs: (worktreeId, scope) => {
           set((s) => {
             const ws = useWorkspaceStore.getState();
-            const isActive = (ws.activeWorktreeId ?? ws.activeDirectContextId) === worktreeId;
+            const isActive = contextKey(ws) === worktreeId;
             return {
               openFileTabsByWorktree: { ...s.openFileTabsByWorktree, [worktreeId]: [] },
               activeFileTabIdxByWorktree: { ...s.activeFileTabIdxByWorktree, [worktreeId]: -1 },
@@ -2022,9 +2065,9 @@ export const useWorkspaceStore = create<WorkspaceState>()(
           set({ pendingReferencesQuery: query }),
         revealReferences: (layoutKey, query) => {
           const cur = get();
-          noteContentOpened(layoutKey || cur.activeWorktreeId || cur.activeDirectContextId);
+          noteContentOpened(layoutKey || contextKey(cur));
           set((s) => {
-            const key = layoutKey || s.activeWorktreeId || s.activeDirectContextId;
+            const key = layoutKey || contextKey(s);
             const base = revealToolsPatch(s, key, "files");
             const nextFilesMode = key
               ? { ...s.filesLeftPaneMode, [key]: "references" as FilesLeftPaneMode }
@@ -2072,7 +2115,7 @@ export const useWorkspaceStore = create<WorkspaceState>()(
         clearPendingTextSearch: () => set({ pendingTextSearch: null }),
         openBrowserUrl: (url, contextId, intent = "link") => {
           const state = get();
-          const key = contextId ?? state.activeWorktreeId ?? state.activeDirectContextId;
+          const key = contextId ?? contextKey(state);
           if (!key) return;
           const full = normalizeInputUrl(url)?.href ?? url;
           if (openBrowserInSplits(full, key, intent)) return;
@@ -2170,6 +2213,7 @@ export const useWorkspaceStore = create<WorkspaceState>()(
           set(() => ({
             activeProjectId: null,
             activeWorktreeId: null,
+            activeVibeContextId: null,
             activeDirectContextId: null,
             activeSessionId: null,
             activeTerminalSessionId: null,

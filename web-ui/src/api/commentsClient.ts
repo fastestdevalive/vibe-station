@@ -23,7 +23,7 @@ interface Deps {
   apiFetch: (url: string, init?: RequestInit) => Promise<Response>;
 }
 
-const seg = (kind: ArtifactScopeKind) => (kind === "project" ? "projects" : "worktrees");
+const seg = (kind: ArtifactScopeKind) => `${kind}s`;
 const enc = encodeURIComponent;
 const JSON_HEADERS = { "Content-Type": "application/json" };
 

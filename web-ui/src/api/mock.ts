@@ -2049,8 +2049,8 @@ export function createMockApi(seed: MockSeed = {}) {
     },
 
     async tree(worktreeId: string, path: string, scope: FileScope = "worktree", dir?: string): Promise<TreeEntry[]> {
-      // Project scope has no mock tree store — return empty (no crash).
-      if (scope === "project") return [];
+      // Project and Vibe scopes have no mock tree store — return empty (no crash).
+      if (scope !== "worktree") return [];
       if (!worktrees.find((w) => w.id === worktreeId)) throw new ApiError("not found", 404);
       const norm = path.replace(/^\/+/, "").replace(/\/$/, "");
       // With `dir` (folder base) paths are relative to it, as on the daemon.

@@ -7,6 +7,7 @@ import { QuickOpen } from "./QuickOpen";
 import { useServerStore } from "@/hooks/useServerStore";
 import { useWorkspaceStore } from "@/hooks/useStore";
 import { registerCommand } from "@/lib/commands";
+import { commandItems } from "./quickOpenItems";
 
 async function setup(
   api: ApiInstance,
@@ -159,6 +160,16 @@ describe("QuickOpen", () => {
     fireEvent.keyDown(input(), { key: "Enter" });
     expect(run).toHaveBeenCalledTimes(1);
     expect(onClose).toHaveBeenCalled();
+    off();
+  });
+
+  it("a Vibe has no 'Search in files' command", () => {
+    const off = registerCommand("searchInFiles", { run: vi.fn() });
+    const keys = () => commandItems().map((i) => i.key);
+    expect(keys()).toContain("cmd:searchInFiles");
+    useWorkspaceStore.setState({ activeVibeContextId: "v1" });
+    expect(keys()).not.toContain("cmd:searchInFiles");
+    useWorkspaceStore.setState({ activeVibeContextId: null });
     off();
   });
 

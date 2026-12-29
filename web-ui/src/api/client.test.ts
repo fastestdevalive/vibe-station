@@ -435,6 +435,14 @@ describe("project-scope URL routing (git-status / commits)", () => {
     expect(url).toContain("/api/worktrees/wt1/changed-paths");
   });
 
+  it("resolveRefs vibe scope answers empty without a request (no such route)", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(api.resolveRefs("v1", { shas: ["abc1234"] }, "vibe")).resolves.toEqual({ commits: {}, forge: null });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("listCommits project scope hits /api/projects/<id>/commits", async () => {
     const fetchMock = vi.fn();
     fetchMock.mockResolvedValue(

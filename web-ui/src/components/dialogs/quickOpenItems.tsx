@@ -23,6 +23,7 @@ import { SpaceIcon } from "@/components/spaces/SpaceIcon";
 import { sessionPlace } from "@/components/spaces/spaceData";
 import { MOBILE_QUERY } from "@/hooks/useIsMobile";
 import { useServerStore } from "@/hooks/useServerStore";
+import { useWorkspaceStore } from "@/hooks/useStore";
 import { openAppDialog } from "@/lib/appDialogs";
 import type { BaseRef } from "@/lib/baseLayout";
 import { commandState, runCommand, type CommandId } from "@/lib/commands";
@@ -161,7 +162,8 @@ export function commandItems(navigate?: (to: string) => void): QuickItem[] {
     ...command("newAgent", "New agent…", <Plus size={14} />),
     ...command("newWorktree", "New worktree…", <GitBranch size={14} />),
     ...command("toggleTerminal", "Terminal", <SquareTerminal size={14} />),
-    ...command("searchInFiles", "Search in files", <Search size={14} />),
+    // A Vibe's folder has no content search.
+    ...(useWorkspaceStore.getState().activeVibeContextId ? [] : command("searchInFiles", "Search in files", <Search size={14} />)),
     ...command("saveSpace", "Save layout as space…", <LayoutGrid size={14} />),
     ...command("addToSpace", "Add agents to a space…", <LayoutGrid size={14} />),
     ...command("splitRight", "Split right", <Columns2 size={14} />),

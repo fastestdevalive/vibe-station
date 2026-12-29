@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { useEventTargets } from "@/context/DemoEnv";
-import { useWorkspaceStore } from "@/hooks/useStore";
+import { useWorkspaceStore, contextKey } from "@/hooks/useStore";
 import { showFilesTool } from "@/lib/toolsPaneView";
 import { getActiveDiffView } from "@/preview/diffViewRegistry";
 import { registerFallbackCommand, runCommand, type CommandId } from "@/lib/commands";
@@ -102,17 +102,17 @@ const LAYOUT_COMMANDS = new Set<CommandId>([
 const FROM_EDITABLE = new Set<CommandId>(["quickOpen", "commandPalette", "saveSpace", "addToSpace", ...LAYOUT_COMMANDS]);
 const SPACE_COMMANDS = new Set<CommandId>(["saveSpace", "addToSpace"]);
 
-/** The context the tools pane follows: a worktree id, or a direct session's project id. */
+/** The context the tools pane follows: a worktree id, a direct session's project id, or a Vibe id. */
 function toolContext(): string | null {
-  const s = useWorkspaceStore.getState();
-  return s.activeWorktreeId ?? s.activeDirectContextId;
+  return contextKey(useWorkspaceStore.getState());
 }
 
 /** Files tab in search mode, tree shown, query input focused. */
 function openSearch(): void {
   const state = useWorkspaceStore.getState();
   const key = toolContext();
-  if (!key) return;
+  // A Vibe's folder has no text search.
+  if (!key || key === state.activeVibeContextId) return;
   state.setToolPanelTab("files");
   // The search body lives in the tree pane, which is unmounted while collapsed.
   if (!state.fileTreeVisible) state.toggleFileTree();
@@ -134,8 +134,12 @@ function toggleFiles(): void {
 function jumpToDiff(): void {
   // Splits: the file is a tab, so its diff is one too.
   const tab = focusedContentTab();
+  // A Vibe's folder has no version control, so no diff.
+  if (useWorkspaceStore.getState().activeVibeContextId) return;
   if (tab?.kind === "file") {
     const { checkout, path } = tab as Extract<TabDescriptor, { kind: "file" }>;
+    // A space has no Vibe context of its own, only the tab's checkout.
+    if (checkout.kind === "vibe") return;
     openContent(diffTab(checkout, path), { pin: false });
     return;
   }

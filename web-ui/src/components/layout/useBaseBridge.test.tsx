@@ -189,3 +189,43 @@ describe("useBaseBridge in a folder", () => {
     expect(useWorkspaceStore.getState().activeSessionId).toBe("b");
   });
 });
+
+describe("useBaseBridge on a Vibe tab in a space", () => {
+  it("makes that Vibe the tools context", async () => {
+    _resetBaseLayouts();
+    sessionStorage.clear();
+    useWorkspaceStore.setState({ activeWorktreeId: "wt-1", activeVibeContextId: null, activeDirectContextId: null, activeFilePath: null });
+    await openSpace();
+    const tab = fileTab({ kind: "vibe", id: "vibe-1" }, "notes.md");
+    act(() => {
+      useBaseLayoutStore.getState().applyOp(space, addTab(tab));
+      useBaseLayoutStore.getState().activateTab(space, tab.id, { focus: false });
+    });
+    await waitFor(() => expect(useWorkspaceStore.getState().activeVibeContextId).toBe("vibe-1"));
+    expect(useWorkspaceStore.getState().activeWorktreeId).toBeNull();
+  });
+});
+
+describe("useBaseBridge in a Vibe", () => {
+  const base: BaseRef = { kind: "vibe", id: "vibe-1", dir: "" };
+
+  it("shows a chat picked from outside the tabs", async () => {
+    _resetBaseLayouts();
+    sessionStorage.clear();
+    const chat = (id: string) => ({ id, type: "agent", state: "idle", vibeId: "vibe-1", projectId: null, worktreeId: null }) as Session;
+    useWorkspaceStore.setState({ activeWorktreeId: null, activeDirectContextId: null, activeSessionId: null, lastSessionByWorktree: {} });
+    useServerStore.setState({ sessions: [chat("a"), chat("b")], worktrees: [], loaded: true });
+    useBaseLayoutStore.setState({
+      entries: {
+        [baseKey(base)]: { ref: base, server: { rev: 0, json: null }, pending: [], inFlight: false, status: "ready", readOnly: false },
+      },
+    });
+    renderHook(() => useBaseBridge(api, base, "a", true), { wrapper: MemoryRouter });
+    await waitFor(() => expect(useWorkspaceStore.getState().activeSessionId).toBe("a"));
+    expect(useWorkspaceStore.getState().activeVibeContextId).toBe("vibe-1");
+
+    act(() => useWorkspaceStore.getState().setActiveSession("b"));
+    await waitFor(() => expect(getFocusedTab(base)?.id).toBe("agent:b"));
+    expect(useWorkspaceStore.getState().activeSessionId).toBe("b");
+  });
+});

@@ -142,7 +142,9 @@ export function FileTreeSidebar({ api, contextId, scope: fileScope = "worktree" 
   const folder = useFolderScope(activeWorktreeId);
   const rootDir = folder?.scoped ? folder.dir : "";
   const isMobile = useIsMobile();
-  const splits = useToolsBaseStore((s) => s.base != null) && !isMobile;
+  // A Vibe's folder is plain: no git markers, and no agents start in a subfolder of it.
+  const isVibe = fileScope === "vibe";
+  const splits = useToolsBaseStore((s) => s.base != null) && !isMobile && !isVibe;
   const sessions = useServerStore((s) => s.sessions);
   // Agents that start in each folder of this checkout (shown on its tree row).
   const agentsByDir = useMemo(() => {
@@ -161,6 +163,8 @@ export function FileTreeSidebar({ api, contextId, scope: fileScope = "worktree" 
   const shownRootRef = useRef<string | null>(null);
   const [failedRoot, setFailedRoot] = useState<string | null>(null);
   const rootFailed = failedRoot === rootKey;
+  // The root that has been read: an empty folder says so only once it is known to be empty.
+  const [loadedRoot, setLoadedRoot] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   // Hoisted from the old per-node TreeNode: one map of dir path -> its
   // (sorted) children, owned by FileTreeSidebar itself so a flat row list
@@ -240,6 +244,7 @@ export function FileTreeSidebar({ api, contextId, scope: fileScope = "worktree" 
         setRoot(sortEntries(list));
         shownRootRef.current = key;
         setFailedRoot(null);
+        setLoadedRoot(key);
       } else if (shownRootRef.current !== key) {
         // A failed refetch keeps the last known root; another folder's tree must not stay on screen.
         setRoot([]);
@@ -367,7 +372,7 @@ export function FileTreeSidebar({ api, contextId, scope: fileScope = "worktree" 
   useEffect(() => {
     // Local scope (git status markers) — fires for project scope too now that
     // the backend has a non-git short-circuit for `/projects/:id/changed-paths`.
-    if (!activeWorktreeId) {
+    if (!activeWorktreeId || isVibe) {
       setLocalChanged([]);
       setLocalError(null);
       setLocalLoading(false);
@@ -393,7 +398,7 @@ export function FileTreeSidebar({ api, contextId, scope: fileScope = "worktree" 
     return () => {
       cancelled = true;
     };
-  }, [api, activeWorktreeId, fileScope, lastChanged]);
+  }, [api, activeWorktreeId, fileScope, isVibe, lastChanged]);
 
   // Entries of the other compare base must not show while the new ones load (or after that load fails).
   useEffect(() => {
@@ -609,7 +614,7 @@ export function FileTreeSidebar({ api, contextId, scope: fileScope = "worktree" 
 
   return (
     <div className="pane pane-stack">
-      <FileTreeHeader contextId={activeWorktreeId} isProject={isProject} />
+      <FileTreeHeader contextId={activeWorktreeId} isProject={isProject} isPlainFolder={isVibe} />
       {rowMenu.menu}
       <div
         className="scroll-stable"
@@ -620,7 +625,9 @@ export function FileTreeSidebar({ api, contextId, scope: fileScope = "worktree" 
             ? undefined
             : (effectiveTreeScope === "branch" ? branchLoading : localLoading)
               ? "Worktree files, git markers loading"
-              : "Worktree files"
+              : isVibe
+                ? "Vibe files"
+                : "Worktree files"
         }
         tabIndex={-1}
         onKeyDown={(e) => {
@@ -683,6 +690,8 @@ export function FileTreeSidebar({ api, contextId, scope: fileScope = "worktree" 
             <div className="empty-state">
               {rootDir ? `Couldn't read /${rootDir}. It may be missing from disk.` : "Couldn't read the files."}
             </div>
+          ) : isVibe && visibleRows.length === 0 && loadedRoot === rootKey ? (
+            <div className="empty-state">No files yet</div>
           ) : (
             visibleRows.map((row) => {
               const agentCount = row.type === "dir" ? (agentsByDir.get(row.path) ?? 0) : 0;

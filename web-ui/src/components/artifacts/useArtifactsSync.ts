@@ -45,7 +45,7 @@ export function useArtifactScope(api: ListApi, scopeKind: ArtifactScopeKind, sco
 /**
  * The single artifacts subscription (mounted once beside `useServerSync`): applies `artifact:*` events,
  * marks every loaded scope stale on `ws:open` / `ws:resync`, refetches stale scopes, and drops scopes of
- * deleted worktrees/projects.
+ * deleted worktrees/projects/Vibes.
  */
 export function useArtifactsSync(api: ApiInstance): void {
   useEffect(() => {
@@ -73,6 +73,9 @@ export function useArtifactsSync(api: ApiInstance): void {
     const offWt = api.on("worktree:deleted", (ev) => {
       if (ev.type === "worktree:deleted") store().dropScope(ev.worktreeId);
     });
+    const offVibe = api.on("vibe:deleted", (ev) => {
+      if (ev.type === "vibe:deleted") store().dropScope(ev.vibeId);
+    });
     const offProj = api.on("project:deleted", (ev) => {
       if (ev.type === "project:deleted") store().dropScope(ev.projectId);
     });
@@ -93,6 +96,7 @@ export function useArtifactsSync(api: ApiInstance): void {
       offResync();
       offWt();
       offProj();
+      offVibe();
       offServer();
     };
   }, [api]);

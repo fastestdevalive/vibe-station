@@ -5,6 +5,8 @@ import type { ToolCallEntry } from "../toolFormat";
 import { createRowUiStore, RowUiStateProvider } from "../rowUiState";
 import { FindMarksProvider } from "../find/FindMarksContext";
 import { useWorkspaceStore } from "@/hooks/useStore";
+import { createMockApi } from "@/api/mock";
+import { LinkContextProvider } from "@/components/links/LinkContextReact";
 import { FileEditBlock } from "./FileEditBlock";
 
 const dispatchSpy = vi.hoisted(() => vi.fn());
@@ -101,6 +103,17 @@ describe("FileEditBlock", () => {
       activeWorktreeId: prev.activeWorktreeId,
       activeDirectContextId: prev.activeDirectContextId,
     } as never);
+  });
+
+  it("Vibe chat: Open file keeps the chat's vibe scope although it passes the Vibe id as worktreeId", () => {
+    dispatchSpy.mockClear();
+    render(
+      <LinkContextProvider value={{ api: createMockApi(), contextId: "v1", scope: "vibe" }}>
+        <FileEditBlock tool={tool()} diffs={[diff()]} worktreeId="v1" />
+      </LinkContextProvider>,
+    );
+    fireEvent.click(screen.getByLabelText(/Open file/));
+    expect(dispatchSpy.mock.calls[0]![1]).toMatchObject({ contextId: "v1", scope: "vibe" });
   });
 
   it("D3: Find text only inside a folded diff unfolds the block", () => {

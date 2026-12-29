@@ -137,7 +137,7 @@ export function useFileWatch(
       type: "file:watch",
       worktreeId,
       path,
-      ...(scope === "project" ? { scope: "project" as const } : {}),
+      ...(scope && scope !== "worktree" ? { scope } : {}),
     });
     const bump = (ev: WSEvent) => {
       if ((ev.type === "file:changed" || ev.type === "file:deleted") && ev.worktreeId === worktreeId && ev.path === path) {
@@ -154,7 +154,7 @@ export function useFileWatch(
         type: "file:unwatch",
         worktreeId,
         path,
-        ...(scope === "project" ? { scope: "project" as const } : {}),
+        ...(scope && scope !== "worktree" ? { scope } : {}),
       });
     };
   }, [api, path, worktreeId, scope, bumpChanged, cancel]);
@@ -181,7 +181,7 @@ export function useTreeWatch(
     void api.send({
       type: "tree:watch",
       worktreeId,
-      ...(scope === "project" ? { scope: "project" as const } : {}),
+      ...(scope && scope !== "worktree" ? { scope } : {}),
     });
     const off = api.on("tree:changed", (ev) => {
       if (ev.type === "tree:changed" && ev.worktreeId === worktreeId) bump();
@@ -192,7 +192,7 @@ export function useTreeWatch(
       void api.send({
         type: "tree:unwatch",
         worktreeId,
-        ...(scope === "project" ? { scope: "project" as const } : {}),
+        ...(scope && scope !== "worktree" ? { scope } : {}),
       });
     };
   }, [api, worktreeId, scope, bump, cancel]);

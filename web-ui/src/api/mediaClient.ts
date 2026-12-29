@@ -15,7 +15,7 @@ export function createMediaClient({ baseUrl, apiFetch }: Deps) {
     /** `path` is root-relative, or the whole absolute path with `absolute: true`. The returned url is absolute. */
     async createMediaTicket(scopeId: string, path: string, scope: FileScope = "worktree", opts?: { absolute?: boolean }): Promise<MediaTicketResponse> {
       const base = baseUrl();
-      const seg = scope === "project" ? "projects" : "worktrees";
+      const seg = `${scope}s`;
       const body: MediaTicketRequest = { path, ...(opts?.absolute ? { absolute: true } : {}) };
       const res = await apiFetch(`${base}/${seg}/${encodeURIComponent(scopeId)}/media-tickets`, {
         method: "POST",

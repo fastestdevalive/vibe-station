@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { ApiInstance } from "@/api";
 import type { WSEvent } from "@/api/types";
-import { useWorkspaceStore } from "@/hooks/useStore";
+import { useWorkspaceStore, contextKey } from "@/hooks/useStore";
 import { checkoutOf, installContentBridge, pinNextOpen } from "@/hooks/contentBridge";
 import { closeTab, fileTab } from "@/lib/baseLayout";
 import { openContent } from "@/lib/openContent";
@@ -99,7 +99,7 @@ export function useOpenFilesChanged(api: ApiInstance): void {
         if (activeGone) {
           nextIdx = ev.paths.length ? Math.min(Math.max(prevIdx, 0), ev.paths.length - 1) : -1;
         }
-        const isActiveScope = (s.activeWorktreeId ?? s.activeDirectContextId) === id;
+        const isActiveScope = contextKey(s) === id;
         const next: Partial<typeof s> = {
           openFileTabsByWorktree: { ...s.openFileTabsByWorktree, [id]: ev.paths },
           activeFileTabIdxByWorktree: { ...s.activeFileTabIdxByWorktree, [id]: nextIdx },

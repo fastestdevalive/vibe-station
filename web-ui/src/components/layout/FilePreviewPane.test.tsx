@@ -75,6 +75,16 @@ describe("FilePreviewPane — Phase 9 (diff-stat/scope-toggle in plain mode)", (
     warn.mockRestore();
   });
 
+  it("a Vibe file has no diff counter: its folder has no git", async () => {
+    const spy = vi.spyOn(api, "getFile").mockResolvedValue("one\ntwo\n");
+    useWorkspaceStore.setState({ activeVibeContextId: "v1", activeWorktreeId: null, activeFilePath: "packing.txt", diffScopeByWorktree: {} });
+    render(<FilePreviewPane api={api} worktreeId="v1" scope="vibe" />);
+    await waitFor(() => expect(document.querySelector(".preview-body")).toHaveTextContent("two"));
+    expect(screen.queryByLabelText("Diff line counts")).not.toBeInTheDocument();
+    spy.mockRestore();
+    useWorkspaceStore.setState({ activeVibeContextId: null });
+  });
+
   it("9.T2 — scope 'branch' on a .md file populates fileBody (not null) after the fetch effect resolves", async () => {
     useWorkspaceStore.setState({
       activeWorktreeId: "wt-1",

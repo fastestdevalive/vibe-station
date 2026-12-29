@@ -40,7 +40,10 @@ export interface FilesLeftPaneHandle {
 export const FilesLeftPane = forwardRef<FilesLeftPaneHandle, FilesLeftPaneProps>(
   function FilesLeftPane({ api, worktreeId, scope = "worktree" }, ref) {
     const key = worktreeId ?? "__none__";
-    const mode = useWorkspaceStore((s) => s.filesLeftPaneMode[key] ?? "tree");
+    const savedMode = useWorkspaceStore((s) => s.filesLeftPaneMode[key] ?? "tree");
+    // A Vibe's folder has a tree and artifacts, nothing else.
+    const isVibe = scope === "vibe";
+    const mode = isVibe && savedMode !== "artifacts" ? "tree" : savedMode;
 
     const treeContainerRef = useRef<HTMLDivElement>(null);
     const searchContainerRef = useRef<HTMLDivElement>(null);
@@ -100,28 +103,34 @@ export const FilesLeftPane = forwardRef<FilesLeftPaneHandle, FilesLeftPaneProps>
         >
           <FileTreeSidebar api={api} contextId={worktreeId} scope={scope} />
         </div>
-        <div
-          ref={searchContainerRef}
-          className={mode === "search" ? "files-left-pane__body" : "files-left-pane__body files-left-pane__hidden"}
-        >
-          {spaceId ? (
-            <SpaceSearch api={api} spaceId={spaceId} />
-          ) : (
-            <SearchPanel api={api} worktreeId={worktreeId} scope={scope} />
-          )}
-        </div>
-        <div
-          ref={outlineContainerRef}
-          className={mode === "outline" ? "files-left-pane__body" : "files-left-pane__body files-left-pane__hidden"}
-        >
-          <OutlinePanel api={api} worktreeId={worktreeId} scope={scope} />
-        </div>
-        <div
-          ref={referencesContainerRef}
-          className={mode === "references" ? "files-left-pane__body" : "files-left-pane__body files-left-pane__hidden"}
-        >
-          <ReferencesPanel api={api} worktreeId={worktreeId} scope={scope} />
-        </div>
+        {isVibe ? null : (
+          <div
+            ref={searchContainerRef}
+            className={mode === "search" ? "files-left-pane__body" : "files-left-pane__body files-left-pane__hidden"}
+          >
+            {spaceId ? (
+              <SpaceSearch api={api} spaceId={spaceId} />
+            ) : (
+              <SearchPanel api={api} worktreeId={worktreeId} scope={scope} />
+            )}
+          </div>
+        )}
+        {isVibe ? null : (
+          <div
+            ref={outlineContainerRef}
+            className={mode === "outline" ? "files-left-pane__body" : "files-left-pane__body files-left-pane__hidden"}
+          >
+            <OutlinePanel api={api} worktreeId={worktreeId} scope={scope} />
+          </div>
+        )}
+        {isVibe ? null : (
+          <div
+            ref={referencesContainerRef}
+            className={mode === "references" ? "files-left-pane__body" : "files-left-pane__body files-left-pane__hidden"}
+          >
+            <ReferencesPanel api={api} worktreeId={worktreeId} scope={scope} />
+          </div>
+        )}
         <div
           ref={artifactsContainerRef}
           className={mode === "artifacts" ? "files-left-pane__body" : "files-left-pane__body files-left-pane__hidden"}

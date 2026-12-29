@@ -1,3 +1,4 @@
+import { contextKey } from "@/hooks/useStore";
 import { useDemoEnv } from "./context/DemoEnv";
 import { Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { useEffect } from "react";
@@ -80,10 +81,11 @@ export function resolveNavigateAction(opts: {
 /**
  * `vst file open` / `vst browser open` must work whichever tool tab is showing. On desktop a file opens as a
  * tab in the splits, so the queue is drained only once the context's splits are on screen; until then (cold load,
- * Settings, a Vibe) it stays queued on the daemon. Its own component: a layout change must not re-render the shell.
+ * Settings) it stays queued on the daemon. Its own component: a layout change must not re-render the shell.
  */
 function PendingFileOpens() {
-  const contextId = useWorkspaceStore((s) => s.activeWorktreeId ?? s.activeDirectContextId);
+  // Not a Vibe: the daemon queues opens for worktrees and projects only.
+  const contextId = useWorkspaceStore((s) => (s.activeVibeContextId ? null : contextKey(s)));
   const isMobile = useIsMobile();
   const base = useToolsBaseStore((s) => s.base);
   const view = useBaseView(base);

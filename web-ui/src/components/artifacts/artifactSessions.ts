@@ -3,9 +3,12 @@ import { sessionLabel } from "@/lib/sessionLabel";
 
 export type ArtifactGroupId = "pinned" | "run" | "earlier";
 
-/** Sessions that can write artifacts in this scope (worktree sessions, or a project's direct sessions). */
+/** Sessions that can write artifacts in this scope (worktree sessions, a project's direct sessions, a Vibe's chats). */
 export function scopeSessions(sessions: Session[], scope: ArtifactScopeKind, scopeId: string): Session[] {
-  return sessions.filter((s) => (scope === "worktree" ? s.worktreeId === scopeId : s.projectId === scopeId && !s.worktreeId));
+  return sessions.filter((s) => {
+    if (scope === "vibe") return s.vibeId === scopeId;
+    return scope === "worktree" ? s.worktreeId === scopeId : s.projectId === scopeId && !s.worktreeId;
+  });
 }
 
 /** Walk `parentSessionId` up to the top-level session (cycle-guarded); an unknown parent ends the walk. */

@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -14,6 +14,9 @@ const toast = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/toast", () => ({ showToast: toast }));
 
 vi.mock("@/components/draft/LocalDraftComposer", () => ({ LocalDraftComposer: () => null }));
+
+const phone = vi.hoisted(() => ({ on: false }));
+vi.mock("@/hooks/useIsMobile", () => ({ useIsMobile: () => phone.on }));
 
 async function setup() {
   const api = createMockApi() as unknown as ApiInstance;
@@ -35,6 +38,7 @@ const renderPage = (api: ApiInstance, vibeId: string) =>
 beforeEach(() => {
   useVibesStore.setState({ vibes: [], loaded: false, external: {} });
   useServerStore.setState({ sessions: [] });
+  phone.on = false;
 });
 
 describe("previewVibeFolder", () => {
@@ -76,6 +80,36 @@ describe("Vibe journeys", () => {
     expect(await screen.findByText(/1 memory and 0 topics/)).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Delete Research" }));
     expect(await screen.findByText("vibes list")).toBeInTheDocument();
+  });
+
+  it("on a phone, opens the folder's files full screen and comes back", async () => {
+    phone.on = true;
+    const { api, vibe } = await setup();
+    renderPage(api, vibe.id);
+
+    await userEvent.click(await screen.findByRole("button", { name: "Browse files and artifacts" }));
+    expect(await screen.findByRole("dialog", { name: "Files of Research" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Back to the Vibe" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Files of Research" })).not.toBeInTheDocument());
+    expect(screen.getByRole("button", { name: "Browse files and artifacts" })).toBeInTheDocument();
+  });
+
+  it("on a phone, Escape closes the files view wherever focus is, unless something else took it", async () => {
+    phone.on = true;
+    const { api, vibe } = await setup();
+    renderPage(api, vibe.id);
+
+    await userEvent.click(await screen.findByRole("button", { name: "Browse files and artifacts" }));
+    const dialog = await screen.findByRole("dialog", { name: "Files of Research" });
+    (document.activeElement as HTMLElement).blur();
+
+    const taken = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    taken.preventDefault();
+    act(() => void document.body.dispatchEvent(taken));
+    expect(dialog).toBeInTheDocument();
+
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
   });
 
   it("removes a topic with Undo, without refetching the deleted one", async () => {

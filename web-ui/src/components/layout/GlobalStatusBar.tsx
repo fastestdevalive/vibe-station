@@ -111,6 +111,8 @@ export function GlobalStatusBar({ api, projects, worktrees, base, focused, vibeL
   const isMobile = useIsMobile();
   const keyboardVisible = useVirtualKeyboardVisible();
   const space = useSpacesStore((s) => (base?.kind === "space" ? s.spaces.find((x) => x.id === base.id) : undefined));
+  // Also a Vibe's tab in a space: its folder has no language server.
+  const inVibe = useWorkspaceStore((s) => s.activeVibeContextId != null);
   const vibe = useVibesStore((s) => (base?.kind === "vibe" ? s.vibes.find((x) => x.id === base.id) : undefined));
 
   // The real place to name: the base's, a space's focused session's, else the active one.
@@ -236,7 +238,7 @@ export function GlobalStatusBar({ api, projects, worktrees, base, focused, vibeL
       <div className="global-status-bar__spacer" />
       <LimitsBar />
       <McpChip />
-      {activeWorktreeId != null || activeProjectId != null ? (
+      {base?.kind !== "vibe" && !inVibe && (activeWorktreeId != null || activeProjectId != null) ? (
         <LspStatusRow api={api} worktreeId={lspWorktreeId} scope={scope} />
       ) : null}
     </footer>

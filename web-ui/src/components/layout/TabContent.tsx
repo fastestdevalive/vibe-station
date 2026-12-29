@@ -29,8 +29,10 @@ export function TabContent({ api, base, tab }: { api: ApiInstance; base: BaseRef
   };
   if (!isContentTab(tab)) return null;
   const { checkout } = tab;
-  // The daemon serves files for projects and worktrees only.
-  if (checkout.kind === "vibe") return <div className="empty-state">Files of a Vibe can’t be shown yet</div>;
+  // A Vibe's folder is plain: there is nothing to diff.
+  if (checkout.kind === "vibe" && (tab.kind === "diff" || tab.kind === "commit")) {
+    return <div className="empty-state">A Vibe’s folder has no version control</div>;
+  }
   const scope: FileScope = checkout.kind;
   switch (tab.kind) {
     case "artifact":

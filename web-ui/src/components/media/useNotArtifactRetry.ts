@@ -18,7 +18,7 @@ export function useNotArtifactRetry(notArtifact: boolean, api: ApiInstance | nul
   });
   useEffect(() => {
     if (notArtifact && api && scopeId && typeof api.listArtifacts === "function") {
-      ensureArtifactScope(api, scope === "project" ? "project" : "worktree", scopeId);
+      ensureArtifactScope(api, scope, scopeId);
     }
   }, [notArtifact, api, scopeId, scope]);
 

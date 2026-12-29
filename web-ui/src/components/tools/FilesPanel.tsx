@@ -102,6 +102,8 @@ export function FilesPanel({
       // A keyboard user who just showed the pane from the actions chip's toggle keeps focus on it (the chip never
       // moves, so focus never has to follow it); Tab then enters the list.
       if (document.activeElement?.closest(".top-actions-anchor")) return;
+      // Nor from the phone's full-screen Vibe files, which opens with its Back focused.
+      if (document.activeElement?.closest(".vibe-browse__head")) return;
       // Nor from a framed page the user clicked into: its selection popover depends on keeping focus.
       if (document.activeElement?.matches("iframe[data-page-frame]")) return;
       refocusLeftPane();
@@ -249,15 +251,18 @@ export function FilesPanel({
           <ListX size={13} />
         </button>
       )}
-      <button
-        type="button"
-        className="files-topbar__add"
-        aria-label="Open another file"
-        title="Open file (Ctrl+P)"
-        onClick={onOpenQuickOpen}
-      >
-        <Plus size={13} />
-      </button>
+      {/* A Vibe has no Quick Open to open another file with. */}
+      {scope !== "vibe" ? (
+        <button
+          type="button"
+          className="files-topbar__add"
+          aria-label="Open another file"
+          title="Open file (Ctrl+P)"
+          onClick={onOpenQuickOpen}
+        >
+          <Plus size={13} />
+        </button>
+      ) : null}
     </>
   );
 

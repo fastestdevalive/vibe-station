@@ -101,6 +101,8 @@ function highlight(text: string, q: string): ReactNode {
  */
 export function QuickOpen({ api, worktreeId, open, onClose, scope = "worktree", initialQuery = "", base = null, onNavigate }: QuickOpenProps) {
   const wt = worktreeId ?? "";
+  // A Vibe has no file or code search (its open files still take a line number).
+  const searchable = scope === "vibe" ? null : worktreeId;
   const openTabs = useWorkspaceStore((s) => s.openFileTabsByWorktree[wt] ?? NO_TABS);
   const activeTabIdx = useWorkspaceStore((s) => s.activeFileTabIdxByWorktree[wt]);
   const openFileTabNew = useWorkspaceStore((s) => s.openFileTabNew);
@@ -144,7 +146,8 @@ export function QuickOpen({ api, worktreeId, open, onClose, scope = "worktree", 
     return [...found.values()];
   }, [open, space, mode, sessions, worktrees, projects]);
   const spaceFiles = useSpaceFileSearch(api, checkouts, needle);
-  const effectiveWorktreeId = open && mode === "all" && !space ? worktreeId : null;
+  const inVibe = scope === "vibe" && !space;
+  const effectiveWorktreeId = open && mode === "all" && !space ? searchable : null;
 
   const { files, loading, error, truncated, indexing, slowIndexing } = useFileSearch(
     api,
@@ -163,7 +166,7 @@ export function QuickOpen({ api, worktreeId, open, onClose, scope = "worktree", 
   // too; unwatched callers rely on the server TTL). `null` while closed lets
   // useTreeWatch's own cleanup (tree:unwatch) run, same as any other
   // consumer's lifecycle.
-  useTreeWatch(api, open ? worktreeId : null, scope);
+  useTreeWatch(api, open ? searchable : null, scope);
 
   // Open files, active one first. The active file always counts as open even
   // if the tab list hasn't caught up.
@@ -435,7 +438,9 @@ export function QuickOpen({ api, worktreeId, open, onClose, scope = "worktree", 
             ? "Loading files…"
             : mode === "all" && !needle
               ? "Type to find places and commands. For agents, type @."
-              : "Nothing matches. Code inside files: Search in files (⇧⌘F).";
+              : inVibe
+                ? "Nothing matches."
+                : "Nothing matches. Code inside files: Search in files (⇧⌘F).";
   // Bases and commands may match while the file index is still building: keep saying so.
   const indexingNote = mode === "all" && indexing && rows.length > 0 ? "Indexing files…" : null;
   let index = -1;
@@ -457,7 +462,9 @@ export function QuickOpen({ api, worktreeId, open, onClose, scope = "worktree", 
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={handleKeyDown}
-            placeholder={truncated && mode === "all" ? "Search files by name (list truncated)…" : PLACEHOLDER[mode]}
+            placeholder={
+              mode !== "all" ? PLACEHOLDER[mode] : inVibe ? "Search bases and commands…" : truncated ? "Search files by name (list truncated)…" : PLACEHOLDER.all
+            }
             className="quick-open-input"
             autoComplete="off"
             spellCheck={false}

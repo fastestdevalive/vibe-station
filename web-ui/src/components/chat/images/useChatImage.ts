@@ -153,7 +153,7 @@ export function useChatImage({ src, api, scopeId, scope }: UseChatImageArgs): Ch
   // A failed local image needs the scope's rows loaded (events are ignored for unloaded scopes) …
   useEffect(() => {
     if (failedRetryable && api && scopeId && typeof api.listArtifacts === "function") {
-      ensureArtifactScope(api, scope === "project" ? "project" : "worktree", scopeId);
+      ensureArtifactScope(api, scope, scopeId);
     }
   }, [failedRetryable, api, scopeId, scope]);
 

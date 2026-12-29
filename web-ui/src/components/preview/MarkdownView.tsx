@@ -65,7 +65,11 @@ interface ExternalLinkProps {
   /** One path -> row lookup per artifacts-store change (shared by every link). */
   rowsByPath: ReadonlyMap<string, ArtifactRow>;
   ctx: LinkContext;
+  scope: FileScope;
 }
+
+/** A Vibe is a plain folder, not a repo. */
+const outsideOf = (scope: FileScope) => (scope === "vibe" ? "outside the Vibe folder" : "outside the repo");
 
 /** `normalizeUri` percent-encodes spaces / non-ASCII in link targets; compare the decoded segments. */
 function decodeSegments(path: string): string {
@@ -93,7 +97,7 @@ function useRowsByPath(worktreeId: string | null, enabled: boolean): ReadonlyMap
  * Link inside an outside-repo markdown file (R98, R111): http(s)/mailto behave as usual; a local path is inert
  * unless its resolved absolute path is an artifact row of this scope, in which case it opens that row's tab.
  */
-function ExternalLink({ href, children, worktreeId, fileDir, rowsByPath, ctx }: ExternalLinkProps) {
+function ExternalLink({ href, children, worktreeId, fileDir, rowsByPath, ctx, scope }: ExternalLinkProps) {
   // `x.md:10-20` / `x.md#L10-L20`: strip the line suffix before the row lookup, then jump to it.
   const suffix = href && !REMOTE_HREF.test(href) && !href.startsWith("#") ? splitLineSuffix(decodeSegments(href.split("?")[0] ?? "")) : null;
   const target = suffix ? joinPath(fileDir, suffix.path.split("#")[0] ?? "") : null;
@@ -132,7 +136,7 @@ function ExternalLink({ href, children, worktreeId, fileDir, rowsByPath, ctx }: 
     );
   }
   return (
-    <span className="markdown-link-inert" title="Link blocked (outside the repo)">
+    <span className="markdown-link-inert" title={`Link blocked (${outsideOf(scope)})`}>
       {children}
     </span>
   );
@@ -174,8 +178,8 @@ function MarkdownImage({ src, alt, api, worktreeId, scope, fileDir, external = f
 
   if (external && !isRemote) {
     return (
-      <span className="markdown-img-blocked" role="img" aria-label={`Image blocked (outside the repo)${alt ? `: ${alt}` : ""}`}>
-        Image blocked (outside the repo)
+      <span className="markdown-img-blocked" role="img" aria-label={`Image blocked (${outsideOf(scope)})${alt ? `: ${alt}` : ""}`}>
+        Image blocked ({outsideOf(scope)})
       </span>
     );
   }
@@ -381,7 +385,7 @@ export function MarkdownView({ source, blocks, fresh, api = null, worktreeId = n
     a({ href, children }: ComponentPropsWithoutRef<"a">) {
       if (external) {
         return (
-          <ExternalLink href={href} worktreeId={worktreeId} fileDir={fileDir} rowsByPath={rowsByPath} ctx={linkCtx}>
+          <ExternalLink href={href} worktreeId={worktreeId} fileDir={fileDir} rowsByPath={rowsByPath} ctx={linkCtx} scope={scope}>
             {children}
           </ExternalLink>
         );

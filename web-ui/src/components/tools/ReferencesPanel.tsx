@@ -18,7 +18,7 @@ import {
 import { ApiError } from "@/api/errors";
 import { useLspStatus } from "@/hooks/useLspStatus";
 import { LspInstallCommand, LspRemediationActions, LspServerOutput } from "../layout/LspRemediation";
-import { useWorkspaceStore, type PendingReferencesQuery } from "@/hooks/useStore";
+import { useWorkspaceStore, type PendingReferencesQuery, contextKey } from "@/hooks/useStore";
 import { ModeHeaderActionsHost } from "@/components/layout/TopActionsSlot";
 import { useTheme } from "@/hooks/useTheme";
 import { themeById } from "@/theme/registry";
@@ -82,11 +82,10 @@ export function ReferencesPanel({
   );
   const pushJump = useWorkspaceStore((s) => s.pushJump);
   const revealTextSearch = useWorkspaceStore((s) => s.revealTextSearch);
-  const activeWorktreeId = useWorkspaceStore((s) => s.activeWorktreeId);
-  const activeDirectContextId = useWorkspaceStore((s) => s.activeDirectContextId);
+  const activeContext = useWorkspaceStore(contextKey);
 
   const layoutKey =
-    worktreeId ?? activeWorktreeId ?? activeDirectContextId ?? "";
+    worktreeId ?? activeContext ?? "";
 
   const [activeQuery, setActiveQuery] = useState<PendingReferencesQuery | null>(
     null

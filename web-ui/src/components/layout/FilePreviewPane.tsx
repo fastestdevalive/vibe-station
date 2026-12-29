@@ -28,7 +28,7 @@ import { DiffLayoutSwitch } from "@/components/layout/DiffLayoutSwitch";
 import type { DetailsTarget } from "@/components/details/detailsStore";
 import { useServerStore } from "@/hooks/useServerStore";
 import { useTheme } from "@/hooks/useTheme";
-import { useWorkspaceStore } from "@/hooks/useStore";
+import { useWorkspaceStore, contextKey } from "@/hooks/useStore";
 import { showFilesTool } from "@/lib/toolsPaneView";
 import { useFileWatch, useTreeWatch } from "@/hooks/useSubscription";
 import { MarkdownView } from "@/components/preview/MarkdownView";
@@ -95,6 +95,8 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
   const isExternalPeek = Boolean(external);
   const baseSha = useServerStore((s) => s.worktrees.find((w) => w.id === worktreeId)?.baseSha);
   const { defaultBranch, compareBase } = useFilesCompareBase(worktreeId, fileScope);
+  // A Vibe's folder is plain: no diffs, review comments, language server or in-app browser target.
+  const isVibe = fileScope === "vibe";
   // Artifact seam (plan 8.4): an ABSOLUTE path with no LSP token is only readable through an artifact row, so
   // its bytes come from `getArtifactContent` and every worktree-relative pipeline (watch, gutter, diff, LSP,
   // outline) is off for it. `none` keeps today's behaviour (relative paths, LSP external peeks).
@@ -122,9 +124,8 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
   const resetPreviewFont = useWorkspaceStore((s) => s.resetPreviewFont);
   const resetPreviewFontForWorktree = useWorkspaceStore((s) => s.resetPreviewFontForWorktree);
 
-  const activeWorktreeId = useWorkspaceStore((s) => s.activeWorktreeId);
-  const activeDirectContextId = useWorkspaceStore((s) => s.activeDirectContextId);
-  const layoutKey = worktreeId ?? activeWorktreeId ?? activeDirectContextId ?? "";
+  const activeContext = useWorkspaceStore(contextKey);
+  const layoutKey = worktreeId ?? activeContext ?? "";
   const canGoBack = useWorkspaceStore((s) => !controlled && !target && (s.backStack[layoutKey]?.length ?? 0) > 0);
   const canGoForward = useWorkspaceStore((s) => !controlled && !target && (s.forwardStack[layoutKey]?.length ?? 0) > 0);
   const openFileTabNew = useWorkspaceStore((s) => s.openFileTabNew);
@@ -135,7 +136,7 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
   // The file strip's place for a video's Comment toggle.
   const [videoBarSlot, setVideoBarSlot] = useState<HTMLElement | null>(null);
   // Not on commits, like text comments.
-  const videoComments = !controlled && !!worktreeId && !!path && isVideoPath(path) && typeof api.listCommentThreads === "function";
+  const videoComments = !controlled && !isVibe && !!worktreeId && !!path && isVideoPath(path) && typeof api.listCommentThreads === "function";
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey) {
@@ -254,7 +255,7 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
   const gutterKey = worktreeId && path ? `${fileScope}:${worktreeId}:${path}:${gutterScope}:${gutterBase}` : null;
   const gutterMissing = gutterKey != null && gutterMissingKey === gutterKey;
   useEffect(() => {
-    if (!shown || !worktreeId || !path || scope !== "none" || gutterMissing || artifactSourced || isVideoPath(path)) return;
+    if (!shown || !worktreeId || !path || scope !== "none" || gutterMissing || artifactSourced || isVibe || isVideoPath(path)) return;
     const id = setInterval(() => {
       if (document.visibilityState === "visible") setVcsTick((t) => t + 1);
     }, GUTTER_POLL_MS);
@@ -320,7 +321,7 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
           // it were entirely new ("+N −0") regardless of its real git status.
           const [text, d] = await Promise.all([
             api.getFile(worktreeId, rootedPath, fileScope),
-            api.getDiff(worktreeId, path, "local", undefined, fileScope, submodule).catch(() => null),
+            isVibe ? null : api.getDiff(worktreeId, path, "local", undefined, fileScope, submodule).catch(() => null),
           ]);
           if (!cancelled) setLoaded({ key: bodyKey, fileBody: text, diffBody: d });
         } else if (scope === "local") {
@@ -454,7 +455,7 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
   // file in working-tree scope. Only scope="none" supports gutter marks; other
   // scopes show a diff view which already has its own add/remove line coloring.
   useEffect(() => {
-    if (!worktreeId || !path || scope !== "none" || artifactSourced || isVideoPath(path)) {
+    if (!worktreeId || !path || scope !== "none" || artifactSourced || isVibe || isVideoPath(path)) {
       gutterSigRef.current = null;
       setGutterMarks(null);
       return;
@@ -645,7 +646,7 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
 
   // In-app browser target for a live Rendered HTML file: loaded from the separate listener origin.
   const browserTargetKey =
-    htmlRendered && worktreeId && path && !isExternalPeek
+    htmlRendered && worktreeId && path && !isExternalPeek && !isVibe
       ? `${fileScope}\0${worktreeId}\0${path}\0${browserPathKind}`
       : null;
   const report = useReportTarget({
@@ -658,7 +659,8 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
     changeSignal: `${String(lastChanged)}\0${String(treeLastChanged)}\0${artifactStamp ?? ""}`,
   });
   const frameTarget = report.target;
-  const htmlFallbackShown = isHtml && htmlRendered && (report.createFailed || report.unreachable);
+  // A Vibe report renders in the script-less view, as a fallback does but without the notice.
+  const htmlFallbackShown = isHtml && htmlRendered && (isVibe || report.createFailed || report.unreachable);
   /** The live report frame has its own Comment button and list. */
   const frameCommenting = htmlRendered && !!frameTarget && !htmlFallbackShown;
   useEffect(() => {
@@ -860,7 +862,8 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
 
   // One derivation of the diff hunks (DiffView's rule), shared by the diff-stat
   // and the scroll map.
-  const previewHunks = useMemo(() => previewDiffHunks(diffBody ?? "", fileBody ?? undefined), [diffBody, fileBody]);
+  // A Vibe's folder has no git: no diff, and so no whole-file-added counter.
+  const previewHunks = useMemo(() => (isVibe ? [] : previewDiffHunks(diffBody ?? "", fileBody ?? undefined)), [isVibe, diffBody, fileBody]);
 
   const diffStats = useMemo(() => {
     // Decision 4 (9.4): plain mode (`"none"`) also computes a diff-stat from
@@ -879,12 +882,12 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
   // refuse it) and the artifact reader serves bytes only.
   const lspFileRef: LspFileRef | undefined = useMemo(
     () =>
-      artifactSourced
+      artifactSourced || isVibe
         ? undefined
         : external
           ? { kind: "external", token: external.token }
           : { kind: "workspace", path: path! },
-    [external, path, artifactSourced]
+    [external, path, artifactSourced, isVibe]
   );
 
   // No worktree context (e.g. nothing selected yet). The dashboard has its own
@@ -1012,7 +1015,7 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
           : { canGoBack, canGoForward, onBack: () => navigateBack(layoutKey), onForward: () => navigateForward(layoutKey) }
       }
       view={artifactPanel ? null : videoComments ? <span ref={setVideoBarSlot} className="video-comments__slot" /> : isHtml ? htmlToggle : diffLayoutSwitch}
-      trailing={frameCommenting ? null : <CommentsToggleSlot />}
+      trailing={frameCommenting || isVibe ? null : <CommentsToggleSlot />}
       menu={{
         api,
         target: detailsTarget,
@@ -1034,7 +1037,7 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
 
   // A comment's thread opens here too when there is no content to put it on.
   const threadDock =
-    !controlled && typeof api.listCommentThreads === "function" ? (
+    !controlled && !isVibe && typeof api.listCommentThreads === "function" ? (
       <DockedThread
         api={api}
         scopeKind={fileScope}
@@ -1239,7 +1242,7 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
       api={api}
       scopeKind={fileScope}
       // A video brings its own toggle, frame surface and list (`CommentableVideo`): no text comment surface then.
-      scopeId={videoComments ? null : worktreeId}
+      scopeId={videoComments || isVibe ? null : worktreeId}
       path={path}
       pathKind={commentPathKind}
       rootEl={scrollEl}
@@ -1259,7 +1262,7 @@ export function FilePreviewPane({ api, worktreeId, scope: fileScope = "worktree"
       style={{ position: "relative" }}
     >
       {strip}
-      {htmlFallbackShown ? (
+      {htmlFallbackShown && !isVibe ? (
         <Banner
           tone="info"
           actions={

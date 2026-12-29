@@ -28,7 +28,8 @@ export async function openFileLink(t: FileTarget, ctx: LinkContext): Promise<voi
     res = await ctx.api.resolveLink(id, { path: t.path, ...(cwd ? { cwd } : {}) }, scope);
   } catch (e) {
     if (e instanceof ApiError && e.status === 404) {
-      emitLinkNotice(scope === "worktree" ? "This worktree no longer exists" : "This project no longer exists");
+      // For a Vibe it can also be only the folder that is gone.
+      emitLinkNotice(scope === "vibe" ? "This Vibe’s folder isn’t available" : `This ${scope} no longer exists`);
     } else {
       emitLinkNotice("Could not open file");
     }
@@ -40,7 +41,7 @@ export async function openFileLink(t: FileTarget, ctx: LinkContext): Promise<voi
     return;
   }
   if (res.status === "outside") {
-    emitLinkNotice("Outside this worktree and not a registered artifact");
+    emitLinkNotice(`Outside this ${scope === "vibe" ? "Vibe’s folder" : "worktree"} and not a registered artifact`);
     return;
   }
 
@@ -55,7 +56,8 @@ export async function openFileLink(t: FileTarget, ctx: LinkContext): Promise<voi
   // A folder reveals and expands in that context's tree (or navigates to the folder base in split layouts).
   if (res.status === "ok" && res.kind === "dir") {
     const dir = res.rel;
-    if (canOpenSplit) {
+    // A Vibe's route has no folder part: its tree reveals the folder instead.
+    if (canOpenSplit && scope !== "vibe") {
       if (isSuperseded(token)) return;
       if (!navigateTo(pathForBase({ kind: scope, id, dir }))) emitLinkNotice("Could not open link");
       return;

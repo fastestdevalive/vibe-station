@@ -137,7 +137,7 @@ export function FileDetailsDialog({ api, target, onClose }: FileDetailsDialogPro
       </button>
     </span>,
   ]);
-  if (artifact && !artifact.inRepo) rows.push(["Location", "Outside the repo"]);
+  if (artifact && !artifact.inRepo) rows.push(["Location", target.scope === "vibe" ? "Outside the Vibe folder" : "Outside the repo"]);
   rows.push(["Type", typeLabel(target, stat)]);
   rows.push(["Size", sizeText]);
   rows.push(["Modified", modifiedText]);

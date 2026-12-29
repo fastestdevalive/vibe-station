@@ -36,6 +36,8 @@ const FILE_MAX = HTML_FILE_MAX_BYTES;
 /** Last gray-zone answer, so re-renders of the same large body skip re-encoding. */
 let gray = { source: "", max: 0, over: false };
 
+let frameSeq = 0;
+
 /** Single owner of the size caps — callers pick Source vs Rendered off this. */
 export function isOverHtmlCap(source: string, variant: "file" | "chat"): boolean {
   const max = variant === "chat" ? CHAT_MAX : FILE_MAX;
@@ -93,6 +95,8 @@ export function HtmlView({ source, variant, title, ui, images }: HtmlViewProps) 
         };
     return buildHtmlSrcdoc(html, opts);
   }, [html, themeId, lightCanvas, overCap]);
+  // A new frame per document: re-setting `srcDoc` navigates it and adds a history entry that traps Back.
+  const frameKey = useMemo(() => ++frameSeq, [srcdoc]);
 
   if (overCap) {
     const limit = variant === "chat" ? formatKb(CHAT_MAX) : formatKb(FILE_MAX);
@@ -135,6 +139,7 @@ export function HtmlView({ source, variant, title, ui, images }: HtmlViewProps) 
       </div>
       <div className="html-view__body" ref={bodyRef}>
         <iframe
+          key={frameKey}
           className="html-view__frame"
           title={title ?? "HTML preview"}
           sandbox={HTML_IFRAME_SANDBOX}

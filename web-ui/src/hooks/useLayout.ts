@@ -1,4 +1,4 @@
-import { DEFAULT_WORKTREE_LAYOUT, useWorkspaceStore } from "./useStore";
+import { DEFAULT_WORKTREE_LAYOUT, useWorkspaceStore, contextKey } from "./useStore";
 
 /** Layout slice: region visibility + active tool tab + active ids (persisted via useWorkspaceStore). */
 export function useLayout() {
@@ -6,7 +6,7 @@ export function useLayout() {
   const activeDirectContextId = useWorkspaceStore((s) => s.activeDirectContextId);
   const layoutByWorktree = useWorkspaceStore((s) => s.layoutByWorktree);
   // Direct sessions (no worktree) key their layout by the project id.
-  const layoutKey = activeWorktreeId ?? activeDirectContextId;
+  const layoutKey = useWorkspaceStore(contextKey);
   const activeLayout = layoutKey
     ? (layoutByWorktree[layoutKey] ?? DEFAULT_WORKTREE_LAYOUT)
     : DEFAULT_WORKTREE_LAYOUT;

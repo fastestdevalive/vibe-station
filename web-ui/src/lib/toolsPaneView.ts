@@ -1,12 +1,5 @@
 import { create } from "zustand";
-import {
-  DEFAULT_WORKTREE_LAYOUT,
-  effectiveToolTab,
-  isFilesLeftPaneOpen,
-  useWorkspaceStore,
-  type ToolTab,
-  type WorkspaceState,
-} from "@/hooks/useStore";
+import { DEFAULT_WORKTREE_LAYOUT, effectiveToolTab, isFilesLeftPaneOpen, useWorkspaceStore, type ToolTab, type WorkspaceState, contextKey } from "@/hooks/useStore";
 import { MOBILE_QUERY } from "@/hooks/useIsMobile";
 import type { BaseRef } from "@/lib/baseLayout";
 
@@ -45,7 +38,7 @@ export function isSplitContent(): boolean {
 
 /** The tools pane of the current context is showing. */
 export function isToolPanelShown(s: WorkspaceState): boolean {
-  const key = s.activeWorktreeId ?? s.activeDirectContextId;
+  const key = contextKey(s);
   return (key ? s.layoutByWorktree[key] : undefined)?.toolPanelVisible ?? DEFAULT_WORKTREE_LAYOUT.toolPanelVisible;
 }
 

@@ -103,6 +103,7 @@ import { useSpacesStore } from "@/store/spacesStore";
 import { useVibesStore } from "@/store/vibesStore";
 import { publishAgentPanes, type AddSide, type AgentPane, type AgentPaneActions, type AgentSpot } from "./agentPanes";
 import type { BaseBridge } from "./useBaseBridge";
+import { useCloseGoneVibeTabs } from "./useCloseGoneVibeTabs";
 import { GroupTabsStrip, tabName, type DismissKind, type MenuItem, type StripTab } from "./GroupTabsStrip";
 import { NewTabPage } from "./NewTabPage";
 import { PaneOutlet } from "./paneOutlets";
@@ -191,6 +192,7 @@ export function BaseWorkspace({ api, base, peek, onAgentCreated }: BaseWorkspace
   const baseId = baseKey(base);
   const space = base.kind === "space" ? spaces.find((s) => s.id === base.id) : undefined;
   const vibe = base.kind === "vibe" ? vibes.find((v) => v.id === base.id) : undefined;
+  useCloseGoneVibeTabs(api, base, view);
 
   const boxRef = useRef<HTMLDivElement>(null);
   const size = useRef({ w: 0, h: 0 });

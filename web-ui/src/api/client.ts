@@ -198,7 +198,7 @@ function wsUrl(path = "/ws") {
  * scope serves plain files from the project base dir (direct sessions).
  */
 export function fileBase(scope: FileScope, id: string): string {
-  const seg = scope === "project" ? "projects" : "worktrees";
+  const seg = `${scope}s`;
   return `${baseUrl()}/${seg}/${encodeURIComponent(id)}`;
 }
 
@@ -310,9 +310,9 @@ export function createClientApi() {
    *  consumer depends on. */
   const fileWatches = new Map<
     string,
-    { worktreeId: string; path: string; scope?: "worktree" | "project" }
+    { worktreeId: string; path: string; scope?: FileScope }
   >();
-  const treeWatches = new Map<string, { worktreeId: string; scope?: "worktree" | "project" }>();
+  const treeWatches = new Map<string, { worktreeId: string; scope?: FileScope }>();
   /** Refcount per watch key (matching `fileWatches`/`treeWatches` keys): how
    *  many consumers currently hold a subscription. The replay maps above only
    *  drop their entry when the count returns to zero. */
@@ -1391,6 +1391,8 @@ export function createClientApi() {
 
     /** Durable open-file set — the same `openFiles` state `vst files ls` reads. */
     async listOpenFiles(id: string, scope: FileScope = "worktree"): Promise<{ paths: string[] }> {
+      // A Vibe keeps no daemon-side open-files list: its tabs live in this window.
+      if (scope === "vibe") return { paths: [] };
       const res = await apiFetch(`${fileBase(scope, id)}/open-files`);
       return parseJson<{ paths: string[] }>(res);
     },
@@ -1402,6 +1404,7 @@ export function createClientApi() {
       scope: FileScope = "worktree",
       replaces?: string,
     ): Promise<{ paths: string[] }> {
+      if (scope === "vibe") return { paths: [] };
       const res = await apiFetch(`${fileBase(scope, id)}/open-files`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1430,6 +1433,8 @@ export function createClientApi() {
       body: { shas: string[] },
       scope: FileScope = "worktree"
     ): Promise<ResolveRefsResult> {
+      // A Vibe's folder is plain: no commits or forge to resolve against.
+      if (scope === "vibe") return { commits: {}, forge: null };
       const res = await apiFetch(`${fileBase(scope, id)}/resolve-refs`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1440,6 +1445,7 @@ export function createClientApi() {
 
     /** Remove a path from the durable open-file set; returns the full updated list. */
     async closeFileDurable(id: string, path: string, scope: FileScope = "worktree"): Promise<{ paths: string[] }> {
+      if (scope === "vibe") return { paths: [] };
       const res = await apiFetch(`${fileBase(scope, id)}/open-files`, {
         method: "DELETE",
         headers: { "Content-Type": "application/json" },
@@ -1450,6 +1456,7 @@ export function createClientApi() {
 
     /** Clear the whole durable open-file set (Close all); returns the (empty) list. */
     async closeAllFilesDurable(id: string, scope: FileScope = "worktree"): Promise<{ paths: string[] }> {
+      if (scope === "vibe") return { paths: [] };
       const res = await apiFetch(`${fileBase(scope, id)}/open-files`, {
         method: "DELETE",
         headers: { "Content-Type": "application/json" },
@@ -1503,6 +1510,8 @@ export function createClientApi() {
       gutterScope: "local" | "branch" = "local",
       compareBase?: CompareBase,
     ): Promise<GutterResult> {
+      // A Vibe's folder is plain: no git, so nothing to mark and nothing changed.
+      if (scope === "vibe") return { added: [], deleted: [], modified: [] };
       const encodedPath = path.split("/").map(encodeURIComponent).join("/");
       const branchQuery = compareBase === "default" ? "?scope=branch&base=default" : "?scope=branch";
       const q = gutterScope === "branch" && scope === "worktree" ? branchQuery : "";
@@ -1521,6 +1530,7 @@ export function createClientApi() {
       compareBase?: CompareBase,
       dir?: string,
     ): Promise<ChangedPathEntry[]> {
+      if (fileScope === "vibe") return [];
       const q = new URLSearchParams({ scope });
       if (scope === "commit" && sha) q.set("sha", sha);
       if (submodule) q.set("submodule", submodule);
@@ -2012,7 +2022,7 @@ export function createClientApi() {
       type: "file:watch" | "file:unwatch" | "tree:watch" | "tree:unwatch" | "ping";
       worktreeId?: string;
       path?: string;
-      scope?: "worktree" | "project";
+      scope?: FileScope;
     }): Promise<void> {
       // Track watches so they can be re-sent on reconnect, refcounted so one
       // consumer's unwatch doesn't drop the replay entry another still-mounted

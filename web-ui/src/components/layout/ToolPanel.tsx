@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { Columns2, Rows2, X } from "lucide-react";
 import type { ApiInstance } from "@/api";
 import type { FileScope, PrStatus } from "@/api/types";
-import { useWorkspaceStore, DEFAULT_WORKTREE_LAYOUT, effectiveToolTab } from "@/hooks/useStore";
+import { useWorkspaceStore, DEFAULT_WORKTREE_LAYOUT, effectiveToolTab, contextKey } from "@/hooks/useStore";
 import { toolsHasContent, toolsListOpen, useToolsBaseStore } from "@/lib/toolsPaneView";
 import "@/styles/tools.css";
 import { NO_TOOLS_MOTION } from "@/components/layout/toolsPaneMachine";
@@ -76,15 +76,17 @@ export function ToolPanel({
   onOpenQuickOpen,
   onClose,
 }: ToolPanelProps) {
-  const { toolPanelTab, setToolPanelTab, activeWorktreeId, activeDirectContextId } = useLayout();
+  const { toolPanelTab, setToolPanelTab } = useLayout();
+  const activeContext = useWorkspaceStore(contextKey);
+  // A Vibe's folder is not a checkout: its pane is Files and Artifacts only.
+  const isVibe = scope === "vibe";
   const isMobile = useIsMobile();
   const inPaneRail = hidePanelControls || isMobile;
 
   const filesWt = worktreeId ?? "__none__";
-  // Desktop with splits: the pane is only a list; files, diffs and commits open as tabs. A Vibe has Artifacts only.
+  // Desktop with splits: the pane is only a list; files, diffs and commits open as tabs.
   const toolsBase = useToolsBaseStore((s) => s.base);
   const listOnly = toolsBase != null && !isMobile && !hidePanelControls;
-  const vibeOnly = listOnly && toolsBase.kind === "vibe";
   // References mode reveals the files left pane without flipping the persisted
   // `fileTreeVisible` preference (see `revealReferences`).
   const filesLeftPaneMode = useWorkspaceStore((s) => s.filesLeftPaneMode[filesWt] ?? "tree");
@@ -97,22 +99,22 @@ export function ToolPanel({
   // tab), so leaving the tab on it would render a tool with no rail highlight.
   // With splits a page is a tab, so the pane has no Browser: a persisted "browser" falls back to files.
   const tool = effectiveToolTab(toolPanelTab);
-  const effectiveTab = toolsBase != null && !isMobile && tool === "browser" ? "files" : tool;
+  const effectiveTab = isVibe || (toolsBase != null && !isMobile && tool === "browser") ? "files" : tool;
   // Once opened, the Browser stays mounted (hidden) so the page keeps its state across tool tabs.
   const browserKey = worktreeId ? `${scope}:${worktreeId}` : null;
   const [openedBrowser, setOpenedBrowser] = useState<string | null>(null);
   if (effectiveTab === "browser" && openedBrowser !== browserKey) setOpenedBrowser(browserKey);
 
   useEffect(() => {
-    const isActiveContext = worktreeId != null && worktreeId === (activeWorktreeId ?? activeDirectContextId);
+    const isActiveContext = worktreeId != null && worktreeId === activeContext;
     if (isActiveContext && effectiveTab !== toolPanelTab) {
       const wasSearch = toolPanelTab === "search";
       setToolPanelTab("files");
-      if (wasSearch) {
+      if (wasSearch && !isVibe) {
         useWorkspaceStore.getState().setFilesLeftPaneMode(worktreeId, "search");
       }
     }
-  }, [toolPanelTab, effectiveTab, worktreeId, activeWorktreeId, activeDirectContextId, setToolPanelTab]);
+  }, [toolPanelTab, effectiveTab, worktreeId, activeContext, setToolPanelTab]);
 
   // The VCS tab always docks its commit list exactly like the Files list (right side, same size/handle), with or
   // without a commit open; the VCS rail icon owns its visibility (`vcsSidebarVisibleByWorktree`).
@@ -128,7 +130,7 @@ export function ToolPanel({
   // Sticky offscreen panels and canvas tiles never take the global node.
   const hostScope = useId();
   const hostsGlobal =
-    !hidePanelControls && (worktreeId ?? null) === (activeWorktreeId ?? activeDirectContextId ?? null);
+    !hidePanelControls && (worktreeId ?? null) === activeContext;
   // Desktop side-by-side list open: its mode header reserves the chip's width (rightmost row).
   const listHostsGlobal = hostsGlobal && isPanelOpen && !masterDetailVertical && !isMobile;
   // An open list's mode header carries the pane controls: stacked on any size, side-by-side on phones.
@@ -153,7 +155,7 @@ export function ToolPanel({
     setRailW(railRef.current?.offsetWidth ?? 0);
   }, [inPaneRail, isMobile]);
   // The comment list hangs from the bottom of the pane. An offscreen sticky pane doesn't mount its own.
-  const commentsScope = vibeOnly || toolsBase?.kind === "vibe" ? null : worktreeId;
+  const commentsScope = isVibe ? null : worktreeId;
   const showComments = hostsGlobal || hidePanelControls || worktreeId == null;
   const commentsBarH = useCommentsBarHeight(showComments ? commentsScope : null, isMobile);
   const commentsOpen = useScopeList(commentsScope).open;
@@ -231,7 +233,7 @@ export function ToolPanel({
   // PR status for the VCS panel — resolved from the session store (branch-guarded).
   const sessions = useServerStore((s) => s.sessions);
   const prStatus: PrStatus | null = useMemo(() => {
-    if (!worktreeId || scope === "project") return null;
+    if (!worktreeId || scope !== "worktree") return null;
     const wtSessions = sessions.filter((s) => s.worktreeId === worktreeId);
     return worktreePrStatus(wtSessions, branch ?? "");
   }, [worktreeId, scope, sessions, branch]);
@@ -290,7 +292,7 @@ export function ToolPanel({
       ) : null}
     </>
   );
-  const devices = effectiveTab === "devices" && !vibeOnly;
+  const devices = effectiveTab === "devices";
   const hasBar = !devices && (worktreeId == null || (effectiveTab !== "files" && effectiveTab !== "vcs" && effectiveTab !== "browser"));
 
   return (
@@ -338,10 +340,7 @@ export function ToolPanel({
         >
           {/* Not a branch of the chain below: an opened Browser stays mounted while Devices shows. */}
           {devices ? <DevicesPanel api={api} contextId={filesWt} listOnly={listOnly} /> : null}
-          {vibeOnly ? (
-            // Artifacts are stored per project / worktree: a Vibe's folder has none to list yet.
-            <div className="empty-state">No artifacts yet</div>
-          ) : worktreeId == null ? (
+          {worktreeId == null ? (
             devices ? null : <div className="empty-state">Select a worktree to use tools</div>
           ) : (
             <>

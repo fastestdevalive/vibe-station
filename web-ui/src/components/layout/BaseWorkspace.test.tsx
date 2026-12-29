@@ -9,12 +9,13 @@ import { api } from "@/api";
 import { useServerStore } from "@/hooks/useServerStore";
 import { useWorkspaceStore } from "@/hooks/useStore";
 import { findDropHandler } from "@/components/dnd/types";
-import { fileTab, type BaseRef } from "@/lib/baseLayout";
+import { addTab, fileTab, type BaseRef } from "@/lib/baseLayout";
 import { registerCommand, runCommand } from "@/lib/commands";
 import { openBrowserInSplits } from "@/lib/openBrowser";
 import { openContent } from "@/lib/openContent";
 import { getToast } from "@/lib/toast";
 import { _resetBaseLayouts, getBaseView, useBaseLayoutStore, revealTerminal } from "@/store/baseLayoutStore";
+import { useSpacesStore } from "@/store/spacesStore";
 import { useVibesStore } from "@/store/vibesStore";
 import { Workspace } from "@/routes/Workspace";
 
@@ -392,6 +393,62 @@ describe("BaseWorkspace", () => {
     await waitFor(() => expect(useWorkspaceStore.getState().activeSessionId).toBe(other.id));
     expect(window.location.pathname).toBe(href);
     push.mockRestore();
+  });
+
+  it("closes a deleted Vibe's file tabs in a space, once the Vibes have loaded", async () => {
+    const vibe = await api.createVibe({ name: "Research", defaultCli: "claude" });
+    const space = await api.createSpace({ name: "Mix" });
+    const ref: BaseRef = { kind: "space", id: space.id, dir: "" };
+    const tab = fileTab({ kind: "vibe", id: vibe.id }, "notes.txt");
+    // An earlier test may have left the list loaded without this space, which would count as deleted.
+    useSpacesStore.setState({ spaces: [space], loaded: true });
+    render(
+      <MemoryRouter initialEntries={[`/spaces/${space.id}`]}>
+        <Routes>
+          <Route path="/spaces/:spaceId" element={<Workspace />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(getBaseView(ref)).not.toBeNull());
+    act(() => {
+      useVibesStore.getState().setVibes([vibe]);
+      useBaseLayoutStore.getState().applyOp(ref, addTab(tab));
+    });
+    expect(await screen.findByRole("tab", { name: /notes\.txt/ })).toBeInTheDocument();
+
+    act(() => useVibesStore.setState({ vibes: [], loaded: false }));
+    expect(screen.getByRole("tab", { name: /notes\.txt/ })).toBeInTheDocument();
+
+    const list = vi.spyOn(api, "listVibes").mockResolvedValue([]);
+    act(() => useVibesStore.getState().setVibes([]));
+    await waitFor(() => expect(screen.queryByRole("tab", { name: /notes\.txt/ })).not.toBeInTheDocument());
+    list.mockRestore();
+  });
+
+  it("keeps a live Vibe's tab in a space when the Vibe list is stale", async () => {
+    const vibe = await api.createVibe({ name: "Fresh", defaultCli: "claude" });
+    const space = await api.createSpace({ name: "Stale" });
+    const ref: BaseRef = { kind: "space", id: space.id, dir: "" };
+    useSpacesStore.setState({ spaces: [space], loaded: true });
+    render(
+      <MemoryRouter initialEntries={[`/spaces/${space.id}`]}>
+        <Routes>
+          <Route path="/spaces/:spaceId" element={<Workspace />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(getBaseView(ref)).not.toBeNull());
+    const list = vi.spyOn(api, "listVibes");
+    act(() => {
+      useVibesStore.setState({ vibes: [], loaded: true });
+      useBaseLayoutStore.getState().applyOp(ref, addTab(fileTab({ kind: "vibe", id: vibe.id }, "live.txt")));
+    });
+    await waitFor(() => expect(list).toHaveBeenCalled());
+    await act(async () => {
+      await Promise.all(list.mock.results.map((r) => r.value));
+    });
+    expect(screen.getByRole("tab", { name: /live\.txt/ })).toBeInTheDocument();
+    list.mockRestore();
   });
 
   it("renders VibeHome in the dashboard tab for a Vibe base and supports tabs", async () => {
