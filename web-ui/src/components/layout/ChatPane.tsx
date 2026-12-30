@@ -1066,7 +1066,7 @@ export function ChatPane({ api, session, visible, focusOnMount = true, crumb }: 
               // (json_agent_session/queue.rs) that `meta.canSteer` doesn't
               // encode: an attachment or an already-queued turn always
               // enqueues by design, not because steering failed.
-              // `meta.canSteer` already accounts for `first_turn_done` and
+              // `meta.canSteer` already accounts for
               // prompt-in-flight (daemon `can_steer_now`).
               const expectedSteer =
                 turnActive &&

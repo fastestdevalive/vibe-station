@@ -107,6 +107,9 @@ pub struct QueuedTurn {
     /// The sender's `clientMessageId`, echoed on the turn's `user` row and in
     /// `queuedTurns[]`.
     pub client_message_id: Option<String>,
+    /// Never steered, only run: sent with `queue: true` (or by the daemon to
+    /// wait its turn), or a steer of it timed out and may already have arrived.
+    pub no_steer: bool,
 }
 
 /// A turn withdrawn into the editing hold.
@@ -133,7 +136,8 @@ pub(super) struct ActiveTurn {
     /// a mid-turn steer is only valid from then on.
     pub(super) prompt_dispatched: bool,
     /// Wakes the turn's `select!` to (re-)run `steer_queued_head`: fired on
-    /// prompt dispatch and whenever a newly eligible head appears mid-turn.
+    /// prompt dispatch, and mid-turn when a message is queued, cancelled or
+    /// resubmitted.
     pub(super) steer_wake: std::sync::Arc<tokio::sync::Notify>,
 }
 
@@ -1737,6 +1741,7 @@ mod tests {
                 silent: false,
                 mentions: vec![],
                 comments: None,
+                no_steer: false,
             });
         }
 

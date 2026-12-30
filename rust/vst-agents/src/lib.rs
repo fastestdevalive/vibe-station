@@ -54,6 +54,7 @@ pub mod account_env;
 pub mod acp_connection;
 pub mod acp_file_system;
 pub mod acp_run_turn;
+mod acp_steer;
 pub mod acp_terminal_manager;
 pub mod acp_transport;
 pub mod agent_setup;

@@ -129,9 +129,6 @@ pub async fn run_turn_acp(
 
     let prompt_blocks = (params.build_prompt_blocks)(&ctx, &input, system.as_deref());
     let turn = conn.send_prompt_with_meta(&acp_session_id, prompt_blocks, params.prompt_meta);
-    if let Some(cb) = &ctx.on_prompt_dispatched {
-        cb();
-    }
 
     // Drain the raw `SessionUpdate`s through normalize. A cancel interrupts the
     // drain at any point (even while parked on an idle `recv`), and a killed
@@ -178,6 +175,8 @@ pub async fn run_turn_acp(
     );
 
     let mut updates = turn.updates;
+    let mut started = turn.started;
+    let mut awaiting_start = true;
     let mut perm_activity_rx = conn.permission_activity_rx();
     // Open tool calls are tracked by the connection (`has_open_tools`), the
     // single source of truth shared with `do_send_prompt`'s open-tool limit.
@@ -192,6 +191,12 @@ pub async fn run_turn_acp(
         };
         tokio::select! {
             _ = cancel.cancelled() => return,
+            sent = &mut started, if awaiting_start => {
+                awaiting_start = false;
+                if let (Ok(()), Some(cb)) = (sent, &ctx.on_prompt_dispatched) {
+                    cb();
+                }
+            }
             changed = perm_changed => {
                 if changed {
                     deadline = tokio::time::Instant::now() + stuck_turn_idle;

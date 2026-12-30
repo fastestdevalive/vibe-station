@@ -13,6 +13,7 @@ fn make_turn(id: &str, order: u64) -> QueuedTurn {
         silent: false,
         mentions: vec![],
         comments: None,
+        no_steer: false,
     }
 }
 
@@ -1203,6 +1204,7 @@ struct SteerHarness {
     _dir: tempfile::TempDir,
     _home: vst_agents::home::HomeGuard,
     session: JsonAgentSession,
+    store: vst_store::StoreHandle,
     steer_log: std::path::PathBuf,
 }
 
@@ -1228,13 +1230,14 @@ impl SteerHarness {
             model: None,
             mode_id: None,
             mode_name: None,
-            store_handle,
+            store_handle: store_handle.clone(),
             broadcaster: vst_types::Broadcaster(tx),
         });
         Self {
             _dir: dir,
             _home: home,
             session,
+            store: store_handle,
             steer_log,
         }
     }
@@ -1247,7 +1250,7 @@ impl SteerHarness {
             .collect()
     }
 
-    /// Run a first (fast) turn to completion so later turns may steer.
+    /// Run a first (fast) turn to completion.
     async fn finish_first_turn(&self) {
         self.session.enqueue("first".into(), vec![], None);
         wait_idle(&self.session).await;
@@ -1531,22 +1534,6 @@ async fn file_mention_steers_but_agent_mention_stays_queued() {
     assert!(h.steered().is_empty());
     assert_eq!(h.session.get_meta().queue_depth, 1);
     h.session.abort_and_drain();
-}
-
-/// The very first turn of a session never steers (`first_turn_done` is false;
-/// the steer RPC is not even attempted): the queued message stays queued, then
-/// runs at turn end exactly once (never lost, never duplicated).
-#[tokio::test]
-async fn first_ever_turn_never_steers_and_queue_runs_fifo() {
-    let h = SteerHarness::new(&[("STEER_FIRST_MS", "300"), ("STEER_PROMPT_MS", "50")]);
-    h.session.enqueue("one".into(), vec![], None);
-    let q = h.session.enqueue("two".into(), vec![], None);
-    sleep_ms(200).await;
-    assert!(h.steered().is_empty(), "first turn must not steer");
-    assert_eq!(h.session.get_meta().queue_depth, 1);
-    wait_idle(&h.session).await;
-    assert!(h.steered().is_empty());
-    assert_eq!(h.user_events(&q.turn_id).len(), 1);
 }
 
 /// Attachments are not text-steerable: the head stays queued.
@@ -2730,4 +2717,121 @@ async fn promoted_notice_slot_includes_continue_hint() {
     let text = notice_row.text.as_deref().unwrap_or("");
     assert!(text.contains("Kid One is waiting for your reply"), "{text}");
     assert!(text.contains("continue your previous work"), "{text}");
+}
+
+/// A first turn can run for hours; a message sent meanwhile is steered into it
+/// like into any later turn.
+#[tokio::test]
+async fn message_sent_during_the_first_turn_is_steered() {
+    use vst_agents::json_agent_session::queue::SubmitDelivery;
+
+    let h = SteerHarness::new(&[("STEER_FIRST_MS", "6000")]);
+    h.session.enqueue("one".into(), vec![], None);
+    h.wait_dispatched().await;
+
+    let r = h.session.submit("two".into(), vec![], None).await;
+    assert_eq!(r.delivery, SubmitDelivery::Steered);
+    h.session.abort_and_drain();
+}
+
+/// "Send now" during the first turn steers; it must not cancel that turn.
+#[tokio::test]
+async fn send_now_during_the_first_turn_does_not_cancel_it() {
+    use vst_agents::json_agent_session::queue::SubmitDelivery;
+
+    let h = SteerHarness::new(&[("STEER_FIRST_MS", "6000")]);
+    let first = h.session.enqueue("one".into(), vec![], None);
+    h.wait_dispatched().await;
+
+    let r = h
+        .session
+        .submit_send_now(vst_agents::json_agent_session::queue::SubmitSpec {
+            message: "two".into(),
+            ..Default::default()
+        })
+        .await;
+    assert_eq!(r.delivery, SubmitDelivery::Steered);
+    assert_eq!(h.session.active_turn_id(), Some(first.turn_id));
+    h.session.abort_and_drain();
+}
+
+/// A head whose steer failed must not block later messages until the turn ends:
+/// the next message retries it. A turn sent with `queue: true` is never steered.
+#[tokio::test]
+async fn a_new_message_retries_a_stuck_head_but_never_an_explicitly_queued_one() {
+    // Refuses every attempt for the first message: the instant one and three
+    // retries of the queued head.
+    let h = SteerHarness::new(&[("STEER_FIRST_MS", "6000"), ("STEER_REJECT_FIRST", "4")]);
+    h.session.enqueue("one".into(), vec![], None);
+    h.wait_dispatched().await;
+    h.session.submit("two".into(), vec![], None).await;
+    sleep_ms(600).await;
+    assert!(h.steered().is_empty());
+
+    h.session
+        .enqueue_full(vst_agents::json_agent_session::queue::EnqueueSpec {
+            message: "queued on purpose".into(),
+            no_steer: true,
+            ..Default::default()
+        });
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while h.steered().is_empty() {
+            sleep_ms(10).await;
+        }
+    })
+    .await
+    .expect("any newly queued message retries the stuck head");
+    h.session.submit("three".into(), vec![], None).await;
+    sleep_ms(300).await;
+    assert_eq!(h.steered(), vec!["two".to_string()]);
+    assert_eq!(h.session.get_meta().queue_depth, 2);
+    h.session.abort_and_drain();
+}
+
+/// A message held back by an approval card is steered once the card closes,
+/// even when nobody answered it (withdrawn, or switched to Auto-approve).
+#[tokio::test]
+async fn closing_a_permission_card_steers_the_waiting_message() {
+    use vst_agents::permissions::{BrokerOption, BrokerOptionKind, BrokerRequest, HandleResult};
+
+    let h = SteerHarness::new(&[("STEER_FIRST_MS", "6000")]);
+    h.session.enqueue("one".into(), vec![], None);
+    h.wait_dispatched().await;
+    // Ask from here on, so the request below opens a card.
+    let mut project = common::make_project("p1");
+    project.direct_sessions.push(common::make_session("s1"));
+    h.store.add_project(project).await.unwrap();
+    h.store
+        .set_session_permission_choice("s1", vst_types::PermissionChoice::Ask)
+        .await
+        .unwrap();
+    let broker = h.session.permission_broker();
+    let HandleResult::Pending { request_id, .. } = broker
+        .register(BrokerRequest {
+            tool_call_id: "tc".into(),
+            kind: None,
+            title: "run".into(),
+            preview: None,
+            options: vec![BrokerOption {
+                option_id: "allow_once".into(),
+                kind: BrokerOptionKind::AllowOnce,
+            }],
+        })
+        .await
+    else {
+        panic!("expected an open card");
+    };
+    h.session.submit("two".into(), vec![], None).await;
+    sleep_ms(300).await;
+    assert!(h.steered().is_empty());
+
+    assert!(broker.withdraw(&request_id));
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while h.steered().is_empty() {
+            sleep_ms(10).await;
+        }
+    })
+    .await
+    .expect("the waiting message is steered");
+    h.session.abort_and_drain();
 }

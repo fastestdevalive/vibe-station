@@ -17,6 +17,7 @@ fn comment_turn(id: &str) -> QueuedTurn {
         silent: false,
         mentions: vec![],
         comments: Some(comments(&format!("send-{id}"), &["why?"])),
+        no_steer: false,
     }
 }
 

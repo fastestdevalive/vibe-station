@@ -57,12 +57,13 @@ use agent_client_protocol::schema::v1::{
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::{
     on_receive_notification, on_receive_request, AcpAgent, AcpAgentConfig, Agent, Client,
-    ConnectionTo, JsonRpcRequest, JsonRpcResponse, LineDirection, Responder, UntypedMessage,
+    ConnectionTo, LineDirection, Responder, UntypedMessage,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::acp_file_system;
+use crate::acp_steer::start_steer;
 use crate::acp_terminal_manager::{TerminalCreateParams, TerminalExitStatus, TerminalManager};
 use crate::acp_transport::{
     AcpTransport, AcpTransportError, InitializeOutcome, LoadSessionOutcome, NewSessionOutcome,
@@ -192,30 +193,6 @@ const DEFAULT_PROMPT_TIMEOUT_MS: u64 = 60 * 60 * 1000;
 /// the idle check is timely, but never larger than the timeout itself (tests
 /// use sub-second `prompt_timeout_ms` overrides).
 const IDLE_POLL_INTERVAL_MS: u64 = 5_000;
-
-/// Custom `_session/steering` request (ACP steering extension) — not a built-in
-/// `agent_client_protocol` schema type, so defined here with the crate's derive
-/// macros. Mirrors the TS `steer()` payload:
-/// `{ sessionId, prompt: blocks, _meta: { steering: { idleBehavior: "promptRequired" } } }`.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonRpcRequest)]
-#[request(method = "_session/steering", response = SteeringResponse)]
-struct SteeringRequest {
-    // ACP wire format is camelCase; without this rename the agent receives
-    // `session_id`, rejects the request, and steering silently degrades to queueing.
-    #[serde(rename = "sessionId")]
-    session_id: String,
-    prompt: Vec<ContentBlock>,
-    #[serde(rename = "_meta")]
-    meta: serde_json::Value,
-}
-
-/// Response to `_session/steering` — the agent reports an `outcome` string
-/// (`"injected"` on success; anything else collapses to `PromptRequired`).
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, JsonRpcResponse)]
-struct SteeringResponse {
-    #[serde(default)]
-    outcome: Option<String>,
-}
 
 /// Observer of agent-initiated `fs/write_text_file` writes; receives the
 /// resolved absolute path after the write succeeded.
@@ -356,6 +333,7 @@ enum Command {
         /// whether `active_update` still points at it before clearing —
         /// see the comment at the `SendPrompt` command-loop arm.
         updates_tx: mpsc::UnboundedSender<SessionUpdate>,
+        started_tx: oneshot::Sender<()>,
     },
     Steer {
         blocks: Vec<ContentBlock>,
@@ -468,6 +446,7 @@ impl AcpConnection {
         let (updates_tx, updates_rx) = mpsc::unbounded_channel::<SessionUpdate>();
         let (result_tx, result_rx) =
             oneshot::channel::<Result<PromptTurnOutcome, AcpTransportError>>();
+        let (started_tx, started_rx) = oneshot::channel();
 
         if self.0.shared.disposed.load(Ordering::Relaxed) {
             // Reject immediately — never let a dead connection hang a caller.
@@ -477,6 +456,7 @@ impl AcpConnection {
             return PromptTurn {
                 updates: updates_rx,
                 result: result_rx,
+                started: started_rx,
             };
         }
 
@@ -491,6 +471,7 @@ impl AcpConnection {
             meta,
             result_tx,
             updates_tx,
+            started_tx,
         }) {
             let _ = updates_rx;
             let mut guard = self.0.shared.active_update.lock().unwrap();
@@ -500,6 +481,7 @@ impl AcpConnection {
         PromptTurn {
             updates: updates_rx,
             result: result_rx,
+            started: started_rx,
         }
     }
 
@@ -1256,6 +1238,7 @@ async fn command_loop(
                 meta,
                 result_tx,
                 updates_tx,
+                started_tx,
             } => {
                 // Spawn the prompt request so the loop stays free to process
                 // `session/cancel` and `dispose` while the turn is in flight
@@ -1272,14 +1255,20 @@ async fn command_loop(
                     let _gate = tokio::time::timeout(PROMPT_GATE_WAIT, shared2.prompt_gate.lock())
                         .await
                         .ok();
+                    // The caller gave up while we waited (the turn was
+                    // stopped): the agent must not get its prompt now.
+                    if result_tx.is_closed() {
+                        release_turn_sink(&shared2, &updates_tx2);
+                        return Ok(());
+                    }
+                    let request = PromptRequest::new(session_id, prompt).meta(meta_map(meta));
                     let result = do_send_prompt(
                         &cx2,
                         &shared2,
-                        &session_id,
-                        prompt,
-                        meta,
+                        request,
                         timeout_ms,
                         open_tool_timeout_ms,
+                        started_tx,
                     )
                     .await;
                     // The turn is over — stop routing notifications to its
@@ -1367,8 +1356,8 @@ async fn command_loop(
                 do_cancel(&cx, &shared);
             }
             Command::Steer { blocks, reply } => {
-                let outcome = do_steer(&cx, &shared, blocks).await;
-                let _ = reply.send(outcome);
+                let session_id = shared.session_id.lock().unwrap().clone();
+                start_steer(&cx, session_id, blocks, reply);
             }
             Command::SetConfigOption {
                 config_id,
@@ -1635,11 +1624,10 @@ async fn do_load_session(
 async fn do_send_prompt(
     cx: &ConnectionTo<Agent>,
     shared: &Arc<Shared>,
-    session_id: &str,
-    prompt: Vec<ContentBlock>,
-    meta: Option<serde_json::Value>,
+    request: PromptRequest,
     timeout_ms: Option<u64>,
     open_tool_timeout_ms: Option<u64>,
+    started_tx: oneshot::Sender<()>,
 ) -> Result<PromptTurnOutcome, AcpTransportError> {
     let idle_timeout = Duration::from_millis(timeout_ms.unwrap_or(DEFAULT_PROMPT_TIMEOUT_MS));
     let open_tool_timeout =
@@ -1648,11 +1636,10 @@ async fn do_send_prompt(
     let result = send_prompt_inner(
         cx,
         shared,
-        session_id,
-        prompt,
-        meta,
+        request,
         idle_timeout,
         open_tool_timeout,
+        started_tx,
     )
     .await;
     // The end-of-turn clear of `open_tools` lives in `release_turn_sink`
@@ -1676,20 +1663,18 @@ fn release_turn_sink(shared: &Shared, tx: &mpsc::UnboundedSender<SessionUpdate>)
 async fn send_prompt_inner(
     cx: &ConnectionTo<Agent>,
     shared: &Arc<Shared>,
-    session_id: &str,
-    prompt: Vec<ContentBlock>,
-    meta: Option<serde_json::Value>,
+    request: PromptRequest,
     idle_timeout: Duration,
     open_tool_timeout: Option<Duration>,
+    started_tx: oneshot::Sender<()>,
 ) -> Result<PromptTurnOutcome, AcpTransportError> {
     // Reset the clock right before issuing the request so a notification left
     // over from a previous turn (or from `initialize`/`new_session`) can't
     // pre-arm — or falsely extend — this turn's idle window.
     *shared.last_activity.lock().unwrap() = Instant::now();
 
-    let future = cx
-        .send_request(PromptRequest::new(session_id.to_string(), prompt).meta(meta_map(meta)))
-        .block_task();
+    let future = cx.send_request(request).block_task();
+    let _ = started_tx.send(());
     tokio::pin!(future);
 
     // Clamp to >= 1 ms so a zero limit cannot make the poll loop spin.
@@ -1910,39 +1895,9 @@ fn do_cancel(cx: &ConnectionTo<Agent>, shared: &Arc<Shared>) {
     }
 }
 
-/// `_session/steering` — inject a mid-turn user message. Any failure (error
-/// response, method-not-found, no active session, closed connection) collapses
-/// to [`SteerOutcome::Unsupported`]; it never propagates (TS `steer()` catch).
-async fn do_steer(
-    cx: &ConnectionTo<Agent>,
-    shared: &Arc<Shared>,
-    blocks: Vec<ContentBlock>,
-) -> SteerOutcome {
-    let Some(session_id) = shared.session_id.lock().unwrap().clone() else {
-        return SteerOutcome::Unsupported;
-    };
-    let req = SteeringRequest {
-        session_id,
-        prompt: blocks,
-        meta: serde_json::json!({ "steering": { "idleBehavior": "promptRequired" } }),
-    };
-    let response: Result<SteeringResponse, _> = cx.send_request(req).block_task().await;
-    match response {
-        Ok(resp) if resp.outcome.as_deref() == Some("injected") => SteerOutcome::Injected,
-        Ok(resp) => {
-            tracing::debug!(outcome = ?resp.outcome, "_session/steering: not injected");
-            SteerOutcome::PromptRequired
-        }
-        Err(e) => {
-            tracing::warn!(error = %e, "_session/steering failed; falling back to queue");
-            SteerOutcome::Unsupported
-        }
-    }
-}
-
 /// `session/set_config_option` — set a named option (e.g. `"model"`) on the
 /// current session. See [`AcpTransport::set_config_option`]'s doc comment for
-/// why this exists; failures are returned to the caller (unlike `do_steer`,
+/// why this exists; failures are returned to the caller (unlike a steer,
 /// which collapses to an enum), but callers are expected to treat them as
 /// non-fatal.
 async fn do_set_config_option(

@@ -394,12 +394,23 @@ opt-in). Advertising steering is not enough — verify end-to-end, then opt in.
 
 ```mermaid
 flowchart TD
-  S["JsonAgentSession.submit(input)"] --> G{"turn running · not aborted · queue empty<br/>no attachments · not first turn<br/>connection alive · supportsSteering<br/>· plugin.supportsMidTurnSteering()"}
+  S["JsonAgentSession.submit(input)"] --> G{"turn running · not aborted · queue empty<br/>no attachments<br/>connection alive · supportsSteering<br/>· plugin.supportsMidTurnSteering()"}
   G -->|"any fails"| Q["enqueue() → delivery: queued"]
   G -->|"all true"| ST["AcpConnection.steer()"]
   ST -->|injected| OK["delivery: steered"]
-  ST -->|"promptRequired / unsupported / error"| Q
+  ST -->|"promptRequired / unsupported / error / timeout"| Q
 ```
+
+The first turn is steered like any other. If the first queued message could not
+be steered, it is retried when the running turn's prompt is dispatched, a queued
+message is cancelled or resubmitted, a new message is queued, or an approval card
+closes. Messages behind it wait (FIFO), so one that is never steered holds them
+until the turn ends. Never steered: turns sent with `queue: true` (Ctrl/Cmd+Enter,
+`vst agent send --queue`), silent turns, daemon sends that must wait their turn
+(handoff, carried history), and turns whose steer timed out.
+
+`POST /sessions/:id/send` (`vst agent send`) steers or queues; it ignores
+`enterIsSendNow` and never cancels a turn.
 
 `delivery` is returned in the `POST /sessions/:id/chat` 202 body; the Composer
 send button's `aria-label` reads "Interrupts and steers the running turn" when

@@ -786,6 +786,7 @@ async fn demote_stale_refuses_a_held_turn() {
             mentions: vec![],
             comments: None,
             client_message_id: None,
+            no_steer: false,
         },
         ahead_ids: vec![],
     });

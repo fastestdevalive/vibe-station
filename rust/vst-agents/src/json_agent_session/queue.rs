@@ -10,7 +10,10 @@ use vst_types::SentComments;
 use vst_types::{Attachment, Mention, MentionKind, TurnState};
 
 use super::{events::EmitUserEventOpts, JsonAgentSession, QueuedTurn, State};
-use crate::{acp_transport::AcpTransport, util::new_uuid_v4};
+use crate::{
+    acp_transport::{AcpTransport, SteerOutcome},
+    util::new_uuid_v4,
+};
 
 /// Return value of `enqueue()`.
 pub struct EnqueueResult {
@@ -31,6 +34,8 @@ pub struct EnqueueSpec {
     pub comments: Option<SentComments>,
     /// The sender's `clientMessageId` (echo only; dedupe lives in the route).
     pub client_message_id: Option<String>,
+    /// Never steer this turn: it runs after the turn ahead of it.
+    pub no_steer: bool,
 }
 
 /// What `begin_edit_queued_turn` hands back: the held turn's content.
@@ -71,11 +76,9 @@ pub enum SubmitDelivery {
     Steered,
 }
 
-/// Upper bound on one steer RPC; past it the head stays queued.
-const STEER_RPC_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 /// How long an instant steer waits for its send to be marked before answering.
 const STEER_FINISH_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
-/// Attempts when the agent answers `PromptRequired` (prompt not yet written).
+/// Attempts when the agent answers `PromptRequired` (turn not registered yet).
 const STEER_PROMPT_REQUIRED_TRIES: u32 = 3;
 const STEER_RETRY_BACKOFF: std::time::Duration = std::time::Duration::from_millis(100);
 
@@ -138,6 +141,7 @@ impl JsonAgentSession {
             silent,
             mut comments,
             client_message_id,
+            no_steer,
         } = spec;
         // Optionally write the system prompt file now (idempotent for later turns).
         if let Some(sp) = system_prompt {
@@ -178,6 +182,7 @@ impl JsonAgentSession {
                 silent,
                 comments,
                 client_message_id,
+                no_steer,
             });
             // Only flip to Queued when nothing is running. While a turn is
             // actively streaming (`s.running`), `queue_position` is always
@@ -204,6 +209,8 @@ impl JsonAgentSession {
         } else {
             self.emit_meta();
             self.kick_drain();
+            // Retry the head, whose steer may have failed (it can be this turn).
+            self.wake_steer();
         }
         EnqueueResult {
             turn_id,
@@ -229,8 +236,8 @@ impl JsonAgentSession {
     }
 
     /// Steer-eligibility shared by `submit()`, queue-head steering and the
-    /// `can_steer` meta flag: a turn is running, not cancelled, past its first
-    /// turn, its prompt is IN FLIGHT (`prompt_dispatched` — before that a steer
+    /// `can_steer` meta flag: a turn (the first one included) is running, not
+    /// cancelled, its prompt is IN FLIGHT (`prompt_dispatched` — before that a steer
     /// gets `PromptRequired` or lands ahead of the turn's own prompt), and the
     /// connection is alive, advertises steering, and the plugin trusts it.
     pub(super) fn can_steer_now(&self, s: &State) -> bool {
@@ -238,7 +245,6 @@ impl JsonAgentSession {
             && s.active_turn
                 .as_ref()
                 .map_or(false, |t| t.prompt_dispatched && !t.cancel.is_cancelled())
-            && s.first_turn_done
             && s.connection
                 .as_ref()
                 .map_or(false, |c| c.is_alive() && c.supports_steering())
@@ -250,8 +256,8 @@ impl JsonAgentSession {
     /// `can_steer_now` AND the queue is empty and there are no attachments.
     ///
     /// **Invariant:** a queued turn is steered at the first moment it can be
-    /// (`steer_queued_head`, fired when the running turn's prompt is
-    /// dispatched), else it runs when the turn ends (`drain_loop`).
+    /// (`steer_queued_head`), unless it is marked `no_steer`; else it runs when
+    /// the turn ends (`drain_loop`).
     pub async fn submit(
         &self,
         message: String,
@@ -281,8 +287,8 @@ impl JsonAgentSession {
     }
 
     /// Attempt the instant-steer path shared by [`submit_full`](Self::submit_full)
-    /// and [`submit_send_now`](Self::submit_send_now). Returns `Some` only when
-    /// the message was actually injected into the running turn.
+    /// and [`submit_send_now`](Self::submit_send_now). `Ok` only when the
+    /// message was injected into the running turn, else why not.
     async fn try_steer(
         &self,
         message: &str,
@@ -290,7 +296,7 @@ impl JsonAgentSession {
         mentions: &[Mention],
         client_message_id: &Option<String>,
         comments: Option<&SentComments>,
-    ) -> Option<SubmitResult> {
+    ) -> Result<SubmitResult, SteerOutcome> {
         let can_attempt_steer = {
             let s = self.0.state.lock().unwrap();
             self.can_steer_now(&s)
@@ -299,7 +305,7 @@ impl JsonAgentSession {
                 && !mentions_block_steer(mentions)
         };
         if !can_attempt_steer {
-            return None;
+            return Err(SteerOutcome::Unsupported);
         }
         // Read the connection handle without holding the lock across .await.
         let (conn, cmds, running_turn_id) = {
@@ -316,18 +322,16 @@ impl JsonAgentSession {
         // echoed/stored text below stays wire-form.
         let merged = crate::skill_resolution::get_merged_skill_catalog(&cmds);
         let resolved = crate::skill_resolution::resolve_skill_invocations(message, &merged);
-        let conn = conn.filter(|_| resolved.skill_invocations.is_empty())?;
+        let conn = conn
+            .filter(|_| resolved.skill_invocations.is_empty())
+            .ok_or(SteerOutcome::Unsupported)?;
         use agent_client_protocol::schema::v1::{ContentBlock, TextContent};
         let text = match comments {
             Some(comments) => self.append_comment_block(resolved.message, comments).await,
             None => resolved.message,
         };
         let blocks = vec![ContentBlock::Text(TextContent::new(text))];
-        use crate::acp_transport::SteerOutcome;
-        // Same bound and expiry as the queued head: past it, queue instead.
-        let outcome = tokio::time::timeout(STEER_RPC_TIMEOUT, conn.steer(blocks))
-            .await
-            .unwrap_or(SteerOutcome::Unsupported);
+        let outcome = conn.steer(blocks).await;
         if matches!(outcome, SteerOutcome::Injected) {
             let turn_id = new_uuid_v4();
             let persisted = self.emit_user_event(
@@ -350,13 +354,13 @@ impl JsonAgentSession {
                     async move { me.settle_steered(comments.as_ref(), &id, persisted).await },
                 );
             let _ = tokio::time::timeout(STEER_FINISH_WAIT, settle).await;
-            return Some(SubmitResult {
+            return Ok(SubmitResult {
                 turn_id,
                 queue_position: 0,
                 delivery: SubmitDelivery::Steered,
             });
         }
-        None
+        Err(outcome)
     }
 
     /// The general submit: every option of [`SubmitSpec`].
@@ -369,7 +373,7 @@ impl JsonAgentSession {
             client_message_id,
             comments,
         } = spec;
-        if let Some(steered) = self
+        let miss = match self
             .try_steer(
                 &message,
                 &attachments,
@@ -379,8 +383,9 @@ impl JsonAgentSession {
             )
             .await
         {
-            return steered;
-        }
+            Ok(steered) => return steered,
+            Err(miss) => miss,
+        };
 
         let result = self.enqueue_full(EnqueueSpec {
             message,
@@ -389,6 +394,7 @@ impl JsonAgentSession {
             system_prompt,
             client_message_id,
             comments,
+            no_steer: miss == SteerOutcome::TimedOut,
             ..Default::default()
         });
         SubmitResult {
@@ -411,7 +417,7 @@ impl JsonAgentSession {
             client_message_id,
             mut comments,
         } = spec;
-        if let Some(steered) = self
+        let miss = match self
             .try_steer(
                 &message,
                 &attachments,
@@ -421,8 +427,9 @@ impl JsonAgentSession {
             )
             .await
         {
-            return steered;
-        }
+            Ok(steered) => return steered,
+            Err(miss) => miss,
+        };
 
         if let Some(sp) = system_prompt {
             let _ = std::fs::create_dir_all(&self.0.data_dir);
@@ -453,6 +460,7 @@ impl JsonAgentSession {
                 silent: false,
                 comments,
                 client_message_id,
+                no_steer: miss == SteerOutcome::TimedOut,
             });
             // With a turn active this is next in line (position 1); otherwise
             // the drain started below picks it up immediately (position 0).
@@ -491,7 +499,7 @@ impl JsonAgentSession {
     /// The head stays IN the queue during the RPC and is removed by id only
     /// after `Injected`. Stops at the first ineligible/failed head (FIFO).
     ///
-    /// The steer outcome is ALWAYS awaited (bounded by `STEER_RPC_TIMEOUT`),
+    /// The steer outcome is ALWAYS awaited (the connection bounds it),
     /// even if the turn is cancelled meanwhile: the agent receives the message
     /// as soon as the request is written, so abandoning the RPC and re-running
     /// the head would deliver it twice. While the RPC is in flight the head is
@@ -500,16 +508,15 @@ impl JsonAgentSession {
     /// after `Injected`, so the transcript matches what the agent got.
     ///
     /// `PromptRequired` is retried (`STEER_PROMPT_REQUIRED_TRIES`, backoff
-    /// `STEER_RETRY_BACKOFF`) because the dispatch callback fires before
-    /// `session/prompt` is necessarily written. If all fail the head stays
-    /// queued and runs at turn end.
+    /// `STEER_RETRY_BACKOFF`) because the adapter may not have registered the
+    /// turn when its prompt has only just been sent. If all fail the head stays
+    /// queued until the next retry (see `wake_steer`, and a closed approval
+    /// card) or the end of the turn.
     ///
-    /// Head-only exclusions: attachments (steer carries text blocks only)
-    /// and heads whose text resolves
-    /// a skill invocation (the head is resolved first, and only a head with no
-    /// resolved invocation is steered, as plain text).
+    /// A head is never steered if it is `no_steer`, has attachments (steer
+    /// carries text blocks only) or a non-file mention, or resolves a skill
+    /// invocation.
     pub(super) async fn steer_queued_head(&self, cancel: &tokio_util::sync::CancellationToken) {
-        use crate::acp_transport::SteerOutcome;
         use agent_client_protocol::schema::v1::{ContentBlock, TextContent};
         let mut prompt_required_tries = 0u32;
         loop {
@@ -522,6 +529,7 @@ impl JsonAgentSession {
                 match head {
                     Some(h)
                         if self.can_steer_now(&s)
+                            && !h.no_steer
                             && h.attachments.is_empty()
                             && !mentions_block_steer(&h.mentions) =>
                     {
@@ -559,9 +567,7 @@ impl JsonAgentSession {
                 None => resolved.message,
             };
             let blocks = vec![ContentBlock::Text(TextContent::new(text))];
-            let outcome = tokio::time::timeout(STEER_RPC_TIMEOUT, conn.steer(blocks))
-                .await
-                .unwrap_or(SteerOutcome::Unsupported);
+            let outcome = conn.steer(blocks).await;
 
             match outcome {
                 SteerOutcome::Injected => {
@@ -594,6 +600,16 @@ impl JsonAgentSession {
                         _ = cancel.cancelled() => return,
                         _ = tokio::time::sleep(STEER_RETRY_BACKOFF) => {}
                     }
+                }
+                SteerOutcome::TimedOut => {
+                    // It may have arrived: never send it again this way.
+                    let mut st = self.0.state.lock().unwrap();
+                    if let Some(t) = st.queue.iter_mut().find(|t| t.turn_id == head.turn_id) {
+                        t.no_steer = true;
+                    }
+                    drop(st);
+                    self.end_steer_attempt(&head);
+                    return;
                 }
                 SteerOutcome::Unsupported => {
                     self.end_steer_attempt(&head);
@@ -894,7 +910,8 @@ impl JsonAgentSession {
     }
 
     /// Re-run queue-head steering on the active turn (no-op unless its prompt
-    /// is in flight): a cancel/resubmit may have exposed a new eligible head.
+    /// is in flight): a cancel/resubmit may have exposed a new eligible head,
+    /// and a newly queued message retries a stuck one.
     fn wake_steer(&self) {
         let wake = {
             let s = self.0.state.lock().unwrap();
