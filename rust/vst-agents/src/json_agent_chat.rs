@@ -408,6 +408,7 @@ pub async fn enqueue_chat_turn(
             silent: opts.silent,
             comments: opts.comments,
             client_message_id: opts.client_message_id,
+            no_steer: true,
         });
         EnqueueChatResult {
             turn_id: r.turn_id,

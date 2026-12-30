@@ -180,7 +180,7 @@ fn transcript_texts(session: &vst_agents::json_agent_session::JsonAgentSession) 
 }
 
 /// Auto -> Ask on an already-connected session, AllowKind, queued message
-/// while pending (not steered), and second request + chat update while first is pending.
+/// while pending (not steered then), and second request + chat update while first is pending.
 #[tokio::test]
 async fn auto_to_ask_on_warm_connection_queues_and_streams() {
     let dir = tempfile::tempdir().unwrap();
@@ -246,10 +246,13 @@ async fn auto_to_ask_on_warm_connection_queues_and_streams() {
         final_texts.iter().any(|t| t.contains("third:allow_once")),
         "expected third request to auto-allow after AllowKind: {final_texts:?}"
     );
-    assert!(
-        final_texts.iter().any(|t| t.contains("echo:follow_up")),
-        "queued follow-up must run after turn2 finishes: {final_texts:?}"
-    );
+    // Steered into turn 2 or run after it, whichever comes first.
+    let delivered = session.read_transcript().into_iter().any(|e| {
+        e.kind == NormalizedEventKind::User
+            && e.text.as_deref() == Some("follow_up")
+            && e.cancelled != Some(true)
+    });
+    assert!(delivered, "the queued follow-up must reach the agent");
     let config_raw = std::fs::read_to_string(&config_log).unwrap();
     assert!(
         config_raw.contains("\"configId\":\"mode\",\"value\":\"default\""),

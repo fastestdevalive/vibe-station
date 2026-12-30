@@ -30,7 +30,10 @@ fn fake_agent() -> String {
 }
 
 fn make_connection(mode: &str) -> AcpConnection {
-    let mut env = HashMap::new();
+    make_connection_with_env(mode, HashMap::new())
+}
+
+fn make_connection_with_env(mode: &str, mut env: HashMap<String, String>) -> AcpConnection {
     env.insert("FAKE_ACP_MODE".to_string(), mode.to_string());
     AcpConnection::new(
         AcpLaunchSpec {
@@ -171,6 +174,36 @@ async fn cancel_active_prompt_resolves_with_cancelled_without_killing_connection
     conn.dispose().await;
 }
 
+/// A turn stopped while still waiting behind a cancelled prompt is never sent.
+#[tokio::test]
+async fn prompt_abandoned_while_waiting_is_never_sent() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("prompts.log");
+    let env = [("PROMPT_LOG_FILE".to_string(), log.display().to_string())];
+    let conn = make_connection_with_env("one_prompt_strict", env.into());
+    conn.initialize().await.expect("initialize");
+    let session_id = conn
+        .new_session(&PathBuf::from("/tmp"), None)
+        .await
+        .expect("new_session")
+        .session_id;
+    let text = |t: &str| vec![ContentBlock::Text(TextContent::new(t))];
+
+    let first = conn.send_prompt(&session_id, text("one"));
+    first.started.await.expect("first prompt is sent");
+    conn.cancel_active_prompt();
+    drop(conn.send_prompt(&session_id, text("two")));
+    let third = conn.send_prompt(&session_id, text("three"));
+    third
+        .result
+        .await
+        .expect("result resolves")
+        .expect("third prompt succeeds");
+
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), "one\nthree\n");
+    conn.dispose().await;
+}
+
 /// Force-send regression: a caller that cancels a prompt and immediately sends
 /// the next one (without awaiting the first's result) must not hit the agent's
 /// "Session already has an active ACP prompt" rejection while it unwinds.
@@ -196,6 +229,12 @@ async fn prompt_sent_right_after_cancel_waits_for_the_cancelled_prompt_to_finish
         vec![ContentBlock::Text(TextContent::new("two"))],
     );
 
+    // It counts as sent only after the cancelled one is over, so nothing gets
+    // steered into the dying turn ahead of it.
+    second.started.await.expect("second prompt is sent");
+    let mut first_result = first.result;
+    let stop1 = first_result.try_recv().expect("first prompt already over");
+
     let stop2 = second
         .result
         .await
@@ -203,11 +242,7 @@ async fn prompt_sent_right_after_cancel_waits_for_the_cancelled_prompt_to_finish
         .expect("second prompt must not be rejected as concurrent")
         .stop_reason;
     assert_eq!(stop2, StopReason::EndTurn);
-    let stop1 = first
-        .result
-        .await
-        .expect("result resolves")
-        .expect("first prompt resolves");
+    let stop1 = stop1.expect("first prompt resolves");
     assert_eq!(stop1.stop_reason, StopReason::Cancelled);
     conn.dispose().await;
 }

@@ -1,8 +1,8 @@
 //! `JsonAgentSession` drain loop — the sequential turn runner.
 //!
 //! **Invariant (steer-on-ready):** a queued turn is steered into the running
-//!   turn at the first moment it can be (`steer_queued_head`, on prompt
-//!   dispatch); otherwise it runs here, when the turn ends.
+//!   turn at the first moment it can be (`steer_queued_head`), unless it is
+//!   marked `no_steer`; otherwise it runs here, when the turn ends.
 //! **Invariant (R5b):** Human queue always drains before the notice slot fires.
 //! **Invariant (FIX-G):** `aborted_since_last_drain` prevents the notice slot
 //!   from firing immediately after a user-initiated abort.
@@ -402,11 +402,17 @@ impl JsonAgentSession {
         };
         let mut saw_result = false;
 
+        // Changes when an approval card opens or closes.
+        let mut cards = self.permission_broker().subscribe_activity();
         loop {
             tokio::select! {
                 biased;
                 _ = cancel.cancelled() => { break; }
                 _ = dispatched.notified() => {
+                    self.steer_queued_head(&cancel).await;
+                }
+                // Nothing is steered while a card is open: retry when one closes.
+                Ok(()) = cards.changed() => {
                     self.steer_queued_head(&cancel).await;
                 }
                 maybe_ev = receiver.recv() => {
@@ -566,6 +572,7 @@ impl JsonAgentSession {
             silent: true,
             mentions: vec![],
             comments: None,
+            no_steer: false,
         };
 
         // Run the notice turn. A dismiss while running aborts it via stop_active_turn.

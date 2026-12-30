@@ -88,10 +88,9 @@ pub struct InitializeOutcome {
     pub load_session_supported: bool,
 }
 
-/// The outcome of [`AcpTransport::steer`] — mirrors the TS `steer()` return
-/// union `"injected" | "promptRequired" | "unsupported"` (`acpTransport.ts`).
-/// Any error / method-not-found / disposed-connection collapses to
-/// [`SteerOutcome::Unsupported`]; it never propagates as an `Err`.
+/// The outcome of [`AcpTransport::steer`]. An error, a missing method or a
+/// disposed connection collapses to [`SteerOutcome::Unsupported`]; it never
+/// propagates as an `Err`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SteerOutcome {
     /// The agent accepted the injected mid-turn message.
@@ -101,6 +100,8 @@ pub enum SteerOutcome {
     /// Steering is not available (no `_meta.steering.supported`, the method
     /// is not implemented by the agent, the connection is disposed, etc.).
     Unsupported,
+    /// No answer in time: the agent may have received the message anyway.
+    TimedOut,
 }
 
 /// The live handle to one `session/prompt` turn in flight — returned by
@@ -117,6 +118,10 @@ pub enum SteerOutcome {
 pub struct PromptTurn {
     pub updates: mpsc::UnboundedReceiver<SessionUpdate>,
     pub result: oneshot::Receiver<Result<PromptTurnOutcome, AcpTransportError>>,
+    /// Resolves once the request is on its way to the agent, which can be a
+    /// while after `send_prompt` returns: it waits for a stopped prompt to end.
+    /// A steer sent before then would reach the agent ahead of this prompt.
+    pub started: oneshot::Receiver<()>,
 }
 
 /// The outcome of a prompt turn — stop reason plus optional token usage.
@@ -189,8 +194,10 @@ pub trait AcpTransport: Send + Sync {
     /// extension. Returns [`SteerOutcome::Injected`] on success,
     /// [`SteerOutcome::PromptRequired`] when the agent requested a human
     /// re-prompt, or [`SteerOutcome::Unsupported`] on any error (method-not-
-    /// found, disposed connection, closed stdin). Callers fall back to
-    /// `enqueue()` on anything other than `Injected` — the TS contract.
+    /// found, disposed connection, closed stdin), or
+    /// [`SteerOutcome::TimedOut`] when the agent did not answer in time: it may
+    /// still have the message, so do not steer it again. Callers fall back to
+    /// `enqueue()` on anything other than `Injected`.
     fn steer(
         &self,
         blocks: Vec<ContentBlock>,

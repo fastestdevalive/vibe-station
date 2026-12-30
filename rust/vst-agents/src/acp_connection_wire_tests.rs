@@ -1,6 +1,7 @@
 //! Wire-shape tests for `acp_connection` (split out for the file length limit).
 
 use super::*;
+use crate::acp_steer::SteeringRequest;
 
 #[test]
 fn launch_spec_debug_hides_env_values() {

@@ -45,6 +45,7 @@
 //   FAKE_ACP_MODE=tool_open_forever — tool_call (in_progress) then silence
 //     forever; never answers the prompt (even after session/cancel).
 //   FAKE_ACP_MODE=silent_no_tool — no updates, never answers the prompt.
+//   PROMPT_LOG_FILE (any mode) — append each session/prompt's first text block.
 //   CANCEL_OUT_FILE (any mode) — append a line per received session/cancel.
 //   FAKE_ACP_MODE=wait_then_kill — session/prompt starts a never-exiting host
 //     terminal, sends `terminal/wait_for_exit` and then, with the wait still
@@ -119,7 +120,8 @@
 //   FAKE_ACP_MODE=steering_strict — steering supported; every session/prompt holds for
 //     STEER_PROMPT_MS (default 400; the FIRST prompt for STEER_FIRST_MS, default 20)
 //     and `_session/steering` answers `outcome: "injected"` only while a prompt is
-//     active (else `promptRequired`), after STEER_DELAY_MS (default 0). Each injected
+//     active (else `promptRequired`), after STEER_DELAY_MS (default 0). The first
+//     STEER_REJECT_FIRST (default 0) requests get `promptRequired`. Each injected
 //     steer's text is appended, one per line, to STEER_OUT_FILE when set.
 //   FAKE_ACP_MODE=one_prompt_strict — models opencode: a second session/prompt while one
 //     is still active is rejected with "Session already has an active ACP prompt". The
@@ -316,6 +318,7 @@ rl.on("line", (line) => {
     return;
   }
   if (msg.method === "session/prompt") {
+    if (process.env.PROMPT_LOG_FILE) appendFileSync(process.env.PROMPT_LOG_FILE, `${msg.params.prompt?.[0]?.text}\n`);
     if (process.env.PROMPT_META_OUT_FILE) writeFileSync(process.env.PROMPT_META_OUT_FILE, JSON.stringify(msg.params._meta ?? null));
     if (mode.startsWith("grok_context") && process.env.CONTEXT_OUT_FILE) appendFileSync(process.env.CONTEXT_OUT_FILE, "prompt\n");
     const sid = msg.params.sessionId;

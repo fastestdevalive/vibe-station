@@ -416,7 +416,12 @@ mod tests {
             self.prompt_sent.store(true, Ordering::SeqCst);
             let (_tx, updates) = tokio::sync::mpsc::unbounded_channel();
             let (_rtx, result) = tokio::sync::oneshot::channel();
-            PromptTurn { updates, result }
+            let (_stx, started) = tokio::sync::oneshot::channel();
+            PromptTurn {
+                updates,
+                result,
+                started,
+            }
         }
         fn cancel_active_prompt(&self) {}
         fn supports_steering(&self) -> bool {

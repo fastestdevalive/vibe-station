@@ -252,7 +252,7 @@ export function AppearanceSetting() {
 
       <Row
         label="Send skips queue in Rich Chat"
-        description="Send (Enter, Send button, or subagent updates) skips the queue and cancels the current turn in Rich Chat (steers first when supported). Ctrl/Cmd+Enter still queues."
+        description="Send (Enter, Send button, or subagent updates) skips the queue and cancels the current turn in Rich Chat (steers first when supported). Ctrl/Cmd+Enter still queues. Messages from vst agent send never cancel a turn: they steer or queue."
         control={
           <SegmentedControl
             options={[

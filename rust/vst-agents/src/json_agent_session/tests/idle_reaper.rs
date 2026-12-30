@@ -130,6 +130,7 @@ async fn an_idle_session_is_reaped_but_each_busy_signal_keeps_it() {
                 silent: false,
                 mentions: vec![],
                 comments: None,
+                no_steer: false,
             };
             s.0.state.lock().unwrap().queue.push_back(turn);
         }),
@@ -144,6 +145,7 @@ async fn an_idle_session_is_reaped_but_each_busy_signal_keeps_it() {
                     silent: false,
                     mentions: vec![],
                     comments: None,
+                    no_steer: false,
                 },
                 ahead_ids: vec![],
             };
