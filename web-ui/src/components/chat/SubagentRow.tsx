@@ -1,20 +1,22 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { ChevronDown, Plus } from "lucide-react";
+import { ChevronDown, CornerDownRight, Plus } from "lucide-react";
 import { Toast } from "@/components/ui/Toast";
 import type { PrStatus, Session } from "@/api/types";
 import type { ApiInstance } from "@/api";
 import { useEventTargets, usePortalRoot } from "@/context/DemoEnv";
 import { useServerStore } from "@/hooks/useServerStore";
 import { useWorkspaceStore } from "@/hooks/useStore";
-import { useIsMobile } from "@/hooks/useIsMobile";
 import { DoneTag, StatusBadge } from "@/components/layout/StatusBadge";
+import { AgentPlace } from "@/components/agent/AgentPlace";
+import { BarMenu } from "@/components/agent/BarMenu";
 import { SessionHarnessIcon } from "@/components/agent/SessionHarnessIcon";
 import { freezeOrder, orderChips } from "./SubagentChips";
 import { SubagentItem, useLocationHint } from "./SubagentItem";
 import { SubagentSheet } from "./SubagentSheet";
 import { liveSubagents } from "@/hooks/useAgentActions";
 import { openNewSubagent } from "@/lib/baseRoutes";
+import { samePlace } from "@/lib/placeLabel";
 import { sessionLabel } from "@/lib/sessionLabel";
 import { badgeFor } from "@/lib/statusBadge";
 import { worktreePrStatus } from "@/lib/statusColor";
@@ -134,67 +136,6 @@ function KidRow({ child, self, kid, onPick }: { child: Session; self: Session; k
   );
 }
 
-/** The list behind the overflow button: every subagent, then "New subagent…". A bottom sheet on phones. */
-function KidsMenu({
-  anchor,
-  count,
-  children,
-  onClose,
-}: {
-  anchor: DOMRect;
-  count: number;
-  children: ReactNode;
-  onClose: (refocus: boolean) => void;
-}) {
-  const portalRoot = usePortalRoot();
-  const { doc } = useEventTargets();
-  const phone = useIsMobile();
-  const ref = useRef<HTMLDivElement>(null);
-  const items = () => Array.from(ref.current?.querySelectorAll<HTMLElement>("[role=menuitem]") ?? []);
-  useEffect(() => items()[0]?.focus(), []);
-  useEffect(() => {
-    const onDown = (e: Event) => {
-      const t = e.target as HTMLElement;
-      // The trigger toggles the menu itself.
-      if (!ref.current?.contains(t) && !t.closest?.(".agent-bar__more")) onClose(false);
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      e.stopPropagation();
-      onClose(true);
-    };
-    doc.addEventListener("pointerdown", onDown, true);
-    doc.addEventListener("keydown", onKey, true);
-    return () => {
-      doc.removeEventListener("pointerdown", onDown, true);
-      doc.removeEventListener("keydown", onKey, true);
-    };
-  }, [doc, onClose]);
-  return createPortal(
-    <>
-      {phone ? <div className="agent-bar-menu__scrim" onClick={() => onClose(false)} /> : null}
-      <div
-        ref={ref}
-        className={`agent-bar-menu${phone ? " agent-bar-menu--sheet" : ""}`}
-        role="menu"
-        aria-label="Subagents"
-        style={phone ? undefined : { top: anchor.bottom + 4, right: Math.max(8, window.innerWidth - anchor.right) }}
-        onKeyDown={(e) => {
-          if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
-          e.preventDefault();
-          const all = items();
-          const at = all.indexOf(e.target as HTMLElement);
-          all[(at + (e.key === "ArrowDown" ? 1 : -1) + all.length) % all.length]?.focus();
-        }}
-      >
-        <div className="agent-bar-menu__caption">Subagents · {count}</div>
-        {children}
-      </div>
-    </>,
-    portalRoot,
-  );
-}
-
 export interface SubagentRowProps {
   /** The session this bar is for (the "self" side of the relationship). */
   session: Session;
@@ -202,13 +143,16 @@ export interface SubagentRowProps {
   api?: ApiInstance;
   /** The bar's own middle: this agent's icon and name (and the attach button). */
   children?: ReactNode;
+  /** Something before this row already says where the agent lives. */
+  placed?: boolean;
 }
 
 /**
- * The agent bar's links (Decision 12): `‹ parent /`, then this agent, then its subagent chips,
- * the overflow list and "+". Renders fragments, so it lives directly in the bar's flex row.
+ * The agent bar's links (Decision 12): the place, or for a subagent `‹ place / parent ↳` as one link, then this agent,
+ * then its subagent chips, the overflow list and "+". A parent that lives elsewhere is followed by this agent's own place.
+ * Renders fragments, so it lives directly in the bar's flex row.
  */
-export function SubagentRow({ session, onOpen, api, children: self }: SubagentRowProps) {
+export function SubagentRow({ session, onOpen, api, children: self, placed }: SubagentRowProps) {
   const { win } = useEventTargets();
   const allSessions = useServerStore((s) => s.sessions);
   const worktrees = useServerStore((s) => s.worktrees);
@@ -331,6 +275,7 @@ export function SubagentRow({ session, onOpen, api, children: self }: SubagentRo
         variant={relation === "parent" ? "crumb" : "chip"}
         index={index}
         below={kids.get(target.id)?.below}
+        placed={placed}
         onOpen={onOpen}
         api={api}
         onDetachRequest={(rect) => {
@@ -374,6 +319,9 @@ export function SubagentRow({ session, onOpen, api, children: self }: SubagentRo
     setKidsAnchor(null);
     if (refocus) moreRef.current?.focus();
   }, []);
+  const away = !!parent && !samePlace(parent, session);
+  // A parent in the same place says it, inside its crumb.
+  const place = placed || (parent && !away) ? null : <AgentPlace session={session} beside={away ? parent : undefined} />;
   const newSubagent = () => openNewSubagent(session.id);
 
   return (
@@ -419,12 +367,14 @@ export function SubagentRow({ session, onOpen, api, children: self }: SubagentRo
           }}
         />
       ) : null}
+      {parent ? null : place}
       {parent ? (
         <>
           <span className="agent-bar__crumb">{renderItem("parent", parent)}</span>
-          <span className="agent-bar__slash" aria-hidden="true">/</span>
+          <CornerDownRight size={12} className="agent-bar__sub" aria-hidden="true" />
         </>
       ) : null}
+      {away ? place : null}
       {self}
       <span className="agent-bar__grow" />
       {n > 0 ? (
@@ -459,7 +409,11 @@ export function SubagentRow({ session, onOpen, api, children: self }: SubagentRo
             <span className="agent-bar__w3">+{Math.max(0, n - MAX_CHIPS)}</span>
             <span className="agent-bar__w1">+{Math.max(0, n - 1)}</span>
             <span className="agent-bar__w0">
-              {n} subagent{n === 1 ? "" : "s"}
+              {/* One flex item, so the space before the word stays. */}
+              <span>
+                {n}
+                <span className="agent-bar__word"> subagent{n === 1 ? "" : "s"}</span>
+              </span>
             </span>
             <ChevronDown size={10} aria-hidden="true" />
           </button>
@@ -468,7 +422,7 @@ export function SubagentRow({ session, onOpen, api, children: self }: SubagentRo
       {n > 0 ? (
         <button
           type="button"
-          className="agent-bar__ib"
+          className="agent-bar__ib agent-bar__new"
           title={`New subagent under ${sessionLabel(session)}`}
           aria-label="New subagent"
           onClick={newSubagent}
@@ -477,7 +431,14 @@ export function SubagentRow({ session, onOpen, api, children: self }: SubagentRo
         </button>
       ) : null}
       {kidsAnchor && n > 0 ? (
-        <KidsMenu anchor={kidsAnchor} count={n} onClose={closeKids}>
+        <BarMenu
+          anchor={kidsAnchor}
+          label="Subagents"
+          caption={`Subagents · ${n}`}
+          trigger=".agent-bar__more"
+          align="right"
+          onClose={closeKids}
+        >
           {ordered.map((c) => (
             <KidRow
               key={c.id}
@@ -503,7 +464,7 @@ export function SubagentRow({ session, onOpen, api, children: self }: SubagentRo
             <Plus size={14} aria-hidden="true" />
             <span className="agent-bar-menu__name">New subagent…</span>
           </button>
-        </KidsMenu>
+        </BarMenu>
       ) : null}
     </>
   );

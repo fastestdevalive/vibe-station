@@ -8,7 +8,7 @@ import { useWorkspaceStore } from "@/hooks/useStore";
 import * as baseRoutes from "@/lib/baseRoutes";
 import { createMockApi } from "@/api/mock";
 import type { ApiInstance } from "@/api";
-import type { Session } from "@/api/types";
+import type { Session, Worktree } from "@/api/types";
 
 function makeSession(overrides: Partial<Session> & { id: string }): Session {
   return {
@@ -102,6 +102,20 @@ describe("SubagentRow (agent bar links)", () => {
     await user.click(screen.getByRole("button", { name: "Leave parent lead" }));
     await user.click(screen.getByRole("button", { name: "Leave" }));
     await waitFor(() => expect(delink).toHaveBeenCalledWith("c1"));
+  });
+
+  it("says place and parent in one link, and this agent's own place only when the parent lives elsewhere", () => {
+    const worktrees = [{ id: "wt-1", branch: "cart" }, { id: "wt-2", branch: "search" }] as Worktree[];
+    const kid = makeSession({ id: "c1", parentSessionId: "p1" });
+    const line = (parent: Session) => {
+      useServerStore.getState().replaceAll({ projects: [], worktrees, sessions: [parent, kid] });
+      const { container, unmount } = render(<SubagentRow session={kid} onOpen={vi.fn()}>kid</SubagentRow>);
+      const text = container.textContent!.replace(/[\s◈]/g, "");
+      unmount();
+      return text;
+    };
+    expect(line(makeSession({ id: "p1", name: "lead" }))).toBe("cart/leadkid");
+    expect(line(makeSession({ id: "p1", name: "lead", worktreeId: "wt-2" }))).toBe("search/leadcart/kid");
   });
 
   it("holds the order it had while frozen", () => {

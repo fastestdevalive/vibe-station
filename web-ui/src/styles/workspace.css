@@ -2,13 +2,13 @@
   --tools-rail-col-w: 36px;
   /* Shared sizes, declared ONCE (JS twins: lib/layoutSizes.ts; anchorCss.test.ts pins them equal). */
   --pane-row-h: 35px; /* every pane top row: Files bar, tool-panel bar, rail head, actions group */
-  --tools-toggle-size: 28px; /* "…"/tools-toggle buttons */
-  /* Tools toggle centred in the rail column; "…" keeps the same inset left of it. */
+  --tools-toggle-size: 28px; /* tools toggle */
+  /* Tools toggle centred in the rail column. */
   --tools-toggle-inset: calc((var(--tools-rail-col-w) - var(--tools-toggle-size)) / 2);
-  /* Actions chip ("…", toggle): main's floating chrome, width from tokens (no measurement). */
-  /* Border, padding, the connection dot, two buttons, their gaps, padding. */
+  /* Actions chip (connection dot, toggle): main's floating chrome, width from tokens (no measurement). */
+  /* Border, padding, the connection dot, a gap, the toggle, padding. */
   --conn-dot-w: 15px;
-  --top-actions-w: calc(var(--border-width) + var(--space-2) + var(--conn-dot-w) + 2 * var(--tools-toggle-size) + 2 * var(--space-1) + var(--tools-toggle-inset));
+  --top-actions-w: calc(var(--border-width) + var(--space-2) + var(--conn-dot-w) + var(--tools-toggle-size) + var(--space-1) + var(--tools-toggle-inset));
   --conn-pill-max: 120px;
   --global-status-bar-h: 24px;
   display: flex;
@@ -1667,10 +1667,6 @@
   margin-left: 22px;
 }
 
-.tree-row--worktree-agents-header {
-  margin-left: 38px;
-}
-
 .tree-row__group-title {
   flex: 1;
   min-width: 0;
@@ -2619,9 +2615,6 @@
   width: var(--conn-dot-w);
   box-sizing: border-box;
 }
-.top-bar__overflow-item--separated {
-  border-top: var(--border-width) solid var(--border-default);
-}
 /* Disconnected: the pill is dot + Retry; the label stays for AT (role=status) and on hover (title). */
 .top-bar-floating-actions .conn-pill--disconnected .conn-pill__label {
   position: absolute;
@@ -2705,10 +2698,6 @@
 
 .left-sidebar[data-sidebar-mode="focus"]:not(.left-sidebar--collapsed) .worktree-sessions-group {
   margin-left: 13px;
-}
-
-.left-sidebar[data-sidebar-mode="focus"]:not(.left-sidebar--collapsed) .tree-row--worktree-agents-header {
-  margin-left: 16px;
 }
 
 .left-sidebar .tree-row--project {
@@ -6214,6 +6203,11 @@ textarea.input {
 .quick-open-file-name {
   font-weight: var(--font-weight-medium);
   white-space: nowrap;
+}
+/* A long place is cut before the name and the text after it. */
+.quick-open-file-name:has(> .placed-name) {
+  min-width: 0;
+  overflow: hidden;
 }
 
 .quick-open-file-dir {
@@ -10273,6 +10267,11 @@ body[data-tauri-os="macos"] .sidebar-header {
   align-self: stretch;
   width: calc(var(--top-actions-w) + var(--top-actions-pill, 0px) - var(--top-actions-under, 0px));
 }
+/* Find in chat covers an agent bar: it leaves the same room. */
+.chat-pane:has(> .chat-pane__bar .actions-host__reserve[data-active]) .fbar-host {
+  right: calc(var(--top-actions-w) + var(--top-actions-pill, 0px) - var(--top-actions-under, 0px));
+}
+
 #workspace-layout[data-rail] {
   --top-actions-under: var(--tools-rail-col-w);
 }
@@ -10509,37 +10508,19 @@ body[data-tauri-os="macos"] .sidebar-header {
   box-shadow: inset -2px 0 0 var(--fg-primary);
 }
 
-.base-strip__more {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  align-self: center;
-  flex-shrink: 0;
-  padding: 0 var(--space-2);
-  border: none;
-  background: transparent;
-  color: var(--fg-muted);
-  font-size: var(--fs-meta);
-  cursor: pointer;
-}
-
-.base-strip__more:hover {
-  color: var(--fg-primary);
-}
-
-.base-strip__needs {
-  width: 6px;
-  height: 6px;
-  border-radius: var(--radius-full);
-  background: var(--status-waiting);
-}
-
 .base-strip__folded {
   align-self: center;
   padding: 0 var(--space-2);
   color: var(--fg-muted);
   font-size: var(--fs-meta);
   white-space: nowrap;
+}
+
+.base-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-3);
 }
 
 .base-menu {
@@ -10565,6 +10546,11 @@ body[data-tauri-os="macos"] .sidebar-header {
   border: var(--border-width-2) solid var(--border-strong);
   opacity: 0.85;
   pointer-events: none;
+}
+
+/* A split every agent of the place shares. */
+.base-drop[data-stays] {
+  border-style: dashed;
 }
 
 .base-drop[data-side="left"] {

@@ -84,6 +84,11 @@ export function readDraftText(api: ApiInstance, scope: string): string {
   return engineFor(api)?.initialText(scope) ?? readBuffer(scope)?.text ?? legacyTextFor(scope);
 }
 
+/** Every scope starting with `prefix` that holds text, by scope. Empty until the engine runs. */
+export function draftTextsUnder(api: ApiInstance, prefix: string): [scope: string, text: string][] {
+  return engineFor(api)?.textsUnder(prefix) ?? [];
+}
+
 /** Whether a discard could lose text: there is some, or the server's text for the scope is not known yet. */
 export function mayHaveDraftText(api: ApiInstance, scope: string): boolean {
   return readDraftText(api, scope).trim() !== "" || engineFor(api)?.isUnknown(scope) === true;
@@ -212,6 +217,14 @@ export class DraftTextEngine implements LegacyImportTarget {
     const rec = this.records.get(scope);
     if (rec) return rec.localText;
     return resolveInitialText(this.knownDoc(scope), readBuffer(scope), legacyTextFor(scope)).text;
+  }
+
+  textsUnder(prefix: string): [scope: string, text: string][] {
+    return [...new Set([...this.docs.keys(), ...this.records.keys()])]
+      .filter((scope) => scope.startsWith(prefix))
+      .sort()
+      .map((scope): [string, string] => [scope, this.initialText(scope)])
+      .filter(([, text]) => text.trim() !== "");
   }
 
   bind(scope: string, onRemote: (text: string) => void, rendered?: string): DraftBinding {

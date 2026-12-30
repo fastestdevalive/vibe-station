@@ -3,7 +3,11 @@
  *
  *  - SHARED (`entries`): the daemon's layout json plus the user's edits not yet written. Edits are `LayoutOp`s replayed
  *    over whatever the server has, so a conflict never overwrites another window's change.
- *  - PER WINDOW (`windows`, sessionStorage): active tab per group, focused group, fullscreen. Never an op, never sent.
+ *  - PER WINDOW (`windows`, sessionStorage): active tab per group, focused group, selected agent, fullscreen. Never an
+ *    op, never sent.
+ *
+ * A project, worktree or folder layout has agent views (`lib/baseViews.ts`): it is saved whole, and `getBaseView` gives
+ * it with only the selected agent's view in it.
  *
  * Components read through `useBaseView` / `useBaseWindow`. `hooks/useBaseLayoutSync.ts` binds the api and the events.
  */
@@ -28,6 +32,16 @@ import {
   type LayoutOp,
   type TabDescriptor,
 } from "@/lib/baseLayout";
+import { mapGroups } from "@/lib/baseLayoutCore";
+import {
+  AREA_GROUP,
+  compose,
+  defaultAgentTabId,
+  hasViews,
+  selectedViewId,
+  viewOfTab,
+  type ComposedLayout,
+} from "@/lib/baseViews";
 import { focusPane } from "@/lib/focusPane";
 import { resolveSupersededChain } from "@/lib/sessionVisibility";
 import { showToast } from "@/lib/toast";
@@ -57,7 +71,14 @@ export interface BaseWindow {
   active: Record<string, string>;
   /** Group focus order, most recent first. The first one still in the layout is the focused group. */
   mru: string[];
+  /** `AREA_GROUP` = whatever agent is shown. Read it through `fullscreenGroupOf`. */
   fullscreenGroup: string | null;
+  /** Tab id of the agent (or Dashboard) selected last. Read it through `selectedTabOf`: the tab can be gone. */
+  selected?: string;
+  /** What to show once `selected` is gone: its view, its parent agent, and the tabs selected before it, latest first. */
+  selectedFrom?: { view: string; parent: string | null; before: string[] };
+  /** The focused group is in the agent area. Absent without agent views. */
+  areaFocused?: boolean;
 }
 
 export interface BaseLayoutState {
@@ -65,7 +86,10 @@ export interface BaseLayoutState {
   windows: Record<string, BaseWindow>;
   /** Edit the shared layout: shown at once, saved after a short pause. */
   applyOp: (ref: BaseRef, op: LayoutOp) => void;
-  /** Show a tab in its group and focus that group. Asks its pane for keyboard focus unless `focus: false`. */
+  /**
+   * Show a tab in its group and focus that group. Asks its pane for keyboard focus unless `focus: false`. A tab in a
+   * view that is not on screen brings that view back, unless `quiet`.
+   */
   activateTab: (ref: BaseRef, tabId: string, opts?: { focus?: boolean; quiet?: boolean }) => void;
   focusGroup: (ref: BaseRef, groupId: string) => void;
   setFullscreenGroup: (ref: BaseRef, groupId: string | null) => void;
@@ -78,7 +102,20 @@ function readWindow(key: string): BaseWindow {
   try {
     const raw = JSON.parse(sessionStorage.getItem(storageKey(key)) ?? "null") as Partial<BaseWindow> | null;
     if (!raw || typeof raw.active !== "object" || !raw.active || !Array.isArray(raw.mru)) return EMPTY_WINDOW;
-    return { active: raw.active, mru: raw.mru, fullscreenGroup: raw.fullscreenGroup ?? null };
+    // Saved before there were agent views: the agent focused last is the selected one.
+    const selected =
+      raw.selected ??
+      (/^(project|worktree):/.test(key)
+        ? raw.mru.map((g) => raw.active![g]).find((id) => id === "dashboard" || id?.startsWith("agent:"))
+        : undefined);
+    return {
+      active: raw.active,
+      mru: raw.mru,
+      fullscreenGroup: raw.fullscreenGroup ?? null,
+      ...(selected ? { selected } : {}),
+      ...(raw.selectedFrom ? { selectedFrom: raw.selectedFrom } : {}),
+      ...(raw.areaFocused !== undefined ? { areaFocused: raw.areaFocused } : {}),
+    };
   } catch {
     return EMPTY_WINDOW;
   }
@@ -114,8 +151,12 @@ export const useBaseLayoutStore = create<BaseLayoutState>()((set, get) => {
       /* private mode or full: this window just forgets on reload */
     }
   };
-  const focused = (w: BaseWindow, groupId: string): BaseWindow =>
-    w.mru[0] === groupId ? w : { ...w, mru: [groupId, ...w.mru.filter((g) => g !== groupId)].slice(0, 16) };
+  /** `inArea`: undefined in a layout without agent views. */
+  const focused = (w: BaseWindow, groupId: string, inArea?: boolean): BaseWindow => {
+    const next = w.areaFocused === inArea ? w : { ...w, areaFocused: inArea };
+    if (next.mru[0] === groupId) return next;
+    return { ...next, mru: [groupId, ...next.mru.filter((g) => g !== groupId)].slice(0, 16) };
+  };
 
   return {
     entries: {},
@@ -131,20 +172,41 @@ export const useBaseLayoutStore = create<BaseLayoutState>()((set, get) => {
       scheduleSave(key);
     },
     activateTab: (ref, tabId, opts) => {
-      const view = getBaseView(ref);
-      const groupId = view && groupOfTab(view, tabId);
+      const full = getFullBaseView(ref);
+      const shown = getBaseView(ref);
+      if (!full || !shown) return;
+      const groupId = groupOfTab(shown, tabId) ?? groupOfTab(full, tabId);
       if (!groupId) return;
-      // `quiet`: show the tab without moving the group focus or the keyboard.
+      // `quiet`: show the tab without moving the group focus, the selected agent or the keyboard.
       if (opts?.quiet) {
         patchWindow(ref, (w) => ({ ...w, active: { ...w.active, [groupId]: tabId } }));
         return;
       }
-      patchWindow(ref, (w) => focused({ ...w, active: { ...w.active, [groupId]: tabId } }, groupId));
+      const inArea = full.views ? viewOfTab(full, tabId) !== null : undefined;
+      patchWindow(ref, (w) => {
+        const next = focused({ ...w, active: { ...w.active, [groupId]: tabId } }, groupId, inArea);
+        if (inArea === undefined) return next;
+        const fullscreen = fullscreenGroupOf(shown, w);
+        const stays = fullscreen !== null && (inArea ? shown.area?.includes(fullscreen) : fullscreen === groupId);
+        return { ...next, ...selection(full, w, tabId), fullscreenGroup: !stays ? null : inArea ? AREA_GROUP : groupId };
+      });
       // Covers a pane already on screen. One that is still hidden gets the signal from PaneHostLayer when it shows.
       if (opts?.focus !== false) focusPane(tabId);
     },
-    focusGroup: (ref, groupId) => patchWindow(ref, (w) => focused(w, groupId)),
-    setFullscreenGroup: (ref, fullscreenGroup) => patchWindow(ref, (w) => ({ ...w, fullscreenGroup })),
+    focusGroup: (ref, groupId) => {
+      const full = getFullBaseView(ref);
+      const shown = getBaseView(ref);
+      patchWindow(ref, (w) => {
+        if (!full?.views || !shown) return focused(w, groupId);
+        const inArea = shown.area?.includes(groupId) === true;
+        const tab = inArea ? activeTabOf(shown, w, groupId) : null;
+        return { ...focused(w, groupId, inArea), ...(tab ? selection(full, w, tab.id) : {}) };
+      });
+    },
+    setFullscreenGroup: (ref, groupId) => {
+      const inArea = groupId !== null && getBaseView(ref)?.area?.includes(groupId) === true;
+      patchWindow(ref, (w) => ({ ...w, fullscreenGroup: inArea ? AREA_GROUP : groupId }));
+    },
   };
 });
 
@@ -155,10 +217,15 @@ interface CachedView {
   entry: BaseLayoutEntry | undefined;
   sessions: Session[];
   members: SpaceMember[];
-  view: BaseLayoutV1;
+  /** With every agent view. */
+  full: BaseLayoutV1;
   json: string;
+  /** The one last drawn, and the view in it. */
+  shown?: { viewId: string | null; layout: ComposedLayout };
 }
 const viewCache = new Map<string, CachedView>();
+/** For `reconcile`, which gives views only to the places that have them. */
+const WITH_VIEWS = { views: true };
 
 /** Ops run on the RECONCILED layout: an agent tab only exists there until the first save. */
 function computeView(
@@ -168,19 +235,16 @@ function computeView(
   last: BaseLayoutV1 | undefined,
 ): BaseLayoutV1 {
   const onScreen = new Set(Object.keys(last?.tabs ?? {}));
-  const shown = reconcile(entry.server.json, entry.ref, sessions, members, onScreen);
+  const shown = reconcile(entry.server.json, entry.ref, sessions, members, onScreen, WITH_VIEWS);
   if (entry.pending.length === 0) return shown;
-  return reconcile(entry.pending.reduce((l, op) => op(l), shown), entry.ref, sessions, members, onScreen);
+  return reconcile(entry.pending.reduce((l, op) => op(l), shown), entry.ref, sessions, members, onScreen, WITH_VIEWS);
 }
 
 const membersOf = (ref: BaseRef): SpaceMember[] =>
   ref.kind === "space" ? (useSpacesStore.getState().spaces.find((s) => s.id === ref.id)?.members ?? NO_MEMBERS) : NO_MEMBERS;
 
-/**
- * The layout on screen for a base; null until its layout and the sessions have loaded. Same object while nothing in it
- * changed, although `sessions` changes on every status event.
- */
-export function getBaseView(ref: BaseRef): BaseLayoutV1 | null {
+/** The cache entry of a base brought up to date; null until its layout and the sessions have loaded. */
+function readView(ref: BaseRef): CachedView | null {
   const key = baseKey(ref);
   const entry = useBaseLayoutStore.getState().entries[key];
   const { sessions, loaded } = useServerStore.getState();
@@ -188,22 +252,119 @@ export function getBaseView(ref: BaseRef): BaseLayoutV1 | null {
   if (ref.kind === "space" && !useSpacesStore.getState().loaded) return null;
   const members = membersOf(ref);
   const cached = viewCache.get(key);
-  if (cached && cached.entry === entry && cached.sessions === sessions && cached.members === members) return cached.view;
-  const view = computeView(entry, sessions, members, cached?.view);
-  const json = JSON.stringify(view);
-  const same = cached?.json === json;
-  const next = { entry, sessions, members, view: same ? cached.view : view, json };
+  if (cached && cached.entry === entry && cached.sessions === sessions && cached.members === members) return cached;
+  const full = computeView(entry, sessions, members, cached?.full);
+  const json = JSON.stringify(full);
+  const next: CachedView =
+    cached?.json === json ? { ...cached, entry, sessions, members } : { entry, sessions, members, full, json };
   viewCache.set(key, next);
-  return next.view;
+  return next;
+}
+
+/** The whole layout of a base, with the agent views that are not on screen. This is what gets saved. */
+export const getFullBaseView = (ref: BaseRef): BaseLayoutV1 | null => readView(ref)?.full ?? null;
+
+/**
+ * The layout on screen for a base; null until its layout and the sessions have loaded. Its `tabs` also has the tabs of
+ * agent views not shown. Same object while nothing in it changed, although `sessions` changes on every status event.
+ */
+export function getBaseView(ref: BaseRef): ComposedLayout | null {
+  const cached = readView(ref);
+  if (!cached) return null;
+  const { full, sessions } = cached;
+  if (!full.views) return full;
+  const selected = selectedTabOf(full, getBaseWindow(ref), sessions);
+  const fallback = defaultTabId(ref, full, sessions);
+  const viewId = selectedViewId(full, selected, fallback);
+  if (cached.shown?.viewId !== viewId) cached.shown = { viewId, layout: compose(full, selected, fallback) };
+  return cached.shown.layout;
+}
+
+const agentsOf = (groups: Record<string, { tabs: string[] }>): string[] =>
+  Object.values(groups).flatMap((g) => g.tabs.filter((t) => t.startsWith("agent:")));
+
+/** In a folder, what this window showed before it selected anything: a later save elsewhere must not move it. */
+const folderShown = new Map<string, string>();
+
+/** What a window that selected nothing shows: in a folder the saved `lastAgent`, else the main or first agent. */
+function defaultTabId(ref: BaseRef, full: BaseLayoutV1, sessions: Session[]): string | null {
+  if (!ref.dir) return defaultAgentTabId(full, sessions);
+  const key = baseKey(ref);
+  // Followed to the replacement of a reset agent; null once it has no tab here.
+  const current = (tabId: string | undefined) => {
+    const id = tabId?.match(/^agent:(.+)$/)?.[1];
+    const tab = id ? `agent:${resolveSupersededChain(id, sessions)}` : null;
+    return tab && full.tabs[tab] ? tab : null;
+  };
+  const pick = current(folderShown.get(key)) ?? current(full.lastAgent) ?? defaultAgentTabId(full, sessions);
+  // Not while the saved layout has not been read: its hint may still arrive.
+  if (pick && useBaseLayoutStore.getState().entries[key]?.status === "ready") folderShown.set(key, pick);
+  return pick;
+}
+
+/**
+ * The tab whose view this window shows, following a reset agent to its replacement. When the selected one is gone:
+ * another agent of its view, else its parent here, else the one selected before it.
+ */
+export function selectedTabOf(full: BaseLayoutV1, win: BaseWindow, sessions: Session[]): string | undefined {
+  if (!win.selected) return undefined;
+  const here = (id: string): string | undefined => {
+    const session = id.match(/^agent:(.+)$/);
+    const current = session ? `agent:${resolveSupersededChain(session[1]!, sessions)}` : id;
+    return viewOfTab(full, current) ? current : undefined;
+  };
+  const own = here(win.selected);
+  const from = win.selectedFrom;
+  if (own || !from) return own;
+  const view = full.views?.[from.view];
+  if (view) {
+    const groups = Object.keys(view.groups);
+    const recent = [...win.mru.filter((g) => groups.includes(g)), ...groups];
+    const shown = recent.map((g) => win.active[g]).find((t) => t?.startsWith("agent:") && here(t));
+    const mate = shown ?? agentsOf(view.groups)[0];
+    if (mate) return here(mate);
+  }
+  const next = [...(from.parent ? [`agent:${from.parent}`] : []), ...from.before];
+  return next.map(here).find((id) => id !== undefined);
+}
+
+/** The window fields that select a tab's view. A file or the like keeps the agent selected in its view, else its first. */
+function selection(full: BaseLayoutV1, win: BaseWindow, tabId: string): Partial<BaseWindow> {
+  const view = viewOfTab(full, tabId);
+  if (!view) return {};
+  const { sessions } = useServerStore.getState();
+  let selected: string | undefined = tabId;
+  if (tabId !== "dashboard" && !tabId.startsWith("agent:")) {
+    const now = selectedTabOf(full, win, sessions);
+    selected = now && viewOfTab(full, now) === view ? now : agentsOf(full.views![view]!.groups)[0];
+    if (!selected) return {};
+  }
+  const parent = sessions.find((s) => `agent:${s.id}` === selected)?.parentSessionId ?? null;
+  const before = [win.selected, ...(win.selectedFrom?.before ?? [])].filter((t): t is string => !!t && t !== selected);
+  return { selected, selectedFrom: { view, parent, before: before.slice(0, 16) } };
 }
 
 export function getBaseWindow(ref: BaseRef): BaseWindow {
   return windowOf(useBaseLayoutStore.getState(), baseKey(ref));
 }
 
-/** The focused group of a base in this window, always one that exists. */
-export function focusedGroupId(view: BaseLayoutV1, win: BaseWindow): string {
-  return win.mru.find((g) => view.groups[g]) ?? groupOrder(view)[0]!;
+/**
+ * The focused group of a base in this window, always one that exists. When the focused group of the agent area closed
+ * or was replaced by another view's, the focus stays in the area.
+ */
+export function focusedGroupId(view: ComposedLayout, win: BaseWindow): string {
+  const { area } = view;
+  const known = win.mru.find((g) => view.groups[g]);
+  if (!area || (known && known === win.mru[0])) return known ?? groupOrder(view)[0]!;
+  const inArea = win.mru.find((g) => area.includes(g)) ?? area[0]!;
+  return win.areaFocused === false ? (known ?? inArea) : inArea;
+}
+
+/** The group drawn fullscreen in this window. For the agent area: the pane of it that was focused last. */
+export function fullscreenGroupOf(view: ComposedLayout, win: BaseWindow): string | null {
+  const id = win.fullscreenGroup;
+  if (id === AREA_GROUP && view.area) return win.mru.find((g) => view.area!.includes(g)) ?? view.area[0]!;
+  return id && view.groups[id] ? id : null;
 }
 
 /** The tab a group shows in this window, following a reset agent to its replacement. */
@@ -225,15 +386,17 @@ export function getFocusedTab(ref: BaseRef): TabDescriptor | null {
 }
 
 /** React form of `getBaseView`. */
-export function useBaseView(ref: BaseRef | null): BaseLayoutV1 | null {
+export function useBaseView(ref: BaseRef | null): ComposedLayout | null {
   const key = ref ? baseKey(ref) : "";
   const entry = useBaseLayoutStore((s) => s.entries[key]);
   const sessions = useServerStore((s) => s.sessions);
   const loaded = useServerStore((s) => s.loaded);
   const spaces = useSpacesStore((s) => (ref?.kind === "space" ? s : null));
+  // The window fields `selectedTabOf` reads.
+  const selected = useBaseLayoutStore((s) => (ref && hasViews(ref) ? windowOf(s, key) : null));
   // The deps are what `getBaseView` reads from the stores; `key` stands for `ref`.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  return useMemo(() => (ref ? getBaseView(ref) : null), [key, entry, sessions, loaded, spaces]);
+  return useMemo(() => (ref ? getBaseView(ref) : null), [key, entry, sessions, loaded, spaces, selected]);
 }
 
 /** React form of `getBaseWindow`. */
@@ -330,13 +493,13 @@ function clearRetries(only?: string): void {
 
 /** Add each group's active tab as the hint for a window that has no state of its own. */
 function withLastActive(view: BaseLayoutV1, win: BaseWindow): BaseLayoutV1 {
-  const groups = Object.fromEntries(
-    Object.entries(view.groups).map(([id, g]) => {
-      const active = win.active[id];
-      return [id, active && g.tabs.includes(active) ? { ...g, lastActive: active } : g];
-    }),
-  );
-  return { ...view, groups };
+  const hinted = mapGroups(view, (g) => {
+    const active = win.active[g.id];
+    return active && g.tabs.includes(active) ? { ...g, lastActive: active } : g;
+  });
+  // What the window shows: the selected agent may be gone.
+  const shown = view.views ? selectedTabOf(view, win, useServerStore.getState().sessions) : undefined;
+  return shown?.startsWith("agent:") ? { ...hinted, lastAgent: shown } : hinted;
 }
 
 // --- Holding saves ---
@@ -434,12 +597,12 @@ async function save(key: string, keepalive = false): Promise<void> {
   try {
     for (let attempt = 0; ; attempt++) {
       const entry = entryOf(key);
-      const view = getBaseView(ref);
+      const view = getFullBaseView(ref);
       // Sessions not loaded or stale, or a newer client's layout arrived: nothing may be written now.
       if (!api || !entry || !view || entry.readOnly || savesHeld(ref)) return;
       sent = entry.pending.length;
       const { sessions } = useServerStore.getState();
-      const unchanged = reconcile(entry.server.json, ref, sessions, membersOf(ref));
+      const unchanged = reconcile(entry.server.json, ref, sessions, membersOf(ref), undefined, WITH_VIEWS);
       if (JSON.stringify(unchanged) === JSON.stringify(view)) {
         patchEntry(key, (e) => ({ pending: e.pending.slice(sent) }));
         landed = true;
@@ -542,6 +705,7 @@ export function _resetBaseLayouts(): void {
   saveAgain.clear();
   watched.clear();
   viewCache.clear();
+  folderShown.clear();
   restored.clear();
   for (const hold of Object.values(holds)) hold.held = hold.offline = false;
   useBaseLayoutStore.setState({ entries: {}, windows: {} });

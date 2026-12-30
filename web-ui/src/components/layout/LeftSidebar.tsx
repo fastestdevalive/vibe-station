@@ -21,7 +21,7 @@ import { Logo } from "@/components/shared/Logo";
 import { StatusBadge } from "@/components/layout/StatusBadge";
 import { sessionLabel, draftLabel, worktreeLabel } from "@/lib/sessionLabel";
 import { renderDraftText } from "@/lib/mentions";
-import { pickNextDirectAgent, projectTabIds, isSupersededSession, resolveSupersededChain } from "@/lib/sessionVisibility";
+import { mainAgentOf, pickNextDirectAgent, projectTabIds, isSupersededSession, resolveSupersededChain } from "@/lib/sessionVisibility";
 import { ConfirmDialog } from "@/components/dialogs/ConfirmDialog";
 import { ArchivedDialog } from "@/components/dialogs/ArchivedDialog";
 import { TerminateAgentDialog } from "@/components/agent/TerminateAgentDialog";
@@ -49,7 +49,6 @@ import { folderKey, SidebarProvider, type RenameKind, type RenameSite, type Side
 import { ProjectBody, ProjectRow, type BulkRows, type ProjectContent } from "@/components/sidebar/ProjectTree";
 import { PinnedSection, type PinnedItem } from "@/components/sidebar/PinnedSection";
 import { RecentSection } from "@/components/sidebar/RecentSection";
-import { getBaseView } from "@/store/baseLayoutStore";
 import { hasAgentTab, projectRailPath } from "@/lib/projectResume";
 import { LegacyWorkspaces, SpaceMembers, SpacesSection } from "@/components/sidebar/SpacesSection";
 import { orderVibes, VibesList } from "@/components/sidebar/VibesList";
@@ -59,6 +58,8 @@ import { useSidebarDnd } from "@/components/sidebar/useSidebarDnd";
 import { sidebarSortingStrategy, useRowDnd } from "@/components/sidebar/dnd";
 import { applyLocalSortOrder, draftRowHref, useSidebarData, sessionPath } from "@/components/sidebar/useSidebarData";
 import { useSidebarSearch } from "@/components/sidebar/useSidebarSearch";
+import { subagentDraftParent, subagentParentOfPath } from "@/components/sidebar/useSubagentDrafts";
+import { clearDraftText, subagentDraftScope } from "@/components/draftsync";
 import { HideProjectPopup } from "@/components/sidebar/HideProjectPopup";
 import { Collapse, CollapseClosing } from "@/components/sidebar/Collapse";
 import { useSidebarPanelMotion } from "@/components/sidebar/useSidebarPanelMotion";
@@ -154,8 +155,10 @@ function isInView(row: HTMLElement, list: HTMLElement | null): boolean {
   return r.top >= l.top && r.bottom <= l.bottom;
 }
 
-/** The session a path shows, if it names one. */
+/** The session a path shows, if it names one; the parent for a "New subagent" draft. */
 function sessionIdOfPath(pathname: string): string | null {
+  const parentId = subagentParentOfPath(pathname);
+  if (parentId) return parentId;
   const id = (/^\/(?:project|worktree|vibes|spaces)\/[^/]+\/([^/]+)/.exec(pathname) ?? /^\/(?:session|draft)\/([^/]+)/.exec(pathname))?.[1];
   return id && id !== "new" ? decodeURIComponent(id) : null;
 }
@@ -212,7 +215,7 @@ export function LeftSidebar({
     }
     return m.size > 0 ? m : null;
   }, [bulkJob]);
-  const data = useSidebarData();
+  const data = useSidebarData(api);
   const {
     projects,
     worktrees,
@@ -222,6 +225,7 @@ export function LeftSidebar({
     worktreeMap,
     hiddenWorktreeMap,
     sessionMap,
+    agentsByWorktree,
     sessionById,
     worktreeById,
     directSessionMap,
@@ -310,14 +314,10 @@ export function LeftSidebar({
   function toggleDirectAgents(projectId: string) {
     setClosedDirectAgents((prev) => toggled(prev, projectId));
   }
-  /** Worktree and folder expansion (agents under them); both start collapsed. */
-  const [openWorktrees, setOpenWorktrees] = useState(() => storedSet("sidebar:openWorktrees"));
-  const [openFolders, setOpenFolders] = useState(() => storedSet("sidebar:openFolders"));
 
   const [searchQuery, setSearchQuery] = useState("");
   const preSearchSnapshotRef = useRef<{
     openProj: Set<string>;
-    openWorktrees: Set<string>;
     closedDirectAgents: Set<string>;
     workspacesOpen: boolean;
     pinnedOpen: boolean;
@@ -330,9 +330,8 @@ export function LeftSidebar({
     const prev = searchQuery.trim();
     const next = nextVal.trim();
     if (!prev && next) {
-      preSearchSnapshotRef.current = { openProj, openWorktrees, closedDirectAgents, workspacesOpen, pinnedOpen, spacesOpen, vibesOpen };
+      preSearchSnapshotRef.current = { openProj, closedDirectAgents, workspacesOpen, pinnedOpen, spacesOpen, vibesOpen };
       setOpenProj(new Set(projects.map((p) => p.id)));
-      setOpenWorktrees(new Set(worktrees.map((w) => w.id)));
       setClosedDirectAgents(new Set());
       setWorkspacesOpen(true);
       setPinnedOpen(true);
@@ -342,7 +341,6 @@ export function LeftSidebar({
       const snap = preSearchSnapshotRef.current;
       if (snap) {
         setOpenProj(snap.openProj);
-        setOpenWorktrees(snap.openWorktrees);
         setClosedDirectAgents(snap.closedDirectAgents);
         setWorkspacesOpen(snap.workspacesOpen);
         setPinnedOpen(snap.pinnedOpen);
@@ -364,10 +362,8 @@ export function LeftSidebar({
       localStorage.setItem("sidebar:vibesOpen", vibesOpen ? "1" : "0");
       localStorage.setItem("sidebar:openProj", JSON.stringify([...openProj]));
       localStorage.setItem("sidebar:closedDirectAgents", JSON.stringify([...closedDirectAgents]));
-      localStorage.setItem("sidebar:openWorktrees", JSON.stringify([...openWorktrees]));
-      localStorage.setItem("sidebar:openFolders", JSON.stringify([...openFolders]));
     } catch { /* ignore */ }
-  }, [workspacesOpen, pinnedOpen, spacesOpen, vibesOpen, openProj, closedDirectAgents, openWorktrees, openFolders]);
+  }, [workspacesOpen, pinnedOpen, spacesOpen, vibesOpen, openProj, closedDirectAgents]);
 
   const legacyWorkspaces = useMemo(() => {
     const imported = new Set(spaces.map((s) => s.importKey));
@@ -545,7 +541,9 @@ export function LeftSidebar({
   const draftOnScreenId = location.pathname.match(/^\/draft\/([^/]+)$/)?.[1];
   const draftProjectId = useServerStore((s) => {
     const draft = s.sessions.find((x) => x.id === draftOnScreenId);
-    return draft && isDirectDraft(draft) ? draft.projectId : undefined;
+    if (draft) return isDirectDraft(draft) ? draft.projectId : undefined;
+    const parent = s.sessions.find((x) => x.id === subagentParentOfPath(location.pathname));
+    return parent && !parent.worktreeId ? parent.projectId : undefined;
   });
 
   // Open the direct-agents group holding the agent or draft on screen.
@@ -564,10 +562,10 @@ export function LeftSidebar({
   // reveal effects below would expand it anyway, so the tapped row is held while the app lands on it (redirects,
   // restored tabs). The next thing the user does, anywhere, releases it.
   const heldRef = useRef<string | null>(null);
-  const hold = (base: "worktree" | "project", id: string) => {
+  const hold = (base: "project", id: string) => {
     heldRef.current = `${base}:${id}`;
   };
-  const isHeld = (base: "worktree" | "project", id: string) => heldRef.current === `${base}:${id}`;
+  const isHeld = (base: "project", id: string) => heldRef.current === `${base}:${id}`;
   useEffect(() => {
     const release = () => {
       heldRef.current = null;
@@ -608,10 +606,6 @@ export function LeftSidebar({
       lastAgentId: useWorkspaceStore.getState().lastAgentByProject[p.id],
       sessions: all,
       worktrees: trees,
-      isTabHidden: (base, sessionId) => {
-        const tab = getBaseView(base)?.tabs[`agent:${sessionId}`];
-        return !!tab && "hidden" in tab && !!tab.hidden;
-      },
     });
   };
 
@@ -715,11 +709,6 @@ export function LeftSidebar({
         if (preSearchSnapshotRef.current) preSearchSnapshotRef.current.openProj.add(pid);
         setOpenProj((prev) => (prev.has(pid) ? prev : new Set(prev).add(pid)));
       }
-      if (activeSession.worktreeId && !isHeld("worktree", activeSession.worktreeId)) {
-        const wid = activeSession.worktreeId;
-        if (preSearchSnapshotRef.current) preSearchSnapshotRef.current.openWorktrees.add(wid);
-        setOpenWorktrees((prev) => (prev.has(wid) ? prev : new Set(prev).add(wid)));
-      }
     }
 
     return scheduleScrollActiveIntoView();
@@ -743,19 +732,13 @@ export function LeftSidebar({
   }
 
   function selectWorktree(projectId: string, w: Worktree) {
-    if (isWorktreeActive(w.id) && !routeDir) {
-      setOpenWorktrees((prev) => toggled(prev, w.id));
-      onWorktreeSelected?.(w.id);
-      return;
+    const main = isMobile ? undefined : mainAgentOf(sessionMap[w.id]);
+    if (main) return openAgent(main);
+    if (!isWorktreeActive(w.id) || routeDir) {
+      if (isWorktreeActive(w.id)) navigate(`/worktree/${w.id}`);
+      setActiveWorktree(projectId, w.id, sessionMap[w.id]);
     }
-    holdCollapsed(w.id);
-    if (isWorktreeActive(w.id)) navigate(`/worktree/${w.id}`);
-    setActiveWorktree(projectId, w.id, sessionMap[w.id]);
     onWorktreeSelected?.(w.id);
-  }
-
-  function holdCollapsed(worktreeId: string) {
-    if (!isWorktreeActive(worktreeId)) hold("worktree", worktreeId);
   }
 
   function parentOf(s: Session): string | null {
@@ -777,7 +760,7 @@ export function LeftSidebar({
   function openAgent(s: Session) {
     closeDrawer();
     focusAgent(s);
-    navigate(sessionHref(s));
+    navigate(sessionHref(s), { replace: sessionHref(s) === location.pathname + location.search });
   }
 
   function selectFolder(f: FolderRecord) {
@@ -873,6 +856,13 @@ export function LeftSidebar({
    *  project-workspace tab and return to the project's Overview, mirroring
    *  `confirmTerminateSession`'s "leave before deletion" pattern above. */
   function confirmDiscardSession(s: Session) {
+    const parentId = subagentDraftParent(s);
+    if (parentId) {
+      clearDraftText(api, subagentDraftScope(parentId));
+      const parent = sessionById.get(parentId);
+      if (parent && location.pathname === draftRowHref(s)) navigate(sessionPath(parent), { replace: true });
+      return;
+    }
     if (s.draftConfig?.entryPoint === "tab" && s.projectId) {
       if (location.pathname === `/project/${s.projectId}/${s.id}`) {
         // Navigate to the same neighbor the store re-selects below (else the
@@ -930,7 +920,7 @@ export function LeftSidebar({
       (s) => !trimmedQuery || projectDirectlyMatches(p) || matchText(s.name) || matchText(draftLabel(s.draftPrompt)),
     ),
     matched: !!trimmedQuery && projectDirectlyMatches(p),
-    agentsByWorktree: sessionMap,
+    agentsByWorktree,
     activity: wtActivity,
   });
   const bulk: BulkRows = {
@@ -991,10 +981,6 @@ export function LeftSidebar({
     dragDisabled: trimmedQuery.length > 0 || isMobile && bulkMode != null,
     openProj,
     toggleProj,
-    openWorktrees,
-    toggleWorktree: (id) => setOpenWorktrees((prev) => toggled(prev, id)),
-    openFolders,
-    toggleFolder: (key) => setOpenFolders((prev) => toggled(prev, key)),
     closedDirectAgents,
     toggleDirectAgents,
     menu,
@@ -1015,7 +1001,6 @@ export function LeftSidebar({
     openAgent,
     focusAgent,
     selectWorktree,
-    holdCollapsed,
     isWorktreeActive,
     selectFolder,
     selectProject,

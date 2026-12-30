@@ -12,7 +12,7 @@ import { useServerStore } from "@/hooks/useServerStore";
 import { DEFAULT_WORKTREE_LAYOUT, useWorkspaceStore } from "@/hooks/useStore";
 import { projectTabIds } from "@/lib/sessionVisibility";
 import { useCommentStore } from "@/components/comments/data/useCommentStore";
-import { _resetBaseLayouts, revealTerminal } from "@/store/baseLayoutStore";
+import { _resetBaseLayouts, revealTerminal, showDashboard } from "@/store/baseLayoutStore";
 import { listResponse, makeThread } from "@/components/comments/testThreads";
 
 // Workspace mounts the full app shell (Layout, TopBar, LeftSidebar, the
@@ -570,8 +570,7 @@ describe("Workspace project workspace (Phase 4)", () => {
     expect(useWorkspaceStore.getState().activeWorktreeId).toBe("wt-1");
   });
 
-  it("4.T11 — the Dashboard is a real, first, non-closeable tab; clicking it clears the session and navigates to /project/:id", async () => {
-    const user = userEvent.setup();
+  it("4.T11 — the Dashboard is a view of its own with a non-closeable tab; showing it clears the session and navigates to /project/:id", async () => {
     await seedDirectAgents([directAgent("s1", "proj-a")]);
     const nav: { current: Nav | null } = { current: null };
     const loc: { current: string | null } = { current: null };
@@ -581,14 +580,11 @@ describe("Workspace project workspace (Phase 4)", () => {
       expect(useWorkspaceStore.getState().activeSessionId).toBe("s1");
     });
 
-    const tabs = screen.getAllByRole("tab");
-    const projectTab = tabs[0]!;
-    expect(projectTab).toHaveTextContent("Dashboard");
+    // The agent is shown alone; the Dashboard is a view of its own.
+    expect(screen.queryByRole("tab", { name: "Dashboard" })).not.toBeInTheDocument();
+    act(() => void showDashboard({ kind: "project", id: "proj-a", dir: "" }));
+    const projectTab = await screen.findByRole("tab", { name: "Dashboard" });
     expect(within(projectTab).queryByRole("button", { name: /close|terminate/i })).not.toBeInTheDocument();
-    expect(projectTab).toHaveAttribute("aria-selected", "false");
-
-    // Clicking it sets activeSessionId = null (the pinned home) and navigates.
-    await user.click(projectTab);
     await waitFor(() => {
       expect(loc.current).toBe("/project/proj-a");
     });
@@ -647,15 +643,18 @@ describe("Workspace project workspace (Phase 4)", () => {
     // As someone who has the shell open: on its own it would start hidden.
     revealTerminal({ kind: "project", id: "proj-a", dir: "" }, term.id);
     renderProjectWorkspace(["/project/proj-a"], { current: null });
-    // Tabs in strip order: Dashboard, the agent, then the terminal in its own split.
-    await waitFor(() => expect(screen.getAllByRole("tab")).toHaveLength(3));
-    const tab = (i: number) => screen.getAllByRole("tab")[i]!;
-    const terminalIndex = screen.getAllByRole("tab").findIndex((t) => t.textContent?.includes(term.name ?? "Terminal"));
-    await user.click(tab(terminalIndex));
+    // The Dashboard's view, and the terminal in its own split.
+    await waitFor(() => expect(screen.getAllByRole("tab")).toHaveLength(2));
+    const terminalTab = () => screen.getAllByRole("tab").find((t) => t.textContent?.includes(term.name ?? "Terminal"))!;
+    await user.click(terminalTab());
     await waitFor(() => expect(terminalPaneMounts[term.id] ?? 0).toBe(1));
     toolPanelMounts = 0;
 
-    for (const i of [1, 0, terminalIndex]) await user.click(tab(i));
+    act(() => useWorkspaceStore.getState().setActiveSession("s1"));
+    await waitFor(() => expect(screen.queryByRole("tab", { name: "Dashboard" })).not.toBeInTheDocument());
+    await user.click(terminalTab());
+    act(() => void showDashboard({ kind: "project", id: "proj-a", dir: "" }));
+    await user.click(terminalTab());
     expect(terminalPaneMounts[term.id]).toBe(1);
     expect(toolPanelMounts).toBe(0);
   });

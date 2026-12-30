@@ -4,6 +4,7 @@ import { useVisibleWorktrees } from "@/components/bulk-worktrees";
 import { fuzzyScore } from "@/lib/fuzzyMatch";
 import { draftLabel, sessionLabel, worktreeLabel } from "@/lib/sessionLabel";
 import { isSupersededSession } from "@/lib/sessionVisibility";
+import { useAgentsOnScreen } from "./useAgentsOnScreen";
 import type { useSidebarData } from "./useSidebarData";
 
 /** What a search query matches, and the lists filtered by it. An empty query passes everything. */
@@ -15,7 +16,8 @@ export function useSidebarSearch(
   const {
     projects,
     worktreeMap,
-    sessionMap,
+    agentsByWorktree,
+    subagentDrafts,
     sessionById,
     directSessionMap,
     projectById,
@@ -50,10 +52,10 @@ export function useSidebarSearch(
       if (matchText(worktreeLabel(w)) || matchText(w.branch)) {
         return true;
       }
-      const wtSessions = sessionMap[w.id] ?? [];
+      const wtSessions = agentsByWorktree[w.id] ?? [];
       return wtSessions.some((s) => !isSupersededSession(s, sessionById) && sessionMatchesQuery(s));
     },
-    [trimmedQuery, matchText, sessionMap, sessionMatchesQuery, sessionById],
+    [trimmedQuery, matchText, agentsByWorktree, sessionMatchesQuery, sessionById],
   );
 
   const filteredPinnedItems = useMemo(() => {
@@ -86,6 +88,13 @@ export function useSidebarSearch(
     [trimmedQuery, matchText],
   );
 
+  const agentsOnScreen = useAgentsOnScreen();
+  // "Hide done" keeps a worktree that holds a draft; a "New subagent" one counts through its parent.
+  const onScreen = useMemo(
+    () => new Set([...agentsOnScreen, ...subagentDrafts.map((d) => d.parentSessionId!)]),
+    [agentsOnScreen, subagentDrafts],
+  );
+
   /** projectId -> the worktree rows this render would show (hide-done +
    *  search, archived excluded). Hoisted out of the per-project IIFE so the
    *  project row can offer "Select all" over exactly the visible rows, whether
@@ -96,6 +105,7 @@ export function useSidebarSearch(
     trimmedQuery,
     projectDirectlyMatches,
     worktreeMatchesQuery,
+    onScreen,
   });
 
   const projectHasMatchingChild = useCallback(

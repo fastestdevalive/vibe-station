@@ -2,7 +2,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createMockApi } from "@/api/mock";
 import { useServerStore } from "@/hooks/useServerStore";
-import { hideTab, type BaseRef } from "@/lib/baseLayout";
+import { addTab, terminalTab, type BaseRef } from "@/lib/baseLayout";
 import { _bindBaseLayoutApi, _resetBaseLayouts, _watchBase, useBaseLayoutStore } from "@/store/baseLayoutStore";
 import { useServerSync } from "./useServerSync";
 
@@ -36,7 +36,7 @@ describe("useServerSync — queued layout edits across a reconnect", () => {
     await waitFor(() => expect(useBaseLayoutStore.getState().entries["worktree:wt-1:"]?.status).toBe("ready"));
 
     const sessions = useServerStore.getState().sessions;
-    const agent = sessions.find((s) => s.worktreeId === "wt-1")!;
+    const shell = sessions.find((s) => s.worktreeId === "wt-1" && s.type === "terminal")!;
     act(() => api.mockSetConnectionState("offline"));
     if (readWhileDown) {
       const reads = vi.mocked(api.listSessions).mock.calls.length;
@@ -47,7 +47,7 @@ describe("useServerSync — queued layout edits across a reconnect", () => {
     }
     let deliver!: () => void;
     gate = new Promise<void>((resolve) => (deliver = resolve));
-    act(() => useBaseLayoutStore.getState().applyOp(REF, hideTab(`agent:${agent.id}`)));
+    act(() => useBaseLayoutStore.getState().applyOp(REF, addTab(terminalTab(shell.id))));
     act(() => {
       api.mockSetConnectionState("online");
       api.__test.emit({ type: "ws:open" } as never);

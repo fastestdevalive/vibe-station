@@ -27,7 +27,7 @@ import "@/styles/narrow.css";
 
 interface LayoutProps {
   topBar?: ReactNode;
-  /** Search/"…"/toggle group; rendered once via `TopActionsOwner` (classic desktop only). */
+  /** Connection dot / toggle group; rendered once via `TopActionsOwner` (classic desktop only). */
   actionsGroup?: ReactNode;
   /** Whether this is classic per-worktree layout (no shared full-width top bar) */
   isClassicLayout?: boolean;
@@ -455,7 +455,7 @@ export function Layout({
   // rendered only while the tools pane is shown. Removing/adding a trailing child never changes the
   // main column's tree position, so the agent PanelGroup / TerminalPane never remount (R92).
   // Phones have no window rail: each ToolPanel carries its own right-edge rail.
-  // The actions chip (Search, "…", toggle) is the LAST child of `#workspace-layout` (absolute top-right; never
+  // The actions chip (connection dot, toggle) is the LAST child of `#workspace-layout` (absolute top-right; never
   // re-parented, so it never remounts or moves); the rail's head cell is only a spacer under it.
   const showRail = (showToolPanel || toolsClosing) && !isMobile && !canvasMode;
 
@@ -618,7 +618,7 @@ export function Layout({
 
   const mainColumnInner = canvasMode ? workspaceCanvas : classicMainColumnInner;
 
-  // Which hosts may carry the Search / "..." group (first zone with a registered host wins).
+  // Which hosts may reserve the actions chip's width (first zone with a registered host wins).
   // No zone in any fullscreen (the row shows only "Exit fullscreen").
   const zones: GroupZone[] =
     paneFullscreen != null

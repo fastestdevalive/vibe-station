@@ -8,11 +8,13 @@ import { ensureDraftTextSync } from "@/components/draftsync";
 import { api } from "@/api";
 import { useServerStore } from "@/hooks/useServerStore";
 import { useWorkspaceStore } from "@/hooks/useStore";
-import { fileTab } from "@/lib/baseLayout";
-import { runCommand } from "@/lib/commands";
+import { findDropHandler } from "@/components/dnd/types";
+import { fileTab, type BaseRef } from "@/lib/baseLayout";
+import { registerCommand, runCommand } from "@/lib/commands";
 import { openBrowserInSplits } from "@/lib/openBrowser";
 import { openContent } from "@/lib/openContent";
-import { _resetBaseLayouts, useBaseLayoutStore, revealTerminal } from "@/store/baseLayoutStore";
+import { getToast } from "@/lib/toast";
+import { _resetBaseLayouts, getBaseView, useBaseLayoutStore, revealTerminal } from "@/store/baseLayoutStore";
 import { useVibesStore } from "@/store/vibesStore";
 import { Workspace } from "@/routes/Workspace";
 
@@ -70,7 +72,14 @@ function Probe() {
   return null;
 }
 
-async function open(url = "/worktree/wt-1", ready = /term-1/) {
+const WT: BaseRef = { kind: "worktree", id: "wt-1", dir: "" };
+/** Agents on screen: an agent alone in its split has no tab, only its bar. Parked panes keep theirs off screen. */
+const bars = () => [...document.querySelectorAll<HTMLElement>(".base-group .agent-bar")];
+const shownAgents = () => bars().map((b) => b.querySelector(".agent-bar__name")!.textContent);
+const barOf = (name: string) => within(bars().find((b) => b.querySelector(".agent-bar__name")!.textContent === name)!);
+const pickAgent = (id: string) => act(() => useWorkspaceStore.getState().setActiveSession(id));
+
+async function open(url = "/worktree/wt-1", agent = "main") {
   const user = userEvent.setup();
   // As someone who has the shell open: on its own it would start hidden.
   revealTerminal({ kind: "worktree", id: "wt-1", dir: "" }, "sess-term1");
@@ -83,7 +92,7 @@ async function open(url = "/worktree/wt-1", ready = /term-1/) {
       </Routes>
     </MemoryRouter>,
   );
-  await screen.findByRole("tab", { name: ready });
+  await waitFor(() => expect(shownAgents()).toEqual([agent]));
   return user;
 }
 
@@ -92,6 +101,9 @@ const selected = () => screen.getAllByRole("tab", { selected: true }).map((t) =>
 describe("BaseWorkspace", () => {
   beforeEach(() => {
     _resetBaseLayouts();
+    // The mock keeps saved layouts; a slow test would hand its own to the next one.
+    const { getBaseLayout, putBaseLayout } = createMockApi();
+    Object.assign(api, { getBaseLayout, putBaseLayout });
     sessionStorage.clear();
     useServerStore.setState({ sessions: [], loaded: false });
     useVibesStore.setState({ vibes: [], loaded: false });
@@ -99,24 +111,124 @@ describe("BaseWorkspace", () => {
     for (const k of Object.keys(terminalMounts)) delete terminalMounts[k];
   });
 
-  it("starts on the main agent without a Dashboard tab, follows the picked tab, and hides an agent without ending it", async () => {
-    const user = await open();
+  it("starts on the main agent without a Dashboard, and shows the picked one in its place", async () => {
+    await open();
     expect(screen.queryByRole("tab", { name: "Dashboard" })).not.toBeInTheDocument();
     expect(screen.queryByText("base dashboard")).not.toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: /main/, selected: true })).toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: /main/ })).not.toBeInTheDocument();
     await waitFor(() => expect(path).toBe("/worktree/wt-1/sess-main"));
 
-    await user.click(screen.getByRole("tab", { name: /agent-2/ }));
+    pickAgent("sess-agent2");
+    await waitFor(() => expect(shownAgents()).toEqual(["agent-2"]));
     await waitFor(() => expect(path).toBe("/worktree/wt-1/sess-agent2"));
-    expect(useWorkspaceStore.getState().activeSessionId).toBe("sess-agent2");
+    // Alone in its view: nothing to take it out of, and nothing to split.
+    expect(barOf("agent-2").queryByRole("button", { name: /Take out|Hide/ })).not.toBeInTheDocument();
+    act(() => void runCommand("splitRight"));
+    expect(getToast()?.text).toMatch(/Drag another agent from the sidebar onto agent-2/);
+  });
 
-    await user.click(within(screen.getByRole("tab", { name: /agent-2/ })).getByRole("button", { name: /^Hide agent-2/ }));
-    expect(screen.queryByRole("tab", { name: /agent-2/ })).not.toBeInTheDocument();
-    expect(useServerStore.getState().sessions.some((s) => s.id === "sess-agent2")).toBe(true);
+  it("puts two agents side by side from the ⋮ menu, and takes one out without ending it", async () => {
+    const user = await open("/worktree/wt-1/sess-agent2", "agent-2");
+    await user.click(barOf("agent-2").getByRole("button", { name: "Chat options" }));
+    await user.click(screen.getByRole("menuitem", { name: "Add agent on the right" }));
+    await user.click(screen.getByRole("menuitem", { name: "main" }));
+    await waitFor(() => expect(shownAgents()).toEqual(["agent-2", "main"]));
+    // Side by side, both bars only show the icon of the place.
+    const places = () => bars().map((b) => b.querySelector(".agent-bar__place")!.hasAttribute("data-icon-only"));
+    expect(places()).toEqual([true, true]);
 
-    await user.click(screen.getByRole("button", { name: "Hidden tabs: 1" }));
-    await user.click(screen.getByRole("menuitem", { name: /agent-2/ }));
-    expect(await screen.findByRole("tab", { name: /agent-2/, selected: true })).toBeInTheDocument();
+    await user.click(barOf("main").getByRole("button", { name: "Take out main" }));
+    await waitFor(() => expect(shownAgents()).toEqual(["agent-2"]));
+    expect(places()).toEqual([false]);
+    await waitFor(() => expect(path).toBe("/worktree/wt-1/sess-agent2"));
+    pickAgent("sess-main");
+    await waitFor(() => expect(shownAgents()).toEqual(["main"]));
+  });
+
+  it("drops a sidebar agent beside the shown one, and refuses it on a shared split", async () => {
+    await open();
+    const agent = { kind: "session" as const, sessionId: "sess-agent2" };
+    const view = getBaseView(WT)!;
+    const shared = Object.values(view.groups).find((g) => g.tabs.includes("terminal:sess-term1"))!.id;
+    const onShared = { kind: "pane" as const, base: WT, groupId: shared, side: "center" as const };
+    expect(findDropHandler(agent, onShared)!.canDrop(agent, onShared, { shift: false, alt: false })).toBe(false);
+    const beside = { kind: "pane" as const, base: WT, groupId: view.area![0]!, side: "right" as const };
+    act(() => findDropHandler(agent, beside)!.onDrop(agent, beside, { shift: false, alt: false }));
+    await waitFor(() => expect(shownAgents()).toEqual(["main", "agent-2"]));
+  });
+
+  it("keeps panes mounted and files open when another agent is shown", async () => {
+    await open();
+    await screen.findByText("terminal sess-term1");
+    act(() => openContent(fileTab({ kind: "worktree", id: "wt-1" }, "a.ts"), { pin: true }));
+    for (const id of ["sess-agent2", "sess-main", "sess-agent2"]) {
+      pickAgent(id);
+      await waitFor(() => expect(path).toBe(`/worktree/wt-1/${id}`));
+      expect(screen.getByRole("tab", { name: /a\.ts/ })).toBeInTheDocument();
+      expect(screen.getByRole("tab", { name: /term-1/ })).toBeInTheDocument();
+    }
+    expect(terminalMounts).toMatchObject({ "sess-term1": 1, "sess-main": 1, "sess-agent2": 1 });
+  });
+
+  it("keeps the agent fullscreen when another is picked; opening a file leaves it", async () => {
+    const user = await open();
+    const full = () => document.querySelector(".base-group.pane-viewport-fullscreen .agent-bar__name")?.textContent;
+    await user.click(barOf("main").getByRole("button", { name: "Fullscreen" }));
+    expect(full()).toBe("main");
+    pickAgent("sess-agent2");
+    await waitFor(() => expect(full()).toBe("agent-2"));
+    act(() => openContent(fileTab({ kind: "worktree", id: "wt-1" }, "a.ts"), { pin: true }));
+    expect(full()).toBeUndefined();
+    expect(shownAgents()).toEqual(["agent-2"]);
+  });
+
+  it("brings every hidden terminal back, from the terminal command and from an agent's ⋮ menu", async () => {
+    const user = await open();
+    const made = await api.createSession({ worktreeId: "wt-1", modeId: null, type: "terminal", name: "term-2" } as never);
+    act(() => {
+      useServerStore.getState().applySessionCreated(made);
+      revealTerminal(WT, made.id);
+    });
+    const terminals = () => screen.queryAllByRole("tab", { name: /^term-/ }).map((t) => t.getAttribute("title"));
+    const hideAll = async () => {
+      for (const name of ["term-1", "term-2"]) await user.click(await screen.findByRole("button", { name: `Hide ${name}` }));
+      expect(terminals()).toEqual([]);
+      expect(screen.queryByRole("button", { name: /^Hidden tabs/ })).not.toBeInTheDocument();
+    };
+    await hideAll();
+    expect(getToast()?.text).not.toContain("+N");
+    act(() => void runCommand("toggleTerminal"));
+    await waitFor(() => expect(terminals()).toEqual(["term-1", "term-2"]));
+    await hideAll();
+    await user.click(barOf("main").getByRole("button", { name: "Chat options" }));
+    await user.click(screen.getByRole("menuitem", { name: "Show 2 hidden terminals" }));
+    await waitFor(() => expect(terminals()).toEqual(["term-1", "term-2"]));
+  });
+
+  it("saves the layout from an agent's ⋮ menu and from a tab's menu", async () => {
+    const user = await open();
+    const save = vi.fn();
+    const off = registerCommand("saveSpace", { run: save });
+    await user.click(barOf("main").getByRole("button", { name: "Chat options" }));
+    await user.click(screen.getByRole("menuitem", { name: /^Save layout as space/ }));
+    fireEvent.contextMenu(await screen.findByRole("tab", { name: /term-1/ }));
+    await user.click(await screen.findByRole("menuitem", { name: /^Save layout as space/ }));
+    expect(save).toHaveBeenCalledTimes(2);
+    off();
+  });
+
+  it("shows the agent picked before when the shown one is deleted", async () => {
+    await open("/worktree/wt-1/sess-agent2", "agent-2");
+    pickAgent("sess-main");
+    await waitFor(() => expect(shownAgents()).toEqual(["main"]));
+    pickAgent("sess-agent2");
+    await waitFor(() => expect(shownAgents()).toEqual(["agent-2"]));
+    act(() => {
+      useServerStore.getState().applySessionDeleted("sess-agent2");
+      (api as ReturnType<typeof createMockApi>).__test.emit({ type: "session:deleted", sessionId: "sess-agent2" } as never);
+    });
+    await waitFor(() => expect(path).toBe("/worktree/wt-1/sess-main"));
+    expect(shownAgents()).toEqual(["main"]);
   });
 
   it("clears stale activeSessionId when a worktree has no tabs", async () => {
@@ -137,15 +249,9 @@ describe("BaseWorkspace", () => {
   });
 
   it("splits without remounting the terminal, and opens files beside what is there", async () => {
-    const user = await open("/worktree/wt-1/sess-agent2");
-    await user.click(screen.getByRole("tab", { name: /term-1/ }));
+    await open("/worktree/wt-1/sess-agent2", "agent-2");
     await screen.findByText("terminal sess-term1");
-
-    await user.click(screen.getByRole("tab", { name: /agent-2/ }));
     const strips = () => screen.getAllByRole("tablist");
-    const before = strips().length;
-    act(() => void runCommand("splitRight"));
-    await waitFor(() => expect(strips()).toHaveLength(before + 1));
 
     const wt = { kind: "worktree" as const, id: "wt-1" };
     act(() => openContent(fileTab(wt, "a.ts"), { pin: false }));
@@ -157,6 +263,12 @@ describe("BaseWorkspace", () => {
     const fileStrip = strips().find((s) => within(s).queryByRole("tab", { name: /b\.ts/ }));
     expect(fileStrip).toBeDefined();
     expect(selected().some((t) => t?.includes("b.ts"))).toBe(true);
+    const before = strips().length;
+    act(() => openContent(fileTab(wt, "c.ts"), { pin: true }));
+    act(() => void runCommand("splitRight"));
+    await waitFor(() => expect(strips()).toHaveLength(before + 1));
+    expect(terminalMounts["sess-term1"]).toBe(1);
+    expect(shownAgents()).toEqual(["agent-2"]);
   });
 
   it("opens a folder agent's link without ?dir= in its folder, not on the root Dashboard", async () => {
@@ -164,8 +276,7 @@ describe("BaseWorkspace", () => {
     const spy = vi
       .spyOn(api, "listSessions")
       .mockResolvedValue(all.map((s) => (s.id === "sess-agent2" ? { ...s, dir: "scenes/intro" } : s)));
-    await open("/worktree/wt-1/sess-agent2", /agent-2/);
-    await waitFor(() => expect(selected().some((t) => t?.includes("agent-2"))).toBe(true));
+    await open("/worktree/wt-1/sess-agent2", "agent-2");
     expect(path).toBe("/worktree/wt-1/sess-agent2");
     expect(search).toBe("?dir=scenes%2Fintro");
     spy.mockRestore();
@@ -174,14 +285,13 @@ describe("BaseWorkspace", () => {
   it("keeps the linked agent when the last selection was in another place", async () => {
     // What a project view leaves behind: an agent selected, no worktree.
     useWorkspaceStore.setState({ activeSessionId: "sess-main" });
-    await open("/worktree/wt-1/sess-agent2");
-    await waitFor(() => expect(selected().some((t) => t?.includes("agent-2"))).toBe(true));
+    await open("/worktree/wt-1/sess-agent2", "agent-2");
     expect(path).toBe("/worktree/wt-1/sess-agent2");
   });
 
   it("a Space while renaming a tab does not press the tab and end the rename", async () => {
     const user = await open();
-    await user.dblClick(screen.getByRole("tab", { name: /main/ }));
+    await user.dblClick(await screen.findByRole("tab", { name: /term-1/ }));
     const input = screen.getByRole("textbox", { name: "Rename" });
     // What Safari/WKWebView (and old Chrome) do for a Space typed in a field inside a button: keyup presses the button.
     expect(fireEvent.keyUp(input, { key: " " })).toBe(false);
@@ -196,7 +306,7 @@ describe("BaseWorkspace", () => {
     const list = vi.spyOn(api, "listSessions").mockResolvedValue(all.filter((s) => s.type !== "terminal"));
     const next = vi.spyOn(api, "nextTerminalName").mockRejectedValue(new Error("no route"));
     const create = vi.spyOn(api, "createSession");
-    await open("/worktree/wt-1", /agent-2/);
+    await open();
     act(() => void runCommand("toggleTerminal"));
     await waitFor(() =>
       expect(create).toHaveBeenCalledWith(expect.objectContaining({ worktreeId: "wt-1", type: "terminal" })),
@@ -207,7 +317,7 @@ describe("BaseWorkspace", () => {
   it("opens a second shell from the split's menu", async () => {
     const user = await open();
     const create = vi.spyOn(api, "createSession");
-    fireEvent.contextMenu(screen.getAllByRole("tab")[0]!);
+    fireEvent.contextMenu((await screen.findAllByRole("tab"))[0]!);
     await user.click(await screen.findByRole("menuitem", { name: "New terminal" }));
     await waitFor(() =>
       expect(create).toHaveBeenCalledWith(expect.objectContaining({ worktreeId: "wt-1", type: "terminal" })),
@@ -230,7 +340,7 @@ describe("BaseWorkspace", () => {
         </Routes>
       </BrowserRouter>,
     );
-    await screen.findByRole("tab", { name: /term-1/ });
+    await waitFor(() => expect(shownAgents()).toEqual(["main"]));
     const other = useServerStore.getState().sessions.find((s) => s.type === "agent" && s.worktreeId === "wt-3")!;
     const href = `/worktree/${other.worktreeId}/${other.id}`;
     // jsdom's window is "narrow", which folds the panel holding the agent links.
@@ -248,6 +358,16 @@ describe("BaseWorkspace", () => {
     await waitFor(() => expect(useWorkspaceStore.getState().activeSessionId).toBe(other.id));
     await waitFor(() => expect(window.location.pathname).toBe(href));
     expect(push).toHaveBeenCalledTimes(1);
+
+    // Another agent of the same place, picked without a link: Back returns to this one.
+    const sibling = { ...other, id: "sess-sibling", name: "sibling", isMain: false };
+    act(() => useServerStore.getState().applySessionCreated(sibling));
+    pickAgent(sibling.id);
+    await waitFor(() => expect(window.location.pathname).toBe(`/worktree/wt-3/${sibling.id}`));
+    expect(push).toHaveBeenCalledTimes(2);
+    act(() => window.history.back());
+    await waitFor(() => expect(useWorkspaceStore.getState().activeSessionId).toBe(other.id));
+    expect(window.location.pathname).toBe(href);
     push.mockRestore();
   });
 
@@ -383,7 +503,7 @@ describe("BaseWorkspace", () => {
     await open();
     act(() => void openBrowserInSplits("http://localhost:3000/", "wt-1", "agent"));
     expect(await screen.findByRole("tab", { name: "localhost:3000" })).toHaveAttribute("aria-selected", "false");
-    expect(screen.getByRole("tab", { name: /main/, selected: true })).toBeInTheDocument();
+    expect(shownAgents()).toEqual(["main"]);
     vi.restoreAllMocks();
   });
 
@@ -393,7 +513,7 @@ describe("BaseWorkspace", () => {
     const report = fileTab({ kind: "worktree", id: "wt-1" }, "report.html");
     act(() => openContent(report, { pin: true, agent: true }));
     expect(await screen.findByRole("tab", { name: "report.html" })).toHaveAttribute("aria-selected", "false");
-    expect(screen.getByRole("tab", { name: /main/, selected: true })).toBeInTheDocument();
+    expect(shownAgents()).toEqual(["main"]);
     act(() => openContent(report, { pin: true }));
     expect(screen.getByRole("tab", { name: "report.html" })).toHaveAttribute("aria-selected", "true");
     vi.restoreAllMocks();

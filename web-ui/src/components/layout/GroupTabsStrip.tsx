@@ -1,6 +1,7 @@
 /**
  * The tab strip of one split of a base (desktop). `TabsStrip` is still the phone's strip. Tabs are draggable through the
- * app's one `AppDndProvider`; × hides an agent or terminal (it keeps running) and closes anything else.
+ * app's one `AppDndProvider`; × hides an agent or terminal (it keeps running) and closes anything else. Where agents
+ * have views it takes an agent out of the one it shares (`dismissKind`).
  */
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -33,13 +34,15 @@ import { useDemoEnv, useEventTargets, usePortalRoot, useViewportWidth } from "@/
 import { useMenuFocus } from "@/hooks/useMenuFocus";
 import { useServerStore } from "@/hooks/useServerStore";
 import { useWorkspaceStore } from "@/hooks/useStore";
+import { PlacedName } from "@/components/shared/PlacedName";
+import { listPlaceNow } from "@/hooks/usePlaceLabel";
 import { DeviceTabIcon } from "@/components/devices/DeviceIcon";
 import { isBrowserTab, isDeviceTab, isSessionTab, isVibeDraftTab, type BaseRef, type TabDescriptor } from "@/lib/baseLayout";
 import { browserTitle, currentUrl } from "@/lib/browserNav";
 import { deviceTabName, useDevices, useDevicesStore } from "@/store/devicesStore";
 import { draftLabel, sessionLabel } from "@/lib/sessionLabel";
+import { placeText, type PlaceLabel } from "@/lib/placeLabel";
 import { useSessionStatus } from "@/lib/statusBadge";
-import { isNeedsApproval } from "@/lib/worktreeStatus";
 
 export interface MenuItem {
   label: string;
@@ -143,6 +146,8 @@ export function tabName(
     const s = sessions.find((x) => x.id === tab.sessionId);
     if (!s) return tab.kind === "terminal" ? "Terminal" : "Agent";
     if (s.state === "drafting") return s.name?.trim() || draftLabel(s.draftPrompt);
+    const lives = place && tab.kind === "agent" ? listPlaceNow(s) : null;
+    if (lives) return `${placeText(lives)} / ${sessionLabel(s)}`;
     const where = tab.kind === "terminal" ? place?.(s) : null;
     return where ? `${sessionLabel(s)} · ${where}` : sessionLabel(s);
   }
@@ -202,13 +207,28 @@ export interface StripTab {
   index: number;
 }
 
+/** What a tab's close button does. */
+export type DismissKind = "close" | "discard" | "hide" | "take-out";
+
+const DISMISS_NAME: Record<DismissKind, string> = {
+  close: "Close",
+  discard: "Discard",
+  hide: "Hide",
+  "take-out": "Take out",
+};
+export const DISMISS_TITLE: Record<DismissKind, string> = {
+  close: "Close",
+  discard: "Discard",
+  hide: "Hide (keeps running)",
+  "take-out": "Take out of this view (keeps running)",
+};
+
 interface GroupTabsStripProps {
   api: ApiInstance;
   base: BaseRef;
   baseId: string;
   groupId: string;
   tabs: StripTab[];
-  hidden: TabDescriptor[];
   activeId: string | null;
   focused: boolean;
   /** This strip is the window's top-right one, so it reserves the actions chip's width. */
@@ -219,7 +239,8 @@ interface GroupTabsStripProps {
   place?: (s: Session) => string | null;
   onActivate: (tabId: string) => void;
   onDismiss: (tab: TabDescriptor) => void;
-  onUnhide: (tabId: string) => void;
+  /** null = this tab cannot be closed: no button. */
+  dismissKind: (tab: TabDescriptor) => DismissKind | null;
   onNewTab: () => void;
   onPin: (tabId: string) => void;
   onToggleFullscreen: () => void;
@@ -232,8 +253,12 @@ interface TabProps {
   baseId: string;
   entry: StripTab;
   session: Session | undefined;
+  /** The whole name, with its place. */
   label: string;
+  /** Drawn before the agent's own name. */
+  lives: PlaceLabel | null;
   active: boolean;
+  dismiss: DismissKind | null;
   renaming: ReactNode;
   onActivate: () => void;
   onDismiss: () => void;
@@ -241,7 +266,7 @@ interface TabProps {
   onContextMenu: (e: ReactMouseEvent) => void;
 }
 
-function Tab({ base, baseId, entry, session, label, active, renaming, ...on }: TabProps) {
+function Tab({ base, baseId, entry, session, label, lives, active, dismiss, renaming, ...on }: TabProps) {
   const { tab, groupId, index } = entry;
   const dropId = `tabdrop:${baseId}:${tab.id}`;
   const drag = useDraggable({
@@ -254,9 +279,7 @@ function Tab({ base, baseId, entry, session, label, active, renaming, ...on }: T
   });
   const drop = useDroppable({ id: dropId, data: dndData({ drop: { kind: "strip", base, groupId, index } }) });
   const zone = useDropZone(dropId);
-  const sessionTab = isSessionTab(tab);
   const draft = session?.state === "drafting";
-  const dismiss = draft ? "Discard" : sessionTab ? "Hide" : "Close";
   return (
     <button
       ref={(el) => {
@@ -284,12 +307,12 @@ function Tab({ base, baseId, entry, session, label, active, renaming, ...on }: T
       onDoubleClick={on.onDoubleClick}
       onContextMenu={on.onContextMenu}
       onMouseDown={(e) => {
-        if (e.button === 1 && tab.kind !== "dashboard" && !renaming) {
+        if (e.button === 1 && dismiss && !renaming) {
           e.preventDefault();
         }
       }}
       onAuxClick={(e) => {
-        if (e.button === 1 && tab.kind !== "dashboard" && !renaming) {
+        if (e.button === 1 && dismiss && !renaming) {
           e.preventDefault();
           e.stopPropagation();
           on.onDismiss();
@@ -298,24 +321,28 @@ function Tab({ base, baseId, entry, session, label, active, renaming, ...on }: T
     >
       <span className="tab__content">
         <TabIcon tab={tab} session={session} active={active} />
-        {renaming ?? <span className="tab__label">{label}</span>}
+        {renaming ?? (
+          <span className="tab__label">
+            {lives && session ? <PlacedName place={lives}>{sessionLabel(session)}</PlacedName> : label}
+          </span>
+        )}
         {draft ? <span className="draft-chip">Draft</span> : null}
         {session?.archivedAt ? <span className="tab__archived-badge">Archived</span> : null}
       </span>
-      {tab.kind !== "dashboard" ? (
+      {dismiss ? (
         <span
           role="button"
           tabIndex={-1}
           className="tab__close"
-          aria-label={`${dismiss} ${label}`}
-          title={dismiss === "Hide" ? "Hide (keeps running)" : dismiss}
+          aria-label={`${DISMISS_NAME[dismiss]} ${label}`}
+          title={DISMISS_TITLE[dismiss]}
           onPointerDown={(e) => e.stopPropagation()}
           onClick={(e) => {
             e.stopPropagation();
             on.onDismiss();
           }}
         >
-          {dismiss === "Hide" ? <EyeOff size={11} aria-hidden /> : <X size={11} aria-hidden />}
+          {dismiss === "hide" ? <EyeOff size={11} aria-hidden /> : <X size={11} aria-hidden />}
         </span>
       ) : null}
     </button>
@@ -323,11 +350,10 @@ function Tab({ base, baseId, entry, session, label, active, renaming, ...on }: T
 }
 
 export function GroupTabsStrip(props: GroupTabsStripProps) {
-  const { api, base, baseId, groupId, tabs, hidden, activeId, focused, place } = props;
+  const { api, base, baseId, groupId, tabs, activeId, focused, place } = props;
   // Only the titles of this strip's own draft tabs: typing elsewhere must not re-render it.
-  useDraftTextSelector(api, () => JSON.stringify([...tabs.map((e) => e.tab), ...hidden].filter(isVibeDraftTab).map((t) => tabName(t, [], undefined, api))));
+  useDraftTextSelector(api, () => JSON.stringify(tabs.map((e) => e.tab).filter(isVibeDraftTab).map((t) => tabName(t, [], undefined, api))));
   const sessions = useServerStore((s) => s.sessions);
-  const sessionStates = useWorkspaceStore((s) => s.sessionStates);
   // Re-render when a page tab of this strip moves to another address (its title).
   useWorkspaceStore((s) => tabs.map((e) => currentUrl(s.browserByContext[e.tab.id]) ?? "").join("\n"));
   // An artifact tab is titled by its file, which its checkout's list holds.
@@ -338,7 +364,7 @@ export function GroupTabsStrip(props: GroupTabsStripProps) {
     }
   }, [api, tabs]);
   // Device tabs are named by the device: load the list only when the strip has one, and redraw when it changes.
-  useDevices(api, tabs.some((e) => isDeviceTab(e.tab)) || hidden.some(isDeviceTab));
+  useDevices(api, tabs.some((e) => isDeviceTab(e.tab)));
   const scrollRef = useRef<HTMLDivElement>(null);
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [rename, setRename] = useState<{ id: string; value: string } | null>(null);
@@ -369,10 +395,6 @@ export function GroupTabsStrip(props: GroupTabsStripProps) {
 
   const sessionOf = (tab: TabDescriptor) =>
     isSessionTab(tab) ? sessions.find((s) => s.id === tab.sessionId) : undefined;
-  const needsYou = hidden.some((t) => {
-    const s = sessionOf(t);
-    return !!s && isNeedsApproval(sessionStates[s.id] ?? s.state, s.pendingApprovals, s.stateReason);
-  });
   const startRename = (session: Session) => setRename({ id: session.id, value: sessionLabel(session) });
 
   const openMenu = (entry: StripTab, x: number, y: number) => {
@@ -414,7 +436,9 @@ export function GroupTabsStrip(props: GroupTabsStripProps) {
                 entry={entry}
                 session={session}
                 label={label}
+                lives={place && session ? listPlaceNow(session) : null}
                 active={entry.tab.id === activeId}
+                dismiss={props.dismissKind(entry.tab)}
                 renaming={
                   session && rename?.id === session.id ? (
                     <input
@@ -452,33 +476,6 @@ export function GroupTabsStrip(props: GroupTabsStripProps) {
             );
           })}
         </div>
-        {hidden.length > 0 ? (
-          <button
-            type="button"
-            className="base-strip__more"
-            aria-label={`Hidden tabs: ${hidden.length}`}
-            title={`Hidden tabs, still running${needsYou ? ". One needs you" : ""}`}
-            aria-haspopup="menu"
-            onClick={(e) => {
-              const r = e.currentTarget.getBoundingClientRect();
-              setMenu({
-                x: r.left,
-                y: r.bottom,
-                label: "Hidden, still running",
-                items: [
-                  { label: "Hidden, still running", caption: true },
-                  ...hidden.map((t) => ({
-                    label: tabName(t, sessions, place, api),
-                    onSelect: () => props.onUnhide(t.id),
-                  })),
-                ],
-              });
-            }}
-          >
-            +{hidden.length}
-            {needsYou ? <span className="base-strip__needs" role="img" aria-label="needs you" /> : null}
-          </button>
-        ) : null}
         <button type="button" className="tab tab--new" aria-label="New tab" title="New tab" onClick={props.onNewTab}>
           <Plus size={14} aria-hidden />
         </button>

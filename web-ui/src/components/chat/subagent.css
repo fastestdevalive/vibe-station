@@ -26,6 +26,13 @@
   -webkit-user-select: none;
   user-select: none;
 }
+.chat-subagent-row__item[data-away] {
+  max-width: 260px;
+}
+/* The parent's link says its place too. */
+.chat-subagent-row__item--parent[data-away] {
+  max-width: 360px;
+}
 .chat-subagent-row__item:hover,
 .chat-subagent-row__item:focus-visible {
   background: var(--bg-hover);
@@ -182,6 +189,41 @@
   color: var(--fg-muted);
   opacity: 0.7;
 }
+/* Between an agent's parent and the agent. */
+.agent-bar__sub {
+  flex: none;
+  color: var(--fg-muted);
+}
+/* Where the agent lives. It is cut before any name. */
+.agent-bar__place {
+  display: inline-flex;
+  flex: 0 999 auto;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 20px;
+  overflow: hidden;
+  color: var(--fg-muted);
+}
+.agent-bar__place[data-icon-only] .place__text {
+  display: none;
+}
+/* Beside a parent link or subagent chips a narrow bar has no room for this agent's place: keep its icon. */
+@container agent-bar (max-width: 680px) {
+  .agent-bar__crumb ~ .agent-bar__place .place__text,
+  .agent-bar__place:has(~ .agent-bar__kids) .place__text {
+    display: none;
+  }
+}
+@container agent-bar (max-width: 420px) {
+  .agent-bar__crumb .place__text {
+    display: none;
+  }
+}
+@container agent-bar (max-width: 300px) {
+  .agent-bar__place .place__text {
+    display: none;
+  }
+}
 .agent-bar__kids {
   display: inline-flex;
   align-items: center;
@@ -252,6 +294,19 @@
   }
   .agent-bar__more--narrow {
     display: inline-flex;
+  }
+}
+
+/* A narrow split's bar: only the subagent count, and "New subagent" stays in its list. */
+@container agent-bar (max-width: 360px) {
+  .agent-bar[data-pane-bar] > * {
+    margin-inline: -2px;
+  }
+  .agent-bar[data-pane-bar] .agent-bar__kids {
+    flex: none;
+  }
+  .agent-bar[data-pane-bar] :is(.agent-bar__word, .agent-bar__new) {
+    display: none;
   }
 }
 

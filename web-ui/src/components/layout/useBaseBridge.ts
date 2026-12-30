@@ -7,7 +7,18 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import type { ApiInstance } from "@/api";
 import type { Session } from "@/api/types";
-import { baseKey, hasDashboard, isSessionTab, keepsDraft, terminalGroupId, unhideTab, type BaseRef, type TabDescriptor } from "@/lib/baseLayout";
+import {
+  baseKey,
+  groupOfTab,
+  isSessionTab,
+  keepsDraft,
+  terminalGroupId,
+  unhideTab,
+  visibleTabs,
+  type BaseRef,
+  type TabDescriptor,
+} from "@/lib/baseLayout";
+import { hasViews, type ComposedLayout } from "@/lib/baseViews";
 import { baseOfSession, pathForBase } from "@/lib/baseRoutes";
 import { compareTabOrder, resolveSupersededChain } from "@/lib/sessionVisibility";
 import { sessionDir } from "@/lib/sessionDir";
@@ -25,6 +36,7 @@ import {
   useBaseLayoutStore,
   useBaseView,
   useBaseWindow,
+  type BaseWindow,
 } from "@/store/baseLayoutStore";
 import { folderListKey, useFoldersStore } from "@/store/foldersStore";
 import { useSpacesStore } from "@/store/spacesStore";
@@ -34,6 +46,8 @@ import { useVibesStore } from "@/store/vibesStore";
 interface Pending {
   key: string;
   id: string | null;
+  /** Picked by the user: showing another agent's view gets its own history entry. */
+  push?: boolean;
 }
 
 export interface BaseBridge {
@@ -43,6 +57,14 @@ export interface BaseBridge {
 
 const sessionById = (id: string | null | undefined): Session | undefined =>
   id ? useServerStore.getState().sessions.find((s) => s.id === id) : undefined;
+
+/** The agent on screen in the agent area, the one focused last first. null when the area has none (the Dashboard). */
+function agentOnScreen(view: ComposedLayout, win: BaseWindow): string | null {
+  const area = view.area ?? [];
+  const recent = [...win.mru.filter((g) => area.includes(g)), ...area];
+  const active = recent.map((g) => activeTabOf(view, win, g)).find((t) => t?.kind === "agent");
+  return (active ?? area.flatMap((g) => visibleTabs(view, g)).find((t) => t.kind === "agent"))?.id ?? null;
+}
 
 export function useBaseBridge(
   api: ApiInstance,
@@ -67,6 +89,10 @@ export function useBaseBridge(
   const selfWrite = useRef(false);
   /** Base key the starting agent was decided for: once per opening, or a later session event would move the focus. */
   const opened = useRef<string | null>(null);
+  /** Base key the URL was last mirrored for: before that, nothing is a step to go back to. */
+  const mirrored = useRef<string | null>(null);
+  /** Tab the user picked in a view that was off screen: its URL is a new history entry. */
+  const pushFor = useRef<string | null>(null);
   /** Base key of a redirect still on its way: this base must not write its own URL over it. */
   const redirect = useRef<string | null>(null);
 
@@ -96,7 +122,8 @@ export function useBaseBridge(
     else if (prev && prev.key === key && !live.current.newChat) want({ key, id: null });
   }, [enabled, key, urlSessionId, want]);
 
-  // A window with no memory of this worktree (new browser tab, app restart) starts on the agent last opened in it.
+  // A window with no memory of this place (new browser tab, app restart) starts on the agent last opened in it, unless
+  // it has a Dashboard to start on.
   useEffect(() => {
     if (!enabled || !key) {
       opened.current = null;
@@ -104,7 +131,7 @@ export function useBaseBridge(
     }
     if (!base || !view || opened.current === key) return;
     opened.current = key;
-    if (base.kind !== "worktree" || (pending.current?.key === key && pending.current.id)) return;
+    if (!hasViews(base) || view.tabs.dashboard || (pending.current?.key === key && pending.current.id)) return;
     if (Object.keys(getBaseWindow(base).active).length > 0) return;
     // The saved layout can start on a file or terminal: leave that.
     if (focused && focused.kind !== "agent") return;
@@ -120,8 +147,14 @@ export function useBaseBridge(
     const store = useBaseLayoutStore.getState();
     if (p.id === null) {
       pending.current = null;
-      if (hasDashboard(base)) {
+      if (view.tabs.dashboard) {
         store.activateTab(base, "dashboard");
+        return;
+      }
+      // A folder stays on the agent it shows.
+      const shown = base.dir ? agentOnScreen(view, getBaseWindow(base)) : null;
+      if (shown) {
+        store.activateTab(base, shown);
         return;
       }
       const candidates = sessions
@@ -143,6 +176,8 @@ export function useBaseBridge(
       const tab = view.tabs[tabId]!;
       if ("hidden" in tab && tab.hidden) store.applyOp(base, unhideTab(tabId));
       setPeek(head === p.id ? null : { key, head, id: p.id });
+      const newView = !!view.area && groupOfTab(view, tabId) === null;
+      pushFor.current = p.push && newView && mirrored.current === key ? tabId : null;
       store.activateTab(base, tabId);
       return;
     }
@@ -215,7 +250,12 @@ export function useBaseBridge(
       let agentId = now.activeSessionId;
       if (!focused || focused.kind === "dashboard") agentId = null;
       else if (focused.kind === "agent" && focusedSession) agentId = focusedSession.id;
-      else if (agentId && !view.tabs[`agent:${resolveSupersededChain(agentId, server.sessions)}`]) agentId = null;
+      else if (agentId) {
+        const tabId = `agent:${resolveSupersededChain(agentId, server.sessions)}`;
+        // A file or page has the focus: the agent is the one beside it.
+        if (view.area && groupOfTab(view, tabId) === null) agentId = agentOnScreen(view, win)?.slice("agent:".length) ?? null;
+        else if (!view.tabs[tabId]) agentId = null;
+      }
       if (agentId !== now.activeSessionId) now.setActiveSession(agentId);
 
       const terminalId =
@@ -228,9 +268,14 @@ export function useBaseBridge(
       }
 
       const path = pathForBase(base, agentId ?? undefined);
+      // A link that picked the agent has moved the address already.
+      const picked = focused !== null && pushFor.current === focused.id;
+      const push = picked && window.location.pathname + window.location.search !== path;
+      if (picked) pushFor.current = null;
+      mirrored.current = key;
       if (path !== live.current.path) {
         route.current = { key, id: agentId };
-        navigate(path, { replace: true });
+        navigate(path, { replace: !push });
       }
     } finally {
       selfWrite.current = false;
@@ -246,13 +291,13 @@ export function useBaseBridge(
       const { base: cur, key: curKey } = live.current;
       const s = sessionById(id);
       if (!s) {
-        if (cur) want({ key: curKey, id });
+        if (cur) want({ key: curKey, id, push: true });
         return;
       }
       const head = resolveSupersededChain(id, useServerStore.getState().sessions);
       const shown = cur ? getBaseView(cur) : null;
       if (cur && shown && (shown.tabs[`agent:${head}`] || shown.tabs[`terminal:${head}`])) {
-        want({ key: curKey, id });
+        want({ key: curKey, id, push: true });
         return;
       }
       const home = baseOfSession(s);
@@ -338,7 +383,8 @@ export function useBaseBridge(
       // The focused tab went away: show its neighbour, not the Dashboard.
       const before = lastOrder.current;
       const at = before.findIndex((t) => t.sessionId === ev.sessionId && t.focused);
-      if (at < 0) return;
+      // Where agents have views, the layout store picks what follows an agent (`selectedTabOf`).
+      if (at < 0 || (hasViews(base) && before[at]!.agent)) return;
       const next = before[at - 1]?.sessionId ?? before[at + 1]?.sessionId;
       if (next) want({ key: baseKey(base), id: next });
     });
@@ -349,13 +395,14 @@ export function useBaseBridge(
   }, [api, enabled, base, want]);
 
   /** Session tabs of the focused group as last drawn. */
-  const lastOrder = useRef<{ sessionId: string | null; focused: boolean }[]>([]);
+  const lastOrder = useRef<{ sessionId: string | null; agent: boolean; focused: boolean }[]>([]);
   useEffect(() => {
     if (!base || !view || !focused) return;
     const group = focusedGroupId(view, getBaseWindow(base));
     const tabs: (TabDescriptor | undefined)[] = (view.groups[group]?.tabs ?? []).map((id) => view.tabs[id]);
     lastOrder.current = tabs.map((t) => ({
       sessionId: isSessionTab(t) ? t.sessionId : null,
+      agent: t?.kind === "agent",
       focused: t?.id === focused.id,
     }));
   }, [base, view, focused]);

@@ -203,7 +203,7 @@
    --bg-primary (the generic `.pane` / `.vcs-empty` rules), so code, diffs and the
    terminal are untouched. Every menu these hosts can open is portaled
    (ArtifactPopover — row context menus and the agent picker — WorkspaceActions'
-   "..." menu, the tab strip's reset menu), so the overlay's backdrop-filter traps
+   phone "..." menu, the tab strip's reset menu), so the overlay's backdrop-filter traps
    no fixed descendant. */
 :root[data-wallpaper="on"] .tool-panel,
 :root[data-wallpaper="on"] .pane.pane-stack:has(> .empty-state) {

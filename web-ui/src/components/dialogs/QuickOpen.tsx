@@ -13,6 +13,7 @@ import { openContent } from "@/lib/openContent";
 import { worktreeLabel } from "@/lib/sessionLabel";
 import { spaceSessionIds } from "@/lib/spaceMembership";
 import { useSpacesStore } from "@/store/spacesStore";
+import { PlacedName } from "@/components/shared/PlacedName";
 import { agentItems, baseItems, commandItems, take, type QuickItem } from "./quickOpenItems";
 import { useSpaceFileSearch, type Checkout } from "./useSpaceFileSearch";
 
@@ -483,7 +484,9 @@ export function QuickOpen({ api, worktreeId, open, onClose, scope = "worktree", 
                     <span className="quick-open-file-icon" aria-hidden>
                       {item.icon}
                     </span>
-                    <span className="quick-open-file-name">{highlight(item.name, needle)}</span>
+                    <span className="quick-open-file-name">
+                      <PlacedName place={item.lives}>{highlight(item.name, needle)}</PlacedName>
+                    </span>
                     {item.sub || item.dir ? (
                       <span className="quick-open-file-dir">{highlight(item.sub ?? item.dir!, needle)}</span>
                     ) : null}

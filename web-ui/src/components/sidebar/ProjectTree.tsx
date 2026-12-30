@@ -13,16 +13,18 @@ import { WorktreeIcon } from "@/components/shared/WorktreeIcon";
 import { sessionLabel, worktreeLabel } from "@/lib/sessionLabel";
 import { sessionActivityAt } from "@/lib/sessionActivity";
 import { sessionDir } from "@/lib/sessionDir";
-import { isSupersededSession } from "@/lib/sessionVisibility";
+import { isSupersededSession, mainAgentOf } from "@/lib/sessionVisibility";
 import { orderBaseRows, visibleFolders } from "@/lib/sidebarTree";
 import { worktreePrStatus } from "@/lib/statusColor";
 import { workingDriversDetail, worktreeRolledUpStatusDetail } from "@/lib/worktreeStatus";
 import { usePermissionsStore } from "@/store/permissionsStore";
+import { parseBasePath } from "@/lib/baseRoutes";
 import { folderListKey } from "@/store/foldersStore";
 import { AgentList, DraftRow, RenameInput } from "./AgentRow";
 import { Collapse, useGlyphFade } from "./Collapse";
 import { folderKey, isModifiedClick, pointRect, suppressDoubleClickNavigation, useSidebar } from "./context";
 import { sidebarSortingStrategy, useRowDnd } from "./dnd";
+import { isOnPath } from "./useSidebarData";
 
 type Bulk = ReturnType<typeof useBulkWorktrees.getState>;
 
@@ -67,6 +69,11 @@ function bySortOrder(a: Session, b: Session): number {
   return (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || (a.id < b.id ? -1 : 1);
 }
 
+/** The composer on screen belongs to one of these agents' drafts. */
+function showsDraft(agents: Session[], ui: ReturnType<typeof useSidebar>): boolean {
+  return agents.some((s) => s.state === "drafting" && isOnPath(ui.pathname, ui.sessionHref(s)));
+}
+
 /** Agents of a base split between its listed folders and its root (unlisted dirs count as root). */
 function splitByFolder(agents: Session[], all: Folder[] | undefined) {
   const folders = visibleFolders(all);
@@ -94,13 +101,16 @@ function FolderRow({ folder, agents, list, matched }: { folder: Folder; agents: 
     { kind: "folder", baseKind: folder.baseKind, baseId: folder.baseId, dir: folder.dir, list },
     { disabled: ui.dragDisabled, label },
   );
-  const glyph = useGlyphFade<HTMLSpanElement>(ui.query.length > 0 || ui.openFolders.has(key));
-  const shown = ui.query && !matched && !ui.match(`/${folder.dir}`) ? agents.filter((s) => ui.match(s.name)) : agents;
-  if (ui.query && !matched && shown.length === 0 && !ui.match(`/${folder.dir}`)) return null;
-  const open = ui.query.length > 0 || ui.openFolders.has(key);
   const here =
     ui.routeDir === folder.dir &&
     ui.pathname.startsWith(`/${folder.baseKind === "worktree" ? "worktree" : "project"}/${folder.baseId}`);
+  // Like a worktree: no manual expand, and one agent is what the row itself opens.
+  const searching = ui.query.length > 0;
+  const expandable = agents.length > 1;
+  const open = searching || (expandable && (here || showsDraft(agents, ui)));
+  const glyph = useGlyphFade<HTMLSpanElement>(open);
+  const shown = ui.query && !matched && !ui.match(`/${folder.dir}`) ? agents.filter((s) => ui.match(s.name)) : agents;
+  if (ui.query && !matched && shown.length === 0 && !ui.match(`/${folder.dir}`)) return null;
   const rollup = worktreeRolledUpStatusDetail(agents, ui.sessionStates);
   const times = agents.map(sessionActivityAt).filter((t): t is string => !!t).sort();
   return (
@@ -119,10 +129,10 @@ function FolderRow({ folder, agents, list, matched }: { folder: Folder; agents: 
         data-nav-row
         role="button"
         tabIndex={0}
-        aria-expanded={open}
+        aria-expanded={expandable || searching ? open : undefined}
         aria-label={`Folder ${label}`}
         title={`${label}${folder.submodule ? " · git submodule (its own repo)" : ""}${folder.missing ? " · missing from disk" : ""}`}
-        onClick={() => (here ? ui.toggleFolder(key) : ui.selectFolder(folder))}
+        onClick={() => (here ? ui.closeDrawer() : ui.selectFolder(folder))}
         onContextMenu={(e) => {
           e.preventDefault();
           ui.openMenu({ kind: "folder", folder, rect: pointRect(e.clientX, e.clientY) });
@@ -131,7 +141,7 @@ function FolderRow({ folder, agents, list, matched }: { folder: Folder; agents: 
           if (e.target !== e.currentTarget) return;
           if (e.key === "Enter" || e.key === " ") {
             e.preventDefault();
-            if (here) ui.toggleFolder(key);
+            if (here) ui.closeDrawer();
             else ui.selectFolder(folder);
           }
         }}
@@ -196,9 +206,19 @@ function WorktreeRow({ project, worktree: w, content, bulk }: { project: Project
   const matched = content.matched || ui.match(worktreeLabel(w)) || ui.match(w.branch);
   const list = !ui.query || matched ? agents : agents.filter((s) => ui.match(sessionLabel(s)) || ui.match(s.name));
   const { folders, byDir, root } = splitByFolder(list, ui.foldersByBase[folderListKey("worktree", w.id)]);
-  const open = ui.openWorktrees.has(w.id) || ui.query.length > 0;
   const here = ui.activeWorktreeId === w.id && ui.pathname.startsWith("/worktree/");
+  // No manual expand: the selected worktree lists its agents when it has more than the one the row itself opens.
+  const searching = ui.query.length > 0;
+  // Counts done agents too, so "Hide done" cannot fold the list from under a click in it.
+  const expandable = agents.length > 1 || folders.length > 0;
+  // The address decides: the stored "active worktree" lags it while the next place's layout loads.
+  const route = parseBasePath(ui.pathname);
+  const selected = route?.kind === "worktree" ? route.id === w.id : ui.isWorktreeActive(w.id);
+  const open = searching ? agents.length > 0 || folders.length > 0 : expandable && (selected || showsDraft(agents, ui));
   const editing = ui.rename?.kind === "worktree" && ui.rename.id === w.id && ui.rename.site === "tree";
+  /** What the row opens on desktop. */
+  const main = ui.isMobile ? undefined : mainAgentOf(sessions);
+  const select = () => ui.selectWorktree(project.id, w);
 
   return (
     <div ref={dnd.ref} className="wt-row-wrap sb-row" {...dnd.props}>
@@ -212,7 +232,7 @@ function WorktreeRow({ project, worktree: w, content, bulk }: { project: Project
         tabIndex={0}
         data-nav-row
         data-ren={`worktree:${w.id}`}
-        aria-expanded={open}
+        aria-expanded={expandable || searching ? open : undefined}
         title={`${label} · ${w.branch}`}
         onContextMenu={(e) => {
           e.preventDefault();
@@ -224,7 +244,7 @@ function WorktreeRow({ project, worktree: w, content, bulk }: { project: Project
             e.preventDefault();
             // Select mode: the row's keyboard route is the checkbox — no navigation.
             if (selecting) bulk.toggle(w.id);
-            else ui.selectWorktree(project.id, w);
+            else select();
           }
         }}
         onClickCapture={suppressDoubleClickNavigation}
@@ -236,7 +256,7 @@ function WorktreeRow({ project, worktree: w, content, bulk }: { project: Project
         }}
       >
         <Link
-          to={`/worktree/${w.id}`}
+          to={main ? ui.sessionHref(main) : `/worktree/${w.id}`}
           className="wt-row__stretch-link"
           draggable={false}
           aria-label={`Open worktree ${label}`}
@@ -249,9 +269,9 @@ function WorktreeRow({ project, worktree: w, content, bulk }: { project: Project
             }
             if (isModifiedClick(e)) return;
             if (ui.isWorktreeActive(w.id) && !ui.routeDir) e.preventDefault();
-            ui.selectWorktree(project.id, w);
+            select();
             // Selecting already navigated: the Link must not add a second history entry.
-            if (location.pathname + location.search === `/worktree/${w.id}`) e.preventDefault();
+            if (main || location.pathname + location.search === `/worktree/${w.id}`) e.preventDefault();
           }}
         />
         <div className="wt-row__expand">
@@ -303,28 +323,11 @@ function WorktreeRow({ project, worktree: w, content, bulk }: { project: Project
           </div>
         )}
       </div>
-      <Collapse open={open && (agents.length > 0 || folders.length > 0)} instant={ui.query.length > 0}>
+      <Collapse open={open} instant={searching}>
         <div className="worktree-sessions-wrapper">
-          {agents.length > 0 ? (
-            <div
-              className="tree-row tree-row--group-header tree-row--worktree-agents-header"
-              role="button"
-              tabIndex={0}
-              onClick={() => ui.toggleWorktree(w.id)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" || e.key === " ") {
-                  e.preventDefault();
-                  ui.toggleWorktree(w.id);
-                }
-              }}
-            >
-              <span className="tree-row__group-title">
-                {agents.length} {agents.length === 1 ? "agent" : "agents"}
-              </span>
-            </div>
-          ) : null}
           <div className="worktree-sessions-group">
-            <AgentList sessions={[...root].sort(agentOrder)} variant="worktree" />
+            {/* One agent is what the worktree row opens: with folders around it, only they are listed. */}
+            <AgentList sessions={searching || agents.length > 1 ? [...root].sort(agentOrder) : []} variant="worktree" />
             <SortableContext items={folders.map((f) => `folder:${folderKey(f)}`)} strategy={sidebarSortingStrategy}>
               {folders.map((f) => (
                 <FolderRow key={f.dir} folder={f} agents={byDir.get(f.dir) ?? []} list={`sb:folders:${w.id}`} matched={matched} />

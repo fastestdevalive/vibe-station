@@ -21,6 +21,7 @@ import { useGlobalDraftStore } from "@/store/globalDraftStore";
 import { useSpacesStore } from "@/store/spacesStore";
 import { useVibesStore } from "@/store/vibesStore";
 import { dismissToast, getToast } from "@/lib/toast";
+import { ensureDraftTextSync, readDraftText, setDraftText, subagentDraftScope } from "@/components/draftsync";
 import { AppDndProvider } from "@/components/dnd/AppDndProvider";
 import { findDropHandler, type DragSource } from "@/components/dnd/types";
 
@@ -529,9 +530,8 @@ describe("LeftSidebar", () => {
     });
 
     it("an agent row nested under a worktree shows the time", async () => {
-      localStorage.setItem("sidebar:openWorktrees", JSON.stringify(["wt-1"]));
       render(
-        <MemoryRouter>
+        <MemoryRouter initialEntries={["/worktree/wt-1"]}>
           <Harness api={api}>
             <LeftSidebar api={api} />
           </Harness>
@@ -568,7 +568,6 @@ describe("LeftSidebar", () => {
         expect(row.querySelector("time.wt-row__time")?.textContent).toBe("2m");
         expect(row.querySelector("[data-sess-menu-trigger]")).not.toBeNull();
       });
-      localStorage.removeItem("sidebar:openWorktrees");
     });
   });
 
@@ -3029,7 +3028,7 @@ describe("LeftSidebar - global Workspaces section", () => {
       }
     });
 
-    it("5.T5 — regression: worktree row navigation is unaffected", async () => {
+    it("5.T5 — a worktree row opens the worktree's main agent", async () => {
       const user = userEvent.setup();
       render(
         <MemoryRouter initialEntries={["/"]}>
@@ -3040,9 +3039,9 @@ describe("LeftSidebar - global Workspaces section", () => {
         </MemoryRouter>,
       );
       const link = await screen.findByRole("link", { name: /Open worktree wt-2/i });
-      expect(link).toHaveAttribute("href", "/worktree/wt-2");
+      expect(link).toHaveAttribute("href", "/worktree/wt-2/sess-wt2-main");
       await user.click(link);
-      expect(screen.getByTestId("location-probe").textContent).toBe("/worktree/wt-2");
+      expect(screen.getByTestId("location-probe").textContent).toBe("/worktree/wt-2/sess-wt2-main");
     });
   });
 
@@ -3205,48 +3204,143 @@ describe("LeftSidebar - global Workspaces section", () => {
       expect(screen.getByRole("link", { name: /Open direct session Agent One/i })).toBeInTheDocument();
     });
 
-    it("Requirement 2 — agents in worktree only expand when selected worktree is tapped again", async () => {
+    it("a worktree lists its agents only while selected and only with more than one", async () => {
       const user = userEvent.setup();
       const localApi = createMockApi();
       render(
-        <MemoryRouter initialEntries={["/worktree/wt-1"]}>
+        <MemoryRouter initialEntries={["/"]}>
           <Harness api={localApi}>
             <LeftSidebar api={localApi} />
           </Harness>
         </MemoryRouter>,
       );
       await screen.findByText("Proj A");
+      const agentRow = () => screen.queryByRole("link", { name: /Open session agent-2/i });
+      expect(agentRow()).toBeNull();
 
-      // 1. Initial selection: wt-1 is selected, but agents are collapsed by default
-      expect(screen.queryByText("2 agents")).toBeNull();
-      expect(screen.queryByRole("link", { name: /Open session main/i })).toBeNull();
+      const wt1 = screen.getByRole("link", { name: /^Open worktree wt-1$/i });
+      await user.click(wt1);
+      await waitFor(() => expect(agentRow()).toBeInTheDocument());
+      // Selecting it again does not fold it: there is no manual toggle.
+      await user.click(wt1);
+      expect(agentRow()).toBeInTheDocument();
 
-      // 2. Tapping the already-selected worktree wt-1 expands it
-      const wt1Link = screen.getByRole("link", { name: /^Open worktree wt-1$/i });
-      await user.click(wt1Link);
+      // wt-2 has one agent: selecting it shows no list, and wt-1 folds.
+      await user.click(screen.getByRole("link", { name: /^Open worktree wt-2$/i }));
+      await waitFor(() => expect(screen.queryByRole("link", { name: /Open session/i })).toBeNull());
+    });
 
-      // Now expanded: shows "2 agents" and child sessions with mode icons
-      const agentsHeader = await screen.findByText("2 agents");
-      expect(agentsHeader).toBeInTheDocument();
-      const mainLink = screen.getByRole("link", { name: /Open session main/i });
-      expect(mainLink).toBeInTheDocument();
-      expect(screen.getByRole("link", { name: /Open session agent-2/i })).toBeInTheDocument();
-      expect(mainLink.closest(".tree-row")!.querySelector(".mode-icon")).toBeInTheDocument();
+    it("a \"New subagent\" draft has a row under its parent while it is open, and after that while it has text", async () => {
+      const user = userEvent.setup();
+      const base = {
+        modeId: null,
+        type: "agent" as const,
+        isMain: false,
+        state: "idle" as const,
+        lifecycleState: "idle" as const,
+        createdAt: new Date().toISOString(),
+      };
+      const localApi = createMockApi({
+        sessions: [
+          { ...base, id: "in-wt", name: "only-agent", worktreeId: "wt-1", projectId: "proj-a", tmuxName: "a", sortOrder: 1 },
+          { ...base, id: "in-dir", name: "dir-agent", worktreeId: "wt-1", projectId: "proj-a", tmuxName: "b", sortOrder: 2, dir: "docs" },
+          { ...base, id: "direct", name: "direct-agent", worktreeId: null, projectId: "proj-a", tmuxName: "c", sortOrder: 3 },
+        ],
+      });
+      ensureDraftTextSync(localApi);
+      let go!: ReturnType<typeof useNavigate>;
+      let at = "";
+      function Nav() {
+        go = useNavigate();
+        at = useLocation().pathname;
+        return null;
+      }
+      render(
+        <MemoryRouter initialEntries={["/draft/subagent/in-wt"]}>
+          <Nav />
+          <Harness api={localApi}>
+            <LeftSidebar api={localApi} />
+          </Harness>
+        </MemoryRouter>,
+      );
+      const rows = () => [...document.querySelectorAll(".draft-row__label")].map((e) => e.textContent);
+      // Its parent is the worktree's only root agent: the draft alone makes the worktree list its agents.
+      await waitFor(() => expect(rows()).toEqual(["New subagent…"]));
+      expect(document.querySelector(".draft-row")).toHaveAttribute("data-active", "true");
 
-      // 3. Re-tapping the selected worktree wt-1 collapses it
-      await user.click(wt1Link);
-      expect(screen.queryByText("2 agents")).toBeNull();
-      expect(screen.queryByRole("link", { name: /Open session main/i })).toBeNull();
+      for (const id of ["in-dir", "direct"]) {
+        act(() => go(`/draft/subagent/${id}`));
+        await waitFor(() => expect(document.querySelector(`.draft-row a[href="/draft/subagent/${id}"]`)).toBeInTheDocument());
+        expect(rows()).toHaveLength(1); // the untouched one before it is gone
+      }
 
-      // 4. Clicking another worktree (wt-2) selects wt-2, but does NOT expand wt-2's agents
-      const wt2Link = screen.getByRole("link", { name: /^Open worktree wt-2$/i });
-      await user.click(wt2Link);
-      // wt-2 agents should remain collapsed on initial click
-      expect(screen.queryByText("1 agent")).toBeNull();
+      act(() => setDraftText(localApi, subagentDraftScope("direct"), "Check the docs links"));
+      expect(rows()).toEqual(["Check the docs links"]);
+      act(() => go("/"));
+      expect(rows()).toEqual(["Check the docs links"]);
 
-      // 5. Tapping wt-2 again (now that it is selected) expands its agents
-      await user.click(wt2Link);
-      expect(await screen.findByText("1 agent")).toBeInTheDocument();
+      act(() => go("/draft/subagent/direct"));
+      await user.click(screen.getByTitle("Discard draft"));
+      await user.click(screen.getByRole("button", { name: "Discard" }));
+      await waitFor(() => expect(rows()).toEqual([]));
+      expect(at).toBe("/project/proj-a/direct");
+      expect(readDraftText(localApi, subagentDraftScope("direct"))).toBe("");
+    });
+
+    it("a worktree folds as soon as the address leaves it, even while the stored selection lags", async () => {
+      const localApi = createMockApi();
+      useWorkspaceStore.setState({ activeWorktreeId: "wt-1" });
+      render(
+        <MemoryRouter initialEntries={["/worktree/wt-2"]}>
+          <Harness api={localApi}>
+            <LeftSidebar api={localApi} />
+          </Harness>
+        </MemoryRouter>,
+      );
+      await screen.findByRole("link", { name: /^Open worktree wt-1$/i });
+      expect(screen.queryByRole("link", { name: /Open session agent-2/i })).toBeNull();
+    });
+
+    it("a folder lists its agents only while selected and only with more than one", async () => {
+      const agent = (name: string, dir: string, sortOrder: number) => ({
+        id: `sess-${name}`,
+        worktreeId: "wt-1",
+        projectId: "proj-a",
+        modeId: null,
+        type: "agent" as const,
+        name,
+        isMain: false,
+        state: "idle" as const,
+        lifecycleState: "idle" as const,
+        tmuxName: `sess-${name}`,
+        createdAt: new Date().toISOString(),
+        sortOrder,
+        dir,
+      });
+      const localApi = createMockApi({
+        sessions: [agent("lone-agent", "solo", 1), agent("pair-a", "pair", 2), agent("pair-b", "pair", 3)],
+      });
+      const at = (dir: string) =>
+        render(
+          <MemoryRouter initialEntries={[`/worktree/wt-1?dir=${dir}`]}>
+            <Harness api={localApi}>
+              <LeftSidebar api={localApi} />
+            </Harness>
+          </MemoryRouter>,
+        );
+      const link = (name: string) => screen.queryByRole("link", { name: `Open session ${name}` });
+
+      const solo = at("solo");
+      await screen.findByRole("button", { name: "Folder /solo" });
+      expect(screen.getByRole("button", { name: "Folder /solo" })).not.toHaveAttribute("aria-expanded");
+      expect(link("lone-agent")).toBeNull();
+      expect(link("pair-a")).toBeNull();
+      solo.unmount();
+
+      at("pair");
+      await waitFor(() => expect(link("pair-a")).toBeInTheDocument());
+      expect(link("pair-b")).toBeInTheDocument();
+      expect(link("lone-agent")).toBeNull();
     });
 
     it("a first tap leaves a project folded through its landing; opening an agent there afterwards unfolds it", async () => {
@@ -3573,6 +3667,20 @@ describe("LeftSidebar - global Workspaces section", () => {
             sortOrder: 2,
             supersededBy: "sess-live",
           },
+          {
+            id: "sess-second",
+            worktreeId: "wt-1",
+            projectId: "proj-a",
+            modeId: null,
+            type: "agent",
+            name: "second-agent",
+            isMain: false,
+            state: "idle",
+            lifecycleState: "idle",
+            tmuxName: "sess-second",
+            createdAt: new Date().toISOString(),
+            sortOrder: 3,
+          },
         ],
       });
 
@@ -3590,8 +3698,6 @@ describe("LeftSidebar - global Workspaces section", () => {
 
       expect(await screen.findByRole("link", { name: /Open session live-agent/i })).toBeInTheDocument();
       expect(screen.queryByRole("link", { name: /Open session old-agent/i })).toBeNull();
-      // Only 1 agent counted in group header
-      expect(screen.getByText("1 agent")).toBeInTheDocument();
     });
 
     it("does not render a direct project session with supersededBy set, but renders one with archivedAt set and supersededBy null with archived badge", async () => {
@@ -3738,6 +3844,20 @@ describe("LeftSidebar - global Workspaces section", () => {
             createdAt: new Date().toISOString(),
             sortOrder: 1,
             supersededBy: "missing-replacement-1",
+          },
+          {
+            id: "sess-second",
+            worktreeId: "wt-1",
+            projectId: "proj-a",
+            modeId: null,
+            type: "agent",
+            name: "second-agent",
+            isMain: false,
+            state: "idle",
+            lifecycleState: "idle",
+            tmuxName: "sess-second",
+            createdAt: new Date().toISOString(),
+            sortOrder: 3,
           },
           {
             id: "sess-direct-orphan",
@@ -4037,8 +4157,6 @@ describe("LeftSidebar session account badge", () => {
 
   beforeEach(() => {
     localStorage.clear();
-    // The worktree's agent rows only render when its tree is open.
-    localStorage.setItem("sidebar:openWorktrees", JSON.stringify(["wt-1"]));
     useWorkspaceStore.persist.clearStorage?.();
     useWorkspaceStore.setState({
       activeProjectId: "proj-a",
@@ -4055,7 +4173,7 @@ describe("LeftSidebar session account badge", () => {
 
   function renderSidebar() {
     return render(
-      <MemoryRouter>
+      <MemoryRouter initialEntries={["/worktree/wt-1"]}>
         <Harness api={api}>
           <LeftSidebar api={api} />
         </Harness>
@@ -4474,7 +4592,7 @@ describe("LeftSidebar — focusMode, Home brand, Vibes dropdown & session reveal
     await frames();
     expect(scroll).not.toHaveBeenCalled();
 
-    act(() => go("/"));
+    act(() => go("/worktree/wt-1"));
     await frames();
     scroll.mockClear();
     await user.click(row);
@@ -4486,7 +4604,7 @@ describe("LeftSidebar — focusMode, Home brand, Vibes dropdown & session reveal
     // Moved on in time, so the click above no longer counts.
     const realNow = performance.now.bind(performance);
     const clock = vi.spyOn(performance, "now").mockImplementation(() => realNow() + 5000);
-    act(() => go("/"));
+    act(() => go("/worktree/wt-1"));
     await frames();
     scroll.mockClear();
     const treeRow = document.querySelector<HTMLElement>('[data-nav-row][role="treeitem"]')!;

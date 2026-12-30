@@ -21,11 +21,13 @@ import { StatusBadge } from "@/components/layout/StatusBadge";
 import { VibeAvatar } from "@/components/vibes/VibeAvatar";
 import { SpaceIcon } from "@/components/spaces/SpaceIcon";
 import { sessionPlace } from "@/components/spaces/spaceData";
+import { MOBILE_QUERY } from "@/hooks/useIsMobile";
 import { useServerStore } from "@/hooks/useServerStore";
 import { openAppDialog } from "@/lib/appDialogs";
 import type { BaseRef } from "@/lib/baseLayout";
 import { commandState, runCommand, type CommandId } from "@/lib/commands";
 import { openBase, openSession } from "@/lib/baseRoutes";
+import { listPlace, placeText, type PlaceLabel } from "@/lib/placeLabel";
 import { sessionActivityAt } from "@/lib/sessionActivity";
 import { sessionLabel, worktreeLabel } from "@/lib/sessionLabel";
 import { isSupersededSession } from "@/lib/sessionVisibility";
@@ -44,6 +46,10 @@ export interface QuickItem {
   icon: ReactNode;
   name: string;
   sub?: string;
+  /** Drawn before the name. */
+  lives?: PlaceLabel | null;
+  /** More text a search matches. */
+  also?: string;
   /** Right-hand label: a kind ("Agent", "Worktree") or a shortcut. */
   kind?: string;
   run: () => void;
@@ -82,14 +88,21 @@ export function agentItems(live: Record<string, SessionState>, base: BaseRef | n
     const status = statusOf(s, live);
     return status === "waiting_for_human" || status === "needs_approval" ? 0 : status === "working" ? 1 : 2;
   };
-  return recentOrder(list, rank, (s) => Date.parse(sessionActivityAt(s) ?? s.createdAt) || 0, []).map((s) => ({
+  const item = (s: Session): QuickItem => {
+    const lives = window.matchMedia?.(MOBILE_QUERY).matches ? null : listPlace(s, sessions, { worktrees, projects });
+    const needs = rank(s) === 0 ? " · needs you" : "";
+    if (!lives) return { ...plain(s), sub: `${sessionPlace(s)}${needs}` };
+    const sub = `${projects.find((p) => p.id === s.projectId)?.name ?? "project"}${needs}`;
+    return { ...plain(s), sub, lives, also: `${sessionPlace(s)} ${placeText(lives)} / ${sessionLabel(s)}` };
+  };
+  const plain = (s: Session) => ({
     key: `agent:${s.id}`,
     icon: <AgentIcon session={s} />,
     name: sessionLabel(s),
-    sub: `${sessionPlace(s)}${rank(s) === 0 ? " · needs you" : ""}`,
     kind: s.vibeId ? "Vibe chat" : "Agent",
     run: () => openSession(s.id, space && members.has(s.id) ? { inSpace: space.id } : undefined),
-  }));
+  });
+  return recentOrder(list, rank, (s) => Date.parse(sessionActivityAt(s) ?? s.createdAt) || 0, []).map(item);
 }
 
 /** Projects, worktrees, folders, spaces and Vibes. */
@@ -169,10 +182,10 @@ function score(text: string, q: string): number {
   return t.startsWith(q) ? 3 : t.includes(` ${q}`) || t.includes(`/${q}`) ? 2 : t.includes(q) ? 1 : 0;
 }
 
-/** The best `n` matches of `q` (lower case) over name and sub. */
+/** The best `n` matches of `q` (lower case) over name, sub and `also`. */
 export function take(items: QuickItem[], q: string, n: number): QuickItem[] {
   return items
-    .map((item) => [score(`${item.name} ${item.sub ?? ""}`, q), item] as const)
+    .map((item) => [score(`${item.name} ${item.sub ?? ""} ${item.also ?? ""}`, q), item] as const)
     .filter(([s]) => s > 0)
     .sort((a, b) => b[0] - a[0])
     .slice(0, n)

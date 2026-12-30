@@ -1,7 +1,9 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
 import { FilesLeftRail } from "./FilesLeftRail";
+import { registerCommand } from "@/lib/commands";
+import { useToolsBaseStore } from "@/lib/toolsPaneView";
 import { useWorkspaceStore, DEFAULT_WORKTREE_LAYOUT, isFilesLeftPaneOpen } from "@/hooks/useStore";
 
 const WT = "wt-1";
@@ -39,6 +41,20 @@ describe("FilesLeftRail", () => {
       expect(buttons[7]).toHaveAccessibleName("Devices");
 
       expect(screen.getAllByRole("separator")).toHaveLength(2);
+    });
+
+    it("has a Terminal button only where desktop splits are on screen", async () => {
+      const run = vi.fn();
+      const off = registerCommand("toggleTerminal", { run });
+      useToolsBaseStore.setState({ base: { kind: "worktree", id: WT, dir: "" } });
+      const { unmount } = render(<FilesLeftRail worktreeId={WT} />);
+      await userEvent.click(screen.getByRole("button", { name: "Terminal" }));
+      expect(run).toHaveBeenCalledTimes(1);
+      unmount();
+      useToolsBaseStore.setState({ base: null });
+      render(<FilesLeftRail worktreeId={WT} />);
+      expect(screen.queryByRole("button", { name: "Terminal" })).not.toBeInTheDocument();
+      off();
     });
 
     it("Devices selects the devices tool", async () => {

@@ -11,6 +11,7 @@ import {
   type TabDescriptor,
   type TabGroup,
 } from "@/lib/baseLayout";
+import type { ComposedLayout } from "@/lib/baseViews";
 import { ruleCovers } from "@/lib/spaceMembership";
 
 const shown = (l: BaseLayoutV1): TabDescriptor[] => groupOrder(l).flatMap((g) => visibleTabs(l, g));
@@ -29,11 +30,11 @@ export interface SpaceSnapshot {
 }
 
 /**
- * What saving `view` keeps. `lastActive` (this window's active tab per group) becomes each group's hint. Hidden agents
- * and new-tab pages are left out; the source layout is not changed.
+ * What saving `view` keeps. `lastActive` (this window's active tab per group) becomes each group's hint. Hidden agents,
+ * new-tab pages and tabs in no split are left out, and the splits are plain ones; the source layout is not changed.
  */
 export function snapshotLayout(
-  view: BaseLayoutV1,
+  view: ComposedLayout,
   sessions: Session[],
   from: Pick<Space, "members"> | null = null,
   lastActive: Record<string, string> = {},
@@ -50,15 +51,16 @@ export function snapshotLayout(
   const hidden = (t: TabDescriptor) => "hidden" in t && t.hidden === true;
   const hiddenAgents = Object.values(view.tabs).filter((t) => t.kind === "agent" && hidden(t)).length;
 
+  const inSplits = new Set(Object.values(view.groups).flatMap((g) => g.tabs));
   const tabs = Object.fromEntries(
-    Object.entries(view.tabs).filter(([, t]) => t.kind !== "new-tab" && !(t.kind === "agent" && hidden(t))),
+    Object.entries(view.tabs).filter(([id, t]) => inSplits.has(id) && t.kind !== "new-tab" && !(t.kind === "agent" && hidden(t))),
   );
   const groups: Record<string, TabGroup> = Object.fromEntries(
     Object.entries(view.groups).map(([id, g]) => {
       const kept = g.tabs.filter((t) => tabs[t]);
       const active = resolveActiveTab(view, id, lastActive[id])?.id;
-      const { lastActive: _old, ...rest } = g;
-      return [id, { ...rest, tabs: kept, ...(active && kept.includes(active) ? { lastActive: active } : {}) }];
+      const { lastActive: _old, role, ...rest } = g;
+      return [id, { ...rest, tabs: kept, ...(role === "terminal" ? { role } : {}), ...(active && kept.includes(active) ? { lastActive: active } : {}) }];
     }),
   );
   const layout = normalize({ version: BASE_LAYOUT_VERSION, root: view.root, groups, tabs });

@@ -60,6 +60,22 @@ beforeEach(() => {
 });
 
 describe("useVisibleWorktrees", () => {
+  it("hide-done keeps the worktree of an agent on screen", () => {
+    const p = project("proj-a");
+    seed([p], [worktree("done", p.id), worktree("shown", p.id)], [session("a", "done", "done"), session("b", "shown", "done")]);
+    const { result } = renderHook(() =>
+      useVisibleWorktrees({
+        projects: [p],
+        hideInactiveWorktrees: true,
+        trimmedQuery: "",
+        projectDirectlyMatches: () => false,
+        worktreeMatchesQuery: () => false,
+        onScreen: new Set(["b"]),
+      }),
+    );
+    expect(result.current[p.id]!.map((w) => w.id)).toEqual(["shown"]);
+  });
+
   it("applies hide-done, drops archived rows, and keeps exited visible", () => {
     const p = project("proj-a");
     seed(

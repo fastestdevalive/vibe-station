@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Session } from "@/api/types";
-import { addTab, fileTab, newTabPage, reconcile, type BaseRef } from "@/lib/baseLayout";
+import { addTab, agentTab, fileTab, groupOrder, newTabPage, reconcile, splitGroup, type BaseRef } from "@/lib/baseLayout";
+import { compose } from "@/lib/baseViews";
 import { snapshotLayout, snapshotMembers } from "./spaceSnapshot";
 
 const base: BaseRef = { kind: "worktree", id: "wt", dir: "" };
@@ -21,6 +22,22 @@ describe("space snapshot", () => {
     expect(snap.content).toHaveLength(1);
     expect(Object.values(snap.layout.tabs).map((t) => t.kind).sort()).toEqual(["agent", "dashboard", "file"]);
     expect(JSON.stringify(view)).toBe(before);
+  });
+
+  it("copies only the view on screen, as plain splits", () => {
+    const sessions = [agent("a"), agent("b"), agent("c")];
+    let full = reconcile(null, base, sessions, [], undefined, { views: true });
+    full = splitGroup("g_v_a", "right", agentTab("b"), "g_b")(full);
+    full = addTab(fileTab({ kind: "worktree", id: "wt" }, "x.ts"))(full);
+    const snap = snapshotLayout(compose(full, "agent:a"), sessions);
+    expect(snap.agentIds).toEqual(["a", "b"]);
+    expect(snap.hiddenAgents).toBe(0);
+    expect(snap.layout.tabs["agent:c"]).toBeUndefined();
+    expect(groupOrder(snap.layout)).toHaveLength(3);
+    expect(snap.layout).not.toHaveProperty("views");
+    expect(snap.layout).not.toHaveProperty("area");
+    const empty = snapshotLayout(compose(reconcile(null, base, [], [], undefined, { views: true }), null), []);
+    expect(Object.values(empty.layout.groups).map((g) => g.role)).toEqual([undefined]);
   });
 
   it("does not list an agent twice when the folder rule covers it", () => {
