@@ -19,6 +19,7 @@ import { copyText } from "@/lib/copyText";
 import { sessionLabel, worktreeLabel } from "@/lib/sessionLabel";
 import { formatShortcut } from "@/lib/shortcuts";
 import { canRemoveMember, ruleCovers } from "@/lib/spaceMembership";
+import { mainAgentOf } from "@/lib/sessionVisibility";
 import { showToast } from "@/lib/toast";
 import { folderListKey, useFoldersStore } from "@/store/foldersStore";
 import { useSpacesStore } from "@/store/spacesStore";
@@ -210,7 +211,7 @@ function WorktreeMenu({ worktree: snapshot, fromPinned, rect, actions }: { workt
             </span>
           </div>
           <MenuItem onClick={run(() => {
-            navigate(`/worktree/${w.id}`);
+            if (ui.isMobile || !mainAgentOf(ui.sessions.filter((s) => s.worktreeId === w.id))) navigate(`/worktree/${w.id}`);
             ui.selectWorktree(w.projectId, w);
           })}>
             Open
@@ -276,14 +277,13 @@ function FolderMenu({ folder: f, rect, actions }: { folder: Folder; rect: DOMRec
           <MenuItem submenu onClick={() => setView("space")}>
             Add to space…
           </MenuItem>
-          <MenuItem onClick={run(() => ui.selectFolder(current))}>Open dashboard</MenuItem>
+          <MenuItem onClick={run(() => ui.selectFolder(current))}>{ui.isMobile ? "Open dashboard" : "Open"}</MenuItem>
           <MenuItem onClick={run(() => {
             ui.selectFolder(current);
             useWorkspaceStore.getState().setToolPanelTab("files");
           })}>
             Open Files here
           </MenuItem>
-          <MenuItem onClick={run(() => ui.toggleFolder(folderKey(f)))}>{ui.openFolders.has(folderKey(f)) ? "Collapse" : "Expand"}</MenuItem>
           <MenuItem onClick={run(() => {
             const root = f.baseKind === "project" ? ui.projectById[projectId]?.path : undefined;
             void copyText(root ? `${root}/${f.dir}` : f.dir, portalRoot);

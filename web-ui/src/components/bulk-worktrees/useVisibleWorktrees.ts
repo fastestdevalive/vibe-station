@@ -9,7 +9,7 @@ import { worktreeIsInactive } from "@/lib/worktreeStatus";
  * predicate the tree has always applied inline:
  *
  *   1. archived (`hiddenAt != null`) worktrees never appear;
- *   2. with "Hide done" on, inactive worktrees (`worktreeIsInactive`) drop out;
+ *   2. with "Hide done" on, inactive worktrees (`worktreeIsInactive`) drop out, unless one of their agents is on screen;
  *   3. with a search active, a worktree stays only when its own label/branch
  *      (or one of its sessions) matches — unless the project name itself
  *      matches, in which case every worktree of that project stays visible.
@@ -25,6 +25,8 @@ export interface VisibleWorktreeFilterOptions {
   sessionStates: Record<string, SessionState>;
   /** True when a search query is active (already trimmed). */
   queryActive: boolean;
+  /** Agents on screen: "Hide done" keeps their worktree. */
+  onScreen?: ReadonlySet<string> | undefined;
   /** True when the project's own name matches the query — keeps all rows. */
   projectMatches: boolean;
   worktreeMatchesQuery: (worktree: Worktree) => boolean;
@@ -38,6 +40,7 @@ export function filterVisibleWorktrees(
   return worktrees.filter((w) => {
     if (
       opts.hideInactiveWorktrees &&
+      !opts.sessionsByWorktree[w.id]?.some((s) => opts.onScreen?.has(s.id)) &&
       worktreeIsInactive(opts.sessionsByWorktree[w.id] ?? [], opts.sessionStates)
     ) {
       return false;
@@ -55,6 +58,7 @@ export interface UseVisibleWorktreesArgs {
   trimmedQuery: string;
   projectDirectlyMatches: (project: Project) => boolean;
   worktreeMatchesQuery: (worktree: Worktree) => boolean;
+  onScreen?: ReadonlySet<string> | undefined;
 }
 
 /**
@@ -72,6 +76,7 @@ export function useVisibleWorktrees({
   trimmedQuery,
   projectDirectlyMatches,
   worktreeMatchesQuery,
+  onScreen,
 }: UseVisibleWorktreesArgs): Record<string, Worktree[]> {
   const worktrees = useServerStore((s) => s.worktrees);
   const sessions = useServerStore((s) => s.sessions);
@@ -99,6 +104,7 @@ export function useVisibleWorktrees({
         queryActive,
         projectMatches: projectDirectlyMatches(p),
         worktreeMatchesQuery,
+        onScreen,
       });
     }
     return visible;
@@ -111,5 +117,6 @@ export function useVisibleWorktrees({
     trimmedQuery,
     projectDirectlyMatches,
     worktreeMatchesQuery,
+    onScreen,
   ]);
 }

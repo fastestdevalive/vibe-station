@@ -4,9 +4,12 @@ import type { Session, SessionState } from "@/api/types";
 import type { ApiInstance } from "@/api";
 import { StatusBadge } from "@/components/layout/StatusBadge";
 import { SessionHarnessIcon } from "@/components/agent/SessionHarnessIcon";
+import { PlacePrefix } from "@/components/shared/PlacedName";
+import { usePlaceNames } from "@/hooks/usePlaceLabel";
 import { useServerStore } from "@/hooks/useServerStore";
 import { useVibesStore } from "@/store/vibesStore";
 import { useWorkspaceStore } from "@/hooks/useStore";
+import { placeLabel, samePlace } from "@/lib/placeLabel";
 import { sessionLabel } from "@/lib/sessionLabel";
 import { useSessionStatus } from "@/lib/statusBadge";
 import { isNeedsApproval } from "@/lib/worktreeStatus";
@@ -30,7 +33,9 @@ export function statusPhrase(
 
 /**
  * - `chip`: one subagent in the agent bar: status-badged harness icon and name.
- * - `crumb`: the parent, as the bar's back link: chevron, harness icon, name, folder (no status).
+ * - `crumb`: the parent, as the bar's back link: chevron, place, harness icon, name (no status).
+ * A chip has its place in front when it lives elsewhere; the crumb always does (place and parent are one link), unless
+ * something before it already says where that is (`placed`).
  */
 export type SubagentItemVariant = "chip" | "crumb";
 
@@ -52,6 +57,8 @@ export interface SubagentItemProps {
   index?: number | undefined;
   /** Working agents anywhere under this one (chips only). */
   below?: number | undefined;
+  /** Something before this item already says where `self` lives. */
+  placed?: boolean | undefined;
 }
 
 /** Hold this long (ms) on a touch chip to open its menu. */
@@ -98,10 +105,15 @@ export function SubagentItem({
   confirmNode,
   index,
   below = 0,
+  placed,
 }: SubagentItemProps) {
   const isParent = relation === "parent";
   const label = sessionLabel(target);
   const hint = useLocationHint(target, self);
+  const names = usePlaceNames();
+  // The parent comes first in the bar, so its place is said in full.
+  const said = samePlace(target, self) && (!isParent || placed);
+  const place = said ? null : placeLabel(target, names, isParent ? undefined : self);
   const { status, pr } = useSessionStatus(target);
   const state = useWorkspaceStore((s) => s.sessionStates[target.id]) ?? target.state;
   const detachLabel = isParent ? `Leave parent ${label}` : `Detach ${label}`;
@@ -129,6 +141,7 @@ export function SubagentItem({
       role="button"
       tabIndex={0}
       data-variant={variant}
+      data-away={place ? "" : undefined}
       className={[
         "chat-subagent-row__item",
         isParent ? "chat-subagent-row__item--parent" : "",
@@ -193,6 +206,7 @@ export function SubagentItem({
       }
     >
       {variant === "crumb" ? <ChevronLeft size={14} className="agent-bar__chev" aria-hidden="true" /> : null}
+      {place ? <PlacePrefix place={place} /> : null}
       {variant === "chip" && target.type === "agent" ? (
         // Terminals have no idle/waiting lifecycle (docs/STATUS-INDICATORS.md): a badge would read "working" forever.
         <StatusBadge status={status} pr={pr} size={12} surface="tab">
@@ -207,7 +221,6 @@ export function SubagentItem({
           · {below} working
         </span>
       ) : null}
-      {variant === "crumb" && hint ? <span className="chat-subagent-row__where">{hint}</span> : null}
     </div>
   );
   return (

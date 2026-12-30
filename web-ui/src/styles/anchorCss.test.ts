@@ -20,9 +20,9 @@ const css = loadCascade([
 const RAIL_COL = TOOLS_RAIL_COL_W;
 /** Room the open list's header needs for its own items ("Files | Changes vs HEAD" + fullscreen) beside the chip's reserve. */
 const LIST_HEADER_ITEMS_MIN = 232;
-const CHIP_W = 92; // 1 (border) + 8 + 15 (dot) + 2 * 28 + 2 * 4 + 4
+const CHIP_W = 60; // 1 (border) + 8 + 15 (dot) + 4 + 28 + 4
 
-// The top-right actions chip: dot / "..." / tools toggle are ONE box, anchored to #workspace-layout, whose width
+// The top-right actions chip: dot / tools toggle are ONE box, anchored to #workspace-layout, whose width
 // comes from tokens. jsdom has no layout engine, so these assert the RESOLVED values (var()/calc()/@media evaluated)
 // the geometry is built from; the rendered positions and frames are measured in a real browser under
 // `.vibekit/reports/ui-round3-shots/after/`.
@@ -71,28 +71,28 @@ describe("actions chip", () => {
     expect(css.decls("#workspace-layout[data-pane-fullscreen] > .top-actions-anchor").visibility).toBe("hidden");
   });
 
-  it("--top-actions-w resolves to 92 and the buttons are the shared toggle size", () => {
+  it("--top-actions-w resolves to 60 and the buttons are the shared toggle size", () => {
     expect(css.varPx(".app-shell", "--top-actions-w")).toBe(CHIP_W);
     for (const sel of [".top-bar-floating-actions .top-bar__pane-btn", ".top-bar-floating-actions .icon-btn"]) {
       expect(css.px(sel, "width"), sel).toBe(TOOLS_TOGGLE_SIZE);
       expect(css.px(sel, "height"), sel).toBe(TOOLS_TOGGLE_SIZE);
     }
-    // The chip box itself (border + padding + dot + 2 buttons + 2 gaps + padding) is exactly --top-actions-w wide.
+    // The chip box itself (border + padding + dot + gap + toggle + padding) is exactly --top-actions-w wide.
     const chipBox =
       (css.varPx(".app-shell", "--border-width") ?? 0) +
       (css.px(".top-bar-floating-actions", "padding-left") ?? 0) +
       (css.varPx(".app-shell", "--conn-dot-w") ?? 0) +
-      2 * TOOLS_TOGGLE_SIZE +
-      2 * (css.varPx(".app-shell", "--space-1") ?? 0) +
+      TOOLS_TOGGLE_SIZE +
+      (css.varPx(".app-shell", "--space-1") ?? 0) +
       (css.px(".top-bar-floating-actions", "padding-right") ?? 0);
     expect(chipBox).toBe(css.varPx(".app-shell", "--top-actions-w"));
   });
 
-  it("the active reserve is 92 wide, 56 under the rail (`[data-rail]`), and the offline pill takes the dot's place", () => {
+  it("the active reserve is 60 wide, 24 under the rail (`[data-rail]`), and the offline pill takes the dot's place", () => {
     expect(css.px(".actions-host__reserve[data-active]", "width")).toBe(CHIP_W);
     const under = css.varPx("#workspace-layout[data-rail]", "--top-actions-under");
     expect(under).toBe(RAIL_COL);
-    expect(CHIP_W - (under ?? 0)).toBe(56);
+    expect(CHIP_W - (under ?? 0)).toBe(24);
     const pill = css.varPx("#workspace-layout:has(> .top-actions-anchor .conn-pill)", "--top-actions-pill");
     expect(pill).toBe((css.varPx(".app-shell", "--conn-pill-max") ?? 0) - (css.varPx(".app-shell", "--conn-dot-w") ?? 0));
     expect(css.decls(".actions-host__reserve").display).toBe("none");

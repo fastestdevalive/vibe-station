@@ -17,13 +17,14 @@ import { SessionHarnessIcon } from "@/components/agent/SessionHarnessIcon";
 import { WorktreeIcon } from "@/components/shared/WorktreeIcon";
 import { pointRect } from "@/components/sidebar/context";
 import { openAppDialog } from "@/lib/appDialogs";
-import { openBaseInNewWindow, parseBasePath, pathForBase } from "@/lib/baseRoutes";
+import { openBaseInNewWindow, parseBasePath, pathForBase, pathToOpenBase } from "@/lib/baseRoutes";
 import { spaceAgentCount, spaceNeedsYou, spaceSessionIds } from "@/lib/spaceMembership";
 import { useServerStore } from "@/hooks/useServerStore";
 import { useWorkspaceStore, type WorkspaceDoc } from "@/hooks/useStore";
 import { useSpacesStore } from "@/store/spacesStore";
 import { useVibesStore, vibeRollup } from "@/store/vibesStore";
 import type { Space, Vibe } from "@/api/types";
+import { mainAgentOf } from "@/lib/sessionVisibility";
 import { worktreePrStatus } from "@/lib/statusColor";
 import {
   sessionStatus,
@@ -117,7 +118,7 @@ export function CollapsedProjectRail({
     if (isModified(e)) return;
     onSelectWorktree(p, w);
     // Selecting already navigated: the Link must not add a second history entry.
-    if (window.location.pathname + window.location.search === `/worktree/${w.id}`) e.preventDefault();
+    if (mainAgentOf(sessionMap[w.id]) || window.location.pathname + window.location.search === `/worktree/${w.id}`) e.preventDefault();
   };
   const navigate = useNavigate();
   const sessions = useServerStore((s) => s.sessions);
@@ -773,7 +774,7 @@ function WorktreeRow({
         }}
       >
         <Link
-          to={`/worktree/${w.id}`}
+          to={pathToOpenBase({ kind: "worktree", id: w.id, dir: "" })}
           role="menuitem"
           className="wt-row__stretch-link"
           aria-label={label}
@@ -786,7 +787,7 @@ function WorktreeRow({
   }
   return (
     <Link
-      to={`/worktree/${w.id}`}
+      to={pathToOpenBase({ kind: "worktree", id: w.id, dir: "" })}
       role="menuitem"
       className={`collapsed-rail__flyout-row${active ? " collapsed-rail__flyout-row--active" : ""}`}
       aria-current={active ? "page" : undefined}

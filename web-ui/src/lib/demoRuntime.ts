@@ -15,6 +15,7 @@ import { useCommentStore } from "@/components/comments/data/useCommentStore";
 import { useCommentsListStore } from "@/components/comments/data/useCommentsListStore";
 import { useUnfinishedStore } from "@/components/comments/data/unfinished";
 import { useWorkspaceStore, __resetForDemo as resetWorkspaceModule } from "@/hooks/useStore";
+import { useAgentPanes } from "@/components/layout/agentPanes";
 import { useServerStore } from "@/hooks/useServerStore";
 import { useTaskStore } from "@/hooks/useTaskStore";
 import { useModesStore, __resetForDemo as resetModes } from "@/store/modesStore";
@@ -53,6 +54,7 @@ export { setThemeRoot, getThemeRoot, setStyleHost, getStyleHost } from "./demoRo
 export const APP_STORES = [
   useWorkspaceStore,
   useServerStore,
+  useAgentPanes,
   useModesStore,
   useGlobalDraftStore,
   useThemeStore,

@@ -1,0 +1,41 @@
+/* A place before an agent's name (`components/shared/PlacedName.tsx`). The place is cut before the name. */
+.placed-name {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  max-width: 100%;
+  vertical-align: bottom;
+}
+.placed-name__name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.place {
+  display: inline-flex;
+  flex: 0 999 auto;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 12px;
+  overflow: hidden;
+  color: var(--fg-muted);
+  font-weight: var(--font-weight-normal);
+}
+.place__icon {
+  display: inline-flex;
+  flex: none;
+}
+.place__text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.place__slash {
+  flex: none;
+  color: var(--fg-muted);
+  opacity: 0.7;
+}

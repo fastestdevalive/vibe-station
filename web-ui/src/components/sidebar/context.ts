@@ -39,10 +39,6 @@ export interface SidebarUi {
 
   openProj: Set<string>;
   toggleProj: (id: string) => void;
-  openWorktrees: Set<string>;
-  toggleWorktree: (id: string) => void;
-  openFolders: Set<string>;
-  toggleFolder: (key: string) => void;
   closedDirectAgents: Set<string>;
   toggleDirectAgents: (projectId: string) => void;
 
@@ -67,8 +63,6 @@ export interface SidebarUi {
   /** The store half of `openAgent`, for a row whose link already navigates. */
   focusAgent: (s: Session) => void;
   selectWorktree: (projectId: string, w: Worktree) => void;
-  /** A worktree about to be selected from outside its own row: its row in the tree stays as it is. */
-  holdCollapsed: (worktreeId: string) => void;
   isWorktreeActive: (id: string) => boolean;
   selectFolder: (f: Folder) => void;
   selectProject: (p: Project) => void;

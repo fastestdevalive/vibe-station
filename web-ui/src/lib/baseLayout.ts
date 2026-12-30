@@ -7,19 +7,43 @@
  * so an op must be pure (ids are made when it is created, never while it runs) and do nothing when its target is gone.
  */
 import type { Session, SpaceMember } from "@/api/types";
+import {
+  cleanTree,
+  dashboardTab,
+  draftOf,
+  ensureTerminalGroup,
+  groupOrder,
+  isHidden,
+  isSessionTab,
+  isVisible,
+  leafIdFor,
+  removeGroupLeaf,
+  splitIdFor,
+  terminalGroupId,
+  treeOfGroup,
+  treeOfTab,
+  treesOf,
+  visibleTabs,
+} from "@/lib/baseLayoutCore";
+import {
+  ensureSharedGroup,
+  hasDashboardView,
+  hasViews,
+  isAreaGroup,
+  isJoinable,
+  isViewKind,
+  migrateToViews,
+  normalizeViews,
+  splitBesideArea,
+  viewOfTab,
+  type BaseView,
+  type ComposedLayout,
+} from "@/lib/baseViews";
 import { sessionDir } from "@/lib/sessionDir";
 import { compareTabOrder, isTabVisibleAgent, resolveSupersededChain } from "@/lib/sessionVisibility";
-import {
-  collectTileIds,
-  evenSizes,
-  findLeafId,
-  findNode,
-  insertPane,
-  randomToken,
-  removePane,
-  type LayoutNode,
-  type Side,
-} from "@/lib/tiling";
+import { evenSizes, findLeafId, findNode, insertPane, randomToken, type LayoutNode, type Side } from "@/lib/tiling";
+
+export { groupOrder, hiddenTabs, isSessionTab, terminalGroupId, visibleTabs } from "@/lib/baseLayoutCore";
 
 export const BASE_LAYOUT_VERSION = 1;
 
@@ -60,8 +84,8 @@ export interface TabGroup {
   id: string;
   /** Ordered TabDescriptor ids. Hidden tabs keep their place. */
   tabs: string[];
-  /** New terminals land in the one group with this role. */
-  role?: "terminal";
+  /** `terminal`: new terminals land in this one group. `area`: where a view is shown (`baseViews.ts`). */
+  role?: "terminal" | "area";
   /** Hint for a window with no local state. */
   lastActive?: string;
 }
@@ -73,6 +97,10 @@ export interface BaseLayoutV1 {
   root: LayoutNode | null;
   groups: Record<string, TabGroup>;
   tabs: Record<string, TabDescriptor>;
+  /** Agent views, by id (`baseViews.ts`). Absent for space and vibe. A tab is in one group, here or in `groups`. */
+  views?: Record<string, BaseView>;
+  /** The agent shown by the window that saved last: what a new window shows in a folder. */
+  lastAgent?: string;
 }
 
 /** A pure edit, replayed over the server copy on conflict; a no-op when its target is gone. */
@@ -91,24 +119,6 @@ export function baseKey(ref: BaseRef): string {
 export type SessionTab = Extract<TabDescriptor, { kind: "agent" | "terminal"; sessionId: string }>;
 export type VibeDraftTab = { id: `vibe-draft:${string}:${string}`; kind: "vibe-draft"; vibeId: string; draftId: string };
 
-const KNOWN_KINDS = new Set([
-  "dashboard",
-  "agent",
-  "terminal",
-  "file",
-  "diff",
-  "commit",
-  "artifact",
-  "vibe-draft",
-  "new-tab",
-  "browser",
-  "device",
-]);
-
-export function isSessionTab(tab: TabDescriptor | null | undefined): tab is SessionTab {
-  return !!tab && (tab.kind === "agent" || tab.kind === "terminal") && "sessionId" in tab && typeof tab.sessionId === "string";
-}
-
 export type BrowserTab = Extract<TabDescriptor, { kind: "browser"; checkout: CheckoutRef }>;
 
 export function isBrowserTab(tab: TabDescriptor | null | undefined): tab is BrowserTab {
@@ -126,11 +136,7 @@ export function isVibeDraftTab(tab: TabDescriptor | null | undefined): tab is Vi
   );
 }
 
-const isHidden = (tab: TabDescriptor): boolean => "hidden" in tab && tab.hidden === true;
 const isPreview = (tab: TabDescriptor): boolean => "preview" in tab && tab.preview === true;
-/** In the strip: a kind this build can draw, and not hidden. */
-const isVisible = (tab: TabDescriptor | undefined): tab is TabDescriptor =>
-  !!tab && KNOWN_KINDS.has(tab.kind) && !isHidden(tab);
 
 const checkoutKey = (c: CheckoutRef) => `${c.kind}:${c.id}`;
 
@@ -204,28 +210,10 @@ export const newGroupId = (): string => `g_${randomToken()}`;
 
 // --- Reading a layout ---
 
-/** Group ids, left to right then top to bottom of the tree. */
-export const groupOrder = (l: BaseLayoutV1): string[] => collectTileIds(l.root);
-
-/** Tabs a group's strip shows, in order. */
-export function visibleTabs(l: BaseLayoutV1, groupId: string): TabDescriptor[] {
-  return (l.groups[groupId]?.tabs ?? []).map((id) => l.tabs[id]).filter(isVisible);
-}
-
-/** Tabs behind a group's "+N". */
-export function hiddenTabs(l: BaseLayoutV1, groupId: string): TabDescriptor[] {
-  return (l.groups[groupId]?.tabs ?? []).flatMap((id) => {
-    const tab = l.tabs[id];
-    return tab && KNOWN_KINDS.has(tab.kind) && isHidden(tab) ? [tab] : [];
-  });
-}
-
+/** Also finds a tab inside a view. */
 export function groupOfTab(l: BaseLayoutV1, tabId: string): string | null {
-  return Object.keys(l.groups).find((g) => l.groups[g]!.tabs.includes(tabId)) ?? null;
-}
-
-export function terminalGroupId(l: BaseLayoutV1): string | null {
-  return groupOrder(l).find((g) => l.groups[g]?.role === "terminal") ?? null;
+  const groups = treeOfTab(l, tabId)?.groups ?? {};
+  return Object.keys(groups).find((g) => groups[g]!.tabs.includes(tabId)) ?? null;
 }
 
 /** Where agents and content land by default: the first group that is not the terminal one. */
@@ -250,20 +238,24 @@ function rightmostGroup(node: LayoutNode, accept: (groupId: string) => boolean):
 /**
  * Where a newly opened file, diff, commit or artifact goes: into `groupId`, or (`split`) a new split right of it.
  * Terminal splits never count. In order: a split already holding such a tab (the focused one, else the rightmost);
- * with two or more splits the rightmost; else a split to the right of the only one.
+ * with two or more splits the rightmost; else a split to the right of the only one. With an agent area, only shared
+ * splits count, and with none of those it is a new split beside the area.
  */
-export function contentPlacement(l: BaseLayoutV1, focusedGroupId: string): { groupId: string; split: boolean } {
-  const open = (g: string) => l.groups[g] != null && l.groups[g]!.role !== "terminal";
+export function contentPlacement(l: ComposedLayout, focusedGroupId: string): { groupId: string; split: boolean } {
+  const open = (g: string) => l.groups[g] != null && l.groups[g]!.role !== "terminal" && !isAreaGroup(l, g);
   const holds = (g: string) => open(g) && visibleTabs(l, g).some((t) => PLACED_CONTENT.has(t.kind));
   if (holds(focusedGroupId)) return { groupId: focusedGroupId, split: false };
   const holding = l.root ? rightmostGroup(l.root, holds) : null;
   if (holding) return { groupId: holding, split: false };
-  if (groupOrder(l).filter(open).length < 2) return { groupId: firstContentGroupId(l), split: true };
+  const splits = groupOrder(l).filter(open).length;
+  const area = groupOrder(l).find((g) => isAreaGroup(l, g));
+  if (area && splits === 0) return { groupId: area, split: true };
+  if (!area && splits < 2) return { groupId: firstContentGroupId(l), split: true };
   return { groupId: rightmostGroup(l.root!, open)!, split: false };
 }
 
 /** Where a new page goes: a split already holding a page (the focused one, else the rightmost), else as content does. */
-export function browserPlacement(l: BaseLayoutV1, focusedGroupId: string): { groupId: string; split: boolean } {
+export function browserPlacement(l: ComposedLayout, focusedGroupId: string): { groupId: string; split: boolean } {
   const holds = (g: string) => l.groups[g]?.role !== "terminal" && visibleTabs(l, g).some(isBrowserTab);
   const holding = holds(focusedGroupId) ? focusedGroupId : l.root ? rightmostGroup(l.root, holds) : null;
   return holding ? { groupId: holding, split: false } : contentPlacement(l, focusedGroupId);
@@ -304,6 +296,22 @@ function isTree(v: unknown): v is LayoutNode {
   );
 }
 
+const parseGroups = (json: Record<string, unknown>): Record<string, TabGroup> =>
+  Object.fromEntries(
+    Object.entries(json).flatMap(([id, g]) =>
+      isRecord(g) && Array.isArray(g.tabs)
+        ? [[id, { ...g, id, tabs: g.tabs.filter((t): t is string => typeof t === "string") }]]
+        : [],
+    ),
+  );
+
+const parseViews = (json: Record<string, unknown>): Record<string, BaseView> =>
+  Object.fromEntries(
+    Object.entries(json).flatMap(([id, v]) =>
+      isRecord(v) && isTree(v.root) && isRecord(v.groups) ? [[id, { ...v, root: v.root, groups: parseGroups(v.groups) }]] : [],
+    ),
+  );
+
 /**
  * Read the daemon's json. Broken parts are dropped, unknown fields and tab kinds kept. `readOnly` = written by a newer
  * client: draw the default and never write over it.
@@ -315,61 +323,28 @@ export function parseBaseLayout(json: unknown): { layout: BaseLayoutV1 | null; r
   const tabs = Object.fromEntries(
     Object.entries(json.tabs).filter(([id, t]) => isRecord(t) && t.id === id && typeof t.kind === "string"),
   ) as Record<string, TabDescriptor>;
-  const groups = Object.fromEntries(
-    Object.entries(json.groups).flatMap(([id, g]) =>
-      isRecord(g) && Array.isArray(g.tabs)
-        ? [[id, { ...g, id, tabs: g.tabs.filter((t): t is string => typeof t === "string") }]]
-        : [],
-    ),
-  ) as Record<string, TabGroup>;
+  const { views, ...rest } = json;
   return {
-    layout: { ...json, version: 1, root: isTree(json.root) ? json.root : null, groups, tabs },
+    layout: {
+      ...rest,
+      version: 1,
+      root: isTree(json.root) ? json.root : null,
+      groups: parseGroups(json.groups),
+      tabs,
+      ...(isRecord(views) ? { views: parseViews(views) } : {}),
+    },
     readOnly: false,
   };
 }
 
 // --- normalize ---
 
-/** Fixed ids of the groups that exist without anyone having made them, so every window derives the same tree. */
+/** Fixed id of the group that exists without anyone having made it, so every window derives the same tree. */
 const MAIN_GROUP = "g_main";
-const TERMINAL_GROUP = "g_terminal";
-const TERMINAL_SHARE = 0.3;
-const DASHBOARD: TabDescriptor = { id: "dashboard", kind: "dashboard" };
 
-const leafIdFor = (groupId: string) => `leaf-${groupId}`;
-const splitIdFor = (groupId: string) => `split-${groupId}`;
-
-/** Copy that the edits below may change in place: groups and maps are fresh, tabs and tree nodes are shared. */
-function draftOf(l: BaseLayoutV1): BaseLayoutV1 {
-  return {
-    ...l,
-    groups: Object.fromEntries(Object.entries(l.groups).map(([id, g]) => [id, { ...g, tabs: [...g.tabs] }])),
-    tabs: { ...l.tabs },
-  };
-}
-
-function removeGroupLeaf(root: LayoutNode | null, groupId: string): LayoutNode | null {
-  const leaf = findLeafId(root, groupId);
-  return leaf ? removePane(root, leaf) : root;
-}
-
-/** Drop leaves of unknown groups and second leaves of the same group. */
-function cleanTree(root: LayoutNode | null, groups: Record<string, TabGroup>): LayoutNode | null {
-  let out = root;
-  const seen = new Set<string>();
-  const extra: string[] = [];
-  const visit = (n: LayoutNode) => {
-    if (n.type === "split") n.children.forEach(visit);
-    else if (!groups[n.tileId] || seen.has(n.tileId)) extra.push(n.id);
-    else seen.add(n.tileId);
-  };
-  if (root) visit(root);
-  for (const id of extra) out = removePane(out, id);
-  return out;
-}
-
-/** Make any layout obey the schema's rules. Idempotent. */
+/** Make any layout obey the schema's rules. Idempotent. A layout with `views` follows the rules of `baseViews.ts`. */
 export function normalize(layout: BaseLayoutV1, withDashboard = true): BaseLayoutV1 {
+  if (layout.views) return normalizeViews(layout, withDashboard);
   const l = draftOf(layout);
   l.root = cleanTree(l.root, l.groups);
   if (!l.root) {
@@ -398,8 +373,7 @@ export function normalize(layout: BaseLayoutV1, withDashboard = true): BaseLayou
   const first = l.groups[firstContentGroupId(l)]!;
   for (const id of Object.keys(l.tabs)) if (!placed.has(id)) first.tabs.push(id);
   if (withDashboard) {
-    l.tabs.dashboard = { ...DASHBOARD, ...l.tabs.dashboard, id: "dashboard", kind: "dashboard" };
-    delete (l.tabs.dashboard as { hidden?: true }).hidden;
+    l.tabs.dashboard = dashboardTab(l.tabs.dashboard);
     first.tabs.unshift("dashboard");
   } else {
     delete l.tabs.dashboard;
@@ -418,35 +392,6 @@ export function normalize(layout: BaseLayoutV1, withDashboard = true): BaseLayou
     delete l.groups[id];
   }
   return l;
-}
-
-/** The terminal group of a draft, made as the last child of a root column (70/30) when missing. */
-function ensureTerminalGroup(l: BaseLayoutV1): TabGroup {
-  const have = terminalGroupId(l);
-  if (have) return l.groups[have]!;
-  let id = TERMINAL_GROUP;
-  while (l.groups[id] || findNode(l.root, splitIdFor(id)) || findNode(l.root, leafIdFor(id))) id += "_";
-  const group: TabGroup = { id, tabs: [], role: "terminal" };
-  l.groups[id] = group;
-  const leaf: LayoutNode = { id: leafIdFor(id), type: "leaf", tileId: id };
-  const root = l.root;
-  if (!root) l.root = leaf;
-  else if (root.type === "split" && root.axis === "column") {
-    l.root = {
-      ...root,
-      children: [...root.children, leaf],
-      sizes: [...root.sizes.map((s) => s * (1 - TERMINAL_SHARE)), TERMINAL_SHARE],
-    };
-  } else {
-    l.root = {
-      id: splitIdFor(id),
-      type: "split",
-      axis: "column",
-      children: [root, leaf],
-      sizes: [1 - TERMINAL_SHARE, TERMINAL_SHARE],
-    };
-  }
-  return group;
 }
 
 // --- reconcile ---
@@ -492,9 +437,12 @@ export function reconcile(
   spaceMembers: SpaceMember[] = [],
   /** Agent tab ids drawn last time, stored or not. */
   onScreen?: ReadonlySet<string>,
+  /** `views`: give a project, worktree or folder layout agent views. Without it (and for space and vibe) `views` is dropped. */
+  opts: { views?: boolean } = {},
 ): BaseLayoutV1 {
-  const withDashboard = hasDashboard(base);
-  const l = normalize(layout ?? { version: 1, root: null, groups: {}, tabs: {} }, withDashboard);
+  const withViews = opts.views === true && hasViews(base);
+  const withDashboard = withViews ? hasDashboardView(base) : hasDashboard(base);
+  const l = startFrom(layout, base, withViews);
   const memberIds = new Set(
     spaceMembers.flatMap((m) => (m.sessionId ? [resolveSupersededChain(m.sessionId, sessions)] : [])),
   );
@@ -505,33 +453,56 @@ export function reconcile(
     base.kind === "space" ? new Set(sessions.filter((s) => s.type === "terminal").map((s) => s.id)) : null;
 
   // Follow a reset to the replacement in place, then drop session tabs with nothing behind them.
-  for (const g of Object.values(l.groups)) {
-    g.tabs = g.tabs.flatMap((id) => {
-      const tab = l.tabs[id];
-      if (!isSessionTab(tab)) return [id];
-      const sessionId = resolveSupersededChain(tab.sessionId, sessions);
-      const keep =
-        mine.get(sessionId)?.type === tab.kind || (tab.kind === "terminal" && spaceTerminals?.has(sessionId) === true);
-      if (keep && sessionId === tab.sessionId) return [id];
-      delete l.tabs[id];
-      const nextId: SessionTab["id"] = `${tab.kind}:${sessionId}`;
-      if (!keep || l.tabs[nextId]) return [];
-      l.tabs[nextId] = { ...tab, id: nextId, sessionId } as SessionTab;
-      return [nextId];
-    });
+  for (const tree of treesOf(l)) {
+    const inView = tree !== l;
+    for (const g of Object.values(tree.groups)) {
+      if (withViews && g.lastActive) g.lastActive = currentTabId(g.lastActive, sessions);
+      g.tabs = g.tabs.flatMap((id) => {
+        // An older build renames a reset agent's tab but not its place in a view.
+        const tab = l.tabs[id] ?? (inView && id.startsWith("agent:") ? agentTab(id.slice("agent:".length)) : undefined);
+        if (!isSessionTab(tab)) return [id];
+        const sessionId = resolveSupersededChain(tab.sessionId, sessions);
+        const keep =
+          mine.get(sessionId)?.type === tab.kind || (tab.kind === "terminal" && spaceTerminals?.has(sessionId) === true);
+        if (keep && sessionId === tab.sessionId) return [id];
+        delete l.tabs[id];
+        const nextId: SessionTab["id"] = `${tab.kind}:${sessionId}`;
+        const open = l.tabs[nextId] && (!inView || viewOfTab(l, nextId) !== null);
+        if (!keep || open) return [];
+        l.tabs[nextId] ??= { ...tab, id: nextId, sessionId } as SessionTab;
+        return [nextId];
+      });
+    }
   }
+  const out = withViews && !l.views ? migrateToViews(l) : l;
 
-  const missing = [...mine.values()].filter((s) => !l.tabs[`${s.type}:${s.id}`]).sort(compareTabOrder);
+  const missing = [...mine.values()].filter((s) => !out.tabs[`${s.type}:${s.id}`]).sort(compareTabOrder);
   // A shell nobody asked this layout to show starts hidden, so opening a place never opens a terminal by itself.
   // Whoever opens one on purpose says so with `addTab` (see `revealTerminal`).
   for (const s of missing) {
     const tab: TabDescriptor = s.type === "agent" ? agentTab(s.id) : { ...terminalTab(s.id), hidden: true };
-    const content = firstContentGroupId(l);
-    const group = l.groups[(s.type === "terminal" && terminalGroupId(l)) || content]!;
-    l.tabs[tab.id] = tab;
+    out.tabs[tab.id] = tab;
+    // With views, `normalize` below gives every tab without a group its place.
+    if (withViews) continue;
+    const content = firstContentGroupId(out);
+    const group = out.groups[(s.type === "terminal" && terminalGroupId(out)) || content]!;
     group.tabs.push(tab.id);
   }
-  return normalize(l, withDashboard);
+  return normalize(out, withDashboard);
+}
+
+/** The draft `reconcile` edits. A layout that has views is only cleaned at the end, once its tabs follow the sessions. */
+function startFrom(layout: BaseLayoutV1 | null, base: BaseRef, withViews: boolean): BaseLayoutV1 {
+  if (withViews && layout?.views) return draftOf(layout);
+  const plain: BaseLayoutV1 = layout ? { ...layout } : { version: 1, root: null, groups: {}, tabs: {} };
+  delete plain.views;
+  return normalize(plain, hasDashboard(base));
+}
+
+/** The id of an agent or terminal tab after its resets; any other id as it is. */
+function currentTabId(tabId: string, sessions: Session[]): string {
+  const session = tabId.match(/^(agent|terminal):(.+)$/);
+  return session ? `${session[1]}:${resolveSupersededChain(session[2]!, sessions)}` : tabId;
 }
 
 // --- Ops ---
@@ -544,11 +515,13 @@ const op = (edit: (draft: BaseLayoutV1) => void): LayoutOp => (l) => {
 };
 
 function detachTab(l: BaseLayoutV1, tabId: string): void {
-  for (const g of Object.values(l.groups)) {
+  for (const g of treesOf(l).flatMap((t) => Object.values(t.groups))) {
     const i = g.tabs.indexOf(tabId);
     if (i >= 0) g.tabs.splice(i, 1);
   }
 }
+
+const groupIn = (l: BaseLayoutV1, groupId: string): TabGroup | undefined => treeOfGroup(l, groupId)?.groups[groupId];
 
 /** `before` gone or null = at the end. */
 function insertTab(group: TabGroup, tabId: string, before?: string | null): void {
@@ -570,6 +543,7 @@ export interface TabPlace {
 /**
  * Open a tab. Already open: unhide it where it is, and pin it unless `tab` is a preview. A new preview replaces the
  * group's current preview tab of its family (pages, or files and the like). A terminal goes to the terminal group unless `place.groupId` exists.
+ * With views: an agent joins the view `place.groupId` is in, else gets its own; anything else goes to a shared group.
  */
 export function addTab(tab: TabDescriptor, place: TabPlace = {}): LayoutOp {
   return op((l) => {
@@ -578,9 +552,16 @@ export function addTab(tab: TabDescriptor, place: TabPlace = {}): LayoutOp {
       showTab(l, tab.id);
       return;
     }
-    const wanted = place.groupId ? l.groups[place.groupId] : undefined;
-    const group = wanted ?? (tab.kind === "terminal" ? ensureTerminalGroup(l) : l.groups[firstContentGroupId(l)]!);
     l.tabs[tab.id] = tab;
+    if (l.views && tab.kind === "agent") {
+      // Left out of every group, it gets a view of its own (`normalize`).
+      const joined = place.groupId && isJoinable(l, place.groupId) ? groupIn(l, place.groupId) : null;
+      if (joined) insertTab(joined, tab.id, place.before);
+      return;
+    }
+    const wanted = place.groupId && !isAreaGroup(l, place.groupId) ? l.groups[place.groupId] : undefined;
+    const usual = () => (l.views ? ensureSharedGroup(l) : l.groups[firstContentGroupId(l)]!);
+    const group = wanted ?? (tab.kind === "terminal" ? ensureTerminalGroup(l) : usual());
     const replaces = (t: TabDescriptor | undefined) => !!t && isPreview(t) && previewFamily(t) === previewFamily(tab);
     const old = isPreview(tab) ? group.tabs.find((id) => replaces(l.tabs[id])) : undefined;
     if (old) {
@@ -616,7 +597,7 @@ export const setBrowserUrl = (tabId: string, url: string): LayoutOp =>
     if (isBrowserTab(tab)) l.tabs[tabId] = { ...tab, url: savedBrowserUrl(url) };
   });
 
-/** "×" on an agent or terminal tab: it keeps running and moves behind "+N". */
+/** "×" on an agent or terminal tab: it keeps running, off the strip. */
 export const hideTab = (tabId: string): LayoutOp =>
   op((l) => {
     if (isSessionTab(l.tabs[tabId])) setFlag(l, tabId, "hidden", true);
@@ -634,26 +615,40 @@ export const pinTab = (tabId: string): LayoutOp =>
     if (l.tabs[tabId]) setFlag(l, tabId, "preview", false);
   });
 
-/** Turn a tab into another in place (a new-tab page into what was picked). When `tab` is already open, just close `tabId`. */
+/**
+ * Turn a tab into another in place (a new-tab page into what was picked). When `tab` is already open, just close `tabId`.
+ * With views, an agent cannot take a place in a shared group, nor anything else one in a view: they go where `addTab`
+ * without a place puts them.
+ */
 export const replaceTab = (tabId: string, tab: TabDescriptor): LayoutOp =>
   op((l) => {
-    const group = l.groups[groupOfTab(l, tabId) ?? ""];
-    if (!group || tabId === "dashboard" || tabId === tab.id) return;
+    const groupId = groupOfTab(l, tabId);
+    const group = groupId ? groupIn(l, groupId) : undefined;
+    if (!groupId || !group || tabId === "dashboard" || tabId === tab.id) return;
     if (l.tabs[tab.id]) {
       showTab(l, tab.id);
       detachTab(l, tabId);
     } else {
       l.tabs[tab.id] = tab;
-      group.tabs[group.tabs.indexOf(tabId)] = tab.id;
+      if (!l.views || isJoinable(l, groupId) === (tab.kind === "agent")) group.tabs[group.tabs.indexOf(tabId)] = tab.id;
+      else detachTab(l, tabId);
     }
     delete l.tabs[tabId];
   });
 
-/** Reorder within a group or move to another one. */
+/**
+ * Reorder within a group or move to another one. With views: an agent moves only into a view, a file, diff or commit
+ * also into one, anything else only between shared groups. Nothing moves into the Dashboard's view.
+ */
 export const moveTab = (tabId: string, groupId: string, before: string | null = null): LayoutOp =>
   op((l) => {
-    const group = l.groups[groupId];
-    if (!group || !l.tabs[tabId] || tabId === "dashboard" || before === tabId) return;
+    const group = groupIn(l, groupId);
+    const tab = l.tabs[tabId];
+    if (!group || !tab || tabId === "dashboard" || before === tabId) return;
+    if (l.views) {
+      const inView = isJoinable(l, groupId);
+      if (tab.kind === "agent" ? !inView : !l.groups[groupId] && !(inView && isViewKind(tab))) return;
+    }
     detachTab(l, tabId);
     insertTab(group, tabId, before);
   });
@@ -661,30 +656,82 @@ export const moveTab = (tabId: string, groupId: string, before: string | null = 
 /**
  * Put `tab` (an open one moves, a new one is added) in a new group beside `targetGroupId`. Make `newId` with
  * `newGroupId()` once, outside the op, so the caller can focus the group and a replay gives the same one.
+ * With views and a target in a view: an agent, or a tab that is already in that view, splits inside it; so does a file,
+ * diff or commit with `intoView`. Anything else goes beside the agent area. An open agent does not move to a shared
+ * target; a new one gets its own view.
  */
-export const splitGroup = (targetGroupId: string, side: Side, tab: TabDescriptor, newId: string): LayoutOp =>
+export const splitGroup = (
+  targetGroupId: string,
+  side: Side,
+  tab: TabDescriptor,
+  newId: string,
+  opts: { intoView?: boolean } = {},
+): LayoutOp =>
   op((l) => {
-    const leaf = findLeafId(l.root, targetGroupId);
-    if (!leaf || l.groups[newId] || tab.id === "dashboard") return;
+    const tree = treeOfGroup(l, targetGroupId);
+    const leaf = findLeafId(tree?.root ?? null, targetGroupId);
+    if (!tree || !leaf || treeOfGroup(l, newId) || tab.id === "dashboard") return;
+    if (l.views) {
+      const inView = isJoinable(l, targetGroupId);
+      if (tab.kind === "agent" && !inView) {
+        l.tabs[tab.id] ??= tab;
+        return;
+      }
+      const joins = tab.kind === "agent" || (isViewKind(tab) && (opts.intoView === true || treeOfTab(l, tab.id) === tree));
+      if (tree !== l && !(inView && joins)) {
+        putBesideArea(l, side, tab, newId);
+        return;
+      }
+    }
     detachTab(l, tab.id);
     l.tabs[tab.id] ??= tab;
     setFlag(l, tab.id, "hidden", false);
-    l.groups[newId] = { id: newId, tabs: [tab.id] };
-    l.root = insertPane(l.root, leaf, side, newId, { leaf: leafIdFor(newId), split: splitIdFor(newId) });
+    tree.groups[newId] = { id: newId, tabs: [tab.id] };
+    tree.root = insertPane(tree.root, leaf, side, newId, { leaf: leafIdFor(newId), split: splitIdFor(newId) });
   });
+
+function putBesideArea(l: BaseLayoutV1, side: Side, tab: TabDescriptor, newId: string): void {
+  detachTab(l, tab.id);
+  l.tabs[tab.id] ??= tab;
+  setFlag(l, tab.id, "hidden", false);
+  splitBesideArea(l, side, { id: newId, tabs: [tab.id] });
+}
+
+/** Put `tab` (an open one moves) in a new shared group beside the whole agent area. Does nothing for an agent. */
+export const splitArea = (side: Side, tab: TabDescriptor, newId: string): LayoutOp =>
+  op((l) => {
+    if (!l.views || tab.kind === "agent" || tab.id === "dashboard" || treeOfGroup(l, newId)) return;
+    putBesideArea(l, side, tab, newId);
+  });
+
+/** Take a tab out of its view: an agent gets a view of its own, a file, diff or commit becomes shared. */
+export const takeOut = (tabId: string): LayoutOp =>
+  op((l) => {
+    const tab = l.tabs[tabId];
+    if (!tab || tabId === "dashboard" || viewOfTab(l, tabId) === null) return;
+    detachTab(l, tabId);
+    if (tab.kind !== "agent") ensureSharedGroup(l).tabs.push(tabId);
+  });
+
+const treeOfSplit = (l: BaseLayoutV1, splitId: string) => treesOf(l).find((t) => findNode(t.root, splitId)) ?? l;
 
 /** Fractions of one split, sent once when the sash is released. */
 export const setSplitSizes = (splitId: string, sizes: number[]): LayoutOp =>
   op((l) => {
-    const node = findNode(l.root, splitId);
+    const tree = treeOfSplit(l, splitId);
+    const node = findNode(tree.root, splitId);
     if (node?.type !== "split" || node.children.length !== sizes.length || !sizes.every((n) => n > 0)) return;
     const sum = sizes.reduce((a, b) => a + b, 0);
     const swap = (n: LayoutNode): LayoutNode => {
       if (n.type === "leaf") return n;
       return n.id === splitId ? { ...n, sizes: sizes.map((s) => s / sum) } : { ...n, children: n.children.map(swap) };
     };
-    l.root = swap(l.root!);
+    tree.root = swap(tree.root!);
   });
 
 /** Double-click on a sash. */
-export const evenSplit = (splitId: string): LayoutOp => op((l) => void (l.root = evenSizes(l.root, splitId)));
+export const evenSplit = (splitId: string): LayoutOp =>
+  op((l) => {
+    const tree = treeOfSplit(l, splitId);
+    tree.root = evenSizes(tree.root, splitId);
+  });

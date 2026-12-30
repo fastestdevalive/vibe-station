@@ -7,6 +7,7 @@ import { DashboardCardGroup } from "@/components/layout/DashboardCardGroup";
 import { useDashboardLayout } from "@/hooks/useDashboardLayout";
 import { useServerStore } from "@/hooks/useServerStore";
 import { useWorkspaceStore } from "@/hooks/useStore";
+import { pathToOpenBase } from "@/lib/baseRoutes";
 import {
   bucketCards,
   buildWorktreeCards,
@@ -143,7 +144,7 @@ export function WorktreeDashboardBody({
         wt.id,
         sessions.filter((s) => s.worktreeId === wt.id),
       );
-      navigate(`/worktree/${wt.id}`);
+      navigate(pathToOpenBase({ kind: "worktree", id: wt.id, dir: "" }));
     },
     [navigate, sessions, setActiveWorktree],
   );

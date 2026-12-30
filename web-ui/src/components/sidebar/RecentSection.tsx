@@ -1,7 +1,6 @@
 import { Folder as FolderIcon, History, MoreHorizontal } from "lucide-react";
 import { useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
-import type { Session } from "@/api/types";
 import { SessionHarnessIcon } from "@/components/agent/SessionHarnessIcon";
 import { RelativeTime } from "@/components/layout/RelativeTime";
 import { StatusBadge } from "@/components/layout/StatusBadge";
@@ -52,10 +51,6 @@ function RecentRow({ entry, focused }: { entry: RecentEntry; focused: boolean })
         : { kind: "session" as const, sessionId: namedAgent.id, list: "sb:recent" };
   const dnd = useRowDnd(`rec:${entry.id}`, item, { disabled: ui.dragDisabled || kind === "vibe", noDrop: true, label });
   const href = ui.sessionHref(namedAgent);
-  // Opening from here must not expand the worktree's row in the tree.
-  const hold = () => {
-    if (kind === "worktree") ui.holdCollapsed(entry.ref);
-  };
   const menu = (rect: DOMRect): SidebarMenu | null =>
     worktree
       ? { kind: "worktree", worktree, rect }
@@ -97,7 +92,6 @@ function RecentRow({ entry, focused }: { entry: RecentEntry; focused: boolean })
         onKeyDown={(e) => {
           if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
             e.preventDefault();
-            hold();
             ui.openAgent(namedAgent);
           }
         }}
@@ -110,7 +104,6 @@ function RecentRow({ entry, focused }: { entry: RecentEntry; focused: boolean })
           aria-label={`Open recent ${KIND_NAME[kind]} ${label}`}
           onClick={(e) => {
             if (isModifiedClick(e)) return;
-            hold();
             ui.closeDrawer();
             ui.focusAgent(namedAgent);
           }}

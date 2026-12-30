@@ -7,13 +7,11 @@ import {
   browserTab,
   groupOfTab,
   newGroupId,
-  splitGroup,
   type BaseRef,
   type BrowserTab,
   type LayoutOp,
 } from "@/lib/baseLayout";
 import { currentUrl, openEntry, revisitNav } from "@/lib/browserNav";
-import { canSplit } from "@/lib/fitTree";
 import {
   opensBehind,
   planBlankTab,
@@ -21,6 +19,7 @@ import {
   registerBrowserOpener,
   type BrowserOpenIntent,
 } from "@/lib/openBrowser";
+import { splitBeside } from "@/lib/tabPlacement";
 import { activeTabOf, focusedGroupId, getBaseView, getBaseWindow, useBaseLayoutStore } from "@/store/baseLayoutStore";
 import { useBrowserLayerStore } from "@/store/browserLayerStore";
 
@@ -56,9 +55,10 @@ export function useBrowserOpener(base: BaseRef, size: RefObject<{ w: number; h: 
       const view = getBaseView(base)!;
       let op: LayoutOp = addTab(tab, { groupId });
       let newGroup: string | null = null;
-      if (split && canSplit(view.root, groupId, "right", size.current?.w ?? 0, size.current?.h ?? 0)) {
+      const beside = split ? splitBeside(view, groupId, "right", tab, size.current ?? { w: 0, h: 0 }) : null;
+      if (beside) {
         newGroup = newGroupId();
-        op = splitGroup(groupId, "right", tab, newGroup);
+        op = beside(newGroup);
       }
       store().applyOp(base, op);
       if (newGroup && intent !== "agent") store().focusGroup(base, newGroup);

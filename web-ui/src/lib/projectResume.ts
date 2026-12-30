@@ -1,6 +1,5 @@
 /** Where a project's rail tile goes: back to the agent last shown in it, wherever that agent lives. */
 import type { Session, Worktree } from "@/api/types";
-import type { BaseRef } from "@/lib/baseLayout";
 import { baseOfSession, parseBasePath, pathForBase } from "@/lib/baseRoutes";
 import { isTabVisibleAgent, resolveSupersededChain } from "@/lib/sessionVisibility";
 
@@ -16,14 +15,11 @@ export function projectRailPath(
     lastAgentId,
     sessions,
     worktrees,
-    isTabHidden,
   }: {
     pathname: string;
     lastAgentId: string | undefined;
     sessions: Session[];
     worktrees: Worktree[];
-    /** The user closed this agent's tab in that place. */
-    isTabHidden: (base: BaseRef, sessionId: string) => boolean;
   },
 ): string {
   const own = pathForBase({ kind: "project", id: projectId, dir: "" });
@@ -39,6 +35,5 @@ export function projectRailPath(
   if (s.worktreeId && !worktrees.some((w) => w.id === s.worktreeId && w.hiddenAt == null)) return own;
   const base = baseOfSession(s);
   if (!base) return own;
-  // Naming a closed tab would reopen it: go to its place, which opens on the tab left there.
-  return pathForBase(base, isTabHidden(base, s.id) ? undefined : s.id);
+  return pathForBase(base, s.id);
 }

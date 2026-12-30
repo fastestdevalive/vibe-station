@@ -2,7 +2,7 @@ import { createContext, useContext, useRef, useSyncExternalStore, type ReactNode
 
 /**
  * Registry of "actions hosts": slots in a pane's top row. Pane controls portal into a host's pane span by scope.
- * The global Search / "…" / toggle chip is rendered once by `TopActionsOwner` at the top-right of `#workspace-layout`
+ * The global connection dot / toggle chip is rendered once by `TopActionsOwner` at the top-right of `#workspace-layout`
  * and never moves; the registry only picks which host row reserves the chip's width (its reserve span).
  */
 /** Zones that can reserve the chip's width (`TopActionsOwner`'s `zones`, Layout's routing). */

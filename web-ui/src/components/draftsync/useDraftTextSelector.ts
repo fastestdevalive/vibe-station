@@ -6,7 +6,7 @@ import { engineFor, onDraftEngineReady } from "./engine";
  * `select` reads draft text (`readDraftText`) and reduces it to what the caller shows. The caller re-renders only
  * when that string changes, not on every keystroke in every composer.
  */
-export function useDraftTextSelector(api: ApiInstance, select: () => string): void {
+export function useDraftTextSelector(api: ApiInstance, select: () => string): string {
   const subscribe = useCallback(
     (cb: () => void) => {
       const engine = engineFor(api);
@@ -23,5 +23,5 @@ export function useDraftTextSelector(api: ApiInstance, select: () => string): vo
     },
     [api],
   );
-  useSyncExternalStore(subscribe, select);
+  return useSyncExternalStore(subscribe, select);
 }

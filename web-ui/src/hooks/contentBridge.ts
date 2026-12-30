@@ -13,7 +13,8 @@ import { openContent } from "@/lib/openContent";
 import { isSplitContent, useToolsBaseStore } from "@/lib/toolsPaneView";
 import { useServerStore } from "@/hooks/useServerStore";
 import { setPreviewSlot, useWorkspaceStore, type WorkspaceState } from "@/hooks/useStore";
-import { getBaseView, getFocusedTab, useBaseLayoutStore } from "@/store/baseLayoutStore";
+import { viewOfTab } from "@/lib/baseViews";
+import { getBaseView, getFocusedTab, getFullBaseView, useBaseLayoutStore } from "@/store/baseLayoutStore";
 
 let pinNext = false;
 let suppressStoreOpen = false;
@@ -53,7 +54,8 @@ function pinnedFiles(view: BaseLayoutV1): Map<string, FileLikeTab> {
 
 /**
  * Splits: a preview open overwrites only the entry of a file shown as a preview tab here, the tab the layout is about
- * to replace. A file pinned in any loaded layout keeps its entry.
+ * to replace. A file pinned in any loaded layout keeps its entry, and so does a preview an agent's view holds: files
+ * open in shared splits.
  */
 function previewSlot(contextId: string, tabs: string[], activeIdx: number): number {
   const base = useToolsBaseStore.getState().base;
@@ -62,9 +64,11 @@ function previewSlot(contextId: string, tabs: string[], activeIdx: number): numb
   const pinned = new Set<string>();
   const here = baseKey(base);
   for (const { ref } of Object.values(useBaseLayoutStore.getState().entries)) {
-    for (const t of Object.values(getBaseView(ref)?.tabs ?? {})) {
+    const layout = getFullBaseView(ref);
+    if (!layout) continue;
+    for (const t of Object.values(layout.tabs)) {
       if (!isFileLike(t) || t.checkout.id !== contextId) continue;
-      if (!t.preview) pinned.add(t.path);
+      if (!t.preview || viewOfTab(layout, t.id) !== null) pinned.add(t.path);
       else if (baseKey(ref) === here) previews.add(t.path);
     }
   }

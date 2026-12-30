@@ -1,5 +1,6 @@
 import { isDirectDraft } from "@/lib/projectDraft";
-import { baseOfSession, pathForBase } from "@/lib/baseRoutes";
+import type { ApiInstance } from "@/api";
+import { baseOfSession, pathForBase, subagentDraftPath } from "@/lib/baseRoutes";
 import { useMemo } from "react";
 import type { Project, Session, Worktree } from "@/api/types";
 import { useServerStore } from "@/hooks/useServerStore";
@@ -7,6 +8,7 @@ import { useWorkspaceStore } from "@/hooks/useStore";
 import { isSupersededSession } from "@/lib/sessionVisibility";
 import { buildWorktreeActivityMap } from "@/lib/sessionActivity";
 import type { PinnedItem } from "./PinnedSection";
+import { subagentDraftParent, useSubagentDrafts } from "./useSubagentDrafts";
 
 /**
  * Merge a stored drag order with the current live id list: known ids are
@@ -40,6 +42,8 @@ export type TopLevelSidebarItem =
 
 /** A "tab" draft's sidebar row links into the project workspace tab, not the full-page composer. */
 export function draftRowHref(sess: Session): string {
+  const parentId = subagentDraftParent(sess);
+  if (parentId) return subagentDraftPath(parentId);
   return sess.draftConfig?.entryPoint === "tab" && sess.projectId ? sessionPath(sess) : `/draft/${sess.id}`;
 }
 
@@ -60,7 +64,7 @@ export function checkoutPlace(dir: string | undefined, project: string, worktree
 }
 
 /** The by-project / by-worktree maps and display orders the sidebar derives from the central store. */
-export function useSidebarData() {
+export function useSidebarData(api: ApiInstance) {
   const projects = useServerStore((s) => s.projects);
   const worktrees = useServerStore((s) => s.worktrees);
   const sessions = useServerStore((s) => s.sessions);
@@ -98,6 +102,13 @@ export function useSidebarData() {
     }
     return m;
   }, [sessions]);
+  const subagentDrafts = useSubagentDrafts(api);
+  /** `sessionMap` with the "New subagent" drafts: what the worktree rows list. */
+  const agentsByWorktree = useMemo(() => {
+    const m = { ...sessionMap };
+    for (const d of subagentDrafts) if (d.worktreeId) m[d.worktreeId] = [...(m[d.worktreeId] ?? []), d];
+    return m;
+  }, [sessionMap, subagentDrafts]);
   /** Lookup map for session existence by id (used e.g. for checking supersededBy validity). */
   const sessionById = useMemo(
     () => new Map<string, Session>(sessions.map((s) => [s.id, s])),
@@ -252,8 +263,11 @@ export function useSidebarData() {
       const bucket = isDirectDraft(s) ? "direct" : "worktree";
       (m[s.projectId] ??= { direct: [], worktree: [] })[bucket].push(s);
     }
+    for (const d of subagentDrafts) {
+      if (d.projectId && !d.worktreeId) (m[d.projectId] ??= { direct: [], worktree: [] }).direct.push(d);
+    }
     return m;
-  }, [sessions]);
+  }, [sessions, subagentDrafts]);
 
   return {
     projects,
@@ -264,6 +278,8 @@ export function useSidebarData() {
     worktreeMap,
     hiddenWorktreeMap,
     sessionMap,
+    agentsByWorktree,
+    subagentDrafts,
     sessionById,
     worktreeById,
     directSessionMap,

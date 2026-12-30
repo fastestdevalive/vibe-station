@@ -10,7 +10,9 @@ import { useIsMobile } from "@/hooks/useIsMobile";
 import { useServerStore } from "@/hooks/useServerStore";
 import { useWorkspaceStore } from "@/hooks/useStore";
 import { listPredecessors, resolveSupersededChain } from "@/lib/sessionVisibility";
+import { saveLayoutItem } from "@/lib/saveLayout";
 import { sessionLabel } from "@/lib/sessionLabel";
+import { useToolsBaseStore } from "@/lib/toolsPaneView";
 import { chatFontVars } from "./chatFontVars";
 import { useChannelSwitch, type PaneBusy } from "./useChannelSwitch";
 import { AskCaveat } from "@/components/permissions/AskCaveat";
@@ -24,14 +26,17 @@ import { AddToSpaceMenu } from "@/components/spaces/AddToSpaceMenu";
 import { TerminateAgentDialog } from "@/components/agent/TerminateAgentDialog";
 import { useOpenSubagent } from "@/components/chat/useOpenSubagent";
 import { useAgentActions, type AgentAction } from "@/hooks/useAgentActions";
+import { useAgentPane } from "@/components/layout/agentPanes";
+import { ADD_AGENT, PaneAgentList, PaneMenuItems, isPaneView, type PaneMenuView } from "./PaneMenuItems";
 import "./chat-options.css";
+import { runCommand } from "@/lib/commands";
 
 /** Text-size step (shared with the old pane buttons) and the store's clamp (0.75 .. 1.5). */
 export const FONT_STEP = 0.05;
 export const FONT_MIN = 0.75;
 export const FONT_MAX = 1.5;
 
-type View = "menu" | "previous" | "permissions" | "report" | "report-vibe" | "space";
+type View = "menu" | "previous" | "permissions" | "report" | "report-vibe" | "space" | PaneMenuView;
 
 interface ChatOptionsButtonProps {
   /** The agent session of THE pane this button sits in (never "the last active agent"). */
@@ -96,6 +101,19 @@ export function ChatOptionsButton({ sessionId, variant, paneBusy }: ChatOptionsB
   const [permError, setPermError] = useState<string | null>(null);
   const openOther = useOpenSubagent(session ?? undefined);
   const agent = useAgentActions(api, session, openOther);
+  const pane = useAgentPane(session?.id);
+  // The place on screen; none on phones, which have no layout to save.
+  const place = useToolsBaseStore((s) => s.base);
+  const save = isMobile ? null : saveLayoutItem(place);
+  const agentRows: AgentAction[] = agent.actions.flatMap((a) =>
+    a.key === "add-to-space" && save ? [a, { key: "save-space", ...save }] : [a],
+  );
+  // Desktop has no other button for it; phones keep theirs in the top bar.
+  if (!isMobile) {
+    const end = agentRows.findIndex((a) => a.confirm === "terminate");
+    const search = { key: "search", label: "Search anything…", run: () => void runCommand("quickOpen") };
+    agentRows.splice(end < 0 ? agentRows.length : end, 0, search);
+  }
   const [terminating, setTerminating] = useState(false);
 
   // The menu is portaled out of the pane, so it carries the pane's scaled font tokens itself.
@@ -323,9 +341,10 @@ export function ChatOptionsButton({ sessionId, variant, paneBusy }: ChatOptionsB
             <ChevronRight size={14} />
           </span>
         </button>
+        {pane ? <PaneMenuItems pane={pane} onView={setView} onDone={() => close(false)} /> : null}
         <hr className="chat-options__sep" />
         <div className="chat-options__caption">Agent</div>
-        {agent.actions.map((a) => (
+        {agentRows.map((a) => (
           <Fragment key={a.key}>
             {a.dividerBefore ? <hr className="chat-options__sep" /> : null}
             <button
@@ -365,6 +384,11 @@ export function ChatOptionsButton({ sessionId, variant, paneBusy }: ChatOptionsB
             <span className="chat-options__ellip">{sessionLabel(t)}</span>
           </button>
         ))}
+      </>
+    ) : session && isPaneView(view) ? (
+      <>
+        {head(ADD_AGENT[view].label)}
+        {pane ? <PaneAgentList pane={pane} side={ADD_AGENT[view].side} onDone={() => close(false)} /> : null}
       </>
     ) : session && view === "space" ? (
       <>

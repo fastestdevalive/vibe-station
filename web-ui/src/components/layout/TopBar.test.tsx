@@ -96,16 +96,6 @@ describe("TopBar - canvas mode pane toggles", () => {
     expect(screen.getByText("Terminal").closest("button")).toBeEnabled();
   });
 
-  it("desktop has no canvas entries, even for a worktree stored in canvas mode", async () => {
-    const user = userEvent.setup();
-    setCanvasMode();
-    renderTopBar(false);
-    await user.click(screen.getByLabelText("More options"));
-    expect(screen.queryByText(/Canvas layout/)).not.toBeInTheDocument();
-    expect(screen.queryByText(/Split:/)).not.toBeInTheDocument();
-    expect(screen.getByLabelText("Toggle tool panel")).toBeInTheDocument();
-  });
-
   it("Tools button adds/removes a canvas tile (not content visibility) in canvas mode", async () => {
     const user = userEvent.setup();
     setCanvasMode();
@@ -146,7 +136,7 @@ describe("TopBar - canvas mode pane toggles", () => {
     const { container } = renderVariant({ variant: "floating" });
     const group = container.querySelector(".top-bar-floating-actions") as HTMLElement;
     const buttons = group.querySelectorAll("button");
-    expect(buttons, "chip width is --top-actions-w (2 buttons): bump it in workspace.css and CHIP_W").toHaveLength(2);
+    expect(buttons, "chip width is --top-actions-w (1 button): bump it in workspace.css and CHIP_W").toHaveLength(1);
     const last = buttons[buttons.length - 1] as HTMLElement;
     expect(last).toHaveAccessibleName("Toggle tool panel");
     expect(screen.getAllByLabelText("Toggle tool panel")).toHaveLength(1);
@@ -335,7 +325,7 @@ describe("TopBar - project workspace", () => {
     expect(screen.queryByText("Dashboard")).not.toBeInTheDocument();
 
     // The actions group is present
-    expect(screen.getByLabelText("More options")).toBeInTheDocument();
+    expect(screen.getByLabelText("Toggle tool panel")).toBeInTheDocument();
   });
 
   it("4.T9 — on mobile, layoutMode 'project-workspace' preserves project name", () => {
@@ -514,7 +504,7 @@ describe("TopBar - portaled overflow menu (7.T4)", () => {
                 <TopBar
                   variant="floating"
                   projects={projects}
-                  isMobile={false}
+                  isMobile
                   onToggleLeftSidebar={() => {}}
                   leftSidebarCollapsed={false}
                   mobileSidebarOpen={false}

@@ -157,3 +157,35 @@ describe("useBaseBridge in a window that has not shown the worktree yet", () => 
     expect(await openWith({ "wt-1": "sub" }, "other")).toBe("agent:other");
   });
 });
+
+describe("useBaseBridge in a folder", () => {
+  const base: BaseRef = { kind: "project", id: "proj-a", dir: "docs" };
+
+  it("has no Dashboard: its root keeps the agent shown, also with a file focused", async () => {
+    _resetBaseLayouts();
+    sessionStorage.clear();
+    const agent = (id: string) =>
+      ({ id, type: "agent", state: "idle", projectId: "proj-a", worktreeId: null, dir: "docs" }) as Session;
+    useWorkspaceStore.setState({ activeWorktreeId: null, activeDirectContextId: null, activeSessionId: null });
+    useServerStore.setState({ sessions: [agent("a"), agent("b")], loaded: true });
+    useBaseLayoutStore.setState({
+      entries: {
+        [baseKey(base)]: { ref: base, server: { rev: 0, json: null }, pending: [], inFlight: false, status: "ready", readOnly: false },
+      },
+    });
+    const { rerender } = renderHook(({ id }: { id: string | null }) => useBaseBridge(api, base, id, true), {
+      wrapper: MemoryRouter,
+      initialProps: { id: "b" as string | null },
+    });
+    await waitFor(() => expect(useWorkspaceStore.getState().activeSessionId).toBe("b"));
+    const file = fileTab({ kind: "project", id: "proj-a" }, "docs/a.md");
+    act(() => {
+      useBaseLayoutStore.getState().applyOp(base, addTab(file));
+      useBaseLayoutStore.getState().activateTab(base, file.id, { focus: false });
+    });
+    expect(useWorkspaceStore.getState().activeSessionId).toBe("b");
+    rerender({ id: null });
+    await waitFor(() => expect(getFocusedTab(base)?.id).toBe("agent:b"));
+    expect(useWorkspaceStore.getState().activeSessionId).toBe("b");
+  });
+});

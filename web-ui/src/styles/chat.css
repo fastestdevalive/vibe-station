@@ -53,7 +53,7 @@
   position: relative;
 }
 
-/* ── Agent bar (`components/agent/AgentBar.tsx`): one row, `‹ parent / name … subagents, controls, ⋮`. */
+/* ── Agent bar (`components/agent/AgentBar.tsx`): one row, `place / ‹ parent ↳ name … subagents, controls, ⋮`. */
 .agent-bar {
   display: flex;
   flex: none;
@@ -76,6 +76,13 @@
   min-width: 0;
   color: var(--fg-primary);
   font-weight: 500;
+}
+/* Stands in for a tab strip: the name is what drags the agent. */
+.agent-bar[data-pane-bar] .agent-bar__me {
+  user-select: none;
+}
+.agent-bar[data-quiet] .agent-bar__me {
+  color: var(--fg-secondary);
 }
 .agent-bar__name {
   overflow: hidden;

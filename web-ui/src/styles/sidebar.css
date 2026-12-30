@@ -106,7 +106,7 @@
 
 .sb-agent--unread .direct-session__label,
 .sb-agent--unread .pinned-row__primary { font-weight: var(--font-weight-bold, 700); color: var(--fg-primary); }
-.sb-agent--done, .sb-agent--hidden { opacity: 0.6; }
+.sb-agent--done { opacity: 0.6; }
 .sb-parent {
   flex: 0 1 auto;
   min-width: 0;
@@ -116,6 +116,11 @@
   color: var(--fg-muted);
   font-size: var(--font-size-xs);
 }
+/* The hint is cut before the agent's name. */
+@media (min-width: 769px) {
+  .sb-parent { flex-shrink: 999; }
+  .direct-session__label:has(~ .sb-parent) { flex: 1 1 auto; }
+}
 .sb-kids, .sb-count {
   display: inline-flex;
   align-items: center;
@@ -124,6 +129,7 @@
   font-size: var(--font-size-xs);
 }
 .sb-count { margin-left: auto; }
+.sb-view { flex: none; color: var(--fg-muted); }
 .sb-pinmark { flex: none; color: var(--fg-muted); }
 .sb-mono { font-family: var(--font-mono); }
 
@@ -148,20 +154,6 @@
   top: 50%;
   border-top: var(--border-width) solid var(--border-strong);
 }
-
-/* The eye shows on hover or focus. It overlays the row (left of "⋯") so the name keeps its width;
-   only a hidden agent's eye stays in the flow. */
-.sb-eye { opacity: 0; }
-.sb-eye:not(.sb-eye--off) {
-  position: absolute;
-  right: var(--row-action-w);
-  top: 50%;
-  transform: translateY(-50%);
-  pointer-events: none;
-}
-.tree-row:hover .sb-eye, .tree-row:focus-within .sb-eye, .sb-eye--off { opacity: 1; }
-.tree-row:hover .sb-eye, .tree-row:focus-within .sb-eye { pointer-events: auto; background: var(--bg-hover); }
-.left-sidebar--touch .sb-eye { display: none; }
 
 .sb-group {
   display: flex;

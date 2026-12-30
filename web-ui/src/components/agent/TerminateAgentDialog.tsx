@@ -2,7 +2,6 @@ import { useEffect, useRef } from "react";
 import type { ApiInstance } from "@/api";
 import type { Session } from "@/api/types";
 import { Dialog } from "@/components/dialogs/Dialog";
-import { useIsMobile } from "@/hooks/useIsMobile";
 import { apiErrorText } from "@/lib/apiErrorText";
 import { sessionLabel } from "@/lib/sessionLabel";
 import { showToast } from "@/lib/toast";
@@ -25,8 +24,6 @@ export function TerminateAgentDialog({
     const t = setTimeout(() => cancelRef.current?.focus(), 0);
     return () => clearTimeout(t);
   }, []);
-  // Tabs can only be hidden on desktop.
-  const isMobile = useIsMobile();
   const name = sessionLabel(session);
   const n = subagentCount;
   return (
@@ -57,7 +54,6 @@ export function TerminateAgentDialog({
       <p>
         The agent stops and its row goes.
         {n > 0 ? ` Its ${n} subagent${n > 1 ? "s keep" : " keeps"} running and stop${n > 1 ? "" : "s"} reporting to it.` : ""}
-        {isMobile ? "" : " Hide the tab instead to keep it running."}
       </p>
     </Dialog>
   );

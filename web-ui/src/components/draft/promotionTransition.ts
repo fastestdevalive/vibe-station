@@ -389,6 +389,9 @@ export function usePromotionHold(sessionId: string | null | undefined): boolean 
   return !!sessionId && h === sessionId;
 }
 
+/** The session `usePromotionHold` is true for now, if any. */
+export const useHeldDraft = (): string | null => useSyncExternalStore(subscribeHold, () => held, () => null);
+
 /**
  * Start pressed: arm the promotion, hold a tab draft's view (`draftSessionId`) and begin phase 1 (the collapse)
  * while the request is in flight.

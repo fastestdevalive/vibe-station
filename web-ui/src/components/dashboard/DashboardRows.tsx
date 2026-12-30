@@ -43,7 +43,7 @@ export function FolderList({ base, folders }: { base: BaseRef; folders: FolderRo
           key={f.dir}
           type="button"
           className="bdash__row"
-          title={`Open /${f.dir}: its own tabs and dashboard`}
+          title={`Open /${f.dir}: its own agents and tabs`}
           onClick={() => openBase({ ...base, dir: f.dir })}
         >
           <FolderIcon size={14} aria-hidden="true" />

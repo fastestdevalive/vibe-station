@@ -3,13 +3,13 @@
  * `planBlankTab`, `opensBehind`); the on-screen base registers the opener that carries them out
  * (`useBrowserOpener`). With none registered (phone, no splits) the caller uses the tools pane's Browser panel.
  */
+import { isAreaGroup, type ComposedLayout } from "@/lib/baseViews";
 import {
   browserPlacement,
   firstContentGroupId,
   groupOrder,
   isBrowserTab,
   visibleTabs,
-  type BaseLayoutV1,
   type CheckoutRef,
 } from "@/lib/baseLayout";
 
@@ -21,7 +21,7 @@ export type BrowserOpenPlan =
   | { action: "add"; preview: boolean; groupId: string; split: boolean };
 
 export interface PlanContext {
-  layout: BaseLayoutV1;
+  layout: ComposedLayout;
   focusedGroupId: string;
   checkout: CheckoutRef;
   /** Full address a tab is on, from this window's history. */
@@ -37,7 +37,7 @@ export const sameAddress = (a: string | undefined, b: string): boolean => {
 };
 
 /** The page tabs of a layout, the focused split's first. */
-function pageTabs(layout: BaseLayoutV1, focused: string) {
+function pageTabs(layout: ComposedLayout, focused: string) {
   const groups = [focused, ...groupOrder(layout).filter((g) => g !== focused)];
   return groups.flatMap((g) => visibleTabs(layout, g).filter(isBrowserTab));
 }
@@ -56,11 +56,15 @@ export function planBrowserOpen(ctx: PlanContext, url: string, intent: BrowserOp
   return { action: "add", preview: intent !== "new-tab", ...browserPlacement(ctx.layout, ctx.focusedGroupId) };
 }
 
-/** The globe: the focused split's blank page tab, else a new one there. */
+/** The globe: the focused split's blank page tab, else a new one there. From an agent's view: where pages go. */
 export function planBlankTab(ctx: PlanContext): { action: "show"; tabId: string } | { action: "add"; groupId: string } {
   const { layout } = ctx;
-  const groupId =
-    layout.groups[ctx.focusedGroupId]?.role === "terminal" ? firstContentGroupId(layout) : ctx.focusedGroupId;
+  const at = ctx.focusedGroupId;
+  const groupId = isAreaGroup(layout, at)
+    ? browserPlacement(layout, at).groupId
+    : layout.groups[at]?.role === "terminal"
+      ? firstContentGroupId(layout)
+      : at;
   const blank = visibleTabs(layout, groupId)
     .filter(isBrowserTab)
     .find((t) => !t.url && !ctx.urlOf(t.id));

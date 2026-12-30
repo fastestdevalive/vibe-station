@@ -62,6 +62,7 @@
 .space-add-to select { flex: 1; min-width: 0; }
 .space-results { display: flex; flex-direction: column; min-height: 120px; max-height: 300px; overflow: auto; }
 .space-result__name { white-space: nowrap; }
+.space-result__name:has(> .placed-name) { min-width: 0; overflow: hidden; }
 .space-result__sub { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-muted); font-size: var(--font-size-sm); }
 .space-result__state { color: var(--fg-secondary); font-size: var(--font-size-sm); }
 .space-result__state--added { color: var(--fg-muted); }

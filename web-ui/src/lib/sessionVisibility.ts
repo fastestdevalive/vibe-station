@@ -1,4 +1,5 @@
 import type { Session } from "@/api/types";
+import { sessionDir } from "@/lib/sessionDir";
 
 /**
  * Pure helpers that define which agent sessions are "tab-visible" and how the
@@ -198,6 +199,14 @@ export function pickWorktreeAgent(
   if (main) return main.id;
   if (nonArchived.length > 0) return [...nonArchived].sort(compareTabOrder)[0]!.id;
   return [...visible].sort(compareTabOrder)[0]!.id;
+}
+
+/** The agent a worktree opens on: its main agent, else the first one in its root folder. */
+export function mainAgentOf(sessions: Session[] | undefined): Session | undefined {
+  const agents = (sessions ?? [])
+    .filter((s) => isTabVisibleAgent(s) && s.archivedAt == null && s.state !== "drafting" && !sessionDir(s))
+    .sort(compareTabOrder);
+  return agents.find((s) => s.isMain) ?? agents[0];
 }
 
 /**

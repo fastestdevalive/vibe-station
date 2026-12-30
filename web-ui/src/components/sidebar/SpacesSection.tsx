@@ -10,6 +10,8 @@ import { RelativeTime } from "@/components/layout/RelativeTime";
 import type { WorkspaceDoc } from "@/hooks/useStore";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { pathForBase } from "@/lib/baseRoutes";
+import { PlacedName } from "@/components/shared/PlacedName";
+import { listPlace } from "@/lib/placeLabel";
 import { sessionActivityAt } from "@/lib/sessionActivity";
 import { sessionLabel, worktreeLabel } from "@/lib/sessionLabel";
 import { coveringMember, spaceAgentCount, spaceNeedsYou, spaceSessionIds } from "@/lib/spaceMembership";
@@ -40,6 +42,8 @@ function MemberRow({ space, session: s }: { space: Space; session: Session }) {
   const via = rule && rule.kind !== "session" ? (rule.kind === "folder" ? "whole folder" : "whole worktree") : "";
   const place = s.vibeId ? sessionPlace(s) : wt ? worktreeLabel(wt) : "project root";
   const where = [place, s.dir ? `/${s.dir}` : "", via].filter(Boolean).join(" · ");
+  const lives = ui.isMobile ? null : listPlace(s, ui.sessions, { worktrees: ui.worktrees, projects: ui.projects });
+  const under = lives ? [ui.projectById[s.projectId ?? ""]?.name, via].filter(Boolean).join(" · ") : where;
   const open = () => {
     navigate(spaceHref(space.id, s.id));
     ui.closeDrawer();
@@ -71,9 +75,11 @@ function MemberRow({ space, session: s }: { space: Space; session: Session }) {
         </span>
         <div className="pinned-row__text">
           <span className="pinned-row__line">
-            <span className="pinned-row__primary">{label}</span>
+            <span className="pinned-row__primary">
+              <PlacedName place={lives}>{label}</PlacedName>
+            </span>
           </span>
-          <span className="pinned-row__subhead">{where}</span>
+          <span className="pinned-row__subhead">{under}</span>
         </div>
         <div className="wt-row__trail pinned-row__trail" style={{ position: "relative", zIndex: 2 }}>
           <RelativeTime className="wt-row__time" at={sessionActivityAt(s)} />

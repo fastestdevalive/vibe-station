@@ -4,9 +4,11 @@
  */
 import { useEffect } from "react";
 import { registerDropHandler, type DragSource, type DropTarget } from "@/components/dnd/types";
-import { addTab, baseKey, deviceTab, isDeviceTab, moveTab, newGroupId, splitGroup, visibleTabs, type BaseRef } from "@/lib/baseLayout";
+import { addTab, baseKey, deviceTab, isDeviceTab, moveTab, newGroupId, splitArea, splitGroup, visibleTabs, type BaseRef } from "@/lib/baseLayout";
 import { detachDevices, tabWithDevice } from "@/lib/devices/group";
-import { canSplit } from "@/lib/fitTree";
+import { isAreaGroup } from "@/lib/baseViews";
+import { canSplit, canSplitArea } from "@/lib/fitTree";
+import { STAYS } from "@/lib/tabPlacement";
 import { showToast } from "@/lib/toast";
 import { activeTabOf, getBaseView, getBaseWindow, useBaseLayoutStore } from "@/store/baseLayoutStore";
 import { selectDevice } from "@/store/deviceUiStore";
@@ -38,20 +40,31 @@ export function useDeviceDrops(base: BaseRef, size: () => { w: number; h: number
         (target.kind === "pane" || target.kind === "strip") &&
         baseKey(target.base) === baseKey(base));
 
-    const edgeFits = (target: DropTarget) => {
+    /** Over an agent's view a device can only go to an edge, and then beside the whole agent area. */
+    const overAgent = (target: DropTarget) => {
       const view = getBaseView(base);
-      if (!view || target.kind !== "pane" || target.side === "center") return true;
+      return !!view && (target.kind === "pane" || target.kind === "strip") && isAreaGroup(view, target.groupId);
+    };
+    const fits = (target: DropTarget) => {
+      const view = getBaseView(base);
+      if (!view) return true;
+      if (target.kind !== "pane" || target.side === "center") return !overAgent(target);
       const { w, h } = size();
-      return canSplit(view.root, target.groupId, target.side, w, h);
+      return overAgent(target)
+        ? canSplitArea(view.root, view.area!, target.side, w, h)
+        : canSplit(view.root, target.groupId, target.side, w, h);
     };
 
     return registerDropHandler(mine, {
       label: (source, target) => {
         if (comparesDevices(base, source, target)) return "Compare side by side";
-        if (target.kind !== "pane" || target.side === "center") return "Open here";
-        return edgeFits(target) ? `Split ${target.side}` : "No room to split";
+        if (target.kind !== "pane" || target.side === "center") {
+          return overAgent(target) ? "Drop it at an edge" : "Open here";
+        }
+        if (!fits(target)) return "No room to split";
+        return overAgent(target) ? STAYS : `Split ${target.side}`;
       },
-      canDrop: (_source, target) => edgeFits(target),
+      canDrop: (_source, target) => fits(target),
       onDrop: (source, target) => {
         const open = comparedTab(base, source, target);
         if (open) {
@@ -77,7 +90,10 @@ export function useDeviceDrops(base: BaseRef, size: () => { w: number; h: number
           }
           leave();
           const id = newGroupId();
-          store().applyOp(base, splitGroup(target.groupId, target.side, tab, id));
+          store().applyOp(
+            base,
+            overAgent(target) ? splitArea(target.side, tab, id) : splitGroup(target.groupId, target.side, tab, id),
+          );
           store().focusGroup(base, id);
         } else {
           const before = target.kind === "strip" ? (visibleTabs(view, target.groupId)[target.index]?.id ?? null) : null;

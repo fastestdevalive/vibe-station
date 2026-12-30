@@ -6,7 +6,7 @@ import { ProjectDashboard } from "./ProjectDashboard";
 import "./worktreeCard.css";
 import "./baseDashboard.css";
 
-/** The Dashboard tab of a project or folder base. Worktree roots have no Dashboard; spaces and vibes have their own pages. */
+/** The Dashboard of a project, and the phone's page for a project folder. Worktree roots have none; spaces and vibes have their own. */
 export function BaseDashboard({ api, base }: { api: ApiInstance; base: BaseRef }) {
   const worktree = useServerStore((s) =>
     base.kind === "worktree" ? s.worktrees.find((w) => w.id === base.id) : undefined,

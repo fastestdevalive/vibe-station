@@ -4,6 +4,7 @@ import type { BaseRef } from "@/lib/baseLayout";
 import { MOBILE_QUERY } from "@/hooks/useIsMobile";
 import { useServerStore } from "@/hooks/useServerStore";
 import { sessionDir } from "@/lib/sessionDir";
+import { mainAgentOf } from "@/lib/sessionVisibility";
 
 /** The base a session lives in; null for a session with no vibe, worktree or project (global draft). */
 export function baseOfSession(
@@ -68,14 +69,23 @@ export function openSession(sessionId: string, opts?: { inSpace?: string }): voi
   }
 }
 
-/** Show a base in this window. */
-export function openBase(ref: BaseRef): void {
-  navigator_?.(pathForBase(ref));
+/** Route of a base picked from a list: on desktop a worktree opens on its main agent. */
+export function pathToOpenBase(ref: BaseRef): string {
+  if (ref.kind !== "worktree" || ref.dir || window.matchMedia?.(MOBILE_QUERY).matches) return pathForBase(ref);
+  const { sessions } = useServerStore.getState();
+  return pathForBase(ref, mainAgentOf(sessions.filter((s) => s.worktreeId === ref.id))?.id);
 }
 
-/** Open the full-screen draft composer for a new subagent under `parentSessionId`. */
+/** Show a base in this window. */
+export function openBase(ref: BaseRef): void {
+  navigator_?.(pathToOpenBase(ref));
+}
+
+/** The full-screen draft composer for a new subagent under `parentSessionId`. */
+export const subagentDraftPath = (parentSessionId: string): string => `/draft/subagent/${encodeURIComponent(parentSessionId)}`;
+
 export function openNewSubagent(parentSessionId: string): void {
-  navigator_?.(`/draft/subagent/${encodeURIComponent(parentSessionId)}`);
+  navigator_?.(subagentDraftPath(parentSessionId));
 }
 
 type Invoke = (cmd: string, args: Record<string, unknown>) => Promise<unknown>;

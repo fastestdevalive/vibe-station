@@ -23,11 +23,41 @@ export function minHeight(n: LayoutNode): number {
 
 /** May a new split be made beside `groupId` in a `w` x `h` area? (`w`/`h` 0 = not measured: only the cap applies.) */
 export function canSplit(root: LayoutNode | null, groupId: string, side: Side, w: number, h: number): boolean {
-  if (collectTileIds(root).length >= MAX_SPLITS) return false;
   const leaf = findLeafId(root, groupId);
-  if (!leaf) return false;
-  const next = insertPane(root, leaf, side, "__new__", { leaf: "__leaf__", split: "__split__" });
+  return leaf !== null && fitsBeside(root, leaf, side, w, h);
+}
+
+/** `canSplit` for a split beside the whole agent area (`area`: the groups in it), whatever its own splits are. */
+export function canSplitArea(root: LayoutNode | null, area: string[], side: Side, w: number, h: number): boolean {
+  const node = areaNode(root, area);
+  return node !== null && fitsBeside(root, node.id, side, w, h);
+}
+
+function fitsBeside(root: LayoutNode | null, nodeId: string, side: Side, w: number, h: number): boolean {
+  if (collectTileIds(root).length >= MAX_SPLITS) return false;
+  const next = insertPane(root, nodeId, side, "__new__", { leaf: "__leaf__", split: "__split__" });
   return (w <= 0 || minWidth(next) <= w) && (h <= 0 || minHeight(next) <= h);
+}
+
+/** The part of the tree that holds the agent area and nothing else. */
+export function areaNode(node: LayoutNode | null, area: string[]): LayoutNode | null {
+  if (!node || collectTileIds(node).every((g) => area.includes(g))) return node;
+  if (node.type === "leaf") return null;
+  for (const child of node.children) {
+    const found = areaNode(child, area);
+    if (found) return found;
+  }
+  return null;
+}
+
+/** Does `groupId` reach the `side` edge of `node`? */
+export function touchesEdge(node: LayoutNode | null, groupId: string, side: Side): boolean {
+  if (!node) return false;
+  if (node.type === "leaf") return node.tileId === groupId;
+  const along = (side === "left" || side === "right") === (node.axis === "row");
+  if (!along) return node.children.some((c) => touchesEdge(c, groupId, side));
+  const first = side === "left" || side === "top";
+  return touchesEdge(node.children[first ? 0 : node.children.length - 1]!, groupId, side);
 }
 
 /** Give each child its share, but none less than `mins` (as fractions of the split). */
@@ -64,8 +94,11 @@ export interface FitResult {
   folded: Record<string, string[]>;
 }
 
-/** The tree to draw in a `w` x `h` area. `mru` is the focus order, the focused group first. */
-export function fitTree(root: LayoutNode | null, w: number, h: number, mru: string[]): FitResult {
+/**
+ * The tree to draw in a `w` x `h` area. `mru` is the focus order, the focused group first. With `area` (the groups of
+ * the agent area) shared groups fold into each other first, then the area's own; one of each shares a strip only last.
+ */
+export function fitTree(root: LayoutNode | null, w: number, h: number, mru: string[], area?: string[]): FitResult {
   const folded: Record<string, string[]> = {};
   let out = root;
   if (!out || w <= 0) return { root: out, folded };
@@ -83,10 +116,19 @@ export function fitTree(root: LayoutNode | null, w: number, h: number, mru: stri
       const without = removePane(out, findLeafId(out, g)!);
       return !!without && minWidth(without) < minWidth(out!);
     });
-    const pool = candidates.length > 0 ? candidates : order.filter((g) => g !== focused);
+    const inArea = (g: string) => area?.includes(g) === true;
+    const mates = (g: string) => order.filter((o) => inArea(o) === inArea(g));
+    const steps = area
+      ? [
+          candidates.filter((g) => !inArea(g) && mates(g).length > 1),
+          candidates.filter((g) => inArea(g) && mates(g).length > 1),
+        ]
+      : [];
+    const pool = [...steps, candidates].find((s) => s.length > 0) ?? order.filter((g) => g !== focused);
     const victim = pool.reduce((a, b) => (rank(b) > rank(a) ? b : a));
-    const at = order.indexOf(victim);
-    const heir = order[at - 1] ?? order[at + 1]!;
+    const near = area && mates(victim).length > 1 ? mates(victim) : order;
+    const at = near.indexOf(victim);
+    const heir = near[at - 1] ?? near[at + 1]!;
     folded[heir] = [...(folded[heir] ?? []), victim, ...(folded[victim] ?? [])];
     delete folded[victim];
     out = removePane(out, findLeafId(out, victim)!)!;

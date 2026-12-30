@@ -3,28 +3,28 @@
  * tools panes are NOT rendered here: they live in the route's one `PaneHostLayer` and show through `PaneOutlet`s, so
  * nothing this component does (switching, splitting, folding, fullscreen) remounts a pane.
  */
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useDroppable } from "@dnd-kit/core";
+import { Plus } from "lucide-react";
 import type { ApiInstance } from "@/api";
 import type { Session } from "@/api/types";
 import { TerminateAgentDialog } from "@/components/agent/TerminateAgentDialog";
 import { useArtifactsStore } from "@/components/artifacts/artifactsStore";
 import { DeviceTabBody } from "@/components/devices/DeviceTabBody";
 import { openCompareMenu } from "@/components/devices/groupActions";
-import { comparesDevices, useDeviceDrops } from "@/components/devices/useDeviceDrops";
+import { useDeviceDrops } from "@/components/devices/useDeviceDrops";
 import { tabWithDevice } from "@/lib/devices/group";
 import { BaseDashboard } from "@/components/dashboard/BaseDashboard";
 import { ConfirmDialog } from "@/components/dialogs/ConfirmDialog";
 import { dndData, useDragState, useDropZone } from "@/components/dnd/AppDndProvider";
-import { registerDropHandler, type DragSource, type DropTarget } from "@/components/dnd/types";
 import { BrowserTabLayer, type PageTabPlacement } from "@/components/browser/BrowserTabLayer";
 import { isReportTab } from "@/components/browser/reportTab";
 import { showForAgent, useBrowserOpener } from "@/components/browser/useBrowserOpener";
 import { DraftComposer } from "@/components/draft/DraftComposer";
 import { LocalDraftComposer } from "@/components/draft/LocalDraftComposer";
 import { clearDraftText, mayHaveDraftText, vibeDraftScope } from "@/components/draftsync";
-import { usePromotionHold } from "@/components/draft/promotionTransition";
+import { useHeldDraft, usePromotionHold } from "@/components/draft/promotionTransition";
 import { AddToSpaceMenu } from "@/components/spaces/AddToSpaceMenu";
 import { SpaceDashboard } from "@/components/spaces/SpaceDashboard";
 import { VibeHome } from "@/components/vibes/VibePage";
@@ -59,7 +59,7 @@ import {
   setBrowserUrl,
   savedBrowserUrl,
   setSplitSizes,
-  splitGroup,
+  takeOut,
   terminalGroupId,
   terminalTab,
   unhideTab,
@@ -72,30 +72,38 @@ import {
   type TabDescriptor,
   type VibeDraftTab,
 } from "@/lib/baseLayout";
+import { AREA_GROUP, hasViews, isAreaGroup, type ComposedLayout } from "@/lib/baseViews";
 import { registerCommand } from "@/lib/commands";
-import { canSplit, fitTree, storedSizes } from "@/lib/fitTree";
+import { fitTree, storedSizes, touchesEdge } from "@/lib/fitTree";
 import { registerContentOpener } from "@/lib/openContent";
 import { createTabDraft, openNewAgentDraft, opensFullScreen } from "@/lib/projectDraft";
+import { saveLayoutItem } from "@/lib/saveLayout";
 import { sessionDir } from "@/lib/sessionDir";
 import { sessionLabel, worktreeLabel } from "@/lib/sessionLabel";
+import { compareTabOrder } from "@/lib/sessionVisibility";
 import { canRemoveMember, ruleCovers } from "@/lib/spaceMembership";
+import { canMoveInto, joinsView, splitBeside, STAYS } from "@/lib/tabPlacement";
 import { collectTileIds, randomToken, type LayoutNode, type Side } from "@/lib/tiling";
+import { shortcutHints } from "@/lib/shortcutHints";
 import { showToast } from "@/lib/toast";
 import {
   activeTabOf,
   focusedGroupId,
+  fullscreenGroupOf,
   getBaseView,
   getBaseWindow,
   revealTerminal,
   useBaseLayoutStore,
   useBaseView,
   useBaseWindow,
+  type BaseWindow,
 } from "@/store/baseLayoutStore";
 import { useBrowserLayerStore } from "@/store/browserLayerStore";
 import { useSpacesStore } from "@/store/spacesStore";
 import { useVibesStore } from "@/store/vibesStore";
+import { publishAgentPanes, type AddSide, type AgentPane, type AgentPaneActions, type AgentSpot } from "./agentPanes";
 import type { BaseBridge } from "./useBaseBridge";
-import { GroupTabsStrip, tabName, type MenuItem, type StripTab } from "./GroupTabsStrip";
+import { GroupTabsStrip, tabName, type DismissKind, type MenuItem, type StripTab } from "./GroupTabsStrip";
 import { NewTabPage } from "./NewTabPage";
 import { PaneOutlet } from "./paneOutlets";
 import type { PaneKey } from "./PaneHostLayer";
@@ -103,6 +111,7 @@ import { SplitTree } from "./SplitTree";
 import { TabContent } from "./TabContent";
 import { SplitTabContext } from "@/lib/splitTabContext";
 import { TerminateTerminalDialog } from "./TerminateTerminalDialog";
+import { useTabDrops } from "./useTabDrops";
 
 const CONTENT_KINDS = new Set(["file", "diff", "commit", "artifact", "device", "new-tab"]);
 const ONLY_TAB = "This is the only tab in its split. Drag it into another split instead.";
@@ -132,6 +141,32 @@ export function basePaneKeys(
   return [...keys];
 }
 
+const hiddenTerminals = (view: BaseLayoutV1 | null): TabDescriptor[] =>
+  view ? groupOrder(view).flatMap((g) => hiddenTabs(view, g)).filter((t) => t.kind === "terminal") : [];
+
+/** Agents drawn in the same view as `tabId` (itself too), and how many tabs that view has. */
+function viewOnScreen(view: ComposedLayout, tabId: string): { tabs: TabDescriptor[]; agents: TabDescriptor[] } | null {
+  const group = groupOfTab(view, tabId);
+  if (!group || !view.area?.includes(group)) return null;
+  const tabs = [group, ...view.area.filter((g) => g !== group)].flatMap((g) => visibleTabs(view, g));
+  return { tabs, agents: tabs.filter((t) => t.kind === "agent") };
+}
+
+/** Which agent of the view shows once `tabId` left it: of its own split first, the active one or its neighbour. */
+function agentLeft(view: ComposedLayout, win: BaseWindow, tabId: string): string | undefined {
+  const own = groupOfTab(view, tabId);
+  const groups = own && view.area ? [own, ...view.area.filter((g) => g !== own)] : [];
+  for (const g of groups) {
+    const agents = visibleTabs(view, g).filter((t) => t.kind === "agent").map((t) => t.id);
+    const active = activeTabOf(view, win, g)?.id;
+    if (active && active !== tabId && agents.includes(active)) return active;
+    const at = agents.indexOf(tabId);
+    const near = at < 0 ? agents[0] : (agents[at - 1] ?? agents[at + 1]);
+    if (near) return near;
+  }
+  return undefined;
+}
+
 /** The group whose strip sits at the window's top-right corner. */
 function topRightGroup(node: LayoutNode): string {
   if (node.type === "leaf") return node.tileId;
@@ -153,6 +188,7 @@ export function BaseWorkspace({ api, base, peek, onAgentCreated }: BaseWorkspace
   const spaces = useSpacesStore((s) => s.spaces);
   const vibes = useVibesStore((s) => s.vibes);
   const artifacts = useArtifactsStore((s) => s.byScope);
+  const heldDraft = useHeldDraft();
   const baseId = baseKey(base);
   const space = base.kind === "space" ? spaces.find((s) => s.id === base.id) : undefined;
   const vibe = base.kind === "vibe" ? vibes.find((v) => v.id === base.id) : undefined;
@@ -198,7 +234,10 @@ export function BaseWorkspace({ api, base, peek, onAgentCreated }: BaseWorkspace
     [api, base],
   );
 
-  /** Hide an agent or terminal (it keeps running); close anything else. */
+  /**
+   * Hide an agent or terminal (it keeps running); close anything else. Where agents have views, an agent leaves the
+   * view it shares and gets its own; one that is alone stays.
+   */
   const dismiss = useCallback(
     (tab: TabDescriptor) => {
       if (isVibeDraftTab(tab)) {
@@ -217,9 +256,27 @@ export function BaseWorkspace({ api, base, peek, onAgentCreated }: BaseWorkspace
       const before = getBaseView(base);
       const group = before && groupOfTab(before, tab.id);
       const name = tabName(tab, sessionsNow());
+      if (tab.kind === "agent" && hasViews(base)) {
+        const shown = before && viewOnScreen(before, tab.id);
+        if (!shown || shown.tabs.length < 2) return;
+        // The view stays on screen when another agent is left in it.
+        const next = agentLeft(before, getBaseWindow(base), tab.id);
+        const { selected } = getBaseWindow(base);
+        if (next && (!selected || selected === tab.id)) store().activateTab(base, next, { focus: false });
+        store().applyOp(base, takeOut(tab.id));
+        if (!next) store().activateTab(base, tab.id);
+        const done = (useWorkspaceStore.getState().sessionStates[tab.sessionId] ?? sessionById(tab.sessionId)?.state) === "done";
+        showToast(
+          next && done && useWorkspaceStore.getState().hideInactiveWorktrees
+            ? `${name} has its own view again. It is done, so "Hide done" hides it in the sidebar.`
+            : `${name} has its own view again and is still running.`,
+        );
+        return;
+      }
       store().applyOp(base, hideTab(tab.id));
       const closed = !!group && !getBaseView(base)?.groups[group];
-      showToast(`${name} is hidden and still running. It is in +N${closed ? ", and its empty split closed" : ""}.`);
+      const back = tab.kind === "terminal" ? `Bring it back with Terminal (${shortcutHints().terminal})` : "Bring it back from the sidebar";
+      showToast(`${name} is hidden and still running.${closed ? " Its empty split closed." : ""} ${back}.`);
     },
     [api, base, closeVibeDraft],
   );
@@ -234,15 +291,21 @@ export function BaseWorkspace({ api, base, peek, onAgentCreated }: BaseWorkspace
       }
       const from = groupOfTab(current, tab.id);
       if (from === targetGroup && visibleTabs(current, targetGroup).length <= 1) {
-        showToast(ONLY_TAB);
+        const lone = tab.kind === "agent" && viewOnScreen(current, tab.id)?.tabs.length === 1;
+        showToast(
+          lone
+            ? `Nothing to split yet. Drag another agent from the sidebar onto ${tabName(tab, sessionsNow())}.`
+            : ONLY_TAB,
+        );
         return;
       }
-      if (!canSplit(current.root, targetGroup, side, size.current.w, size.current.h)) {
+      const make = splitBeside(current, targetGroup, side, tab, size.current);
+      if (!make) {
         showToast(NO_ROOM);
         return;
       }
       const id = newGroupId();
-      store().applyOp(base, splitGroup(targetGroup, side, tab, id));
+      store().applyOp(base, make(id));
       store().focusGroup(base, id);
       store().activateTab(base, tab.id);
     },
@@ -264,15 +327,17 @@ export function BaseWorkspace({ api, base, peek, onAgentCreated }: BaseWorkspace
 
   useNewVibeChatRequest(base.kind === "vibe" && view !== null, openVibeDraft);
 
-  /** "+" on a split: a composer for a project, worktree, folder or Vibe; the New tab page for a space. */
+  /** "+" on a split: a composer for a project, worktree, folder or Vibe; the New tab page for a space or a shared split. */
   const addNewTab = useCallback(
     (groupId: string) => {
       if (base.kind === "vibe") {
         openVibeDraft(groupId);
         return;
       }
+      const current = getBaseView(base);
+      const shared = hasViews(base) && !!current && !isAreaGroup(current, groupId);
       // A project's root leaves the split for the full screen.
-      if (opensFullScreen(base)) {
+      if (opensFullScreen(base) && !shared) {
         if (creatingDraft.current) return;
         creatingDraft.current = true;
         void openNewAgentDraft(api, { base }).finally(() => {
@@ -280,7 +345,7 @@ export function BaseWorkspace({ api, base, peek, onAgentCreated }: BaseWorkspace
         });
         return;
       }
-      if (base.kind === "project" || base.kind === "worktree") {
+      if ((base.kind === "project" || base.kind === "worktree") && !shared) {
         if (creatingDraft.current) return;
         creatingDraft.current = true;
         void createTabDraft(api, { ...base, kind: base.kind })
@@ -297,7 +362,6 @@ export function BaseWorkspace({ api, base, peek, onAgentCreated }: BaseWorkspace
           });
         return;
       }
-      const current = getBaseView(base);
       if (!current) return;
       const existing = Object.values(current.tabs).find((t) => t.kind === "new-tab");
       const tab = existing ?? newTabPage();
@@ -310,9 +374,9 @@ export function BaseWorkspace({ api, base, peek, onAgentCreated }: BaseWorkspace
   const newAgent = useCallback(() => {
     if (base.kind === "vibe") {
       openVibeDraft();
-      return;
+      return Promise.resolve(null);
     }
-    void openNewAgentDraft(api, {
+    return openNewAgentDraft(api, {
       base,
       ...(base.kind === "space" ? { spaceId: base.id } : {}),
     });
@@ -342,9 +406,10 @@ export function BaseWorkspace({ api, base, peek, onAgentCreated }: BaseWorkspace
           };
           if (toRight && !(isDeviceTab(tab) && tabWithDevice(current, tab.deviceIds[0]!))) {
             const group = focusedGroupId(current, getBaseWindow(base));
-            if (canSplit(current.root, group, "right", size.current.w, size.current.h)) {
+            const make = splitBeside(current, group, "right", next, size.current);
+            if (make) {
               const id = newGroupId();
-              store().applyOp(base, splitGroup(group, "right", next, id));
+              store().applyOp(base, make(id));
               store().focusGroup(base, id);
               store().activateTab(base, tab.id);
               return;
@@ -358,14 +423,17 @@ export function BaseWorkspace({ api, base, peek, onAgentCreated }: BaseWorkspace
             return;
           }
           if (current.tabs[tab.id]) {
+            // Another agent's view holds it: opening it here makes it shared, as the shown agent does not change.
+            if (!quiet && groupOfTab(current, tab.id) === null) store().applyOp(base, takeOut(tab.id));
             store().applyOp(base, addTab(next));
             show();
             return;
           }
           const to = contentPlacement(current, focusedGroupId(current, getBaseWindow(base)));
-          if (to.split && canSplit(current.root, to.groupId, "right", size.current.w, size.current.h)) {
+          const make = to.split ? splitBeside(current, to.groupId, "right", next, size.current) : null;
+          if (make) {
             const id = newGroupId();
-            const split = splitGroup(to.groupId, "right", next, id);
+            const split = make(id);
             // Every window on this base gets a quiet open: the replay must not move a tab another one already added.
             store().applyOp(base, quiet ? (l) => (l.tabs[tab.id] ? l : split(l)) : split);
             if (!quiet && !agent) store().focusGroup(base, id);
@@ -428,6 +496,15 @@ export function BaseWorkspace({ api, base, peek, onAgentCreated }: BaseWorkspace
     }
   }, [api, base]);
 
+  /** Nothing else lists hidden terminals, so all of them come back. False when there are none. */
+  const showHiddenTerminals = useCallback((): boolean => {
+    const hidden = hiddenTerminals(getBaseView(base));
+    for (const t of hidden) store().applyOp(base, unhideTab(t.id));
+    const last = hidden[hidden.length - 1];
+    if (last) activate(last.id);
+    return !!last;
+  }, [base, activate]);
+
   const toggleTerminal = useCallback(async () => {
     const current = getBaseView(base);
     if (!current) return;
@@ -440,22 +517,14 @@ export function BaseWorkspace({ api, base, peek, onAgentCreated }: BaseWorkspace
       else activate((shown.find((t) => t.id === win.active[group!]) ?? shown[shown.length - 1]!).id);
       return;
     }
-    const hidden = groupOrder(current)
-      .flatMap((g) => hiddenTabs(current, g))
-      .filter((t) => t.kind === "terminal");
-    const last = hidden[hidden.length - 1];
-    if (last) {
-      store().applyOp(base, unhideTab(last.id));
-      activate(last.id);
-      return;
-    }
+    if (showHiddenTerminals()) return;
     if (base.kind === "space") {
       openAppDialog({ kind: "space-terminal", spaceId: base.id });
       return;
     }
     const id = await createShell();
     if (id) useWorkspaceStore.getState().setActiveTerminalSession(id);
-  }, [base, activate, createShell]);
+  }, [base, activate, createShell, showHiddenTerminals]);
 
   useEffect(() => {
     const splitFocused = (side: Side) => () => {
@@ -477,44 +546,7 @@ export function BaseWorkspace({ api, base, peek, onAgentCreated }: BaseWorkspace
   const boxSize = useCallback(() => size.current, []);
   useDeviceDrops(base, boxSize);
 
-  // Tab drags: onto a strip (reorder / move) or onto a split's body (move there, or a new split at that edge).
-  useEffect(() => {
-    const mine = (source: DragSource, target: DropTarget) =>
-      source.kind === "tab" &&
-      (target.kind === "strip" || target.kind === "pane") &&
-      baseKey(source.base) === baseKey(base) &&
-      baseKey(target.base) === baseKey(base) &&
-      !comparesDevices(base, source, target);
-    const fits = (source: DragSource, target: DropTarget) => {
-      const current = getBaseView(base);
-      if (!current || source.kind !== "tab") return false;
-      if (target.kind !== "pane" || target.side === "center") return true;
-      if (source.groupId === target.groupId && visibleTabs(current, target.groupId).length <= 1) return false;
-      return canSplit(current.root, target.groupId, target.side, size.current.w, size.current.h);
-    };
-    return registerDropHandler(mine, {
-      label: (source, target) => {
-        if (target.kind !== "pane" || target.side === "center") return "Move here";
-        return fits(source, target) ? `Split ${target.side}` : "No room to split";
-      },
-      canDrop: fits,
-      onDrop: (source, target) => {
-        const current = getBaseView(base);
-        if (!current || source.kind !== "tab") return;
-        if (target.kind === "strip") {
-          const before = visibleTabs(current, target.groupId)[target.index]?.id ?? null;
-          store().applyOp(base, moveTab(source.tab.id, target.groupId, before));
-          activate(source.tab.id);
-        } else if (target.kind === "pane") {
-          if (target.side !== "center") split(source.tab, target.groupId, target.side);
-          else if (source.groupId !== target.groupId) {
-            store().applyOp(base, moveTab(source.tab.id, target.groupId));
-            activate(source.tab.id);
-          }
-        }
-      },
-    });
-  }, [base, split, activate]);
+  useTabDrops(base, boxSize);
 
   /** A new shell in the split it was asked from (it may first land in the terminal split). */
   const newTerminalIn = (groupId: string) =>
@@ -524,33 +556,62 @@ export function BaseWorkspace({ api, base, peek, onAgentCreated }: BaseWorkspace
       activate(terminalTab(id).id);
     });
 
+  const moveItems = (tab: TabDescriptor, groupId: string): MenuItem[] =>
+    groupOrder(view!).flatMap((g, i) =>
+      g === groupId || !canMoveInto(view!, tab, g)
+        ? []
+        : [
+            {
+              label: `Move to split ${i + 1}`,
+              onSelect: () => {
+                store().applyOp(base, moveTab(tab.id, g));
+                activate(tab.id);
+              },
+            },
+          ],
+    );
+
+  const hiddenTerminalsItem = (): MenuItem[] => {
+    const n = hiddenTerminals(view).length;
+    if (!n) return [];
+    return [{ label: n > 1 ? `Show ${n} hidden terminals` : "Show hidden terminal", onSelect: () => void showHiddenTerminals() }];
+  };
+
+  /** What closing a tab does: its button and its menu item. null = neither. */
+  const dismissKind = (tab: TabDescriptor): DismissKind | null => {
+    if (tab.kind === "dashboard") return null;
+    if (!isSessionTab(tab)) return "close";
+    if (sessions.find((s) => s.id === tab.sessionId)?.state === "drafting") return "discard";
+    if (tab.kind === "terminal" || !hasViews(base)) return "hide";
+    return view && (viewOnScreen(view, tab.id)?.tabs.length ?? 0) > 1 ? "take-out" : null;
+  };
+
+  const dismissItem = (tab: TabDescriptor): MenuItem[] => {
+    const kind = dismissKind(tab);
+    if (!kind) return [];
+    const label = kind === "take-out" ? "Take out of this view" : isSessionTab(tab) ? "Hide" : "Close";
+    return [{ label, dividerBefore: true, onSelect: () => dismiss(tab) }];
+  };
+
   const menuFor = (tab: TabDescriptor, groupId: string, at: { x: number; y: number }): MenuItem[] => {
     if (!view) return [];
-    const terminalItem: MenuItem[] =
-      base.kind === "project" || base.kind === "worktree"
+    const save = saveLayoutItem(base);
+    const layoutItems: MenuItem[] = [
+      ...(base.kind === "project" || base.kind === "worktree"
         ? [{ label: "New terminal", onSelect: () => newTerminalIn(groupId) }]
-        : [];
-    if (tab.kind === "dashboard") return [{ label: "The Dashboard stays where it is", caption: true }, ...terminalItem];
+        : []),
+      ...hiddenTerminalsItem(),
+      ...(save ? [{ label: save.label, hint: save.hint, onSelect: save.run }] : []),
+    ];
+    if (tab.kind === "dashboard") return [{ label: "The Dashboard stays where it is", caption: true }, ...layoutItems];
     const session = isSessionTab(tab) ? sessions.find((s) => s.id === tab.sessionId) : undefined;
     const items: MenuItem[] = [
       { label: "Split right", hint: "⌥⌘\\", onSelect: () => split(tab, groupId, "right") },
       { label: "Split down", hint: "⇧⌥⌘\\", onSelect: () => split(tab, groupId, "bottom") },
       { label: "Split left", onSelect: () => split(tab, groupId, "left") },
       { label: "Split up", onSelect: () => split(tab, groupId, "top") },
-      ...groupOrder(view).flatMap((g, i) =>
-        g === groupId
-          ? []
-          : [
-              {
-                label: `Move to split ${i + 1}`,
-                onSelect: () => {
-                  store().applyOp(base, moveTab(tab.id, g));
-                  activate(tab.id);
-                },
-              },
-            ],
-      ),
-      ...terminalItem,
+      ...moveItems(tab, groupId),
+      ...layoutItems,
       ...(isDeviceTab(tab)
         ? [
             {
@@ -560,7 +621,7 @@ export function BaseWorkspace({ api, base, peek, onAgentCreated }: BaseWorkspace
             },
           ]
         : []),
-      { label: isSessionTab(tab) ? "Hide" : "Close", dividerBefore: true, onSelect: () => dismiss(tab) },
+      ...dismissItem(tab),
     ];
     if ("preview" in tab && tab.preview) {
       items.push({ label: "Keep open", onSelect: () => store().applyOp(base, pinTab(tab.id)) });
@@ -608,11 +669,68 @@ export function BaseWorkspace({ api, base, peek, onAgentCreated }: BaseWorkspace
     return items;
   };
 
+  const toggleFullscreen = (groupId: string, on: boolean) => {
+    store().focusGroup(base, groupId);
+    store().setFullscreenGroup(base, on ? groupId : null);
+  };
+  /** Bring another agent of this place into the view of `groupId`. */
+  const addAgent = (groupId: string, sessionId: string, side: AddSide) => {
+    const current = getBaseView(base);
+    if (!current || !joinsView(current, groupId)) return;
+    const tab = agentTab(sessionId);
+    const make = side === "tab" ? null : splitBeside(current, groupId, side, tab, size.current);
+    if (side !== "tab" && !make) {
+      showToast(NO_ROOM);
+      return;
+    }
+    store().applyOp(base, make ? make(newGroupId()) : moveTab(tab.id, groupId));
+    activate(tab.id);
+  };
+
+  /** For the agent bars that stand in for a strip: always the functions of the last render. */
+  const paneActions: AgentPaneActions = {
+    dismiss: (pane) => dismiss(pane.tab),
+    toggleFullscreen: (pane) => toggleFullscreen(pane.groupId, !pane.fullscreen),
+    tabMenu: (pane, at) => menuFor(pane.tab, pane.groupId, at),
+    paneItems: (pane) => {
+      if (!view) return [];
+      const inPlace = hasViews(base);
+      return [
+        ...moveItems(pane.tab, pane.groupId),
+        ...(inPlace && opensFullScreen(base)
+          ? []
+          : [{ label: inPlace ? "New agent as a tab" : "New tab", onSelect: () => addNewTab(pane.groupId) }]),
+        ...(inPlace ? [{ label: "New terminal", onSelect: () => newTerminalIn(pane.groupId) }] : []),
+        ...hiddenTerminalsItem(),
+        ...dismissItem(pane.tab).map((item) => ({ ...item, dividerBefore: false })),
+      ];
+    },
+    addable: (pane) => {
+      if (!view || !hasViews(base)) return [];
+      const here = new Set(viewOnScreen(view, pane.tab.id)?.agents.map((t) => t.id));
+      return sessions
+        .filter((s) => s.type === "agent" && view.tabs[`agent:${s.id}`] && !here.has(`agent:${s.id}`))
+        .sort(compareTabOrder)
+        .map((s) => ({ id: s.id, label: tabName(agentTab(s.id), sessions) }));
+    },
+    addAgent: (pane, sessionId, side) => addAgent(pane.groupId, sessionId, side),
+    newAgent: () => void newAgent(),
+  };
+  const actionsRef = useRef(paneActions);
+  const [published] = useState(() => latestActions(actionsRef));
+  const panes: Record<string, AgentPane> = {};
+  const spots: Record<string, AgentSpot> = {};
+  useLayoutEffect(() => {
+    actionsRef.current = paneActions;
+    publishAgentPanes(panes, published, spots);
+  });
+  useLayoutEffect(() => () => publishAgentPanes({}, null), []);
+
   if (!view) return <div className="empty-state">Loading…</div>;
 
   const focused = focusedGroupId(view, win);
-  const fit = fitTree(view.root, measured.w, measured.h, [focused, ...win.mru]);
-  const fullscreen = win.fullscreenGroup && view.groups[win.fullscreenGroup] ? win.fullscreenGroup : null;
+  const fit = fitTree(view.root, measured.w, measured.h, [focused, ...win.mru], view.area);
+  const fullscreen = fullscreenGroupOf(view, win);
   const onlyGroup = groupOrder(view)[0]!;
   const corner = fit.root ? topRightGroup(fit.root) : onlyGroup;
 
@@ -628,6 +746,17 @@ export function BaseWorkspace({ api, base, peek, onAgentCreated }: BaseWorkspace
           : null;
 
   const body = (tab: TabDescriptor | null, groupId: string): ReactNode => {
+    if (!tab && groupId === AREA_GROUP) {
+      return (
+        <div className="empty-state base-empty">
+          <p>No agent here yet</p>
+          <button type="button" className="btn btn--primary" onClick={() => void newAgent()}>
+            <Plus size={14} aria-hidden />
+            New agent
+          </button>
+        </div>
+      );
+    }
     if (!tab) return <div className="empty-state">Nothing open here</div>;
     if (tab.kind === "dashboard") {
       if (space) return <SpaceDashboard api={api} spaceId={space.id} />;
@@ -654,6 +783,8 @@ export function BaseWorkspace({ api, base, peek, onAgentCreated }: BaseWorkspace
     }
     if (tab.kind === "new-tab") {
       const pick = (picked: TabDescriptor) => {
+        const now = getBaseView(base);
+        if (now?.tabs[picked.id] && groupOfTab(now, picked.id) === null) store().applyOp(base, takeOut(picked.id));
         store().applyOp(base, replaceTab(tab.id, picked));
         store().activateTab(base, picked.id);
       };
@@ -675,7 +806,12 @@ export function BaseWorkspace({ api, base, peek, onAgentCreated }: BaseWorkspace
           base={base}
           checkout={checkout}
           onPick={pick}
-          onNewAgent={newAgent}
+          onNewAgent={() =>
+            void newAgent().then((made) => {
+              // The agent opens in its own view: the page that asked for it is done.
+              if (made && hasViews(base)) store().applyOp(base, closeTab(tab.id));
+            })
+          }
           {...(base.kind !== "vibe" ? { onNewTerminal: newTerminal } : {})}
         />
       );
@@ -699,12 +835,46 @@ export function BaseWorkspace({ api, base, peek, onAgentCreated }: BaseWorkspace
     );
   };
 
+  /** An agent whose bar can stand in for the strip of a split it is alone in, and the session its pane shows. */
+  const loneAgent = (tab: TabDescriptor): { tab: SessionTab; shownId: string } | null => {
+    if (tab.kind !== "agent" || !isSessionTab(tab) || base.kind === "vibe") return null;
+    const shownId = peek && peek.head === tab.sessionId ? peek.id : tab.sessionId;
+    const session = sessions.find((s) => s.id === shownId);
+    // A composer has no bar.
+    if (!session || session.vibeId || session.state === "drafting" || heldDraft === shownId) return null;
+    return { tab, shownId };
+  };
+
+  /** The session each drawn split of the agent area shows, when that is an agent. */
+  const drawnAgents = (view.area ?? []).flatMap((groupId) => {
+    if (fit.root ? !collectTileIds(fit.root).includes(groupId) : groupId !== onlyGroup) return [];
+    if (fullscreen && fullscreen !== groupId) return [];
+    const tab = activeTabOf(view, win, groupId);
+    if (tab?.kind !== "agent" || !isSessionTab(tab)) return [];
+    return [peek && peek.head === tab.sessionId ? peek.id : tab.sessionId];
+  });
+  for (const id of drawnAgents) spots[id] = { crowded: drawnAgents.length > 1 };
+
   const renderGroup = (groupId: string): ReactNode => {
     const members = [groupId, ...(fit.folded[groupId] ?? [])];
     const tabs: StripTab[] = members.flatMap((g) => visibleTabs(view, g).map((tab, index) => ({ tab, groupId: g, index })));
-    const hidden = members.flatMap((g) => hiddenTabs(view, g));
     const active = activeTabOf(view, win, groupId);
     const full = fullscreen === groupId;
+    const reserve = !fullscreen && corner === groupId;
+    const lone = tabs.length === 1 && active ? loneAgent(tabs[0]!.tab) : null;
+    if (lone) {
+      const kind = dismissKind(lone.tab);
+      panes[lone.shownId] = {
+        base,
+        groupId,
+        tab: lone.tab,
+        dismiss: kind === "hide" || kind === "take-out" ? kind : null,
+        reserve,
+        atTop: full || touchesEdge(fit.root ?? view.root, groupId, "top"),
+        fullscreen: full,
+        quiet: focused !== groupId && (fit.root ? collectTileIds(fit.root).length > 1 : false),
+      };
+    }
     return (
       <GroupFrame
         key={groupId}
@@ -713,33 +883,28 @@ export function BaseWorkspace({ api, base, peek, onAgentCreated }: BaseWorkspace
         fullscreen={full}
         onFocus={() => store().focusGroup(base, groupId)}
       >
-        <GroupTabsStrip
-          api={api}
-          base={base}
-          baseId={baseId}
-          groupId={groupId}
-          tabs={tabs}
-          hidden={hidden}
-          activeId={active?.id ?? null}
-          focused={focused === groupId}
-          reserve={!fullscreen && corner === groupId}
-          folded={members.length > 1}
-          fullscreen={full}
-          {...(space ? { place } : {})}
-          onActivate={activate}
-          onDismiss={dismiss}
-          onUnhide={(tabId) => {
-            store().applyOp(base, unhideTab(tabId));
-            activate(tabId);
-          }}
-          onNewTab={() => addNewTab(groupId)}
-          onPin={(tabId) => store().applyOp(base, pinTab(tabId))}
-          onToggleFullscreen={() => {
-            store().focusGroup(base, groupId);
-            store().setFullscreenGroup(base, full ? null : groupId);
-          }}
-          menuFor={menuFor}
-        />
+        {lone ? null : (
+          <GroupTabsStrip
+            api={api}
+            base={base}
+            baseId={baseId}
+            groupId={groupId}
+            tabs={tabs}
+            activeId={active?.id ?? null}
+            focused={focused === groupId}
+            reserve={reserve}
+            folded={members.length > 1}
+            fullscreen={full}
+            {...(space ? { place } : {})}
+            onActivate={activate}
+            onDismiss={dismiss}
+            dismissKind={dismissKind}
+            onNewTab={() => addNewTab(groupId)}
+            onPin={(tabId) => store().applyOp(base, pinTab(tabId))}
+            onToggleFullscreen={() => toggleFullscreen(groupId, !full)}
+            menuFor={menuFor}
+          />
+        )}
         <GroupBody base={base} groupId={groupId}>
           {body(active, groupId)}
         </GroupBody>
@@ -755,6 +920,12 @@ export function BaseWorkspace({ api, base, peek, onAgentCreated }: BaseWorkspace
       .filter((tab) => isBrowserTab(tab) || isReportTab(tab, artifacts))
       .map((tab) => ({ tab, groupId, shown: tab.id === active, focused: focused === groupId, full }));
   });
+  // A page in a view that is not on screen keeps its frame. No split holds it, so its size stays as it was.
+  const drawn = new Set<string>(pages.map((p) => p.tab.id));
+  for (const tab of Object.values(view.tabs)) {
+    if (drawn.has(tab.id) || !(isBrowserTab(tab) || isReportTab(tab, artifacts))) continue;
+    pages.push({ tab, groupId: "", shown: false, focused: false, full: false });
+  }
 
   const terminating = terminateAgent ? sessions.find((s) => s.id === terminateAgent) : undefined;
   return (
@@ -776,7 +947,9 @@ export function BaseWorkspace({ api, base, peek, onAgentCreated }: BaseWorkspace
         boxRef={boxRef}
         pages={pages}
         renderReport={(tab) => <TabContent api={api} base={base} tab={tab} />}
-        onFocusGroup={(groupId) => store().focusGroup(base, groupId)}
+        onFocusGroup={(groupId) => {
+          if (groupId) store().focusGroup(base, groupId);
+        }}
         onUrl={(tab, url) => {
           if (tab.url !== savedBrowserUrl(url)) store().applyOp(base, setBrowserUrl(tab.id, url));
         }}
@@ -812,6 +985,17 @@ export function BaseWorkspace({ api, base, peek, onAgentCreated }: BaseWorkspace
     </div>
   );
 }
+
+/** The same object for the life of the workspace, calling what `ref` holds now. */
+const latestActions = (ref: { current: AgentPaneActions }): AgentPaneActions => ({
+  dismiss: (...a) => ref.current.dismiss(...a),
+  toggleFullscreen: (...a) => ref.current.toggleFullscreen(...a),
+  tabMenu: (...a) => ref.current.tabMenu(...a),
+  paneItems: (...a) => ref.current.paneItems(...a),
+  addable: (...a) => ref.current.addable(...a),
+  addAgent: (...a) => ref.current.addAgent(...a),
+  newAgent: () => ref.current.newAgent(),
+});
 
 /** One split. Focus follows a pointer press anywhere inside, including in a pane portaled into it (native listener). */
 function GroupFrame({
@@ -873,7 +1057,7 @@ function GroupBody({ base, groupId, children }: { base: BaseRef; groupId: string
     <div className="base-group__body pane-stack" ref={bodyRef}>
       {children}
       {zone ? (
-        <div className="base-drop" data-side={zone}>
+        <div className="base-drop" data-side={zone} data-stays={label === STAYS ? "" : undefined}>
           <span>{label}</span>
         </div>
       ) : null}

@@ -1,7 +1,5 @@
 import { ArrowLeft, Keyboard, PanelLeft, Settings } from "lucide-react";
-import { useMemo } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
-import { currentBase } from "@/components/spaces/useSpaceIntegration";
+import { useNavigate } from "react-router-dom";
 import { useLayout } from "@/hooks/useLayout";
 import type { Project } from "@/api/types";
 import { ConnectionStatus } from "@/components/layout/ConnectionStatus";
@@ -73,8 +71,6 @@ export function TopBar({
   hasTools,
 }: TopBarProps) {
   const navigate = useNavigate();
-  const { pathname, search } = useLocation();
-  const base = useMemo(() => currentBase({ pathname, search }), [pathname, search]);
   const { activeProjectId, activeWorktreeId } = useLayout();
   const project = projects.find((p) => p.id === activeProjectId);
 
@@ -186,7 +182,6 @@ export function TopBar({
             isMobile={isMobile}
             onOpenQuickOpen={onOpenQuickOpen}
             canvasWorktreeId={canvasChipWorktreeId}
-            base={base}
             toggleBadgeCount={toolsToggleCount}
             hasTools={hasTools}
           />
@@ -292,7 +287,6 @@ export function TopBar({
             isMobile={isMobile}
             onOpenQuickOpen={onOpenQuickOpen}
             canvasWorktreeId={canvasChipWorktreeId}
-            base={base}
             toggleBadgeCount={toolsToggleCount}
             hasTools={hasTools}
           />

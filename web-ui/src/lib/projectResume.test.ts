@@ -7,7 +7,7 @@ const worktrees = [{ id: "w1", projectId: "p" }] as Worktree[];
 
 describe("projectRailPath", () => {
   const go = (lastAgentId: string | undefined, sessions: Session[], pathname = "/", list = worktrees) =>
-    projectRailPath("p", { pathname, lastAgentId, sessions, worktrees: list, isTabHidden: (_, id) => id === "closed" });
+    projectRailPath("p", { pathname, lastAgentId, sessions, worktrees: list });
 
   it("returns to the last agent, direct, in a worktree or in a folder", () => {
     expect(go("a", [agent("a")])).toBe("/project/p/a");
@@ -15,8 +15,6 @@ describe("projectRailPath", () => {
     expect(go("a", [agent("a", { dir: "docs" })])).toBe("/project/p/a?dir=docs");
     // A draft open as a tab.
     expect(go("a", [agent("a", { state: "drafting", draftConfig: { entryPoint: "tab" } as never })])).toBe("/project/p/a");
-    // Its tab was closed: the place, without reopening it.
-    expect(go("closed", [agent("closed", { worktreeId: "w1" })])).toBe("/worktree/w1");
     // Started fresh since: its replacement.
     expect(go("a", [agent("a", { supersededBy: "b" }), agent("b")])).toBe("/project/p/b");
   });

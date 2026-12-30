@@ -10,7 +10,7 @@ import {
   Search,
   SquareTerminal,
 } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useMenuFocus } from "@/hooks/useMenuFocus";
 import { useLayout } from "@/hooks/useLayout";
@@ -18,8 +18,6 @@ import { useDemoEnv, useEventTargets, usePortalRoot, useViewportWidth } from "@/
 import { shortcutHints } from "@/lib/shortcutHints";
 import { CommentCountChip } from "@/components/comments/CommentsRailBadge";
 import { useActiveFindPane } from "@/components/chat/find/findRegistry";
-import type { BaseRef } from "@/lib/baseLayout";
-import { runCommand, useCommandState } from "@/lib/commands";
 
 /**
  * Last button of the actions group: classic = tools pane toggle; canvas = Add/Remove Tools tile.
@@ -58,26 +56,20 @@ function ToolsToggleButton({ canvas, vertical, badgeCount = 0 }: { canvas: boole
 interface WorkspaceActionsProps {
   isMobile: boolean;
   onOpenQuickOpen: () => void;
-  /** Worktree whose canvas-mode chip the "…" menu and the toggle act on (`null` = project route: no canvas items). */
+  /** Worktree whose canvas-mode chip the phone "…" menu and the toggle act on (`null` = project route: no canvas items). */
   canvasWorktreeId: string | null;
   /** Comment count (open + not finished) shown on (and announced by) the tools toggle while the pane is hidden. */
   toggleBadgeCount?: number;
-  /** The place on screen: a space words its menu entries differently. */
-  base?: BaseRef | null;
   /** False where there is no tools pane to toggle. */
   hasTools?: boolean;
 }
 
 /**
- * The workspace actions group: the "…" menu, then the tools toggle (last, when there is a tools pane). Search and Save as space live in the menu.
+ * The workspace actions group: on phones the "…" menu, then the tools toggle (last, when there is a tools pane).
+ * Desktop has no menu: its entries live in the tools rail, the agent's ⋮ and the tab menus.
  * The one markup shared by every `TopBar` variant that carries it; add a button to the group HERE, and bump the count in `--top-actions-w` (workspace.css). The toggle is the last button, inline.
- * The canvas entries are phone-only: desktop has no canvas.
  */
-export function WorkspaceActions({ isMobile, onOpenQuickOpen, canvasWorktreeId, toggleBadgeCount, base = null, hasTools = true }: WorkspaceActionsProps) {
-  const canTerminal = useCommandState("toggleTerminal").enabled;
-  const canSplitRight = useCommandState("splitRight").enabled;
-  const canSplitDown = useCommandState("splitDown").enabled;
-  const inSpace = base?.kind === "space";
+export function WorkspaceActions({ isMobile, onOpenQuickOpen, canvasWorktreeId, toggleBadgeCount, hasTools = true }: WorkspaceActionsProps) {
   const {
     terminalDockVisible,
     toggleTerminalDock,
@@ -151,194 +143,128 @@ export function WorkspaceActions({ isMobile, onOpenQuickOpen, canvasWorktreeId, 
 
   return (
     <>
-      <div className="top-bar__overflow-wrapper">
-        <button
-          type="button"
-          className="icon-btn"
-          aria-label="More options"
-          title="More options"
-          aria-expanded={overflowOpen}
-          aria-haspopup="true"
-          ref={overflowTriggerRef}
-          onClick={toggleOverflow}
-        >
-          <MoreHorizontal size={18} />
-        </button>
-        {overflowOpen && overflowPos
-          ? createPortal(
-              <div
-                className="top-bar__overflow-menu"
-                role="menu"
-                ref={overflowMenuRef}
-                onKeyDown={onMenuKeyDown}
-                style={{ position: "fixed", top: overflowPos.top, right: overflowPos.right, zIndex: 4000 }}
-              >
-                {!isMobile ? (
-                  <>
-                    {(
-                      [
-                        {
-                          label: "Search anything…",
-                          icon: <Search size={14} />,
-                          kbd: hints.quickOpen,
-                          run: onOpenQuickOpen,
-                        },
-                        {
-                          label: inSpace ? "Terminal…" : "Terminal",
-                          icon: <SquareTerminal size={14} />,
-                          kbd: hints.terminal,
-                          disabled: !canTerminal,
-                          run: () => runCommand("toggleTerminal"),
-                        },
-                        {
-                          label: inSpace ? "Save as a new space…" : "Save layout as space…",
-                          icon: <LayoutGrid size={14} />,
-                          kbd: hints.saveSpace,
-                          run: () => runCommand("saveSpace"),
-                        },
-                        {
-                          label: "Find in chat",
-                          icon: <Search size={14} />,
-                          kbd: hints.find,
-                          separated: true,
-                          disabled: !activeFindPane,
-                          run: () => activeFindPane?.open(),
-                        },
-                        {
-                          label: "Split right",
-                          icon: <Columns2 size={14} />,
-                          kbd: hints.splitRight,
-                          disabled: !canSplitRight,
-                          run: () => runCommand("splitRight"),
-                        },
-                        {
-                          label: "Split down",
-                          icon: <Rows2 size={14} />,
-                          kbd: hints.splitDown,
-                          disabled: !canSplitDown,
-                          run: () => runCommand("splitDown"),
-                        },
-                      ] as { label: string; icon: ReactNode; kbd: string; disabled?: boolean; separated?: boolean; run: () => void }[]
-                    ).map((item) => (
-                      <button
-                        key={item.label}
-                        type="button"
-                        className={`top-bar__overflow-item${item.separated ? " top-bar__overflow-item--separated" : ""}`}
-                        role="menuitem"
-                        disabled={item.disabled}
-                        onClick={() => {
-                          setOverflowOpen(false);
-                          item.run();
-                        }}
-                      >
-                        {item.icon}
-                        <span>{item.label}</span>
-                        <span className="top-bar__overflow-kbd">{item.kbd}</span>
-                      </button>
-                    ))}
-                  </>
-                ) : (
-                  <>
-                <button
-                  type="button"
-                  className="top-bar__overflow-item"
-                  role="menuitem"
-                  onClick={() => {
-                    setOverflowOpen(false);
-                    onOpenQuickOpen();
-                  }}
+      {isMobile ? (
+        <div className="top-bar__overflow-wrapper">
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label="More options"
+            title="More options"
+            aria-expanded={overflowOpen}
+            aria-haspopup="true"
+            ref={overflowTriggerRef}
+            onClick={toggleOverflow}
+          >
+            <MoreHorizontal size={18} />
+          </button>
+          {overflowOpen && overflowPos
+            ? createPortal(
+                <div
+                  className="top-bar__overflow-menu"
+                  role="menu"
+                  ref={overflowMenuRef}
+                  onKeyDown={onMenuKeyDown}
+                  style={{ position: "fixed", top: overflowPos.top, right: overflowPos.right, zIndex: 4000 }}
                 >
-                  <Search size={14} />
-                  <span>Search anything…</span>
-                  <span className="top-bar__overflow-kbd">{hints.quickOpen}</span>
-                </button>
-                {canvasWorktreeId ? (
-                  <>
-                    <button
-                      type="button"
-                      className={`top-bar__overflow-item${inCanvasMode ? " top-bar__overflow-item--active" : ""}`}
-                      role="menuitemcheckbox"
-                      aria-checked={inCanvasMode}
-                      onClick={() => {
-                        setLayoutMode(canvasWorktreeId, inCanvasMode ? "classic" : "workspace");
-                        setOverflowOpen(false);
-                      }}
-                    >
-                      <LayoutGrid size={14} />
-                      <span>{inCanvasMode ? "Canvas layout (on)" : "Canvas layout"}</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="top-bar__overflow-item"
-                      role="menuitem"
-                      disabled={!inCanvasMode}
-                      title={
-                        !inCanvasMode
-                          ? "Switch to canvas mode first"
-                          : canvasToolbarVisible
-                            ? "Hide canvas toolbar"
-                            : "Show canvas toolbar"
-                      }
-                      onClick={() => {
-                        toggleCanvasToolbar();
-                        setOverflowOpen(false);
-                      }}
-                    >
-                      {canvasToolbarVisible ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-                      <span>{canvasToolbarVisible ? "Hide toolbar" : "Show toolbar"}</span>
-                    </button>
-                  </>
-                ) : null}
-                {activeFindPane ? (
                   <button
                     type="button"
                     className="top-bar__overflow-item"
                     role="menuitem"
                     onClick={() => {
-                      activeFindPane.open();
+                      setOverflowOpen(false);
+                      onOpenQuickOpen();
+                    }}
+                  >
+                    <Search size={14} />
+                    <span>Search anything…</span>
+                    <span className="top-bar__overflow-kbd">{hints.quickOpen}</span>
+                  </button>
+                  {canvasWorktreeId ? (
+                    <>
+                      <button
+                        type="button"
+                        className={`top-bar__overflow-item${inCanvasMode ? " top-bar__overflow-item--active" : ""}`}
+                        role="menuitemcheckbox"
+                        aria-checked={inCanvasMode}
+                        onClick={() => {
+                          setLayoutMode(canvasWorktreeId, inCanvasMode ? "classic" : "workspace");
+                          setOverflowOpen(false);
+                        }}
+                      >
+                        <LayoutGrid size={14} />
+                        <span>{inCanvasMode ? "Canvas layout (on)" : "Canvas layout"}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="top-bar__overflow-item"
+                        role="menuitem"
+                        disabled={!inCanvasMode}
+                        title={
+                          !inCanvasMode
+                            ? "Switch to canvas mode first"
+                            : canvasToolbarVisible
+                              ? "Hide canvas toolbar"
+                              : "Show canvas toolbar"
+                        }
+                        onClick={() => {
+                          toggleCanvasToolbar();
+                          setOverflowOpen(false);
+                        }}
+                      >
+                        {canvasToolbarVisible ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                        <span>{canvasToolbarVisible ? "Hide toolbar" : "Show toolbar"}</span>
+                      </button>
+                    </>
+                  ) : null}
+                  {activeFindPane ? (
+                    <button
+                      type="button"
+                      className="top-bar__overflow-item"
+                      role="menuitem"
+                      onClick={() => {
+                        activeFindPane.open();
+                        setOverflowOpen(false);
+                      }}
+                    >
+                      <span>Find in chat</span>
+                      <span className="top-bar__overflow-kbd">{hints.find}</span>
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    className="top-bar__overflow-item"
+                    role="menuitemcheckbox"
+                    aria-checked={effectiveSplitOrientation === "vertical"}
+                    disabled={paneLayoutMode === "workspace"}
+                    onClick={() => {
+                      toggleToolSplitOrientation(effectiveSplitOrientation);
                       setOverflowOpen(false);
                     }}
                   >
-                    <span>Find in chat</span>
-                    <span className="top-bar__overflow-kbd">{hints.find}</span>
+                    {effectiveSplitOrientation === "horizontal" ? <Columns2 size={14} /> : <Rows2 size={14} />}
+                    <span>{effectiveSplitOrientation === "horizontal" ? "Split: horizontal" : "Split: vertical"}</span>
                   </button>
-                ) : null}
-                <button
-                  type="button"
-                  className="top-bar__overflow-item"
-                  role="menuitemcheckbox"
-                  aria-checked={effectiveSplitOrientation === "vertical"}
-                  disabled={paneLayoutMode === "workspace"}
-                  onClick={() => {
-                    toggleToolSplitOrientation(effectiveSplitOrientation);
-                    setOverflowOpen(false);
-                  }}
-                >
-                  {effectiveSplitOrientation === "horizontal" ? <Columns2 size={14} /> : <Rows2 size={14} />}
-                  <span>{effectiveSplitOrientation === "horizontal" ? "Split: horizontal" : "Split: vertical"}</span>
-                </button>
-                <button
-                  type="button"
-                  className={`top-bar__overflow-item${terminalDockVisible ? " top-bar__overflow-item--active" : ""}`}
-                  role="menuitemcheckbox"
-                  aria-checked={terminalDockVisible}
-                  disabled={paneLayoutMode === "workspace"}
-                  onClick={() => {
-                    toggleTerminalDock();
-                    setOverflowOpen(false);
-                  }}
-                >
-                  <SquareTerminal size={14} />
-                  <span>Terminal</span>
-                  {paneLayoutMode !== "workspace" ? <span className="top-bar__overflow-kbd">{hints.terminal}</span> : null}
-                </button>
-                  </>
-                )}
-              </div>,
-              portalRoot,
-            )
-          : null}
-      </div>
+                  <button
+                    type="button"
+                    className={`top-bar__overflow-item${terminalDockVisible ? " top-bar__overflow-item--active" : ""}`}
+                    role="menuitemcheckbox"
+                    aria-checked={terminalDockVisible}
+                    disabled={paneLayoutMode === "workspace"}
+                    onClick={() => {
+                      toggleTerminalDock();
+                      setOverflowOpen(false);
+                    }}
+                  >
+                    <SquareTerminal size={14} />
+                    <span>Terminal</span>
+                    {paneLayoutMode !== "workspace" ? <span className="top-bar__overflow-kbd">{hints.terminal}</span> : null}
+                  </button>
+                </div>,
+                portalRoot,
+              )
+            : null}
+        </div>
+      ) : null}
       {hasTools ? (
         <ToolsToggleButton
           canvas={isMobile && inCanvasMode && canvasWorktreeId != null}
