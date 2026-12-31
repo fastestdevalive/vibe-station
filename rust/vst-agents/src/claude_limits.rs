@@ -475,8 +475,10 @@ async fn probe_claude_limits_inner(env: BTreeMap<String, String>) -> LimitsResul
             return placeholder_result(LimitStatus::Error, "couldn't open claude stdin", &as_of)
         }
     };
+    // `skip_behaviors`: otherwise claude first scans recent local transcripts,
+    // which can outlast PROBE_TIMEOUT.
     if let Err(e) = stdin
-        .write_all(b"{\"type\":\"control_request\",\"request_id\":\"vst-limits-1\",\"request\":{\"subtype\":\"get_usage\"}}\n")
+        .write_all(b"{\"type\":\"control_request\",\"request_id\":\"vst-limits-1\",\"request\":{\"subtype\":\"get_usage\",\"skip_behaviors\":true}}\n")
         .await
     {
         let _ = child.kill().await;
