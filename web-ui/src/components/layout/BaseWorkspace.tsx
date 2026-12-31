@@ -82,7 +82,7 @@ import { sessionDir } from "@/lib/sessionDir";
 import { sessionLabel, worktreeLabel } from "@/lib/sessionLabel";
 import { compareTabOrder } from "@/lib/sessionVisibility";
 import { canRemoveMember, ruleCovers } from "@/lib/spaceMembership";
-import { canMoveInto, joinsView, splitBeside, STAYS } from "@/lib/tabPlacement";
+import { canMoveInto, joinsView, splitBeside, HERE, STAYS } from "@/lib/tabPlacement";
 import { collectTileIds, randomToken, type LayoutNode, type Side } from "@/lib/tiling";
 import { shortcutHints } from "@/lib/shortcutHints";
 import { showToast } from "@/lib/toast";
@@ -1058,7 +1058,7 @@ function GroupBody({ base, groupId, children }: { base: BaseRef; groupId: string
     <div className="base-group__body pane-stack" ref={bodyRef}>
       {children}
       {zone ? (
-        <div className="base-drop" data-side={zone} data-stays={label === STAYS ? "" : undefined}>
+        <div className="base-drop" data-side={label === HERE ? "center" : zone} data-stays={label === STAYS ? "" : undefined}>
           <span>{label}</span>
         </div>
       ) : null}

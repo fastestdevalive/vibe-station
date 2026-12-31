@@ -77,9 +77,34 @@
   color: var(--fg-primary);
   font-weight: 500;
 }
-/* Stands in for a tab strip: the name is what drags the agent. */
+/* Stands in for a tab strip: dragging it moves the agent, so its text is not selected. */
 .agent-bar[data-pane-bar] .agent-bar__me {
   user-select: none;
+}
+/* A hand and a faint wash where a press would drag the agent; controls on the bar keep their own pointer. */
+.agent-bar[data-drag="bar"] {
+  cursor: grab;
+  user-select: none;
+}
+/* The dragged agent's own spot, and a bar the dragged tab would join. */
+.agent-bar[data-dragging],
+.agent-bar[data-drop] {
+  background: var(--bg-hover);
+  outline: var(--border-width-2) solid var(--border-strong);
+  outline-offset: calc(-1 * var(--border-width-2));
+}
+.agent-bar[data-drag="name"] .agent-bar__me {
+  cursor: grab;
+}
+.agent-bar[data-drag="bar"]:active,
+.agent-bar[data-drag="name"] .agent-bar__me:active {
+  cursor: grabbing;
+}
+@media (hover: hover) {
+  .base-workspace:not([data-dragging]) .agent-bar[data-drag="bar"]:hover:not(:has(button:hover, a:hover, input:hover, [role="button"]:hover)),
+  .base-workspace:not([data-dragging]) .agent-bar[data-drag="name"]:has(.agent-bar__me:hover) {
+    box-shadow: inset 0 0 0 100vmax color-mix(in srgb, var(--fg-primary) 5%, transparent);
+  }
 }
 .agent-bar[data-quiet] .agent-bar__me {
   color: var(--fg-secondary);

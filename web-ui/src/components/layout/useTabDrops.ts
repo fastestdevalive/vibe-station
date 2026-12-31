@@ -19,7 +19,7 @@ function draggedTab(base: BaseRef, view: ComposedLayout | null, source: DragSour
   return view?.tabs[`agent:${source.sessionId}`] ?? null;
 }
 
-/** Name of the agent whose view is on screen, for the drag label. */
+/** Name of the agent whose view is on screen, for the drop label. */
 function shownAgent(base: BaseRef, view: ComposedLayout, groupId: string): string {
   const win = getBaseWindow(base);
   const area = view.area ?? [];
@@ -49,11 +49,15 @@ export function useTabDrops(base: BaseRef, size: () => Room): void {
       canDrop: (source, target) => plan(source, target)?.plan.ok ?? false,
       onDrop: (source, target) => {
         const p = plan(source, target);
-        if (!p?.plan.ok || !p.plan.op) return;
+        if (!p?.plan.ok) return;
         const { applyOp, focusGroup, activateTab } = useBaseLayoutStore.getState();
-        const id = newGroupId();
-        applyOp(base, p.plan.op(id));
-        if (p.plan.split) focusGroup(base, id);
+        // Dropped on its own spot there is nothing to move, but the tab is still opened: a click that drifted a few
+        // pixels counts as a drag.
+        if (p.plan.op) {
+          const id = newGroupId();
+          applyOp(base, p.plan.op(id));
+          if (p.plan.split) focusGroup(base, id);
+        }
         activateTab(base, p.tab.id);
       },
     });

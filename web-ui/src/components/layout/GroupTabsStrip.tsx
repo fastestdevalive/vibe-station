@@ -29,7 +29,7 @@ import { ensureArtifactScope } from "@/components/artifacts/useArtifactsSync";
 import { readDraftText, useDraftTextSelector, vibeDraftScope } from "@/components/draftsync";
 import { StatusBadge } from "@/components/layout/StatusBadge";
 import { ActionsHost } from "@/components/layout/TopActionsSlot";
-import { dndData, useDropZone } from "@/components/dnd/AppDndProvider";
+import { dndData, useDragState, useDropZone } from "@/components/dnd/AppDndProvider";
 import { useDemoEnv, useEventTargets, usePortalRoot, useViewportWidth } from "@/context/DemoEnv";
 import { useMenuFocus } from "@/hooks/useMenuFocus";
 import { useServerStore } from "@/hooks/useServerStore";
@@ -37,6 +37,7 @@ import { useWorkspaceStore } from "@/hooks/useStore";
 import { PlacedName } from "@/components/shared/PlacedName";
 import { listPlaceNow } from "@/hooks/usePlaceLabel";
 import { DeviceTabIcon } from "@/components/devices/DeviceIcon";
+import { HERE } from "@/lib/tabPlacement";
 import { isBrowserTab, isDeviceTab, isSessionTab, isVibeDraftTab, type BaseRef, type TabDescriptor } from "@/lib/baseLayout";
 import { browserTitle, currentUrl } from "@/lib/browserNav";
 import { deviceTabName, useDevices, useDevicesStore } from "@/store/devicesStore";
@@ -274,11 +275,12 @@ function Tab({ base, baseId, entry, session, label, lives, active, dismiss, rena
     disabled: tab.kind === "dashboard" || !!renaming,
     data: dndData({
       source: { kind: "tab", base, groupId, tab },
-      preview: () => <span className="base-drag-ghost">{label}</span>,
     }),
   });
   const drop = useDroppable({ id: dropId, data: dndData({ drop: { kind: "strip", base, groupId, index } }) });
   const zone = useDropZone(dropId);
+  // Over the dragged tab's own spot that tab is marked, not a place to insert it.
+  const stays = useDragState((s) => s.label === HERE);
   const draft = session?.state === "drafting";
   return (
     <button
@@ -294,7 +296,7 @@ function Tab({ base, baseId, entry, session, label, lives, active, dismiss, rena
       data-draft={draft ? "true" : undefined}
       data-preview={"preview" in tab && tab.preview ? "true" : undefined}
       data-archived={session?.archivedAt ? "true" : undefined}
-      data-insert={zone === String(index) ? "before" : zone === String(index + 1) ? "after" : undefined}
+      data-insert={stays ? undefined : zone === String(index) ? "before" : zone === String(index + 1) ? "after" : undefined}
       className={`tab base-tab${drag.isDragging ? " base-tab--dragging" : ""}`}
       title={label}
       onClick={(e) => {
@@ -373,7 +375,8 @@ export function GroupTabsStrip(props: GroupTabsStripProps) {
   const visibleCount = tabs.filter((t) => t.groupId === groupId).length;
   const endId = `stripend:${baseId}:${groupId}`;
   const end = useDroppable({ id: endId, data: dndData({ drop: { kind: "strip", base, groupId, index: visibleCount } }) });
-  const overEnd = useDropZone(endId) !== null;
+  const overEndZone = useDropZone(endId) !== null;
+  const overEnd = useDragState((s) => s.label !== HERE) && overEndZone;
 
   useEffect(() => {
     const el = scrollRef.current;

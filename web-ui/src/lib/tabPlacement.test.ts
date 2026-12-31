@@ -16,7 +16,7 @@ import {
 } from "./baseLayout";
 import type { Session } from "@/api/types";
 import { compose, viewOfTab } from "./baseViews";
-import { planTabDrop, STAYS, type TabTarget } from "./tabPlacement";
+import { HERE, planTabDrop, STAYS, type TabTarget } from "./tabPlacement";
 
 const WT: BaseRef = { kind: "worktree", id: "w1", dir: "" };
 const checkout = { kind: "worktree" as const, id: "w1" };
@@ -89,6 +89,20 @@ describe("planTabDrop in a space", () => {
     const at = (tab: TabDescriptor, target: TabTarget) => planTabDrop(space, tab, target, ROOM, "");
     expect(at(agentTab("a1"), { groupId: "g_f", side: "center" })).toMatchObject({ ok: true, label: "Move here" });
     expect(at(agentTab("a1"), { groupId: "g_f", side: "left" })).toMatchObject({ ok: true, label: "Split left" });
-    expect(at(file, { groupId: "g_f", side: "left" })).toMatchObject({ ok: false, label: "No room to split" });
+  });
+
+  it("a tab's own spot is a target that changes nothing", () => {
+    const own = { ok: true, label: HERE, op: null };
+    const at = (tab: TabDescriptor, target: TabTarget) => planTabDrop(view, tab, target, ROOM, "main");
+    // Alone in its split: anywhere on it.
+    for (const side of ["center", "left", "top"] as const) {
+      expect(at(agentTab("a2"), { groupId: "g_a2", side })).toMatchObject(own);
+    }
+    expect(at(agentTab("a2"), { groupId: "g_a2", index: 1 })).toMatchObject(own);
+    // Among others: either side of itself, and the body of its split.
+    expect(at(file, { groupId: shared, index: 0 })).toMatchObject(own);
+    expect(at(file, { groupId: shared, index: 1 })).toMatchObject(own);
+    expect(at(file, { groupId: shared, side: "center" })).toMatchObject(own);
+    expect(at(file, { groupId: shared, index: 2 })).toMatchObject({ ok: true, label: "Move here" });
   });
 });

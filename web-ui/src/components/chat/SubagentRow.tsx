@@ -29,7 +29,7 @@ import {
 import "./subagent.css";
 
 /** Chips a wide pane shows; CSS drops to 1 under 680px and 0 under 500px (subagent.css). */
-const MAX_CHIPS = 3;
+const MAX_CHIPS = 2;
 
 /** The "Detach?" confirm, under the item that asked. Portaled so nothing in the bar clips it. */
 function DetachConfirmPopup({
@@ -403,10 +403,10 @@ export function SubagentRow({ session, onOpen, api, children: self, placed }: Su
             aria-expanded={kidsAnchor !== null}
             onClick={(e) => setKidsAnchor(kidsAnchor ? null : e.currentTarget.getBoundingClientRect())}
           >
-            {hiddenBadge(MAX_CHIPS, "agent-bar__w3")}
+            {hiddenBadge(MAX_CHIPS, "agent-bar__wide")}
             {hiddenBadge(1, "agent-bar__w1")}
             {hiddenBadge(0, "agent-bar__w0")}
-            <span className="agent-bar__w3">+{Math.max(0, n - MAX_CHIPS)}</span>
+            <span className="agent-bar__wide">+{Math.max(0, n - MAX_CHIPS)}</span>
             <span className="agent-bar__w1">+{Math.max(0, n - 1)}</span>
             <span className="agent-bar__w0">
               {/* One flex item, so the space before the word stays. */}

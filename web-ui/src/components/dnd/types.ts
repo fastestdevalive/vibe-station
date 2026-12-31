@@ -22,7 +22,8 @@ export type DropTarget =
   | { kind: "space"; spaceId: string }
   | { kind: "new-space" }
   | { kind: "row"; row: DragSource; zone: "before" | "after" | "inside" }
-  | { kind: "strip"; base: BaseRef; groupId: string; index: number }
+  /** `bar`: an agent's bar standing in for a strip. One position, and what it refuses goes to the pane under it. */
+  | { kind: "strip"; base: BaseRef; groupId: string; index: number; bar?: boolean }
   | { kind: "pane"; base: BaseRef; groupId: string; side: "left" | "right" | "top" | "bottom" | "center" }
   | { kind: "main-area"; base: BaseRef | null };
 
@@ -32,7 +33,10 @@ export interface DropModifiers {
   alt: boolean;
 }
 
-/** One rule. `label` is shown even when `canDrop` is false (it explains the refusal). */
+/**
+ * One rule. When `canDrop` is false, `label` explains the refusal; where it shows depends on the drag (a sidebar row
+ * has it at the pointer, a tab drag has nothing there).
+ */
 export interface DropHandler {
   label: (source: DragSource, target: DropTarget, mods: DropModifiers) => string;
   canDrop: (source: DragSource, target: DropTarget, mods: DropModifiers) => boolean;

@@ -28,9 +28,12 @@ export type TabPlan =
   | { ok: true; label: string; split: boolean; op: ((newId: string) => LayoutOp) | null };
 
 export const STAYS = "Stays for every agent";
+/** The tab's own spot: a drop there changes nothing (`op` is null), but the spot is marked like any other target. */
+export const HERE = "Already here";
 const NO_ROOM = "No room to split";
 
 const refuse = (label: string): TabPlan => ({ ok: false, label });
+const here: TabPlan = { ok: true, label: HERE, split: false, op: null };
 
 /** Is this a group that agents and files can join: one of an agent's view, not the Dashboard's or the empty area? */
 export function joinsView(view: ComposedLayout, groupId: string): boolean {
@@ -79,31 +82,39 @@ export function planTabDrop(
   }
 
   const alone = from === groupId && visibleTabs(view, groupId).length <= 1;
-  // The agent on its own here has nowhere to go: say so instead of offering a drop that does nothing.
-  if (tab.kind === "agent" && alone && !("index" in target)) return refuse("Already on screen");
+  // An agent on its own is here whichever edge the pointer is at.
+  if (tab.kind === "agent" && alone) return here;
 
   if ("index" in target || target.side === "center") {
     if (!canMoveInto(view, tab, groupId)) {
       return refuse(joinsView(view, groupId) ? "Only agents and files go with an agent" : "Drop it at an edge");
     }
+    if (from === groupId) {
+      if (!("index" in target)) return here;
+      const at = visibleTabs(view, groupId).findIndex((t) => t.id === tab.id);
+      // The strip's end target can point past the last tab.
+      const index = Math.min(target.index, visibleTabs(view, groupId).length);
+      if (index === at || index === at + 1) return here;
+    }
     const before = "index" in target ? (visibleTabs(view, groupId)[target.index]?.id ?? null) : null;
     const scoped = view.area && isViewKind(tab) && tab.kind !== "agent" && from !== groupId;
     const label = !scoped ? "Move here" : inArea ? goes : STAYS;
-    const stays = !("index" in target) && from === groupId;
-    return { ok: true, label, split: false, op: stays ? null : () => moveTab(tab.id, groupId, before) };
+    return { ok: true, label, split: false, op: () => moveTab(tab.id, groupId, before) };
   }
 
   const { side } = target;
   if (inArea && tab.kind !== "agent") {
     const inner = joinsView(view, groupId) && !touchesEdge(areaNode(view.root, view.area!), groupId, side);
     if (inner && isViewKind(tab)) {
-      if (alone || !canSplit(view.root, groupId, side, room.w, room.h)) return refuse(NO_ROOM);
+      if (alone) return here;
+      if (!canSplit(view.root, groupId, side, room.w, room.h)) return refuse(NO_ROOM);
       return { ok: true, label: goes, split: true, op: (id) => splitGroup(groupId, side, tab, id, { intoView: true }) };
     }
     if (!canSplitArea(view.root, view.area!, side, room.w, room.h)) return refuse(NO_ROOM);
     return { ok: true, label: STAYS, split: true, op: (id) => splitArea(side, tab, id) };
   }
-  if (alone || !canSplit(view.root, groupId, side, room.w, room.h)) return refuse(NO_ROOM);
+  if (alone) return here;
+  if (!canSplit(view.root, groupId, side, room.w, room.h)) return refuse(NO_ROOM);
   const label = view.area && isViewKind(tab) && tab.kind !== "agent" ? STAYS : `Split ${side}`;
   return { ok: true, label, split: true, op: (id) => splitGroup(groupId, side, tab, id) };
 }

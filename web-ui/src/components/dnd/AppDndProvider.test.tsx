@@ -39,6 +39,10 @@ describe("targetAt", () => {
     expect(side(10, 40)).toMatchObject({ side: "left" });
     expect(side(60, 95)).toMatchObject({ side: "bottom" });
     expect(side(50, 50)).toMatchObject({ side: "center" });
+    // No room at the edges: the whole pane takes an agent. Anything else keeps the refused edge.
+    allow((_s, t) => t.kind === "pane" && t.side === "center");
+    expect(targetAt({ kind: "session", sessionId: "s" }, pane, RECT, { x: 10, y: 40 })).toMatchObject({ side: "center" });
+    expect(side(10, 40)).toMatchObject({ side: "left" });
   });
 });
 
@@ -84,6 +88,30 @@ function Drop() {
   const { setNodeRef } = useDroppable({ id: "s", data: dndData({ drop: { kind: "space", spaceId: "s1" } }) });
   return <div ref={setNodeRef} data-testid="drop" data-zone={useDropZone("s") ?? ""} />;
 }
+
+describe("an agent bar over its pane", () => {
+  it("passes what it refuses on to the pane under it", () => {
+    const base = { kind: "worktree" as const, id: "w", dir: "" };
+    const bar: DropTarget = { kind: "strip", base, groupId: "g", index: 1, bar: true };
+    const pane: DropTarget = { kind: "pane", base, groupId: "g", side: "center" };
+    const over = [
+      { id: "bar", drop: bar, rect: { top: 0, left: 0, width: 100, height: 34 } },
+      { id: "pane", drop: pane, rect: { top: 0, left: 0, width: 100, height: 100 } },
+    ];
+    let takes = false;
+    offs.push(
+      registerDropHandler((_s, t) => t.kind === "strip" || t.kind === "pane", {
+        label: () => "",
+        canDrop: (_s, t) => t.kind === "pane" || takes,
+        onDrop: () => {},
+      }),
+    );
+    const device: DragSource = { kind: "device", deviceId: "d" };
+    expect(pickTarget(device, over, { x: 10, y: 10 })?.id).toBe("pane");
+    takes = true;
+    expect(pickTarget(device, over, { x: 10, y: 10 })?.id).toBe("bar");
+  });
+});
 
 describe("AppDndProvider", () => {
   const drag = async () => {

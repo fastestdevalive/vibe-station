@@ -157,6 +157,29 @@ describe("BaseWorkspace", () => {
     await waitFor(() => expect(shownAgents()).toEqual(["main", "agent-2"]));
   });
 
+  it("an agent bar takes a dropped agent as a tab, like the strip it stands in for", async () => {
+    await open();
+    const agent = { kind: "session" as const, sessionId: "sess-agent2" };
+    const bar = { kind: "strip" as const, base: WT, groupId: getBaseView(WT)!.area![0]!, index: 1 };
+    act(() => findDropHandler(agent, bar)!.onDrop(agent, bar, { shift: false, alt: false }));
+    await waitFor(() => expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(expect.arrayContaining([expect.stringMatching(/main/), expect.stringMatching(/agent-2/)])));
+  });
+
+  it("opens a tab dropped on its own spot, as a click that drifted would", async () => {
+    await open();
+    const groupId = getBaseView(WT)!.area![0]!;
+    const agent = { kind: "session" as const, sessionId: "sess-agent2" };
+    const strip = { kind: "strip" as const, base: WT, groupId, index: 1 };
+    const drop = () => act(() => findDropHandler(agent, strip)!.onDrop(agent, strip, { shift: false, alt: false }));
+    drop();
+    const tabs = () => screen.getAllByRole("tab");
+    await waitFor(() => expect(tabs().length).toBeGreaterThan(1));
+    fireEvent.click(tabs().find((t) => /main/.test(t.textContent ?? ""))!);
+    // It is already at index 1 of this strip: nothing moves, but it is shown.
+    drop();
+    await waitFor(() => expect(tabs().find((t) => t.getAttribute("aria-selected") === "true")?.textContent).toMatch(/agent-2/));
+  });
+
   it("keeps panes mounted and files open when another agent is shown", async () => {
     await open();
     await screen.findByText("terminal sess-term1");

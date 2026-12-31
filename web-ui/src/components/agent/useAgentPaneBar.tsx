@@ -11,10 +11,10 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
-import { useDraggable } from "@dnd-kit/core";
+import { useDraggable, useDroppable } from "@dnd-kit/core";
 import { EllipsisVertical, EyeOff, Maximize2, Minimize2, X } from "lucide-react";
 import type { Session } from "@/api/types";
-import { dndData } from "@/components/dnd/AppDndProvider";
+import { dndData, useDropZone } from "@/components/dnd/AppDndProvider";
 import { useAgentPane, useAgentPanes } from "@/components/layout/agentPanes";
 import { DISMISS_TITLE, PointMenu, type MenuState } from "@/components/layout/GroupTabsStrip";
 import { ActionsHost } from "@/components/layout/TopActionsSlot";
@@ -48,10 +48,17 @@ export function useAgentPaneBar(session: Session, name: string): AgentPaneBar {
     data: pane
       ? dndData({
           source: { kind: "tab", base: pane.base, groupId: pane.groupId, tab: pane.tab },
-          preview: () => <span className="base-drag-ghost">{name}</span>,
         })
       : {},
   });
+  // Like the strip it stands in for: a tab dropped on the bar joins this split. Its own drag means the split below it.
+  const dropId = `agentbardrop:${pane ? baseKey(pane.base) : ""}:${session.id}`;
+  const drop = useDroppable({
+    id: dropId,
+    disabled: !pane || drag.isDragging,
+    data: pane ? dndData({ drop: { kind: "strip", base: pane.base, groupId: pane.groupId, index: 1, bar: true } }) : {},
+  });
+  const over = useDropZone(dropId) !== null;
   if (!pane || !actions) return { barProps: {}, nameProps: {}, controls: null };
 
   const movesWindow = pane.atTop || pane.fullscreen;
@@ -60,8 +67,15 @@ export function useAgentPaneBar(session: Session, name: string): AgentPaneBar {
   const rename = { label: "Rename…", onSelect: () => openAppDialog({ kind: "rename-session", sessionId: session.id }) };
   return {
     barProps: {
-      ref: drag.setNodeRef,
+      ref: (el) => {
+        drag.setNodeRef(el);
+        drop.setNodeRef(el);
+      },
+      "data-dragging": drag.isDragging ? "true" : undefined,
+      "data-drop": over ? "true" : undefined,
       "data-pane-bar": "",
+      // Where a press drags the agent, for the cursor and hover (chat.css): in the desktop app the top row moves the window.
+      "data-drag": movesWindow && inTauri() ? "name" : "bar",
       "data-quiet": pane.quiet ? "true" : undefined,
       "data-tauri-drag-region": movesWindow ? "deep" : undefined,
       onPointerDown: (e: ReactPointerEvent<HTMLElement>) => {

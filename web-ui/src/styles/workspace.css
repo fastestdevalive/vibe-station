@@ -2078,6 +2078,11 @@
   overscroll-behavior: contain;
 }
 
+/* Beside the file tree (the Changes tab): the tree's own surface, not a second panel inside its padding. */
+.files-left-pane .changed-file-list {
+  background: transparent;
+}
+
 .changed-file-list-dir-header {
   display: flex;
   align-items: center;
@@ -10511,8 +10516,21 @@ body[data-tauri-os="macos"] .sidebar-header {
   border-bottom-color: var(--fg-primary);
 }
 
+/* The dragged tab's own spot, marked for the whole drag. */
 .base-tab--dragging {
+  background: var(--bg-hover);
+  outline: var(--border-width-2) solid var(--border-strong);
+  outline-offset: calc(-1 * var(--border-width-2));
+}
+
+.base-tab--dragging .tab__content {
   opacity: 0.5;
+}
+
+/* With nothing following the pointer, the cursor says a drag is on. */
+.base-workspace[data-dragging],
+.base-workspace[data-dragging] * {
+  cursor: grabbing;
 }
 
 .base-tab[data-preview="true"] .tab__label {

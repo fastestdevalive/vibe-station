@@ -13,6 +13,7 @@ import {
   DndContext,
   DragOverlay,
   PointerSensor,
+  type Modifier,
   useSensor,
   useSensors,
   type CollisionDetection,
@@ -30,7 +31,7 @@ export interface AppDndData {
   source?: DragSource;
   /** Position inside the target is worked out here: `zone` of a row, `side` of a pane and the half of a strip tab. */
   drop?: DropTarget;
-  /** What follows the pointer. Default: only the drop label. */
+  /** What follows the pointer, above the drop label. A tab drag has neither. */
   preview?: () => ReactNode;
   /** When true, the dragged element moves itself (e.g. via `useSortable`) without a `DragOverlay`. */
   inlineMove?: boolean;
@@ -46,7 +47,7 @@ export interface DragState {
   target: DropTarget | null;
   /** dnd-kit id of the droppable under the pointer. */
   overId: UniqueIdentifier | null;
-  /** From the matching handler; shown even when the drop is refused. */
+  /** From the matching handler; for a refused drop it says why. */
   label: string | null;
   allowed: boolean;
   /** True when the dragged row itself moves inline (no `DragOverlay`). */
@@ -118,7 +119,7 @@ const contains = (r: Rect, p: Point) =>
 
 const NO_MODS: DropModifiers = { shift: false, alt: false };
 
-/** `target` with the position the pointer is at. For a row: a zone some handler allows, when there is one. */
+/** `target` with the position the pointer is at. For a row or a pane: a zone some handler allows, when there is one. */
 export function targetAt(source: DragSource, target: DropTarget, rect: Rect, p: Point, mods = NO_MODS, touch = false): DropTarget {
   if (target.kind === "pane") {
     const x = (p.x - rect.left) / (rect.width || 1);
@@ -130,9 +131,16 @@ export function targetAt(source: DragSource, target: DropTarget, rect: Rect, p: 
       { side: "bottom", d: 1 - y },
     ] as const;
     const nearest = edges.reduce((a, b) => (b.d < a.d ? b : a));
-    return { ...target, side: nearest.d < PANE_EDGE ? nearest.side : "center" };
+    const center: DropTarget = { ...target, side: "center" };
+    if (nearest.d >= PANE_EDGE) return center;
+    // For an agent, an edge that refuses (no room to split) means the middle, when that takes it. Anything else
+    // (a file, a terminal, a device) keeps the edge: joining instead would rearrange the layout.
+    const agent = source.kind === "session" || (source.kind === "tab" && source.tab.kind === "agent");
+    const edge: DropTarget = { ...target, side: nearest.side };
+    const can = (t: DropTarget) => findDropHandler(source, t)?.canDrop(source, t, mods) ?? false;
+    return agent && !can(edge) && can(center) ? center : edge;
   }
-  if (target.kind === "strip") {
+  if (target.kind === "strip" && !target.bar) {
     return p.x > rect.left + rect.width / 2 ? { ...target, index: target.index + 1 } : target;
   }
   if (target.kind !== "row") return target;
@@ -164,6 +172,7 @@ interface Candidate {
  */
 export function pickTarget(source: DragSource, candidates: Candidate[], p: Point): Candidate | null {
   const usable = candidates.filter((c) => {
+    if (c.drop.kind === "strip" && c.drop.bar) return findDropHandler(source, c.drop)?.canDrop(source, c.drop, NO_MODS) ?? false;
     if (c.drop.kind !== "row") return findDropHandler(source, c.drop) !== null;
     const row = c.drop;
     return (["before", "inside", "after"] as const).some((zone) => findDropHandler(source, { ...row, zone }));
@@ -216,6 +225,23 @@ function getScrollAncestors(node: Element | null): Element[] {
   }
   return list;
 }
+
+/** The overlay is anchored to the dragged element; a wide row would leave its label far left of the pointer. */
+const toPointer: Modifier = ({ transform, activatorEvent, activeNodeRect }) => {
+  const at = activatorEvent as Partial<PointerEvent> | null;
+  if (!activatorEvent || at?.clientX == null || at.clientY == null) return transform;
+  // dnd-kit places the overlay from the element's first measurement, so the offset is taken from that one too.
+  let start = grabbedAt.get(activatorEvent);
+  if (!start) {
+    if (!activeNodeRect) return transform;
+    start = { x: at.clientX - activeNodeRect.left + POINTER_GAP, y: at.clientY - activeNodeRect.top + POINTER_GAP };
+    grabbedAt.set(activatorEvent, start);
+  }
+  return { ...transform, x: transform.x + start.x, y: transform.y + start.y };
+};
+const grabbedAt = new WeakMap<Event, Point>();
+const OVERLAY_MODIFIERS = [toPointer];
+const POINTER_GAP = 14;
 
 export function AppDndProvider({ children }: { children: ReactNode }) {
   const markDrag = useDragClickGuard();
@@ -428,8 +454,9 @@ export function AppDndProvider({ children }: { children: ReactNode }) {
       onDragCancel={onDragCancel}
     >
       {children}
-      {activeSource && !inlineMove ? (
-        <DragOverlay dropAnimation={null}>
+      {/* A dragged tab gets no label at the pointer: its spot and the drop target are marked instead. */}
+      {activeSource && !inlineMove && activeSource.kind !== "tab" ? (
+        <DragOverlay dropAnimation={null} modifiers={OVERLAY_MODIFIERS}>
           <OverlayContent preview={previewRef} />
         </DragOverlay>
       ) : null}
@@ -454,8 +481,8 @@ function FloatingDropLabel({ pointer }: { pointer: Point | null }) {
       data-dnd-floating-label
       style={{
         position: "fixed",
-        left: (pointer?.x ?? 0) + 14,
-        top: (pointer?.y ?? 0) + 14,
+        left: (pointer?.x ?? 0) + POINTER_GAP,
+        top: (pointer?.y ?? 0) + POINTER_GAP,
         zIndex: 9999,
         pointerEvents: "none",
         visibility: visible ? "visible" : "hidden",

@@ -46,14 +46,14 @@ describe("SubagentRow (agent bar links)", () => {
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
   });
 
-  it("orders chips needs-you, working, rest; shows three and lists all behind the overflow", async () => {
+  it("orders chips needs-you, working, rest; shows two and lists all behind the overflow", async () => {
     const user = userEvent.setup();
     const me = makeSession({ id: "p1", name: "lead" });
     const kid = (id: string, state: Session["state"]) => makeSession({ id, name: id, state, parentSessionId: "p1" });
     seed([me, kid("rest", "idle"), kid("busy", "working"), kid("asks", "waiting_for_human"), kid("last", "idle")]);
     const onOpen = vi.fn();
     render(<SubagentRow session={me} onOpen={onOpen} />);
-    expect(chipNames()).toEqual(["asks", "busy", "rest"]);
+    expect(chipNames()).toEqual(["asks", "busy"]);
     await user.click(screen.getByRole("button", { name: "All 4 subagents" }));
     const menu = screen.getByRole("menu", { name: "Subagents" });
     expect(within(menu).getByText("needs you")).toBeInTheDocument();

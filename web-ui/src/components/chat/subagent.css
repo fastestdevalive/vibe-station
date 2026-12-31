@@ -130,7 +130,7 @@
   z-index: 80;
 }
 
-/* Chips and the overflow button, by the bar's width: 3 chips, 1 under 680px, none under 500px. */
+/* Chips and the overflow button, by the bar's width: 2 chips, 1 under 680px, none under 500px. */
 .agent-bar__crumb {
   display: inline-flex;
   min-width: 0;
@@ -261,7 +261,7 @@
   border-radius: 3px;
   border: var(--border-width) solid var(--border-default);
 }
-/* `--mid`: 2-3 subagents (nothing hidden at full width). `--narrow`: a single one. */
+/* `--mid`: 2 subagents (nothing hidden at full width). `--narrow`: a single one. */
 .agent-bar__more--mid,
 .agent-bar__w1,
 .agent-bar__w0 {
@@ -270,8 +270,7 @@
 @container agent-bar (max-width: 680px) {
   .agent-bar__kids-label,
   .chat-subagent-row__cell[data-i="1"],
-  .chat-subagent-row__cell[data-i="2"],
-  .agent-bar__w3 {
+  .agent-bar__wide {
     display: none;
   }
   .agent-bar__more--mid {
