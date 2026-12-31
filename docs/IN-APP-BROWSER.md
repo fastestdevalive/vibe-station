@@ -430,7 +430,7 @@ it. There is no desktop Browser panel in the tools pane.
 |---|---|
 | Press the rail globe | A new, blank browser tab with the address bar focused. A blank one already in that split is focused instead |
 | Tap a localhost link | A tab already on that URL is focused, without reload. Otherwise the preview browser tab navigates to it (Back returns); with none, a new preview tab |
-| ⌘/Ctrl + tap | A new tab that stays |
+| ⌘/Ctrl + click | System browser |
 | "Keep open", or typing a URL in the bar | Links no longer reuse the tab |
 | Link to this machine's own LAN or Tailscale address | Same as localhost. The daemon confirms the address is its own and loads it over loopback |
 | A localhost link on a phone | The Browser panel in the tools pane |

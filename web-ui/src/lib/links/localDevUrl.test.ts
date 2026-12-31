@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import { openLocalDevUrl } from "./localDevUrl";
 import { subscribeLinkNotice } from "./linkNotice";
+import { useWorkspaceStore } from "@/hooks/useStore";
 
 const REWRITTEN = (host: string) => `Opened on ${host} — the dev server must listen on all interfaces`;
 const TUNNEL = "localhost refers to the vibe-station machine; it may not be reachable from this device";
@@ -33,6 +34,18 @@ describe("openLocalDevUrl", () => {
     ["100.101.1.1", "http://192.168.1.5:3000", "http://192.168.1.5:3000", null], // a non-loopback link is never rewritten
   ])("page on %s opening %s -> %s", (pageHost, url, opened, notice) => {
     expect(openFrom(pageHost, url)).toEqual({ opened, notices: notice ? [notice] : [] });
+  });
+
+  it("external (⌘/Ctrl+click) leaves the app even with a workspace to show the page in", () => {
+    const before = useWorkspaceStore.getState();
+    const inApp = vi.fn();
+    useWorkspaceStore.setState({ activeWorktreeId: "w-1", openBrowserUrl: inApp });
+    const open = vi.spyOn(window, "open").mockImplementation(() => null);
+    openLocalDevUrl("http://localhost:3000/x");
+    openLocalDevUrl("http://localhost:3000/x", { external: true });
+    useWorkspaceStore.setState({ activeWorktreeId: before.activeWorktreeId, openBrowserUrl: before.openBrowserUrl });
+    expect(inApp).toHaveBeenCalledTimes(1);
+    expect(open).toHaveBeenCalledTimes(1);
   });
 
   it("Tauri: unchanged, no notice", () => {

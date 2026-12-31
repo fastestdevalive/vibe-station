@@ -3,8 +3,10 @@
  * on an edge splits, and on a tab strip opens a tab. Other drags of a device tab stay ordinary tab drags.
  */
 import { useEffect } from "react";
+import { empties, landing } from "@/lib/dropLanding";
+import { hasViews } from "@/lib/baseViews";
 import { registerDropHandler, type DragSource, type DropTarget } from "@/components/dnd/types";
-import { addTab, baseKey, deviceTab, isDeviceTab, moveTab, newGroupId, splitArea, splitGroup, visibleTabs, type BaseRef } from "@/lib/baseLayout";
+import { addTab, baseKey, deviceTab, groupOfTab, isDeviceTab, moveTab, newGroupId, splitArea, splitGroup, visibleTabs, type BaseRef } from "@/lib/baseLayout";
 import { detachDevices, tabWithDevice } from "@/lib/devices/group";
 import { isAreaGroup } from "@/lib/baseViews";
 import { canSplit, canSplitArea } from "@/lib/fitTree";
@@ -56,6 +58,25 @@ export function useDeviceDrops(base: BaseRef, size: () => { w: number; h: number
     };
 
     return registerDropHandler(mine, {
+      lands: (source, target) => {
+        const view = getBaseView(base);
+        if (!view || target.kind !== "pane" || target.side === "center") return null;
+        // A tab of its own moves, and the split it was alone in closes.
+        const has = source.kind === "device" ? tabWithDevice(view, source.deviceId) : null;
+        const from = has && has.deviceIds.length === 1 ? groupOfTab(view, has.id) : null;
+        const rest = from && has ? visibleTabs(view, from).filter((t) => t.id !== has.id) : null;
+        const closes =
+          from && rest && empties(rest, { from, target: target.groupId, side: target.side, split: true, views: hasViews(base) });
+        return (
+          view.root &&
+          landing(view.root, {
+            target: target.groupId,
+            side: target.side,
+            from: closes ? from : null,
+            around: overAgent(target) ? view.area : null,
+          })
+        );
+      },
       label: (source, target) => {
         if (comparesDevices(base, source, target)) return "Compare side by side";
         if (target.kind !== "pane" || target.side === "center") {

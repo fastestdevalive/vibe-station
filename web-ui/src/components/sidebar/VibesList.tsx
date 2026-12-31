@@ -14,6 +14,7 @@ import { vibeRollup } from "@/store/vibesStore";
 import { AgentIcon, SessionMenuButton } from "./AgentRow";
 import { Collapse } from "./Collapse";
 import { isModifiedClick, pointRect, useSidebar } from "./context";
+import { requestPaneFlash } from "@/lib/paneFlash";
 
 export const vibeHref = (vibeId: string, sessionId?: string) => pathForBase({ kind: "vibe", id: vibeId, dir: "" }, sessionId);
 
@@ -41,7 +42,17 @@ function ChatRow({ vibe, chat, last }: { vibe: Vibe; chat: Session; last: boolea
           ui.openMenu({ kind: "session", session: chat, rect: pointRect(e.clientX, e.clientY) });
         }}
       >
-        <Link to={href} className="wt-row__stretch-link" aria-label={`Open chat ${label}`} draggable={false} data-nav-row onClick={ui.closeDrawer} />
+        <Link
+          to={href}
+          className="wt-row__stretch-link"
+          aria-label={`Open chat ${label}`}
+          draggable={false}
+          data-nav-row
+          onClick={(e) => {
+            if (!isModifiedClick(e)) requestPaneFlash(chat.id);
+            ui.closeDrawer();
+          }}
+        />
         <span className="sb-guides" aria-hidden>
           <span className={`sb-guide sb-guide--elbow${last ? " sb-guide--last" : ""}`} />
         </span>

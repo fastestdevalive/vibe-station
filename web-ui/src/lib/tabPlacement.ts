@@ -25,7 +25,8 @@ export type TabTarget = { groupId: string; side: Side | "center" } | { groupId: 
 /** `op` takes the id of the group it may make (`split`: it makes one). null = nothing to change. */
 export type TabPlan =
   | { ok: false; label: string }
-  | { ok: true; label: string; split: boolean; op: ((newId: string) => LayoutOp) | null };
+  /** `around`: the new split goes beside the whole agent area. */
+  | { ok: true; label: string; split: boolean; around?: boolean; op: ((newId: string) => LayoutOp) | null };
 
 export const STAYS = "Stays for every agent";
 /** The tab's own spot: a drop there changes nothing (`op` is null), but the spot is marked like any other target. */
@@ -111,7 +112,7 @@ export function planTabDrop(
       return { ok: true, label: goes, split: true, op: (id) => splitGroup(groupId, side, tab, id, { intoView: true }) };
     }
     if (!canSplitArea(view.root, view.area!, side, room.w, room.h)) return refuse(NO_ROOM);
-    return { ok: true, label: STAYS, split: true, op: (id) => splitArea(side, tab, id) };
+    return { ok: true, label: STAYS, split: true, around: true, op: (id) => splitArea(side, tab, id) };
   }
   if (alone) return here;
   if (!canSplit(view.root, groupId, side, room.w, room.h)) return refuse(NO_ROOM);

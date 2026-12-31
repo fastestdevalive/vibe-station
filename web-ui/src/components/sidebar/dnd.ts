@@ -2,7 +2,8 @@ import type { CSSProperties } from "react";
 import { useDroppable } from "@dnd-kit/core";
 import { useSortable, verticalListSortingStrategy, type SortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { dndData, getReorderZone, useDragState, useDropZone } from "@/components/dnd/AppDndProvider";
+import { dndData, getReorderZone, isOwnReorder, useDragState, useDropZone } from "@/components/dnd/AppDndProvider";
+import { draggedAgentId } from "@/components/dnd/draggedAgent";
 import type { DragSource } from "@/components/dnd/types";
 import { useCollapseClosing } from "./Collapse";
 import { reducedMotion } from "./motion";
@@ -49,17 +50,17 @@ export function useRowDnd(
     disabled,
   });
   const dragDelta = useDragState((s) => (isDragging ? s.delta : null));
-  const hideForTarget = useDragState(
-    (s) =>
-      isDragging &&
-      s.target !== null &&
-      !(s.sameList && s.target.kind === "row" && s.target.zone !== "inside" && s.allowed),
-  );
+  const hideForTarget = useDragState((s) => isDragging && s.target !== null && !isOwnReorder(s));
   const dropZone = useDropZone(id);
   const zone = opts.noDrop ? null : dropZone;
   const dataDrop = zone === "inside" || zone === "space" || (zone && dragging?.list !== source.list) ? zone : undefined;
+  // An agent dragged out of its own order leaves the row where it is: the chip at the pointer is what moves.
+  const reorderingSelf = useDragState((s) => isDragging && isOwnReorder(s));
+  const stays = draggedAgentId(source) !== null && !reorderingSelf;
   const dragTransform = dragDelta ? { x: dragDelta.x, y: dragDelta.y, scaleX: 1, scaleY: 1 } : transform;
-  const style: CSSProperties | undefined = isDragging
+  const style: CSSProperties | undefined = isDragging && stays
+    ? { opacity: 0.5, position: "relative", cursor: "grabbing", background: "var(--bg-hover)" }
+    : isDragging
     ? {
         transform: CSS.Translate.toString(dragTransform),
         transition: "none",

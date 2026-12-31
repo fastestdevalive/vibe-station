@@ -13,7 +13,7 @@ import {
   type CheckoutRef,
 } from "@/lib/baseLayout";
 
-/** `link`: a tapped link. `new-tab`: ⌘/Ctrl tap, or a page opening a window. `agent`: `vst browser open`. */
+/** `link`: a tapped link. `new-tab`: a page opening a window on a user gesture. `agent`: `vst browser open`. */
 export type BrowserOpenIntent = "link" | "new-tab" | "agent";
 
 export type BrowserOpenPlan =

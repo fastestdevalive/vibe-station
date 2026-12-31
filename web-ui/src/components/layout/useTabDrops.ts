@@ -6,8 +6,9 @@ import { useEffect } from "react";
 import { comparesDevices } from "@/components/devices/useDeviceDrops";
 import { registerDropHandler, type DragSource, type DropTarget } from "@/components/dnd/types";
 import { useServerStore } from "@/hooks/useServerStore";
-import { baseKey, isSessionTab, newGroupId, visibleTabs, type BaseRef, type TabDescriptor } from "@/lib/baseLayout";
+import { baseKey, groupOfTab, isSessionTab, newGroupId, visibleTabs, type BaseRef, type TabDescriptor } from "@/lib/baseLayout";
 import { hasViews, type ComposedLayout } from "@/lib/baseViews";
+import { empties, landing } from "@/lib/dropLanding";
 import { sessionLabel } from "@/lib/sessionLabel";
 import { planTabDrop, type Room, type TabPlan } from "@/lib/tabPlacement";
 import { activeTabOf, getBaseView, getBaseWindow, useBaseLayoutStore } from "@/store/baseLayoutStore";
@@ -45,6 +46,26 @@ export function useTabDrops(base: BaseRef, size: () => Room): void {
       draggedTab(base, getBaseView(base), source) !== null &&
       !comparesDevices(base, source, target);
     return registerDropHandler(mine, {
+      lands: (source, target) => {
+        const p = plan(source, target);
+        const view = getBaseView(base);
+        if (!view || !p?.plan.ok || target.kind !== "pane") return null;
+        const from = groupOfTab(view, p.tab.id);
+        const closes =
+          from &&
+          empties(
+            visibleTabs(view, from).filter((t) => t.id !== p.tab.id),
+            { from, target: target.groupId, side: target.side, split: p.plan.split, views: hasViews(base) },
+          );
+        // A move that closes nothing leaves the splits as drawn: the highlight goes on the real one.
+        if (!p.plan.op || (!p.plan.split && !closes)) return null;
+        return view.root && landing(view.root, {
+          target: target.groupId,
+          side: p.plan.split ? target.side : "center",
+          from: closes ? from : null,
+          around: p.plan.around ? view.area : null,
+        });
+      },
       label: (source, target) => plan(source, target)?.plan.label ?? "",
       canDrop: (source, target) => plan(source, target)?.plan.ok ?? false,
       onDrop: (source, target) => {

@@ -121,7 +121,7 @@ export function MenuItem({
         role={checked === undefined ? "menuitem" : "menuitemcheckbox"}
         aria-checked={checked}
         disabled={disabled}
-        className={danger ? "menu-pop__item menu-pop__item--danger" : `menu-pop__item${icon ? " menu-pop__item--icon" : ""}`}
+        className={`menu-pop__item${icon ? " menu-pop__item--icon" : ""}${danger ? " menu-pop__item--danger" : ""}`}
         onClick={(e) => {
           e.stopPropagation();
           onClick();

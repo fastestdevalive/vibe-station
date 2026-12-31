@@ -46,13 +46,14 @@ import {
   type BulkItemStatus,
 } from "@/components/bulk-worktrees";
 import { folderKey, SidebarProvider, type RenameKind, type RenameSite, type SidebarMenu, type SidebarUi } from "@/components/sidebar/context";
-import { ProjectBody, ProjectRow, type BulkRows, type ProjectContent } from "@/components/sidebar/ProjectTree";
+import { BulkSelectAll, ProjectBody, ProjectRow, type BulkRows, type ProjectContent } from "@/components/sidebar/ProjectTree";
 import { PinnedSection, type PinnedItem } from "@/components/sidebar/PinnedSection";
 import { RecentSection } from "@/components/sidebar/RecentSection";
 import { hasAgentTab, projectRailPath } from "@/lib/projectResume";
 import { LegacyWorkspaces, SpaceMembers, SpacesSection } from "@/components/sidebar/SpacesSection";
 import { orderVibes, VibesList } from "@/components/sidebar/VibesList";
 import { openAppDialog } from "@/lib/appDialogs";
+import { requestPaneFlash } from "@/lib/paneFlash";
 import { RowMenus, type MenuActions } from "@/components/sidebar/rowMenus";
 import { useSidebarDnd } from "@/components/sidebar/useSidebarDnd";
 import { sidebarSortingStrategy, useRowDnd } from "@/components/sidebar/dnd";
@@ -751,6 +752,7 @@ export function LeftSidebar({
   }
 
   function focusAgent(s: Session) {
+    requestPaneFlash(s.id);
     const w = s.worktreeId ? worktreeById.get(s.worktreeId) : undefined;
     if (!w) return;
     if (activeWorktreeId !== w.id) setActiveWorktree(w.projectId, w.id, sessionMap[w.id]);
@@ -940,6 +942,13 @@ export function LeftSidebar({
   const panel = useSidebarPanelMotion(panelRef, collapsed);
   const panelWidthPx = useWorkspaceStore((s) => s.leftSidebarWidthPx);
   useSidebarNavMotion(scrollRef, focusProject?.id ?? null, mode);
+  // A selection does not follow to another list (a project, a space, Vibes), where it could not be seen.
+  const listed = `${mode}:${focusProject?.id ?? ""}`;
+  const bulkScope = useRef(listed);
+  useEffect(() => {
+    if (bulkScope.current !== listed) bulkExit();
+    bulkScope.current = listed;
+  }, [listed, bulkExit]);
   useNewRowFlash(scrollRef, [...sessions.map((s) => s.id), ...worktrees.map((w) => w.id)]);
 
   const topProjects = orderedTopLevelItems.flatMap((x) => (x.kind === "project" ? [x.data] : []));
@@ -962,6 +971,7 @@ export function LeftSidebar({
   const ui: SidebarUi = {
     api,
     isMobile,
+    railed: collapsed && !isMobile,
     pathname: location.pathname,
     routeDir,
     projects,
@@ -1128,22 +1138,26 @@ export function LeftSidebar({
 
   const vibeNeeds = vibes.filter((v) => vibeRollup(v.id, sessions, sessionStates).needsYou > 0).length;
 
+  const bulkTitle = bulkMode ? (
+    <>
+      <span className="sidebar-projects-heading__icon" aria-hidden>
+        <FolderTree size={12} />
+      </span>
+      <span className="sidebar-projects-heading__title bulk-heading__title">
+        Select<span className="bulk-heading__extra"> worktrees</span> to {bulkMode}
+      </span>
+      <button type="button" className="bulk-heading__esc" onClick={() => bulkExit()}>
+        Esc
+      </button>
+    </>
+  ) : null;
+
   const projectsHeading = (
     <>
       <div className="sidebar-projects-heading">
         <span className="sidebar-projects-heading__gutter" aria-hidden />
         {bulkMode ? (
-            <>
-              <span className="sidebar-projects-heading__icon" aria-hidden>
-                <FolderTree size={12} />
-              </span>
-              <span className="sidebar-projects-heading__title bulk-heading__title">
-                Select<span className="bulk-heading__extra"> worktrees</span> to {bulkMode}
-              </span>
-              <button type="button" className="bulk-heading__esc" onClick={() => bulkExit()}>
-                Esc
-              </button>
-          </>
+          bulkTitle
         ) : (
           <>
             <span className="sidebar-projects-heading__icon" aria-hidden>
@@ -1420,7 +1434,20 @@ export function LeftSidebar({
         ) : mode === "vibes" ? (
           <VibesList vibes={orderedVibes} />
         ) : mode === "focus" ? (
-          <ProjectBody project={focusProject!} content={projectContent(focusProject!)} bulk={bulk} />
+          <>
+            {bulkMode ? (
+              <>
+                <div className="sidebar-projects-heading">
+                  <span className="sidebar-projects-heading__gutter" aria-hidden />
+                  {bulkTitle}
+                </div>
+                <div className="bulk-focus-all">
+                  <BulkSelectAll ids={projectContent(focusProject!).worktrees.map((w) => w.id)} bulk={bulk} />
+                </div>
+              </>
+            ) : null}
+            <ProjectBody project={focusProject!} content={projectContent(focusProject!)} bulk={bulk} />
+          </>
         ) : (
           <>
             {!bulkMode ? (

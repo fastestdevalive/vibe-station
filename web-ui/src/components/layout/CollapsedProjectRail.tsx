@@ -36,6 +36,7 @@ import {
 } from "@/lib/worktreeStatus";
 import { sessionLabel, worktreeLabel } from "@/lib/sessionLabel";
 import pkgJson from "../../../package.json";
+import { requestPaneFlash } from "@/lib/paneFlash";
 
 export type RailPinnedItem =
   | { id: string; kind: "worktree"; data: Worktree }
@@ -641,6 +642,10 @@ function SessionRow({
   hint?: string;
   onMenu?: (rect: DOMRect) => void;
 }) {
+  // These rows are plain links, outside `focusAgent`.
+  const flash = (e: React.MouseEvent) => {
+    if (!isModified(e)) requestPaneFlash(session.id);
+  };
   const content = (
     <>
       <StatusBadge status={status} size={14} surface="menu">
@@ -689,6 +694,7 @@ function SessionRow({
           className="wt-row__stretch-link"
           aria-label={label}
           aria-current={active ? "page" : undefined}
+          onClick={flash}
         />
         {content}
       </div>
@@ -700,6 +706,7 @@ function SessionRow({
       role="menuitem"
       className={`collapsed-rail__flyout-row${active ? " collapsed-rail__flyout-row--active" : ""}`}
       aria-current={active ? "page" : undefined}
+      onClick={flash}
     >
       {content}
     </Link>

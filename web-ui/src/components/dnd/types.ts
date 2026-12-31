@@ -3,6 +3,7 @@
  * re-parent is the sidebar's; tab move and split the layout's; anything onto a space the spaces'.
  */
 import type { BaseRef, TabDescriptor } from "@/lib/baseLayout";
+import type { Landing } from "@/lib/dropLanding";
 import type { FolderBaseKind } from "@/api/types";
 
 /** The dnd-kit `data` of a draggable. `list` names the sortable list it came from. */
@@ -41,6 +42,8 @@ export interface DropHandler {
   label: (source: DragSource, target: DropTarget, mods: DropModifiers) => string;
   canDrop: (source: DragSource, target: DropTarget, mods: DropModifiers) => boolean;
   onDrop: (source: DragSource, target: DropTarget, mods: DropModifiers) => void;
+  /** For a drop on a pane: the splits as they will be, when the handler knows. */
+  lands?: (source: DragSource, target: DropTarget) => Landing | null;
   /** Optional callback when a drop is attempted on a refused target (e.g. cycle refusal toast). */
   onRefusedDrop?: (source: DragSource, target: DropTarget, mods: DropModifiers) => void;
 }

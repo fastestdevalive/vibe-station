@@ -4380,6 +4380,23 @@ describe("LeftSidebar — focusMode, Home brand, Vibes dropdown & session reveal
     useVibesStore.setState({ vibes: [] });
   });
 
+  it("starts a bulk action from a focused project's menu", async () => {
+    const user = userEvent.setup();
+    useWorkspaceStore.setState({ sidebarFocusProjectId: "proj-a" });
+    render(
+      <MemoryRouter initialEntries={["/project/proj-a"]}>
+        <Harness api={api}>
+          <LeftSidebar api={api} />
+        </Harness>
+      </MemoryRouter>,
+    );
+    await user.click(await screen.findByRole("button", { name: "Project menu" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Archive worktrees…" }));
+    expect(screen.getByRole("button", { name: "Select all" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Esc" }));
+    expect(screen.queryByRole("button", { name: "Select all" })).not.toBeInTheDocument();
+  });
+
   it("renders Home label inside .left-sidebar__brand in home mode and keeps Home mode on /spaces/:id or /vibes", async () => {
     useSpacesStore.setState({
       spaces: [

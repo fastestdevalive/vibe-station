@@ -81,6 +81,8 @@ export function BulkActionBar({ api, collapsed }: BulkActionBarProps) {
     if (collapsed && mode) exit();
   }, [collapsed, mode, exit]);
 
+  // Select mode can end under an open dialog: it must not come back open next time.
+  if (!mode && confirmOpen) setConfirmOpen(false);
   if (!mode) return null;
 
   const count = items.length;

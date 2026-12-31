@@ -17,7 +17,10 @@ import { useDeviceDrops } from "@/components/devices/useDeviceDrops";
 import { tabWithDevice } from "@/lib/devices/group";
 import { BaseDashboard } from "@/components/dashboard/BaseDashboard";
 import { ConfirmDialog } from "@/components/dialogs/ConfirmDialog";
-import { dndData, useDragState, useDropZone } from "@/components/dnd/AppDndProvider";
+import { dndData, useDragState } from "@/components/dnd/AppDndProvider";
+import { armGlide, playGlide } from "@/lib/paneGlide";
+import { PANE_FLASH_WAIT_MS, usePaneFlash } from "@/lib/paneFlash";
+import { DropHighlight } from "./DropHighlight";
 import { BrowserTabLayer, type PageTabPlacement } from "@/components/browser/BrowserTabLayer";
 import { isReportTab } from "@/components/browser/reportTab";
 import { showForAgent, useBrowserOpener } from "@/components/browser/useBrowserOpener";
@@ -82,7 +85,7 @@ import { sessionDir } from "@/lib/sessionDir";
 import { sessionLabel, worktreeLabel } from "@/lib/sessionLabel";
 import { compareTabOrder } from "@/lib/sessionVisibility";
 import { canRemoveMember, ruleCovers } from "@/lib/spaceMembership";
-import { canMoveInto, joinsView, splitBeside, HERE, STAYS } from "@/lib/tabPlacement";
+import { canMoveInto, joinsView, splitBeside } from "@/lib/tabPlacement";
 import { collectTileIds, randomToken, type LayoutNode, type Side } from "@/lib/tiling";
 import { shortcutHints } from "@/lib/shortcutHints";
 import { showToast } from "@/lib/toast";
@@ -230,6 +233,7 @@ export function BaseWorkspace({ api, base, peek, onAgentCreated }: BaseWorkspace
   const closeVibeDraft = useCallback(
     (tab: VibeDraftTab) => {
       clearDraftText(api, vibeDraftScope(tab.vibeId, tab.draftId));
+      armGlide();
       store().applyOp(base, closeTab(tab.id));
     },
     [api, base],
@@ -247,6 +251,7 @@ export function BaseWorkspace({ api, base, peek, onAgentCreated }: BaseWorkspace
         return;
       }
       if (!isSessionTab(tab)) {
+        armGlide();
         store().applyOp(base, closeTab(tab.id));
         return;
       }
@@ -254,6 +259,7 @@ export function BaseWorkspace({ api, base, peek, onAgentCreated }: BaseWorkspace
         setConfirmDiscard(tab);
         return;
       }
+      armGlide();
       const before = getBaseView(base);
       const group = before && groupOfTab(before, tab.id);
       const name = tabName(tab, sessionsNow());
@@ -728,6 +734,8 @@ export function BaseWorkspace({ api, base, peek, onAgentCreated }: BaseWorkspace
   });
   useLayoutEffect(() => () => publishAgentPanes({}, null), []);
 
+  useLayoutEffect(() => playGlide(boxRef.current));
+
   if (!view) return <div className="empty-state">Loading…</div>;
 
   const focused = focusedGroupId(view, win);
@@ -857,6 +865,8 @@ export function BaseWorkspace({ api, base, peek, onAgentCreated }: BaseWorkspace
     return [peek && peek.head === tab.sessionId ? peek.id : tab.sessionId];
   });
   for (const id of drawnAgents) spots[id] = { crowded: drawnAgents.length > 1 };
+  // With one pane on screen there is nothing to point out.
+  const severalPanes = !fullscreen && fit.root != null && collectTileIds(fit.root).length > 1;
 
   const renderGroup = (groupId: string): ReactNode => {
     const members = [groupId, ...(fit.folded[groupId] ?? [])];
@@ -878,10 +888,16 @@ export function BaseWorkspace({ api, base, peek, onAgentCreated }: BaseWorkspace
         quiet: focused !== groupId && (fit.root ? collectTileIds(fit.root).length > 1 : false),
       };
     }
+    const agentId =
+      active?.kind === "agent" && isSessionTab(active)
+        ? peek && peek.head === active.sessionId ? peek.id : active.sessionId
+        : undefined;
     return (
       <GroupFrame
         key={groupId}
         groupId={groupId}
+        paneKey={active?.id}
+        flashId={severalPanes ? agentId : undefined}
         focused={focused === groupId}
         fullscreen={full}
         onFocus={() => store().focusGroup(base, groupId)}
@@ -958,6 +974,7 @@ export function BaseWorkspace({ api, base, peek, onAgentCreated }: BaseWorkspace
         }}
         onKeepOpen={(tabId) => store().applyOp(base, pinTab(tabId))}
       />
+      <DropHighlight base={base} boxRef={boxRef} />
       <ConfirmDialog
         open={confirmDiscard !== null}
         title="Discard draft?"
@@ -1003,12 +1020,18 @@ const latestActions = (ref: { current: AgentPaneActions }): AgentPaneActions => 
 /** One split. Focus follows a pointer press anywhere inside, including in a pane portaled into it (native listener). */
 function GroupFrame({
   groupId,
+  paneKey,
+  flashId,
   focused,
   fullscreen,
   onFocus,
   children,
 }: {
   groupId: string;
+  /** The tab on screen in it (`paneGlide` follows it). */
+  paneKey: string | undefined;
+  /** The agent session it shows, when a flash could single it out. */
+  flashId: string | undefined;
   focused: boolean;
   fullscreen: boolean;
   onFocus: () => void;
@@ -1017,6 +1040,14 @@ function GroupFrame({
   const ref = useRef<HTMLDivElement>(null);
   const onFocusRef = useRef(onFocus);
   onFocusRef.current = onFocus;
+  // Zero is no flash; each new one remounts the ring, which restarts its animation.
+  const [flash, setFlash] = useState(0);
+  const request = usePaneFlash((s) => s.request);
+  useEffect(() => {
+    if (!flashId || request?.sessionId !== flashId) return;
+    usePaneFlash.setState({ request: null });
+    if (Date.now() - request.at < PANE_FLASH_WAIT_MS) setFlash((n) => n + 1);
+  }, [flashId, request]);
   useEffect(() => {
     const el = ref.current;
     if (!el) return undefined;
@@ -1036,9 +1067,11 @@ function GroupFrame({
       ref={ref}
       className={`base-group${fullscreen ? " pane-viewport-fullscreen" : ""}`}
       data-group={groupId}
+      data-pane-key={paneKey}
       data-focused={focused ? "true" : undefined}
     >
       {children}
+      {flash ? <span key={flash} className="base-group__flash" aria-hidden onAnimationEnd={() => setFlash(0)} /> : null}
     </div>
   );
 }
@@ -1046,8 +1079,6 @@ function GroupFrame({
 function GroupBody({ base, groupId, children }: { base: BaseRef; groupId: string; children: ReactNode }) {
   const id = `pane:${baseKey(base)}:${groupId}`;
   const drop = useDroppable({ id, data: dndData({ drop: { kind: "pane", base, groupId, side: "center" } }) });
-  const zone = useDropZone(id);
-  const label = useDragState((s) => (s.overId === id ? s.label : null));
   const { setNodeRef } = drop;
   const bodyRef = useCallback(
     (el: HTMLDivElement | null) => {
@@ -1059,11 +1090,6 @@ function GroupBody({ base, groupId, children }: { base: BaseRef; groupId: string
   return (
     <div className="base-group__body pane-stack" ref={bodyRef}>
       {children}
-      {zone ? (
-        <div className="base-drop" data-side={label === HERE ? "center" : zone} data-stays={label === STAYS ? "" : undefined}>
-          <span>{label}</span>
-        </div>
-      ) : null}
     </div>
   );
 }

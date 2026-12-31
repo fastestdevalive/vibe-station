@@ -394,3 +394,10 @@
   background: var(--accent);
   transition: width var(--transition-fast);
 }
+
+/* A focused project has no row of its own for "Select all": it gets a line, the heading being too narrow. */
+.bulk-focus-all {
+  display: flex;
+  justify-content: flex-end;
+  padding: 0 var(--space-2);
+}

@@ -24,6 +24,9 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
 import { useDragClickGuard } from "@/hooks/useDragClickGuard";
+import { armGlide } from "@/lib/paneGlide";
+import { AgentChip } from "./AgentChip";
+import { draggedAgentId } from "./draggedAgent";
 import { findDropHandler, type DragSource, type DropModifiers, type DropTarget } from "./types";
 
 /** dnd-kit `data` of everything in this context. */
@@ -79,6 +82,10 @@ export function getReorderZone(): "before" | "after" | null {
   const s = dragStore.getState();
   return s.allowed && s.target?.kind === "row" && s.target.zone !== "inside" ? s.target.zone : null;
 }
+
+/** The row is being reordered in its own list: it moves itself, so nothing follows the pointer for it. */
+export const isOwnReorder = (s: DragState): boolean =>
+  s.sameList && s.allowed && s.target?.kind === "row" && s.target.zone !== "inside";
 
 export function useDragState<T>(selector: (s: DragState) => T): T {
   return useStore(dragStore, selector);
@@ -427,8 +434,10 @@ export function AppDndProvider({ children }: { children: ReactNode }) {
       dragStore.setState(IDLE);
       if (drop && source && target) {
         const handler = findDropHandler(source, target);
-        if (allowed) handler?.onDrop(source, target, modsRef.current);
-        else handler?.onRefusedDrop?.(source, target, modsRef.current);
+        if (allowed) {
+          if (target.kind === "pane" || target.kind === "strip") armGlide();
+          handler?.onDrop(source, target, modsRef.current);
+        } else handler?.onRefusedDrop?.(source, target, modsRef.current);
       }
     },
     [markDrag, refresh],
@@ -441,6 +450,8 @@ export function AppDndProvider({ children }: { children: ReactNode }) {
 
   const inlineMove = useDragState((s) => s.inlineMove);
   const activeSource = useDragState((s) => s.source);
+  // An agent has its own chip, whatever it was picked up by.
+  const agentId = draggedAgentId(activeSource);
 
   return (
     <DndContext
@@ -455,12 +466,13 @@ export function AppDndProvider({ children }: { children: ReactNode }) {
     >
       {children}
       {/* A dragged tab gets no label at the pointer: its spot and the drop target are marked instead. */}
-      {activeSource && !inlineMove && activeSource.kind !== "tab" ? (
+      {activeSource && !agentId && !inlineMove && activeSource.kind !== "tab" ? (
         <DragOverlay dropAnimation={null} modifiers={OVERLAY_MODIFIERS}>
           <OverlayContent preview={previewRef} />
         </DragOverlay>
       ) : null}
-      {inlineMove ? <FloatingDropLabel pointer={pointer} /> : null}
+      {inlineMove && !agentId ? <FloatingDropLabel pointer={pointer} /> : null}
+      {agentId && pointer ? <AgentDragChip sessionId={agentId} pointer={pointer} /> : null}
     </DndContext>
   );
 }
@@ -468,12 +480,10 @@ export function AppDndProvider({ children }: { children: ReactNode }) {
 function FloatingDropLabel({ pointer }: { pointer: Point | null }) {
   const label = useDragState((s) => s.label);
   const dragLabel = useDragState((s) => s.dragLabel);
-  const target = useDragState((s) => s.target);
   const allowed = useDragState((s) => s.allowed);
-  const sameList = useDragState((s) => s.sameList);
+  const ownReorder = useDragState(isOwnReorder);
   // Hide the floating chip during live-shifting reorder in the row's own list; show it for everything else.
   // Keep it mounted and toggle visibility so dnd-kit does not re-measure mid-drag.
-  const ownReorder = sameList && target?.kind === "row" && target.zone !== "inside" && allowed;
   const text = dragLabel && label ? `${dragLabel} · ${label}` : (label || dragLabel);
   const visible = !!pointer && !ownReorder && !!text;
   return (
@@ -498,6 +508,17 @@ function FloatingDropLabel({ pointer }: { pointer: Point | null }) {
       {text ?? ""}
     </div>
   );
+}
+
+function AgentDragChip({ sessionId, pointer }: { sessionId: string; pointer: Point }) {
+  const label = useDragState((s) => s.label);
+  const target = useDragState((s) => s.target);
+  // While a sidebar row is being reordered in its own list, the row itself is what moves.
+  const reordering = useDragState((s) => s.inlineMove && isOwnReorder(s));
+  // A split or a strip says it itself, where the drop lands.
+  const note = target && target.kind !== "pane" && target.kind !== "strip" ? label : null;
+  // Hidden, not removed: coming back would replay its entrance.
+  return <AgentChip sessionId={sessionId} at={pointer} note={note} hidden={reordering} />;
 }
 
 function OverlayContent({ preview }: { preview: { current: AppDndData["preview"] } }) {

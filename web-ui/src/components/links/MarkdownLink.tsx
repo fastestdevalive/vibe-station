@@ -56,9 +56,9 @@ export function MarkdownLink({ href, children, ctx }: MarkdownLinkProps) {
     dispatchLink(target, ctx, ev.nativeEvent);
   };
   const onClick = (ev: MouseEvent<HTMLAnchorElement>) => {
-    // ⌘/Ctrl on a localhost link is ours: a new in-app tab.
-    const inAppNewTab = target.kind === "local-dev-url" && (ev.ctrlKey || ev.metaKey);
-    if (browserSystemScheme || (browserWebUrl && !inAppNewTab && (ev.ctrlKey || ev.metaKey || ev.shiftKey))) return;
+    // ⌘/Ctrl on a localhost link is ours: the system browser, with the address rewritten for a remote page.
+    const ourModified = target.kind === "local-dev-url" && (ev.ctrlKey || ev.metaKey);
+    if (browserSystemScheme || (browserWebUrl && !ourModified && (ev.ctrlKey || ev.metaKey || ev.shiftKey))) return;
     open(ev);
   };
   const onAuxClick = (ev: MouseEvent<HTMLAnchorElement>) => {

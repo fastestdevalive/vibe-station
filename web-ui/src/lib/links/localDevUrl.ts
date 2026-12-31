@@ -17,12 +17,12 @@ function isIpLiteral(host: string): boolean {
 
 /**
  * Open a dev-server URL. A loopback link (or, on desktop, one to this machine's own network address) goes to the
- * in-app browser when there is a workspace to show it in; `newTab` asks for a tab of its own. Otherwise a loopback
- * link means "the vibe-station machine": when the page itself is served
- * from another host (LAN IP, tailnet, `.local`), the link is rewritten to that host; through a tunnel it
- * cannot be rewritten, so it opens unchanged with a notice.
+ * in-app browser when there is a workspace to show it in; `external` (⌘/Ctrl+click) skips that. Otherwise a loopback
+ * link means "the vibe-station
+ * machine": when the page itself is served from another host (LAN IP, tailnet, `.local`), the link
+ * is rewritten to that host; through a tunnel it cannot be rewritten, so it opens unchanged with a notice.
  */
-export function openLocalDevUrl(url: string, opts: { newTab?: boolean } = {}): void {
+export function openLocalDevUrl(url: string, opts: { external?: boolean } = {}): void {
   const pageHost = window.location.hostname;
   let u: URL | null = null;
   try {
@@ -34,12 +34,12 @@ export function openLocalDevUrl(url: string, opts: { newTab?: boolean } = {}): v
 
   // Phones too: their own browser can't reach this address.
   const local = isDesktopWidth() ? asLocalhost(u) : u;
-  if (isLoopbackHost(local.hostname)) {
+  if (!opts.external && isLoopbackHost(local.hostname)) {
     const s = useWorkspaceStore.getState();
     const contextId = contextKey(s);
     // A Vibe has no in-app browser: its link opens outside, like one with no workspace.
     if (contextId && s.activeVibeContextId == null) {
-      s.openBrowserUrl(local.href, contextId, opts.newTab ? "new-tab" : "link");
+      s.openBrowserUrl(local.href, contextId, "link");
       return;
     }
   }

@@ -3,6 +3,7 @@
  * are only positioned over the split that shows them: moving an iframe in the DOM reloads it, so a tab switch, move,
  * split or fullscreen must not remove or move its node.
  */
+import { GLIDE_END } from "@/lib/paneGlide";
 import { useCallback, useEffect, useLayoutEffect, useRef, type ReactNode, type RefObject } from "react";
 import type { ApiInstance } from "@/api";
 import { useWorkspaceStore } from "@/hooks/useStore";
@@ -90,6 +91,12 @@ export function BrowserTabLayer(props: BrowserTabLayerProps) {
     }
   }, [boxRef]);
   useLayoutEffect(place);
+  // Placed mid-glide, a page would keep the place its split was passing through.
+  useEffect(() => {
+    const box = boxRef.current;
+    box?.addEventListener(GLIDE_END, place);
+    return () => box?.removeEventListener(GLIDE_END, place);
+  }, [boxRef, place]);
   // A dragged sash and a resized window change sizes without rendering this.
   useEffect(() => {
     if (typeof ResizeObserver === "undefined") return undefined;

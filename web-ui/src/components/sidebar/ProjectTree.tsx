@@ -408,11 +408,29 @@ export function ProjectBody({ project: p, content, bulk }: { project: Project; c
   );
 }
 
+/** Selects, or clears, every worktree listed under one project. */
+export function BulkSelectAll({ ids, bulk }: { ids: string[]; bulk: BulkRows }) {
+  if (ids.length === 0) return null;
+  const all = ids.every((id) => bulk.selected.has(id));
+  return (
+    <button
+      type="button"
+      className="bulk-select-all"
+      onPointerDown={(e) => e.stopPropagation()}
+      onClick={(e) => {
+        e.stopPropagation();
+        bulk.setMany(ids, !all);
+      }}
+    >
+      {all ? "Clear" : "Select all"}
+    </button>
+  );
+}
+
 export function ProjectRow({ project: p, content, bulk }: { project: Project; content: ProjectContent; bulk: BulkRows }) {
   const ui = useSidebar();
   const dnd = useRowDnd(`project:${p.id}`, { kind: "project", projectId: p.id, list: "sb:projects" }, { disabled: ui.dragDisabled, label: p.name });
   const visibleIds = bulk.mode ? content.worktrees.map((w) => w.id) : [];
-  const allSelected = visibleIds.length > 0 && visibleIds.every((id) => bulk.selected.has(id));
   const open = ui.openProj.has(p.id) || ui.query.length > 0;
   const glyph = useGlyphFade<HTMLSpanElement>(open);
   const rollup = worktreeRolledUpStatusDetail(
@@ -478,19 +496,7 @@ export function ProjectRow({ project: p, content, bulk }: { project: Project; co
           <span className="tree-row__label">{p.name}</span>
         </div>
         {bulk.mode ? (
-          visibleIds.length > 0 ? (
-            <button
-              type="button"
-              className="bulk-select-all"
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={(e) => {
-                e.stopPropagation();
-                bulk.setMany(visibleIds, !allSelected);
-              }}
-            >
-              {allSelected ? "Clear" : "Select all"}
-            </button>
-          ) : null
+          <BulkSelectAll ids={visibleIds} bulk={bulk} />
         ) : (
           <>
             <button

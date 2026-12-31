@@ -22,6 +22,7 @@ import { AgentIcon, RenameInput, SessionMenuButton } from "./AgentRow";
 import { Collapse } from "./Collapse";
 import { pointRect, useSidebar } from "./context";
 import { sidebarSortingStrategy, useNewSpaceDrop, useRowDnd } from "./dnd";
+import { requestPaneFlash } from "@/lib/paneFlash";
 
 export const spaceHref = (spaceId: string, sessionId?: string) =>
   pathForBase({ kind: "space", id: spaceId, dir: "" }, sessionId);
@@ -45,6 +46,7 @@ function MemberRow({ space, session: s }: { space: Space; session: Session }) {
   const lives = ui.isMobile ? null : listPlace(s, ui.sessions, { worktrees: ui.worktrees, projects: ui.projects });
   const under = lives ? [ui.projectById[s.projectId ?? ""]?.name, via].filter(Boolean).join(" · ") : where;
   const open = () => {
+    requestPaneFlash(s.id);
     navigate(spaceHref(space.id, s.id));
     ui.closeDrawer();
   };

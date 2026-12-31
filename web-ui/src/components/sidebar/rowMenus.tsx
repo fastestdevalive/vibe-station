@@ -1,10 +1,12 @@
 /** Every sidebar row menu. The open one is `ui.menu`; dialogs it opens belong to `LeftSidebar`. */
-import { ChevronLeft, Eye, EyeOff, Pin, Plus, Save } from "lucide-react";
+import { Archive, ChevronLeft, Eye, EyeOff, Pin, Plus, Save, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import type { Folder, Project, Session, Space, Worktree } from "@/api/types";
 import { WallpaperMenuRow } from "@/components/background/WallpaperMenuRow";
 import { WorktreePermissionsMenuItem, WorktreePermissionsSubView } from "@/components/permissions/WorktreePermissionsMenuRow";
+import { useBulkWorktrees } from "@/components/bulk-worktrees";
+import { useServerStore } from "@/hooks/useServerStore";
 import { AddToSpaceMenu } from "@/components/spaces/AddToSpaceMenu";
 import { createEmptySpace, deleteSpace, duplicateSpace, removeFromSpace } from "@/components/spaces/spaceActions";
 import { runCommand } from "@/lib/commands";
@@ -310,12 +312,22 @@ function ProjectMenu({ project: p, rect, actions }: { project: Project; rect: DO
   const ui = useSidebar();
   const navigate = useNavigate();
   const archived = actions.archivedCount(p.id);
+  // The focused project has no Projects heading, so its own menu starts the bulk actions.
+  const focused = useWorkspaceStore((s) => s.sidebarFocusProjectId) === p.id;
+  const hasWorktrees = useServerStore((s) => s.worktrees.some((w) => w.projectId === p.id && !w.hiddenAt));
+  const enterBulk = useBulkWorktrees((s) => s.enter);
+  const startBulk = (action: "archive" | "delete") => {
+    // A collapsed sidebar has no list to select in: `hidePanel` toggles, so this opens it.
+    if (ui.railed) runCommand("hidePanel");
+    enterBulk(action);
+  };
+  const bulkBusy = useBulkWorktrees((s) => s.job != null && !s.job.finished);
   const run = (fn: () => void) => () => {
     actions.close();
     fn();
   };
   return (
-    <PopupMenu rect={rect} label="Project actions" panelAttr="data-proj-menu-panel" triggerAttr="data-proj-menu-trigger" height={250} onClose={actions.close}>
+    <PopupMenu rect={rect} label="Project actions" panelAttr="data-proj-menu-panel" triggerAttr="data-proj-menu-trigger" height={focused ? 310 : 250} onClose={actions.close}>
       <MenuItem onClick={run(() => {
         navigate(`/project/${p.id}`);
         ui.closeDrawer();
@@ -337,6 +349,16 @@ function ProjectMenu({ project: p, rect, actions }: { project: Project; rect: DO
         <MenuItem icon={<Eye size={13} aria-hidden />} onClick={run(() => actions.showArchived(p.id))}>
           {`Archived (${archived})`}
         </MenuItem>
+      ) : null}
+      {focused && hasWorktrees ? (
+        <>
+          <MenuItem dividerBefore disabled={bulkBusy} icon={<Archive size={13} aria-hidden />} onClick={run(() => startBulk("archive"))}>
+            Archive worktrees…
+          </MenuItem>
+          <MenuItem danger disabled={bulkBusy} icon={<Trash2 size={13} aria-hidden />} onClick={run(() => startBulk("delete"))}>
+            Delete worktrees…
+          </MenuItem>
+        </>
       ) : null}
     </PopupMenu>
   );

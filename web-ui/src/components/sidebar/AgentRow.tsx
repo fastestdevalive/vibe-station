@@ -19,6 +19,7 @@ import { useAgentsOnScreen } from "./useAgentsOnScreen";
 import { isOnPath, sessionPath } from "./useSidebarData";
 import { subagentDraftParent } from "./useSubagentDrafts";
 import { useSharedView, ViewMark } from "./ViewMark";
+import { requestPaneFlash } from "@/lib/paneFlash";
 
 /** The inline rename input, at whichever row site started it. */
 export function RenameInput({ className }: { className: string }) {
@@ -244,7 +245,16 @@ export function DraftRow({
         style={{ position: "relative" }}
         title={label}
       >
-        <Link to={href} className="wt-row__stretch-link" draggable={false} tabIndex={-1} onClick={ui.closeDrawer} />
+        <Link
+          to={href}
+          className="wt-row__stretch-link"
+          draggable={false}
+          tabIndex={-1}
+          onClick={(e) => {
+            if (!isModifiedClick(e)) requestPaneFlash(sess.id);
+            ui.closeDrawer();
+          }}
+        />
         <Guides {...nesting} />
         <div className="wt-row__expand">
           <span className="wt-leading-slot">

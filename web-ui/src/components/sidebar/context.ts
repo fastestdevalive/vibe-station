@@ -18,6 +18,8 @@ export type SidebarMenu =
 export interface SidebarUi {
   api: ApiInstance;
   isMobile: boolean;
+  /** The panel is folded to the icon rail (by choice, or a narrow window). */
+  railed: boolean;
   pathname: string;
   /** `?dir=` of the route: the folder on screen. */
   routeDir: string;

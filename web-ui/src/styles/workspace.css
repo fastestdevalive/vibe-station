@@ -10430,6 +10430,7 @@ body[data-tauri-os="macos"] .sidebar-header {
 }
 
 .split__sash {
+  /* Also `SASH_PX` in `lib/dropLanding.ts`. */
   flex: 0 0 4px;
   background: var(--border-default);
   cursor: col-resize;
@@ -10459,8 +10460,44 @@ body[data-tauri-os="macos"] .sidebar-header {
   min-height: 0;
 }
 
+/* Not a fullscreen split: it is `fixed` already, and this would win over that. */
+.base-group:not(.pane-viewport-fullscreen):has(> .base-group__flash) {
+  position: relative;
+}
+
+/* The pane the sidebar just picked, outlined for a moment. */
+.base-group__flash {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  box-sizing: border-box;
+  border: var(--border-width-2) solid var(--fg-secondary);
+  opacity: 0;
+  pointer-events: none;
+  animation: base-group-flash 0.9s ease-out;
+}
+
+@keyframes base-group-flash {
+  0%,
+  35% {
+    opacity: 0.7;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+/* No fade: shown, then gone. */
+@media (prefers-reduced-motion: reduce) {
+  .base-group__flash {
+    animation-timing-function: steps(1, end);
+  }
+}
+
+/* `clip`, not `hidden`: a hidden box can still be scrolled by focus or `scrollIntoView`, and while a glide holds the
+   content larger than the frame a chat did that, leaving the pane scrolled up for good. */
 .base-group__body {
-  overflow: hidden;
+  overflow: clip;
 }
 
 /* Page tabs of the splits (`BrowserTabLayer`): siblings of the splits, drawn over the split's body so that a tab
@@ -10574,15 +10611,26 @@ body[data-tauri-os="macos"] .sidebar-header {
 
 .base-drop {
   position: absolute;
-  inset: 0;
   z-index: 5;
+  box-sizing: border-box;
   display: flex;
   align-items: center;
   justify-content: center;
+  text-align: center;
   background: var(--bg-hover);
   border: var(--border-width-2) solid var(--border-strong);
-  opacity: 0.85;
+  opacity: 0;
   pointer-events: none;
+  transition: opacity 0.15s;
+}
+
+.base-drop[data-on] {
+  opacity: 0.85;
+}
+
+.base-drop[data-glide] {
+  --glide: 0.18s cubic-bezier(0.2, 0.8, 0.2, 1);
+  transition: opacity 0.15s, left var(--glide), top var(--glide), width var(--glide), height var(--glide);
 }
 
 /* A split every agent of the place shares. */
@@ -10590,20 +10638,77 @@ body[data-tauri-os="macos"] .sidebar-header {
   border-style: dashed;
 }
 
-.base-drop[data-side="left"] {
-  right: 50%;
+/* Refused: it says why. */
+.base-drop[data-bad] {
+  border-style: dashed;
+  background: var(--bg-primary);
+  color: var(--fg-secondary);
 }
 
-.base-drop[data-side="right"] {
-  left: 50%;
+/* A fullscreen split is over everything else here. */
+.base-workspace:has(> .pane-viewport-fullscreen, .split .pane-viewport-fullscreen) > .base-drop {
+  position: fixed;
+  z-index: 202;
 }
 
-.base-drop[data-side="top"] {
-  bottom: 50%;
+/* Splits on their way to a new place (`lib/paneGlide`). A framed page would arrive before its split. */
+.base-workspace[data-gliding] .base-group {
+  background: var(--bg-primary);
 }
 
-.base-drop[data-side="bottom"] {
-  top: 50%;
+.base-workspace[data-gliding] .browser-tab {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.drag-chip {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 9999;
+  pointer-events: none;
+}
+
+.drag-chip__body {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: 320px;
+  padding: var(--space-2) var(--space-3);
+  border: var(--border-width) solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  color: var(--fg-primary);
+  box-shadow: var(--shadow-lg);
+  font-size: var(--font-size-sm);
+  white-space: nowrap;
+  animation: drag-chip-in 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.drag-chip__body > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.drag-chip__note {
+  color: var(--fg-secondary);
+}
+
+@keyframes drag-chip-in {
+  from {
+    opacity: 0;
+    transform: scale(0.9);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .base-drop[data-glide] {
+    transition: none;
+  }
+
+  .drag-chip__body {
+    animation: none;
+  }
 }
 
 .new-tab-page {
