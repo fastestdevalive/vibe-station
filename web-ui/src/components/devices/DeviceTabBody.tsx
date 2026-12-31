@@ -33,7 +33,7 @@ export function DeviceTabBody({
   tab?: DeviceTab;
   deviceIds: string[];
   onClose?: () => void;
-  /** This tab is the one keys go to (⇧⌘C). */
+  /** This tab is the one keys go to (C, ⇧⌘C). */
   focused?: boolean;
 }) {
   const list = useDevices(api);
@@ -110,6 +110,8 @@ export function DeviceTabBody({
                 onListOpenChange: count.setListOpen,
                 disabled: !devices.some((d) => hasScreen(d) || frozen[d.id]),
                 shortcut: focused,
+                // Keys typed into a device screen are preventDefault-ed there, so they never toggle.
+                bareKey: true,
               }
             : null
         }

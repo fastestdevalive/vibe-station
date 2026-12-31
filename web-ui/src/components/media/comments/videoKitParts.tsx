@@ -28,6 +28,7 @@ export function VideoToggle({ kit, scopeId, shortcut }: { kit: VideoCommenting; 
       listOpen={listOpen}
       onListOpenChange={setListOpen}
       shortcut={shortcut}
+      bareKey
     />
   );
 }

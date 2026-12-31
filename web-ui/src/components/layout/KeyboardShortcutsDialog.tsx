@@ -103,6 +103,7 @@ const shortcutGroups = (): ShortcutGroup[] => [
     title: "Review",
     shortcuts: [
       { keys: ["C"], action: "Comment on the selection or the focused gutter +" },
+      { keys: ["C"], action: "Comment mode on or off on a video or a device screen" },
       { keys: ["Ctrl+Enter"], action: "Add the comment" },
       { keys: ["Esc"], action: "Cancel the comment (asks before discarding text)" },
       { keys: ["Esc"], action: "Close the send picker, then the expanded comments tray" },

@@ -15,17 +15,42 @@ export interface CommentToggleProps {
   disabled?: boolean;
   /** Listen for ⇧⌘C / Ctrl+Shift+C. Set false on tabs that are not focused. Default true. */
   shortcut?: boolean;
+  /** Also answer a plain C (under `shortcut`). For content that takes no typing: video, device screens. */
+  bareKey?: boolean;
+}
+
+/** A C that is nobody's typing: not in a field, a menu or a dialog elsewhere, and not already taken. */
+function isBareKey(e: KeyboardEvent, toggle: Element): boolean {
+  if (e.defaultPrevented || e.repeat || e.isComposing || e.metaKey || e.ctrlKey || e.shiftKey) return false;
+  // A tab kept mounted behind another one.
+  if (toggle.checkVisibility?.({ visibilityProperty: true }) === false) return false;
+  if (!(e.target instanceof Element)) return true;
+  if (e.target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), .xterm, [role="menu"], [role="listbox"]'))
+    return false;
+  // A focused chat video answers for itself, not the file tab beside it.
+  const chat = e.target.closest(".video-comments--chat");
+  if (chat && !chat.contains(toggle)) return false;
+  // An open dialog elsewhere takes the key, focused or not. A comment being read (`.cm-pop--thread`) does not.
+  // A pane's own dialog (`.pane-dialog-host`, maybe on a hidden agent) only takes it while focused.
+  const modals = [...document.querySelectorAll('[aria-modal="true"]')].filter(
+    (d) => !d.closest(".pane-dialog-host") && d.checkVisibility?.({ visibilityProperty: true }) !== false,
+  );
+  const dialogs = [e.target.closest('[role="dialog"]:not(.cm-pop--thread)'), ...modals];
+  return dialogs.every((d) => !d || d.contains(toggle));
 }
 
 /** The right end of a tab's bar: Comment, and the open count that opens the list. */
 export function CommentToggle(p: CommentToggleProps) {
   const ref = useRef(p);
   ref.current = p;
+  const root = useRef<HTMLSpanElement>(null);
   const listening = (p.shortcut ?? true) && !p.disabled;
   useEffect(() => {
     if (!listening) return;
     const onKey = (e: KeyboardEvent) => {
-      if (!e.shiftKey || e.altKey || !(isMac() ? e.metaKey : e.ctrlKey) || e.key.toLowerCase() !== "c") return;
+      if (e.key?.toLowerCase() !== "c" || e.altKey) return; // autofill sends keydowns without `key`
+      const chord = e.shiftKey && (isMac() ? e.metaKey : e.ctrlKey);
+      if (!chord && !(ref.current.bareKey && root.current && isBareKey(e, root.current))) return;
       if (e.target instanceof Element && e.target.closest(".xterm")) return; // terminal copy
       e.preventDefault();
       ref.current.onActiveChange(!ref.current.active);
@@ -34,9 +59,10 @@ export function CommentToggle(p: CommentToggleProps) {
     return () => document.removeEventListener("keydown", onKey);
   }, [listening]);
 
-  const keys = isMac() ? "⇧⌘C" : "Ctrl+Shift+C";
+  const chordKeys = isMac() ? "⇧⌘C" : "Ctrl+Shift+C";
+  const keys = p.bareKey ? `C or ${chordKeys}` : chordKeys;
   return (
-    <span className="cm-toggle">
+    <span className="cm-toggle" ref={root}>
       <button
         type="button"
         className="cm-btn cm-btn--ghost cm-toggle__comment"

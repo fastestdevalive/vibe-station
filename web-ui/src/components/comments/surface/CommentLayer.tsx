@@ -46,9 +46,25 @@ export function CommentLayer(props: CommentLayerProps) {
   const { hover, drag, handlers, onWheel } = usePicking({ surface, active, onPick, onPickStart, onPickCancel, onScrollBy });
   const catcher = useRef<HTMLDivElement>(null);
   const keyboard = !!surface.step;
+  /** Who had the keyboard before the catcher took it. */
+  const before = useRef<HTMLElement | null>(null);
   // So Tab moves the outline as soon as "Comment" is on.
   useEffect(() => {
-    if (active && keyboard) catcher.current?.focus({ preventScroll: true });
+    const el = catcher.current;
+    if (!el || !keyboard) return;
+    if (active) {
+      const had = document.activeElement;
+      if (had !== el) before.current = had instanceof HTMLElement ? had : null;
+      el.focus({ preventScroll: true });
+      return;
+    }
+    // Off again: hand the keyboard back, or it falls to the page and the player stops hearing its keys.
+    // Not to a device screen, which would keep the next C for itself.
+    const back = before.current;
+    before.current = null;
+    const on = document.activeElement;
+    if ((on === el || on === document.body) && back?.isConnected && !back.closest(".dv-dev"))
+      back.focus({ preventScroll: true });
   }, [active, keyboard]);
 
   useLayoutEffect(() => {

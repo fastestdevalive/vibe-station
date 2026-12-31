@@ -1,5 +1,6 @@
-import { useState, type FocusEvent } from "react";
+import { useContext, useState, type FocusEvent } from "react";
 import { createPortal } from "react-dom";
+import { SplitTabContext } from "@/lib/splitTabContext";
 import { VideoPlayer, type VideoPlayerProps } from "../VideoPlayer";
 import { useVideoCommenting, type VideoCommentingArgs } from "./useVideoCommenting";
 import { VideoBox, VideoLayer, VideoToggle, VideoWithoutPicture } from "./videoKitParts";
@@ -19,6 +20,9 @@ export function CommentableVideo({ variant, barSlot, label, onOpenFile, ...args 
   const kit = useVideoCommenting(args);
   // Several chat videos can be on screen: only the focused one answers the shortcut.
   const [focused, setFocused] = useState(false);
+  // In the file tab: only the split with the keyboard, and only while its tab is in front.
+  const split = useContext(SplitTabContext);
+  const tabListens = split.focused && split.shown !== false;
   const focus = {
     onFocus: () => setFocused(true),
     onBlur: (e: FocusEvent) => !e.currentTarget.contains(e.relatedTarget) && setFocused(false),
@@ -60,7 +64,7 @@ export function CommentableVideo({ variant, barSlot, label, onOpenFile, ...args 
   }
   return (
     <div className="video-comments" {...focus}>
-      {barSlot && toggle ? createPortal(<VideoToggle kit={kit} scopeId={scopeId} shortcut />, barSlot) : null}
+      {barSlot && toggle ? createPortal(<VideoToggle kit={kit} scopeId={scopeId} shortcut={tabListens} />, barSlot) : null}
       <div className="cm-split">
         <div className="cm-split__row">
           <div className="preview-video">{player}</div>
