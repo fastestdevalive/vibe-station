@@ -661,6 +661,17 @@ describe("ToolRunSummary links", () => {
     expect(resolveLink).toHaveBeenCalledWith("wt1", { path: "/work/repo/src/a.rs", cwd: "/work/repo" }, "worktree");
   });
 
+  it("a read titled with its whole path shows the short verb, not the path twice", () => {
+    renderRow(readTool({ toolName: "Read /work/repo/src/a.rs" }), { expand: false });
+    expect(document.querySelector(".chat-tool-entry__name")?.textContent).toBe("Read");
+    expect(screen.getByRole("button", { name: "Read a.rs" })).toBeTruthy();
+  });
+
+  it("the short verb also applies when the path comes with a line, and keeps a titled range", () => {
+    renderRow(readTool({ toolName: "Read src/a.rs (10 - 50)", toolInput: {}, locations: [{ path: "/work/repo/src/a.rs", line: 10 }] }), { expand: false });
+    expect(document.querySelector(".chat-tool-entry__name")?.textContent).toBe("Read (10 - 50)");
+  });
+
   it("only real commands use the code font; a fetch URL is chat text", () => {
     render(
       <ToolRunSummary

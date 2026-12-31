@@ -5,6 +5,7 @@ import type { ApiInstance } from "@/api";
 import type { DraftAttachment } from "@/hooks/useAttachmentDrafts";
 import type { CreateWorktreeBody, DraftConfig, Mode, PermissionChoice, Project, Session, Settings, SupportedCli, Worktree } from "@/api/types";
 import { PermissionChip } from "@/components/permissions/PermissionChip";
+import { DraftAgentBar } from "./DraftAgentBar";
 import { inheritOptionProps } from "@/components/permissions/permissionLabels";
 import { usePermissionsStore } from "@/store/permissionsStore";
 import { ApiError, ReviewApiError, isAccountError } from "@/api/errors";
@@ -315,7 +316,9 @@ function DraftComposerInner({
 
   // ── Short-pane fold (Phase 2). ────────────────────────────────────────────
   const rootRef = useRef<HTMLDivElement>(null);
-  const paneIsShort = useShortPane(rootRef);
+  // The body, not the root: the breadcrumb bar above it is not room for the fields.
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const paneIsShort = useShortPane(bodyRef);
   const shortPane = paneIsShort;
   // Draft -> live motion (item 7): same navigation, same order, run inside a View Transition when supported.
   const setupRef = useRef<AgentSetup | null>(null);
@@ -1334,7 +1337,8 @@ function DraftComposerInner({
       className={"draft-composer" + (shortPane ? " draft-composer--short" : "")}
       ref={rootRef}
     >
-      <div className="draft-composer__body">
+      {session && (session.projectId || session.worktreeId) ? <DraftAgentBar api={api} session={session} /> : null}
+      <div ref={bodyRef} className="draft-composer__body">
         {isTier1 ? (
           <button
             type="button"

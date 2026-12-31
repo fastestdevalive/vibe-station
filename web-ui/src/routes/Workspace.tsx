@@ -1019,7 +1019,23 @@ export function Workspace() {
           ? "workspace-view"
           : "workspace";
 
-  const isClassicLayout = !isMobile && (layoutMode === "workspace" || layoutMode === "project-workspace");
+  // A desktop draft page with a breadcrumb has no top bar of its own: the breadcrumb is the top row, like an agent's.
+  const draftWhere = useServerStore((s) => {
+    const id = subagentParentId ?? draftSessionId;
+    return isDraft && id ? s.sessions.find((x) => x.id === id) : undefined;
+  });
+  // Not loaded yet (or just discarded) counts as placed, so the old top bar doesn't flash in and out.
+  const draftTopRow =
+    !isMobile &&
+    isDraft &&
+    !!(subagentParentId ?? draftSessionId) &&
+    (!!subagentParentId || !draftWhere || !!draftWhere.projectId || !!draftWhere.worktreeId);
+  // The sidebar header names this draft's place, never the last project that happened to be active.
+  const draftPlaceName = draftTopRow
+    ? (projects.find((p) => p.id === draftWhere?.projectId)?.name ??
+      (subagentParentId ? "New subagent" : "New agent"))
+    : undefined;
+  const isClassicLayout = draftTopRow || (!isMobile && (layoutMode === "workspace" || layoutMode === "project-workspace"));
   // On the macOS Tauri shell the classic-layout sidebar header sits under the
   // traffic lights (70px inset), so the collapsed rail must be wide enough to
   // still show the toggle to their right (78 + 28 button + 8 padding).
@@ -1117,11 +1133,11 @@ export function Workspace() {
               isClassicLayout ? (
                 <TopBar
                   variant="sidebar-header"
-                  layoutMode={layoutMode}
+                  layoutMode={draftTopRow ? "workspace" : layoutMode}
                   projects={projects}
                   viewedWorkspaceName={viewedWorkspace?.name}
                   dashboardTitle={pageTitle}
-                  placeName={placeName}
+                  placeName={draftPlaceName ?? placeName}
                   isMobile={isMobile}
                   onToggleLeftSidebar={() => {
                     if (isMobile) setMobileSidebarOpen(!mobileSidebarOpen);

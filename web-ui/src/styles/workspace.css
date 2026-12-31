@@ -8890,8 +8890,7 @@ textarea.input {
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  /* Height-fits its buttons (no flex:1) so the column ends after the last
-   * icon and content below it can use the full width. */
+  /* Height-fits its buttons; a rail column stretches it (below) so Terminal can sit on the bottom edge. */
   flex: 0 1 auto;
   min-height: 0;
   overflow-y: auto;
@@ -8939,6 +8938,25 @@ textarea.input {
   height: 44px;
 }
 
+/* The rail fills its column so Terminal can sit on the bottom edge. */
+.tools-rail__body > .files-left-rail,
+.tool-panel__tile-rail > .files-left-rail {
+  flex: 1 1 auto;
+}
+
+.files-left-rail:has(> .files-left-rail__btn--bottom) {
+  padding-bottom: 0;
+}
+
+/* Sticky: in a window too short for every icon the rail scrolls, and Terminal stays in view. */
+.files-left-rail__btn--bottom {
+  position: sticky;
+  bottom: 0;
+  flex-shrink: 0;
+  margin-top: auto;
+  background: var(--bg-secondary);
+}
+
 .files-left-rail__group {
   display: flex;
   flex-direction: column;
@@ -8958,6 +8976,7 @@ textarea.input {
   justify-content: center;
   width: 100%;
   height: 34px;
+  flex-shrink: 0;
   padding: 0;
   background: transparent;
   border: none;

@@ -67,14 +67,8 @@ export function ToolEntryHeaderRow({
       ) : (
         <span className="chat-tool-entry__caret chat-tool-entry__caret--spacer" aria-hidden />
       )}
-      <span className="chat-tool-entry__name">
-        {isBash ? (
-          "Ran"
-        ) : findInAll ? (
-          <FindText text={tool.toolName} keyPrefix={`t:${tool.id}/name`} />
-        ) : (
-          tool.toolName
-        )}
+      <span className="chat-tool-entry__name" title={isBash ? undefined : tool.toolName}>
+        {!isBash && findInAll ? <FindText text={verb} keyPrefix={`t:${tool.id}/name`} /> : verb}
       </span>
       {pathParts && !fileTarget ? (
         <span className="chat-tool-entry__inline chat-tool-entry__inline--path">

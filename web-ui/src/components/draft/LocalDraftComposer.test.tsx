@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
 import { LocalDraftComposer } from "./LocalDraftComposer";
 import { createMockApi } from "@/api/mock";
 import type { ApiInstance } from "@/api";
@@ -52,6 +53,8 @@ beforeEach(() => {
   useServerStore.getState().replaceAll({ projects: [], worktrees: [], sessions: [parent] });
 });
 
+const renderRouted = (ui: Parameters<typeof render>[0]) => render(ui, { wrapper: MemoryRouter });
+
 describe("LocalDraftComposer", () => {
   it("keeps the prompt in the new agent's composer when the first send fails", async () => {
     const api = createMockApi() as unknown as ApiInstance;
@@ -60,7 +63,7 @@ describe("LocalDraftComposer", () => {
     vi.spyOn(api, "sendChat").mockRejectedValue(new Error("offline"));
     localStorage.setItem("vst:localDraft:subagent:p1", "check the new cut");
     const onStarted = vi.fn();
-    render(
+    renderRouted(
       <LocalDraftComposer
         api={api}
         target={{ kind: "subagent", parentSessionId: "p1" }}
@@ -82,7 +85,7 @@ describe("LocalDraftComposer", () => {
     const create = vi.spyOn(api, "createDirectSession").mockResolvedValue({ ...directParent, id: "c2", parentSessionId: "p-direct" });
     localStorage.setItem("vst:localDraft:subagent:p-direct", "check the loudness");
     const onStarted = vi.fn();
-    render(
+    renderRouted(
       <LocalDraftComposer
         api={api}
         target={{ kind: "subagent", parentSessionId: "p-direct" }}
@@ -102,7 +105,7 @@ describe("LocalDraftComposer", () => {
     const create = vi.spyOn(api, "createVibeChat").mockRejectedValue(new Error("no harness"));
     const text = async () => (await api.getDraftText("vibe:v1:d1")).text;
     await api.putDraftText("vibe:v1:d1", "from my phone", "phone");
-    const view = render(
+    const view = renderRouted(
       <LocalDraftComposer api={api} target={{ kind: "vibe", vibeId: "v1", draftId: "d1" }} onStarted={vi.fn()} />,
     );
     const box = await screen.findByRole("textbox", { name: "Prompt" });
@@ -132,7 +135,7 @@ describe("LocalDraftComposer", () => {
     vi.spyOn(api, "sendChat").mockResolvedValue(undefined as never);
     await api.putDraftText("vibe:v1:d1", "plan it", "phone");
     const onStarted = vi.fn();
-    const view = render(
+    const view = renderRouted(
       <LocalDraftComposer api={api} target={{ kind: "vibe", vibeId: "v1", draftId: "d1" }} onStarted={onStarted} />,
     );
     const box = await screen.findByRole("textbox", { name: "Prompt" });
@@ -151,7 +154,7 @@ describe("LocalDraftComposer", () => {
     vi.spyOn(api, "listDraftTexts").mockReturnValue(new Promise(() => {}));
     ensureDraftTextSync(api);
     const onDiscard = vi.fn();
-    render(
+    renderRouted(
       <LocalDraftComposer api={api} target={{ kind: "vibe", vibeId: "v1" }} onStarted={vi.fn()} onDiscard={onDiscard} />,
     );
 

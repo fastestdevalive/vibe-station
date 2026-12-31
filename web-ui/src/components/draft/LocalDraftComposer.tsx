@@ -31,6 +31,7 @@ import { NewModeDialog } from "../dialogs/NewModeDialog";
 import { ConfirmDialog } from "../dialogs/ConfirmDialog";
 import { clearDraftText, mayHaveDraftText, subagentDraftScope, useDraftText, vibeDraftScope } from "../draftsync";
 import { AgentSetupRow } from "./AgentSetupRow";
+import { LocalDraftAgentBar } from "./DraftAgentBar";
 import { rememberAgentSetup, useAgentSetup, type AgentSetup } from "./useAgentSetup";
 import { errorMessage } from "./draftComposerHelpers";
 import { sessionLabel } from "@/lib/sessionLabel";
@@ -259,6 +260,7 @@ function ScopedDraftComposer({ api, target, onStarted, onDiscard }: LocalDraftCo
   return (
     // A Vibe draft has no logo or caption above the box, so the ✕ needs its own band.
     <div className={"draft-composer draft-composer--local" + (target.kind === "vibe" && onDiscard ? " draft-composer--short" : "")}>
+      <LocalDraftAgentBar parent={parent} vibeId={vibeId} cli={cli} isJson={isJson} prompt={prompt} />
       <div className="draft-composer__body">
         {onDiscard ? (
           <button

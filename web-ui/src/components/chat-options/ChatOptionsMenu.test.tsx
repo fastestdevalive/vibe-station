@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi, afterEach } from "vitest";
 import { api } from "@/api";
 import type { Session } from "@/api/types";
 import { DemoEnvProvider } from "@/context/DemoEnv";
@@ -51,6 +51,8 @@ function seed(sessions: Session[], activeSessionId: string | null = "s1") {
     useWorkspaceStore.setState({ activeSessionId, terminalFontScale: 1, sessionStates: {} });
   });
 }
+
+afterEach(() => vi.useRealTimers());
 
 describe("ChatOptionsButton", () => {
   beforeEach(() => {
@@ -179,6 +181,36 @@ describe("ChatOptionsButton", () => {
     fireEvent.click(screen.getByRole("button", { name: "Old one" }));
     expect(useWorkspaceStore.getState().activeSessionId).toBe("a");
     expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("opens a second level beside the menu on hover and closes it over a plain row", () => {
+    vi.useFakeTimers();
+    seed([makeSession({ name: "main" })]);
+    render(<Harness />);
+    fireEvent.click(screen.getByRole("button", { name: "Chat options" }));
+    fireEvent.pointerOver(screen.getByRole("menuitem", { name: /Previous sessions/ }));
+    act(() => void vi.advanceTimersByTime(100));
+    expect(screen.getByRole("menu", { name: "Chat options submenu" })).toHaveTextContent("No previous sessions");
+    // The menu itself stays as it was.
+    expect(screen.getByRole("group", { name: "Text size" })).toBeInTheDocument();
+    fireEvent.pointerOver(screen.getByRole("menuitem", { name: /Switch to terminal/ }));
+    act(() => void vi.advanceTimersByTime(250));
+    expect(screen.queryByRole("menu", { name: "Chat options submenu" })).toBeNull();
+  });
+
+  it("opens the side panel with the arrow key, takes focus into it and gives it back", () => {
+    seed([makeSession({ name: "main" })]);
+    render(<Harness />);
+    fireEvent.click(screen.getByRole("button", { name: "Chat options" }));
+    const row = screen.getByRole("menuitem", { name: /Previous sessions/ });
+    row.focus();
+    fireEvent.keyDown(row, { key: "ArrowRight" });
+    // Nothing in it to focus: the panel itself holds it.
+    const panel = screen.getByRole("menu", { name: "Chat options submenu" });
+    expect(panel).toHaveFocus();
+    fireEvent.keyDown(panel, { key: "ArrowLeft" });
+    expect(screen.queryByRole("menu", { name: "Chat options submenu" })).toBeNull();
+    expect(row).toHaveFocus();
   });
 
   it("moves between items with the arrow keys", () => {

@@ -55,13 +55,20 @@ function useOnline(): boolean {
 }
 
 const FOCUSABLE = "[data-co-item]:not([aria-disabled='true']):not(:disabled)";
+/** A side panel's lists (permission options, previous sessions) are plain buttons. */
+const SUB_FOCUSABLE = `${FOCUSABLE}, button:not([aria-disabled='true']):not(:disabled)`;
+
+/** Focus a side panel's first control, or the panel itself when it has none. */
+function focusPanel(box: HTMLElement | null) {
+  (box?.querySelector<HTMLElement>(SUB_FOCUSABLE) ?? box)?.focus({ preventScroll: true });
+}
 
 /**
  * The pane's one "⋮" menu: text size, the Terminal <-> Rich Chat switch, Permissions (terminal agents),
  * Previous sessions and, under "Agent", the actions on this agent (`useAgentActions`). It sits in the agent
  * bar of the session it acts on. The menu is portaled with `position: fixed`, 4px below the trigger with
- * right edges aligned; phones get the same content as a bottom sheet. Second levels replace the menu in the
- * same box; Esc goes back one level before it closes.
+ * right edges aligned; phones get the same content as a bottom sheet. On desktop a second level opens beside the
+ * menu, on hover, click or an arrow key; on phones it replaces the menu. Esc goes back one level before it closes.
  */
 export function ChatOptionsButton({ sessionId, variant, paneBusy }: ChatOptionsButtonProps) {
   const isMobile = useIsMobile();
@@ -71,6 +78,12 @@ export function ChatOptionsButton({ sessionId, variant, paneBusy }: ChatOptionsB
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const switchOpenRef = useRef<(() => void) | null>(null);
+  // Desktop's side panel: the second level it shows, its box, the row it hangs off and the pending hover change.
+  const [flyout, setFlyout] = useState<View | null>(null);
+  const flyoutRef = useRef<HTMLDivElement | null>(null);
+  const flyoutRow = useRef<HTMLElement | null>(null);
+  const flyoutByKey = useRef(false);
+  const hoverTimer = useRef<number | undefined>(undefined);
   const demoEnv = useDemoEnv();
   const portalRoot = usePortalRoot();
   const viewportW = useViewportWidth();
@@ -127,6 +140,8 @@ export function ChatOptionsButton({ sessionId, variant, paneBusy }: ChatOptionsB
     (refocus: boolean) => {
       onOpenChange(false);
       setView("menu");
+      window.clearTimeout(hoverTimer.current);
+      setFlyout(null);
       if (refocus) triggerRef.current?.focus({ preventScroll: true });
     },
     [onOpenChange],
@@ -149,14 +164,15 @@ export function ChatOptionsButton({ sessionId, variant, paneBusy }: ChatOptionsB
     const onDown = (e: MouseEvent) => {
       raf = requestAnimationFrame(() => {
         const t = e.target as Node;
-        if (!menuRef.current?.contains(t) && !triggerRef.current?.contains(t)) close(false);
+        if ([menuRef, flyoutRef, triggerRef].every((r) => !r.current?.contains(t))) close(false);
       });
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       // Capture phase: beat the tools-pane Esc handler so one Esc closes only this menu.
       e.stopPropagation();
-      if (view !== "menu") setView("menu");
+      if (flyout) closeFlyout();
+      else if (view !== "menu") setView("menu");
       else close(true);
     };
     doc.addEventListener("mousedown", onDown as EventListener);
@@ -166,13 +182,105 @@ export function ChatOptionsButton({ sessionId, variant, paneBusy }: ChatOptionsB
       doc.removeEventListener("keydown", onKey as EventListener, true);
       cancelAnimationFrame(raf);
     };
-  }, [open, view, doc, close]);
+  }, [open, view, flyout, doc, close]);
 
   // Focus the first item when the menu (or its second level) appears.
   useLayoutEffect(() => {
     if (!open) return;
     menuRef.current?.querySelector<HTMLElement>(FOCUSABLE)?.focus({ preventScroll: true });
   }, [open, view]);
+
+  useEffect(() => () => window.clearTimeout(hoverTimer.current), []);
+
+  // Beside the menu (left of it when there is room), level with its row, inside the window.
+  useLayoutEffect(() => {
+    const box = flyoutRef.current;
+    const row = flyoutRow.current;
+    const menuBox = menuRef.current;
+    if (!box || !row || !menuBox) return undefined;
+    // The row can go while its panel is up (the last target ended, the agent changed channel).
+    if (!row.isConnected) {
+      setFlyout(null);
+      return undefined;
+    }
+    const k = demoEnv.demo && demoEnv.scale > 0 ? demoEnv.scale : 1;
+    const vh = demoEnv.viewport?.h ?? window.innerHeight;
+    const place = () => {
+      box.style.width = "";
+      const m = menuBox.getBoundingClientRect();
+      const roomLeft = m.left / k - 10;
+      const roomRight = viewportW - m.right / k - 10;
+      const onLeft = box.offsetWidth <= roomLeft || (box.offsetWidth > roomRight && roomLeft >= roomRight);
+      // A narrow window: shrink into the roomier side rather than cover the menu.
+      const room = onLeft ? roomLeft : roomRight;
+      if (box.offsetWidth > room && room >= 220) box.style.width = `${room}px`;
+      const left = onLeft ? m.left / k - box.offsetWidth - 2 : m.right / k + 2;
+      box.style.left = `${Math.max(8, Math.min(left, viewportW - box.offsetWidth - 8))}px`;
+      box.style.top = `${Math.max(8, Math.min(row.getBoundingClientRect().top / k - 5, vh - box.offsetHeight - 8))}px`;
+    };
+    place();
+    if (typeof ResizeObserver === "undefined") return undefined;
+    // Its lists load late and grow: keep it on screen.
+    const observer = new ResizeObserver(place);
+    observer.observe(box);
+    return () => observer.disconnect();
+  });
+
+  useLayoutEffect(() => {
+    if (flyout && flyoutByKey.current) focusPanel(flyoutRef.current);
+  }, [flyout]);
+
+  function showFlyout(next: View, row: HTMLElement, byKey: boolean) {
+    window.clearTimeout(hoverTimer.current);
+    // The focused control is about to go with the old panel: its row keeps the focus.
+    if (next !== flyout) returnFocus();
+    flyoutRow.current = row;
+    flyoutByKey.current = byKey;
+    setPermError(null);
+    setFlyout(next);
+    if (byKey && flyout === next) focusPanel(flyoutRef.current);
+  }
+
+  /** Focus inside the panel goes back to its row. */
+  function returnFocus() {
+    if (flyoutRef.current?.contains(flyoutRef.current.ownerDocument.activeElement)) flyoutRow.current?.focus({ preventScroll: true });
+  }
+
+  function closeFlyout() {
+    window.clearTimeout(hoverTimer.current);
+    returnFocus();
+    setFlyout(null);
+  }
+
+  /** A second level asked for by click or Enter: beside the menu, or in its place on phones. */
+  function goSub(next: View, e: React.MouseEvent<HTMLElement>) {
+    if (!isMobile) return showFlyout(next, e.currentTarget, e.detail === 0);
+    setPermError(null);
+    setView(next);
+  }
+
+  /** The pointer moved onto a row: after a short pause its side panel opens, or the open one closes. */
+  function onMenuPointerOver(e: React.PointerEvent) {
+    if (isMobile || e.pointerType === "touch") return;
+    const row = (e.target as HTMLElement).closest<HTMLElement>(".chat-options__item, .chat-options__row, .chat-options__title");
+    if (!row) return;
+    const next = (row.dataset.coSub ?? null) as View | null;
+    window.clearTimeout(hoverTimer.current);
+    if (next === flyout) return;
+    // The longer wait with a panel open lets the pointer cross other rows on its way into it.
+    hoverTimer.current = window.setTimeout(
+      () => {
+        if (next) showFlyout(next, row, false);
+        else closeFlyout();
+      },
+      flyout ? 200 : 80,
+    );
+  }
+
+  const subRow = (name: View) => ({
+    "data-co-sub": name,
+    ...(isMobile ? {} : { "aria-haspopup": "menu" as const, "aria-expanded": flyout === name }),
+  });
 
   function toggle() {
     if (!enabled) return;
@@ -190,12 +298,23 @@ export function ChatOptionsButton({ sessionId, variant, paneBusy }: ChatOptionsB
   }
 
   function onMenuKeyDown(e: React.KeyboardEvent) {
+    const box = e.currentTarget as HTMLElement;
+    const target = e.target as HTMLElement;
+    if (!isMobile && (e.key === "ArrowLeft" || e.key === "ArrowRight") && !target.matches("input, textarea, select")) {
+      const name = target.dataset.coSub as View | undefined;
+      if (box === flyoutRef.current) closeFlyout();
+      else if (name && target.getAttribute("aria-disabled") !== "true") showFlyout(name, target, true);
+      else return;
+      e.preventDefault();
+      return;
+    }
     const keys = ["ArrowDown", "ArrowUp", "Home", "End"];
     if (!keys.includes(e.key)) return;
-    const items = Array.from(menuRef.current?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? []);
+    if (box === menuRef.current) closeFlyout();
+    const items = Array.from(box.querySelectorAll<HTMLElement>(box === flyoutRef.current ? SUB_FOCUSABLE : FOCUSABLE));
     if (items.length === 0) return;
     e.preventDefault();
-    const i = items.indexOf(menuRef.current!.ownerDocument.activeElement as HTMLElement);
+    const i = items.indexOf(box.ownerDocument.activeElement as HTMLElement);
     let next = 0;
     if (e.key === "ArrowDown") next = i < 0 ? 0 : (i + 1) % items.length;
     else if (e.key === "ArrowUp") next = i < 0 ? items.length - 1 : (i - 1 + items.length) % items.length;
@@ -205,18 +324,16 @@ export function ChatOptionsButton({ sessionId, variant, paneBusy }: ChatOptionsB
 
   const switchOff = !channelSwitch || channelSwitch.disabledReason !== null;
 
-  function choose(a: AgentAction) {
+  function choose(a: AgentAction, e: React.MouseEvent<HTMLElement>) {
     if (a.disabled) return;
-    if (a.submenu) {
-      setView(a.submenu);
-      return;
-    }
+    if (a.submenu) return goSub(a.submenu, e);
     close(false);
     if (a.confirm === "terminate") setTerminating(true);
     else a.run?.();
   }
 
-  const head = (label: string) => (
+  // A side panel has no way back to show: its menu is still there.
+  const head = (label: string) => (!isMobile ? null : (
     <>
       <button
         type="button"
@@ -230,9 +347,9 @@ export function ChatOptionsButton({ sessionId, variant, paneBusy }: ChatOptionsB
       </button>
       <hr className="chat-options__sep" />
     </>
-  );
+  ));
 
-  const body =
+  const level = (view: View) =>
     view === "menu" && session ? (
       <>
         <div className="chat-options__title" aria-hidden="true">
@@ -315,10 +432,8 @@ export function ChatOptionsButton({ sessionId, variant, paneBusy }: ChatOptionsB
               role="menuitem"
               className="chat-options__item"
               data-co-item
-              onClick={() => {
-                setPermError(null);
-                setView("permissions");
-              }}
+              {...subRow("permissions")}
+              onClick={(e) => goSub("permissions", e)}
             >
               <Shield size={14} />
               <span>Permissions</span>
@@ -333,7 +448,7 @@ export function ChatOptionsButton({ sessionId, variant, paneBusy }: ChatOptionsB
             </button>
           </>
         ) : null}
-        <button type="button" role="menuitem" className="chat-options__item" data-co-item onClick={() => setView("previous")}>
+        <button type="button" role="menuitem" className="chat-options__item" data-co-item {...subRow("previous")} onClick={(e) => goSub("previous", e)}>
           <History size={14} />
           <span>Previous sessions</span>
           <span className="chat-options__count">
@@ -341,7 +456,7 @@ export function ChatOptionsButton({ sessionId, variant, paneBusy }: ChatOptionsB
             <ChevronRight size={14} />
           </span>
         </button>
-        {pane ? <PaneMenuItems pane={pane} onView={setView} onDone={() => close(false)} /> : null}
+        {pane ? <PaneMenuItems pane={pane} subRow={subRow} onView={goSub} onDone={() => close(false)} /> : null}
         <hr className="chat-options__sep" />
         <div className="chat-options__caption">Agent</div>
         {agentRows.map((a) => (
@@ -353,7 +468,8 @@ export function ChatOptionsButton({ sessionId, variant, paneBusy }: ChatOptionsB
               className={`chat-options__item${a.danger ? " chat-options__item--danger" : ""}`}
               data-co-item
               aria-disabled={a.disabled || undefined}
-              onClick={() => choose(a)}
+              {...(a.submenu && !a.disabled ? subRow(a.submenu) : {})}
+              onClick={(e) => choose(a, e)}
             >
               <span className="chat-options__ellip">{a.label}</span>
               {a.hint || a.submenu ? (
@@ -397,17 +513,7 @@ export function ChatOptionsButton({ sessionId, variant, paneBusy }: ChatOptionsB
       </>
     ) : session && view === "permissions" ? (
       <>
-        <button
-          type="button"
-          role="menuitem"
-          className="chat-options__item chat-options__item--head"
-          data-co-item
-          onClick={() => setView("menu")}
-        >
-          <ChevronLeft size={14} />
-          <span>Permissions</span>
-        </button>
-        <hr className="chat-options__sep" />
+        {head("Permissions")}
         <div style={{ padding: "4px 6px" }}>
           <PermissionPicker
             value={perms?.permissionChoice ?? "inherit"}
@@ -447,17 +553,7 @@ export function ChatOptionsButton({ sessionId, variant, paneBusy }: ChatOptionsB
       </>
     ) : session ? (
       <>
-        <button
-          type="button"
-          role="menuitem"
-          className="chat-options__item chat-options__item--head"
-          data-co-item
-          onClick={() => setView("menu")}
-        >
-          <ChevronLeft size={14} />
-          <span>Previous sessions</span>
-        </button>
-        <hr className="chat-options__sep" />
+        {head("Previous sessions")}
         {preds.length === 0 ? (
           <div className="chat-options__empty">
             <div className="chat-options__empty-title">No previous sessions</div>
@@ -478,6 +574,7 @@ export function ChatOptionsButton({ sessionId, variant, paneBusy }: ChatOptionsB
         )}
       </>
     ) : null;
+  const body = level(view);
 
   const menu =
     open && session && (isMobile || pos) ? (
@@ -504,6 +601,12 @@ export function ChatOptionsButton({ sessionId, variant, paneBusy }: ChatOptionsB
           ref={menuRef}
           data-view={view}
           onKeyDown={onMenuKeyDown}
+          onPointerOver={onMenuPointerOver}
+          onScroll={closeFlyout}
+          // Leaving the menu with no panel up drops a pending hover.
+          onPointerLeave={() => {
+            if (!flyout) window.clearTimeout(hoverTimer.current);
+          }}
           style={{ ...fontStyle, position: "fixed", top: pos!.top, right: pos!.right, zIndex: 4000 }}
         >
           {body}
@@ -549,6 +652,25 @@ export function ChatOptionsButton({ sessionId, variant, paneBusy }: ChatOptionsB
         />
       ) : null}
       {menu ? createPortal(menu, portalRoot) : null}
+      {menu && !isMobile && flyout
+        ? createPortal(
+            <div
+              key={flyout}
+              className="chat-options"
+              role="menu"
+              aria-label="Chat options submenu"
+              tabIndex={-1}
+              ref={flyoutRef}
+              data-view={flyout}
+              onKeyDown={onMenuKeyDown}
+              onPointerEnter={() => window.clearTimeout(hoverTimer.current)}
+              style={{ ...fontStyle, position: "fixed", top: 0, left: 0, zIndex: 4001 }}
+            >
+              {level(flyout)}
+            </div>,
+            portalRoot,
+          )
+        : null}
     </>
   );
 }

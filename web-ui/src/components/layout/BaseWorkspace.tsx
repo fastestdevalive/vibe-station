@@ -24,7 +24,7 @@ import { showForAgent, useBrowserOpener } from "@/components/browser/useBrowserO
 import { DraftComposer } from "@/components/draft/DraftComposer";
 import { LocalDraftComposer } from "@/components/draft/LocalDraftComposer";
 import { clearDraftText, mayHaveDraftText, vibeDraftScope } from "@/components/draftsync";
-import { useHeldDraft, usePromotionHold } from "@/components/draft/promotionTransition";
+import { usePromotionHold } from "@/components/draft/promotionTransition";
 import { AddToSpaceMenu } from "@/components/spaces/AddToSpaceMenu";
 import { SpaceDashboard } from "@/components/spaces/SpaceDashboard";
 import { VibeHome } from "@/components/vibes/VibePage";
@@ -188,7 +188,6 @@ export function BaseWorkspace({ api, base, peek, onAgentCreated }: BaseWorkspace
   const spaces = useSpacesStore((s) => s.spaces);
   const vibes = useVibesStore((s) => s.vibes);
   const artifacts = useArtifactsStore((s) => s.byScope);
-  const heldDraft = useHeldDraft();
   const baseId = baseKey(base);
   const space = base.kind === "space" ? spaces.find((s) => s.id === base.id) : undefined;
   const vibe = base.kind === "vibe" ? vibes.find((v) => v.id === base.id) : undefined;
@@ -589,7 +588,8 @@ export function BaseWorkspace({ api, base, peek, onAgentCreated }: BaseWorkspace
   const dismissItem = (tab: TabDescriptor): MenuItem[] => {
     const kind = dismissKind(tab);
     if (!kind) return [];
-    const label = kind === "take-out" ? "Take out of this view" : isSessionTab(tab) ? "Hide" : "Close";
+    const label =
+      kind === "take-out" ? "Take out of this view" : kind === "discard" ? "Discard draft…" : isSessionTab(tab) ? "Hide" : "Close";
     return [{ label, dividerBefore: true, onSelect: () => dismiss(tab) }];
   };
 
@@ -840,8 +840,9 @@ export function BaseWorkspace({ api, base, peek, onAgentCreated }: BaseWorkspace
     if (tab.kind !== "agent" || !isSessionTab(tab) || base.kind === "vibe") return null;
     const shownId = peek && peek.head === tab.sessionId ? peek.id : tab.sessionId;
     const session = sessions.find((s) => s.id === shownId);
-    // A composer has no bar.
-    if (!session || session.vibeId || session.state === "drafting" || heldDraft === shownId) return null;
+    if (!session || session.vibeId) return null;
+    // A composer with nowhere to name yet draws no bar.
+    if (session.state === "drafting" && !session.projectId && !session.worktreeId) return null;
     return { tab, shownId };
   };
 

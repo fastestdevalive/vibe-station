@@ -57,6 +57,18 @@ interface ToolRunSummaryProps {
 }
 
 /**
+ * Some agents title a file tool "Read /full/path": the path already follows as a chip or basename, so only the verb
+ * (and a trailing line range) stays. Any other title (two files, a folder) is kept whole.
+ */
+function titleVerb(toolName: string, path: string): string {
+  const m = /^(Read|Write|Edit) (.+?)( \(\d+ ?- ?\d+\))?$/.exec(toolName);
+  if (!m) return toolName;
+  const full = path.replace(/:\d+$/, "");
+  const titled = m[2]!.replace(/^[`"']|[`"']$/g, "");
+  return full === titled || full.endsWith(`/${titled}`) || titled.endsWith(`/${full}`) ? `${m[1]}${m[3] ?? ""}` : toolName;
+}
+
+/**
  * Shallow equality for a single `ToolCallEntry`, recursing the same comparison
  * over its nested `children` (a Task's bracketed sub-thread). References
  * (`toolInput`, `diffs`, `locations`) are compared by identity; primitives
@@ -294,7 +306,7 @@ function ToolRunEntryRow({ tool, running, cwd }: { tool: ToolCallEntry; running:
   };
   // Code font is for real commands and search patterns only; every other inline label is chat text.
   const inlineIsCode = isBash || tool.toolKind === "search" || name === "grep" || name === "glob";
-  const verb = isBash ? "Ran" : tool.toolName;
+  const verb = isBash ? "Ran" : pathParts ? titleVerb(tool.toolName, pathParts.dir + pathParts.name) : tool.toolName;
 
   return (
     <div className={`chat-tool-entry${isError ? " chat-tool-entry--error" : ""}`}>

@@ -1168,7 +1168,15 @@
 }
 .chat-tool-entry__name {
   font-weight: var(--font-weight-medium);
-  flex-shrink: 0;
+  /* A tool name can be a whole title (path, URL): it cuts off rather than running past the chat. */
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* A long name leaves room for the text after it. */
+.chat-tool-entry__name:has(+ .chat-tool-entry__inline) {
+  max-width: 70%;
 }
 .chat-tool-entry__inline {
   /* Chat font and size (follows Aa): fetch URLs, think text and Task prompts are prose, not code. */
@@ -1270,6 +1278,8 @@
   font-size: var(--fs-body-sans);
 }
 .chat-error-card__body {
+  min-width: 0;
+  overflow-wrap: anywhere;
   display: flex;
   align-items: center;
   gap: var(--space-2);
@@ -1307,6 +1317,8 @@
   padding: 0 var(--space-1);
 }
 .chat-status-note {
+  max-width: 100%;
+  overflow-wrap: anywhere;
   align-self: center;
   font-size: var(--font-size-base);
   color: var(--fg-muted);
@@ -1317,6 +1329,9 @@
 /* ── System-event pill (message_generated / subagent state notices) ──────────── */
 
 .chat-system-event {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   align-self: flex-start;
   display: flex;
   align-items: center;

@@ -60,7 +60,8 @@
   cursor: pointer;
 }
 .chat-options__item:hover,
-.chat-options__item:focus-visible {
+.chat-options__item:focus-visible,
+.chat-options__item[aria-expanded="true"] {
   background: var(--bg-hover);
   outline: none;
 }
@@ -135,6 +136,10 @@
   inset: 0;
   z-index: 3999;
   background: var(--bg-overlay);
+}
+/* A side panel with nothing to focus holds the focus itself. */
+.chat-options:focus {
+  outline: none;
 }
 .chat-options--sheet {
   position: fixed;

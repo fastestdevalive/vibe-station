@@ -415,6 +415,8 @@ export function Layout({
               {reconnecting && !isMobile ? <ReconnectOverlay /> : null}
             </div>,
           )}
+          {/* A draft page on desktop has no top bar: the chip floats over its breadcrumb, as in the workspace. */}
+          {classic && actionsGroup ? <TopActionsOwner zones={["agent"]}>{actionsGroup}</TopActionsOwner> : null}
           {overlaySidebar ? (
             <button
               type="button"

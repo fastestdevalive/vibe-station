@@ -45,7 +45,8 @@ const ARTIFACT_MODES: FileModeItem[] = [{ mode: "artifacts", label: "Artifacts",
  * - Top group: Tree, Search, Outline, References (file tools and sub-modes)
  *   Clicking switches to Files tool and toggles/opens that sub-mode.
  * - Divider
- * - Bottom group: Browser (in-app browser), Terminal (desktop splits), Artifacts (Files list mode), VCS; then a divider and Devices, always last.
+ * - Bottom group: Browser (in-app browser), Artifacts (Files list mode), VCS; then a divider and Devices.
+ * - Terminal (desktop splits), alone at the rail's bottom edge.
  */
 export function FilesLeftRail({ worktreeId }: FilesLeftRailProps) {
   const { toolPanelTab, setToolPanelTab, toggleToolPanel } = useLayout();
@@ -161,7 +162,7 @@ export function FilesLeftRail({ worktreeId }: FilesLeftRailProps) {
 
       {vibeOnly ? null : <div className="files-left-rail__divider" role="separator" />}
 
-      {/* Bottom group: Browser, Terminal, Artifacts (list mode), VCS */}
+      {/* Bottom group: Browser, Artifacts (list mode), VCS */}
       <div
         className="files-left-rail__group"
         role="group"
@@ -177,19 +178,6 @@ export function FilesLeftRail({ worktreeId }: FilesLeftRailProps) {
         >
           <Globe size={16} />
         </button>}
-
-        {/* Phones and canvas tiles have a terminal dock or tile instead. */}
-        {splits && !vibeOnly ? (
-          <button
-            type="button"
-            aria-label="Terminal"
-            title={`Terminal (${shortcutHints().terminal})`}
-            className="files-left-rail__btn"
-            onClick={() => runCommand("toggleTerminal")}
-          >
-            <SquareTerminal size={16} />
-          </button>
-        ) : null}
 
         {ARTIFACT_MODES.map((fm) => {
           const Icon = fm.icon;
@@ -236,6 +224,19 @@ export function FilesLeftRail({ worktreeId }: FilesLeftRailProps) {
           </button>
         </>
       )}
+
+      {/* Pinned to the rail's bottom edge. Phones and canvas tiles have a terminal dock or tile instead. */}
+      {splits && !vibeOnly ? (
+        <button
+          type="button"
+          aria-label="Terminal"
+          title={`Terminal (${shortcutHints().terminal})`}
+          className="files-left-rail__btn files-left-rail__btn--bottom"
+          onClick={() => runCommand("toggleTerminal")}
+        >
+          <SquareTerminal size={16} />
+        </button>
+      ) : null}
     </div>
   );
 }

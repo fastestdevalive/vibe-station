@@ -12,7 +12,7 @@ import {
   type ReactNode,
 } from "react";
 import { useDraggable } from "@dnd-kit/core";
-import { EyeOff, Maximize2, Minimize2, X } from "lucide-react";
+import { EllipsisVertical, EyeOff, Maximize2, Minimize2, X } from "lucide-react";
 import type { Session } from "@/api/types";
 import { dndData } from "@/components/dnd/AppDndProvider";
 import { useAgentPane, useAgentPanes } from "@/components/layout/agentPanes";
@@ -55,6 +55,8 @@ export function useAgentPaneBar(session: Session, name: string): AgentPaneBar {
   if (!pane || !actions) return { barProps: {}, nameProps: {}, controls: null };
 
   const movesWindow = pane.atTop || pane.fullscreen;
+  // A draft is named by what is typed into it.
+  const draft = session.state === "drafting";
   const rename = { label: "Rename…", onSelect: () => openAppDialog({ kind: "rename-session", sessionId: session.id }) };
   return {
     barProps: {
@@ -72,7 +74,7 @@ export function useAgentPaneBar(session: Session, name: string): AgentPaneBar {
         if (e.defaultPrevented || !onBar(e)) return;
         e.preventDefault();
         const at = { x: e.clientX, y: e.clientY };
-        setMenu({ ...at, label: "Tab actions", items: [rename, ...actions.tabMenu(pane, at)] });
+        setMenu({ ...at, label: "Tab actions", items: [...(draft ? [] : [rename]), ...actions.tabMenu(pane, at)] });
       },
       onMouseDown: (e) => {
         if (e.button === 1 && onBar(e)) e.preventDefault();
@@ -85,10 +87,26 @@ export function useAgentPaneBar(session: Session, name: string): AgentPaneBar {
     },
     nameProps: {
       "data-tauri-drag-region": "false",
-      onDoubleClick: rename.onSelect,
+      onDoubleClick: draft ? undefined : rename.onSelect,
     },
     controls: (
       <>
+        {/* A draft has no agent menu: what a lone split's strip offered (a new tab, discard) is here. */}
+        {draft ? (
+          <button
+            type="button"
+            className="agent-bar__ib"
+            aria-label="Draft options"
+            title="Draft options"
+            aria-haspopup="menu"
+            onClick={(e) => {
+              const r = e.currentTarget.getBoundingClientRect();
+              setMenu({ x: r.left, y: r.bottom + 4, label: "Draft options", items: actions.paneItems(pane) });
+            }}
+          >
+            <EllipsisVertical size={14} aria-hidden />
+          </button>
+        ) : null}
         <button
           type="button"
           className="agent-bar__ib"

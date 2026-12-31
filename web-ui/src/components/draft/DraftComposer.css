@@ -34,6 +34,11 @@
   content: "Loading draft…";
 }
 
+/* The breadcrumb sits straight on the wallpaper here (no pane behind it): give it its own ground. */
+.draft-composer > .agent-bar {
+  background: color-mix(in srgb, var(--bg-card) 85%, transparent);
+}
+
 .draft-composer__body {
   position: relative;
   flex: 1 1 auto;

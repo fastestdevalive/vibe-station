@@ -1,4 +1,5 @@
 /** The ⋮ rows of an agent whose bar stands in for its split's tab strip: arranging the split. */
+import type { MouseEvent } from "react";
 import { ChevronRight } from "lucide-react";
 import { useAgentPanes, type AddSide, type AgentPane } from "@/components/layout/agentPanes";
 
@@ -15,11 +16,13 @@ export const isPaneView = (view: string): view is PaneMenuView => view in ADD_AG
 interface PaneMenuItemsProps {
   pane: AgentPane;
   /** Open the second level that lists agents. */
-  onView: (view: PaneMenuView) => void;
+  onView: (view: PaneMenuView, e: MouseEvent<HTMLElement>) => void;
+  /** Marks a row that has a second level. */
+  subRow: (view: PaneMenuView) => Record<string, unknown>;
   onDone: () => void;
 }
 
-export function PaneMenuItems({ pane, onView, onDone }: PaneMenuItemsProps) {
+export function PaneMenuItems({ pane, onView, subRow, onDone }: PaneMenuItemsProps) {
   const actions = useAgentPanes((s) => s.actions);
   if (!actions) return null;
   const views = actions.addable(pane).length > 0 ? (Object.keys(ADD_AGENT) as PaneMenuView[]) : [];
@@ -34,7 +37,8 @@ export function PaneMenuItems({ pane, onView, onDone }: PaneMenuItemsProps) {
           role="menuitem"
           className="chat-options__item"
           data-co-item
-          onClick={() => onView(view)}
+          {...subRow(view)}
+          onClick={(e) => onView(view, e)}
         >
           <span className="chat-options__ellip">{ADD_AGENT[view].label}</span>
           <span className="chat-options__count">
