@@ -1,5 +1,4 @@
 import { createPortal } from "react-dom";
-import { useWaitingAgent } from "@/components/map/motion/pendingPane";
 import type { ReactNode } from "react";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { focusPane } from "@/lib/focusPane";
@@ -117,8 +116,6 @@ interface PaneHostLayerProps {
  */
 function useLazyMountedPaneKeys(paneKeys: PaneKey[]): PaneKey[] {
   const claimedKeys = useClaimedPaneKeys();
-  // A chat still sliding in on the map: the hidden Tabs view may claim it (its route), but must not build it yet.
-  const waitingAgent = useWaitingAgent();
   const stickyRef = useRef<Set<string>>(new Set());
 
   const lazyKeys = useMemo(() => {
@@ -128,10 +125,10 @@ function useLazyMountedPaneKeys(paneKeys: PaneKey[]): PaneKey[] {
     for (const key of sticky) {
       if (!candidates.has(key)) sticky.delete(key);
     }
-    const next = paneKeys.filter((key) => sticky.has(key) || (claimed.has(key) && key !== `agent:${waitingAgent}`));
+    const next = paneKeys.filter((key) => sticky.has(key) || claimed.has(key));
     for (const key of next) sticky.add(key);
     return next;
-  }, [paneKeys, claimedKeys, waitingAgent]);
+  }, [paneKeys, claimedKeys]);
 
   return EAGER_PANE_MOUNT ? paneKeys : lazyKeys;
 }

@@ -1,66 +1,45 @@
 /**
- * A pick or close of the map's agent pane that waits for the slide to end before it reaches the store
- * (`motion/pendingPane.ts`). Dropped if the store's selection changes under it.
+ * A pick on the map reaches the store at once, so its chat is there while the pane slides in. A close waits for the
+ * slide to end (`motion/pendingPane.ts`), and is dropped if the store's selection changes under it.
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useServerStore } from "@/hooks/useServerStore";
-import type { BaseRef } from "@/lib/baseLayout";
 import { resolveSupersededChain } from "@/lib/sessionVisibility";
 import { useMapViewStore } from "@/store/mapViewStore";
-import { registerPendingPane, setWaitingAgent } from "./motion/pendingPane";
+import { registerPendingClose } from "./motion/pendingPane";
 import { canAnimate } from "./motion/tween";
 
-/** `id` is what was picked (null: closing); `from` is the store's selection at that moment. */
-interface PendingPane {
+/** `from` is the store's selection when the close was asked for. */
+interface PendingClose {
   mapKey: string;
   from: string | null;
-  id: string | null;
 }
 
-export function usePendingPane({
-  base,
-  mapKey,
-  storedId,
-  isMobile,
-  leaving,
-}: {
-  base: BaseRef;
-  mapKey: string;
-  storedId: string | null;
-  isMobile: boolean;
-  leaving: boolean;
-}) {
+export function usePendingPane({ mapKey, storedId, leaving }: { mapKey: string; storedId: string | null; leaving: boolean }) {
   const select = useMapViewStore((s) => s.select);
 
-  const [pending, setPendingState] = useState<PendingPane | null>(null);
-  const pendingRef = useRef<PendingPane | null>(null);
-  const setPending = useCallback((next: PendingPane | null) => {
+  const [pending, setPendingState] = useState<PendingClose | null>(null);
+  const pendingRef = useRef<PendingClose | null>(null);
+  const setPending = useCallback((next: PendingClose | null) => {
     pendingRef.current = next;
-    setWaitingAgent(next?.id ?? null);
     setPendingState(next);
   }, []);
-  const waiting = pending && pending.mapKey === mapKey && pending.from === storedId ? pending : null;
-  const selectedId = waiting ? waiting.id : storedId;
+  const closing = !!pending && pending.mapKey === mapKey && pending.from === storedId;
+  const selectedId = closing ? null : storedId;
   const [committed, setCommitted] = useState(0);
   const commitPane = useCallback(() => {
     const p = pendingRef.current;
     if (!p) return;
     setPending(null);
     if ((useMapViewStore.getState().selectedByMap[p.mapKey] ?? null) !== p.from) return;
-    select(p.mapKey, p.id);
+    select(p.mapKey, null);
     setCommitted((n) => n + 1);
   }, [select, setPending]);
   useEffect(() => {
     if (pendingRef.current && pendingRef.current.from !== storedId) setPending(null);
   }, [storedId, setPending]);
-  /** With no pane open, or one already waiting, only the slide hears of the pick until it ends. */
   const pickPane = useCallback(
     (id: string) => {
-      const stored = useMapViewStore.getState().selectedByMap[mapKey] ?? null;
-      if (stored === null && canAnimate()) {
-        setPending({ mapKey, from: null, id });
-        return;
-      }
       setPending(null);
       select(mapKey, id);
     },
@@ -74,35 +53,21 @@ export function usePendingPane({
       const stop = [...document.querySelectorAll<HTMLElement>(".map-cv .map-stop[data-agent]")].find((e) => e.dataset.agent === head);
       (stop ?? document.querySelector<HTMLElement>(".map-cv"))?.focus({ preventScroll: true });
     }
-    if (canAnimate()) setPending({ mapKey, from, id: null });
+    if (canAnimate()) setPending({ mapKey, from });
     else select(mapKey, null);
   }, [mapKey, select, setPending]);
 
-  // The same pick, coming from the sidebar or a chat link.
-  const pickFromOutside = useCallback(
-    (id: string) => {
-      // A phone's Vibe shows no pane, and an unknown agent never slides in: neither would end the wait.
-      if (isMobile && base.kind === "vibe") return false;
-      if (!useServerStore.getState().sessions.some((s) => s.id === id && !s.archivedAt)) return false;
-      pickPane(id);
-      return true;
-    },
-    [isMobile, base.kind, pickPane],
-  );
-  // Another map, or none: what waited is applied to the map it was picked on.
+  // Another map, or none: a close that waited is applied to the map it was asked on.
   useLayoutEffect(() => {
-    registerPendingPane(commitPane, { mapKey, pick: pickFromOutside });
+    registerPendingClose(commitPane);
     return () => {
       commitPane();
-      registerPendingPane(null);
+      registerPendingClose(null);
     };
-  }, [mapKey, commitPane, pickFromOutside]);
+  }, [mapKey, commitPane]);
   useLayoutEffect(() => {
     if (leaving) commitPane();
   }, [leaving, commitPane]);
 
-  /** A first pick still waiting: the pane slides in as a shell, before the store knows the agent. */
-  const opening = !!waiting && storedId === null;
-
-  return { selectedId, opening, committed, commitPane, pickPane, closePane };
+  return { selectedId, committed, commitPane, pickPane, closePane };
 }

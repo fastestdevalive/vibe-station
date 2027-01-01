@@ -1,6 +1,6 @@
 import { MOBILE_QUERY } from "@/hooks/useIsMobile";
 import { preloadMap } from "./loadMapLayer";
-import { commitPendingPane, pickPaneOnMap } from "./motion/pendingPane";
+import { commitPendingClose } from "./motion/pendingPane";
 import { checkoutOf } from "@/hooks/contentBridge";
 import { useServerStore } from "@/hooks/useServerStore";
 import { useSpacesStore } from "@/store/spacesStore";
@@ -123,8 +123,8 @@ export function enterMapForPlace(currentBase: BaseRef): void {
  * timeout. On phones, switches the destination place to Tabs and returns true without waiting for a desktop opener.
  */
 export async function leaveMapForAgent(from?: BaseRef | null, timeoutMs = DEFAULT_WAIT_MS): Promise<boolean> {
-  // Tabs pressed mid-slide lands on the agent just picked.
-  commitPendingPane();
+  // Tabs pressed while the pane is leaving: it is closed first.
+  commitPendingClose();
   const base = from ?? currentBase();
   if (!base) return true;
 
@@ -214,14 +214,14 @@ export function leavingMap(): Promise<boolean> | null {
  * was the last one opened, so nothing else would leave the map.
  */
 export function openFileFromMap(contextId: string, path: string, pin: boolean): void {
-  commitPendingPane();
+  commitPendingClose();
   if (!activeMapBase() || !isSplitContent()) return;
   openContent(fileTab(checkoutOf(contextId), path, { preview: !pin }), { pin });
 }
 
 /** Switch the current place from Map to Tabs without navigating to the selected agent. */
 export function exitMapInPlace(): void {
-  commitPendingPane();
+  commitPendingClose();
   const cur = activeMapBase();
   if (!cur) return;
   useMapViewStore.getState().setView(baseKey(cur), "tabs");
@@ -279,15 +279,13 @@ export function openSessionFromMap(target: Parameters<typeof sessionBelongsToBas
     sessionBelongsToBase(target, cur) ||
     destMapKey === curMapKey
   ) {
-    if (!pickPaneOnMap(curMapKey, target.id)) {
-      commitPendingPane();
-      useMapViewStore.getState().select(curMapKey, target.id);
-    }
+    commitPendingClose();
+    useMapViewStore.getState().select(curMapKey, target.id);
     return true;
   }
 
   // Before leaving for the other map, so a close still sliding does not undo this pick.
-  commitPendingPane();
+  commitPendingClose();
   selectFromOutside(target, cur);
   navigateTo(routeForSession(target));
   return true;

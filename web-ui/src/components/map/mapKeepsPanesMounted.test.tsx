@@ -7,7 +7,6 @@ import { PaneHostLayer, type PaneKey } from "@/components/layout/PaneHostLayer";
 import { DEFAULT_MAP_PANE_WIDTH, useMapViewStore } from "@/store/mapViewStore";
 import { MapAgentPane } from "./MapAgentPane";
 import { mergeMapPaneKeys } from "./mapPaneKeys";
-import { setWaitingAgent } from "./motion/pendingPane";
 
 let mounts: Record<string, number> = {};
 let unmounts: Record<string, number> = {};
@@ -68,18 +67,6 @@ describe("Map keeps panes mounted", () => {
       </PaneOutletProvider>
     );
   }
-
-  it("does not build the chat of a pick still sliding in, even when the hidden Tabs view asks for it", () => {
-    act(() => setWaitingAgent("s1"));
-    render(<Harness mapOpen={true} rawKeys={["agent:s1"]} />);
-    expect(mounts["agent:s1"]).toBeUndefined();
-    act(() => setWaitingAgent(null));
-    expect(mounts["agent:s1"]).toBe(1);
-    // Once built it stays, whatever waits.
-    act(() => setWaitingAgent("s1"));
-    expect([mounts["agent:s1"], unmounts["agent:s1"] ?? 0]).toEqual([1, 0]);
-    act(() => setWaitingAgent(null));
-  });
 
   it("keeps mount=1, unmount=0 and identical host node across tabs -> map -> select -> close -> tabs", () => {
     const { rerender, container } = render(<Harness mapOpen={false} rawKeys={["agent:s1"]} />);

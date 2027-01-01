@@ -11,6 +11,9 @@ import type { CameraControls } from "../camera/useCamera";
 import { canAnimate, tween } from "./tween";
 import { holdViewport } from "./viewportHold";
 
+/** The pane answers a click, so it is quicker than a camera glide. */
+export const PANE_SLIDE_MS = 240;
+
 export interface Size {
   w: number;
   h: number;
@@ -115,6 +118,7 @@ export function usePaneSlide(o: PaneSlideOptions) {
         settle();
         options.current.onEnd?.();
       },
+      PANE_SLIDE_MS,
     );
   }, [o.open]);
 

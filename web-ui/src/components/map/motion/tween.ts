@@ -1,6 +1,6 @@
 /**
- * The one clock and curve for what moves on the map (pane slide, camera glides): the same as a split finding its new
- * size (`PANE_MOVE`). Time is counted per painted frame, never more than 17 ms at once, so a slow frame (a chat
+ * The one clock and curve for what moves on the map: the curve of a split finding its new size (`PANE_MOVE`), and its
+ * duration unless the caller asks for a shorter one (the pane slide). Time is counted per painted frame, never more than 17 ms at once, so a slow frame (a chat
  * mounting) delays the motion and does not make it jump.
  */
 import { cubicBezier, prefersReducedMotion } from "@/components/chat/motion/motionTokens";
@@ -13,7 +13,7 @@ export function canAnimate(): boolean {
 }
 
 /** `onStep` gets the eased progress, ending on exactly 1. Returns a cancel. Reduced motion: at once. */
-export function tween(onStep: (e: number) => void, onDone?: () => void): () => void {
+export function tween(onStep: (e: number) => void, onDone?: () => void, duration = PANE_MOVE.duration): () => void {
   if (!canAnimate()) {
     onStep(1);
     onDone?.();
@@ -29,7 +29,7 @@ export function tween(onStep: (e: number) => void, onDone?: () => void): () => v
     elapsed += Math.min(MAX_STEP_MS, Math.max(least, now - last));
     least = 0;
     last = now;
-    const k = Math.min(1, elapsed / PANE_MOVE.duration);
+    const k = Math.min(1, elapsed / duration);
     onStep(k < 1 ? ease(k) : 1);
     if (k < 1) raf = requestAnimationFrame(frame);
     else onDone?.();

@@ -7,7 +7,7 @@ import { ruleCovers } from "@/lib/spaceMembership";
 import { useToolsBaseStore } from "@/lib/toolsPaneView";
 import { mapKeyForBase, useMapViewStore } from "@/store/mapViewStore";
 import { useSpacesStore } from "@/store/spacesStore";
-import { commitPendingPane, pickPaneOnMap } from "./motion/pendingPane";
+import { commitPendingClose } from "./motion/pendingPane";
 
 /** The place in front: the tools pane's, else the one the address names. */
 export function currentBase(): BaseRef | null {
@@ -66,7 +66,7 @@ export function selectFromOutside(
   const drafting = session.state === "drafting";
   if (drafting || session.type === "terminal") {
     if (drafting && session.draftConfig?.entryPoint !== "tab") return;
-    commitPendingPane();
+    commitPendingClose();
     useMapViewStore.getState().setView(baseKey(destBase), "tabs");
     return;
   }
@@ -76,11 +76,9 @@ export function selectFromOutside(
   if (stayed || mapStore.viewByPlace[baseKey(destBase)] === "map") {
     const { worktrees } = useServerStore.getState();
     const mapKey = mapKeyForBase(destBase, worktrees);
-    // Another map (or one that cannot wait): what waits is applied first, so it does not undo this pick.
-    if (!pickPaneOnMap(mapKey, session.id)) {
-      commitPendingPane();
-      mapStore.select(mapKey, session.id);
-    }
+    // A close still sliding is applied first, so it does not undo this pick.
+    commitPendingClose();
+    mapStore.select(mapKey, session.id);
   }
 }
 
@@ -89,8 +87,8 @@ export function selectFromOutside(
  * Keeps the map on if currently in map view, and clears any open map chat from outside `destBase`.
  */
 export function frame(fromBase: BaseRef | null, destBase: BaseRef): void {
-  // A chat still on its way in counts as open.
-  commitPendingPane();
+  // A chat on its way out counts as closed.
+  commitPendingClose();
   const stayed = stayOnMap(fromBase, destBase);
   const mapStore = useMapViewStore.getState();
   if (!stayed && mapStore.viewByPlace[baseKey(destBase)] !== "map") return;
@@ -116,7 +114,7 @@ export function frameOrSwapChat(
   destBase: BaseRef,
   agent: Parameters<typeof selectFromOutside>[0] | undefined,
 ): void {
-  commitPendingPane();
+  commitPendingClose();
   const origin = fromBase ?? currentBase();
   const { viewByPlace, selectedByMap } = useMapViewStore.getState();
   const { worktrees, sessions } = useServerStore.getState();

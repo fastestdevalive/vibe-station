@@ -23,13 +23,11 @@ interface MapAgentPaneProps {
   sessionId: string;
   isMobile: boolean;
   onClose: () => void;
-  /** Still sliding in: the box, a name and a close button. The chat and its bar come when it has arrived. */
-  shell?: boolean;
   /** The user started dragging the pane's edge. */
   onResizeStart?: () => void;
 }
 
-export function MapAgentPane({ base, session, sessionId, isMobile, onClose, onResizeStart, shell = false }: MapAgentPaneProps) {
+export function MapAgentPane({ base, session, sessionId, isMobile, onClose, onResizeStart }: MapAgentPaneProps) {
   const name = session ? sessionLabel(session) : sessionId;
   const [fullscreen, setFullscreen] = useState(false);
   const { width, handleProps } = useMapPaneSize({ terminal: session?.channel !== "json", onStart: onResizeStart });
@@ -80,18 +78,10 @@ export function MapAgentPane({ base, session, sessionId, isMobile, onClose, onRe
     shownSession.current = sessionId;
     if (canAnimate()) bodyRef.current?.animate?.([{ opacity: 0 }, { opacity: 1 }], { duration: motionTokens().durReply });
   }, [sessionId]);
-  // The chat, once the pane has arrived: it fades in.
-  const wasShell = useRef(shell);
-  useLayoutEffect(() => {
-    if (wasShell.current === shell) return;
-    wasShell.current = shell;
-    if (!shell && canAnimate()) bodyRef.current?.animate?.([{ opacity: 0 }, { opacity: 1 }], { duration: motionTokens().durReply });
-  }, [shell]);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
   useEffect(() => {
-    if (shell) return;
     const pane: AgentPane = {
       base,
       groupId: "map",
@@ -120,7 +110,7 @@ export function MapAgentPane({ base, session, sessionId, isMobile, onClose, onRe
       openInTabs: () => void leaveMapForAgent(base),
     };
     publishMapAgentPane({ sessionId, pane, actions });
-  }, [base, sessionId, isMobile, fullscreen, shell]);
+  }, [base, sessionId, isMobile, fullscreen]);
 
   useEffect(() => {
     return () => publishMapAgentPane(null);
@@ -151,15 +141,7 @@ export function MapAgentPane({ base, session, sessionId, isMobile, onClose, onRe
       {!isMobile && !fullscreen ? (
         <div className="map-pane__resize" data-testid="map-pane-resize" {...handleProps} />
       ) : null}
-      {shell ? (
-        <div className="map-pane__fallback">
-          {session ? <SessionHarnessIcon session={session} size={14} /> : null}
-          <span className="map-pane__name">{name}</span>
-          <button type="button" className="icon-btn" aria-label={`Close ${name}`} data-testid="map-pane-close" onClick={onClose}>
-            <X size={14} aria-hidden />
-          </button>
-        </div>
-      ) : !hasAgentBar ? (
+      {!hasAgentBar ? (
         <div className="map-pane__fallback">
           <button
             type="button"
@@ -196,7 +178,7 @@ export function MapAgentPane({ base, session, sessionId, isMobile, onClose, onRe
         </div>
       ) : null}
       <div ref={bodyRef} className="map-pane__body">
-        {shell ? null : <PaneOutlet paneKey={`agent:${sessionId}`} priority={1} />}
+        <PaneOutlet paneKey={`agent:${sessionId}`} priority={1} />
       </div>
     </section>
     </>

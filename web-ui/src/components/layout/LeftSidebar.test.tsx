@@ -3001,6 +3001,28 @@ describe("LeftSidebar - global Workspaces section", () => {
       expect(useWorkspaceStore.getState().appDialog).toBeNull();
     });
 
+    it.each([
+      ["a phone", true, "/", undefined],
+      ["a folder of the focused project", false, "/project/proj-a?dir=src", "src"],
+    ])("with a project focused, 'New agent' starts in it (%s)", async (_name, isMobile, path, dir) => {
+      const user = userEvent.setup();
+      const localApi = createMockApi();
+      const draftSpy = vi.spyOn(localApi, "createDraftSession");
+      useWorkspaceStore.setState({ sidebarFocusProjectId: "proj-a" });
+      render(
+        <MemoryRouter initialEntries={[path]}>
+          <Harness api={localApi}>
+            <LeftSidebar api={localApi} isMobile={isMobile} />
+          </Harness>
+        </MemoryRouter>,
+      );
+      await user.click(await screen.findByRole("button", { name: "New agent" }));
+      await waitFor(() => expect(draftSpy).toHaveBeenCalled());
+      expect(draftSpy.mock.calls[0]![0]).toMatchObject({ target: "direct", projectId: "proj-a" });
+      expect((draftSpy.mock.calls[0]![0].draftConfig as { dir?: string }).dir).toBe(dir);
+      useWorkspaceStore.setState({ sidebarFocusProjectId: null });
+    });
+
     it("5.T4 — terminating the direct agent currently being viewed navigates to /project/:projectId, not /", async () => {
       const user = userEvent.setup();
       const localApi = createMockApi();
@@ -4498,10 +4520,13 @@ describe("LeftSidebar — focusMode, Home brand, Vibes dropdown & session reveal
     // Click Vibe tile in compact rail -> enters vibes focus mode
     await user.click(screen.getByRole("link", { name: /Nova, Vibe/i }));
     expect(document.querySelector(".sb-crumb__cur")?.textContent).toBe("Vibes");
+    // No place for an agent in the Vibes list.
+    expect(screen.queryByRole("button", { name: "New agent" })).toBeNull();
 
     // Clicking Home crumb returns to Home mode
     await user.click(within(document.querySelector(".sb-crumb") as HTMLElement).getByRole("link", { name: "Home" }));
     expect(document.querySelector(".left-sidebar__brand")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "New agent" })).toBeInTheDocument();
   });
 
   it("toggles inline Vibes dropdown in Home mode and renders ChatRow elbow guides and Vibe row toggle", async () => {

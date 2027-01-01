@@ -92,7 +92,7 @@ export function MapView({ api, base, isMobile, leaving = false }: MapViewProps) 
   const setWholeProject = useMapViewStore((s) => s.setWholeProject);
   const setView = useMapViewStore((s) => s.setView);
 
-  const { selectedId, opening, committed, commitPane, pickPane, closePane } = usePendingPane({ base, mapKey, storedId, isMobile, leaving });
+  const { selectedId, committed, commitPane, pickPane, closePane } = usePendingPane({ mapKey, storedId, leaving });
 
   const [findOpen, setFindOpen] = useState(false);
   const zoomPctRef = useRef<HTMLSpanElement | null>(null);
@@ -608,7 +608,6 @@ export function MapView({ api, base, isMobile, leaving = false }: MapViewProps) 
               session={paneSession}
               sessionId={paneId}
               isMobile={isMobile}
-              shell={opening}
               onClose={closePane}
               onResizeStart={handleResizeStart}
             />

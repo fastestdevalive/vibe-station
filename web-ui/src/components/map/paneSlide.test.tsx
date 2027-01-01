@@ -151,52 +151,55 @@ describe("agent pane slide and drag", () => {
     expect(world()).toBe(before);
   });
 
-  it("tells the store of a pick or close only when the slide ends, and Tabs mid-slide lands on the pick", async () => {
+  it("tells the store of a pick at once and of a close when the slide ends", async () => {
+    useMapViewStore.setState({ viewByPlace: { [baseKey(base)]: "map" } });
     await mount();
     const stored = () => useMapViewStore.getState().selectedByMap["project:p1"] ?? null;
     fireEvent.click(screen.getByTestId("map-agent-s-1"));
-    run(100);
+    expect(stored()).toBe("s-1");
     expect(slot()).toHaveClass("is-sliding");
-    expect(stored()).toBeNull();
-    // The box only: no chat until it has arrived.
-    expect(document.querySelector(".map-pane__name")).not.toBeNull();
-    // Another pick mid-slide changes who is coming, nothing else.
+    // The chat is asked for with the click, not when the pane has arrived.
+    expect(useAgentPanes.getState().mapOverride?.pane.tab.id).toBe("agent:s-1");
+    run(80);
     fireEvent.click(screen.getByTestId("map-agent-s-2"));
-    expect(stored()).toBeNull();
-    run(700);
     expect(stored()).toBe("s-2");
-    expect(document.querySelector(".map-pane__name")).toBeNull();
+    run(700);
 
-    const { actions, pane: open } = useAgentPanes.getState().mapOverride!;
-    act(() => actions.dismiss(open));
+    const dismiss = () => {
+      const { actions, pane: open } = useAgentPanes.getState().mapOverride!;
+      act(() => actions.dismiss(open));
+    };
+    dismiss();
     run(80);
     expect(stored()).toBe("s-2");
+    // A pick from outside while the pane is leaving is not undone by that close.
+    act(() => selectFromOutside(session("s-2", "tmux"), base));
+    run(700);
+    expect(stored()).toBe("s-2");
+    dismiss();
     run(700);
     expect(stored()).toBeNull();
     expect(pane()).toBeNull();
 
     useMapViewStore.setState({ viewByPlace: { [baseKey(base)]: "map" } });
     fireEvent.click(screen.getByTestId("map-agent-s-1"));
-    run(100);
-    expect(stored()).toBeNull();
+    run(80);
     act(() => void leaveMapForAgent(base, 0));
-    expect(stored()).toBe("s-1");
     expect(useMapViewStore.getState().viewByPlace[baseKey(base)]).toBe("tabs");
   });
 
   it.each([
     ["a chat link", () => void openSessionFromMap(session("s-1", "json"))],
     ["a sidebar row", () => selectFromOutside(session("s-1", "json"), base)],
-  ])("holds a pick from %s until the pane has arrived, like a click on a tile", async (_name, pick) => {
+  ])("slides in a pick from %s like a click on a tile", async (_name, pick) => {
     useMapViewStore.setState({ viewByPlace: { [baseKey(base)]: "map" } });
     useToolsBaseStore.setState({ base });
     await mount();
     act(() => pick());
-    run(100);
-    expect(slot()).toHaveClass("is-sliding");
-    expect(useMapViewStore.getState().selectedByMap["project:p1"] ?? null).toBeNull();
-    run(700);
     expect(useMapViewStore.getState().selectedByMap["project:p1"]).toBe("s-1");
+    expect(slot()).toHaveClass("is-sliding");
+    run(700);
+    expect(slot()).not.toHaveClass("is-sliding");
     useToolsBaseStore.setState({ base: null });
   });
 

@@ -1089,7 +1089,8 @@ export function LeftSidebar({
 
   function handleNewAgent() {
     closeDrawer();
-    if (isMobile) {
+    // A focused project names the place on a phone too.
+    if (isMobile && !focusProject) {
       handleGlobalNewAgent(focusedSpace ? { spaceId: focusedSpace.id } : undefined);
       return;
     }
@@ -1103,7 +1104,14 @@ export function LeftSidebar({
     // The full screen, with a worktree on screen preselected. A folder opens a draft tab there instead.
     const worktree =
       onScreen?.kind === "worktree" && !onScreen.dir ? useServerStore.getState().worktrees.find((w) => w.id === onScreen.id) : undefined;
-    const here = focusProject ? { kind: "project" as const, id: focusProject.id, dir: "" } : onScreen;
+    // A focused project wins over what is on screen, except a folder of that same project: it stays filled in.
+    const folder =
+      onScreen?.dir &&
+      (onScreen.kind === "project"
+        ? onScreen.id === focusProject?.id
+        : onScreen.kind === "worktree" &&
+          useServerStore.getState().worktrees.find((w) => w.id === onScreen.id)?.projectId === focusProject?.id);
+    const here = focusProject && !folder ? { kind: "project" as const, id: focusProject.id, dir: "" } : onScreen;
     if (worktree && (!focusProject || worktree.projectId === focusProject.id)) {
       void openNewAgentDraft(api, {
         base: { kind: "project", id: worktree.projectId, dir: "" },
@@ -1370,10 +1378,13 @@ export function LeftSidebar({
               Home
             </Link>
           ) : null}
-          <button type="button" className="left-sidebar__nav-item" aria-label="New agent" title="New agent" onClick={handleNewAgent}>
-            <Plus size={16} aria-hidden />
-            New agent
-          </button>
+          {/* The Vibes list has no place to put an agent: "New vibe" and a Vibe's "New chat" cover it. */}
+          <Collapse open={mode !== "vibes"}>
+            <button type="button" className="left-sidebar__nav-item" aria-label="New agent" title="New agent" onClick={handleNewAgent}>
+              <Plus size={16} aria-hidden />
+              New agent
+            </button>
+          </Collapse>
           <label className="sidebar-search">
             <span className="sidebar-search__icon" aria-hidden>
               <MaterialSearchIcon size={16} />
