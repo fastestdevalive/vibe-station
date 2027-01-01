@@ -106,6 +106,30 @@ export function frame(fromBase: BaseRef | null, destBase: BaseRef): void {
   }
 }
 
+/**
+ * A row that stands for a place but opens on `agent` (a worktree). With a chat open beside the map, that chat gives
+ * way to `agent`, unless it is one of the place's own: that one stays, also when the place is on another map (from a
+ * Space's map to the project's). With none open, the place is only framed.
+ */
+export function frameOrSwapChat(
+  fromBase: BaseRef | null,
+  destBase: BaseRef,
+  agent: Parameters<typeof selectFromOutside>[0] | undefined,
+): void {
+  commitPendingPane();
+  const origin = fromBase ?? currentBase();
+  const { viewByPlace, selectedByMap } = useMapViewStore.getState();
+  const { worktrees, sessions } = useServerStore.getState();
+  const originKey = origin && viewByPlace[baseKey(origin)] === "map" ? mapKeyForBase(origin, worktrees) : null;
+  const openId = originKey ? selectedByMap[originKey] : null;
+  const open = sessions.find((s) => s.id === openId);
+  const stays = !!open && sessionBelongsToBase(open, destBase);
+  const next = stays ? open : agent;
+  const alreadyThere = stays && originKey === mapKeyForBase(destBase, worktrees);
+  if (open && !alreadyThere && next?.type === "agent" && next.state !== "drafting") selectFromOutside(next, fromBase);
+  else frame(fromBase, destBase);
+}
+
 /** Open a session from a list: beside the map when its place shows one, in Tabs otherwise. */
 export function openAgent(sessionId: string, opts?: { inSpace?: string }): void {
   const session = useServerStore.getState().sessions.find((s) => s.id === sessionId);

@@ -33,7 +33,7 @@ import { clampPopupPosition } from "@/lib/popupPosition";
 import { useSidebarRowLongPress } from "@/components/layout/useSidebarRowLongPress";
 import { buildWorktreeActivityMap } from "@/lib/sessionActivity";
 import { parseBasePath, pathForBase } from "@/lib/baseRoutes";
-import { frame, selectFromOutside } from "@/components/map/mapNavigation";
+import { frame, frameOrSwapChat, selectFromOutside } from "@/components/map/mapNavigation";
 import { liveSubagents } from "@/hooks/useAgentActions";
 import { folderListKey, useFoldersStore } from "@/store/foldersStore";
 import { useSpacesStore } from "@/store/spacesStore";
@@ -734,10 +734,10 @@ export function LeftSidebar({
   }
 
   function selectWorktree(projectId: string, w: Worktree) {
-    frame(parseBasePath(location.pathname, location.search), { kind: "worktree", id: w.id, dir: "" });
     const agent = isMobile
       ? undefined
       : openingAgentOf(sessionMap[w.id], useWorkspaceStore.getState().lastSessionByWorktree[w.id]);
+    frameOrSwapChat(parseBasePath(location.pathname, location.search), { kind: "worktree", id: w.id, dir: "" }, agent);
     if (agent) {
       closeDrawer();
       focusAgent(agent);

@@ -59,9 +59,6 @@
   border: var(--border-width-2) solid var(--border-strong);
   background: var(--bg-card);
 }
-.map-fly__box.is-frame {
-  background: transparent;
-}
 .map-fly__name {
   overflow: hidden;
   text-overflow: ellipsis;

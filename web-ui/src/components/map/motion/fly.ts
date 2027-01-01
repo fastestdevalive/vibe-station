@@ -76,7 +76,7 @@ export interface StandInSource {
   full?: number;
 }
 
-/** Where it ends up: a tree tile, or the pane beside the map (`frame`). Centres. */
+/** Where it ends up: a tree tile. Centres. */
 export interface StandInDest extends Box {
   /** Map zoom: the tile is `38 * z` wide. */
   z: number;
@@ -86,8 +86,6 @@ export interface StandInDest extends Box {
   need?: boolean;
   /** The width its label has under the tile, at zoom 1. */
   label?: number;
-  /** The pane beside the map: the stand-in only frames it, never covers it. */
-  frame?: { icon: Box; name: Box };
 }
 
 export interface StandInFrame {
@@ -119,24 +117,7 @@ export function standInFrame(src: StandInSource, dest: StandInDest | null, k: nu
   const x = cx - w / 2;
   const y = cy - h / 2;
   // The name narrows (or opens out) from what was drawn to what its place there holds, never wider than the words.
-  const room = dest.frame ? dest.frame.name.w : dest.label;
-  const maxWidth = room ? lerp(src.name.w, Math.min(src.full ?? src.name.w, room), clamp01(k * 1.25)) : src.name.w;
-
-  if (dest.frame) {
-    const t = smooth(clamp01(k));
-    const see = 1 - arrived;
-    return {
-      box: { x, y, w, h, radius: 0, opacity: Math.sin(Math.PI * clamp01(k)), need: false },
-      icon: {
-        x: lerp(src.icon.x, dest.frame.icon.x, t),
-        y: lerp(src.icon.y, dest.frame.icon.y, t),
-        scale: lerp(src.icon.w, dest.frame.icon.w, t) / 18,
-        opacity: see,
-      },
-      name: { x: lerp(src.name.x, dest.frame.name.x, t), y: lerp(src.name.y, dest.frame.name.y, t), scale: 1, opacity: see, maxWidth },
-      tile: 1,
-    };
-  }
+  const maxWidth = dest.label ? lerp(src.name.w, Math.min(src.full ?? src.name.w, dest.label), clamp01(k * 1.25)) : src.name.w;
 
   const c1 = smooth(clamp01(k / 0.62));
   const drop = smooth(clamp01(k / 0.34));
