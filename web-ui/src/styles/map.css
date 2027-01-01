@@ -1,0 +1,520 @@
+/* Project map overlay & shell chrome (design tokens only). */
+
+.map-layer {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--wp-main-bg, var(--bg-primary));
+  /* Ends at the tools pane's edge (useMapToolsInset), never under it: the pane can be see-through. */
+  right: min(var(--map-tools-w, 0px), 100%);
+  top: min(var(--map-tools-h, 0px), 100%);
+  overflow: hidden;
+}
+
+#workspace-layout[data-map] .map-under {
+  opacity: 0;
+}
+
+/* The tools pane beside the map (or covering part of it when there is no room): the column it sits in goes above the
+   map layer, and only the pane and its handle take the pointer. */
+#workspace-layout[data-map] .main-stack__tabs[data-live-tools] {
+  position: relative;
+  z-index: 1;
+  pointer-events: none;
+}
+#workspace-layout[data-map] [data-live-tools] :is(.tools-split-panel, .tools-split-handle) {
+  pointer-events: auto;
+}
+
+/* While Tabs and the map trade places (map/motion) what is under the map shows as it fades. */
+.map-layer[data-flying],
+.map-layer[data-flying] .map-cv {
+  background-color: transparent;
+}
+
+/* Leaving: out of the way at once (also `inert`), at the same size, so its tiles stay where the agents fly from. */
+.map-layer--leaving,
+.map-layer--leaving * {
+  pointer-events: none !important;
+}
+
+/* Stand-ins travelling between Tabs and the tree (map/motion). */
+.map-fly {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  pointer-events: none;
+}
+.map-fly__box,
+.map-fly__icon,
+.map-fly__name {
+  position: absolute;
+  top: 0;
+  left: 0;
+  opacity: 0;
+}
+.map-fly__box {
+  box-sizing: border-box;
+  border: var(--border-width-2) solid var(--border-strong);
+  background: var(--bg-card);
+}
+.map-fly__box.is-frame {
+  background: transparent;
+}
+.map-fly__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-sans);
+  font-weight: 500;
+  color: var(--fg-primary);
+}
+
+/* Column (top bar + canvas) beside a full-height MapAgentPane. */
+.map-view {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: row;
+  position: relative;
+}
+
+/* The map column ends at the agent pane's edge, never under it. It keeps 240 while the pane gives way to 360; below
+   that the map is cropped, not squeezed. */
+.map-main-col {
+  flex: 1;
+  min-width: max(0px, min(240px, calc(100% - 360px)));
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.map-main-col > * {
+  min-width: 240px;
+}
+
+/* Phone: the pane takes the whole view; the map under it is not drawn (it keeps its size). */
+.map-view:has(> .map-slot:not(.is-sliding) > .map-pane--mobile) > .map-main-col {
+  visibility: hidden;
+}
+
+/* The agent pane's box. While it slides, its width moves and the pane inside keeps its own. */
+.map-slot {
+  display: contents;
+}
+.map-slot.is-sliding {
+  display: flex;
+  flex: none;
+  position: relative;
+  min-width: 0;
+  overflow: hidden;
+  z-index: 15;
+}
+.map-slot.is-sliding > .map-pane {
+  flex: none;
+  min-width: 0;
+  max-width: none;
+}
+.map-slot.is-sliding > .map-pane--mobile {
+  right: auto;
+}
+
+/* The pane's place while it is fullscreen. */
+.map-pane-space {
+  flex: 0 1 auto;
+  max-width: 70%;
+  min-width: min(360px, 100%);
+}
+
+/* An edge being dragged keeps its cursor wherever the pointer goes. */
+.map-col-resizing,
+.map-col-resizing * {
+  cursor: col-resize !important;
+  user-select: none;
+}
+
+.map-topbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: var(--pane-row-h);
+  min-height: var(--pane-row-h);
+  padding: 0 var(--space-2);
+  background: var(--bg-secondary);
+  border-bottom: var(--border-width) solid var(--border-default);
+}
+
+.map-topbar .btn {
+  height: 26px;
+  padding: 0 10px;
+  font-size: var(--font-size-xs);
+}
+
+/* No button is ever squeezed or cut: when they do not fit, the bar goes compact (MapTopBar). */
+.map-topbar > * {
+  flex: none;
+}
+
+.map-topbar > .map-topbar__spacer {
+  flex: 1;
+}
+
+.map-topbar__compact-icon,
+.map-topbar[data-compact] .map-topbar__label {
+  display: none;
+}
+
+.map-topbar[data-compact] .map-topbar__compact-icon {
+  display: inline;
+}
+
+.map-topbar[data-compact] .btn {
+  padding: 0 7px;
+}
+
+.map-topbar__btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.map-topbar__btn.is-on {
+  background: var(--fg-primary);
+  color: var(--fg-inverse);
+  border-color: var(--fg-primary);
+}
+
+.map-topbar__switch {
+  border-radius: var(--radius-full);
+  background: transparent;
+  color: var(--fg-secondary);
+}
+
+.map-topbar__switch.is-on {
+  background: color-mix(in srgb, var(--fg-primary) 12%, transparent);
+  color: var(--fg-primary);
+  border-color: var(--border-strong);
+}
+
+.map-topbar__count {
+  color: var(--fg-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.map-topbar__btn.is-on .map-topbar__count {
+  color: var(--fg-inverse);
+}
+
+.map-topbar__switch.is-on .map-topbar__count {
+  color: var(--fg-primary);
+}
+
+.map-topbar__need {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.map-topbar__need-dot {
+  width: 14px;
+  height: 14px;
+  border-radius: var(--radius-full);
+  background: var(--status-waiting);
+  color: var(--fg-inverse);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  font-weight: var(--font-weight-bold);
+  line-height: 1;
+}
+
+.map-body {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: row;
+  position: relative;
+}
+
+/* Floating zoom/fit tools + legend slot */
+.map-tools {
+  position: absolute;
+  right: var(--space-3);
+  bottom: max(var(--space-3), env(safe-area-inset-bottom));
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.map-tools__set {
+  display: flex;
+  align-items: center;
+  background: var(--bg-elevated);
+  border: var(--border-width) solid var(--border-default);
+  border-radius: var(--radius-md);
+}
+
+.map-tb {
+  height: 30px;
+  min-width: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--fg-secondary);
+  cursor: pointer;
+}
+
+.map-tb:hover {
+  background: var(--bg-hover);
+  color: var(--fg-primary);
+}
+
+.map-tools__zp {
+  min-width: 38px;
+  text-align: center;
+  font-size: var(--font-size-xs);
+  color: var(--fg-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Find popover */
+.map-find-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  background: color-mix(in srgb, var(--bg-primary) 55%, transparent);
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding-top: 8vh;
+}
+
+.map-find {
+  width: 400px;
+  max-width: calc(100% - 24px);
+  max-height: 65vh;
+  display: flex;
+  flex-direction: column;
+  padding: var(--space-2);
+  background: var(--bg-elevated);
+  border: var(--border-width) solid var(--border-strong);
+  border-radius: var(--radius-md);
+  box-shadow: 0 12px 32px color-mix(in srgb, var(--bg-primary) 55%, transparent);
+}
+
+.map-find__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.map-find__input {
+  flex: 1;
+  min-width: 0;
+}
+
+.map-find__list {
+  margin-top: var(--space-2);
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.map-find__item {
+  width: 100%;
+  min-height: 30px;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 4px var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--fg-primary);
+  font-size: var(--font-size-sm);
+  text-align: left;
+  cursor: pointer;
+}
+
+.map-find__item:hover,
+.map-find__item.is-active {
+  background: var(--bg-hover);
+}
+
+.map-find__label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.map-find__sub {
+  color: var(--fg-muted);
+  font-size: var(--font-size-xs);
+  white-space: nowrap;
+}
+
+.map-find__empty {
+  padding: var(--space-3);
+  color: var(--fg-muted);
+  font-size: var(--font-size-sm);
+}
+
+/* Side agent pane */
+/* With a wallpaper, the expanded left sidebar's scrim: its fill here, its blur below. Without one, solid. Its own
+   layer, above the map's tool buttons, so the blur stays behind the pane's content. */
+.map-pane {
+  z-index: 6;
+  position: relative;
+  flex: 0 1 auto;
+  width: 420px;
+  max-width: 70%;
+  /* 360 while there is room. With less (the tools pane beside it on a narrow window) the pane fits what is left, so
+     the tools pane never covers its bar's buttons. */
+  min-width: min(360px, 100%);
+  display: flex;
+  flex-direction: column;
+  border-left: var(--border-width) solid var(--border-default);
+  background: var(--wp-sidebar-bg, var(--bg-primary));
+}
+
+.map-pane.pane-viewport-fullscreen {
+  position: fixed;
+  width: auto;
+  max-width: none;
+  min-width: 0;
+  border-left: none;
+  z-index: 200;
+}
+
+.map-pane__resize {
+  position: absolute;
+  left: -5px;
+  top: 0;
+  bottom: 0;
+  width: 9px;
+  cursor: col-resize;
+  z-index: 2;
+  touch-action: none;
+}
+
+.map-pane__resize:hover,
+.map-pane__resize.is-resizing {
+  background: color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+.map-pane--mobile {
+  position: absolute;
+  inset: 0;
+  width: auto;
+  max-width: none;
+  min-width: 0;
+  border-left: none;
+  z-index: 15;
+}
+
+.map-pane__fallback {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  height: var(--pane-row-h);
+  min-height: var(--pane-row-h);
+  padding: 0 var(--space-2);
+  background: var(--bg-secondary);
+  border-bottom: var(--border-width) solid var(--border-default);
+}
+
+.map-pane__body {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Wallpaper: the map's bars are the same translucent chrome as the tab strip and the tools rail. */
+:root[data-wallpaper="on"] :is(.map-topbar, .map-tools__set) {
+  background: color-mix(in srgb, var(--bg-secondary) var(--wp-chrome-alpha), transparent);
+  backdrop-filter: blur(var(--wp-blur-chrome));
+  -webkit-backdrop-filter: blur(var(--wp-blur-chrome));
+}
+
+/* The sidebar's blur (`.pane-left-inner`, wallpaper.css). On a layer of its own: on the pane itself it would trap the
+   chat's fixed popups. */
+:root[data-wallpaper="on"] .map-pane::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  backdrop-filter: blur(var(--wp-blur-chrome));
+  -webkit-backdrop-filter: blur(var(--wp-blur-chrome));
+}
+
+/* The scrim is the one tint: the pane's own bar adds none. */
+/* The pane while it slides in: who is coming, left of the close button. */
+.map-pane__name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--font-size-sm);
+  color: var(--fg-primary);
+}
+
+:root[data-wallpaper="on"] .map-pane__fallback {
+  background: transparent;
+}
+
+/* "N need you" menu: the sidebar's popup menu, with a heading per place and its agents indented under it. */
+.map-need__head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.map-need__head > .menu-pop__item {
+  flex: 1;
+  min-width: 0;
+}
+.map-need__head > .pr-chip {
+  flex: none;
+  margin-right: var(--space-2);
+}
+.map-need__label {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-3);
+  color: var(--fg-muted);
+  font-size: var(--font-size-xs);
+}
+.map-need__agent {
+  padding-left: var(--space-4);
+}
+.map-need__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A fullscreen map pane lies over the column's reconnect notice: its chat or terminal says it itself. */
+#workspace-layout .main-stack .map-pane.pane-viewport-fullscreen .terminal-offline-layer {
+  display: flex;
+}

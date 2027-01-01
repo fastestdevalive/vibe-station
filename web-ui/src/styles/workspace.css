@@ -6808,6 +6808,89 @@ textarea.input {
   flex: 1;
 }
 
+.global-status-bar__view-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  padding: 1px;
+  border: var(--border-width) solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--bg-secondary);
+}
+
+.global-status-bar__view-btn {
+  position: relative;
+  border: none;
+  background: transparent;
+  color: var(--fg-muted);
+  font-size: var(--font-size-xs);
+  line-height: 1;
+  padding: 2px var(--space-2);
+  border-radius: calc(var(--radius-sm) - 1px);
+  cursor: pointer;
+}
+
+/* What can be pressed is as tall as the bar, and no taller: the last row of a terminal is right above it. */
+.global-status-bar__view-btn::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc((100% - var(--global-status-bar-h, 24px)) / 2);
+  height: calc(var(--global-status-bar-h, 24px) - var(--border-width));
+}
+
+/* A finger on the map gets 32px, reaching up over it. */
+@media (pointer: coarse) {
+  .app-shell:has([data-map]) .global-status-bar__view-btn::after {
+    height: 32px;
+  }
+
+  /* Above a phone's full-screen map pane (z 15), or that part of the buttons would be under it. */
+  .app-shell:has([data-map]) .global-status-bar:has(.global-status-bar__view-switch) {
+    z-index: 16;
+  }
+}
+
+/* A phone has no room for the switch and the limits in words: the limits go down to icon and bar, and the name of
+   the place keeps some of the bar. */
+@media (max-width: 768px) {
+  .global-status-bar:has(.global-status-bar__view-switch) .global-status-bar__crumb {
+    min-width: 72px;
+  }
+
+  .global-status-bar:has(.global-status-bar__view-switch) .limits-bar > .limit-chip :is(.limit-chip__cadence, .limit-chip__pct, .limit-chip__countdown) {
+    display: none;
+  }
+}
+
+.global-status-bar__view-btn:hover {
+  color: var(--fg-primary);
+}
+
+.global-status-bar__view-btn.is-active {
+  background: var(--bg-elevated);
+  color: var(--fg-primary);
+  font-weight: var(--font-weight-medium);
+}
+
+.main-stack {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+
+.main-stack__tabs {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
 /* The LSP row rendered inside the global bar keeps its own look but should
  * sit flush at the right edge of the bar (the bar already provides the
  * background/border/padding, so drop the LSP row's own border + padding). */

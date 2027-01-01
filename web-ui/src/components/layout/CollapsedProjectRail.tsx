@@ -17,6 +17,7 @@ import { SessionHarnessIcon } from "@/components/agent/SessionHarnessIcon";
 import { WorktreeIcon } from "@/components/shared/WorktreeIcon";
 import { pointRect } from "@/components/sidebar/context";
 import { openAppDialog } from "@/lib/appDialogs";
+import { frame, selectFromOutside } from "@/components/map/mapNavigation";
 import { openBaseInNewWindow, parseBasePath, pathForBase, pathToOpenBase } from "@/lib/baseRoutes";
 import { spaceAgentCount, spaceNeedsYou, spaceSessionIds } from "@/lib/spaceMembership";
 import { useServerStore } from "@/hooks/useServerStore";
@@ -111,9 +112,10 @@ export function CollapsedProjectRail({
   onSessionMenu,
   onWorktreeMenu,
 }: CollapsedProjectRailProps) {
-  const { pathname } = useLocation();
+  const { pathname, search } = useLocation();
+  const currentBase = parseBasePath(pathname, search);
   // A Vibe or space page belongs to no project: `activeProjectId` still holds the last one.
-  const placeKind = parseBasePath(pathname)?.kind;
+  const placeKind = currentBase?.kind;
   const offProject = placeKind === "vibe" || placeKind === "space" || pathname === "/vibes";
   const selectFromRow = (e: React.MouseEvent, p: Project, w: Worktree) => {
     if (isModified(e)) return;
@@ -242,7 +244,9 @@ export function CollapsedProjectRail({
               aria-label={`${vibe.name}, Vibe`}
               title={`${vibe.name} (Vibe)${needs ? " · needs you" : ""}`}
               onClick={(e) => {
-                if (!collapsed && !isModified(e)) onSelectVibe?.(vibe);
+                if (isModified(e)) return;
+                frame(currentBase, { kind: "vibe", id: vibe.id, dir: "" });
+                if (!collapsed) onSelectVibe?.(vibe);
               }}
             >
               <StatusBadge status={needs ? "waiting_for_human" : "none"} size={28} surface="rail">
@@ -265,7 +269,10 @@ export function CollapsedProjectRail({
                 if (modified) openBaseInNewWindow(ref);
                 else if (collapsed) toggleFlyout({ kind: "space", spaceId: space.id, rect: el.getBoundingClientRect() }, el);
                 else if (onSelectSpace) onSelectSpace(space);
-                else navigate(pathForBase(ref));
+                else {
+                  frame(currentBase, ref);
+                  navigate(pathForBase(ref));
+                }
               }}
               onMenu={onSpaceMenu}
             />
@@ -358,7 +365,10 @@ export function CollapsedProjectRail({
                     <Link
                       to={projectHref?.(openProject) ?? `/project/${openProject.id}`}
                       className="collapsed-rail__flyout-title"
-                      onClick={() => onSelectProject(openProject)}
+                      onClick={(e) => {
+                        if (!isModified(e)) frame(currentBase, { kind: "project", id: openProject.id, dir: "" });
+                        onSelectProject(openProject);
+                      }}
                     >
                       {openProject.name}
                     </Link>
@@ -383,6 +393,9 @@ export function CollapsedProjectRail({
                           active={pathname === `/project/${openProject.id}/${s.id}`}
                           status={sessionStatus(sessionStates[s.id] ?? s.state, s.pendingApprovals, s.stateReason)}
                           label={sessionLabel(s)}
+                          onClick={(e) => {
+                            if (!isModified(e)) selectFromOutside(s, currentBase);
+                          }}
                         />
                       ))}
                     </>
@@ -410,7 +423,13 @@ export function CollapsedProjectRail({
               {open.kind === "space" && openSpace ? (
                 <>
                   <div className="collapsed-rail__flyout-head">
-                    <Link to={pathForBase({ kind: "space", id: openSpace.id, dir: "" })} className="collapsed-rail__flyout-title">
+                    <Link
+                      to={pathForBase({ kind: "space", id: openSpace.id, dir: "" })}
+                      className="collapsed-rail__flyout-title"
+                      onClick={(e) => {
+                        if (!isModified(e)) frame(currentBase, { kind: "space", id: openSpace.id, dir: "" });
+                      }}
+                    >
                       {openSpace.name}
                     </Link>
                   </div>
@@ -425,6 +444,9 @@ export function CollapsedProjectRail({
                         active={false}
                         status={sessionStatus(sessionStates[id] ?? s.state, s.pendingApprovals, s.stateReason)}
                         label={sessionLabel(s)}
+                        onClick={(e) => {
+                          if (!isModified(e)) selectFromOutside(s, currentBase, { inSpace: openSpace.id });
+                        }}
                       />
                     );
                   })}
@@ -453,6 +475,9 @@ export function CollapsedProjectRail({
                           status={sessionStatus(sessionStates[s.id] ?? s.state, s.pendingApprovals, s.stateReason)}
                           label={sessionLabel(s)}
                           hint={s.projectId != null ? projectById[s.projectId]?.name : undefined}
+                          onClick={(e) => {
+                            if (!isModified(e)) selectFromOutside(s, currentBase);
+                          }}
                           onMenu={onSessionMenu ? (rect) => onSessionMenu(s, rect) : undefined}
                         />
                       );
@@ -632,6 +657,7 @@ function SessionRow({
   status,
   label,
   hint,
+  onClick,
   onMenu,
 }: {
   to: string;
@@ -640,11 +666,13 @@ function SessionRow({
   status: WorktreeRolledUpStatus;
   label: string;
   hint?: string;
+  onClick?: (e: React.MouseEvent) => void;
   onMenu?: (rect: DOMRect) => void;
 }) {
   // These rows are plain links, outside `focusAgent`.
-  const flash = (e: React.MouseEvent) => {
+  const click = (e: React.MouseEvent<HTMLAnchorElement>) => {
     if (!isModified(e)) requestPaneFlash(session.id);
+    onClick?.(e);
   };
   const content = (
     <>
@@ -694,7 +722,7 @@ function SessionRow({
           className="wt-row__stretch-link"
           aria-label={label}
           aria-current={active ? "page" : undefined}
-          onClick={flash}
+          onClick={click}
         />
         {content}
       </div>
@@ -706,7 +734,7 @@ function SessionRow({
       role="menuitem"
       className={`collapsed-rail__flyout-row${active ? " collapsed-rail__flyout-row--active" : ""}`}
       aria-current={active ? "page" : undefined}
-      onClick={flash}
+      onClick={click}
     >
       {content}
     </Link>

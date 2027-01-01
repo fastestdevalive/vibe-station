@@ -1,4 +1,5 @@
 import { Search } from "lucide-react";
+import { showSession } from "@/components/map/openFromMap";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { ApiInstance } from "@/api";
 import type { Attachment, FileScope, Session } from "@/api/types";
@@ -863,7 +864,7 @@ export function ChatPane({ api, session, visible, focusOnMount = true, crumb }: 
                   className="btn btn--subtle"
                   style={{ marginTop: "var(--space-2)", fontSize: "var(--font-size-xs)" }}
                   onClick={() => {
-                    useWorkspaceStore.getState().setActiveSession(predecessors[0]!.id);
+                    showSession(predecessors[0]!.id);
                   }}
                 >
                   View previous session
@@ -905,7 +906,7 @@ export function ChatPane({ api, session, visible, focusOnMount = true, crumb }: 
               scheduledTurnIds={meta?.scheduledTurnIds}
               onOpenPrevious={
                 predecessors.length > 0
-                  ? () => useWorkspaceStore.getState().setActiveSession(predecessors[0]!.id)
+                  ? () => showSession(predecessors[0]!.id)
                   : undefined
               }
               hitTurns={hitTurnSet}
@@ -998,7 +999,7 @@ export function ChatPane({ api, session, visible, focusOnMount = true, crumb }: 
               className="btn"
               onClick={() => {
                 const head = resolveSupersededChain(sessionId, serverSessions);
-                useWorkspaceStore.getState().setActiveSession(head);
+                showSession(head);
               }}
             >
               Back to the current session

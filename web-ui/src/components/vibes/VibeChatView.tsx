@@ -4,9 +4,11 @@ import type { ApiInstance } from "@/api";
 import type { Vibe } from "@/api/types";
 import { AgentPaneSlot } from "@/components/layout/AgentPaneSlot";
 import { useServerStore } from "@/hooks/useServerStore";
+import { baseKey } from "@/lib/baseLayout";
 import { pathForBase } from "@/lib/baseRoutes";
 import { cliDisplayName } from "@/lib/cliNames";
 import { resolveSupersededChain } from "@/lib/sessionVisibility";
+import { useMapViewStore } from "@/store/mapViewStore";
 import { VibeAvatar } from "./VibeAvatar";
 import { tildePath } from "./vibeModel";
 
@@ -14,6 +16,7 @@ import { tildePath } from "./vibeModel";
 export function VibeChatView({ api, vibe, sessionId }: { api: ApiInstance; vibe: Vibe; sessionId: string }) {
   const navigate = useNavigate();
   const sessions = useServerStore((s) => s.sessions);
+  const mapOpen = useMapViewStore((s) => s.viewByPlace[baseKey({ kind: "vibe", id: vibe.id, dir: "" })] === "map");
   const id = resolveSupersededChain(sessionId, sessions) ?? sessionId;
   const chat = sessions.find((s) => s.id === id && s.vibeId === vibe.id);
   const back = () => navigate(pathForBase({ kind: "vibe", id: vibe.id, dir: "" }));
@@ -36,6 +39,7 @@ export function VibeChatView({ api, vibe, sessionId }: { api: ApiInstance; vibe:
         api={api}
         sessionId={chat.id}
         session={chat}
+        obscured={mapOpen}
         crumb={
           <>
             <button

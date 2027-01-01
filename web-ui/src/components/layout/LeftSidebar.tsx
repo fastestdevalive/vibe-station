@@ -33,6 +33,7 @@ import { clampPopupPosition } from "@/lib/popupPosition";
 import { useSidebarRowLongPress } from "@/components/layout/useSidebarRowLongPress";
 import { buildWorktreeActivityMap } from "@/lib/sessionActivity";
 import { parseBasePath, pathForBase } from "@/lib/baseRoutes";
+import { frame, selectFromOutside } from "@/components/map/mapNavigation";
 import { liveSubagents } from "@/hooks/useAgentActions";
 import { folderListKey, useFoldersStore } from "@/store/foldersStore";
 import { useSpacesStore } from "@/store/spacesStore";
@@ -733,10 +734,16 @@ export function LeftSidebar({
   }
 
   function selectWorktree(projectId: string, w: Worktree) {
+    frame(parseBasePath(location.pathname, location.search), { kind: "worktree", id: w.id, dir: "" });
     const agent = isMobile
       ? undefined
       : openingAgentOf(sessionMap[w.id], useWorkspaceStore.getState().lastSessionByWorktree[w.id]);
-    if (agent) return openAgent(agent);
+    if (agent) {
+      closeDrawer();
+      focusAgent(agent);
+      navigate(sessionHref(agent), { replace: sessionHref(agent) === location.pathname + location.search });
+      return;
+    }
     if (!isWorktreeActive(w.id) || routeDir) {
       if (isWorktreeActive(w.id)) navigate(`/worktree/${w.id}`);
       setActiveWorktree(projectId, w.id, sessionMap[w.id]);
@@ -762,12 +769,14 @@ export function LeftSidebar({
   }
 
   function openAgent(s: Session) {
+    selectFromOutside(s, parseBasePath(location.pathname, location.search));
     closeDrawer();
     focusAgent(s);
     navigate(sessionHref(s), { replace: sessionHref(s) === location.pathname + location.search });
   }
 
   function selectFolder(f: FolderRecord) {
+    frame(parseBasePath(location.pathname, location.search), { kind: f.baseKind, id: f.baseId, dir: f.dir });
     const w = f.baseKind === "worktree" ? worktreeById.get(f.baseId) : undefined;
     if (w) setActiveWorktree(w.projectId, w.id, sessionMap[w.id]);
     closeDrawer();
@@ -775,6 +784,7 @@ export function LeftSidebar({
   }
 
   function selectProject(p: Project) {
+    frame(parseBasePath(location.pathname, location.search), { kind: "project", id: p.id, dir: "" });
     if (location.pathname === `/project/${p.id}` && !routeDir) {
       if (isMobile || !showDashboard({ kind: "project", id: p.id, dir: "" })) toggleProj(p.id);
       return;
@@ -1011,7 +1021,11 @@ export function LeftSidebar({
     parentOf,
     sessionHref,
     openAgent,
-    focusAgent,
+    focusAgent: (s) => {
+      selectFromOutside(s, parseBasePath(location.pathname, location.search));
+      focusAgent(s);
+    },
+    activateAgent: focusAgent,
     selectWorktree,
     isWorktreeActive,
     selectFolder,
@@ -1249,6 +1263,7 @@ export function LeftSidebar({
           onSelectProject={(p) => {
             setOpenProj((prev) => new Set(prev).add(p.id));
             if (!collapsed) {
+              frame(parseBasePath(location.pathname, location.search), { kind: "project", id: p.id, dir: "" });
               setFocusProjectId(p.id);
               setFocusMode(null);
               navigate(railPath(p));
@@ -1256,6 +1271,7 @@ export function LeftSidebar({
           }}
           onSelectWorktree={(p, w) => selectWorktree(p.id, w)}
           onSelectSpace={(s) => {
+            frame(parseBasePath(location.pathname, location.search), { kind: "space", id: s.id, dir: "" });
             setFocusProjectId(null);
             setFocusMode({ kind: "space", id: s.id });
             navigate(`/spaces/${s.id}`);

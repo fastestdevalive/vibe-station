@@ -1,6 +1,9 @@
 import { Folder as FolderIcon, History, MoreHorizontal } from "lucide-react";
 import { useRef, useState, type ReactNode } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
+import { frame } from "@/components/map/mapNavigation";
+import type { BaseRef } from "@/lib/baseLayout";
+import { parseBasePath } from "@/lib/baseRoutes";
 import { SessionHarnessIcon } from "@/components/agent/SessionHarnessIcon";
 import { RelativeTime } from "@/components/layout/RelativeTime";
 import { StatusBadge } from "@/components/layout/StatusBadge";
@@ -24,7 +27,17 @@ import { isOnPath } from "./useSidebarData";
 
 function RecentRow({ entry, focused }: { entry: RecentEntry; focused: boolean }) {
   const ui = useSidebar();
+  const location = useLocation();
+  const navigate = useNavigate();
   const { kind, lead, agents } = entry;
+  const dest: BaseRef | null =
+    kind === "worktree"
+      ? { kind: "worktree", id: entry.ref, dir: "" }
+      : kind === "folder" && entry.projectId
+        ? { kind: "project", id: entry.projectId, dir: entry.ref }
+        : kind === "vibe"
+          ? { kind: "vibe", id: entry.ref, dir: "" }
+          : null;
   const worktree = kind === "worktree" ? ui.worktreeById.get(entry.ref) : undefined;
   const folder =
     kind === "folder" ? ui.foldersByBase[folderListKey("project", entry.projectId ?? "")]?.find((f) => f.dir === entry.ref) : undefined;
@@ -92,7 +105,14 @@ function RecentRow({ entry, focused }: { entry: RecentEntry; focused: boolean })
         onKeyDown={(e) => {
           if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
             e.preventDefault();
-            ui.openAgent(namedAgent);
+            if (kind === "direct") {
+              ui.openAgent(namedAgent);
+            } else if (dest) {
+              frame(parseBasePath(location.pathname, location.search), dest);
+              ui.closeDrawer();
+              ui.activateAgent(namedAgent);
+              navigate(href, { replace: href === location.pathname + location.search });
+            }
           }
         }}
       >
@@ -105,7 +125,12 @@ function RecentRow({ entry, focused }: { entry: RecentEntry; focused: boolean })
           onClick={(e) => {
             if (isModifiedClick(e)) return;
             ui.closeDrawer();
-            ui.focusAgent(namedAgent);
+            if (kind === "direct") {
+              ui.focusAgent(namedAgent);
+            } else if (dest) {
+              frame(parseBasePath(location.pathname, location.search), dest);
+              ui.activateAgent(namedAgent);
+            }
           }}
         />
         <span className="wt-leading-slot pinned-row__leading">

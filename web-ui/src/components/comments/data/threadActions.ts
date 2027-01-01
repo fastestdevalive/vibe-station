@@ -1,8 +1,8 @@
 import type { ApiInstance } from "@/api";
 import { ReviewApiError } from "@/api/errors";
 import type { ArtifactScopeKind, CommentTarget, CommentThread, TerminalDelivery } from "@/api/types";
+import { showSession } from "@/components/map/openFromMap";
 import { useServerStore } from "@/hooks/useServerStore";
-import { useWorkspaceStore } from "@/hooks/useStore";
 import { apiErrorText } from "@/lib/apiErrorText";
 import { copyText } from "@/lib/copyText";
 import { createProjectDirectDraft } from "@/lib/projectDraft";
@@ -188,5 +188,5 @@ export async function newAgentWithComments(api: ApiInstance, scope: CommentScope
         });
   if (scope.scopeKind !== "project") useServerStore.getState().applySessionCreated(draft);
   await attachComments(api, scope, draft.id, ids);
-  useWorkspaceStore.getState().setActiveSession(draft.id);
+  showSession(draft.id);
 }

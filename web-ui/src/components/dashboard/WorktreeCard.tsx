@@ -104,18 +104,19 @@ export function AgentRow({
       <button
         type="button"
         className="wcard__row"
+        data-agent-row={session.id}
         data-state={liveState}
         data-needs-approval={needsApproval || undefined}
         title={`${label} · ${word}`}
         onClick={onClick}
       >
         {/* Lifecycle only: the card's PR rides on the chip. */}
-        <span className="wcard__agent">
+        <span className="wcard__agent" data-agent-icon>
           <StatusBadge status={status} size={14} surface="card">
             <SessionHarnessIcon session={session} />
           </StatusBadge>
         </span>
-        <span className="wcard__label">{label}</span>
+        <span className="wcard__label" data-agent-name>{label}</span>
         {where ? <span className="wcard__where">{where}</span> : null}
         {status === "done" ? <DoneTag /> : null}
         <AccountBadge session={session} api={api} />

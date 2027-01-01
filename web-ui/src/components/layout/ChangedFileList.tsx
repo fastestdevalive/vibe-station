@@ -1,4 +1,5 @@
 import { File, FileText, MessageSquare } from "lucide-react";
+import { openFileFromMap } from "@/components/map/openFromMap";
 import { useCallback, useMemo, useState } from "react";
 import type { ApiInstance } from "@/api";
 import type { ChangedPathEntry, FileScope, GitStatusChar } from "@/api/types";
@@ -132,6 +133,10 @@ export function ChangedFileList({ scopeId, entries, loading, error, controlled, 
       return;
     }
     setActiveFile(path);
+    // `setActiveFile` acts on the current context, so that is whose file this is.
+    const { activeWorktreeId, activeDirectContextId } = useWorkspaceStore.getState();
+    const contextId = activeWorktreeId ?? activeDirectContextId;
+    if (contextId) openFileFromMap(contextId, path, false);
     showFilesTool();
   }
 

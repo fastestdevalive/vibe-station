@@ -298,7 +298,7 @@
 
 /* A narrow split's bar: only the subagent count, and "New subagent" stays in its list. */
 @container agent-bar (max-width: 360px) {
-  .agent-bar[data-pane-bar] > * {
+  .agent-bar[data-pane-bar]:not([data-map-bar]) > * {
     margin-inline: -2px;
   }
   .agent-bar[data-pane-bar] .agent-bar__kids {
@@ -307,6 +307,16 @@
   .agent-bar[data-pane-bar] :is(.agent-bar__word, .agent-bar__new) {
     display: none;
   }
+}
+
+/* Map pane bar, any collapse step: icons and counts only, in the parent link too. */
+.agent-bar[data-map-bar][data-map-collapse] :is(.agent-bar__word, .agent-bar__new, .chat-subagent-row__where, .chat-subagent-row__label),
+.agent-bar[data-map-bar][data-map-collapse] .agent-bar__crumb :is(.place__text, .place__slash),
+.agent-bar[data-map-bar][data-map-collapse] .agent-bar__kids :is(.place, .place__slash) {
+  display: none;
+}
+.agent-bar[data-map-bar][data-map-collapse] .chat-subagent-row__item {
+  padding: 0 4px;
 }
 
 /* The overflow list. */

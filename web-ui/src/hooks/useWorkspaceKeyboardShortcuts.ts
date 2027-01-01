@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { exitMapInPlace } from "@/components/map/openFromMap";
 import { useEventTargets } from "@/context/DemoEnv";
 import { useWorkspaceStore, contextKey } from "@/hooks/useStore";
 import { isSplitContent, showFilesTool } from "@/lib/toolsPaneView";
@@ -32,11 +33,11 @@ export function useWorkspaceKeyboardShortcuts(
     const offs = [
       registerFallbackCommand("quickOpen", { run: () => setQuickOpen((open) => !open) }),
       registerFallbackCommand("searchInFiles", { run: openSearch }),
-      registerFallbackCommand("toggleTerminal", { run: () => store().toggleTerminalDock(), enabled: !canvasMode }),
+      registerFallbackCommand("toggleTerminal", { run: () => store().toggleTerminalDock(), enabled: !canvasMode, leavesMap: true }),
       registerFallbackCommand("hidePanel", { run: () => store().toggleLeftSidebarCollapsed() }),
       registerFallbackCommand("toggleTools", { run: () => store().toggleToolPanel() }),
-      registerFallbackCommand("toggleFileTree", { run: toggleFiles }),
-      registerFallbackCommand("toggleToolSplit", { run: () => store().toggleToolSplitOrientation() }),
+      registerFallbackCommand("toggleFileTree", { run: toggleFiles, leavesMap: true }),
+      registerFallbackCommand("toggleToolSplit", { run: () => store().toggleToolSplitOrientation(), leavesMap: true }),
       ...(onNewAgent
         ? [registerFallbackCommand("newAgent", { run: onNewAgent, enabled: !canvasMode })]
         : []),
@@ -63,6 +64,8 @@ export function useWorkspaceKeyboardShortcuts(
       if (e.altKey && !e.metaKey && !e.ctrlKey && (e.code === "KeyD" || e.code === "KeyH")) {
         if (inEditable) return;
         e.preventDefault();
+        // A Vibe's folder has no diff: nothing to leave its map for.
+        if (!store().activeVibeContextId) exitMapInPlace();
         if (e.code === "KeyH") getActiveDiffView()?.toggleHunkAtFocus();
         else if (e.shiftKey) getActiveDiffView()?.toggleLayout();
         else jumpToDiff();
@@ -98,6 +101,7 @@ const LAYOUT_COMMANDS = new Set<CommandId>([
   "toggleTerminal",
   "toggleTools",
   "searchInFiles",
+  "toggleMapView",
 ]);
 const FROM_EDITABLE = new Set<CommandId>(["quickOpen", "commandPalette", "saveSpace", "addToSpace", ...LAYOUT_COMMANDS]);
 const SPACE_COMMANDS = new Set<CommandId>(["saveSpace", "addToSpace"]);
@@ -113,6 +117,7 @@ function openSearch(): void {
   const key = toolContext();
   // A Vibe's folder has no text search.
   if (!key || key === state.activeVibeContextId) return;
+  exitMapInPlace();
   state.setToolPanelTab("files");
   // The search body lives in the tree pane, which is unmounted while collapsed.
   if (!state.fileTreeVisible) state.toggleFileTree();

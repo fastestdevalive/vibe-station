@@ -1,7 +1,7 @@
 /** The ⋮ rows of an agent whose bar stands in for its split's tab strip: arranging the split. */
 import type { MouseEvent } from "react";
 import { ChevronRight } from "lucide-react";
-import { useAgentPanes, type AddSide, type AgentPane } from "@/components/layout/agentPanes";
+import { useAgentPaneActions, type AddSide, type AgentPane } from "@/components/layout/agentPanes";
 
 export type PaneMenuView = "add-tab" | "add-right" | "add-below";
 
@@ -23,13 +23,15 @@ interface PaneMenuItemsProps {
 }
 
 export function PaneMenuItems({ pane, onView, subRow, onDone }: PaneMenuItemsProps) {
-  const actions = useAgentPanes((s) => s.actions);
+  const actions = useAgentPaneActions(pane.tab.sessionId);
   if (!actions) return null;
   const views = actions.addable(pane).length > 0 ? (Object.keys(ADD_AGENT) as PaneMenuView[]) : [];
+  const items = actions.paneItems(pane);
+  if (views.length === 0 && items.length === 0) return null;
   return (
     <>
       <hr className="chat-options__sep" />
-      <div className="chat-options__caption">Split</div>
+      {!pane.inMap ? <div className="chat-options__caption">Split</div> : null}
       {views.map((view) => (
         <button
           key={view}
@@ -46,7 +48,7 @@ export function PaneMenuItems({ pane, onView, subRow, onDone }: PaneMenuItemsPro
           </span>
         </button>
       ))}
-      {actions.paneItems(pane).map((item) => (
+      {items.map((item) => (
         <button
           key={item.label}
           type="button"
@@ -67,7 +69,7 @@ export function PaneMenuItems({ pane, onView, subRow, onDone }: PaneMenuItemsPro
 
 /** The place's other agents, to bring one into this view. */
 export function PaneAgentList({ pane, side, onDone }: { pane: AgentPane; side: AddSide; onDone: () => void }) {
-  const actions = useAgentPanes((s) => s.actions);
+  const actions = useAgentPaneActions(pane.tab.sessionId);
   if (!actions) return null;
   return (
     <div className="chat-options__list">

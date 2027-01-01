@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode, useRef } from "react";
 import { Folder, GitBranch } from "lucide-react";
 import type { ApiInstance } from "@/api";
 import type { Project, Session, Worktree } from "@/api/types";
@@ -10,8 +10,13 @@ import { LspStatusRow } from "@/components/layout/LspStatusRow";
 import { LimitsBar } from "@/components/limits/LimitsBar";
 import { SpaceIcon } from "@/components/spaces/SpaceIcon";
 import type { BaseRef } from "@/lib/baseLayout";
+import { baseKey } from "@/lib/baseLayout";
 import { worktreeLabel } from "@/lib/sessionLabel";
 import { useToolsBaseStore } from "@/lib/toolsPaneView";
+import { registerCommand } from "@/lib/commands";
+import { useMapViewStore } from "@/store/mapViewStore";
+import { preloadMap } from "@/components/map/loadMapLayer";
+import { enterMapForPlace, leaveMapForAgent } from "@/components/map/openFromMap";
 import { useSpacesStore } from "@/store/spacesStore";
 import { useVibesStore } from "@/store/vibesStore";
 import { McpChip } from "@/components/mcp/McpChip";
@@ -114,6 +119,8 @@ export function GlobalStatusBar({ api, projects, worktrees, base, focused, vibeL
   // Also a Vibe's tab in a space: its folder has no language server.
   const inVibe = useWorkspaceStore((s) => s.activeVibeContextId != null);
   const vibe = useVibesStore((s) => (base?.kind === "vibe" ? s.vibes.find((x) => x.id === base.id) : undefined));
+  const placeKey = base ? baseKey(base) : null;
+  const placeView = useMapViewStore((s) => (placeKey ? (s.viewByPlace[placeKey] ?? "tabs") : "tabs"));
 
   // The real place to name: the base's, a space's focused session's, else the active one.
   let worktreeId: string | null = null;
@@ -136,6 +143,20 @@ export function GlobalStatusBar({ api, projects, worktrees, base, focused, vibeL
   const wt = worktrees.find((w) => w.id === worktreeId);
   const project = projects.find((p) => p.id === (wt?.projectId ?? projectId));
   const rootBranch = useRootBranch(api, project, !wt && (base?.kind !== "space" || !!focused));
+
+  // The keyboard's Tabs/Map switch, there while the buttons are (also with the bar hidden on a phone).
+  const baseRef = useRef(base);
+  baseRef.current = base;
+  useEffect(() => {
+    if (!placeKey) return undefined;
+    return registerCommand("toggleMapView", {
+      run: () => {
+        const at = baseRef.current!;
+        if (useMapViewStore.getState().viewByPlace[placeKey] === "map") void leaveMapForAgent(at);
+        else enterMapForPlace(at);
+      },
+    });
+  }, [placeKey]);
 
   if (isMobile && keyboardVisible) return null;
 
@@ -236,6 +257,33 @@ export function GlobalStatusBar({ api, projects, worktrees, base, focused, vibeL
         </span>
       )}
       <div className="global-status-bar__spacer" />
+      {base ? (
+        <div
+          className="global-status-bar__view-switch"
+          role="group"
+          aria-label="View mode"
+          data-testid="view-switch"
+          onPointerEnter={() => void preloadMap()}
+          onFocus={() => void preloadMap()}
+        >
+          <button
+            type="button"
+            className={`global-status-bar__view-btn${placeView === "tabs" ? " is-active" : ""}`}
+            aria-pressed={placeView === "tabs"}
+            onClick={() => void leaveMapForAgent(base)}
+          >
+            Tabs
+          </button>
+          <button
+            type="button"
+            className={`global-status-bar__view-btn${placeView === "map" ? " is-active" : ""}`}
+            aria-pressed={placeView === "map"}
+            onClick={() => enterMapForPlace(base)}
+          >
+            Map
+          </button>
+        </div>
+      ) : null}
       <LimitsBar />
       <McpChip />
       {base?.kind !== "vibe" && !inVibe && (activeWorktreeId != null || activeProjectId != null) ? (

@@ -43,9 +43,9 @@ function Bar({ children, ...props }: HTMLAttributes<HTMLDivElement>) {
 
 function Me({ icon, name, ...props }: HTMLAttributes<HTMLSpanElement> & { icon: Session; name: string }) {
   return (
-    <span className="agent-bar__me" title={name} {...props}>
+    <span className="agent-bar__me" data-agent-icon-first title={name} {...props}>
       <SessionHarnessIcon session={icon} size={14} />
-      <span className="agent-bar__name">{name}</span>
+      <span className="agent-bar__name" data-agent-name>{name}</span>
     </span>
   );
 }

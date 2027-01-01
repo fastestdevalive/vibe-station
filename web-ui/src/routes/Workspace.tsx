@@ -43,7 +43,7 @@ import { useProjectWorkspaceUrlSync } from "@/hooks/useProjectWorkspaceUrlSync";
 import { useWorkspaceKeyboardShortcuts } from "@/hooks/useWorkspaceKeyboardShortcuts";
 import { worktreePrStatus } from "@/lib/statusColor";
 import { sessionLabel } from "@/lib/sessionLabel";
-import { projectTabIds } from "@/lib/sessionVisibility";
+import { projectTabIds, resolveSupersededChain } from "@/lib/sessionVisibility";
 import { QuickOpen } from "@/components/dialogs/QuickOpen";
 import { AppDndProvider } from "@/components/dnd/AppDndProvider";
 import { DraftComposer } from "@/components/draft/DraftComposer";
@@ -62,9 +62,15 @@ import { showToast } from "@/lib/toast";
 import { baseKey, isSessionTab } from "@/lib/baseLayout";
 import { toolsContextFor } from "@/lib/toolsContext";
 import { useSpaceContext } from "@/components/layout/useSpaceContext";
-import { baseOfSession, openSession, parseBasePath, pathForBase } from "@/lib/baseRoutes";
+import { baseOfSession, parseBasePath, pathForBase } from "@/lib/baseRoutes";
 import { setToolsBase } from "@/lib/toolsPaneView";
 import { activeTabOf, focusedGroupId, useBaseView, useBaseWindow } from "@/store/baseLayoutStore";
+import { mapKeyForBase, useMapViewStore, type MapReturnTo } from "@/store/mapViewStore";
+import { LazyMapLayer } from "@/components/map/loadMapLayer";
+import { openAgent, selectAgentInAddress, selectFromOutside } from "@/components/map/mapNavigation";
+import "@/styles/map.css";
+import { useMapFlight } from "@/components/map/motion/FlyLayer";
+import { mergeMapPaneKeys } from "@/components/map/mapPaneKeys";
 import { useSpacesStore } from "@/store/spacesStore";
 import { useVibesStore } from "@/store/vibesStore";
 import { settingsSectionLabelFor } from "@/components/settings/settingsSections";
@@ -275,6 +281,8 @@ export function Workspace() {
       // promotion transition): replace instead of pushing a duplicate history entry. Read at call time, not from a
       // render-time `location`, since this can run queued behind that redirect.
       const go = (path: string) => navigate(path, window.location.pathname === path ? { replace: true } : undefined);
+      const made = useServerStore.getState().sessions.find((s) => s.id === result.sessionId);
+      if (made) selectFromOutside(made, null, result.spaceId ? { inSpace: result.spaceId } : undefined);
       if (result.spaceId && result.sessionId && useServerStore.getState().sessions.some((s) => s.id === result.sessionId)) {
         go(pathForBase({ kind: "space", id: result.spaceId, dir: "" }, result.sessionId));
         return;
@@ -344,6 +352,75 @@ export function Workspace() {
   const focusedPaneKey = isSessionTab(focusedTab) ? focusedTab.id : null;
   const spaceContext = useSpaceContext(desktopBase, sessions);
   const toolsCtx = desktopBase ? (toolsContextFor(desktopBase, focusedTab, sessions, spaceContext)?.id ?? null) : null;
+
+  const placeKey = base ? baseKey(base) : null;
+  const mapOpen = useMapViewStore((s) => (placeKey ? s.viewByPlace[placeKey] === "map" : false));
+  const mapKey = base ? mapKeyForBase(base, worktrees) : null;
+  const selectedMapAgentId = useMapViewStore((s) => (mapKey ? (s.selectedByMap[mapKey] ?? null) : null));
+  const resolvedMapAgentId = selectedMapAgentId ? resolveSupersededChain(selectedMapAgentId, sessions) : null;
+  const heldPanes = useMapViewStore((s) => s.heldPanes);
+  const returnTo = useMapViewStore((s) => s.returnTo);
+  const mapSelectedKey: PaneKey | null = mapOpen && resolvedMapAgentId ? `agent:${resolvedMapAgentId}` : null;
+  const { mapBase, leaving: mapLeaving, flyLayer } = useMapFlight(base, mapOpen);
+
+  // Once, when a link is opened: its address may name the agent to show beside the map. Not on a reload, because
+  // picking agents on the map leaves the address alone, so it can name another one than was on screen.
+  const addressReadRef = useRef(false);
+  useEffect(() => {
+    // `/session/:id` is sent on to its project's address first.
+    if (!bundleLoaded || addressReadRef.current || isDirectSession) return;
+    addressReadRef.current = true;
+    const nav = performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined;
+    if (params.sessionId && nav?.type !== "reload") selectAgentInAddress(location.pathname, location.search, params.sessionId);
+  }, [bundleLoaded, isDirectSession, params.sessionId, location.pathname, location.search]);
+
+  useEffect(() => {
+    useMapViewStore.getState().pruneHeldPanes(sessions);
+  }, [sessions]);
+
+  const spaceList = useSpacesStore((s) => (s.loaded ? s.spaces : null));
+  const vibeList = useVibesStore((s) => (s.loaded ? s.vibes : null));
+  useEffect(() => {
+    if (!bundleLoaded) return;
+    const ids = (list: { id: string }[]) => new Set(list.map((x) => x.id));
+    useMapViewStore.getState().pruneViews({
+      project: ids(projects),
+      worktree: ids(worktrees),
+      ...(spaceList ? { space: ids(spaceList) } : {}),
+      ...(vibeList ? { vibe: ids(vibeList) } : {}),
+    });
+  }, [bundleLoaded, projects, worktrees, spaceList, vibeList]);
+
+  useEffect(() => {
+    if (!mapOpen || !resolvedMapAgentId) return;
+    const s = sessions.find((x) => x.id === resolvedMapAgentId);
+    if (s && s.state !== "drafting") {
+      useMapViewStore.getState().holdPane(resolvedMapAgentId);
+    }
+  }, [mapOpen, resolvedMapAgentId, sessions]);
+
+  const openAgentId = desktopBase
+    ? (focusedTab?.kind === "agent" ? focusedTab.sessionId : null)
+    : activeSessionId;
+  const sawReturnAgentRef = useRef<MapReturnTo | null>(null);
+  useEffect(() => {
+    if (!returnTo) {
+      sawReturnAgentRef.current = null;
+      return;
+    }
+    // Home and Settings are no place: going there ends the way back.
+    if (!placeKey) {
+      useMapViewStore.getState().setReturnTo(null);
+      return;
+    }
+    if (!mapOpen && placeKey === returnTo.leftAt) {
+      if (openAgentId === returnTo.agentId) {
+        sawReturnAgentRef.current = returnTo;
+      } else if (sawReturnAgentRef.current === returnTo && openAgentId !== null) {
+        useMapViewStore.getState().setReturnTo(null);
+      }
+    }
+  }, [returnTo, mapOpen, placeKey, openAgentId]);
   // Quick Open + pane shortcuts work in both worktree and direct-session modes
   // (direct sessions browse the project base dir); only full-width panes (and
   // the detached workspace view, which has no single owning worktree/project
@@ -707,7 +784,8 @@ export function Workspace() {
             session={paneSession}
             branch={paneBranch}
             pr={panePr}
-            canvasMode={inWorkspaceCanvas || (!!desktopBase && key !== focusedPaneKey)}
+            canvasMode={inWorkspaceCanvas || (mapOpen ? key !== mapSelectedKey : !!desktopBase && key !== focusedPaneKey)}
+            obscured={mapOpen && key !== mapSelectedKey}
           />
         );
       }
@@ -723,7 +801,7 @@ export function Workspace() {
             api={api}
             sessionId={id}
             session={sessions.find((s) => s.id === id)}
-            focusOnMount={!inWorkspaceCanvas && (!desktopBase || key === focusedPaneKey)}
+            focusOnMount={!inWorkspaceCanvas && (mapOpen ? false : !desktopBase || key === focusedPaneKey)}
             themed={false}
           />
         );
@@ -770,7 +848,7 @@ export function Workspace() {
         />
       );
     },
-    [sessions, worktrees, projects, projectId, inWorkspaceCanvas, isWorkspaceView, viewedWorkspace, desktopBase, focusedPaneKey],
+    [sessions, worktrees, projects, projectId, inWorkspaceCanvas, isWorkspaceView, viewedWorkspace, desktopBase, focusedPaneKey, mapOpen, mapSelectedKey],
   );
 
   // Detached workspace view (Phase 3c): the viewed doc's own pane set, derived
@@ -914,21 +992,51 @@ export function Workspace() {
     return keys;
   }, [isProjectView, projectId, sessions]);
 
+  const isPhoneSpace = !!spaceId && isMobile;
+  const rawPaneKeys = useMemo<PaneKey[]>(() => {
+    if (isWorkspaceView) return detachedWorkspacePaneKeys;
+    if (desktopBase && baseView) return basePaneKeys(baseView, sessions, toolsCtx, peek);
+    if (isPhoneSpace) return [];
+    if (isProjectView) return projectPaneKeys;
+    return worktreePaneKeys;
+  }, [
+    isWorkspaceView,
+    detachedWorkspacePaneKeys,
+    desktopBase,
+    baseView,
+    sessions,
+    toolsCtx,
+    peek,
+    isPhoneSpace,
+    isProjectView,
+    projectPaneKeys,
+    worktreePaneKeys,
+  ]);
+
+  const paneKeys = useMemo(
+    () =>
+      mergeMapPaneKeys(rawPaneKeys, {
+        mapOpen,
+        selectedAgentId: resolvedMapAgentId,
+        heldPanes,
+        sessions,
+      }),
+    [rawPaneKeys, mapOpen, resolvedMapAgentId, heldPanes, sessions],
+  );
+
   // The ONE host layer, for every page kind. Both `Layout` returns keep it at the same child index.
   const paneHostLayer = (
     <PaneHostLayer
-      paneKeys={
-        isWorkspaceView
-          ? detachedWorkspacePaneKeys
-          : desktopBase && baseView
-            ? basePaneKeys(baseView, sessions, toolsCtx, peek)
-            : isProjectView
-              ? projectPaneKeys
-              : worktreePaneKeys
-      }
+      paneKeys={paneKeys}
       renderPane={renderPane}
       // Panes no longer remount on a tab switch, so their focus-on-mount has to be asked for. Canvas tiles never take it.
-      refocusOnShow={desktopBase ? (key) => key === focusedPaneKey : !inWorkspaceCanvas}
+      refocusOnShow={
+        mapOpen
+          ? (key) => key === mapSelectedKey
+          : desktopBase
+            ? (key) => key === focusedPaneKey
+            : !inWorkspaceCanvas
+      }
     />
   );
 
@@ -1204,14 +1312,14 @@ export function Workspace() {
                   if (created && parent) {
                     showToast(`Started ${sessionLabel(created)} under ${sessionLabel(parent)}.`);
                   }
-                  openSession(result.sessionId);
+                  openAgent(result.sessionId);
                   return;
                 }
                 handleAgentCreated(result);
               }}
               onDiscard={async () => {
                 if (subagentParentId) {
-                  openSession(subagentParentId);
+                  openAgent(subagentParentId);
                   return;
                 }
                 // Read before terminating: the record is what says where it came from.
@@ -1246,6 +1354,14 @@ export function Workspace() {
         isMobile={isMobile}
         mobileSidebarOpen={mobileSidebarOpen}
         onMobileSidebarClose={() => setMobileSidebarOpen(false)}
+        mapOpen={mapOpen}
+        mapShown={!!mapBase}
+        mapLayer={
+          <>
+            {mapBase ? <LazyMapLayer api={api} base={mapBase} isMobile={isMobile} leaving={mapLeaving} /> : null}
+            {flyLayer}
+          </>
+        }
         {...(isWorkspaceView
           ? // Detached workspace view: rendered via `dashboardPane` above, which
             // doesn't read agentPane/toolPanel/terminalDock/workspaceCanvas at
@@ -1255,7 +1371,9 @@ export function Workspace() {
             // panes into.
             { paneHostLayer }
           : isFullWidthPane
-            ? {}
+            ? isPhoneSpace
+              ? { paneHostLayer }
+              : {}
             : desktopBase
               ? {
                   agentPane: (

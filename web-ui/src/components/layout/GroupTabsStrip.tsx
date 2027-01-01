@@ -296,6 +296,7 @@ function Tab({ base, baseId, entry, session, label, lives, active, dismiss, rena
       data-draft={draft ? "true" : undefined}
       data-preview={"preview" in tab && tab.preview ? "true" : undefined}
       data-archived={session?.archivedAt ? "true" : undefined}
+      data-agent-tab={tab.kind === "agent" ? tab.sessionId : undefined}
       data-insert={stays ? undefined : zone === String(index) ? "before" : zone === String(index + 1) ? "after" : undefined}
       className={`tab base-tab${drag.isDragging ? " base-tab--dragging" : ""}`}
       title={label}
@@ -321,10 +322,10 @@ function Tab({ base, baseId, entry, session, label, lives, active, dismiss, rena
         }
       }}
     >
-      <span className="tab__content">
+      <span className="tab__content" data-agent-icon-first>
         <TabIcon tab={tab} session={session} active={active} />
         {renaming ?? (
-          <span className="tab__label">
+          <span className="tab__label" data-agent-name>
             {lives && session ? <PlacedName place={lives}>{sessionLabel(session)}</PlacedName> : label}
           </span>
         )}

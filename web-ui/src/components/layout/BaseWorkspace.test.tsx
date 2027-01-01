@@ -13,6 +13,10 @@ import { addTab, fileTab, type BaseRef } from "@/lib/baseLayout";
 import { registerCommand, runCommand } from "@/lib/commands";
 import { openBrowserInSplits } from "@/lib/openBrowser";
 import { openContent } from "@/lib/openContent";
+import { openFileFromMap } from "@/components/map/openFromMap";
+import { baseKey } from "@/lib/baseLayout";
+import { requestPaneFlash } from "@/lib/paneFlash";
+import { useMapViewStore } from "@/store/mapViewStore";
 import { getToast } from "@/lib/toast";
 import { _resetBaseLayouts, getBaseView, useBaseLayoutStore, revealTerminal } from "@/store/baseLayoutStore";
 import { useSpacesStore } from "@/store/spacesStore";
@@ -144,6 +148,59 @@ describe("BaseWorkspace", () => {
     await waitFor(() => expect(path).toBe("/worktree/wt-1/sess-agent2"));
     pickAgent("sess-main");
     await waitFor(() => expect(shownAgents()).toEqual(["main"]));
+  });
+
+  it("flashes the picked agent's split, and nothing while the map covers the splits", async () => {
+    const user = await open("/worktree/wt-1/sess-agent2", "agent-2");
+    await user.click(barOf("agent-2").getByRole("button", { name: "Chat options" }));
+    await user.click(screen.getByRole("menuitem", { name: "Add agent on the right" }));
+    await user.click(screen.getByRole("menuitem", { name: "main" }));
+    await waitFor(() => expect(shownAgents()).toEqual(["agent-2", "main"]));
+    const ring = () => document.querySelector(".base-group__flash");
+
+    act(() => useMapViewStore.getState().setView(baseKey(WT), "map"));
+    act(() => requestPaneFlash("sess-main"));
+    expect(ring()).toBeNull();
+    // Nor later, on the way back to Tabs.
+    act(() => useMapViewStore.getState().setView(baseKey(WT), "tabs"));
+    expect(ring()).toBeNull();
+
+    act(() => requestPaneFlash("sess-main"));
+    await waitFor(() => expect(ring()).not.toBeNull());
+  });
+
+  it("a Vibe's map keeps its tools pane usable, and searching or diffing from there stays on it", async () => {
+    const vibe = await api.createVibe({ name: "Research", defaultCli: "claude" });
+    const chat = await api.createVibeChat({ vibeId: vibe.id, prompt: "hello" });
+    const place = baseKey({ kind: "vibe", id: vibe.id, dir: "" });
+    useMapViewStore.setState({ viewByPlace: { [place]: "map" } });
+    render(
+      <MemoryRouter initialEntries={[`/vibes/${vibe.id}/${chat.id}`]}>
+        <Routes>
+          <Route path="/vibes/:id" element={<Workspace />} />
+          <Route path="/vibes/:id/:sessionId" element={<Workspace />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(useWorkspaceStore.getState().activeVibeContextId).toBe(vibe.id));
+    if (!document.querySelector(".tool-panel")) act(() => void runCommand("toggleTools"));
+    const tools = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>("[data-live-tools] .tool-panel");
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    expect(tools.closest("[inert]")).toBeNull();
+
+    act(() => void runCommand("searchInFiles"));
+    fireEvent.keyDown(window, { code: "KeyD", altKey: true });
+    expect(useMapViewStore.getState().viewByPlace[place]).toBe("map");
+
+    // A file picked in that pane leaves for Tabs, as a tab of the Vibe's folder.
+    const open = vi.spyOn(await import("@/lib/openContent"), "openContent");
+    act(() => openFileFromMap(vibe.id, "notes.md", false));
+    expect(useMapViewStore.getState().viewByPlace[place]).toBe("tabs");
+    expect(open).toHaveBeenCalledWith(expect.objectContaining({ checkout: { kind: "vibe", id: vibe.id } }), { pin: false });
+    open.mockRestore();
   });
 
   it("drops a sidebar agent beside the shown one, and refuses it on a shared split", async () => {

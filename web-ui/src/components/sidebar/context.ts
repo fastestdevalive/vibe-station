@@ -64,6 +64,8 @@ export interface SidebarUi {
   openAgent: (s: Session) => void;
   /** The store half of `openAgent`, for a row whose link already navigates. */
   focusAgent: (s: Session) => void;
+  /** Flash an agent and make it the active one, without picking it on a map: for a row that opens its place. */
+  activateAgent: (s: Session) => void;
   selectWorktree: (projectId: string, w: Worktree) => void;
   isWorktreeActive: (id: string) => boolean;
   selectFolder: (f: Folder) => void;

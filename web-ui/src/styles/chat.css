@@ -113,6 +113,37 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.agent-bar[data-map-bar] {
+  overflow: hidden;
+}
+.agent-bar[data-map-bar] .agent-bar__me {
+  flex: 1 1 64px;
+  min-width: 64px;
+}
+/* Everything keeps its size except this agent's name and where it lives, which give way first. */
+.agent-bar[data-map-bar] > :not(.agent-bar__me):not(.agent-bar__grow):not(.agent-bar__place):not(.agent-bar__vibe) {
+  flex: none;
+}
+/* At full width a long place name truncates rather than push the buttons out. */
+.agent-bar[data-map-bar]:not([data-map-collapse]) :is(.agent-bar__crumb, .agent-bar__kids) {
+  flex: 0 1 auto;
+  min-width: 64px;
+  overflow: hidden;
+}
+/* `data-map-collapse`: widths in `mapBarCollapse` (useAgentPaneBar.tsx). */
+.agent-bar[data-map-bar]:is([data-map-collapse="overflow"], [data-map-collapse="min"]) {
+  gap: 4px;
+  padding-left: 8px;
+}
+.agent-bar[data-map-bar]:is([data-map-collapse="overflow"], [data-map-collapse="min"]) :is([data-testid="map-open-in-tabs"], .chat-find-trigger) {
+  display: none;
+}
+.agent-bar[data-map-bar][data-map-collapse="min"] {
+  gap: 2px;
+}
+.agent-bar[data-map-bar][data-map-collapse="min"] :is(.agent-bar__crumb, .agent-bar__sub, .agent-bar__place, .agent-bar__slash) {
+  display: none;
+}
 .agent-bar__grow {
   flex: 1;
 }

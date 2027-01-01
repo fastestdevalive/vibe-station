@@ -1,3 +1,4 @@
+import { leavingMap, openPlaceFromMap, openSessionFromMap } from "../../components/map/openFromMap";
 import { useServerStore } from "../../hooks/useServerStore";
 import { useWorkspaceStore, type TileSpec } from "../../hooks/useStore";
 import { commitTab } from "../baseLayout";
@@ -40,35 +41,44 @@ function focusTileInCurrentDoc(match: (t: TileSpec, contextKey: string) => boole
 }
 
 /** A confirmed commit: show its diff in the VCS tab of the link's context. */
-function openCommit(sha: string, ctx: LinkContext): void {
+function openCommit(sha: string, ctx: LinkContext): void | Promise<void> {
   if (!ctx.contextId) {
     emitLinkNotice("Can't open commits here");
     return;
   }
   const id = ctx.contextId;
-  const full = confirmedCommit(ctx.scope, id, sha) ?? sha;
-  const currentBase = useToolsBaseStore.getState().base;
-  const canOpenSplit =
-    isSplitContent() &&
-    (!currentBase ||
-      currentBase.kind === "space" ||
-      currentBase.kind === "vibe" ||
-      (currentBase.kind === ctx.scope && currentBase.id === id));
-  if (canOpenSplit) {
-    openContent(commitTab({ kind: ctx.scope, id }, full), { pin: true });
-    return;
+  const run = () => {
+    const full = confirmedCommit(ctx.scope, id, sha) ?? sha;
+    const currentBase = useToolsBaseStore.getState().base;
+    const canOpenSplit =
+      isSplitContent() &&
+      (!currentBase ||
+        currentBase.kind === "space" ||
+        currentBase.kind === "vibe" ||
+        (currentBase.kind === ctx.scope && currentBase.id === id));
+    if (canOpenSplit) {
+      openContent(commitTab({ kind: ctx.scope, id }, full), { pin: true });
+      return;
+    }
+    void focusContext({
+      id,
+      scope: ctx.scope,
+      sessionId: ctx.sessionId,
+      token: beginOpen(),
+      tab: "vcs",
+      write: () => useWorkspaceStore.getState().setVcsSelectedCommit(id, full),
+    });
+  };
+  const leaving = leavingMap();
+  if (leaving) {
+    return leaving.then((left) => {
+      if (left) run();
+    });
   }
-  void focusContext({
-    id,
-    scope: ctx.scope,
-    sessionId: ctx.sessionId,
-    token: beginOpen(),
-    tab: "vcs",
-    write: () => useWorkspaceStore.getState().setVcsSelectedCommit(id, full),
-  });
+  run();
 }
 
-export function openEntityLink(t: EntityTarget, ctx: LinkContext): void {
+export function openEntityLink(t: EntityTarget, ctx: LinkContext): void | Promise<void> {
   if (t.kind === "commit") return openCommit(t.sha, ctx);
   const server = useServerStore.getState();
 
@@ -78,6 +88,7 @@ export function openEntityLink(t: EntityTarget, ctx: LinkContext): void {
       return;
     }
     if (focusTileInCurrentDoc((tile, key) => (tile.worktreeId ?? key) === t.id)) return;
+    if (openPlaceFromMap({ kind: "worktree", id: t.id, dir: "" })) return;
     if (!navigateTo(`/worktree/${t.id}`)) emitLinkNotice("Could not open link");
     return;
   }
@@ -87,6 +98,7 @@ export function openEntityLink(t: EntityTarget, ctx: LinkContext): void {
       emitLinkNotice("This project no longer exists");
       return;
     }
+    if (openPlaceFromMap({ kind: "project", id: t.id, dir: "" })) return;
     if (!navigateTo(pathForBase({ kind: "project", id: t.id, dir: "" }))) emitLinkNotice("Could not open link");
     return;
   }
@@ -97,6 +109,7 @@ export function openEntityLink(t: EntityTarget, ctx: LinkContext): void {
     return;
   }
   if (focusTileInCurrentDoc((tile) => tile.sessionId === t.id)) return;
+  if (openSessionFromMap(target)) return;
 
   const origin = ctx.sessionId ? server.sessions.find((s) => s.id === ctx.sessionId) : undefined;
   if (origin && !window.location.pathname.startsWith("/workspaces/")) {

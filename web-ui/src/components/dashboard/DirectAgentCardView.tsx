@@ -50,16 +50,17 @@ export function DirectAgentCardView({ session, projectLabel, accountMark, approv
     (fullTime ? ` · Last activity ${fullTime}` : "");
 
   return (
-    <article className="acard acard--direct">
+    <article className="acard acard--direct" data-agent-row={session.id}>
       <div className="acard__head">
         <div className="acard__l1">
-          <span className="acard__agent" data-status={statusText}>
+          <span className="acard__agent" data-agent-icon data-status={statusText}>
             <StatusBadge status={status} size={14} surface="card">
               <SessionHarnessIcon session={session} />
             </StatusBadge>
           </span>
           <a
             className="acard__name"
+            data-agent-name
             title={nameTitle}
             href={href}
             onClick={(e) => {

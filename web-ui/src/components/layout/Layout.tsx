@@ -3,6 +3,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { flushSync } from "react-dom";
 import { Panel, PanelGroup, PanelResizeHandle, type ImperativePanelHandle } from "react-resizable-panels";
 import { useLayout } from "@/hooks/useLayout";
+import { useMapToolsInset } from "@/components/map/useMapToolsInset";
+import { holdViewport } from "@/components/map/motion/viewportHold";
 import { useWorktreeFocusHint } from "@/hooks/useWorktreeFocusHint";
 import { PaneFullscreenChrome, type PaneFullscreenPlacement } from "@/components/layout/PaneFullscreenChrome";
 import { useWorkspaceStore, DEFAULT_WORKTREE_LAYOUT, effectiveToolTab, LEFT_SIDEBAR_MIN_WIDTH, LEFT_SIDEBAR_MAX_WIDTH, contextKey } from "@/hooks/useStore";
@@ -46,6 +48,12 @@ interface LayoutProps {
    *  once regardless of classic vs. workspace mode — see PaneHostLayer.tsx. Rendered
    *  unconditionally as an always-mounted sibling, never inside a conditional branch. */
   paneHostLayer?: ReactNode;
+  /** Map overlay rendered inside the main column over the inert Tabs subtree. */
+  mapLayer?: ReactNode;
+  /** Whether the Map view is currently open. */
+  mapOpen?: boolean;
+  /** A map is on screen: open, or still on its way out. */
+  mapShown?: boolean;
   leftColumnPx: number;
   /** Whether the desktop sidebar is collapsed to its icon rail (hides the drag handle). */
   leftSidebarCollapsed?: boolean;
@@ -70,6 +78,9 @@ export function Layout({
   terminalDock,
   workspaceCanvas,
   paneHostLayer,
+  mapLayer,
+  mapOpen = false,
+  mapShown = mapOpen,
   leftColumnPx,
   leftSidebarCollapsed,
   onOverlaySidebarClose,
@@ -210,6 +221,7 @@ export function Layout({
   const renderTools = toolsShown || keepToolsMounted;
   const toolsPanelStyle = !toolsShown && keepToolsMounted ? ({ visibility: "hidden" } as const) : undefined;
   const layoutRef = useRef<HTMLDivElement>(null);
+  useMapToolsInset(layoutRef, mapShown);
   // Also re-applied when the top PanelGroup appears (dashboard -> regions return) or switches context (its
   // `autoSaveId`): a context with no saved layout mounts at the tools Panel's `defaultSize` (60), and when
   // `toolsInSplit` was already false before (e.g. on `/draft/*`, where no group exists) nothing else would collapse it.
@@ -269,7 +281,11 @@ export function Layout({
   const [reportedFit, setReportedFit] = useState<number | null>(null);
   const toolsDispatch = toolsPane.dispatch;
   const onToolsDrag = useCallback(
-    (on: boolean) => toolsDispatch({ type: on ? "DRAG_START" : "DRAG_END" }),
+    (on: boolean) => {
+      // The map beside it waits for the drag to end before it re-measures.
+      holdViewport("tools-drag", on);
+      toolsDispatch({ type: on ? "DRAG_START" : "DRAG_END" });
+    },
     [toolsDispatch],
   );
   const toolsFit = useMemo<ToolsFitValue>(
@@ -281,6 +297,7 @@ export function Layout({
     inSplit: toolsInSplit,
     fitPx,
     rail: showToolPanel && !isMobile && !canvasMode,
+    map: mapShown,
     vertical: effectiveOrientation === "vertical",
   });
 
@@ -378,9 +395,23 @@ export function Layout({
   // rendered in both modes so the main column keeps one tree position when the
   // viewport crosses the mobile breakpoint; on mobile the bar stays full-width
   // below everything (the sidebar there is an overlay).
-  const mainWithStatusBar = (main: ReactNode) => (
+  // With a tools pane in `main`, it stays usable beside the map: only what is marked `map-under` (the agent area and
+  // the terminal dock) is hidden and inert. Otherwise the whole column is.
+  const mainWithStatusBar = (main: ReactNode, liveTools = false) => (
     <div style={{ flex: 1, minWidth: 0, minHeight: 0, display: "flex", flexDirection: "column" }}>
-      {main}
+      <div className="main-stack">
+        <div
+          className={`main-stack__tabs${liveTools ? "" : " map-under"}`}
+          data-live-tools={liveTools || undefined}
+          inert={mapOpen && !liveTools}
+          style={mapOpen && !liveTools ? { isolation: "isolate" } : undefined}
+        >
+          {main}
+        </div>
+        {mapLayer}
+        {/* The map lies over the column that says so in Tabs: one notice, over whichever is showing. */}
+        {reconnecting && !isMobile && mapOpen ? <ReconnectOverlay /> : null}
+      </div>
       {!isMobile ? globalStatusBar : null}
     </div>
   );
@@ -395,6 +426,7 @@ export function Layout({
           id="workspace-layout"
           className="layout-main"
           data-mode="dashboard"
+          data-map={mapOpen || undefined}
           style={{ position: "relative" }}
         >
           {isMobile ? sidebarMobile : sidebarDesktop}
@@ -404,11 +436,11 @@ export function Layout({
               style={{ position: "relative", overflow: "hidden", background: "var(--wp-main-bg, var(--bg-primary))", flex: 1, minHeight: 0 }}
             >
               {dashboardPane}
-              {reconnecting && !isMobile ? <ReconnectOverlay /> : null}
+              {reconnecting && !isMobile && !mapOpen ? <ReconnectOverlay /> : null}
             </div>,
           )}
           {/* A draft page on desktop has no top bar: the chip floats over its breadcrumb, as in the workspace. */}
-          {classic && actionsGroup ? <TopActionsOwner zones={["agent"]}>{actionsGroup}</TopActionsOwner> : null}
+          {classic && actionsGroup ? <TopActionsOwner zones={mapOpen ? ["map"] : ["agent"]}>{actionsGroup}</TopActionsOwner> : null}
           {overlaySidebar ? (
             <button
               type="button"
@@ -466,7 +498,8 @@ export function Layout({
   function regionWrapper(node: ReactNode, fullscreen: boolean) {
     return (
       <div
-        className={fullscreen ? "pane-viewport-fullscreen" : undefined}
+        className={fullscreen ? "map-under pane-viewport-fullscreen" : "map-under"}
+        inert={mapOpen}
         style={fullscreen ? undefined : { flex: 1, height: "100%", minHeight: 0, overflow: "hidden", display: "flex", flexDirection: "column" }}
       >
         {wrap(node, fullscreen ? "viewport" : "panel")}
@@ -476,6 +509,8 @@ export function Layout({
 
   const agentFullscreen = paneFullscreen === "agent";
   const terminalFullscreen = paneFullscreen === "terminal";
+
+  const liveTools = hasToolPanel && !(paneLayoutMode === "workspace" && workspaceCanvas != null);
 
   const agentWrapper = () => regionWrapper(agentPane, agentFullscreen);
   const dockWrapper = () => regionWrapper(terminalDock, terminalFullscreen);
@@ -530,7 +565,7 @@ export function Layout({
           </Panel>
         ),
         <PanelResizeHandle
-          className={`resize-handle ${vertical ? "resize-handle--row" : "resize-handle--col"}`}
+          className={`resize-handle tools-split-handle ${vertical ? "resize-handle--row" : "resize-handle--col"}`}
           key="handle"
           onDragging={onToolsDrag}
           style={splitHandleShown ? undefined : { display: "none" }}
@@ -580,7 +615,8 @@ export function Layout({
         {topRow}
       </Panel>
       <PanelResizeHandle
-        className="resize-handle resize-handle--row"
+        className="resize-handle resize-handle--row map-under"
+        disabled={mapOpen}
         style={dockInSplit ? undefined : { display: "none" }}
       />
       <Panel
@@ -614,12 +650,18 @@ export function Layout({
 
   // Which hosts may reserve the actions chip's width (first zone with a registered host wins).
   // No zone in any fullscreen (the row shows only "Exit fullscreen").
-  const zones: GroupZone[] =
-    paneFullscreen != null
+  const toolsHosts = (showToolPanel || toolsClosing) && fitPx !== 0;
+  const zones: GroupZone[] = mapOpen
+    ? paneFullscreen === "tools"
+      ? []
+      : toolsHosts
+        ? ["tools", "map"]
+        : ["map"]
+    : paneFullscreen != null
       ? []
       : canvasMode
         ? ["canvas"]
-        : (showToolPanel || toolsClosing) && fitPx !== 0
+        : toolsHosts
           ? ["tools", "agent"]
           : ["agent"];
 
@@ -636,7 +678,7 @@ export function Layout({
       }}
     >
       {mainColumnInner}
-      {reconnecting && !isMobile ? <ReconnectOverlay /> : null}
+      {reconnecting && !isMobile && !mapOpen ? <ReconnectOverlay /> : null}
     </div>
   );
 
@@ -668,11 +710,12 @@ export function Layout({
         className="layout-main"
         data-ide="regions"
         data-rail={showRail || undefined}
-        data-pane-fullscreen={paneFullscreen ?? undefined}
+        data-map={mapOpen || undefined}
+        data-pane-fullscreen={!mapOpen || paneFullscreen === "tools" ? (paneFullscreen ?? undefined) : undefined}
         style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "row", position: "relative" }}
       >
         {isMobile ? sidebarMobile : sidebarDesktop}
-        {mainWithStatusBar(mainColumn)}
+        {mainWithStatusBar(mainColumn, liveTools)}
         {showRail ? <ToolsRailColumn contextId={wt} /> : null}
         {overlaySidebar ? (
           <button

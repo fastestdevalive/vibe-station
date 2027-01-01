@@ -45,6 +45,7 @@ export const SHORTCUTS: Record<CommandId, Shortcut> = {
   toggleTools: both({ key: "\\", mod: true }),
   toggleFileTree: both({ key: "e", mod: true }),
   toggleToolSplit: both({ key: "/", mod: true }),
+  toggleMapView: both({ code: "KeyY", mod: true, shift: true }),
   findInChat: { ...both({ key: "f", mod: true }), inTerminal: false },
   newAgent: {
     mac: [{ code: "KeyG", mod: true, shift: true }, altN(false)],

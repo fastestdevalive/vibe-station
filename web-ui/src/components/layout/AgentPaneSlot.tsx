@@ -56,6 +56,8 @@ interface AgentPaneSlotProps {
    * device.
    */
   canvasMode?: boolean;
+  /** True when the pane is hidden behind the Map overlay (suppresses mark-viewed). */
+  obscured?: boolean;
   /** Shown in the agent bar before the name (a Vibe chat's way back). The pane has this one bar only. */
   crumb?: ReactNode;
 }
@@ -83,11 +85,11 @@ function useOnScreen(el: HTMLElement | null): boolean {
  * never unmounts the terminal, so it cannot recreate the ghost-stream remount
  * bug fixed in 9dc10ef.
  */
-export function AgentPaneSlot({ api, sessionId, session, branch = null, pr = null, canvasMode = false, crumb }: AgentPaneSlotProps) {
+export function AgentPaneSlot({ api, sessionId, session, branch = null, pr = null, canvasMode = false, obscured = false, crumb }: AgentPaneSlotProps) {
   const isJson = session?.channel === "json";
-  // Read = the pane is on screen; a hidden tab stays mounted off screen.
+  // Read = the pane is on screen and not obscured by the Map overlay; a hidden tab stays mounted off screen.
   const [slotEl, setSlotEl] = useState<HTMLDivElement | null>(null);
-  useMarkViewed(sessionId, useOnScreen(slotEl) && !!session);
+  useMarkViewed(sessionId, useOnScreen(slotEl) && !obscured && !!session);
 
   // `session.state` (not `.lifecycleState`) — the live `session:state` WS
   // handler (useServerSync.ts) only patches `.state` on the session object;

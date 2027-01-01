@@ -16,6 +16,10 @@ export function apiErrorRaw(e: unknown): string {
 /** Daemon error codes that must never reach the user as they are. */
 const CODE_TEXT: Record<string, string> = {
   dir_not_found: "That folder is gone from disk.",
+  parent_cycle: "That would make a loop.",
+  parent_invalid: "That agent can't lead.",
+  session_archived: "This agent is archived.",
+  session_not_found: "This agent is gone.",
 };
 
 /** Human-readable text for a rejected API call. */

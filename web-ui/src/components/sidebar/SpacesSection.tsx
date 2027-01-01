@@ -9,7 +9,8 @@ import { StatusBadge } from "@/components/layout/StatusBadge";
 import { RelativeTime } from "@/components/layout/RelativeTime";
 import type { WorkspaceDoc } from "@/hooks/useStore";
 import { useIsMobile } from "@/hooks/useIsMobile";
-import { pathForBase } from "@/lib/baseRoutes";
+import { parseBasePath, pathForBase } from "@/lib/baseRoutes";
+import { frame, selectFromOutside } from "@/components/map/mapNavigation";
 import { PlacedName } from "@/components/shared/PlacedName";
 import { listPlace } from "@/lib/placeLabel";
 import { sessionActivityAt } from "@/lib/sessionActivity";
@@ -47,6 +48,7 @@ function MemberRow({ space, session: s }: { space: Space; session: Session }) {
   const under = lives ? [ui.projectById[s.projectId ?? ""]?.name, via].filter(Boolean).join(" · ") : where;
   const open = () => {
     requestPaneFlash(s.id);
+    selectFromOutside(s, parseBasePath(ui.pathname, window.location.search), { inSpace: space.id });
     navigate(spaceHref(space.id, s.id));
     ui.closeDrawer();
   };
@@ -149,6 +151,7 @@ function SpaceRow({ space }: { space: Space }) {
   const count = spaceAgentCount(space, ui.sessions);
   const needs = spaceNeedsYou(space, ui.sessions, ui.sessionStates);
   const go = () => {
+    frame(parseBasePath(ui.pathname, window.location.search), { kind: "space", id: space.id, dir: "" });
     // Like a project row: a tap goes to the space's dashboard; on the dashboard it shows or hides the agents.
     if (ui.pathname === spaceHref(space.id)) {
       if (isMobile || !showDashboard({ kind: "space", id: space.id, dir: "" })) setOpen((v) => !v);

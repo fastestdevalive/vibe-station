@@ -1,9 +1,10 @@
 import { create } from "zustand";
+import { openAgent } from "@/components/map/mapNavigation";
 import type { ApiInstance } from "@/api";
 import type { Session } from "@/api/types";
 import type { BaseRef } from "@/lib/baseLayout";
 import { apiErrorText } from "@/lib/apiErrorText";
-import { openBase, openSession, pathForBase } from "@/lib/baseRoutes";
+import { openBase, pathForBase } from "@/lib/baseRoutes";
 import { showToast } from "@/lib/toast";
 import { useServerStore } from "@/hooks/useServerStore";
 
@@ -168,7 +169,7 @@ export async function openNewAgentDraft(api: ApiInstance, request: NewAgentDraft
         draftConfig: { entryPoint: "global", ...(spaceId ? { spaceId } : {}) },
       });
       useServerStore.getState().applySessionCreated(s);
-      openSession(s.id);
+      openAgent(s.id);
       return s;
     }
     // A project (not one of its folders) gets the full screen; "in folder…" starts with the worktree off.
@@ -179,12 +180,12 @@ export async function openNewAgentDraft(api: ApiInstance, request: NewAgentDraft
         ...(spaceId ? { spaceId } : {}),
       });
       if (request.anotherFolder) markDraftAnotherFolder(s.id);
-      openSession(s.id);
+      openAgent(s.id);
       return s;
     }
     const s = await createTabDraft(api, { ...base, kind: base.kind });
     if (request.anotherFolder) markDraftAnotherFolder(s.id);
-    openSession(s.id);
+    openAgent(s.id);
     return s;
   } catch (err) {
     showToast(apiErrorText(err, "Couldn't open a new agent."));
