@@ -1,7 +1,7 @@
 import { Folder as FolderIcon, History, MoreHorizontal } from "lucide-react";
 import { useRef, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import { frame } from "@/components/map/mapNavigation";
+import { frameOrSwapChat } from "@/components/map/mapNavigation";
 import type { BaseRef } from "@/lib/baseLayout";
 import { parseBasePath } from "@/lib/baseRoutes";
 import { SessionHarnessIcon } from "@/components/agent/SessionHarnessIcon";
@@ -108,7 +108,7 @@ function RecentRow({ entry, focused }: { entry: RecentEntry; focused: boolean })
             if (kind === "direct") {
               ui.openAgent(namedAgent);
             } else if (dest) {
-              frame(parseBasePath(location.pathname, location.search), dest);
+              frameOrSwapChat(parseBasePath(location.pathname, location.search), dest, ui.isMobile ? undefined : namedAgent);
               ui.closeDrawer();
               ui.activateAgent(namedAgent);
               navigate(href, { replace: href === location.pathname + location.search });
@@ -128,7 +128,7 @@ function RecentRow({ entry, focused }: { entry: RecentEntry; focused: boolean })
             if (kind === "direct") {
               ui.focusAgent(namedAgent);
             } else if (dest) {
-              frame(parseBasePath(location.pathname, location.search), dest);
+              frameOrSwapChat(parseBasePath(location.pathname, location.search), dest, ui.isMobile ? undefined : namedAgent);
               ui.activateAgent(namedAgent);
             }
           }}

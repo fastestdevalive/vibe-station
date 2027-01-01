@@ -4,7 +4,7 @@ import { useServerStore } from "@/hooks/useServerStore";
 import { baseKey } from "@/lib/baseLayout";
 import { registerNavigator } from "@/lib/baseRoutes";
 import { useMapViewStore } from "@/store/mapViewStore";
-import { frame, selectFromOutside } from "./mapNavigation";
+import { frame, frameOrSwapChat, selectFromOutside } from "./mapNavigation";
 import { leaveMapForAgent } from "./openFromMap";
 
 const now = "2026-01-01T00:00:00.000Z";
@@ -107,6 +107,33 @@ describe("sidebarDrivesTheMap", () => {
     useMapViewStore.getState().select("project:p1", "a2");
     frame(from, wt2);
     expect(useMapViewStore.getState().selectedByMap["project:p1"]).toBe("a2");
+  });
+
+  it("a worktree row swaps the open chat for its agent, and opens none when none is open", () => {
+    const from = { kind: "worktree" as const, id: "wt-1", dir: "" };
+    const wt2 = { kind: "worktree" as const, id: "wt-2", dir: "" };
+    const selected = () => useMapViewStore.getState().selectedByMap["project:p1"] ?? null;
+    useMapViewStore.getState().setView(baseKey(from), "map");
+
+    frameOrSwapChat(from, wt2, sessions[1]);
+    expect(selected()).toBeNull();
+
+    useMapViewStore.getState().select("project:p1", "a1");
+    frameOrSwapChat(from, wt2, sessions[1]);
+    expect(selected()).toBe("a2");
+    expect(useMapViewStore.getState().viewByPlace[baseKey(wt2)]).toBe("map");
+
+    // A chat of the place itself stays.
+    frameOrSwapChat(from, wt2, { ...sessions[1]!, id: "a3" });
+    expect(selected()).toBe("a2");
+
+    // Also when it was open on a Space's map, which is another map.
+    const space = { kind: "space" as const, id: "s1", dir: "" };
+    useMapViewStore.getState().setView(baseKey(space), "map");
+    useMapViewStore.getState().select("space:s1", "a2");
+    useMapViewStore.getState().select("project:p1", null);
+    frameOrSwapChat(space, wt2, { ...sessions[1]!, id: "a3" });
+    expect(selected()).toBe("a2");
   });
 
   it("link-exit destination stays in Tabs", async () => {

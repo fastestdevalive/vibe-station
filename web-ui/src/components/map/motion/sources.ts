@@ -110,12 +110,5 @@ export function readTile(stop: HTMLElement, origin: DOMRect): StandInDest | null
   };
 }
 
-/** The pane beside the map (or the space it leaves while the map goes). */
-export function readMapPane(root: Element, origin: DOMRect): StandInDest | null {
-  const pane = root.querySelector(".map-layer .map-pane");
-  const r = pane?.getBoundingClientRect();
-  if (!pane || !r || r.width <= 0) return null;
-  const rect = relative(r, origin);
-  const at = iconAndName(pane, rect, origin);
-  return { ...centred(rect), z: 1, frame: { icon: at.icon, name: at.name } };
-}
+/** A pane is open beside the map. */
+export const hasMapPane = (root: Element) => (root.querySelector(".map-layer .map-pane")?.getBoundingClientRect().width ?? 0) > 0;

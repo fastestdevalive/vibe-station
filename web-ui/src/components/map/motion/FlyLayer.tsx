@@ -16,15 +16,13 @@ import { mapKeyForBase, useMapViewStore } from "@/store/mapViewStore";
 import { aim, fadeStep, flightTiming, restingSpring, standInFrame, stepSpring, type Spring, type StandInDest } from "./fly";
 import { clearScene, createScene, paintScene, stepScene, turnScene, type Scene } from "./scene";
 import { ownOpacity } from "./opacity";
-import { escapeId, findStop, readMapPane, readTabSources, readTile, type TabSource } from "./sources";
+import { escapeId, findStop, hasMapPane, readTabSources, readTile, type TabSource } from "./sources";
 import { canAnimate } from "./tween";
 
 interface Actor {
   source: TabSource;
   spring: Spring;
   order: number;
-  /** The agent open beside the map goes to that pane, not to its tile. */
-  beside: boolean;
   dest: StandInDest | null;
   stop?: HTMLElement | null;
   /** Its stand-in's three elements, looked up once. */
@@ -59,15 +57,17 @@ const LOOK_FROM_FRAME = -1;
 const frontOf = (sources: TabSource[]) =>
   sources.filter((s) => s.kind === "pane").map((s) => s.id).join();
 
-/** One stand-in per source; an agent already flying keeps where it is, a new one starts at `k`. */
-function actorsFor(root: Element, layer: Element, sources: TabSource[], selected: string | null, k: 0 | 1, old: Actor[] = []): Actor[] {
+/**
+ * One stand-in per source; an agent already flying keeps where it is, a new one starts at `k`. The agent open beside
+ * the map has none: its chat moves to the other view at once and fades in there (`scene.ts`).
+ */
+function actorsFor(root: Element, sources: TabSource[], selected: string | null, k: 0 | 1, old: Actor[] = []): Actor[] {
   // Without a pane beside the map (a phone) every agent goes to its tile.
-  const paneThere = !!readMapPane(root, layer.getBoundingClientRect());
-  return sources.map((source, order) => ({
+  const beside = hasMapPane(root) ? selected : null;
+  return sources.filter((s) => s.id !== beside).map((source, order) => ({
     source,
     order,
     spring: old.find((a) => a.source.id === source.id)?.spring ?? restingSpring(k),
-    beside: paneThere && source.id === selected,
     dest: null,
   }));
 }
@@ -103,7 +103,7 @@ function StandIn({ actor, session }: { actor: Actor; session: Session }) {
   const id = actor.source.id;
   return (
     <>
-      <div className={`map-fly__box${actor.beside ? " is-frame" : ""}`} data-fly-box={id} />
+      <div className="map-fly__box" data-fly-box={id} />
       <div className="map-fly__icon" data-fly-icon={id}>
         <StatusBadge status={status} pr={pr} size={18} surface="card">
           <SessionHarnessIcon session={session} size={18} />
@@ -128,15 +128,15 @@ function paint(layer: HTMLElement, root: Element, flight: Flight, now: number): 
   const origin = layer.getBoundingClientRect();
   for (const actor of flight.actors) {
     if (!actor.stop?.isConnected) actor.stop = findStop(root, actor.source.id);
-    const stop = actor.beside ? null : actor.stop;
+    const stop = actor.stop;
     // Read every frame: the camera may still be moving. Keep the last one if it is gone for a moment.
-    actor.dest = (actor.beside ? readMapPane(root, origin) : stop ? readTile(stop, origin) : null) ?? actor.dest;
+    actor.dest = (stop ? readTile(stop, origin) : null) ?? actor.dest;
   }
-  const flown = new Set(flight.actors.filter((a) => !a.beside).map((a) => a.source.id));
+  const flown = new Set(flight.actors.map((a) => a.source.id));
   paintScene(root, flight.scene, flown, now);
   for (const actor of flight.actors) {
     const f = standInFrame(actor.source, actor.dest, actor.spring.k);
-    const stop = actor.beside ? null : actor.stop;
+    const stop = actor.stop;
     if (stop) stop.style.opacity = f.tile >= 0.999 ? "" : String(f.tile * ownOpacity(stop));
     const els = (actor.els ??= {});
     for (const part of ["box", "icon", "name"] as const) {
@@ -169,7 +169,7 @@ function catchUp(layer: HTMLElement, root: Element, flight: Flight, now: number)
     if (flight.lookUntil === LOOK_FROM_FRAME) flight.lookUntil = now + LOOK_MS;
     const sources = readTabSources(root, layer.getBoundingClientRect());
     if (sources.length > 0) {
-      flight.actors = actorsFor(root, layer, sources, flight.selected, 1, flight.actors);
+      flight.actors = actorsFor(root, sources, flight.selected, 1, flight.actors);
       flight.front = frontOf(sources);
       // Main draws back to the place the agents found now.
       flight.scene.origins.clear();
@@ -334,7 +334,7 @@ export function useMapFlight(base: BaseRef | null, mapOpen: boolean): MapFlight 
             const stop = findStop(root, a.source.id);
             if (stop) stop.style.opacity = "";
           }
-          const actors = actorsFor(root, layer, sources, selected, 1, now.actors);
+          const actors = actorsFor(root, sources, selected, 1, now.actors);
           const next: Flight = { ...now, actors, selected, front: frontOf(sources) };
           launch(next, to);
           return setFlight(next);
@@ -356,7 +356,7 @@ export function useMapFlight(base: BaseRef | null, mapOpen: boolean): MapFlight 
       selected,
       front: frontOf(sources),
       lookUntil: !cross && !mapOpen && sources.length === 0 ? LOOK_FROM_FRAME : 0,
-      actors: actorsFor(root, layer, sources, selected, mapOpen ? 0 : 1),
+      actors: actorsFor(root, sources, selected, mapOpen ? 0 : 1),
       scene: createScene(to),
       cross,
     };

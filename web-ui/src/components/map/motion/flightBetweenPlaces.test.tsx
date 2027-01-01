@@ -37,9 +37,7 @@ function Harness({ open, panes, mapPane = true }: { open: boolean; panes: string
 const flip = (open: boolean) => act(() => useMapViewStore.getState().setView("project:p1:", open ? "map" : "tabs"));
 const tick = (ms: number) => act(() => void vi.advanceTimersByTime(ms));
 const boxes = () =>
-  [...document.querySelectorAll("[data-fly-box]")].map(
-    (el) => `${el.getAttribute("data-fly-box")}${el.classList.contains("is-frame") ? " beside" : ""}`,
-  );
+  [...document.querySelectorAll("[data-fly-box]")].map((el) => el.getAttribute("data-fly-box"));
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -55,32 +53,32 @@ afterEach(() => {
 });
 
 describe("agents flying between Tabs and the map", () => {
-  it("flies what Tabs shows now when turned round after another agent was picked", () => {
-    const view = render(<Harness open={false} panes={["a"]} />);
+  it("never flies the chat open beside the map, also when turned round after another was picked", () => {
+    const view = render(<Harness open={false} panes={["a", "b"]} />);
     flip(true);
-    view.rerender(<Harness open panes={["a"]} />);
-    expect(boxes()).toEqual(["a beside"]);
+    view.rerender(<Harness open panes={["a", "b"]} />);
+    expect(boxes()).toEqual(["b"]);
     tick(80);
 
     act(() => useMapViewStore.getState().select("project:p1", "b"));
     flip(false);
-    view.rerender(<Harness open={false} panes={["b"]} />);
-    expect(boxes()).toEqual(["b beside"]);
+    view.rerender(<Harness open={false} panes={["a", "b"]} />);
+    expect(boxes()).toEqual(["a"]);
   });
 
   it("looks again on the way out when Tabs were not drawn yet", () => {
-    useMapViewStore.setState({ viewByPlace: { "project:p1:": "map" } });
+    useMapViewStore.setState({ viewByPlace: { "project:p1:": "map" }, selectedByMap: {} });
     const view = render(<Harness open panes={[]} />);
     flip(false);
     view.rerender(<Harness open={false} panes={[]} />);
     expect(boxes()).toEqual([]);
     view.rerender(<Harness open={false} panes={["a"]} />);
     tick(48);
-    expect(boxes()).toEqual(["a beside"]);
+    expect(boxes()).toEqual(["a"]);
   });
 
   it("starts looking at the first frame, however late it comes", () => {
-    useMapViewStore.setState({ viewByPlace: { "project:p1:": "map" } });
+    useMapViewStore.setState({ viewByPlace: { "project:p1:": "map" }, selectedByMap: {} });
     const view = render(<Harness open panes={[]} />);
     flip(false);
     view.rerender(<Harness open={false} panes={[]} />);
@@ -90,7 +88,7 @@ describe("agents flying between Tabs and the map", () => {
     tick(16);
     view.rerender(<Harness open={false} panes={["a"]} />);
     tick(32);
-    expect(boxes()).toEqual(["a beside"]);
+    expect(boxes()).toEqual(["a"]);
   });
 
   it("flies to the tile where there is no pane beside the map (phone)", () => {
