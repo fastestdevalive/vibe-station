@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { openAgent } from "@/components/map/mapNavigation";
 import type { ApiInstance } from "@/api";
 import type { Session, Space } from "@/api/types";
 import { Dialog } from "@/components/dialogs/Dialog";
@@ -6,7 +7,6 @@ import { useServerStore } from "@/hooks/useServerStore";
 import { sessionLabel } from "@/lib/sessionLabel";
 import { spaceSessionIds } from "@/lib/spaceMembership";
 import { getFocusedTab } from "@/store/baseLayoutStore";
-import { openSession } from "@/lib/baseRoutes";
 import { useSpacesStore } from "@/store/spacesStore";
 import { showTabInSpace, spaceRef } from "./spaceActions";
 import { placeName, projectName, worktreeName } from "./spaceData";
@@ -89,7 +89,7 @@ export function SpaceTerminalDialog({
       showTabInSpace(spaceId, terminalTab(session.id), placeInGroup);
       onClose();
       // Shows the space (when another page is up) with the new tab active, even before its layout has loaded.
-      openSession(session.id, { inSpace: spaceId });
+      openAgent(session.id, { inSpace: spaceId });
     } catch {
       setError("Couldn't open the terminal. Try again.");
       setBusy(false);

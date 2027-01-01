@@ -19,6 +19,7 @@ import { useIsMobile } from "@/hooks/useIsMobile";
 import { useServerStore } from "@/hooks/useServerStore";
 import { openNewAgentDraft } from "@/lib/projectDraft";
 import { fileTab } from "@/lib/baseLayout";
+import { openFileFromMap } from "@/components/map/openFromMap";
 import { openBase } from "@/lib/baseRoutes";
 import { openContent } from "@/lib/openContent";
 import { isTabVisibleAgent } from "@/lib/sessionVisibility";
@@ -464,6 +465,7 @@ export function FileTreeSidebar({ api, contextId, scope: fileScope = "worktree" 
     } else {
       setActiveFile(path);
     }
+    openFileFromMap(activeWorktreeId, path, inNewTab);
     setToolPanelTab("files");
   }
 

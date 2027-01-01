@@ -4,7 +4,8 @@
  * final size meanwhile, so a terminal is fitted once and nothing is remounted.
  */
 
-const MOVE = { duration: 500, easing: "cubic-bezier(.32,.72,0,1)" };
+/** The one timing for a split finding its new size: a drop or close here, and the map's pane and camera. */
+export const PANE_MOVE = { duration: 500, easing: "cubic-bezier(.32,.72,0,1)" };
 const APPEAR = { duration: 450, easing: "cubic-bezier(.2,.8,.2,1)" };
 /** Fired on the workspace when the last split has arrived: what is placed by measuring places itself again. */
 export const GLIDE_END = "pane-glide-end";
@@ -88,7 +89,7 @@ export function playGlide(box: HTMLElement | null): void {
             },
             { transform: "none", marginRight: "0px", marginBottom: "0px" },
           ],
-          MOVE,
+          PANE_MOVE,
         )
       : pane.el.animate(
           [
@@ -118,7 +119,11 @@ export function playGlide(box: HTMLElement | null): void {
 /** Keeps what is inside the split at the size it ends with, while the split's own frame changes. */
 function hold(group: HTMLElement): () => void {
   const body = group.querySelector<HTMLElement>(":scope > .base-group__body");
-  if (!body) return () => undefined;
+  return body ? holdSize(body) : () => undefined;
+}
+
+/** Holds `body`'s children at the size it has now; returns what lets them go. */
+export function holdSize(body: HTMLElement): () => void {
   const { width, height } = body.getBoundingClientRect();
   const held = [...body.children].filter((c): c is HTMLElement => c instanceof HTMLElement);
   const before = held.map((c) => ({ width: c.style.width, height: c.style.height, flex: c.style.flex }));

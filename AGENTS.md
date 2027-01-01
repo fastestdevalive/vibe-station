@@ -32,7 +32,7 @@ When planning or implementing, read the relevant indexed references for each mat
 | System overview | [vibe-station system map](docs/agent-guide/system-map.md) | session start, runtime, workspace data, CI, release | investigate, plan |
 | System architecture | [Architecture](docs/ARCHITECTURE.md#architecture--modular-contained-boring-read-before-adding-any-feature) | crates, wiring, ownership, pollers, wire types | investigate, plan, api, content-access |
 | CLI and REST contracts | [vibe-station — API Contract](docs/API-CONTRACT.md#cli--every-rest-route-lives-under-api-the-cli-must-prefix-every-path-with-it) | CLI prefix, mocks, draft promotion | api, session-start |
-| Workspace layout | [Workspace layout](docs/agent-guide/workspace-layout.md) | terminal mounting, tools rail, actions chip, dashboard | workspace, terminal, status, preview |
+| Workspace layout | [Workspace layout](docs/agent-guide/workspace-layout.md) | terminal mounting, tools rail, actions chip, Map view, dashboard | workspace, terminal, status, preview |
 | Remote control | [MCP server](docs/MCP.md) | public process, app OAuth, access levels, tools, address options | api, investigate, plan |
 | Session status | [Status indicators — the two-axis matrix](docs/STATUS-INDICATORS.md) | pane state, lifecycle, PR state, dots, buckets | status |
 | Harness integrations | [Agent plugins](docs/PLUGINS.md) | plugin methods, harness onboarding, history import, user skills, L1 prompt | harness, accounts |

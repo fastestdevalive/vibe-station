@@ -39,11 +39,12 @@ export type OutletToken = { readonly id: number };
 interface Registration {
   token: OutletToken;
   el: HTMLElement;
+  priority: number;
 }
 
 interface RegistryValue {
   createToken: () => OutletToken;
-  register: (key: string, token: OutletToken, el: HTMLElement | null) => void;
+  register: (key: string, token: OutletToken, el: HTMLElement | null, priority?: number) => void;
   unregister: (key: string, token: OutletToken) => void;
   getOutlet: (key: string) => HTMLElement | null;
   subscribe: (key: string, listener: Listener) => () => void;
@@ -104,10 +105,10 @@ export function PaneOutletProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const register = useCallback(
-    (key: string, token: OutletToken, el: HTMLElement | null) => {
+    (key: string, token: OutletToken, el: HTMLElement | null, priority = 0) => {
       const list = outletsRef.current.get(key) ?? [];
       const next = list.filter((r) => r.token !== token);
-      if (el) next.push({ token, el });
+      if (el) next.push({ token, el, priority });
       if (next.length > 0) outletsRef.current.set(key, next);
       else outletsRef.current.delete(key);
       refreshClaimedKeys();
@@ -131,11 +132,15 @@ export function PaneOutletProvider({ children }: { children: ReactNode }) {
     [notify, refreshClaimedKeys],
   );
 
-  // Most recently registered live entry wins.
+  // Highest priority wins; ties go to the most recently registered live entry.
   const getOutlet = useCallback((key: string) => {
     const list = outletsRef.current.get(key);
     if (!list || list.length === 0) return null;
-    return list[list.length - 1]?.el ?? null;
+    let winner = list[list.length - 1]!;
+    for (let i = list.length - 2; i >= 0; i--) {
+      if (list[i]!.priority > winner.priority) winner = list[i]!;
+    }
+    return winner.el;
   }, []);
 
   const subscribe = useCallback((key: string, listener: Listener) => {
@@ -194,7 +199,7 @@ function useRegistry(): RegistryValue {
  * `usePaneOutletElement` reports null for that key again — the pane itself
  * stays mounted elsewhere (see PaneHostLayer), it just loses its visible home.
  */
-export function PaneOutlet({ paneKey }: { paneKey: string }) {
+export function PaneOutlet({ paneKey, priority = 0 }: { paneKey: string; priority?: number }) {
   const { createToken, register, unregister } = useRegistry();
   const tokenRef = useRef<OutletToken | null>(null);
   if (tokenRef.current === null) tokenRef.current = createToken();
@@ -204,17 +209,17 @@ export function PaneOutlet({ paneKey }: { paneKey: string }) {
   const refCallback = useCallback(
     (el: HTMLDivElement | null) => {
       currentElRef.current = el;
-      if (el) register(paneKey, token, el);
+      if (el) register(paneKey, token, el, priority);
       else unregister(paneKey, token);
     },
-    [paneKey, token, register, unregister],
+    [paneKey, token, priority, register, unregister],
   );
 
   useEffect(() => {
     if (currentElRef.current) {
-      register(paneKey, token, currentElRef.current);
+      register(paneKey, token, currentElRef.current, priority);
     }
-  }, [paneKey, token, register]);
+  }, [paneKey, token, priority, register]);
 
   // MUST be a flex column container, not a plain block. Every pane root that
   // gets portaled in here (`.agent-pane-slot`, `.terminal-pane-root`,

@@ -52,6 +52,8 @@ export interface ToolsSlideParams {
   /** The window rail is shown at the end state. */
   rail: boolean;
   vertical: boolean;
+  /** A map is on screen and wants to know where the slide ends. */
+  map: boolean;
 }
 
 export interface ToolsPaneHandle {
@@ -99,6 +101,18 @@ function clearElements(els: ToolsSlideElements | null): void {
   for (const v of ["--ts-px", "--ts-handle", "--ts-box"]) els.group.style.removeProperty(v);
   els.rail?.removeAttribute("data-tools-slide");
   els.rail?.style.removeProperty("--ts-rail");
+}
+
+/**
+ * How wide the main column will be beside the tools pane once the slide ends, on `.main-stack`: the map frames itself
+ * for it while the pane moves (MapView). A stacked split changes no width.
+ */
+function publishEndWidth(els: ToolsSlideElements, target: SlideLengths, vertical: boolean): void {
+  const stack = els.group.closest<HTMLElement>(".main-stack");
+  if (!stack || vertical) return;
+  const railNow = els.rail?.getBoundingClientRect().width ?? 0;
+  const end = stack.getBoundingClientRect().width + railNow - target.rail - target.px - target.handle;
+  stack.dataset.mapEndW = String(Math.round(end));
 }
 
 type SplitEnd = { open: boolean; fitPx: number | null; rail: boolean };
@@ -151,6 +165,8 @@ export function useToolsSlide(
     run.current = null;
     if (r) cancelAnimationFrame(r.raf);
     clearElements(findElements(layoutRef.current));
+    // Apart from the elements: a closed pane's Panel is already gone.
+    layoutRef.current?.querySelector(".main-stack")?.removeAttribute("data-map-end-w");
   }, [layoutRef]);
 
   const frame = useCallback(
@@ -167,7 +183,10 @@ export function useToolsSlide(
         stop();
         return;
       }
-      if (r.sized && els) applyLengths(els, at, slideBox(r.plan.from, target), pRef.current.vertical, anchorRef.current);
+      if (r.sized && els) {
+        if (pRef.current.map) publishEndWidth(els, target, pRef.current.vertical);
+        applyLengths(els, at, slideBox(r.plan.from, target), pRef.current.vertical, anchorRef.current);
+      }
       r.raf = requestAnimationFrame(frame);
     },
     [layoutRef, settled, stop, dispatch],
@@ -200,7 +219,9 @@ export function useToolsSlide(
     const plan: SlidePlan = { from, start: performance.now(), dur: t.durMove, ease: cubicBezier(t.easeMove) };
     if (sized && els) {
       // First painted frame = the start lengths (set before paint, in this layout effect).
-      applyLengths(els, from, slideBox(from, settled(els, prev.current)), params.vertical, motion.anchor);
+      const target = settled(els, prev.current);
+      if (params.map) publishEndWidth(els, target, params.vertical);
+      applyLengths(els, from, slideBox(from, target), params.vertical, motion.anchor);
     } else if (r?.sized) {
       clearElements(els);
     }

@@ -56,6 +56,11 @@ export function registerNavigator(navigate: (to: string) => void): () => void {
   };
 }
 
+/** Navigate using the registered app router navigator. */
+export function navigateTo(to: string): void {
+  navigator_?.(to);
+}
+
 /** Show a session in its base, or inside a space when `inSpace` (a space id) is given. */
 export function openSession(sessionId: string, opts?: { inSpace?: string }): void {
   const s = useServerStore.getState().sessions.find((x) => x.id === sessionId);

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { openAgent } from "@/components/map/mapNavigation";
 import { useDraggable, useDroppable } from "@dnd-kit/core";
 import {
   ChevronDown,
@@ -27,7 +28,7 @@ import { useServerStore } from "@/hooks/useServerStore";
 import { useWorkspaceStore } from "@/hooks/useStore";
 import { openNewAgentDraft } from "@/lib/projectDraft";
 import { openAppDialog } from "@/lib/appDialogs";
-import { openBase, openBaseInNewWindow, openSession } from "@/lib/baseRoutes";
+import { openBase, openBaseInNewWindow } from "@/lib/baseRoutes";
 import { bucketForRollup, type DashboardBucket } from "@/lib/bucketForRollup";
 import { formatShortcut } from "@/lib/shortcuts";
 import { sessionLabel, worktreeLabel } from "@/lib/sessionLabel";
@@ -145,7 +146,7 @@ function AgentRow({
         type="button"
         className="space-row__main"
         title={`Open ${name} here, in ${space.name}`}
-        onClick={() => openSession(session.id, { inSpace: space.id })}
+        onClick={() => openAgent(session.id, { inSpace: space.id })}
         {...drag.listeners}
       >
         <StatusBadge status={status} pr={pr} size={14} surface="card">

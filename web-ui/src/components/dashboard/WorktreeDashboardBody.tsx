@@ -1,4 +1,5 @@
 import { sessionPath } from "@/components/sidebar/useSidebarData";
+import { frame, selectFromOutside } from "@/components/map/mapNavigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import type { ApiInstance } from "@/api";
@@ -144,6 +145,7 @@ export function WorktreeDashboardBody({
         wt.id,
         sessions.filter((s) => s.worktreeId === wt.id),
       );
+      frame(null, { kind: "worktree", id: wt.id, dir: "" });
       navigate(pathToOpenBase({ kind: "worktree", id: wt.id, dir: "" }));
     },
     [navigate, sessions, setActiveWorktree],
@@ -151,6 +153,7 @@ export function WorktreeDashboardBody({
 
   const openAgent = useCallback(
     (card: WorktreeCardModel, session: Session) => {
+      selectFromOutside(session, null);
       const wt = card.worktree;
       if (wt) {
         setActiveWorktree(

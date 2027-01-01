@@ -1,0 +1,418 @@
+/* Reporting lines, their signs, the words for what you point at, and the legend (design tokens only).
+   They stay quiet: at rest clearly weaker than branches, main and tiles; only the chain you point at or have
+   selected is brighter. */
+
+.map-cv,
+.map-tools {
+  --ar: color-mix(in srgb, var(--fg-primary) 38%, var(--bg-primary));
+  --ar-on: color-mix(in srgb, var(--fg-primary) 75%, var(--bg-primary));
+}
+
+.map-svg-over {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1px;
+  height: 1px;
+  overflow: visible;
+  pointer-events: none;
+  z-index: -1;
+}
+
+.map-link {
+  outline: 0;
+  transition: opacity 0.15s;
+}
+
+.map-link path {
+  fill: none;
+  stroke-linejoin: round;
+}
+
+.map-link .map-link__hit {
+  stroke: transparent;
+  stroke-width: 14;
+  pointer-events: stroke;
+}
+
+/* The gap a line cuts into what it crosses. */
+.map-link .map-link__casing {
+  stroke: var(--bg-primary);
+  stroke-width: 5;
+  opacity: 0.85;
+}
+
+/* Over a picture that gap would read as a tube around the line. */
+:root[data-wallpaper="on"] .map-link .map-link__casing {
+  opacity: 0.3;
+}
+
+.map-link .map-link__line {
+  stroke: var(--ar);
+  stroke-width: calc(1.25px * var(--k));
+}
+
+.map-link.is-far .map-link__line {
+  stroke-dasharray: calc(5px * var(--k)) calc(4px * var(--k));
+}
+
+.map-link .map-link__head path {
+  fill: var(--ar);
+  scale: var(--k);
+}
+
+.map-link.is-on .map-link__line {
+  stroke: var(--ar-on);
+  stroke-width: calc(1.75px * var(--k));
+}
+
+.map-link.is-on .map-link__head path {
+  fill: var(--ar-on);
+}
+
+.map-link:focus-visible .map-link__hit {
+  stroke: color-mix(in srgb, var(--accent) 35%, transparent);
+}
+
+.map-link.is-dimmed:not(.is-on) {
+  opacity: 0.3;
+}
+
+.map-cv.is-lit .map-link:not(.is-on) {
+  opacity: 0.4;
+}
+
+.map-cv.is-hush .map-link:not(.is-on) {
+  opacity: 0.2;
+}
+
+/* "Reporting" off: only the chain you point at or have selected. */
+.map-cv.is-nolinks .map-link:not(.is-on),
+.map-cv.is-nolinks .map-sign:not(.is-on):not(.map-sign--rim) {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.map-cv.is-nolinks .map-link:not(.is-on) .map-link__hit {
+  pointer-events: none;
+}
+
+.map-stop.is-chain:not(.is-sel):not(.is-need) .map-stop__tile {
+  border-color: var(--ar-on);
+}
+
+/* A lead the map does not draw, or one out of view. */
+.map-sign {
+  position: absolute;
+  box-sizing: border-box;
+  height: 24px;
+  display: block;
+  padding: 0 9px;
+  border: 1px dashed var(--ar);
+  border-radius: 12px;
+  background: var(--bg-elevated);
+  color: var(--fg-muted);
+  font: 500 calc(11.5px * min(var(--k, 1), 1.2)) / 22px var(--font-ui);
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.map-sign:hover,
+.map-sign.is-on {
+  border-color: var(--ar-on);
+  color: var(--fg-primary);
+}
+
+.map-sign:disabled {
+  cursor: default;
+}
+
+.map-rim {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 3;
+}
+
+.map-sign--rim {
+  height: 26px;
+  line-height: 24px;
+  border-style: solid;
+  border-radius: 13px;
+  pointer-events: auto;
+}
+
+.map-layer[data-flying] .map-rim {
+  visibility: hidden;
+}
+
+.map-say {
+  position: absolute;
+  z-index: 7;
+  display: flex;
+  flex-direction: column;
+  width: max-content;
+  max-width: 300px;
+  padding: 6px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  color: var(--fg-primary);
+  font-size: var(--font-size-xs);
+  line-height: 18px;
+  pointer-events: none;
+}
+
+.map-say[hidden] {
+  display: none;
+}
+
+.map-say b {
+  font-weight: 500;
+}
+
+.map-say span {
+  color: var(--fg-muted);
+}
+
+.map-tools .map-tb--links {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+}
+
+.map-tools .map-tb--links[aria-pressed="false"] {
+  color: var(--fg-muted);
+}
+
+.map-legend {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  height: 30px;
+  padding: 0 10px;
+  border: var(--border-width) solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  color: var(--fg-muted);
+  font-size: var(--font-size-xs);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.map-legend > span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.map-legend svg {
+  flex: none;
+  width: 22px;
+  height: 10px;
+}
+
+.map-legend > span:first-child svg {
+  width: 26px;
+}
+
+.map-legend path {
+  fill: none;
+  stroke: var(--ar);
+  stroke-width: 1.25;
+}
+
+.map-legend .map-legend__head {
+  fill: var(--ar);
+  stroke: none;
+}
+
+.map-legend .map-legend__dash {
+  stroke-dasharray: 4 3;
+}
+
+/* No room for the legend beside the tools. */
+.map-body {
+  container: map-body / inline-size;
+}
+
+@container map-body (max-width: 800px) {
+  .map-legend {
+    display: none;
+  }
+}
+
+/* Dragging an agent onto its new lead: the agent stays put, a line follows the pointer. */
+.map-lead-line {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 6;
+}
+
+.map-lead-line path {
+  fill: none;
+  stroke: var(--fg-primary);
+  stroke-width: 2.5;
+  stroke-dasharray: 6 5;
+}
+
+.map-lead-line .map-lead-line__head {
+  fill: var(--fg-primary);
+  stroke: none;
+}
+
+.map-lead-line.is-no path {
+  stroke: var(--fg-danger);
+}
+
+.map-lead-line.is-no .map-lead-line__head {
+  fill: var(--fg-danger);
+  stroke: none;
+}
+
+.map-cv.is-linking,
+.map-cv.is-linking * {
+  cursor: grabbing !important;
+}
+
+.map-cv.is-linking .map-stop.is-nolead:not([data-lead-drop]) {
+  opacity: 0.28;
+}
+
+.map-stop.is-src .map-stop__tile {
+  outline: 2px dashed var(--fg-primary);
+  outline-offset: 2px;
+}
+
+.map-stop[data-lead-drop="ok"] .map-stop__tile {
+  border-color: var(--fg-primary);
+  outline: 3px solid var(--fg-primary);
+  outline-offset: 3px;
+  scale: 1.06;
+}
+
+.map-stop[data-lead-drop="no"] .map-stop__tile {
+  outline: 2px solid var(--fg-danger);
+  outline-offset: 2px;
+}
+
+/* Sidebar rows take drops too. */
+[data-ren][data-lead-drop="ok"],
+.draft-row[data-lead-drop="ok"] {
+  outline: 2px solid var(--fg-primary);
+  outline-offset: -2px;
+}
+
+[data-ren][data-lead-drop="no"],
+.draft-row[data-lead-drop="no"] {
+  outline: 2px solid var(--fg-danger);
+  outline-offset: -2px;
+}
+
+/* A long press must not start the phone's own selection or callout. */
+.map-stop {
+  -webkit-touch-callout: none;
+  user-select: none;
+}
+
+.map-menu__head {
+  padding: var(--space-2) var(--space-2) var(--space-1);
+  color: var(--fg-primary);
+  font-size: var(--font-size-xs);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.map-menu__name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.map-menu__why {
+  color: var(--fg-muted);
+  font-size: var(--font-size-xs);
+  white-space: nowrap;
+}
+
+.map-menu .rail-menu__item[aria-disabled="true"] {
+  cursor: default;
+  color: var(--fg-muted);
+}
+
+.map-menu__find {
+  box-sizing: border-box;
+  flex: none;
+  width: 100%;
+  margin-bottom: var(--space-1);
+  padding: var(--space-2);
+  border: var(--border-width) solid var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--bg-primary);
+  color: var(--fg-primary);
+  font: inherit;
+  font-size: var(--font-size-sm);
+}
+
+.map-menu__none {
+  margin: 0;
+  padding: var(--space-3);
+  color: var(--fg-muted);
+  font-size: var(--font-size-xs);
+}
+
+/* What just happened (motion/effects.ts): the pulse that grows a branch, rings where something appears. */
+.map-svg-fx {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1px;
+  height: 1px;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.map-svg-fx circle {
+  fill: var(--fg-primary);
+}
+
+.map-svg-fx .rp {
+  fill: none;
+  stroke: var(--fg-primary);
+}
+
+.map-svg-fx path {
+  fill: none;
+  stroke: var(--fg-primary);
+  stroke-width: 4.5;
+  stroke-linecap: round;
+}
+
+/* A reporting line stays quiet while it draws itself. */
+.map-svg-fx .ld {
+  stroke: var(--fg-muted);
+  stroke-width: 1.75;
+}
+
+.map-svg-fx .ld-hc {
+  fill: var(--fg-muted);
+}
+
+.map-svg-fx .pc,
+.map-svg-fx .pt,
+.map-svg-fx .hc {
+  stroke: var(--bg-primary);
+  stroke-width: 2.5;
+}

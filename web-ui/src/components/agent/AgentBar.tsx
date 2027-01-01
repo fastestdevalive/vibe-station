@@ -45,11 +45,11 @@ export function AgentBar({ api, session, variant, attach, control, menu, account
     <div className={`agent-bar agent-bar--${variant}`} data-testid="agent-bar" {...pane.barProps}>
       {crumb}
       <SubagentRow session={session} api={api} onOpen={onOpen} placed={!!crumb}>
-        <span className="agent-bar__me" {...pane.nameProps} title={cli ? `${name} · ${cliDisplayName(cli)}` : name}>
+        <span className="agent-bar__me" data-agent-icon-first {...pane.nameProps} title={cli ? `${name} · ${cliDisplayName(cli)}` : name}>
           <StatusBadge status={status} pr={pr} size={14} surface="tab-active">
             <SessionHarnessIcon session={session} size={14} />
           </StatusBadge>
-          <span className="agent-bar__name">{name}</span>
+          <span className="agent-bar__name" data-agent-name>{name}</span>
           {status === "done" ? <DoneTag /> : null}
         </span>
         {attach}

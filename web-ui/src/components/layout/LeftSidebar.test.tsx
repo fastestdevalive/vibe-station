@@ -1,4 +1,5 @@
-import { addTab, fileTab } from "@/lib/baseLayout";
+import { addTab, baseKey, fileTab } from "@/lib/baseLayout";
+import { mapKeyForBase, useMapViewStore } from "@/store/mapViewStore";
 import { _bindBaseLayoutApi, _resetBaseLayouts, _watchBase, getFocusedTab, useBaseLayoutStore } from "@/store/baseLayoutStore";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -15,6 +16,7 @@ import type { Worktree } from "@/api/types";
 import { createMockApi, type MockApi } from "@/api/mock";
 import { LeftSidebar } from "./LeftSidebar";
 import { useWorkspaceStore } from "@/hooks/useStore";
+import { usePaneFlash } from "@/lib/paneFlash";
 import { useServerStore } from "@/hooks/useServerStore";
 import { useServerSync, __resetForDemo } from "@/hooks/useServerSync";
 import { useGlobalDraftStore } from "@/store/globalDraftStore";
@@ -4225,6 +4227,26 @@ describe("LeftSidebar session account badge", () => {
     expect(within(row).getByRole("link", { name: "Open recent agent Root agent" }).getAttribute("href")).toContain("root");
   });
 
+  it.each(["click", "enter"])("a Recent worktree row flashes the agent it opens (%s)", async (how) => {
+    useWorkspaceStore.setState({ recentHidden: false });
+    renderSidebar();
+    await waitFor(() => expect(useServerStore.getState().loaded).toBe(true));
+    const row = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>('[data-recent-kind="worktree"]');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    const flashed: number[] = [];
+    const stop = usePaneFlash.subscribe(() => flashed.push(1));
+    if (how === "click") await userEvent.click(within(row).getByRole("link", { name: /^Open recent worktree/ }));
+    else {
+      row.focus();
+      await userEvent.keyboard("{Enter}");
+    }
+    stop();
+    expect(flashed.length).toBe(1);
+  });
+
   it("a Recent entry shows approval over a sibling's work and an open PR", async () => {
     useWorkspaceStore.setState({ recentHidden: false });
     renderSidebar();
@@ -4631,5 +4653,40 @@ describe("LeftSidebar — focusMode, Home brand, Vibes dropdown & session reveal
     expect(document.querySelector('[data-active="true"]')).toBeTruthy();
     expect(scroll).not.toHaveBeenCalled();
     clock.mockRestore();
+  });
+
+  it("keeps map view on and selects the clicked agent row without selecting on worktree click", async () => {
+    const user = userEvent.setup();
+    const wtKey = baseKey({ kind: "worktree", id: "wt-1", dir: "" });
+    const wtMapKey = mapKeyForBase({ kind: "worktree", id: "wt-1", dir: "" }, [
+      { id: "wt-1", projectId: "proj-a" },
+    ]);
+    useMapViewStore.setState({
+      viewByPlace: { [wtKey]: "map" },
+      selectedByMap: { [wtMapKey]: "other-sess" },
+    });
+
+    render(
+      <MemoryRouter initialEntries={["/worktree/wt-1/sess-main"]}>
+        <Harness api={api}>
+          <LeftSidebar api={api} />
+        </Harness>
+      </MemoryRouter>,
+    );
+
+    const agentLink = await screen.findByRole("link", { name: /Open session main/i });
+    await user.click(agentLink);
+    expect(useMapViewStore.getState().viewByPlace[wtKey]).toBe("map");
+    expect(useMapViewStore.getState().selectedByMap[wtMapKey]).toBe("sess-main");
+
+    // Clicking the worktree row from the map frames the worktree without selecting an agent.
+    useMapViewStore.setState({
+      viewByPlace: { [wtKey]: "map" },
+      selectedByMap: { [wtMapKey]: "other-sess" },
+    });
+    const wtRow = screen.getByRole("link", { name: /Open worktree wt-1/i });
+    await user.click(wtRow);
+    expect(useMapViewStore.getState().viewByPlace[wtKey]).toBe("map");
+    expect(useMapViewStore.getState().selectedByMap[wtMapKey]).toBeNull();
   });
 });

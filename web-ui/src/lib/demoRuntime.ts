@@ -48,6 +48,7 @@ import { useVibesStore } from "@/store/vibesStore";
 import { useFoldersStore } from "@/store/foldersStore";
 import { useToolsBaseStore } from "@/lib/toolsPaneView";
 import { usePaneFlash } from "@/lib/paneFlash";
+import { useMapViewStore } from "@/store/mapViewStore";
 
 export { setThemeRoot, getThemeRoot, setStyleHost, getStyleHost } from "./demoRoots";
 
@@ -89,6 +90,7 @@ export const APP_STORES = [
   useDevicesStore,
   useDeviceUiStore,
   usePaneFlash,
+  useMapViewStore,
 ] as const;
 
 /** Return every module-level singleton to its freshly-imported state (persisted stores re-read the storage). */

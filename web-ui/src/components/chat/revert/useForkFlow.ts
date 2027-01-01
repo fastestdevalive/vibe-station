@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ApiInstance } from "@/api";
 import type { ForkBody } from "@/api/types";
+import { selectFromOutside } from "@/components/map/mapNavigation";
 import { useServerStore } from "@/hooks/useServerStore";
 import { apiErrorText } from "@/lib/apiErrorText";
 import { navigateTo } from "@/lib/links/linkNavigator";
@@ -45,6 +46,7 @@ export function useForkFlow(api: ApiInstance, sessionId: string | null) {
           attachments: message.attachments,
         });
       }
+      selectFromOutside(session, null);
       navigateTo(routeForSession(session));
       if (memory === "approximate") showToast(APPROXIMATE_FORK_TEXT);
     } catch (err) {

@@ -27,7 +27,7 @@ import { useWorkspaceStore } from "@/hooks/useStore";
 import { openAppDialog } from "@/lib/appDialogs";
 import type { BaseRef } from "@/lib/baseLayout";
 import { commandState, runCommand, type CommandId } from "@/lib/commands";
-import { openBase, openSession } from "@/lib/baseRoutes";
+import { openAgent, openPlace } from "@/components/map/mapNavigation";
 import { listPlace, placeText, type PlaceLabel } from "@/lib/placeLabel";
 import { sessionActivityAt } from "@/lib/sessionActivity";
 import { sessionLabel, worktreeLabel } from "@/lib/sessionLabel";
@@ -101,7 +101,9 @@ export function agentItems(live: Record<string, SessionState>, base: BaseRef | n
     icon: <AgentIcon session={s} />,
     name: sessionLabel(s),
     kind: s.vibeId ? "Vibe chat" : "Agent",
-    run: () => openSession(s.id, space && members.has(s.id) ? { inSpace: space.id } : undefined),
+    run: () => {
+      openAgent(s.id, space && members.has(s.id) ? { inSpace: space.id } : undefined);
+    },
   });
   return recentOrder(list, rank, (s) => Date.parse(sessionActivityAt(s) ?? s.createdAt) || 0, []).map(item);
 }
@@ -117,7 +119,9 @@ export function baseItems(): QuickItem[] {
     name,
     sub,
     kind,
-    run: () => openBase(ref),
+    run: () => {
+      openPlace(ref);
+    },
   });
   const folders = Object.values(useFoldersStore.getState().byBase)
     .flat()

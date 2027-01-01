@@ -5,8 +5,8 @@ import { apiErrorText } from "@/lib/apiErrorText";
 import { usePermissionsStore } from "@/store/permissionsStore";
 import { useSessionReset } from "@/hooks/useSessionReset";
 import { usePaneDialogs } from "@/hooks/usePaneDialogs";
+import { showSession } from "@/components/map/openFromMap";
 import { useServerStore } from "@/hooks/useServerStore";
-import { useWorkspaceStore } from "@/hooks/useStore";
 import { ResetModeDialog } from "@/components/dialogs/ResetModeDialog";
 import { FreshDialog } from "@/components/dialogs/FreshDialog";
 import { PreviousSessionsList } from "./PreviousSessionsList";
@@ -105,7 +105,7 @@ export function PaneDialogHost({ api, sessionId, session }: PaneDialogHostProps)
               activeSession={session}
               sessions={sessions}
               onOpen={(id) => {
-                useWorkspaceStore.getState().setActiveSession(id);
+                showSession(id);
                 closeAll();
               }}
             />

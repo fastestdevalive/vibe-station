@@ -1,4 +1,5 @@
 import { createPortal } from "react-dom";
+import { useWaitingAgent } from "@/components/map/motion/pendingPane";
 import type { ReactNode } from "react";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { focusPane } from "@/lib/focusPane";
@@ -116,6 +117,8 @@ interface PaneHostLayerProps {
  */
 function useLazyMountedPaneKeys(paneKeys: PaneKey[]): PaneKey[] {
   const claimedKeys = useClaimedPaneKeys();
+  // A chat still sliding in on the map: the hidden Tabs view may claim it (its route), but must not build it yet.
+  const waitingAgent = useWaitingAgent();
   const stickyRef = useRef<Set<string>>(new Set());
 
   const lazyKeys = useMemo(() => {
@@ -125,10 +128,10 @@ function useLazyMountedPaneKeys(paneKeys: PaneKey[]): PaneKey[] {
     for (const key of sticky) {
       if (!candidates.has(key)) sticky.delete(key);
     }
-    const next = paneKeys.filter((key) => claimed.has(key) || sticky.has(key));
+    const next = paneKeys.filter((key) => sticky.has(key) || (claimed.has(key) && key !== `agent:${waitingAgent}`));
     for (const key of next) sticky.add(key);
     return next;
-  }, [paneKeys, claimedKeys]);
+  }, [paneKeys, claimedKeys, waitingAgent]);
 
   return EAGER_PANE_MOUNT ? paneKeys : lazyKeys;
 }
@@ -138,7 +141,7 @@ export function PaneHostLayer({ paneKeys, renderPane, refocusOnShow = false }: P
   const Slot = LEGACY_PANE_PORTAL ? LegacyPaneHostSlot : PaneHostSlot;
   return (
     <>
-      {mountedKeys.map((key) => (
+      {[...mountedKeys].sort().map((key) => (
         <Slot key={key} paneKey={key} refocusOnShow={refocusOnShow}>
           {renderPane(key)}
         </Slot>
@@ -156,7 +159,7 @@ interface PaneHostSlotProps {
 function PaneHostSlot({ paneKey, refocusOnShow, children }: PaneHostSlotProps) {
   const { getOutlet, subscribe } = usePaneOutletSource();
   const holderRef = useRef<HTMLDivElement | null>(null);
-  const [host] = useState(createPaneHost);
+  const [host] = useState(() => createPaneHost(paneKey));
   const refocusRef = useRef(refocusOnShow);
   useLayoutEffect(() => {
     refocusRef.current = refocusOnShow;
@@ -221,9 +224,10 @@ interface PaneHost {
 type MovableParent = HTMLElement & { moveBefore?: (node: Node, child: Node | null) => void };
 
 /** The element one pane lives in for its whole life, plus what a plain DOM move would lose (scroll, focus). */
-function createPaneHost(): PaneHost {
+function createPaneHost(paneKey: PaneKey): PaneHost {
   const el = document.createElement("div");
   el.dataset.paneHost = "";
+  el.dataset.paneKey = paneKey;
   // Same box as `PaneOutlet` (see there for why it must be a flex column).
   Object.assign(el.style, {
     width: "100%",

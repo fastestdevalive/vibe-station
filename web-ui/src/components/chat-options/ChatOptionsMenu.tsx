@@ -1,4 +1,5 @@
 import type { CSSProperties } from "react";
+import { showSession } from "@/components/map/openFromMap";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ArrowLeftRight, ChevronLeft, ChevronRight, EllipsisVertical, History, Minus, Plus, RotateCcw, Shield, Type } from "lucide-react";
@@ -567,7 +568,7 @@ export function ChatOptionsButton({ sessionId, variant, paneBusy }: ChatOptionsB
               api={api}
               activeSession={session}
               sessions={sessions}
-              onOpen={(id) => useWorkspaceStore.getState().setActiveSession(id)}
+              onOpen={showSession}
               onNavigate={() => close(true)}
             />
           </div>

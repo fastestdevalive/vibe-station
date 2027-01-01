@@ -18,6 +18,7 @@ export type CommandId =
   | "toggleTools"
   | "toggleFileTree"
   | "toggleToolSplit"
+  | "toggleMapView"
   | "findInChat"
   | "newAgent"
   | "newWorktree";
@@ -26,6 +27,8 @@ export type CommandId =
 export interface Command {
   run: () => void;
   enabled?: boolean;
+  /** It acts on Tabs: an open map is left first. */
+  leavesMap?: boolean;
 }
 
 /** What `useCommandState` returns. */
@@ -66,10 +69,18 @@ export function registerFallbackCommand(id: CommandId, command: Command): () => 
   };
 }
 
+let leaveMap: () => void = () => {};
+
+/** The map says how to leave it, so this module needs nothing of the map's. */
+export function setLeaveMap(leave: () => void): void {
+  leaveMap = leave;
+}
+
 /** Run a command; false when it is unregistered or disabled. */
 export function runCommand(id: CommandId): boolean {
   const c = current(id);
   if (!c || c.enabled === false) return false;
+  if (c.leavesMap) leaveMap();
   c.run();
   return true;
 }

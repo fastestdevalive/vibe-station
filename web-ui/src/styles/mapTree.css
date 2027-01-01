@@ -1,0 +1,879 @@
+/* Project map tree, tracks, stops, labels, and folder boxes (design tokens only). */
+
+.map-cv {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  position: relative;
+  overflow: hidden;
+  touch-action: none;
+  /* A long press opens the agent's menu, not the system's. */
+  -webkit-touch-callout: none;
+  background-color: var(--wp-main-bg, var(--bg-primary));
+  background-image: radial-gradient(color-mix(in srgb, var(--fg-primary) calc(11% * var(--gd, 1)), transparent) 1px, transparent 1px);
+  background-size: 16px 16px;
+  --cut: var(--bg-primary);
+  --on-status: var(--fg-primary);
+}
+
+[data-theme="light"] .map-cv {
+  --on-status: var(--fg-inverse);
+}
+
+.map-world {
+  -webkit-user-select: none;
+  user-select: none;
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  transform-origin: 0 0;
+  --k: 1;
+}
+
+.map-cv.is-panning,
+.map-cv.is-panning * {
+  cursor: grabbing;
+}
+
+.map-cv.is-space,
+.map-cv.is-space * {
+  cursor: grab;
+}
+
+/* Zoomed out the labels are scaled up to stay readable, past the room the layout gave them: names of agents wrap,
+   names of branches run over, and what only describes them goes. */
+.map-world[data-zoom~="mid"] .map-stop__nm {
+  display: block;
+  overflow: visible;
+  overflow-wrap: break-word;
+  padding: 0;
+  width: max-content;
+  max-width: calc(100% + 10px);
+}
+
+/* A longer name would cover the branch below and take its clicks. It shows whole once pointed at or selected.
+   A phone's layout makes room for every line. */
+.map-cv:not(.is-narrow) .map-world[data-zoom~="mid"] .map-stop__nm {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+
+.map-cv:not(.is-narrow) .map-world[data-zoom~="far"] .map-stop__nm {
+  -webkit-line-clamp: 2;
+}
+
+.map-world[data-zoom~="mid"] .map-stop:is(:hover, :focus-visible, .is-sel) {
+  z-index: 5;
+}
+
+.map-cv:not(.is-narrow) .map-world[data-zoom~="mid"] .map-stop:is(:hover, :focus-visible, .is-sel) .map-stop__nm {
+  -webkit-line-clamp: none;
+}
+
+.map-world[data-zoom~="mid"] .map-label,
+.map-world[data-zoom~="mid"] .map-label__plate {
+  overflow: visible;
+}
+
+/* The name stays whole; the description takes the room that is left and ends in "…". */
+.map-world[data-zoom~="mid"] .map-label__plate > b {
+  flex: none;
+  overflow: visible;
+  max-width: none;
+}
+
+.map-world[data-zoom~="far"] .map-label__status {
+  display: none;
+}
+
+.map-cv:not(.is-narrow) .map-world[data-zoom~="far"] .map-stop__sl {
+  display: none;
+}
+
+.map-world[data-zoom~="far"] .map-folder-label__lg {
+  display: none;
+}
+
+.map-world[data-zoom~="far"] .map-folder-label__shr {
+  display: inline;
+}
+
+.map-world.has-focus .map-track.is-dimmed {
+  opacity: 0.42;
+}
+
+.map-world.has-focus .map-fold.is-dimmed {
+  opacity: 0.45;
+}
+
+.map-world.has-focus .map-stop.is-dimmed:not(:hover):not(.is-sel):not(:focus-visible) .map-stop__tile > *,
+.map-world.has-focus .map-stop.is-dimmed:not(:hover):not(.is-sel):not(:focus-visible) .map-stop__nm,
+.map-world.has-focus .map-label.is-dimmed:not(:hover):not(:focus-visible) .map-label__plate > * {
+  opacity: 0.45;
+}
+
+.map-fold.is-on {
+  --fb: var(--fg-primary);
+  outline: 2px solid var(--fg-primary);
+  outline-offset: 1px;
+}
+
+.map-items {
+  display: contents;
+}
+
+.map-svg-under {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1px;
+  height: 1px;
+  overflow: visible;
+  pointer-events: none;
+  z-index: -3;
+}
+
+@keyframes map-flow {
+  to {
+    stroke-dashoffset: -20;
+  }
+}
+
+@keyframes map-ring {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--status-waiting) 45%, transparent);
+  }
+  70%,
+  100% {
+    box-shadow: 0 0 0 8px transparent;
+  }
+}
+
+/* Main & branch tracks */
+.map-main {
+  fill: none;
+  stroke: var(--fg-primary);
+  stroke-width: 6;
+  stroke-linecap: round;
+}
+
+.map-v0 {
+  stop-color: var(--bg-primary);
+  stop-opacity: 0;
+}
+
+.map-v1 {
+  stop-color: var(--bg-primary);
+  stop-opacity: 0.36;
+}
+
+.map-f0 {
+  stop-color: var(--fg-primary);
+  stop-opacity: 0;
+}
+
+.map-f1 {
+  stop-color: var(--fg-primary);
+}
+
+.map-gh {
+  fill: none;
+  pointer-events: all;
+}
+
+.map-gap .map-gt {
+  pointer-events: all;
+}
+
+.map-gt {
+  font: 500 calc(11px * var(--k)) var(--font-ui);
+  fill: var(--fg-muted);
+  text-anchor: middle;
+  font-variant-numeric: tabular-nums;
+}
+
+.map-gt.is-left {
+  text-anchor: start;
+  transform: translateY(calc(-14px * (var(--k) - 1)));
+}
+
+.map-track path {
+  fill: none;
+  stroke-width: 4;
+  stroke-linecap: round;
+}
+
+.map-track__ahead {
+  stroke-dasharray: 2 8;
+}
+
+.map-track__ahead.is-run {
+  animation: map-flow 1.1s linear infinite;
+}
+
+.map-track__gap2 {
+  stroke-dasharray: 0 8;
+}
+
+.map-track.is-finished {
+  opacity: 0.5;
+}
+
+.map-track circle {
+  stroke: var(--bg-primary);
+  stroke-width: 1.5;
+  paint-order: stroke;
+}
+
+.map-fork {
+  fill: var(--bg-primary);
+  stroke: var(--fg-primary);
+  stroke-width: 2.5;
+}
+
+.map-mainlb {
+  position: absolute;
+  white-space: nowrap;
+  display: flex;
+  gap: 6px;
+  font-size: calc(12px * var(--k));
+  line-height: 1.3;
+  color: var(--fg-primary);
+}
+
+.map-mainlb span {
+  color: var(--fg-muted);
+}
+
+.map-vhead {
+  position: absolute;
+  width: 0;
+  height: 0;
+}
+
+.map-vhead .vibe-avatar {
+  position: absolute;
+  left: -32px;
+  top: -32px;
+  width: 64px;
+  height: 64px;
+  box-sizing: border-box;
+  padding: 10px;
+  border-radius: 50%;
+  background: var(--bg-card);
+  border: 3px solid var(--vc, var(--fg-muted));
+}
+
+.map-vhead .vibe-avatar .vibe-bot {
+  width: 38px;
+  height: 38px;
+}
+
+.map-vhead b {
+  position: absolute;
+  top: 37px;
+  left: 0;
+  translate: -50% 0;
+  font: 600 14px / 18px var(--font-ui);
+  white-space: nowrap;
+  color: var(--fg-primary);
+}
+
+.map-cv.is-narrow .map-vhead b {
+  left: 44px;
+  top: -10px;
+  translate: none;
+  font-size: 16px;
+  line-height: 20px;
+}
+
+.map-linehd {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 30px;
+  white-space: nowrap;
+  color: var(--fg-primary);
+  font-size: calc(13px * var(--k));
+}
+
+.map-linehd b {
+  font-weight: 600;
+  font-size: calc(15px * var(--k));
+}
+
+.map-linehd > svg {
+  width: 15px;
+  height: 15px;
+  color: var(--fg-muted);
+}
+
+.map-linehd span {
+  color: var(--fg-muted);
+}
+
+.map-linehd__btn {
+  height: calc(24px * var(--k));
+  padding: 0 8px;
+  font-size: calc(12px * var(--k));
+  color: var(--fg-secondary);
+}
+
+.map-plat {
+  position: absolute;
+  /* It lies over the reporting lines, which are pointed at for their words. */
+  pointer-events: none;
+  border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--fg-primary) 5%, transparent);
+}
+
+.map-label {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: calc(24px * var(--k));
+  margin-top: calc(-24px * (var(--k) - 1));
+  padding: 0 4px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--fg-primary);
+  font: calc(var(--font-size-xs) * var(--k))/16px var(--font-ui);
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+  overflow: hidden;
+}
+
+.map-label b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: calc(13px * var(--k));
+  line-height: 1.35;
+  font-weight: var(--font-weight-medium);
+  flex: 0 1 auto;
+  min-width: 30px;
+}
+
+.map-label:hover {
+  background: var(--bg-hover);
+}
+
+.map-label__plate {
+  display: flex;
+  align-items: center;
+  /* The plate is as wide as what it shows: a part that wrapped out of sight would still have widened it. */
+  width: max-content;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0 4px;
+  margin-left: -4px;
+  height: calc(20px * var(--k));
+  border-radius: var(--radius-sm);
+  background: var(--bg-primary);
+  overflow: hidden;
+}
+
+.map-label__plate > * {
+  line-height: 1.35;
+  min-height: calc(20px * var(--k));
+  display: flex;
+  align-items: center;
+}
+
+.map-label__plate > b {
+  display: block;
+  min-height: 0;
+  max-width: calc(100% - 20px);
+  padding-block: calc(1.2px * var(--k));
+}
+
+.map-label.on-plate .map-label__plate > b {
+  max-width: none;
+}
+
+.map-label__plate .map-label__status {
+  display: block;
+  flex: 0 99999 auto;
+  line-height: calc(20px * var(--k));
+}
+
+.map-label__plate > .pr-chip,
+.map-label__plate > .map-tmc {
+  min-height: 0;
+  align-self: center;
+  margin-block: calc(1.5px * var(--k));
+}
+
+.map-label__plate > svg {
+  height: calc(20px * var(--k));
+  min-height: 0;
+}
+
+.map-label .pr-chip {
+  font-size: calc(11px * var(--k));
+  height: calc(17px * var(--k));
+}
+
+.map-label:hover .map-label__plate {
+  background: none;
+}
+
+.map-label.on-plate .map-label__plate {
+  background: color-mix(in srgb, var(--fg-primary) 5%, var(--bg-primary));
+}
+
+.map-label__status {
+  color: var(--fg-muted);
+  flex: 0 99999 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.map-label.is-finished {
+  opacity: 0.75;
+}
+
+.map-tmc {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: calc(17px * var(--k));
+  padding: 0 4px;
+  border: var(--border-width) solid var(--border-default);
+  border-radius: var(--radius-sm);
+  color: var(--fg-muted);
+  font-size: calc(11px * var(--k));
+  box-sizing: border-box;
+}
+
+/* Text keeps a halo of the canvas colour, so a line passing behind never runs through it. */
+.map-stop__lab,
+.map-label b,
+.map-label__status {
+  text-shadow: 0 0 2px var(--bg-primary), 0 0 3px var(--bg-primary), 0 0 4px var(--bg-primary), 0 0 5px var(--bg-primary);
+}
+
+/* Stops */
+.map-stop {
+  position: absolute;
+  width: 38px;
+  height: 38px;
+  margin-left: -19px;
+  margin-top: -19px;
+  cursor: pointer;
+  outline: 0;
+  border: 0;
+  background: none;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+}
+
+/* Tile size and the offsets of the names around it: keep in step with `layout/geometry.ts` in components/map. */
+.map-stop__tile {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 38px;
+  height: 38px;
+  border-radius: 11px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-card);
+  border: 2px solid var(--border-strong);
+  transition: border-color 0.12s, scale 0.12s;
+}
+
+.map-stop__lab {
+  position: absolute;
+  top: 41px;
+  left: calc(19px - var(--nw) / 2);
+  width: var(--nw);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+}
+
+.map-stop__nm {
+  max-width: 100%;
+  font-size: calc(12px * var(--k));
+  line-height: calc(15px * var(--k));
+  color: var(--fg-secondary);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  text-wrap: balance;
+  padding: 0 4px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-primary);
+  box-sizing: border-box;
+}
+
+.map-stop.is-chat .map-stop__tile {
+  border-radius: 50%;
+  border-color: var(--vc, var(--border-strong));
+}
+
+.map-stop.is-chat .map-stop__nm {
+  white-space: normal;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  font-size: calc(13px * var(--k));
+  line-height: calc(17px * var(--k));
+  color: var(--fg-primary);
+}
+
+.map-stop__sl {
+  display: none;
+  max-width: 100%;
+  font-size: calc(11px * var(--k));
+  line-height: calc(13px * var(--k));
+  color: var(--fg-muted);
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  padding: 0 4px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-primary);
+  box-sizing: border-box;
+}
+
+.map-stop.is-need .map-stop__sl,
+.map-stop.is-sel .map-stop__sl,
+.map-stop:hover .map-stop__sl {
+  display: -webkit-box;
+}
+
+.map-stop__wn {
+  max-width: 100%;
+  font-size: calc(10.5px * var(--k));
+  line-height: calc(14px * var(--k));
+  color: var(--fg-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.map-stop.is-side .map-stop__lab {
+  left: 47px;
+  top: 10px;
+  width: 230px;
+  align-items: flex-start;
+  text-align: left;
+}
+
+.map-stop.is-side .map-stop__nm {
+  font-size: calc(13px * var(--k));
+}
+
+.map-stop.is-need .map-stop__tile {
+  border-color: var(--status-waiting);
+  animation: map-ring 2.2s ease-out infinite;
+}
+
+.map-stop.is-need .map-stop__nm {
+  color: var(--fg-primary);
+  font-weight: var(--font-weight-medium);
+}
+
+.map-stop.is-finished {
+  opacity: 0.6;
+}
+
+.map-stop.is-out .map-stop__tile {
+  border-style: dashed;
+  border-radius: 50%;
+}
+
+.map-stop:hover .map-stop__tile {
+  border-color: var(--fg-secondary);
+}
+
+.map-stop.is-sel .map-stop__tile {
+  outline: 3px solid var(--fg-primary);
+  outline-offset: 2px;
+}
+
+.map-stop.is-sel .map-stop__nm {
+  color: var(--fg-primary);
+  font-weight: var(--font-weight-semibold);
+}
+
+.map-stop:focus-visible .map-stop__tile {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+.map-stop--ghost .map-stop__tile {
+  border: 1.5px dashed var(--border-strong);
+  color: var(--fg-muted);
+  background: var(--bg-primary);
+}
+
+.map-stop--ghost .map-stop__nm {
+  color: var(--fg-muted);
+}
+
+/* A name on the main plate or in a folder box takes that ground: the canvas colour there reads as a black box. */
+.map-stop.on-plate .map-stop__nm,
+.map-stop.on-plate .map-stop__sl {
+  background: color-mix(in srgb, var(--fg-primary) 5%, var(--bg-primary));
+}
+
+.map-stop.in-folder .map-stop__nm,
+.map-stop.in-folder .map-stop__sl {
+  background: none;
+}
+
+.map-stop.in-folder .map-stop__lab {
+  text-shadow: none;
+}
+
+/* Outside group boxes */
+.map-outb {
+  position: absolute;
+  border: 1.5px dashed var(--border-strong);
+  border-radius: var(--radius-lg);
+  background: repeating-linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--fg-primary) 4%, transparent) 0 5px,
+    transparent 5px 11px
+  );
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 7px 12px;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--fg-primary);
+}
+
+/* The heading: one piece, so that a wallpaper can be kept off all of it at once. */
+.map-outb__hd {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 0 4px;
+  margin-left: -4px;
+  border-radius: var(--radius-sm);
+}
+
+.map-outb__hd > b {
+  flex: none;
+  font-size: calc(13px * var(--k));
+}
+
+.map-outb__sub {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--fg-muted);
+  font-size: calc(11px * var(--k));
+}
+
+.map-outb.is-gone {
+  border-style: solid;
+  border-color: color-mix(in srgb, var(--pr-merged) 45%, var(--border-default));
+  background: color-mix(in srgb, var(--pr-merged) 5%, transparent);
+}
+
+/* Folder boxes */
+.map-fold {
+  /* Like the plate: lines run under it. */
+  pointer-events: none;
+  --fb: color-mix(in srgb, var(--fg-primary) 62%, var(--bg-primary));
+  position: absolute;
+  box-sizing: border-box;
+  z-index: -2;
+  border: 2px solid var(--fb);
+  border-radius: var(--radius-md);
+  background: var(--bg-card);
+  overflow: hidden;
+}
+
+.map-fold::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: calc(24px * var(--k));
+  background: color-mix(in srgb, var(--fg-primary) 16%, var(--bg-card));
+  border-bottom: 1px solid var(--fb);
+}
+
+.map-folder-label {
+  width: max-content;
+  height: calc(24px * var(--k));
+  margin-top: 1px;
+  padding: 0 4px;
+  z-index: 1;
+}
+
+.map-folder-label .map-label__plate {
+  background: none;
+  flex-wrap: nowrap;
+  align-content: center;
+  gap: calc(5px * var(--k));
+  height: auto;
+  overflow: visible;
+}
+
+.map-folder-label .map-label__plate > * {
+  flex: none;
+  min-height: 0;
+}
+
+.map-folder-label .map-label__plate > b {
+  max-width: none;
+  padding: 0;
+  white-space: nowrap;
+  overflow: visible;
+  text-shadow: none;
+  font: 500 calc(12.5px * var(--k, 1)) / 1.2 var(--font-mono);
+  color: var(--fg-primary);
+}
+
+.map-folder-label svg {
+  width: calc(14px * var(--k));
+  height: calc(14px * var(--k));
+  color: var(--fg-primary);
+}
+
+.map-folder-label__shr {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .map-stop,
+  .map-track__ahead.is-run,
+  .map-stop.is-need .map-stop__tile {
+    animation: none;
+    transition: none;
+  }
+}
+
+/* Wallpaper: plates and boxes let the image through; plates stay just solid enough for a line passing behind. Agent
+   tiles stay solid, like status dots. */
+:root[data-wallpaper="on"] .map-cv :is(.map-label:not(.map-folder-label) .map-label__plate, .map-stop__nm, .map-stop__sl, .map-stop--ghost .map-stop__tile, .map-outb__hd) {
+  background: color-mix(in srgb, var(--bg-primary) 45%, transparent);
+}
+:root[data-wallpaper="on"] .map-cv :is(.map-stop__lab, .map-label b, .map-label__status) {
+  text-shadow: var(--wp-text-halo);
+}
+:root[data-wallpaper="on"] .map-cv .map-stop.on-plate :is(.map-stop__nm, .map-stop__sl) {
+  background: color-mix(in srgb, var(--fg-primary) 5%, transparent);
+}
+:root[data-wallpaper="on"] .map-cv .map-stop.in-folder :is(.map-stop__nm, .map-stop__sl) {
+  background: none;
+}
+:root[data-wallpaper="on"] .map-cv .map-label.on-plate .map-label__plate {
+  background: color-mix(in srgb, var(--fg-primary) 5%, transparent);
+}
+:root[data-wallpaper="on"] .map-cv .map-fold {
+  background: color-mix(in srgb, var(--bg-card) var(--wp-card-alpha), transparent);
+}
+:root[data-wallpaper="on"] .map-cv .map-fold::before {
+  background: color-mix(in srgb, var(--fg-primary) 16%, transparent);
+}
+
+/* Lines on a bright or busy image: a wider line of the canvas colour under each (a filter made panning twice as
+   slow), and grey tracks that still stand out. */
+.map-halo {
+  display: none;
+}
+:root[data-wallpaper="on"] .map-cv {
+  --map-track: color-mix(in srgb, var(--fg-primary) 65%, var(--bg-primary));
+}
+:root[data-wallpaper="on"] .map-cv .map-halo {
+  display: inline;
+  fill: none;
+  stroke: color-mix(in srgb, var(--bg-primary) 55%, transparent);
+  stroke-width: 7;
+  stroke-linecap: round;
+}
+:root[data-wallpaper="on"] .map-cv .map-halo--main {
+  stroke-width: 9;
+}
+:root[data-wallpaper="on"] .map-cv .map-gt {
+  fill: color-mix(in srgb, var(--fg-primary) 75%, var(--bg-primary));
+  stroke: var(--bg-primary);
+  stroke-width: 2;
+  paint-order: stroke;
+}
+/* The muted grey vanishes into a picture. */
+:root[data-wallpaper="on"] .map-cv :is(.map-outb__sub, .map-label__status) {
+  color: color-mix(in srgb, var(--fg-primary) 75%, var(--bg-primary));
+}
+:root[data-wallpaper="on"] .map-cv :is(.map-outb, .map-vhead b) {
+  text-shadow: var(--wp-text-halo);
+}
+:root[data-wallpaper="on"] .map-cv .map-plat {
+  background:
+    linear-gradient(
+      color-mix(in srgb, var(--fg-primary) 5%, transparent),
+      color-mix(in srgb, var(--fg-primary) 5%, transparent)
+    ),
+    color-mix(in srgb, var(--bg-primary) 40%, transparent);
+}
+
+/* Loose text on the wallpaper gets the same halo as elsewhere (wallpaper.css). */
+:root[data-wallpaper="on"] .map-cv :is(.map-mainlb, .map-linehd) {
+  text-shadow: var(--wp-text-halo);
+}
+
+/* A PR merged while the map was open: its commit on main, and the way the branch flows back (motion). */
+.map-merge circle {
+  fill: var(--pr-merged);
+  stroke: var(--bg-primary);
+  stroke-width: 2;
+}
+
+.map-merge text {
+  fill: var(--pr-merged);
+  stroke: var(--bg-primary);
+  stroke-width: 3;
+  paint-order: stroke;
+  font: 600 11.5px var(--font-ui);
+  font-variant-numeric: tabular-nums;
+  text-anchor: middle;
+}
+
+.map-merge text.is-left {
+  text-anchor: start;
+}
+
+.map-svg-fx path.mc {
+  stroke: var(--pr-merged);
+}
+
+.map-svg-fx circle.mc {
+  fill: var(--pr-merged);
+}
+
+.map-svg-fx circle.rp.mc {
+  fill: none;
+  stroke: var(--pr-merged);
+}
+
+/* Keyboard: the canvas and the labels show where focus is (the stops have their own ring). */
+.map-cv:focus-visible,
+.map-label:focus-visible .map-label__plate {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}

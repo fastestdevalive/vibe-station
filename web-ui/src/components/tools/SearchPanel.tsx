@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { openFileFromMap } from "@/components/map/openFromMap";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import { X } from "lucide-react";
 import type { ApiInstance } from "@/api";
@@ -286,6 +287,7 @@ export function SearchPanel({ api, worktreeId, scope = "worktree" }: SearchPanel
     } else {
       setActiveFilePathAtLine(worktreeId, path, line, matchText);
     }
+    openFileFromMap(worktreeId, path, inNewTab);
     setToolPanelTab("files");
   };
 

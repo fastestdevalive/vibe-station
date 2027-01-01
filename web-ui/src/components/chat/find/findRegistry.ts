@@ -32,6 +32,14 @@ export function updateFindPaneFocus(paneId: string): void {
   notify();
 }
 
+/** Opens the find box of `sessionId`'s chat, in the pane last focused if it is on screen twice. */
+export function openFindForSession(sessionId: string): void {
+  const [best] = [...registry.values()]
+    .filter((reg) => reg.sessionId === sessionId)
+    .sort((a, b) => b.lastFocusedAt - a.lastFocusedAt);
+  best?.open();
+}
+
 function getActiveFindPane(): FindPaneRegistration | null {
   if (registry.size === 0) return null;
   let best: FindPaneRegistration | null = null;

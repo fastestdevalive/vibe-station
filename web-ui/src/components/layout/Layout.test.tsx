@@ -11,6 +11,8 @@ import { ActionsHost } from "./TopActionsSlot";
 import { WorkspaceActions } from "./WorkspaceActions";
 import { ToolPanel } from "./ToolPanel";
 import { useToolsFit } from "@/context/ToolsFitContext";
+import { useMapFlight } from "@/components/map/motion/FlyLayer";
+import { useMapViewStore } from "@/store/mapViewStore";
 
 // Stub out PaneFullscreenChrome to focus only on Layout rendering/reconciling.
 vi.mock("@/components/layout/PaneFullscreenChrome", () => ({
@@ -1192,6 +1194,20 @@ describe("Layout tools pane slide (M12)", () => {
     expect(agentChildUnmounts).toBe(0);
   });
 
+  it("says how wide the main column will end while the tools pane slides, for the map", () => {
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      const w = this.classList.contains("main-stack") ? 1200 : 0;
+      return { x: 0, y: 0, left: 0, top: 0, width: w, height: 700, right: w, bottom: 700 } as DOMRect;
+    });
+    render(<Layout {...props} mapOpen />);
+    const stack = document.querySelector<HTMLElement>(".main-stack")!;
+    toggle();
+    // Closing: the whole column is the map's at the end.
+    expect(stack.dataset.mapEndW).toBe("1200");
+    flush(400);
+    expect(stack.dataset.mapEndW).toBeUndefined();
+  });
+
   it("a toggle mid-slide reverses it: the pane stays mounted and ends open", () => {
     render(<Layout {...props} />);
     toggle();
@@ -1278,5 +1294,278 @@ describe("Layout tools pane slide (M12)", () => {
     toggle();
     expect(screen.queryByTestId("tool-panel")).toBeNull();
     expect(group()).not.toHaveAttribute("data-tools-slide");
+  });
+});
+
+describe("Layout map overlay no-remount invariant", () => {
+  beforeEach(() => {
+    agentChildMounts = 0;
+    agentChildUnmounts = 0;
+  });
+
+  it("does not unmount agentPane contents when toggling mapOpen on and off", () => {
+    setLayoutState({ toolPanelVisible: true });
+    const props = {
+      topBar: <div />,
+      leftSidebar: <div />,
+      agentPane: <AgentChild />,
+      toolPanel: <div data-testid="tool-panel" />,
+      terminalDock: <div />,
+      leftColumnPx: 200,
+      isMobile: false,
+      mobileSidebarOpen: false,
+      onMobileSidebarClose: () => {},
+    };
+
+    const { rerender, container } = render(<Layout {...props} mapOpen={false} />);
+    expect(agentChildMounts).toBe(1);
+    expect(agentChildUnmounts).toBe(0);
+    expect(screen.getByTestId("agent-child").closest("[inert]")).toBeNull();
+
+    rerender(<Layout {...props} mapOpen={true} mapLayer={<div data-testid="map-layer" />} />);
+    expect(agentChildMounts).toBe(1);
+    expect(agentChildUnmounts).toBe(0);
+    expect(container.querySelector("#workspace-layout")).toHaveAttribute("data-map", "true");
+    expect(screen.getByTestId("agent-child").closest("[inert]")).not.toBeNull();
+    expect(screen.getByTestId("tool-panel").closest("[inert]")).toBeNull();
+    expect(screen.getByTestId("map-layer")).toBeInTheDocument();
+
+    rerender(<Layout {...props} mapOpen={false} />);
+    expect(agentChildMounts).toBe(1);
+    expect(agentChildUnmounts).toBe(0);
+    expect(container.querySelector("#workspace-layout")).not.toHaveAttribute("data-map");
+    expect(screen.getByTestId("agent-child").closest("[inert]")).toBeNull();
+  });
+
+  it("keeps the tools pane fullscreen on the map, but not the agent's, without clearing store state", () => {
+    setLayoutState({ toolPanelVisible: true });
+    act(() => useWorkspaceStore.getState().setWorkspacePaneFullscreen("tools"));
+    const props = {
+      topBar: <div />,
+      leftSidebar: <div />,
+      agentPane: <AgentChild />,
+      toolPanel: <div data-testid="tool-panel" />,
+      terminalDock: <div />,
+      leftColumnPx: 200,
+      isMobile: false,
+      mobileSidebarOpen: false,
+      onMobileSidebarClose: () => {},
+    };
+
+    const { rerender, container } = render(<Layout {...props} mapOpen={true} mapLayer={<div data-testid="map-layer" />} />);
+    expect(container.querySelector("#workspace-layout")).toHaveAttribute("data-pane-fullscreen", "tools");
+    expect(container.querySelector(".pane-viewport-fullscreen")).not.toBeNull();
+
+    act(() => useWorkspaceStore.getState().setWorkspacePaneFullscreen("agent"));
+    expect(container.querySelector("#workspace-layout")).not.toHaveAttribute("data-pane-fullscreen");
+    expect(useWorkspaceStore.getState().workspacePaneFullscreen).toBe("agent");
+
+    rerender(<Layout {...props} mapOpen={false} />);
+    expect(container.querySelector("#workspace-layout")).toHaveAttribute("data-pane-fullscreen", "agent");
+    expect(agentChildMounts).toBe(1);
+    expect(agentChildUnmounts).toBe(0);
+  });
+});
+
+describe("Map transition remount invariant", () => {
+  beforeEach(() => {
+    agentChildMounts = 0;
+    agentChildUnmounts = 0;
+    setLayoutState();
+  });
+
+  function Harness({ mapOpen, place = "wt-rail" }: { mapOpen: boolean; place?: string }) {
+    const base = place === "p1" ? { kind: "project" as const, id: place, dir: "" } : { kind: "worktree" as const, id: place, dir: "" };
+    const { mapBase, leaving, flyLayer } = useMapFlight(base, mapOpen);
+    return (
+      <Layout
+        topBar={<div />}
+        leftSidebar={<div />}
+        agentPane={<AgentChild />}
+        toolPanel={<div />}
+        terminalDock={<div />}
+        leftColumnPx={200}
+        isMobile={false}
+        mobileSidebarOpen={false}
+        onMobileSidebarClose={() => {}}
+        mapOpen={mapOpen}
+        mapLayer={
+          <>
+            {mapBase ? (
+              <div className="map-layer" data-testid="map-layer" inert={leaving}>
+                <div className="map-topbar" />
+              </div>
+            ) : null}
+            {flyLayer}
+          </>
+        }
+      />
+    );
+  }
+
+  it("keeps the agent mounted through a transition toggled twice, and leaves nothing running or styled", () => {
+    vi.useFakeTimers();
+    const rect = vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue({
+      x: 0, y: 0, left: 0, top: 0, right: 800, bottom: 600, width: 800, height: 600, toJSON: () => ({}),
+    } as DOMRect);
+    try {
+      const { rerender } = render(<Harness mapOpen={false} />);
+      const agent = screen.getByTestId("agent-child");
+      const flip = (open: boolean) => {
+        act(() => useMapViewStore.getState().setView("worktree:wt-rail:", open ? "map" : "tabs"));
+        rerender(<Harness mapOpen={open} />);
+      };
+
+      flip(true);
+      act(() => void vi.advanceTimersByTime(80));
+      expect(screen.getByTestId("map-fly")).toBeInTheDocument();
+      const under = () => agent.closest<HTMLElement>(".map-under")!;
+      expect(under()).toHaveAttribute("inert");
+      expect(Number(under().style.opacity)).toBeLessThan(1);
+
+      // Turned round half-way: Tabs take input at once, the map stays, inert, until it has gone.
+      flip(false);
+      act(() => void vi.advanceTimersByTime(40));
+      expect(under()).not.toHaveAttribute("inert");
+      expect(screen.getByTestId("map-layer")).toHaveAttribute("inert");
+
+      flip(true);
+      flip(false);
+      act(() => void vi.advanceTimersByTime(3000));
+      expect(screen.queryByTestId("map-layer")).toBeNull();
+      expect(screen.queryByTestId("map-fly")).toBeNull();
+      expect(under().style.opacity).toBe("");
+      expect(vi.getTimerCount()).toBe(0);
+      expect(screen.getByTestId("agent-child")).toBe(agent);
+      expect(agentChildMounts).toBe(1);
+      expect(agentChildUnmounts).toBe(0);
+    } finally {
+      rect.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("flies every time a project map is left for a worktree and entered again", () => {
+    vi.useFakeTimers();
+    const rect = vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue({
+      x: 0, y: 0, left: 0, top: 0, right: 800, bottom: 600, width: 800, height: 600, toJSON: () => ({}),
+    } as DOMRect);
+    try {
+      useMapViewStore.setState({ viewByPlace: { "project:p1:": "map" } });
+      const { rerender } = render(<Harness mapOpen place="p1" />);
+      // As `leaveMapForAgent` and `enterMapForPlace` do: only the destination's view is set.
+      const go = (place: string, view: "tabs" | "map") => {
+        act(() => useMapViewStore.getState().setView(place === "p1" ? "project:p1:" : `worktree:${place}:`, view));
+        rerender(<Harness mapOpen={view === "map"} place={place} />);
+      };
+      for (let round = 0; round < 2; round++) {
+        go("wt-rail", "tabs");
+        expect(screen.getByTestId("map-fly")).toBeInTheDocument();
+        act(() => void vi.advanceTimersByTime(3000));
+        go("p1", "map");
+        expect(screen.getByTestId("map-fly")).toBeInTheDocument();
+        act(() => void vi.advanceTimersByTime(3000));
+        expect(screen.queryByTestId("map-fly")).toBeNull();
+      }
+      // Turned round after a moment: the same map, so the flight carries on.
+      go("wt-rail", "tabs");
+      act(() => void vi.advanceTimersByTime(180));
+      go("p1", "map");
+      expect(screen.getByTestId("map-fly")).toBeInTheDocument();
+    } finally {
+      rect.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("Tools pane beside the map", () => {
+  beforeEach(() => {
+    agentChildMounts = 0;
+    agentChildUnmounts = 0;
+    setLayoutState();
+  });
+
+  const layout = (mapOpen: boolean) => (
+    <Layout
+      topBar={<div />}
+      isClassicLayout
+      actionsGroup={<button type="button">toggle</button>}
+      leftSidebar={<div />}
+      agentPane={<AgentChild />}
+      toolPanel={<div data-testid="tools-body">tools</div>}
+      terminalDock={<div data-testid="dock-body" />}
+      leftColumnPx={200}
+      isMobile={false}
+      mobileSidebarOpen={false}
+      onMobileSidebarClose={() => {}}
+      mapOpen={mapOpen}
+      mapLayer={mapOpen ? <div className="map-layer" /> : null}
+    />
+  );
+
+  it("keeps the same tools pane and its rail usable on the map, and puts only the agent and terminal under it", () => {
+    const { rerender } = render(layout(false));
+    const tools = screen.getByTestId("tools-body");
+    rerender(layout(true));
+    expect(screen.getByTestId("tools-body")).toBe(tools);
+    expect(tools.closest("[inert]")).toBeNull();
+    expect(tools.closest(".map-under")).toBeNull();
+    expect(screen.getByTestId("tools-rail-column")).toBeInTheDocument();
+    expect(screen.getByTestId("agent-child").closest("[inert]")).not.toBeNull();
+    expect(screen.getByTestId("dock-body").closest("[inert]")).not.toBeNull();
+    expect(agentChildMounts).toBe(1);
+    expect(agentChildUnmounts).toBe(0);
+  });
+
+  it("tells the map how much of the column the tools pane covers", () => {
+    const rect = (left: number, width: number) =>
+      ({ x: left, y: 0, left, top: 0, right: left + width, bottom: 600, width, height: 600, toJSON: () => ({}) }) as DOMRect;
+    const spy = vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      if (this.classList.contains("main-stack")) return rect(0, 1000);
+      if (this.classList.contains("tools-split-panel")) return rect(628, 372);
+      return rect(0, 0);
+    });
+    try {
+      const { container } = render(layout(true));
+      const stack = container.querySelector<HTMLElement>(".main-stack")!;
+      expect(stack.style.getPropertyValue("--map-tools-w")).toBe("372px");
+      expect(stack.style.getPropertyValue("--map-tools-h")).toBe("0px");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("watches and writes nothing for the map while there is none", () => {
+    const observed: Element[] = [];
+    let disconnected = 0;
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe(el: Element) {
+          observed.push(el);
+        }
+        unobserve() {}
+        disconnect() {
+          disconnected++;
+        }
+      },
+    );
+    try {
+      const { container, rerender } = render(layout(false));
+      const stack = container.querySelector<HTMLElement>(".main-stack")!;
+      const inset = () => observed.filter((el) => el === stack).length;
+      expect([inset(), stack.getAttribute("style") ?? ""]).toEqual([0, ""]);
+      rerender(layout(true));
+      expect(inset()).toBe(1);
+      expect(stack.style.getPropertyValue("--map-tools-w")).not.toBe("");
+      const before = disconnected;
+      rerender(layout(false));
+      expect(disconnected).toBeGreaterThan(before);
+      expect(stack.style.getPropertyValue("--map-tools-w")).toBe("");
+      expect(stack.style.getPropertyValue("--map-tools-h")).toBe("");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

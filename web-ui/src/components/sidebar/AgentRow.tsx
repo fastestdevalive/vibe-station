@@ -4,6 +4,7 @@ import { Link } from "react-router-dom";
 import type { Session } from "@/api/types";
 import { AccountBadge } from "@/components/accounts/AccountBadge";
 import { SessionHarnessIcon } from "@/components/agent/SessionHarnessIcon";
+import { selectFromOutside } from "@/components/map/mapNavigation";
 import { RelativeTime } from "@/components/layout/RelativeTime";
 import { DoneTag, StatusBadge } from "@/components/layout/StatusBadge";
 import { placeLabel, placeText } from "@/lib/placeLabel";
@@ -251,8 +252,10 @@ export function DraftRow({
           draggable={false}
           tabIndex={-1}
           onClick={(e) => {
-            if (!isModifiedClick(e)) requestPaneFlash(sess.id);
             ui.closeDrawer();
+            if (isModifiedClick(e)) return;
+            requestPaneFlash(sess.id);
+            selectFromOutside(sess, null);
           }}
         />
         <Guides {...nesting} />

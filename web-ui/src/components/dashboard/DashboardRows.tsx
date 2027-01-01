@@ -1,8 +1,9 @@
 import { Folder as FolderIcon } from "lucide-react";
+import { openAgent } from "@/components/map/mapNavigation";
 import type { ApiInstance } from "@/api";
 import type { Session } from "@/api/types";
 import { RelativeTime } from "@/components/layout/RelativeTime";
-import { openBase, openSession } from "@/lib/baseRoutes";
+import { openBase } from "@/lib/baseRoutes";
 import type { BaseRef } from "@/lib/baseLayout";
 import { sessionLabel } from "@/lib/sessionLabel";
 import type { FolderRow } from "./useBaseDashboardData";
@@ -21,7 +22,7 @@ export function AgentList({
   return (
     <ul className="wcard__rows">
       {agents.map((s) => (
-        <AgentRow key={s.id} session={s} api={api} where={whereOf?.(s)} onClick={() => openSession(s.id)} />
+        <AgentRow key={s.id} session={s} api={api} where={whereOf?.(s)} onClick={() => openAgent(s.id)} />
       ))}
     </ul>
   );

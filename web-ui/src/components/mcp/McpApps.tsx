@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from "react";
+import { openAgent } from "@/components/map/mapNavigation";
 import { ChevronDown } from "lucide-react";
 import type { ApiInstance } from "@/api";
 import { ApiError } from "@/api/errors";
 import type { McpAccess, McpApp, McpStatus, McpWaitingAgent } from "@/api/types";
 import { ConfirmDialog } from "@/components/dialogs/ConfirmDialog";
 import { useEventTargets } from "@/context/DemoEnv";
-import { openSession } from "@/lib/baseRoutes";
 import { AccessOptions, AppIcon } from "./parts";
 import { accessLabel, appDisplayName, appSubline, errorText, expiringInDays } from "./mcpLabels";
 import { refetchMcp, setMcpStatus } from "./useMcp";
@@ -16,7 +16,7 @@ export const ROWS_SETTLE_MS = 800;
 /** "1 agent needs you": to the first waiting agent. */
 function WaitingLink({ agents }: { agents: McpWaitingAgent[] }) {
   return (
-    <button type="button" className="mcp-link" onClick={() => openSession(agents[0]!.sessionId)}>
+    <button type="button" className="mcp-link" onClick={() => openAgent(agents[0]!.sessionId)}>
       {agents.length === 1 ? "1 agent needs you" : `${agents.length} agents need you`}
     </button>
   );

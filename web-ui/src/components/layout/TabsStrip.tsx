@@ -732,6 +732,7 @@ export function TabsStrip({ api, worktreeId, kind, scope = "worktree" }: TabsStr
                       data-closeable={closeable ? "true" : undefined}
                       data-archived={archived ? "true" : undefined}
                       data-draft={isDraft ? "true" : undefined}
+                      data-agent-tab={isAgent ? s.id : undefined}
                       className="tab"
                       onMouseDown={(e) => {
                         if (e.button === 1 && closeable && !isRenaming) e.preventDefault();
@@ -834,6 +835,7 @@ export function TabsStrip({ api, worktreeId, kind, scope = "worktree" }: TabsStr
                       ) : null}
                       <span
                         className="tab__content"
+                        data-agent-icon-first
                         style={{
                           position: "relative",
                           zIndex: 1,
@@ -878,7 +880,7 @@ export function TabsStrip({ api, worktreeId, kind, scope = "worktree" }: TabsStr
                                 api={api}
                               />
                             ) : null}
-                            <span className="tab__label" title={tooltip}>
+                            <span className="tab__label" data-agent-name title={tooltip}>
                               {label}
                             </span>
                           </>

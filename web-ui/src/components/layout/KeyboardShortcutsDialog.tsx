@@ -33,9 +33,9 @@ function isMac(): boolean {
 function KeyCombo({ combo }: { combo: string }) {
   const mac = isMac();
   const modMap: Record<string, string> = mac
-    ? { Ctrl: "⌘", Shift: "⇧", Alt: "⌥", ArrowUp: "↑", ArrowDown: "↓" }
-    : { Cmd: "Ctrl", ArrowUp: "↑", ArrowDown: "↓" };
-  const parts = combo.split("+").map((part) => modMap[part] ?? part);
+    ? { Ctrl: "⌘", Shift: "⇧", Alt: "⌥", ArrowUp: "↑", ArrowDown: "↓", ArrowLeft: "←", ArrowRight: "→" }
+    : { Cmd: "Ctrl", ArrowUp: "↑", ArrowDown: "↓", ArrowLeft: "←", ArrowRight: "→" };
+  const parts = (combo === "+" ? [combo] : combo.split("+")).map((part) => modMap[part] ?? part);
   return (
     <span className="shortcut-dialog__combo-parts">
       {parts.map((part, i) => (
@@ -68,6 +68,7 @@ const shortcutGroups = (): ShortcutGroup[] => [
       cmd("toggleTerminal", "Toggle terminal"),
       cmd("splitRight", "Split right"),
       cmd("splitDown", "Split down"),
+      cmd("toggleMapView", "Switch between Tabs and Map"),
       { keys: ["Alt+D"], action: "Jump to file diff" },
       { keys: ["Alt+Shift+D"], action: "Toggle inline/side-by-side diff" },
       { keys: ["Alt+H"], action: "Expand/collapse diff hunk" },
@@ -82,6 +83,17 @@ const shortcutGroups = (): ShortcutGroup[] => [
       cmd("newWorktree", "New worktree"),
       { keys: ["Alt+ArrowUp", "Alt+ArrowDown"], action: "Move the focused sidebar row" },
       { keys: ["F2"], action: "Rename the focused sidebar row" },
+    ],
+  },
+  {
+    title: "Map (with the map focused)",
+    shortcuts: [
+      { keys: ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"], action: "Move between agents" },
+      { keys: ["Enter"], action: "Open the focused agent or place" },
+      { keys: ["/"], action: "Find on the map" },
+      { keys: ["F"], action: "Fit the map" },
+      { keys: ["+", "-"], action: "Zoom" },
+      { keys: ["Esc"], action: "Back to the map from an agent or place" },
     ],
   },
   {

@@ -76,6 +76,7 @@ import {
   type VibeDraftTab,
 } from "@/lib/baseLayout";
 import { AREA_GROUP, hasViews, isAreaGroup, type ComposedLayout } from "@/lib/baseViews";
+import { useMapViewStore } from "@/store/mapViewStore";
 import { registerCommand } from "@/lib/commands";
 import { fitTree, storedSizes, touchesEdge } from "@/lib/fitTree";
 import { registerContentOpener } from "@/lib/openContent";
@@ -454,8 +455,8 @@ export function BaseWorkspace({ api, base, peek, onAgentCreated }: BaseWorkspace
           const tab = activeTabOf(current, win, focusedGroupId(current, win));
           return tab && CONTENT_KINDS.has(tab.kind) && tab.kind !== "new-tab" ? tab : null;
         },
-      }),
-    [base],
+      }, baseId),
+    [base, baseId],
   );
 
   useBrowserOpener(base, size);
@@ -543,9 +544,9 @@ export function BaseWorkspace({ api, base, peek, onAgentCreated }: BaseWorkspace
       if (tab) split(tab, group, side);
     };
     const off = [
-      registerCommand("splitRight", { run: splitFocused("right") }),
-      registerCommand("splitDown", { run: splitFocused("bottom") }),
-      registerCommand("toggleTerminal", { run: () => void toggleTerminal() }),
+      registerCommand("splitRight", { run: splitFocused("right"), leavesMap: true }),
+      registerCommand("splitDown", { run: splitFocused("bottom"), leavesMap: true }),
+      registerCommand("toggleTerminal", { run: () => void toggleTerminal(), leavesMap: true }),
     ];
     return () => off.forEach((f) => f());
   }, [base, split, toggleTerminal]);
@@ -736,6 +737,8 @@ export function BaseWorkspace({ api, base, peek, onAgentCreated }: BaseWorkspace
 
   useLayoutEffect(() => playGlide(boxRef.current));
 
+  const mapOn = useMapViewStore((s) => s.viewByPlace[baseKey(base)] === "map");
+
   if (!view) return <div className="empty-state">Loading…</div>;
 
   const focused = focusedGroupId(view, win);
@@ -898,6 +901,7 @@ export function BaseWorkspace({ api, base, peek, onAgentCreated }: BaseWorkspace
         groupId={groupId}
         paneKey={active?.id}
         flashId={severalPanes ? agentId : undefined}
+        underMap={mapOn}
         focused={focused === groupId}
         fullscreen={full}
         onFocus={() => store().focusGroup(base, groupId)}
@@ -1009,7 +1013,7 @@ export function BaseWorkspace({ api, base, peek, onAgentCreated }: BaseWorkspace
 /** The same object for the life of the workspace, calling what `ref` holds now. */
 const latestActions = (ref: { current: AgentPaneActions }): AgentPaneActions => ({
   dismiss: (...a) => ref.current.dismiss(...a),
-  toggleFullscreen: (...a) => ref.current.toggleFullscreen(...a),
+  toggleFullscreen: (...a) => ref.current.toggleFullscreen?.(...a),
   tabMenu: (...a) => ref.current.tabMenu(...a),
   paneItems: (...a) => ref.current.paneItems(...a),
   addable: (...a) => ref.current.addable(...a),
@@ -1022,6 +1026,7 @@ function GroupFrame({
   groupId,
   paneKey,
   flashId,
+  underMap,
   focused,
   fullscreen,
   onFocus,
@@ -1032,6 +1037,8 @@ function GroupFrame({
   paneKey: string | undefined;
   /** The agent session it shows, when a flash could single it out. */
   flashId: string | undefined;
+  /** The map covers the splits: a flash asked for now is dropped, not kept for later. */
+  underMap: boolean;
   focused: boolean;
   fullscreen: boolean;
   onFocus: () => void;
@@ -1046,8 +1053,9 @@ function GroupFrame({
   useEffect(() => {
     if (!flashId || request?.sessionId !== flashId) return;
     usePaneFlash.setState({ request: null });
+    if (underMap) return;
     if (Date.now() - request.at < PANE_FLASH_WAIT_MS) setFlash((n) => n + 1);
-  }, [flashId, request]);
+  }, [flashId, request, underMap]);
   useEffect(() => {
     const el = ref.current;
     if (!el) return undefined;

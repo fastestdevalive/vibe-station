@@ -111,6 +111,23 @@ The chip is an overlay: anything that ends up at the top-right of `#workspace-la
 
 ---
 
+## Map view
+
+A second view of a project, worktree, folder, space or Vibe: its branches and agents as a map, with the picked agent's pane beside it. The Tabs/Map switch is in the global status bar (`mod+shift+Y`).
+
+**Files:** `web-ui/src/components/map/` · `store/mapViewStore.ts` · `styles/map.css`, `mapTree.css`, `mapArrows.css` · `components/layout/PaneHostLayer.tsx`
+
+- **Never remount or resize a pane.** The map is drawn over the panes. `PaneHostLayer` keeps its hosts in key order, and the Tabs workspace under the map is hidden with `opacity: 0` and `inert`, never `display: none` or `visibility: hidden` (either makes a terminal refit). Only the agent beside the map is resized, once it settles.
+- **Which map.** A worktree or folder shows its project's map, framed on it (`mapKeyForBase`). Tabs or Map is remembered per place, the picked agent and camera per map.
+- **Leaving.** Opening a file, diff, page or terminal switches the place to Tabs (`openFromMap.ts`, through `registerOpenContentGuard`). A link to an agent or branch stays on the map. Any new way of opening content from the app must go through one of these.
+- **Pipeline.** `model/` builds the scene from the stores and `GET /projects/:id/map`; `layout/` and `routing/` are pure TypeScript with no DOM reads; `render/` draws it. Map and unknown git facts are optional: draw without them.
+- **Performance.** Panning and zooming write the transform straight to the DOM (`camera/useCamera.ts`), with no React state. A closed map has no listeners, fetches or frames. `bigMapStaysQuick.test.ts` holds layout and routing under 150 ms for 54 worktrees.
+- **Motion** (`motion/`) is DOM-only and off under `prefers-reduced-motion`.
+- **Arrows** go lead → subagent, with the head at the subagent, and stay quiet at rest.
+- **Mock.** `localStorage["vst-mock-map"] = "1"` seeds stacks, merged branches and reporting lines (`api/mockProjectMap.ts`); `"vst-mock-large-map"` the big one. End-to-end: `e2e/map.spec.ts`.
+
+---
+
 ## Dashboard layout pref
 
 `rust/vst-daemon/src/dashboard_layout/` (`DashboardLayoutHandle`) is the single writer of `shared_prefs` key `dashboardLayout`: every PUT runs a locked read-merge-prune against `StoreHandle::worktree_id_set()` and `project_id_set()`, and `spawn_prune_subscriber()` prunes deleted worktrees (`expandedWorktrees`) and deleted projects (`hiddenDirectAgentProjects`) (GC writes carry `clientId: null`). On the client, `dashboardLayoutStore` + `useDashboardLayoutSync` (mounted once in `Workspace.tsx` and `gallery/main.tsx`) is the single source for `dashboardLayout`. The daemon still serves `dashboardGrouping` for older clients; the web UI no longer reads it. The two "Show direct agents" filters live in `dashboardLayout` and are independent: `hideDirectAgentsOnHome` (one flag, Home only) and `hiddenDirectAgentProjects` (per project, project dashboards only).

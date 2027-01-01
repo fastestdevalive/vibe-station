@@ -1,15 +1,18 @@
 /** The sidebar while on a Vibe: every Vibe, its chats under it. */
 import { Plus } from "lucide-react";
 import { useEffect, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import type { Session, Vibe } from "@/api/types";
 import { RelativeTime } from "@/components/layout/RelativeTime";
 import { StatusBadge } from "@/components/layout/StatusBadge";
 import { VibeAvatar } from "@/components/vibes/VibeAvatar";
-import { pathForBase } from "@/lib/baseRoutes";
+import { baseKey } from "@/lib/baseLayout";
+import { parseBasePath, pathForBase } from "@/lib/baseRoutes";
+import { frame, selectFromOutside } from "@/components/map/mapNavigation";
 import { sessionActivityAt } from "@/lib/sessionActivity";
 import { sessionLabel } from "@/lib/sessionLabel";
 import { isUnread } from "@/lib/unread";
+import { useMapViewStore } from "@/store/mapViewStore";
 import { vibeRollup } from "@/store/vibesStore";
 import { AgentIcon, SessionMenuButton } from "./AgentRow";
 import { Collapse } from "./Collapse";
@@ -28,6 +31,7 @@ export function orderVibes(vibes: Vibe[], order: string[] | undefined): Vibe[] {
 
 function ChatRow({ vibe, chat, last }: { vibe: Vibe; chat: Session; last: boolean }) {
   const ui = useSidebar();
+  const location = useLocation();
   const href = vibeHref(vibe.id, chat.id);
   const label = sessionLabel(chat);
   return (
@@ -49,8 +53,14 @@ function ChatRow({ vibe, chat, last }: { vibe: Vibe; chat: Session; last: boolea
           draggable={false}
           data-nav-row
           onClick={(e) => {
-            if (!isModifiedClick(e)) requestPaneFlash(chat.id);
             ui.closeDrawer();
+            if (isModifiedClick(e)) return;
+            requestPaneFlash(chat.id);
+            if (ui.isMobile) {
+              useMapViewStore.getState().setView(baseKey({ kind: "vibe", id: vibe.id, dir: "" }), "tabs");
+              return;
+            }
+            selectFromOutside(chat, parseBasePath(location.pathname, location.search));
           }}
         />
         <span className="sb-guides" aria-hidden>
@@ -95,6 +105,7 @@ export function VibesList({ vibes }: { vibes: Vibe[] }) {
                 data-nav-row
                 onClick={(e) => {
                   if (isModifiedClick(e)) return;
+                  frame(parseBasePath(ui.pathname, window.location.search), { kind: "vibe", id: vibe.id, dir: "" });
                   if (ui.pathname === vibeHref(vibe.id)) {
                     e.preventDefault();
                     setOpen((o) => ({ ...o, [vibe.id]: !expanded }));
@@ -124,6 +135,8 @@ export function VibesList({ vibes }: { vibes: Vibe[] }) {
                 title="New chat"
                 onClick={() => {
                   ui.closeDrawer();
+                  // The new chat's composer is in Tabs; the map has nowhere to show it.
+                  useMapViewStore.getState().setView(baseKey({ kind: "vibe", id: vibe.id, dir: "" }), "tabs");
                   navigate(pathForBase({ kind: "vibe", id: vibe.id, dir: "" }), { state: { newVibeChat: Date.now() } });
                 }}
               >

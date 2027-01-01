@@ -6,7 +6,7 @@ import { createContext, useContext, useRef, useSyncExternalStore, type ReactNode
  * and never moves; the registry only picks which host row reserves the chip's width (its reserve span).
  */
 /** Zones that can reserve the chip's width (`TopActionsOwner`'s `zones`, Layout's routing). */
-export type GroupZone = "tools" | "agent" | "canvas";
+export type GroupZone = "tools" | "agent" | "canvas" | "map";
 
 /**
  * Host priorities (higher wins inside a zone; ties go to the earliest registration, so a host that re-registers

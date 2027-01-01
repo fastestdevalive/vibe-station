@@ -1,6 +1,7 @@
 import { ApiError } from "../../api/errors";
 import type { FileScope } from "../../api/types";
 import { withoutStoreFileOpen } from "../../hooks/contentBridge";
+import { leavingMap } from "../../components/map/openFromMap";
 import { useWorkspaceStore } from "../../hooks/useStore";
 import { fileTab } from "../baseLayout";
 import { pathForBase } from "../baseRoutes";
@@ -44,6 +45,9 @@ export async function openFileLink(t: FileTarget, ctx: LinkContext): Promise<voi
     emitLinkNotice(`Outside this ${scope === "vibe" ? "Vibe’s folder" : "worktree"} and not a registered artifact`);
     return;
   }
+
+  const leaving = leavingMap();
+  if (leaving && (!(await leaving) || isSuperseded(token))) return;
 
   const currentBase = useToolsBaseStore.getState().base;
   const canOpenSplit =

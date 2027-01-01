@@ -3,6 +3,8 @@ import { MOBILE_QUERY } from "../../hooks/useIsMobile";
 import { useServerStore } from "../../hooks/useServerStore";
 import { useWorkspaceStore, type ToolTab } from "../../hooks/useStore";
 import { useVibesStore } from "../../store/vibesStore";
+import { useMapViewStore } from "../../store/mapViewStore";
+import { baseKey } from "../baseLayout";
 import { baseOfSession, pathForBase } from "../baseRoutes";
 import { isSplitContent, isToolPanelShown } from "../toolsPaneView";
 import { navigateTo } from "./linkNavigator";
@@ -97,6 +99,7 @@ export async function focusContext(r: FocusRequest): Promise<void> {
     const files = `${pathForBase({ kind: "vibe", id, dir: "" })}?browse=files`;
     // A link inside that view is already there: a second entry would take two Backs to leave.
     const there = window.location.pathname + window.location.search === files;
+    useMapViewStore.getState().setView(baseKey({ kind: "vibe", id, dir: "" }), "tabs");
     if (!there && !navigateTo(files)) return background(true);
     // Activating a context drops any pending line jump, so write only once the Vibe is the active one.
     if (!isContextActive(id, scope)) {
@@ -118,6 +121,7 @@ export async function focusContext(r: FocusRequest): Promise<void> {
   const home = session ? baseOfSession(session) : null;
   const base = home && home.kind === scope && home.id === id ? home : { kind: scope, id, dir: "" };
   const route = pathForBase(base, sessionId);
+  useMapViewStore.getState().setView(baseKey(base), "tabs");
   let navigated = true;
   if (window.location.pathname !== route.split("?")[0]) navigated = navigateTo(route);
   if (!navigated) return background(true);
