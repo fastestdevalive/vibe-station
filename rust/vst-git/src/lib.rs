@@ -27,6 +27,7 @@
 //! subset `recover`/`rollback`/`worktree_service`/`session_id` need, defined
 //! here locally so this crate does not reach outside its own module.
 
+pub mod branch_map;
 pub mod branch_validator;
 pub mod commits_exist;
 pub mod dev_switch;
@@ -44,6 +45,7 @@ pub mod slugify;
 pub mod submodule_range;
 pub mod worktree_service;
 
+pub use branch_map::{branch_map, BranchMap, BranchMapCache, BranchMapWorktree, WorktreeIn};
 pub use branch_validator::{branch_exists_in_repo, validate_branch, ValidationResult};
 pub use commits_exist::{existing_commits, is_candidate_sha};
 pub use diff_text::{file_diff, git_dir, is_valid_base_sha, rename_map, DiffTextError};

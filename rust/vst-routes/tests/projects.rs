@@ -239,6 +239,63 @@ async fn test_list_projects_order() {
 }
 
 #[tokio::test]
+async fn test_project_map_unknown_id_is_not_found() {
+    let (_dir, _store, _broadcaster, routes) = test_env();
+    let err = routes.get_project_map("nope").await.unwrap_err();
+    assert!(matches!(err, ProjectRouteError::NotFound(_)), "{err:?}");
+}
+
+#[tokio::test]
+async fn test_project_map_callers_share_only_a_run_that_started_after_them() {
+    let (dir, store, _broadcaster, routes) = test_env();
+    let repo = dir.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    init_git_repo(&repo);
+    register_git_project(&store, "p", &repo).await;
+
+    // One poll each, in order: `first` starts its run, then `late` and `third` queue behind it.
+    let first = routes.get_project_map("p");
+    let late = routes.get_project_map("p");
+    let third = routes.get_project_map("p");
+    tokio::pin!(first, late, third);
+    tokio::select! {
+        biased;
+        _ = &mut first => panic!("first run finished in one poll"),
+        () = std::future::ready(()) => {}
+    }
+    tokio::select! {
+        biased;
+        _ = &mut late => panic!("late caller did not wait"),
+        () = std::future::ready(()) => {}
+    }
+    tokio::select! {
+        biased;
+        _ = &mut third => panic!("third caller did not wait"),
+        () = std::future::ready(()) => {}
+    }
+    let before = first.await.unwrap();
+
+    let commit = || {
+        let status = Command::new("git")
+            .args(["commit", "--allow-empty", "-m", "next"])
+            .current_dir(&repo)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    };
+
+    // `late` has not been polled again, so its run sees this commit.
+    commit();
+    let after = late.await.unwrap();
+    assert_ne!(before.main_sha, after.main_sha);
+
+    // `third` was already waiting when that run started, so it shares the result.
+    commit();
+    let shared = third.await.unwrap();
+    assert_eq!(shared.main_sha, after.main_sha);
+}
+
+#[tokio::test]
 async fn test_list_project_branches() {
     let (dir, store, _broadcaster, routes) = test_env();
 

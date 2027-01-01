@@ -200,3 +200,30 @@ pub struct ProjectError {
     pub conflict_with: Option<String>,
     pub details: Option<serde_json::Value>,
 }
+
+/// `GET /projects/:id/map` response.
+#[skip_serializing_none]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectMapGit {
+    pub project_id: String,
+    pub is_git: bool,
+    pub main_branch: Option<String>,
+    pub main_sha: Option<String>,
+    pub worktrees: Vec<ProjectMapWorktree>,
+}
+
+/// Per-worktree git facts inside [`ProjectMapGit`].
+#[skip_serializing_none]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectMapWorktree {
+    pub id: String,
+    pub branch: Option<String>,
+    pub head_sha: Option<String>,
+    pub ahead: Option<u32>,
+    pub behind: Option<u32>,
+    pub fork_sha: Option<String>,
+    pub base_worktree_id: Option<String>,
+    pub error: Option<String>,
+}

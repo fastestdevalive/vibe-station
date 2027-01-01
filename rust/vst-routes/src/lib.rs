@@ -35,6 +35,7 @@ pub mod open;
 pub mod ordered_lists;
 pub mod permission_routes;
 pub mod project_icon;
+pub mod project_map;
 pub mod projects;
 pub mod reset_carry;
 pub mod resolve_link;

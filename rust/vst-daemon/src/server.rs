@@ -1165,6 +1165,7 @@ pub fn router_from_state(state: AppState) -> Router {
         )
         .route("/projects/create", post(handle_create_new_project))
         .route("/projects/:id/branches", get(handle_list_project_branches))
+        .route("/projects/:id/map", get(handle_get_project_map))
         .route(
             "/projects/:id",
             get(handle_get_project)
@@ -2741,6 +2742,18 @@ async fn handle_list_project_branches(
     state
         .project_routes
         .list_project_branches(&id)
+        .await
+        .map(Json)
+        .map_err(project_err_to_response)
+}
+
+async fn handle_get_project_map(
+    State(state): State<AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Result<Json<vst_types::rest::projects::ProjectMapGit>, (StatusCode, Json<serde_json::Value>)> {
+    state
+        .project_routes
+        .get_project_map(&id)
         .await
         .map(Json)
         .map_err(project_err_to_response)

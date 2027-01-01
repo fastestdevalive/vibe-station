@@ -16,6 +16,7 @@ use std::sync::Arc;
 
 use tokio::process::Command;
 
+use crate::project_map::ProjectMapState;
 use vst_agents::home::home_dir;
 use vst_agents::json_agent_registry::JsonAgentRegistry;
 use vst_agents::json_agent_session::JsonAgentSession;
@@ -178,6 +179,8 @@ pub struct ProjectRoutes {
     pub accounts: Option<vst_accounts::AccountsHandle>,
     /// Forge dispatch for `resolve-refs`' `forge` (`None` = no forge links).
     pub scm: Option<Arc<vst_scm::Multi>>,
+    /// State behind `GET /projects/:id/map`.
+    pub project_map: Arc<ProjectMapState>,
 }
 
 impl ProjectRoutes {
@@ -204,6 +207,7 @@ impl ProjectRoutes {
             terminal_delivery: None,
             accounts: None,
             scm: None,
+            project_map: Arc::default(),
         }
     }
 

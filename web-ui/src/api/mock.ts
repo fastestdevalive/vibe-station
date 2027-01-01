@@ -74,6 +74,7 @@ import type {
   PermissionLevel,
   Project,
   ProjectBranchesResponse,
+  ProjectMapGit,
   ResolveLinkResult,
   ResolveRefsResult,
   SearchResult,
@@ -144,6 +145,7 @@ import { createFoldersMock } from "./mockFolders";
 import { createSpacesMock } from "./mockSpaces";
 import { createVibesMock } from "./mockVibes";
 import { seedRevampDemo } from "./mockRevampDemo";
+import { buildMockProjectMap, isMapSeedEnabled, seedProjectMapFixtures } from "./mockProjectMap";
 import { ApiError } from "./errors";
 import { createMockArtifacts } from "./mockArtifacts";
 import { createMockCommentThreads } from "./mockComments";
@@ -427,6 +429,8 @@ export interface MockSeed {
   legacyOrderedLists?: boolean;
   /** Add a space, a Vibe with a chat and memory, and a folder agent (dev-mock only). */
   revampDemo?: boolean;
+  /** Add project map fixtures (3-deep stack, merged/hidden worktrees, cross-place parent links). */
+  projectMap?: boolean;
 }
 
 // Mirrors the daemon's per-CLI `supports_json()` capability for the mock's
@@ -714,6 +718,10 @@ export function createMockApi(seed: MockSeed = {}) {
       sortOrder: 1,
     },
   ];
+
+  if (!seed.worktrees && !seed.sessions && (seed.projectMap || isMapSeedEnabled())) {
+    seedProjectMapFixtures(worktrees, sessions, nowIso);
+  }
 
   // `?mcp=agentask`: a Rich Chat agent that a connected MCP app started is waiting for approval.
   const mcpAgentAsk = mockMcpScenarioFromUrl() === "agentask";
@@ -1072,6 +1080,13 @@ export function createMockApi(seed: MockSeed = {}) {
         .map((w) => w.baseBranch);
       const branches = [...new Set([defaultBranch, ...others, "feature/example"])].filter(Boolean) as string[];
       return { branches, defaultBranch };
+    },
+
+    async getProjectMap(projectId: string): Promise<ProjectMapGit> {
+      const project = projects.find((p) => p.id === projectId);
+      if (!project) throw new ApiError("not found", 404);
+      const projectWorktrees = worktrees.filter((w) => w.projectId === projectId);
+      return buildMockProjectMap(project, projectWorktrees);
     },
 
     async gitInitProject(
