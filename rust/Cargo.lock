@@ -3508,7 +3508,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vst-accounts"
-version = "1.0.1-beta"
+version = "1.0.2-beta"
 dependencies = [
  "chrono",
  "serde",
@@ -3523,7 +3523,7 @@ dependencies = [
 
 [[package]]
 name = "vst-activity"
-version = "1.0.1-beta"
+version = "1.0.2-beta"
 dependencies = [
  "tempfile",
  "tokio",
@@ -3534,7 +3534,7 @@ dependencies = [
 
 [[package]]
 name = "vst-agents"
-version = "1.0.1-beta"
+version = "1.0.2-beta"
 dependencies = [
  "agent-client-protocol",
  "async-trait",
@@ -3564,7 +3564,7 @@ dependencies = [
 
 [[package]]
 name = "vst-artifacts"
-version = "1.0.1-beta"
+version = "1.0.2-beta"
 dependencies = [
  "async-trait",
  "chrono",
@@ -3581,7 +3581,7 @@ dependencies = [
 
 [[package]]
 name = "vst-browser"
-version = "1.0.1-beta"
+version = "1.0.2-beta"
 dependencies = [
  "futures-util",
  "html5ever",
@@ -3600,7 +3600,7 @@ dependencies = [
 
 [[package]]
 name = "vst-checkpoints"
-version = "1.0.1-beta"
+version = "1.0.2-beta"
 dependencies = [
  "chrono",
  "sha2",
@@ -3614,7 +3614,7 @@ dependencies = [
 
 [[package]]
 name = "vst-cli"
-version = "1.0.1-beta"
+version = "1.0.2-beta"
 dependencies = [
  "anyhow",
  "axum",
@@ -3639,7 +3639,7 @@ dependencies = [
 
 [[package]]
 name = "vst-daemon"
-version = "1.0.1-beta"
+version = "1.0.2-beta"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3703,7 +3703,7 @@ dependencies = [
 
 [[package]]
 name = "vst-devices"
-version = "1.0.1-beta"
+version = "1.0.2-beta"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3729,7 +3729,7 @@ dependencies = [
 
 [[package]]
 name = "vst-diff"
-version = "1.0.1-beta"
+version = "1.0.2-beta"
 dependencies = [
  "similar",
  "vst-types",
@@ -3737,7 +3737,7 @@ dependencies = [
 
 [[package]]
 name = "vst-diffstat"
-version = "1.0.1-beta"
+version = "1.0.2-beta"
 dependencies = [
  "serde_json",
  "tempfile",
@@ -3750,7 +3750,7 @@ dependencies = [
 
 [[package]]
 name = "vst-fswatch"
-version = "1.0.1-beta"
+version = "1.0.2-beta"
 dependencies = [
  "ignore",
  "notify",
@@ -3763,7 +3763,7 @@ dependencies = [
 
 [[package]]
 name = "vst-git"
-version = "1.0.1-beta"
+version = "1.0.2-beta"
 dependencies = [
  "fancy-regex",
  "getrandom 0.4.3",
@@ -3782,7 +3782,7 @@ dependencies = [
 
 [[package]]
 name = "vst-harness-limits"
-version = "1.0.1-beta"
+version = "1.0.2-beta"
 dependencies = [
  "chrono",
  "tokio",
@@ -3792,7 +3792,7 @@ dependencies = [
 
 [[package]]
 name = "vst-lifecycle"
-version = "1.0.1-beta"
+version = "1.0.2-beta"
 dependencies = [
  "mockito",
  "regex",
@@ -3815,7 +3815,7 @@ dependencies = [
 
 [[package]]
 name = "vst-lsp"
-version = "1.0.1-beta"
+version = "1.0.2-beta"
 dependencies = [
  "anyhow",
  "libc",
@@ -3834,7 +3834,7 @@ dependencies = [
 
 [[package]]
 name = "vst-machine"
-version = "1.0.1-beta"
+version = "1.0.2-beta"
 dependencies = [
  "libc",
  "percent-encoding",
@@ -3850,7 +3850,7 @@ dependencies = [
 
 [[package]]
 name = "vst-mcp"
-version = "1.0.1-beta"
+version = "1.0.2-beta"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -3871,7 +3871,7 @@ dependencies = [
 
 [[package]]
 name = "vst-proc"
-version = "1.0.1-beta"
+version = "1.0.2-beta"
 dependencies = [
  "anyhow",
  "libc",
@@ -3885,7 +3885,7 @@ dependencies = [
 
 [[package]]
 name = "vst-review"
-version = "1.0.1-beta"
+version = "1.0.2-beta"
 dependencies = [
  "async-trait",
  "html5ever",
@@ -3908,7 +3908,7 @@ dependencies = [
 
 [[package]]
 name = "vst-routes"
-version = "1.0.1-beta"
+version = "1.0.2-beta"
 dependencies = [
  "async-trait",
  "axum",
@@ -3950,7 +3950,7 @@ dependencies = [
 
 [[package]]
 name = "vst-rpc"
-version = "1.0.1-beta"
+version = "1.0.2-beta"
 dependencies = [
  "serde_json",
  "thiserror 1.0.69",
@@ -3960,7 +3960,7 @@ dependencies = [
 
 [[package]]
 name = "vst-scm"
-version = "1.0.1-beta"
+version = "1.0.2-beta"
 dependencies = [
  "mockito",
  "percent-encoding",
@@ -3976,7 +3976,7 @@ dependencies = [
 
 [[package]]
 name = "vst-spaces"
-version = "1.0.1-beta"
+version = "1.0.2-beta"
 dependencies = [
  "chrono",
  "serde",
@@ -3993,7 +3993,7 @@ dependencies = [
 
 [[package]]
 name = "vst-store"
-version = "1.0.1-beta"
+version = "1.0.2-beta"
 dependencies = [
  "rusqlite",
  "serde",
@@ -4009,7 +4009,7 @@ dependencies = [
 
 [[package]]
 name = "vst-tasks"
-version = "1.0.1-beta"
+version = "1.0.2-beta"
 dependencies = [
  "chrono",
  "libc",
@@ -4022,7 +4022,7 @@ dependencies = [
 
 [[package]]
 name = "vst-testkit"
-version = "1.0.1-beta"
+version = "1.0.2-beta"
 dependencies = [
  "serde",
  "serde_json",
@@ -4032,7 +4032,7 @@ dependencies = [
 
 [[package]]
 name = "vst-types"
-version = "1.0.1-beta"
+version = "1.0.2-beta"
 dependencies = [
  "serde",
  "serde_json",
@@ -4043,7 +4043,7 @@ dependencies = [
 
 [[package]]
 name = "vst-vibes"
-version = "1.0.1-beta"
+version = "1.0.2-beta"
 dependencies = [
  "chrono",
  "hex",
@@ -4061,7 +4061,7 @@ dependencies = [
 
 [[package]]
 name = "vst-wallpapers"
-version = "1.0.1-beta"
+version = "1.0.2-beta"
 dependencies = [
  "axum",
  "reqwest",
@@ -4077,7 +4077,7 @@ dependencies = [
 
 [[package]]
 name = "vst-ws"
-version = "1.0.1-beta"
+version = "1.0.2-beta"
 dependencies = [
  "async-trait",
  "futures",
