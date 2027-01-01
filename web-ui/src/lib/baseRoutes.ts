@@ -2,9 +2,10 @@
 import type { Session } from "@/api/types";
 import type { BaseRef } from "@/lib/baseLayout";
 import { MOBILE_QUERY } from "@/hooks/useIsMobile";
+import { useWorkspaceStore } from "@/hooks/useStore";
 import { useServerStore } from "@/hooks/useServerStore";
 import { sessionDir } from "@/lib/sessionDir";
-import { mainAgentOf } from "@/lib/sessionVisibility";
+import { openingAgentOf } from "@/lib/sessionVisibility";
 
 /** The base a session lives in; null for a session with no vibe, worktree or project (global draft). */
 export function baseOfSession(
@@ -69,11 +70,12 @@ export function openSession(sessionId: string, opts?: { inSpace?: string }): voi
   }
 }
 
-/** Route of a base picked from a list: on desktop a worktree opens on its main agent. */
+/** Route of a base picked from a list: on desktop a worktree opens on an agent (`openingAgentOf`). */
 export function pathToOpenBase(ref: BaseRef): string {
   if (ref.kind !== "worktree" || ref.dir || window.matchMedia?.(MOBILE_QUERY).matches) return pathForBase(ref);
   const { sessions } = useServerStore.getState();
-  return pathForBase(ref, mainAgentOf(sessions.filter((s) => s.worktreeId === ref.id))?.id);
+  const lastId = useWorkspaceStore.getState().lastSessionByWorktree[ref.id];
+  return pathForBase(ref, openingAgentOf(sessions.filter((s) => s.worktreeId === ref.id), lastId)?.id);
 }
 
 /** Show a base in this window. */

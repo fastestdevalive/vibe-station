@@ -1,3 +1,4 @@
+import { useWorkspaceStore } from "@/hooks/useStore";
 import { SortableContext } from "@dnd-kit/sortable";
 import { MoreHorizontal, Pin } from "lucide-react";
 import { Link } from "react-router-dom";
@@ -11,7 +12,7 @@ import { PlacedName } from "@/components/shared/PlacedName";
 import { listPlace, placeText } from "@/lib/placeLabel";
 import { sessionActivityAt } from "@/lib/sessionActivity";
 import { sessionLabel, worktreeLabel } from "@/lib/sessionLabel";
-import { mainAgentOf } from "@/lib/sessionVisibility";
+import { openingAgentOf } from "@/lib/sessionVisibility";
 import { worktreePrStatus } from "@/lib/statusColor";
 import { isUnread } from "@/lib/unread";
 import { workingDriversDetail, worktreeRolledUpStatusDetail } from "@/lib/worktreeStatus";
@@ -116,7 +117,8 @@ function PinnedWorktree({ worktree: w, activity }: { worktree: Worktree; activit
   const dnd = useRowDnd(`pin:${w.id}`, { kind: "worktree", worktreeId: w.id, list: "sb:pinned" }, { disabled: ui.dragDisabled, label });
   const proj = ui.projectById[w.projectId];
   const sessions = ui.sessions.filter((s) => s.worktreeId === w.id);
-  const main = ui.isMobile ? undefined : mainAgentOf(sessions);
+  const lastId = useWorkspaceStore((s) => s.lastSessionByWorktree[w.id]);
+  const agent = ui.isMobile ? undefined : openingAgentOf(sessions, lastId);
   const rollup = worktreeRolledUpStatusDetail(sessions, ui.sessionStates);
   const editing = ui.rename?.kind === "worktree" && ui.rename.id === w.id && ui.rename.site === "pinned";
   return (
@@ -147,7 +149,7 @@ function PinnedWorktree({ worktree: w, activity }: { worktree: Worktree; activit
         }}
       >
         <Link
-          to={main ? ui.sessionHref(main) : `/worktree/${w.id}`}
+          to={agent ? ui.sessionHref(agent) : `/worktree/${w.id}`}
           className="wt-row__stretch-link"
           draggable={false}
           aria-label={`Open pinned worktree ${label}`}
@@ -155,7 +157,7 @@ function PinnedWorktree({ worktree: w, activity }: { worktree: Worktree; activit
             if (isModifiedClick(e)) return;
             ui.selectWorktree(w.projectId, w);
             // Selecting already navigated: the Link must not add a second history entry.
-            if (main || location.pathname + location.search === `/worktree/${w.id}`) e.preventDefault();
+            if (agent || location.pathname + location.search === `/worktree/${w.id}`) e.preventDefault();
           }}
           tabIndex={-1}
         />

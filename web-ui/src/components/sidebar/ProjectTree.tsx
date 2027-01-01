@@ -1,4 +1,5 @@
 /** Projects: project rows and their body (direct agents, root folders and worktrees, agents). */
+import { useWorkspaceStore } from "@/hooks/useStore";
 import { SortableContext } from "@dnd-kit/sortable";
 import { ChevronRight, Folder as FolderIcon, FolderOpen, MoreHorizontal, Pin, Plus, Shield } from "lucide-react";
 import { Link } from "react-router-dom";
@@ -13,7 +14,7 @@ import { WorktreeIcon } from "@/components/shared/WorktreeIcon";
 import { sessionLabel, worktreeLabel } from "@/lib/sessionLabel";
 import { sessionActivityAt } from "@/lib/sessionActivity";
 import { sessionDir } from "@/lib/sessionDir";
-import { isSupersededSession, mainAgentOf } from "@/lib/sessionVisibility";
+import { isSupersededSession, openingAgentOf } from "@/lib/sessionVisibility";
 import { orderBaseRows, visibleFolders } from "@/lib/sidebarTree";
 import { worktreePrStatus } from "@/lib/statusColor";
 import { workingDriversDetail, worktreeRolledUpStatusDetail } from "@/lib/worktreeStatus";
@@ -217,7 +218,8 @@ function WorktreeRow({ project, worktree: w, content, bulk }: { project: Project
   const open = searching ? agents.length > 0 || folders.length > 0 : expandable && (selected || showsDraft(agents, ui));
   const editing = ui.rename?.kind === "worktree" && ui.rename.id === w.id && ui.rename.site === "tree";
   /** What the row opens on desktop. */
-  const main = ui.isMobile ? undefined : mainAgentOf(sessions);
+  const lastId = useWorkspaceStore((s) => s.lastSessionByWorktree[w.id]);
+  const agent = ui.isMobile ? undefined : openingAgentOf(sessions, lastId);
   const select = () => ui.selectWorktree(project.id, w);
 
   return (
@@ -256,7 +258,7 @@ function WorktreeRow({ project, worktree: w, content, bulk }: { project: Project
         }}
       >
         <Link
-          to={main ? ui.sessionHref(main) : `/worktree/${w.id}`}
+          to={agent ? ui.sessionHref(agent) : `/worktree/${w.id}`}
           className="wt-row__stretch-link"
           draggable={false}
           aria-label={`Open worktree ${label}`}
@@ -271,7 +273,7 @@ function WorktreeRow({ project, worktree: w, content, bulk }: { project: Project
             if (ui.isWorktreeActive(w.id) && !ui.routeDir) e.preventDefault();
             select();
             // Selecting already navigated: the Link must not add a second history entry.
-            if (main || location.pathname + location.search === `/worktree/${w.id}`) e.preventDefault();
+            if (agent || location.pathname + location.search === `/worktree/${w.id}`) e.preventDefault();
           }}
         />
         <div className="wt-row__expand">

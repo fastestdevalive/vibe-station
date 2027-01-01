@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Project, Session, Worktree } from "@/api/types";
 import { listPlace, placeLabel, placeText } from "./placeLabel";
-import { mainAgentOf } from "./sessionVisibility";
+import { mainAgentOf, openingAgentOf } from "./sessionVisibility";
 
 const agent = (id: string, over: Partial<Session> = {}): Session =>
   ({ id, type: "agent", state: "idle", name: id, projectId: "p1", worktreeId: null, ...over }) as Session;
@@ -63,3 +63,23 @@ describe("mainAgentOf", () => {
     expect(mainAgentOf([inFolder, agent("d", { state: "drafting" })])).toBeUndefined();
   });
 });
+describe("openingAgentOf", () => {
+  const main = agent("m", { isMain: true });
+  const other = agent("a");
+
+  it("opens on the agent last shown, following its replacement", () => {
+    expect(openingAgentOf([main, other], "a")?.id).toBe("a");
+    expect(openingAgentOf([main, agent("old", { supersededBy: "a" }), other], "old")?.id).toBe("a");
+  });
+
+  it("falls back to the main agent when that one is gone, exited, archived or in a folder", () => {
+    for (const last of [agent("a", { state: "exited" }), agent("a", { archivedAt: "2026-01-01" }), agent("a", { dir: "sub" })]) {
+      expect(openingAgentOf([main, last], "a")?.id).toBe("m");
+    }
+    expect(openingAgentOf([main], "a")?.id).toBe("m");
+    expect(openingAgentOf([main, other], undefined)?.id).toBe("m");
+    const dead = [agent("m", { isMain: true, state: "exited" }), agent("a", { state: "exited" })];
+    expect(openingAgentOf(dead, "a")?.id).toBe("a");
+  });
+});
+

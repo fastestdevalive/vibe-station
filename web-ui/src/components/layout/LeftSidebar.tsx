@@ -21,7 +21,7 @@ import { Logo } from "@/components/shared/Logo";
 import { StatusBadge } from "@/components/layout/StatusBadge";
 import { sessionLabel, draftLabel, worktreeLabel } from "@/lib/sessionLabel";
 import { renderDraftText } from "@/lib/mentions";
-import { mainAgentOf, pickNextDirectAgent, projectTabIds, isSupersededSession, resolveSupersededChain } from "@/lib/sessionVisibility";
+import { openingAgentOf, pickNextDirectAgent, projectTabIds, isSupersededSession, resolveSupersededChain } from "@/lib/sessionVisibility";
 import { ConfirmDialog } from "@/components/dialogs/ConfirmDialog";
 import { ArchivedDialog } from "@/components/dialogs/ArchivedDialog";
 import { TerminateAgentDialog } from "@/components/agent/TerminateAgentDialog";
@@ -733,8 +733,10 @@ export function LeftSidebar({
   }
 
   function selectWorktree(projectId: string, w: Worktree) {
-    const main = isMobile ? undefined : mainAgentOf(sessionMap[w.id]);
-    if (main) return openAgent(main);
+    const agent = isMobile
+      ? undefined
+      : openingAgentOf(sessionMap[w.id], useWorkspaceStore.getState().lastSessionByWorktree[w.id]);
+    if (agent) return openAgent(agent);
     if (!isWorktreeActive(w.id) || routeDir) {
       if (isWorktreeActive(w.id)) navigate(`/worktree/${w.id}`);
       setActiveWorktree(projectId, w.id, sessionMap[w.id]);

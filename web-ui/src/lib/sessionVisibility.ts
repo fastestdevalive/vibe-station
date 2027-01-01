@@ -201,12 +201,28 @@ export function pickWorktreeAgent(
   return [...visible].sort(compareTabOrder)[0]!.id;
 }
 
-/** The agent a worktree opens on: its main agent, else the first one in its root folder. */
-export function mainAgentOf(sessions: Session[] | undefined): Session | undefined {
-  const agents = (sessions ?? [])
+/** The started agents of a worktree's root folder, in tab order. */
+const rootAgents = (sessions: Session[] | undefined): Session[] =>
+  (sessions ?? [])
     .filter((s) => isTabVisibleAgent(s) && s.archivedAt == null && s.state !== "drafting" && !sessionDir(s))
     .sort(compareTabOrder);
+
+/** A worktree's main agent, else the first one in its root folder. */
+export function mainAgentOf(sessions: Session[] | undefined): Session | undefined {
+  const agents = rootAgents(sessions);
   return agents.find((s) => s.isMain) ?? agents[0];
+}
+
+/**
+ * The agent a worktree opens on: the one last shown there (`lastId`, followed to its replacement), else
+ * `mainAgentOf`. One that exited gives way only to a main agent that has not (after a reboot both have).
+ * Defined whenever `mainAgentOf` is.
+ */
+export function openingAgentOf(sessions: Session[] | undefined, lastId: string | undefined): Session | undefined {
+  const head = lastId && resolveSupersededChain(lastId, sessions ?? []);
+  const last = rootAgents(sessions).find((s) => s.id === head);
+  const main = mainAgentOf(sessions);
+  return last && (last.state !== "exited" || main?.state === "exited") ? last : main;
 }
 
 /**
