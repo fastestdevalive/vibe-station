@@ -86,10 +86,38 @@
 }
 
 .tools-commit__files {
-  width: var(--tools-commit-list-w, 14rem);
+  /* The second term: a saved width never squeezes the diff out of a narrower pane. */
+  width: min(var(--tools-commit-list-w, 14rem), calc(100% - 10rem));
   flex: none;
   overflow: auto;
-  border-right: var(--border-width) solid var(--border-default);
+}
+
+/* Looks like the sash between splits (`.split__sash`). */
+.tools-commit__sash {
+  flex: 0 0 4px;
+  background: var(--border-default);
+  cursor: col-resize;
+  touch-action: none;
+}
+
+/* A wider grab area for a finger; the line stays as drawn. */
+@media (pointer: coarse) {
+  .tools-commit__sash {
+    position: relative;
+    z-index: 1;
+  }
+
+  .tools-commit__sash::after {
+    content: "";
+    position: absolute;
+    inset: 0 -5px;
+  }
+}
+
+.tools-commit__sash:hover,
+.tools-commit__sash:focus-visible,
+.tools-commit__sash:active {
+  background: var(--border-strong);
 }
 
 .tools-commit__head {
@@ -108,7 +136,7 @@
 
 @container (max-width: 32rem) {
   .tools-commit__files {
-    width: 9rem;
+    width: min(var(--tools-commit-list-w, 9rem), calc(100% - 10rem));
   }
 }
 

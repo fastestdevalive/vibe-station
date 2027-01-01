@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 import type { ApiInstance } from "@/api";
 import type { ChangedPathEntry, FileScope } from "@/api/types";
 import { ChangedFileList } from "@/components/layout/ChangedFileList";
 import { FilePreviewPane } from "@/components/layout/FilePreviewPane";
+import { CommitListSash, useCommitListWidth } from "@/components/tools/CommitListSash";
 import { getShaFiles, setShaFiles, vcsKey } from "@/components/vcs/vcsCacheStore";
 
 interface CommitTabBodyProps {
@@ -18,6 +19,7 @@ export function CommitTabBody({ api, id, scope, sha, submodule }: CommitTabBodyP
   const [entries, setEntries] = useState<ChangedPathEntry[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
+  const list = useCommitListWidth(id);
 
   useEffect(() => {
     let live = true;
@@ -49,7 +51,10 @@ export function CommitTabBody({ api, id, scope, sha, submodule }: CommitTabBodyP
 
   return (
     <div className="tools-commit">
-      <div className="tools-commit__files">
+      <div
+        className="tools-commit__files"
+        style={list.width === undefined ? undefined : ({ "--tools-commit-list-w": `${list.width}px` } as CSSProperties)}
+      >
         <div className="tools-commit__head">
           Commit <code>{sha.slice(0, 7)}</code>
           {submodule ? <span className="tools-commit__sub">{submodule}</span> : null}
@@ -63,6 +68,7 @@ export function CommitTabBody({ api, id, scope, sha, submodule }: CommitTabBodyP
           detailsScope={{ scope, scopeId: id, baseLabel: "commit", pathPrefix: submodule }}
         />
       </div>
+      <CommitListSash list={list} />
       <div className="tools-commit__diff">
         <FilePreviewPane
           api={api}
