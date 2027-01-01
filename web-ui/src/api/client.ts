@@ -69,6 +69,7 @@ import type {
   PermissionChoice,
   Project,
   ProjectBranchesResponse,
+  ProjectMapGit,
   RemoveAccountResponse,
   ValidateAccountPathResponse,
   ResetBody,
@@ -798,6 +799,14 @@ export function createClientApi() {
         `${root}/projects/${encodeURIComponent(projectId)}/branches`,
       );
       return parseJson<ProjectBranchesResponse>(res);
+    },
+
+    async getProjectMap(projectId: string): Promise<ProjectMapGit> {
+      const root = baseUrl();
+      const res = await apiFetch(
+        `${root}/projects/${encodeURIComponent(projectId)}/map`,
+      );
+      return parseJson<ProjectMapGit>(res);
     },
 
     async gitInitProject(

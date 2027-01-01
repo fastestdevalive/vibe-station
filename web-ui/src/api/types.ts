@@ -3503,6 +3503,25 @@ export interface ProjectBranchesResponse {
   defaultBranch: string | null;
 }
 
+export interface ProjectMapWorktree {
+  id: string;
+  branch?: string;
+  headSha?: string;
+  ahead?: number;
+  behind?: number;
+  forkSha?: string;
+  baseWorktreeId?: string;
+  error?: string;
+}
+
+export interface ProjectMapGit {
+  projectId: string;
+  isGit: boolean;
+  mainBranch?: string;
+  mainSha?: string;
+  worktrees: ProjectMapWorktree[];
+}
+
 export interface CreateWorktreeBody {
   projectId: string;
   /**

@@ -218,6 +218,29 @@ impl GitRunner {
         }
     }
 
+    /// Like [`Self::run`], but exit status 1 is an answer (`Ok(None)`), for
+    /// commands such as `merge-base` where it means "nothing found".
+    ///
+    /// # Errors
+    ///
+    /// See [`Self::run`]; any other non-zero exit is an error.
+    pub async fn run_optional(
+        &self,
+        args: &[&str],
+        cwd: Option<&Path>,
+    ) -> GitResult<Option<String>> {
+        let out = self
+            .output(args, cwd, self.timeout, &[], ExecClass::Short)
+            .await?;
+        match out.status.code() {
+            Some(0) => Ok(Some(
+                String::from_utf8_lossy(&out.stdout).trim().to_string(),
+            )),
+            Some(1) => Ok(None),
+            _ => Err(command_failed(args, &out)),
+        }
+    }
+
     async fn exec(
         &self,
         args: &[&str],
@@ -227,6 +250,26 @@ impl GitRunner {
         envs: &[(&str, &str)],
         class: ExecClass,
     ) -> GitResult<String> {
+        let out = self.output(args, cwd, timeout, envs, class).await?;
+        if !out.status.success() {
+            return Err(command_failed(args, &out));
+        }
+        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+        Ok(if trim {
+            stdout.trim().to_string()
+        } else {
+            stdout
+        })
+    }
+
+    async fn output(
+        &self,
+        args: &[&str],
+        cwd: Option<&Path>,
+        timeout: Duration,
+        envs: &[(&str, &str)],
+        class: ExecClass,
+    ) -> GitResult<std::process::Output> {
         // Permit acquisition for short-exec is placed INSIDE the timeout budget,
         // ensuring that permit waits are strictly bounded by `timeout` and cannot block unbounded.
         // Heavy operations do not take a permit from the short pool and are unthrottled.
@@ -253,23 +296,11 @@ impl GitRunner {
             cmd.output().await
         };
 
-        let out = match tokio::time::timeout(timeout, run_fut).await {
-            Ok(Ok(out)) => out,
-            Ok(Err(e)) => return Err(GitError::Io(e)),
-            Err(_) => return Err(timed_out(args)),
-        };
-        if !out.status.success() {
-            return Err(GitError::Command {
-                args: args.join(" "),
-                stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
-            });
+        match tokio::time::timeout(timeout, run_fut).await {
+            Ok(Ok(out)) => Ok(out),
+            Ok(Err(e)) => Err(GitError::Io(e)),
+            Err(_) => Err(timed_out(args)),
         }
-        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-        Ok(if trim {
-            stdout.trim().to_string()
-        } else {
-            stdout
-        })
     }
 }
 
@@ -282,6 +313,13 @@ impl Default for GitRunner {
 fn timed_out(args: &[&str]) -> GitError {
     GitError::Timeout {
         args: args.join(" "),
+    }
+}
+
+fn command_failed(args: &[&str], out: &std::process::Output) -> GitError {
+    GitError::Command {
+        args: args.join(" "),
+        stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
     }
 }
 
@@ -349,9 +387,12 @@ pub async fn detect_default_branch(repo_path: &str) -> Option<String> {
     )
     .await
     {
-        let branch = ref_.rsplit('/').next().unwrap_or("").to_string();
-        if !branch.is_empty() {
-            return Some(branch);
+        // The branch name itself may contain slashes.
+        if let Some(branch) = ref_
+            .strip_prefix("refs/remotes/origin/")
+            .filter(|b| !b.is_empty())
+        {
+            return Some(branch.to_string());
         }
     }
 
@@ -475,26 +516,31 @@ pub async fn resolve_parent_sha(repo_path: &str, sha: &str) -> GitResult<String>
 /// Public because `vst-diffstat`'s ref choice needs it; runs through the
 /// shared runner (timeout + short-exec semaphore).
 pub async fn is_ancestor(repo_path: &str, ancestor: &str, descendant: &str) -> GitResult<bool> {
-    let args = [
-        "-C",
-        repo_path,
-        "merge-base",
-        "--is-ancestor",
+    is_ancestor_with(
+        &GitRunner::new(),
+        Path::new(repo_path),
         ancestor,
         descendant,
-    ];
-    let status = GitRunner::new()
-        .exit_status(&args, Some(Path::new(repo_path)))
-        .await?;
-    if status.success() {
-        Ok(true)
-    } else if status.code() == Some(1) {
-        Ok(false)
-    } else {
-        Err(GitError::Command {
-            args: format!("merge-base --is-ancestor {ancestor} {descendant}"),
-            stderr: format!("exit status {:?}", status.code()),
-        })
+    )
+    .await
+}
+
+/// [`is_ancestor`] through a caller-supplied runner.
+pub(crate) async fn is_ancestor_with(
+    runner: &GitRunner,
+    repo_path: &Path,
+    ancestor: &str,
+    descendant: &str,
+) -> GitResult<bool> {
+    let args = ["merge-base", "--is-ancestor", ancestor, descendant];
+    let status = runner.exit_status(&args, Some(repo_path)).await?;
+    match status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        code => Err(GitError::Command {
+            args: args.join(" "),
+            stderr: format!("exit status {code:?}"),
+        }),
     }
 }
 
