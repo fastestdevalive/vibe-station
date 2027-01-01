@@ -253,3 +253,8 @@ jobs:
         env:
           VST_CI: "1"
         run: bash scripts/test-install-codesign.sh
+
+      - name: install.sh --desktop / --headless matrix
+        # Mounts a small fixture dmg per case; a hang must not hold the runner.
+        timeout-minutes: 10
+        run: bash scripts/test-install-desktop.sh

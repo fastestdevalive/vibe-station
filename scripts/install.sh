@@ -2,25 +2,35 @@
 # vibe-station installer
 #
 #   curl -fsSL https://raw.githubusercontent.com/fastestdevalive/vibe-station/main/scripts/install.sh | sh
+#   curl -fsSL .../install.sh | sh -s -- --desktop     # CLI + desktop app
+#   curl -fsSL .../install.sh | sh -s -- --headless    # CLI only, UI in the browser
 #   curl -fsSL .../install.sh | sh -s -- --version v0.2.0
 #   wget -qO-  .../install.sh | sh          # e.g. Alpine (busybox wget, no curl)
 #
-# Installs the `vst` CLI (+ desktop app on Linux) into ~/.local/bin /
-# ~/.local/share/vibe-station, and adds the CLI's dir to PATH via the user's
-# shell rc files. No sudo, ever. Safe to re-run: upgrades in place and never
-# duplicates PATH entries.
+# Installs the `vst` CLI/daemon into ~/.local/bin, optionally the desktop app, and
+# adds the CLI's dir to PATH via the user's shell rc files. No sudo, ever. Safe to
+# re-run: upgrades in place and never duplicates PATH entries.
 #
-# Linux: installs both, unconditionally — the CLI, and the .AppImage (with a
-# `vibe-station` launcher symlink + .desktop menu entry). The one exception is
-# a musl system (e.g. Alpine): the AppImage needs glibc, so there only the CLI
-# installs, with a warning. (.deb is intentionally NOT handled here; use
-# apt/dpkg yourself if you prefer a system package.)
+#                  --desktop              --headless   no flag
+#   Linux x86_64   CLI + AppImage         CLI          CLI + AppImage
+#   Linux ARM/musl error, nothing changed CLI          CLI, with a warning
+#   macOS (ARM)    CLI + .app             CLI          CLI, and how to get the app
 #
-# macOS: installs the merged `vst` CLI to ~/.local/bin. The desktop app (.dmg)
-# is NOT downloaded or installed by this script — curl downloads do not receive
-# the com.apple.quarantine attribute, so an automated download would bypass
-# Gatekeeper checks. Download the .dmg from the Releases page and install it
-# the normal way instead.
+# Linux desktop: the .AppImage in ~/.local/share/vibe-station, with a
+# `vibe-station` launcher symlink + .desktop menu entry. It needs glibc, so not on
+# musl (e.g. Alpine). (.deb is intentionally NOT handled here; use apt/dpkg yourself
+# if you prefer a system package.) --headless never removes an AppImage or .app that
+# is already installed.
+#
+# macOS desktop: vibe-station.app from the release .dmg, in /Applications (or
+# ~/Applications if that is not writable). curl downloads do not receive the
+# com.apple.quarantine attribute, which would skip Gatekeeper's first-open check, so
+# this script (see install_gui_macos):
+#   - checks the .dmg and .app signatures (Developer ID team APPLE_TEAM_ID) and asks
+#     Gatekeeper (spctl, which covers notarization), and aborts if any check fails;
+#   - sets com.apple.quarantine on the installed app itself, so macOS still asks the
+#     user to confirm the first open.
+# The app is installed before the CLI: if it is refused, nothing has been changed.
 #
 # The CLI tarball also carries claude-acp and codex-acp (self-contained ACP adapters for
 # Rich Chat, no bun/node needed; static Rust on Linux, whose tarballs are musl) and vst-tsnet
@@ -39,19 +49,23 @@
 #   SHA256SUMS + SHA256SUMS.minisig  signed manifest (always fetched first)
 #   vst-<triple>.tar.gz
 #   vibe-station-<triple>.AppImage   (glibc Linux only)
+#   vibe-station-<triple>.dmg        (macOS --desktop only)
 # where <triple> is:
 #   x86_64-unknown-linux-musl / aarch64-unknown-linux-musl  (Linux CLI, static)
 #   aarch64-apple-darwin                                    (macOS CLI, Apple Silicon only --
 #                                                             Intel isn't published, see detect_platform())
 #   x86_64-unknown-linux-gnu / aarch64-unknown-linux-gnu    (Linux AppImage)
 #
-# Options (each also settable via env var):
+# Options (each also settable via env var; a flag beats an env var):
+#   --desktop           VST_DESKTOP=1      CLI + desktop app
+#   --headless          VST_HEADLESS=1     CLI only (not together with --desktop)
 #   --version <tag>     VST_VERSION        release tag, default: latest
 #   --install-dir <d>   VST_INSTALL_DIR    default: ~/.local/bin
 #   --no-modify-path    VST_NO_MODIFY_PATH=1
 #   -h, --help
 # Testing/mirrors:  VST_DOWNLOAD_BASE (default https://github.com/<repo>/releases)
 #                   VST_API_BASE      (default https://api.github.com/repos/<repo>)
+#                   VST_APPLICATIONS_DIR (macOS; default /Applications)
 #
 # The whole script is wrapped in main() and only invoked on the last line, so a
 # truncated download can never execute a half-script.
@@ -60,6 +74,7 @@ set -eu
 
 REPO="fastestdevalive/vibe-station"
 APP_NAME="vibe-station"
+INSTALL_URL="https://raw.githubusercontent.com/$REPO/main/scripts/install.sh"
 
 # Release signing public key(s); must equal rust/vst-daemon/release-keys/vst-release.pub line 2 (space-separated for rotation).
 # Production key, minisign key id 862C62A9DEFD74A8 (docs/UPDATE.md). Release CI
@@ -74,6 +89,14 @@ PINNED_PUBKEYS="RWSodP3eqWIshjqVwU5lxHUF8jsaNvFkroYz+YENSWL9jPCYUpq1Qj3w"
 # certificate created in the maintainer's Apple Developer account (portal team
 # NK3G6CGZ96). Change this line only together with the CI signing identity.
 APPLE_TEAM_ID="NK3G6CGZ96"
+
+# Bundle identifier of the macOS desktop app (desktop/src-tauri/tauri.conf.json).
+APP_BUNDLE_ID="com.fastestdevalive.vibestation"
+
+# macOS system tools, by absolute path so a planted PATH entry cannot shadow them.
+CODESIGN=/usr/bin/codesign
+SPCTL=/usr/sbin/spctl
+HDIUTIL=/usr/bin/hdiutil
 
 # Signed-release floor for "latest" installs (replay/downgrade defence). A signed but
 # OLDER release served as "latest" (API/redirect tampering) is refused below this.
@@ -128,21 +151,28 @@ usage() {
 	cat <<EOF
 vibe-station installer
 
-  curl -fsSL https://raw.githubusercontent.com/$REPO/main/scripts/install.sh | sh
+  curl -fsSL $INSTALL_URL | sh
+  curl -fsSL .../install.sh | sh -s -- --desktop     # CLI + desktop app
+  curl -fsSL .../install.sh | sh -s -- --headless    # CLI only, UI in the browser
   curl -fsSL .../install.sh | sh -s -- --version v0.2.0
   wget -qO-  .../install.sh | sh          # e.g. Alpine (busybox wget, no curl)
 
-Installs the vst CLI (+ desktop app on Linux x86_64 glibc) into ~/.local/bin and
-~/.local/share/vibe-station, and adds the CLI dir to PATH via your shell rc files.
+Installs the vst CLI/daemon into ~/.local/bin and adds that dir to PATH via your shell
+rc files. The desktop app goes to ~/.local/share/vibe-station (Linux x86_64 glibc) or
+/Applications, else ~/Applications (macOS, Apple Silicon). With neither --desktop nor
+--headless, the desktop app is installed on Linux x86_64 glibc only.
 No sudo. Safe to re-run: upgrades in place and never duplicates PATH entries.
 
-Options (each also settable via env var):
+Options (each also settable via env var; a flag beats an env var):
+  --desktop           VST_DESKTOP=1      CLI + desktop app
+  --headless          VST_HEADLESS=1     CLI only (not together with --desktop)
   --version <tag>     VST_VERSION        release tag, default: latest
   --install-dir <d>   VST_INSTALL_DIR    default: ~/.local/bin
   --no-modify-path    VST_NO_MODIFY_PATH=1
   -h, --help
 Testing/mirrors:  VST_DOWNLOAD_BASE (default https://github.com/$REPO/releases)
                   VST_API_BASE      (default https://api.github.com/repos/$REPO)
+                  VST_APPLICATIONS_DIR (macOS; default /Applications)
 
 See https://github.com/$REPO for usage.
 EOF
@@ -198,7 +228,7 @@ verify_manifest_sig() {
 		done
 	elif command -v openssl >/dev/null 2>&1 && openssl pkeyutl -help 2>&1 | grep -q rawin; then
 		_ok="$(openssl_verify_manifest)"
-	elif [ "$OS" = darwin ] && [ -x /usr/bin/codesign ]; then
+	elif [ "$OS" = darwin ] && [ -x "$CODESIGN" ]; then
 		# Fail-closed fallback: the manifest is NOT authenticated here, so its
 		# hashes only detect corruption. Authenticity is enforced on the
 		# extracted binaries in install_cli (verify_codesign) BEFORE anything
@@ -276,6 +306,11 @@ download_verified() {
 	say "checksum ok ($_got)"
 }
 
+# Code requirement for "signed by our Developer ID team"; see verify_codesign.
+developer_id_req() {
+	printf '%s' "anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"$APPLE_TEAM_ID\""
+}
+
 # verify_codesign <file>: macOS fallback verifier. Fail closed (err exits) unless
 # the file carries a valid, untampered Apple code signature AND the leaf is a
 # "Developer ID Application" certificate (OID 1.2.840.113635.100.6.1.13) issued
@@ -287,12 +322,12 @@ download_verified() {
 # stapled ticket and a ticket lookup needs the network (release CI asserts
 # notarization acceptance; see docs/UPDATE.md).
 verify_codesign() {
-	_cs=/usr/bin/codesign
+	_cs="$CODESIGN"
 	_f="$1"
 	_n="$(basename "$_f")"
 	"$_cs" --verify --strict "$_f" >/dev/null 2>&1 ||
 		err "$_n is unsigned, has an invalid code signature, or was modified after signing (refusing to install)"
-	_req="anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"$APPLE_TEAM_ID\""
+	_req="$(developer_id_req)"
 	"$_cs" --verify --strict -R "=$_req" "$_f" >/dev/null 2>&1 ||
 		err "$_n is not signed by Apple Developer ID team $APPLE_TEAM_ID (refusing to install)"
 	_id="$(expected_identifier "$_n")"
@@ -369,6 +404,39 @@ is_musl() {
 	ls /lib*/ld-linux* /lib*/*/ld-linux* >/dev/null 2>&1 && return 1
 	ldd --version 2>&1 | grep -qi musl && return 0
 	ls /lib/ld-musl-* >/dev/null 2>&1
+}
+
+# Linux path of the AppImage this script installs.
+appimage_path() { printf '%s' "${XDG_DATA_HOME:-$HOME/.local/share}/$APP_NAME/$APP_NAME.AppImage"; }
+
+# --desktop where no desktop build exists: refuse before anything is changed.
+require_desktop_build() {
+	[ "$OS" = linux ] || return 0
+	# is_musl also matches a glibc system that merely has musl installed (no flag just
+	# skips the app there); only refuse when glibc is really missing.
+	if is_musl && ! getconf GNU_LIBC_VERSION >/dev/null 2>&1; then
+		_why="this is a musl system (e.g. Alpine) and the desktop AppImage needs glibc"
+	elif [ "$ARCH" != x86_64 ]; then
+		_why="the Linux desktop app is only published for x86_64, not $ARCH"
+	else
+		return 0
+	fi
+	err "--desktop: $_why. Nothing was installed. Use --headless to install the CLI and use the UI in your browser"
+}
+
+# --headless never removes a desktop app: say so if one is there.
+KEPT_GUI=0
+note_existing_gui() {
+	if [ "$OS" = darwin ]; then
+		set -- "${VST_APPLICATIONS_DIR:-/Applications}/$APP_NAME.app" "$HOME/Applications/$APP_NAME.app"
+	else
+		set -- "$(appimage_path)"
+	fi
+	for _f in "$@"; do
+		[ -e "$_f" ] || continue
+		KEPT_GUI=1
+		say "the desktop app is still installed at $_f (--headless does not remove or update it)"
+	done
 }
 
 # ── PATH setup ────────────────────────────────────────────────────────────────
@@ -489,8 +557,8 @@ install_cli() {
 
 install_gui_linux() {
 	_asset="$APP_NAME-$ARCH-unknown-linux-gnu.AppImage"
-	_appdir="${XDG_DATA_HOME:-$HOME/.local/share}/$APP_NAME"
-	_app="$_appdir/$APP_NAME.AppImage"
+	_app="$(appimage_path)"
+	_appdir="$(dirname "$_app")"
 	download_verified "$_asset" "$TMP/$_asset"
 	mkdir -p "$_appdir" "$INSTALL_DIR"
 	chmod 755 "$TMP/$_asset"
@@ -529,8 +597,166 @@ EOF
 	say "prefer a system package? download $APP_NAME-$ARCH-unknown-linux-gnu.deb from the Releases page and run 'sudo apt install ./<file>.deb'"
 }
 
+# ── macOS desktop app ─────────────────────────────────────────────────────────
+
+APPS_DIR="" APP_DEST="" # where the .app goes
+MNT=""                  # dmg mountpoint, once an attach was attempted
+STAGE=""                # private dir beside APP_DEST holding the new copy
+SWAP_OLD=""             # the previous app, moved aside during the swap
+CLI_PENDING=0           # 1 while the app is installed but the CLI is not yet
+
+gui_err() {
+	err "$1. The desktop app was not installed. You can download the .dmg and install it yourself: https://github.com/$REPO/releases"
+}
+
+# Pids running from inside the bundle <app>. ps shows the path a process was started
+# by, so lsof (program text only) adds those started through a link. An app macOS has translocated runs from
+# a random read-only path that hides its origin, so any translocated copy counts.
+app_pids() {
+	_procs="$(/bin/ps -axwwo pid=,comm=)" || gui_err "could not check whether $APP_NAME is running"
+	_real="$(cd -P "$1" && pwd -P)" || gui_err "cannot read $1"
+	{ /usr/sbin/lsof -t -a -d txt -- "$1/Contents/MacOS"/* 2>/dev/null || true
+	printf '%s\n' "$_procs" | A="$1/Contents/" B="$_real/Contents/" N="/$APP_NAME.app/Contents/" awk '{
+		pid = $1; sub(/^ *[0-9]+ +/, "")
+		if (index($0, ENVIRON["A"]) == 1 || index($0, ENVIRON["B"]) == 1 ||
+			(index($0, "/AppTranslocation/") && index($0, ENVIRON["N"]))) print pid
+	}'; } | sort -un | tr '\n' ' ' | sed 's/ $//'
+}
+
+# Never replace the bundle underneath a running app (or the daemon it hosts).
+require_app_not_running() {
+	[ -d "$APP_DEST" ] || return 0
+	_pids="$(app_pids "$APP_DEST")"
+	[ -z "$_pids" ] ||
+		err "$APP_NAME is running from $APP_DEST (pid $_pids). Quit it (menu bar icon > Quit completely), then run this again. The desktop app was not changed"
+}
+
+# Pick the destination and refuse early, before anything is downloaded.
+prepare_gui_macos() {
+	_sys="${VST_APPLICATIONS_DIR:-/Applications}"
+	_user="$HOME/Applications"
+	if [ -d "$_sys" ] && [ -w "$_sys" ]; then
+		APPS_DIR="$_sys" _other="$_user/$APP_NAME.app"
+	else
+		APPS_DIR="$_user" _other="$_sys/$APP_NAME.app"
+		say "$_sys is not writable; installing the desktop app to $APPS_DIR"
+	fi
+	APP_DEST="$APPS_DIR/$APP_NAME.app"
+	if [ -L "$APP_DEST" ] || { [ -e "$APP_DEST" ] && [ ! -d "$APP_DEST" ]; }; then
+		err "$APP_DEST is not an app bundle (a link or file is in the way); move it away and run this again"
+	fi
+	[ ! -d "$_other" ] || [ "$_other" = "$APP_DEST" ] ||
+		warn "another copy is at $_other and will not be updated; remove it so macOS does not open the wrong one"
+	for _f in "$APPS_DIR/.$APP_NAME.app.old-"*; do
+		[ -e "$_f" ] || continue
+		warn "an interrupted install left the previous app at $_f; delete it if you do not need it"
+	done
+	require_app_not_running
+}
+
+# verify_app <bundle>: intact signature (nested code too), our team and bundle
+# identifier, accepted by Gatekeeper (which requires notarization unless the user has
+# turned it off), and the version being installed: without minisign/OpenSSL 3 that is
+# what stops an older, genuinely signed app from being served. Fail closed.
+verify_app() {
+	"$CODESIGN" --verify --deep --strict "$1" >/dev/null 2>&1 ||
+		gui_err "$APP_NAME.app is unsigned, has an invalid code signature, or was modified after signing"
+	"$CODESIGN" --verify --strict -R "=$(developer_id_req) and identifier \"$APP_BUNDLE_ID\"" "$1" >/dev/null 2>&1 ||
+		gui_err "$APP_NAME.app is not $APP_BUNDLE_ID signed by Apple Developer ID team $APPLE_TEAM_ID"
+	"$SPCTL" --assess --type execute "$1" >/dev/null 2>&1 ||
+		gui_err "macOS Gatekeeper rejected $APP_NAME.app (not notarized, or blocked by this Mac's security policy)"
+	_ver="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$1/Contents/Info.plist" 2>/dev/null)" || _ver=unknown
+	[ "v$_ver" = "$VERSION" ] || gui_err "$APP_NAME.app is version $_ver, not $VERSION"
+}
+
+# A mounted volume has another device number than the directory holding it.
+is_mounted() { [ "$(/usr/bin/stat -f %d "$1" 2>/dev/null)" != "$(/usr/bin/stat -f %d "$TMP" 2>/dev/null)" ]; }
+
+detach_dmg() {
+	if [ -z "$MNT" ] || ! is_mounted "$MNT"; then
+		MNT=""
+		return 0
+	fi
+	for _try in 1 2 3; do
+		"$HDIUTIL" detach "$MNT" -quiet </dev/null >/dev/null 2>&1 && { MNT=""; return 0; }
+		sleep 1
+	done
+	"$HDIUTIL" detach "$MNT" -force -quiet </dev/null >/dev/null 2>&1 && { MNT=""; return 0; }
+	return 1
+}
+
+install_gui_macos() {
+	_asset="$APP_NAME-$ARCH-apple-darwin.dmg"
+	_dmg="$TMP/$_asset"
+	download_verified "$_asset" "$_dmg"
+	# Before mounting: without minisign/OpenSSL 3 the manifest is unauthenticated, and
+	# an untrusted disk image should not reach the filesystem driver.
+	"$CODESIGN" --verify --strict -R "=$(developer_id_req)" "$_dmg" >/dev/null 2>&1 ||
+		gui_err "$_asset is not signed by Apple Developer ID team $APPLE_TEAM_ID"
+	mkdir "$TMP/mnt"
+	MNT="$TMP/mnt"
+	"$HDIUTIL" attach "$_dmg" -nobrowse -readonly -noautoopen -mountpoint "$MNT" -quiet </dev/null >/dev/null 2>&1 ||
+		gui_err "could not mount $_asset"
+	_src="$MNT/$APP_NAME.app"
+	[ -d "$_src" ] && [ ! -L "$_src" ] || gui_err "$_asset does not contain $APP_NAME.app"
+	verify_app "$_src"
+
+	# Stage in a private dir on the same volume, so the swap is two renames.
+	mkdir -p "$APPS_DIR" || gui_err "cannot create $APPS_DIR"
+	STAGE="$(mktemp -d "$APPS_DIR/.$APP_NAME-install.XXXXXX")" || gui_err "cannot write to $APPS_DIR"
+	_new="$STAGE/$APP_NAME.app"
+	/usr/bin/ditto "$_src" "$_new" || gui_err "could not copy $APP_NAME.app to $APPS_DIR"
+	detach_dmg || warn "could not unmount $_asset yet; trying again at exit"
+
+	# Quarantine every file, as Finder and Homebrew do. 0181 = downloaded (0001) +
+	# translocate (0080) + do-not-translocate (0100): Gatekeeper checks the first open,
+	# but the app runs from its real path. Plain 0081, as browsers set it, would run it
+	# from a random read-only mount (App Translocation) until moved in Finder, and the
+	# daemon and `vst` inside the bundle must not live on a path that disappears.
+	_q="0181;$(printf '%08x' "$(date +%s)");$APP_NAME;"
+	/usr/bin/xattr -r -w com.apple.quarantine "$_q" "$_new" &&
+		[ "$(/usr/bin/xattr -p com.apple.quarantine "$_new")" = "$_q" ] ||
+		gui_err "could not set the quarantine attribute that makes macOS check the app"
+	verify_app "$_new"
+	say "code signature and Gatekeeper ok (Team ID $APPLE_TEAM_ID)"
+
+	require_app_not_running
+	if [ -e "$APP_DEST" ]; then
+		# Same parent dir on purpose: moving a bundle owned by another user into
+		# another dir needs write access to the bundle itself.
+		SWAP_OLD="$APPS_DIR/.$APP_NAME.app.old-${STAGE##*.}"
+		mv "$APP_DEST" "$SWAP_OLD" ||
+			gui_err "could not replace $APP_DEST (if macOS blocked it, allow your terminal under System Settings > Privacy & Security > App Management)"
+	fi
+	mv "$_new" "$APP_DEST" || gui_err "could not move the new app to $APP_DEST"
+	finish_swap
+	say "installed $APP_DEST"
+}
+
+# After the swap: drop the previous app. If the new one never arrived: put it back.
+# Also called from cleanup, so it must cope with every intermediate state.
+finish_swap() {
+	[ -n "$SWAP_OLD" ] && [ -e "$SWAP_OLD" ] || { SWAP_OLD=""; return 0; }
+	if [ -e "$APP_DEST" ]; then
+		rm -rf "$SWAP_OLD" 2>/dev/null || warn "could not delete the previous version; remove it yourself: $SWAP_OLD"
+	elif mv "$SWAP_OLD" "$APP_DEST"; then
+		warn "restored the previous $APP_DEST"
+	else
+		warn "could not restore the previous app; it is at $SWAP_OLD, move it back to $APP_DEST"
+	fi
+	SWAP_OLD=""
+}
+
 cleanup() {
-	[ -n "${TMP:-}" ] && rm -rf "$TMP"
+	trap '' INT TERM HUP # a second Ctrl-C must not stop the restore/unmount halfway
+	finish_swap || true
+	[ "$CLI_PENDING" = 0 ] || warn "the desktop app was installed, but the CLI was not; run this again to finish"
+	[ -z "$STAGE" ] || rm -rf "$STAGE" || true
+	if detach_dmg; then
+		[ -z "${TMP:-}" ] || rm -rf "$TMP"
+	else
+		warn "could not unmount $MNT; run: hdiutil detach -force '$MNT'"
+	fi
 }
 
 # ── main ──────────────────────────────────────────────────────────────────────
@@ -543,6 +769,7 @@ main() {
 	DOWNLOAD_BASE="${VST_DOWNLOAD_BASE:-https://github.com/$REPO/releases}"
 	API_BASE="${VST_API_BASE:-https://api.github.com/repos/$REPO}"
 
+	_desktop=0 _headless=0
 	while [ $# -gt 0 ]; do
 		case "$1" in
 			--version) [ $# -ge 2 ] || err "--version needs a value"; VERSION="$2"; shift ;;
@@ -550,18 +777,34 @@ main() {
 			--install-dir) [ $# -ge 2 ] || err "--install-dir needs a value"; INSTALL_DIR="$2"; shift ;;
 			--install-dir=*) INSTALL_DIR="${1#*=}" ;;
 			--no-modify-path) MODIFY_PATH=0 ;;
+			--desktop) _desktop=1 ;;
+			--headless) _headless=1 ;;
 			-h | --help) usage; exit 0 ;;
 			*) err "unknown option: $1 (try --help)" ;;
 		esac
 		shift
 	done
 	[ -n "${HOME:-}" ] || err "\$HOME is not set"
+	if [ "$_desktop$_headless" = 00 ]; then
+		[ "${VST_DESKTOP:-0}" = 1 ] && _desktop=1
+		[ "${VST_HEADLESS:-0}" = 1 ] && _headless=1
+	fi
+	case "$_desktop$_headless" in
+		11) err "--desktop and --headless cannot be used together; pick one" ;;
+		10) MODE=desktop ;;
+		01) MODE=headless ;;
+		*) MODE=default ;;
+	esac
 	case "$VERSION" in latest | v*) ;; *) VERSION="v$VERSION" ;; esac
 
 	need uname; need tar; need mkdir; need chmod
 	pick_downloader
 	detect_platform
 	say "platform: $OS/$ARCH"
+	if [ "$MODE" = desktop ]; then
+		require_desktop_build
+		[ "$OS" != darwin ] || prepare_gui_macos
+	fi
 
 	TMP="$(mktemp -d 2>/dev/null || mktemp -d -t vst-install)"
 	trap cleanup EXIT
@@ -569,18 +812,28 @@ main() {
 
 	resolve_version
 	verify_manifest_sig
+	# App first on macOS: it is the step that can be refused (signature, Gatekeeper,
+	# running app), and then nothing has been changed yet.
+	if [ "$MODE$OS" = desktopdarwin ]; then
+		install_gui_macos
+		CLI_PENDING=1
+	fi
 	install_cli
-	if [ "$OS" = linux ]; then
-		if is_musl; then
+	CLI_PENDING=0
+	if [ "$MODE" = headless ]; then
+		note_existing_gui
+	elif [ "$OS" = linux ]; then
+		if [ "$MODE" = default ] && is_musl; then
 			warn "musl system detected (e.g. Alpine): the desktop AppImage needs glibc and was skipped. The CLI is installed."
 		elif [ "$ARCH" != x86_64 ]; then
 			warn "Desktop AppImage is currently only published for x86_64; skipping GUI install for $ARCH. The CLI is installed."
 		else
 			install_gui_linux
 		fi
-	elif [ "$OS" = darwin ]; then
-		say "macOS GUI desktop app is not installed via curl (preserves Gatekeeper security)."
-		say "Download the .dmg from https://github.com/$REPO/releases to install the desktop app manually."
+	elif [ "$MODE" = default ]; then
+		say "the desktop app was not installed. To add it (macOS Gatekeeper still checks it):"
+		echo "    curl -fsSL $INSTALL_URL | sh -s -- --desktop"
+		say "or download the .dmg from https://github.com/$REPO/releases"
 	fi
 
 	ENV_FILE=""
@@ -601,6 +854,15 @@ main() {
 			fi
 			;;
 	esac
+	if [ "$MODE$OS" = desktopdarwin ]; then
+		say "open $APP_NAME from $APPS_DIR once: macOS asks you to confirm the first open. After that, vst can start it too."
+	elif [ "$MODE" = headless ]; then
+		if [ "$KEPT_GUI" = 1 ]; then
+			say "while the desktop app is installed, vst starts it instead of opening the UI in your browser."
+		else
+			say "to use the UI in your browser, run 'vst open' in a project folder: if no daemon is running yet, it starts one and gives you a login link."
+		fi
+	fi
 	say "vst includes the CLI and background daemon. Run 'vst --help' to get started."
 }
 

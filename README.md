@@ -119,20 +119,40 @@ A native **desktop app** for daily use, the **browser UI** (and installable PWA)
 
 ## Install
 
-> **No release has been published yet.** The installer and release workflow are in place; until the first tag lands, [build from source](#build-from-source). Watch the repo for the first release.
+There are two ways to run vibe-station, each with one command, on macOS (Apple Silicon) and Linux (x86_64).
+
+**Desktop app** (plus the `vst` CLI and daemon):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/fastestdevalive/vibe-station/main/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/fastestdevalive/vibe-station/main/scripts/install.sh | sh -s -- --desktop
 ```
 
-| Platform | What you get | Status |
-|---|---|---|
-| Linux (x86_64) | `vst` CLI + desktop app (`.AppImage`; `.deb` from the Releases page) | Built in CI |
-| Linux (aarch64) | `vst` CLI only | Built in CI |
-| macOS (Apple Silicon) | `vst` CLI via the installer; desktop `.dmg` from the Releases page | Built in CI, Developer-ID signed and notarized when the release secrets are configured; the installer deliberately skips the `.dmg` so Gatekeeper still checks it |
-| macOS (Intel), Windows | — | Not published |
+**Headless** (only the `vst` CLI and daemon; you use the UI in your browser):
 
-The installer needs no `sudo`, puts the CLI in `~/.local/bin`, and is safe to re-run to upgrade. Options: `--version <tag>`, `--install-dir <dir>`, `--no-modify-path`.
+```bash
+curl -fsSL https://raw.githubusercontent.com/fastestdevalive/vibe-station/main/scripts/install.sh | sh -s -- --headless
+```
+
+| Platform | `--desktop` | `--headless` | No flag |
+|---|---|---|---|
+| macOS (Apple Silicon) | CLI + `vibe-station.app` | CLI | CLI |
+| Linux (x86_64) | CLI + `.AppImage` | CLI | CLI + `.AppImage` |
+| Linux (aarch64, or musl such as Alpine) | Not published; the installer stops with an error | CLI | CLI |
+| macOS (Intel), Windows | Not published | Not published | Not published |
+
+The `.dmg` and a `.deb` are also on the [Releases page](https://github.com/fastestdevalive/vibe-station/releases).
+
+The installer needs no `sudo`, puts the CLI in `~/.local/bin`, and is safe to re-run to upgrade. `--headless` leaves an already installed desktop app in place.
+
+On macOS the app goes to `/Applications`, or `~/Applications` if that is not writable. The installer checks its signature and asks Gatekeeper before installing it, and marks it as downloaded, so macOS still asks you to confirm the first open. Quit a running vibe-station before you upgrade the app this way.
+
+| Option | Environment variable | |
+|---|---|---|
+| `--desktop` | `VST_DESKTOP=1` | CLI + desktop app |
+| `--headless` | `VST_HEADLESS=1` | CLI only; cannot be combined with `--desktop` |
+| `--version <tag>` | `VST_VERSION` | Release to install (default: latest) |
+| `--install-dir <dir>` | `VST_INSTALL_DIR` | Where the CLI goes (default: `~/.local/bin`) |
+| `--no-modify-path` | `VST_NO_MODIFY_PATH=1` | Leave your shell rc files alone |
 
 The `vst` binary contains the daemon and web UI; you install neither Node.js nor pnpm. The Cloudflare tunnel needs `cloudflared` installed separately (Settings → Remote access shows per-OS commands, e.g. `brew install cloudflared`).
 

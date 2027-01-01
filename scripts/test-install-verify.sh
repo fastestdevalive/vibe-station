@@ -144,7 +144,8 @@ run_install() { # case shell tooldir [version]  -> sets RC, OUT, BIN
     VST_API_BASE="http://127.0.0.1:$PORT/$c/api" \
     VST_INSTALL_DIR="$BIN" VST_NO_MODIFY_PATH=1 VST_VERSION="$ver" \
     XDG_DATA_HOME="$h/data" \
-    "$sh_bin" "$h/install.sh" 2>&1)" || RC=$?
+    "$sh_bin" "$h/install.sh" ${ARGS:-} 2>&1)" || RC=$?
+  APPIMAGE="$h/data/vibe-station/vibe-station.AppImage"
 }
 PUBKEYS="$GOOD_PUB"
 
@@ -285,6 +286,41 @@ for sh_bin in $SHELLS; do
     else fail "$label (rc=$RC)"; printf '%s\n' "$OUT" | sed 's/^/    | /'; fi
   done
 done
+
+# ── install modes (stub uname picks the arch; the fixture "AppImage" is a shell script) ─
+# modes_tooldir <dir> <machine>: openssl tools + a uname reporting Linux/<machine>.
+modes_tooldir() {
+  mk_tooldir "$1" openssl
+  rm -f "$1/uname"
+  printf '#!/bin/sh\ncase "$1" in -m) echo %s ;; *) echo Linux ;; esac\n' "$2" >"$1/uname"
+  chmod 755 "$1/uname"
+}
+modes_tooldir "$W/bin_x86" x86_64
+modes_tooldir "$W/bin_arm" aarch64
+ARCH_SAVED="$ARCH" CLI_SAVED="$CLI" GUI_SAVED="$GUI"
+CLI="vst-x86_64-unknown-linux-musl.tar.gz" GUI="vibe-station-x86_64-unknown-linux-gnu.AppImage"; build modes_x86
+CLI="vst-aarch64-unknown-linux-musl.tar.gz" GUI="vibe-station-aarch64-unknown-linux-gnu.AppImage"; build modes_arm
+ARCH="$ARCH_SAVED" CLI="$CLI_SAVED" GUI="$GUI_SAVED"
+
+mode_case() { # label case tooldir args want-rc(0|1) want-vst(y|n) want-appimage(y|n) message
+  local sh_bin v=n a=n r=0
+  for sh_bin in $SHELLS; do
+    ARGS="$4" run_install "$2" "$sh_bin" "$W/$3"
+    v=n; a=n; r=0
+    [ -x "$BIN/vst" ] && v=y
+    [ -x "$APPIMAGE" ] && a=y
+    [ "$RC" -eq 0 ] || r=1
+    if [ "$r$v$a" = "$5$6$7" ] && printf '%s' "$OUT" | grep -qF -- "$8"; then pass "$1 [$(basename "$sh_bin")]"
+    else fail "$1 [$(basename "$sh_bin")] (rc=$RC vst=$v appimage=$a)"; printf '%s\n' "$OUT" | sed 's/^/    | /'; fi
+  done
+}
+mode_case mode_x86_default modes_x86 bin_x86 "" 0 y y "done."
+mode_case mode_x86_desktop modes_x86 bin_x86 --desktop 0 y y "done."
+mode_case mode_x86_headless modes_x86 bin_x86 --headless 0 y n "in your browser"
+mode_case mode_arm_default modes_arm bin_arm "" 0 y n "only published for x86_64"
+mode_case mode_arm_desktop modes_arm bin_arm --desktop 1 n n "Nothing was installed"
+mode_case mode_arm_headless modes_arm bin_arm --headless 0 y n "in your browser"
+mode_case mode_both_flags modes_x86 bin_x86 "--desktop --headless" 1 n n "cannot be used together"
 
 [ "$FAILS" -eq 0 ] || { echo "$FAILS failure(s)"; exit 1; }
 echo "all passed"
