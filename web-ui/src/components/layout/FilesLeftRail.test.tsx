@@ -65,6 +65,24 @@ describe("FilesLeftRail", () => {
       expect(useWorkspaceStore.getState().layoutByWorktree[WT]?.toolPanelTab).toBe("devices");
     });
 
+    it("with splits, a second Devices press collapses the list and leaves the pane open", async () => {
+      useToolsBaseStore.setState({ base: { kind: "worktree", id: WT, dir: "" } });
+      const user = userEvent.setup();
+      render(<FilesLeftRail worktreeId={WT} />);
+      const devices = screen.getByRole("button", { name: "Devices" });
+      const visible = () => useWorkspaceStore.getState().layoutByWorktree[WT]?.toolPanelVisible;
+
+      await user.click(devices);
+      const before = visible();
+      await user.click(devices);
+      expect(useWorkspaceStore.getState().devicesListVisible).toBe(false);
+      expect(visible()).toBe(before);
+      await user.click(devices);
+      expect(useWorkspaceStore.getState().devicesListVisible).toBe(true);
+      useToolsBaseStore.setState({ base: null });
+      useWorkspaceStore.setState({ devicesListVisible: true });
+    });
+
     it("8.T1 — Artifacts is enabled, labelled 'Artifacts', has no badge and toggles its list mode (second press collapses)", async () => {
       const user = userEvent.setup();
       render(<FilesLeftRail worktreeId={WT} />);

@@ -55,7 +55,7 @@ export function showFilesTool(): void {
 export function toolsListOpen(s: WorkspaceState, wt: string, tab: ToolTab): boolean {
   const t = effectiveToolTab(tab);
   if (t === "vcs") return s.vcsSidebarVisibleByWorktree[wt] ?? true;
-  if (t === "devices") return true;
+  if (t === "devices") return s.devicesListVisible;
   return t === "files" && isFilesLeftPaneOpen(s.fileTreeVisible, s.filesLeftPaneMode[wt] ?? "tree");
 }
 

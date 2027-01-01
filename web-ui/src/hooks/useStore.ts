@@ -388,6 +388,8 @@ export interface WorkspaceState {
    *  visible, keyed by worktreeId. Scoped to the commit-open case and
    *  independent of the Files rail-mode's own `fileTreeVisible`. */
   vcsSidebarVisibleByWorktree: Record<string, boolean>;
+  /** The Devices list is open beside the rail (desktop splits). One flag: the devices are the machine's, not a worktree's. */
+  devicesListVisible: boolean;
   /** Last opened file path per worktree (persisted). */
   lastFileByWorktree: Record<string, string>;
   /** Preview scroll position keyed by `${worktreeId}:${filePath}` (persisted).
@@ -603,6 +605,7 @@ export interface WorkspaceState {
   setVcsSelectedCommit: (worktreeId: string, sha: string | null, submodule?: string) => void;
   /** Set whether the VCS commit view's changed-file sidebar is visible for a worktree. */
   setVcsSidebarVisible: (worktreeId: string, visible: boolean) => void;
+  setDevicesListVisible: (visible: boolean) => void;
   setFileScroll: (worktreeId: string, filePath: string, scrollTop: number | { lineIndex: number; offsetInRow: number }) => void;
   setDiffScopeForWorktree: (worktreeId: string, scope: DiffScope) => void;
   /** Session-only inline/side-by-side diff layout preference (Decision 1). */
@@ -1038,6 +1041,7 @@ const initial = {
   focusedPane: null as string | null,
   vcsSelectedCommitByWorktree: {} as Record<string, { sha: string; submodule?: string } | null>,
   vcsSidebarVisibleByWorktree: {} as Record<string, boolean>,
+  devicesListVisible: true,
   lastFileByWorktree: {} as Record<string, string>,
   fileScrollByKey: {} as Record<string, number | { lineIndex: number; offsetInRow: number }>,
   showDotFiles: true,
@@ -2016,6 +2020,7 @@ export const useWorkspaceStore = create<WorkspaceState>()(
               },
             }),
           ),
+        setDevicesListVisible: (visible) => set(() => withTransitionHint("files", { devicesListVisible: visible })),
         setFileScroll: (worktreeId, filePath, scrollTop) =>
           set((s) => ({
             fileScrollByKey: { ...s.fileScrollByKey, [`${worktreeId}:${filePath}`]: scrollTop },
@@ -2847,6 +2852,7 @@ export const useWorkspaceStore = create<WorkspaceState>()(
         filesLeftPaneHeightByWorktree: s.filesLeftPaneHeightByWorktree,
         // New field: no `version` bump / migrate needed (a blob without it shallow-merges to the `{}` default).
         listSizeByContext: s.listSizeByContext,
+        devicesListVisible: s.devicesListVisible,
         previewFontScale: s.previewFontScale,
         previewFontScaleByWorktree: s.previewFontScaleByWorktree,
         fileTreeVisible: s.fileTreeVisible,

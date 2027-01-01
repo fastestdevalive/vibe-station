@@ -6,6 +6,7 @@ import type { Device, DeviceButton } from "@/api/types";
 import { PointMenu, type MenuState } from "@/components/layout/GroupTabsStrip";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { useLayout } from "@/hooks/useLayout";
+import { useWorkspaceStore } from "@/hooks/useStore";
 import type { BaseRef, CheckoutRef } from "@/lib/baseLayout";
 import { statusWord } from "@/lib/devices/format";
 import { useDevicesStore } from "@/store/devicesStore";
@@ -106,7 +107,11 @@ export function DeviceBar({ api, devices, current, tab, checkout, screen, mirror
       screenshot: shot,
       keyboard: control && isMobile ? () => screen(current.id)?.openKeyboard() : null,
       appSwitcher: control && onClose && recording && !group ? () => press("recents") : null,
-      showList: () => setToolPanelTab("devices"),
+      showList: () => {
+        setToolPanelTab("devices");
+        // It may have been collapsed from the rail.
+        useWorkspaceStore.getState().setDevicesListVisible(true);
+      },
     });
     setMenu({ ...at, label: "More actions", items, className: "dv-menu" });
   };

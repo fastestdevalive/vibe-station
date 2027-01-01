@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { useEventTargets } from "@/context/DemoEnv";
 import { useWorkspaceStore, contextKey } from "@/hooks/useStore";
-import { showFilesTool } from "@/lib/toolsPaneView";
+import { isSplitContent, showFilesTool } from "@/lib/toolsPaneView";
 import { getActiveDiffView } from "@/preview/diffViewRegistry";
 import { registerFallbackCommand, runCommand, type CommandId } from "@/lib/commands";
 import { matchShortcut } from "@/lib/shortcuts";
@@ -120,12 +120,14 @@ function openSearch(): void {
   state.requestSearchFocus(key);
 }
 
-/** On the VCS tab the chord toggles the commit dock; elsewhere the file tree. */
+/** On the VCS and Devices tabs the chord toggles their dock; elsewhere the file tree. */
 function toggleFiles(): void {
   const state = useWorkspaceStore.getState();
   const key = toolContext();
   if (key && state.layoutByWorktree[key]?.toolPanelTab === "vcs") {
     state.setVcsSidebarVisible(key, !(state.vcsSidebarVisibleByWorktree[key] ?? true));
+  } else if (key && state.layoutByWorktree[key]?.toolPanelTab === "devices" && isSplitContent()) {
+    state.setDevicesListVisible(!state.devicesListVisible);
   } else {
     state.toggleFileTree();
   }

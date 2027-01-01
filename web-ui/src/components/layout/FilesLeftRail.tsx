@@ -121,10 +121,17 @@ export function FilesLeftRail({ worktreeId }: FilesLeftRailProps) {
         deviceList.devices.some((d) => d.status === "unauthorized") ? ": a phone waits for you to allow it" : ""
       }`
     : "Devices";
+  const devicesListVisible = useWorkspaceStore((s) => s.devicesListVisible);
+  const setDevicesListVisible = useWorkspaceStore((s) => s.setDevicesListVisible);
   const handleDevicesClick = () => {
-    if (!devicesPressed) setToolPanelTab("devices");
-    // A second press closes the pane; on phones the rail is inside it, so go back to the files instead.
+    if (!devicesPressed) {
+      setToolPanelTab("devices");
+      if (!devicesListVisible) setDevicesListVisible(true);
+    }
+    // On phones the rail is inside the pane, so a second press goes back to the files.
     else if (isMobile) setToolPanelTab("files");
+    // With splits the list opens / closes beside the rail; without them the pane is the list, so it closes.
+    else if (splits) setDevicesListVisible(!devicesListVisible);
     else toggleToolPanel();
   };
 

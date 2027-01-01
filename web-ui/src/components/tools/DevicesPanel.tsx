@@ -6,6 +6,7 @@ import { RailHeader } from "@/components/layout/RailHeader";
 import { ToolActionsHost } from "@/components/layout/TopActionsSlot";
 import { useToolsInset } from "@/context/ToolsInsetContext";
 import { useLayout } from "@/hooks/useLayout";
+import { useWorkspaceStore } from "@/hooks/useStore";
 import { useDevicesStore } from "@/store/devicesStore";
 import "@/styles/devices.css";
 
@@ -25,8 +26,11 @@ export function DevicesPanel({ api, contextId, listOnly }: DevicesPanelProps) {
   const machine = useDevicesStore((s) => s.list?.machine);
   const { toolPanelTab, setToolPanelTab, toggleToolPanel } = useLayout();
   const { listHostsPane } = useToolsInset();
+  const open = useWorkspaceStore((s) => s.devicesListVisible);
+  // With splits the X collapses the list and leaves the rail; without them the pane is the list.
   const close = () => {
-    if (toolPanelTab === "devices") toggleToolPanel();
+    if (listOnly) useWorkspaceStore.getState().setDevicesListVisible(false);
+    else if (toolPanelTab === "devices") toggleToolPanel();
     else setToolPanelTab("files");
   };
 
@@ -46,7 +50,7 @@ export function DevicesPanel({ api, contextId, listOnly }: DevicesPanelProps) {
           </>
         }
         right={
-          <button type="button" className="tab tab--icon tool-bar-btn" aria-label="Close tools pane" title="Close (⌘\)" onClick={close}>
+          <button type="button" className="tab tab--icon tool-bar-btn" aria-label={listOnly ? "Close devices list" : "Close tools pane"} title={listOnly ? "Close" : "Close (⌘\\)"} onClick={close}>
             <X size={13} />
           </button>
         }
@@ -59,7 +63,7 @@ export function DevicesPanel({ api, contextId, listOnly }: DevicesPanelProps) {
   return (
     <DockedListLayout
       wt={contextId}
-      open
+      open={open}
       handleLabel="devices"
       topbar={<ToolActionsHost when={!listHostsPane} />}
       sizeKey="devices"
