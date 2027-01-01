@@ -1072,6 +1072,14 @@ impl WorktreeRoutes {
                 .map_err(|e| WorktreeRouteError::Internal(e.to_string()))?;
         }
 
+        crate::session_spawns::record_spawn_for(
+            &self.store,
+            &main_session,
+            Some(&created_worktree),
+            true,
+        )
+        .await;
+
         let api_worktree_early =
             serialize_worktree_with_store(&self.store, &project.id, &created_worktree).await;
         if let Ok(val) = serde_json::to_value(&api_worktree_early) {
