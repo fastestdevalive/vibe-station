@@ -529,6 +529,27 @@ Every harness's todo list becomes ONE persisted row kind, `plan` (`NormalizedEve
 
 **KNOWN GAPS.** cursor (above); a plan made in Terminal is not imported into Rich Chat on a terminal -> Rich Chat toggle (the native history importers read messages, not todo state), so such a session starts with no plan until the agent writes one.
 
+## Spawned agents tree
+
+The tree of agents a chat started comes from the daemon's spawn records (`GET /sessions/:id/spawns`, table `spawn_records`), matched to the `vst agent create` / `vst worktree create` tool calls by `components/chat/spawnedAgents.ts` (command parsing in `spawnCommand.ts`); never from a harness event, `parentSessionId` or `Session.createdAt`.
+
+Placement (`MessageList.tsx`, grouping in `hooks/useSpawnRows.ts`): one tree per turn that has spawn calls.
+
+- A turn is the calls' `turnId` (a call without one: its tool run). Spawns of a harness subagent join the parent turn's tree.
+- Finished turn: inside the turn's last row, below the final message, above comment replies and the action row.
+- Running turn (the daemon's `meta.activeTurnId`, else the last event's turn): the list footer, before pending bubbles. A detached window uses row placement only.
+
+Matching order (a record is used once; denied and unapproved calls take none):
+
+1. Session ids printed by the call.
+2. Ids printed by the call of worktrees it created.
+3. Time window: spawned while the call ran (to the turn's end if it has no result).
+4. Spawned after a successful call returned, before the next spawn call or the turn's end (backgrounded commands).
+5. A 2 s look-back before the call (late tool reports). Rules 1 and 2 use the same bound.
+6. `--no-parent` agents have no record: the printed lines name them, `Created session:` or the `Created worktree:` header followed by the id (the new worktree's main agent). A finished `--no-parent` worktree call that reported no output (Codex) takes the main agent of the one parentless, unrecorded worktree created while it ran (from 2 s before, at whole-second precision); none or several: no row.
+
+A call with no match shows a status row while it is pending approval, starting, not started (denied or stopped), failed, or still loading records. A finished, successful call with no match adds no row, and a turn with no rows has no tree. An unfinished call in a wake (`notif-`) turn adds no row until its result.
+
 ## Claude / Codex adapters (Rust ports)
 
 Rich Chat for `claude` and `codex` runs the Rust ACP adapters `claude-acp` and `codex-acp` (no bun/node).

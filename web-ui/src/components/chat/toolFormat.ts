@@ -15,6 +15,10 @@ export interface ToolCallEntry {
   toolInput?: unknown;
   /** Present once the matching tool_result event has arrived. */
   result?: { content?: string; isError?: boolean };
+  /** When the call really ended (a terminal status, or a result with no status); unset while it still runs. */
+  resultTs?: string;
+  /** The harness's id for this call: matches approval cards and permission outcome lines. */
+  toolCallId?: string;
   /** The turn this tool call belongs to — used to stop a run of consecutive
    *  tool calls from merging across a turn boundary. */
   turnId?: string;
