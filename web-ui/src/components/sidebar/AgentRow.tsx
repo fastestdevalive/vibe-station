@@ -30,6 +30,7 @@ export function RenameInput({ className }: { className: string }) {
       ref={ui.renameRef}
       className={className}
       aria-label="Rename"
+      data-inline-rename
       value={ui.renameValue}
       autoFocus
       maxLength={60}

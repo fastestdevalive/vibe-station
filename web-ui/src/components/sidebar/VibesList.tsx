@@ -14,9 +14,9 @@ import { sessionLabel } from "@/lib/sessionLabel";
 import { isUnread } from "@/lib/unread";
 import { useMapViewStore } from "@/store/mapViewStore";
 import { vibeRollup } from "@/store/vibesStore";
-import { AgentIcon, SessionMenuButton } from "./AgentRow";
+import { AgentIcon, RenameInput, SessionMenuButton } from "./AgentRow";
 import { Collapse } from "./Collapse";
-import { isModifiedClick, pointRect, useSidebar } from "./context";
+import { isModifiedClick, pointRect, suppressDoubleClickNavigation, useSidebar } from "./context";
 import { requestPaneFlash } from "@/lib/paneFlash";
 
 export const vibeHref = (vibeId: string, sessionId?: string) => pathForBase({ kind: "vibe", id: vibeId, dir: "" }, sessionId);
@@ -34,6 +34,7 @@ function ChatRow({ vibe, chat, last }: { vibe: Vibe; chat: Session; last: boolea
   const location = useLocation();
   const href = vibeHref(vibe.id, chat.id);
   const label = sessionLabel(chat);
+  const editing = ui.rename?.kind === "session" && ui.rename.id === chat.id && ui.rename.site === "tree";
   return (
     <div className="wt-row-wrap sb-row">
       <div
@@ -41,6 +42,12 @@ function ChatRow({ vibe, chat, last }: { vibe: Vibe; chat: Session; last: boolea
         data-active={ui.pathname === href}
         style={{ position: "relative" }}
         title={`${label} · chat with ${vibe.name}`}
+        onClickCapture={suppressDoubleClickNavigation}
+        onDoubleClick={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          ui.startRename("session", chat.id, label, "tree");
+        }}
         onContextMenu={(e) => {
           e.preventDefault();
           ui.openMenu({ kind: "session", session: chat, rect: pointRect(e.clientX, e.clientY) });
@@ -52,6 +59,7 @@ function ChatRow({ vibe, chat, last }: { vibe: Vibe; chat: Session; last: boolea
           aria-label={`Open chat ${label}`}
           draggable={false}
           data-nav-row
+          data-ren={`session:${chat.id}`}
           onClick={(e) => {
             ui.closeDrawer();
             if (isModifiedClick(e)) return;
@@ -67,7 +75,11 @@ function ChatRow({ vibe, chat, last }: { vibe: Vibe; chat: Session; last: boolea
           <span className={`sb-guide sb-guide--elbow${last ? " sb-guide--last" : ""}`} />
         </span>
         <AgentIcon session={chat} />
-        <span className="direct-session__label">{label}</span>
+        {editing ? (
+          <RenameInput className="direct-session__label direct-session__rename-input" />
+        ) : (
+          <span className="direct-session__label">{label}</span>
+        )}
         <div className="wt-row__trail" style={{ position: "relative", zIndex: 2 }}>
           <RelativeTime className="wt-row__time" at={sessionActivityAt(chat)} />
           <SessionMenuButton session={chat} />

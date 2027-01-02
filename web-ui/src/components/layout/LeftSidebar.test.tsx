@@ -4605,6 +4605,16 @@ describe("LeftSidebar — focusMode, Home brand, Vibes dropdown & session reveal
     // Clicking the Vibe row when already on /vibes/v-1 toggles it closed without navigating
     await user.click(screen.getByRole("link", { name: /Open Vibe Nova/i }));
     expect(screen.getByRole("button", { name: /Hide Nova's chats|Show Nova's chats/i })).toHaveAttribute("aria-expanded", "false");
+
+    // A chat renames in place, like any agent row.
+    const rename = vi.spyOn(api, "renameSession").mockResolvedValue(undefined as never);
+    await user.click(screen.getByRole("button", { name: "Show Nova's chats" }));
+    await user.dblClick(await screen.findByRole("link", { name: /Open chat Chat 1/i }));
+    const input = screen.getByRole("textbox", { name: "Rename" });
+    await user.clear(input);
+    await user.type(input, "Release notes{Enter}");
+    expect(rename).toHaveBeenCalledWith("vc-1", "Release notes");
+    rename.mockRestore();
   });
 
   it("auto-expands project and worktree when an active session route is opened and scrolls it into view", async () => {

@@ -19,7 +19,7 @@ import { SpawningPlaceholder } from "./SpawningPlaceholder";
 import { SessionEndBanner } from "./SessionEndBanner";
 import { TerminalContextMenu } from "./TerminalContextMenu";
 import { isAppChord } from "@/lib/shortcuts";
-import { onFocusPane } from "@/lib/focusPane";
+import { onFocusPane, renameHasFocus } from "@/lib/focusPane";
 import { sessionCli } from "@/lib/accounts";
 import { cliDisplayName } from "@/lib/cliNames";
 import { useModesStore } from "@/store/modesStore";
@@ -452,7 +452,7 @@ export function TerminalPane({ api, sessionId, session, centeredColumn = false, 
     // the tile); in canvas mode we never focus (tiles are navigated by
     // clicking). The effect re-runs on activeSessionId change, so tab switches
     // refocus the new tab's terminal on desktop classic mode.
-    if (focusOnMount && !isTouch) {
+    if (focusOnMount && !isTouch && !renameHasFocus()) {
       term.focus();
     }
     term.attachCustomKeyEventHandler((domEvent) => {
@@ -791,7 +791,9 @@ export function TerminalPane({ api, sessionId, session, centeredColumn = false, 
     const off = onFocusPane((key) => {
       if (isTouch || (key !== `agent:${sessionId}` && key !== `terminal:${sessionId}`)) return;
       // Next frame: the pane may only become visible with this same update.
-      raf = requestAnimationFrame(() => termRef.current?.focus());
+      raf = requestAnimationFrame(() => {
+        if (!renameHasFocus()) termRef.current?.focus();
+      });
     });
     return () => {
       off();

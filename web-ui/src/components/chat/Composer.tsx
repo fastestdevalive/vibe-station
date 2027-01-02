@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { renameHasFocus } from "@/lib/focusPane";
 import { CHAT_COMPOSER_PLACEHOLDER } from "./composerCopy";
 import { Clock } from "lucide-react";
 import type { ApiInstance } from "@/api";
@@ -291,7 +292,7 @@ export function Composer({
   // but ONLY when the hosting pane passed focusOnMount=true (false in canvas
   // mode or on a touch device). When false we don't steal focus / pop the IME.
   useEffect(() => {
-    if (focusOnMount) {
+    if (focusOnMount && !renameHasFocus()) {
       internalEditorRef.current?.focus();
     }
     // Focus decision is intentionally mount-time only (the component is
