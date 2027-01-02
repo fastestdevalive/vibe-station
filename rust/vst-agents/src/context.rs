@@ -540,6 +540,13 @@ pub struct BuildVstEnvOptions {
 /// (subagent-ux-v2 Decision 1). Callers merge this UNDER their plugin's own
 /// env so the plugin keeps the last word on its own vars.
 pub fn build_vst_env(opts: &BuildVstEnvOptions) -> HashMap<String, String> {
+    build_vst_env_with_effective_path(opts, &effective_path())
+}
+
+fn build_vst_env_with_effective_path(
+    opts: &BuildVstEnvOptions,
+    effective: &str,
+) -> HashMap<String, String> {
     let vst_bin_dir = home_dir()
         .join(".vibe-station")
         .join("bin")
@@ -550,9 +557,9 @@ pub fn build_vst_env(opts: &BuildVstEnvOptions) -> HashMap<String, String> {
         SessionHome::Project(p) => paths.project_dir(&p.id).display().to_string(),
         SessionHome::Vibe(v) => paths.vibe_sessions_dir(&v.id).display().to_string(),
     };
-    // effective_path() excludes the vst bin dir (which daemon PATH may not
-    // contain); prepend it here so it always wins for vst's own shims.
-    let path_env = format!("{vst_bin_dir}:{}", effective_path());
+    // effective_path() may already contain vst_bin_dir (if daemon PATH did);
+    // merge_paths prepends it once so it always wins without duplicating it.
+    let path_env = merge_paths(&vst_bin_dir, effective);
 
     let scope_root = scope_root_for_home(&opts.home, opts.worktree.as_ref())
         .display()
@@ -700,5 +707,89 @@ mod tests {
     #[test]
     fn parse_marked_path_empty_between_markers_yields_none() {
         assert_eq!(parse_marked_path("__VST_PATH____VST_PATH__"), None);
+    }
+
+    #[test]
+    fn build_vst_env_deduplicates_vst_bin_dir() {
+        let vst_bin_dir = home_dir()
+            .join(".vibe-station")
+            .join("bin")
+            .display()
+            .to_string();
+        let project = ProjectRecord {
+            id: "proj-1".into(),
+            absolute_path: "/tmp/proj".into(),
+            prefix: "proj-1".into(),
+            is_git: true,
+            default_branch: None,
+            created_at: "2026-01-01T00:00:00.000Z".into(),
+            hidden: None,
+            direct_sessions: vec![],
+            direct_session_seq: None,
+            worktrees: vec![],
+            next_worktree_num: None,
+            lsp_enabled: None,
+            open_files: vec![],
+            icon: None,
+            icon_placeholder: None,
+            pinned_at: None,
+        };
+        let session = SessionRecord {
+            id: "sess-1".into(),
+            home: vst_types::HomeId::Project("proj-1".into()),
+            worktree_id: None,
+            is_main: true,
+            sort_order: 0.0,
+            r#type: vst_types::SessionType::Agent,
+            mode_id: None,
+            mode_icon: None,
+            account_id: None,
+            name: None,
+            name_source: None,
+            tmux_name: String::new(),
+            use_tmux: false,
+            channel: None,
+            lifecycle: vst_types::SessionLifecycle {
+                state: vst_types::LifecycleState::Idle,
+                reason: None,
+                last_transition_at: "2026-01-01T00:00:00.000Z".into(),
+            },
+            transcript_ref: None,
+            agent_chat_id: None,
+            acp_session_id: None,
+            model_override: None,
+            pinned_at: None,
+            initial_prompt: None,
+            draft_prompt: None,
+            draft_config: None,
+            archived_at: None,
+            handoff_summary: None,
+            carry_over: None,
+            parent_session_id: None,
+            superseded_by: None,
+            pr: None,
+            last_activity_at: None,
+            last_line: None,
+            last_tool: None,
+            dir: String::new(),
+            cli: None,
+            last_turn_ended_at: None,
+            last_viewed_at: None,
+        };
+        let opts = BuildVstEnvOptions {
+            home: SessionHome::Project(project),
+            worktree: None,
+            session,
+            daemon_port: 0,
+        };
+        let effective = format!("/usr/bin:{vst_bin_dir}:/bin:{vst_bin_dir}");
+        let env = build_vst_env_with_effective_path(&opts, &effective);
+        let path_entries: Vec<&str> = env["PATH"].split(':').collect();
+        assert_eq!(path_entries.first().copied(), Some(vst_bin_dir.as_str()));
+        assert_eq!(
+            path_entries.iter().filter(|&&d| d == vst_bin_dir).count(),
+            1
+        );
+        assert_eq!(path_entries, vec![vst_bin_dir.as_str(), "/usr/bin", "/bin"]);
     }
 }

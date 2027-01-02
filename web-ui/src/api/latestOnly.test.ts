@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createLatestOnly } from "./latestOnly";
 
 function deferred<T>() {
@@ -75,5 +75,49 @@ describe("createLatestOnly", () => {
     expect(await second).toBe("ok");
     // Slot is released: the next call runs immediately.
     expect(await run("k", async () => "again")).toBe("again");
+  });
+
+  it("backs off on sustained repeats after a slow run when backoff is enabled, while idle saves run immediately", async () => {
+    vi.useFakeTimers();
+    try {
+      const run = createLatestOnly();
+      let started = 0;
+
+      // Slow run taking 500 ms -> sets cooldown of 1000 ms.
+      const p1 = run(
+        "changed",
+        () =>
+          new Promise<number>((resolve) => {
+            started += 1;
+            setTimeout(() => resolve(started), 500);
+          }),
+        { backoff: true },
+      );
+      await vi.advanceTimersByTimeAsync(500);
+      expect(await p1).toBe(1);
+
+      // Immediate repeat hits the 1000 ms cooldown.
+      let secondStarted = false;
+      const p2 = run(
+        "changed",
+        async () => {
+          secondStarted = true;
+          started += 1;
+          return started;
+        },
+        { backoff: true },
+      );
+      await vi.advanceTimersByTimeAsync(500);
+      expect(secondStarted).toBe(false);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(await p2).toBe(2);
+      expect(secondStarted).toBe(true);
+
+      // Fast run (0 ms) clears cooldown; a later single save runs immediately.
+      const p3 = run("changed", async () => ++started, { backoff: true });
+      expect(await p3).toBe(3);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

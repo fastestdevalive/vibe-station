@@ -16,7 +16,9 @@ use std::sync::Arc;
 
 use tokio::process::Command;
 
+use crate::flight::SharedFlight;
 use crate::project_map::ProjectMapState;
+use crate::untracked_numstat::count_untracked_numstat;
 use vst_agents::home::home_dir;
 use vst_agents::json_agent_registry::JsonAgentRegistry;
 use vst_agents::json_agent_session::JsonAgentSession;
@@ -36,6 +38,7 @@ use vst_git::prefix::{generate_project_prefix, make_unique_prefix};
 use vst_git::project_setup::run_project_setup;
 use vst_git::session_id::{generate_session_id, reserve_next_worktree_num, tmux_name_for_session};
 use vst_git::slugify::{is_safe_project_id, slugify};
+use vst_git::GitRunner;
 use vst_proc::tmux::Tmux;
 use vst_store::{StoreError, StoreHandle};
 use vst_types::artifacts::ScopeKey;
@@ -80,12 +83,12 @@ use crate::sessions::{serialize_session, spawn_session, SpawnSessionOpts};
 use crate::settings::load_default_channel_overrides;
 use crate::worktrees::{
     compute_etag, is_valid_commit_sha, merge_numstat, parse_branch_name_status, parse_porcelain_z,
-    run_numstat_cmd, untracked_numstat_cmd, DiffResponse, FileResponse, MAX_DIFF_BYTES,
+    run_numstat_cmd, DiffResponse, FileResponse, MAX_DIFF_BYTES,
 };
 use vst_agents::agent_setup::resolve_create_setup;
 
 /// Errors surfaced by project route handlers.
-#[derive(Debug, thiserror::Error)]
+#[derive(Clone, Debug, thiserror::Error)]
 pub enum ProjectRouteError {
     #[error("Validation error: {0}")]
     Validation(String),
@@ -154,6 +157,15 @@ impl ProjectRouteError {
     }
 }
 
+/// Key for sharing `changed-paths` computations across clients (excludes `dir`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct ProjectChangedPathsKey {
+    project_id: String,
+    scope: String,
+    sha: Option<String>,
+    submodule: Option<String>,
+}
+
 /// ProjectRoutes handle providing all 8 route implementations.
 #[derive(Clone)]
 pub struct ProjectRoutes {
@@ -181,6 +193,8 @@ pub struct ProjectRoutes {
     pub scm: Option<Arc<vst_scm::Multi>>,
     /// State behind `GET /projects/:id/map`.
     pub project_map: Arc<ProjectMapState>,
+    pub(crate) changed_paths_flight:
+        Arc<SharedFlight<ProjectChangedPathsKey, Vec<ChangedPath>, ProjectRouteError>>,
 }
 
 impl ProjectRoutes {
@@ -208,6 +222,7 @@ impl ProjectRoutes {
             accounts: None,
             scm: None,
             project_map: Arc::default(),
+            changed_paths_flight: Arc::default(),
         }
     }
 
@@ -2204,31 +2219,20 @@ impl ProjectRoutes {
             .await
     }
 
-    pub async fn changed_paths_in_dir(
+    async fn resolve_changed_paths_root(
         &self,
         project_id: &str,
-        scope: Option<&str>,
-        sha: Option<&str>,
+        scope: &str,
         submodule: Option<&str>,
-        dir: Option<&str>,
-    ) -> Result<Vec<ChangedPath>, ProjectRouteError> {
+    ) -> Result<Option<(PathBuf, bool)>, ProjectRouteError> {
         let project = self.store.get_project(project_id).await.ok_or_else(|| {
             ProjectRouteError::NotFound(format!("Project '{project_id}' not found"))
         })?;
-
         if !project.is_git {
-            return Ok(vec![]);
+            return Ok(None);
         }
 
         let mut root = PathBuf::from(&project.absolute_path);
-        let scope = scope.unwrap_or("local");
-
-        if scope == "branch" {
-            return Err(ProjectRouteError::validation(
-                "scope=branch is not supported for project-scope routes",
-            ));
-        }
-
         // A `submodule` param switches the git working dir to that submodule's
         // checkout; only `commit` scope is meaningful there. A submodule dir is
         // its own repo root, so it is never a repo subdir.
@@ -2241,16 +2245,62 @@ impl ProjectRoutes {
                 ));
             }
             root = match crate::worktrees::resolve_submodule_dir_route(&root, submodule).await {
-                Ok(Some(dir)) => dir,
+                Ok(Some(sub)) => sub,
                 Ok(None) => root,
                 Err(msg) => return Err(ProjectRouteError::unprocessable(msg, None)),
             };
         }
-        let valid_dir = crate::worktrees::validate_route_dir(&root, dir)
-            .map_err(dir_err_to_project_route_error)?;
+        Ok(Some((root, is_submodule)))
+    }
+
+    pub async fn changed_paths_in_dir(
+        &self,
+        project_id: &str,
+        scope: Option<&str>,
+        sha: Option<&str>,
+        submodule: Option<&str>,
+        dir: Option<&str>,
+    ) -> Result<Vec<ChangedPath>, ProjectRouteError> {
+        let scope = scope.unwrap_or("local");
+        if scope == "branch" {
+            return Err(ProjectRouteError::validation(
+                "scope=branch is not supported for project-scope routes",
+            ));
+        }
+
+        let valid_dir = if let Some(d) = dir.filter(|d| !d.is_empty()) {
+            let Some((root, _)) = self
+                .resolve_changed_paths_root(project_id, scope, submodule)
+                .await?
+            else {
+                return Ok(vec![]);
+            };
+            crate::worktrees::validate_route_dir(&root, Some(d))
+                .map_err(dir_err_to_project_route_error)?
+        } else {
+            String::new()
+        };
+
+        let key = ProjectChangedPathsKey {
+            project_id: project_id.to_string(),
+            scope: scope.to_string(),
+            sha: sha.map(str::to_string),
+            submodule: submodule.map(str::to_string),
+        };
         let mut out = self
-            .changed_paths_unfiltered(&root, is_submodule, scope, sha)
+            .changed_paths_flight
+            .run(key, || async move {
+                let Some((root, is_submodule)) = self
+                    .resolve_changed_paths_root(project_id, scope, submodule)
+                    .await?
+                else {
+                    return Ok(vec![]);
+                };
+                self.changed_paths_unfiltered(&root, is_submodule, scope, sha)
+                    .await
+            })
             .await?;
+
         crate::worktrees::filter_changed_paths_dir(&mut out, &valid_dir);
         Ok(out)
     }
@@ -2299,28 +2349,16 @@ impl ProjectRoutes {
                     ProjectRouteError::unprocessable("Could not resolve commit sha", None)
                 })?;
 
-            let mut cmd = Command::new("git");
-            cmd.arg("-c")
-                .arg("core.quotepath=false")
-                .arg("diff")
-                .arg("-z")
-                .arg("--name-status");
+            let mut args = vec!["-c", "core.quotepath=false", "diff", "-z", "--name-status"];
             if is_subdir {
-                cmd.arg("--relative");
+                args.push("--relative");
             }
-            cmd.arg(&parent_sha)
-                .arg(&resolved_sha)
-                .current_dir(&root)
-                .env("GIT_TERMINAL_PROMPT", "0");
-            let output = cmd.output().await.map_err(|e| {
+            args.push(&parent_sha);
+            args.push(&resolved_sha);
+            let runner = GitRunner::new();
+            let stdout = runner.run_raw(&args, Some(&root)).await.map_err(|e| {
                 ProjectRouteError::Internal(format!("git diff --name-status failed: {e}"))
             })?;
-            if !output.status.success() && output.status.code() != Some(1) {
-                return Err(ProjectRouteError::Internal(
-                    "git diff --name-status failed".to_string(),
-                ));
-            }
-            let stdout = String::from_utf8_lossy(&output.stdout);
             let entries = parse_branch_name_status(&stdout);
             let numstat_args =
                 numstat_args(is_subdir, &[parent_sha.as_str(), resolved_sha.as_str()]);
@@ -2328,24 +2366,20 @@ impl ProjectRoutes {
             return Ok(merge_numstat(entries, numstat));
         }
 
-        // Local scope: git status -z -uall + git diff --numstat HEAD + untrackedNumstat
-        let mut cmd = Command::new("git");
-        cmd.args(["status", "--porcelain=v1", "-z", "-uall"]);
+        // Local scope: git status -z -uall + git diff --numstat HEAD + in-process untracked numstat
+        let mut status_args = vec!["status", "--porcelain=v1", "-z", "-uall"];
         // `-- .` scopes `git status` to the project's own directory when it is a
         // subdirectory of a larger repo (paths still come back repo-root-relative,
         // so we strip the prefix below).
         if is_subdir {
-            cmd.arg("--").arg(".");
+            status_args.push("--");
+            status_args.push(".");
         }
-        cmd.current_dir(&root).env("GIT_TERMINAL_PROMPT", "0");
-        let output = cmd
-            .output()
+        let runner = GitRunner::new();
+        let stdout = runner
+            .run_raw(&status_args, Some(&root))
             .await
             .map_err(|e| ProjectRouteError::Internal(format!("git status failed: {e}")))?;
-        if !output.status.success() {
-            return Err(ProjectRouteError::Internal("git status failed".to_string()));
-        }
-        let stdout = String::from_utf8_lossy(&output.stdout);
         let mut entries = parse_porcelain_z(&stdout);
         if is_subdir {
             for e in &mut entries {
@@ -2355,11 +2389,14 @@ impl ProjectRoutes {
         let numstat_args = numstat_args(is_subdir, &["HEAD"]);
         let mut numstat = run_numstat_cmd(&root, &numstat_args).await;
 
-        for entry in &entries {
-            if entry.status == "?" && !numstat.contains_key(&entry.path) {
-                let stat = untracked_numstat_cmd(&root, &entry.path).await;
-                numstat.insert(entry.path.clone(), stat);
-            }
+        let untracked_paths: Vec<String> = entries
+            .iter()
+            .filter(|e| e.status == "?" && !numstat.contains_key(&e.path))
+            .map(|e| e.path.clone())
+            .collect();
+        if !untracked_paths.is_empty() {
+            let counted = count_untracked_numstat(&root, untracked_paths).await;
+            numstat.extend(counted);
         }
 
         let mut changed = merge_numstat(entries, numstat);
@@ -2484,7 +2521,7 @@ impl ProjectRoutes {
         let effective_file_path = crate::worktrees::join_route_file_path(&valid_dir, file_path);
         let file_path = effective_file_path.as_str();
 
-        let mut cmd = Command::new("git");
+        let mut cmd = Command::new(vst_proc::path_lookup::tool_program("git"));
         cmd.arg("-c")
             .arg("color.diff=false")
             .arg("-c")
@@ -2707,19 +2744,14 @@ pub fn expand_tilde(input: &str) -> String {
 /// Run `git rev-parse --show-prefix` against `dir`, returning the prefix of
 /// `dir` relative to the repository root (empty when `dir` IS the repo root).
 async fn git_show_prefix(dir: &Path) -> Result<String, ProjectRouteError> {
-    let output = Command::new("git")
-        .args(["rev-parse", "--show-prefix"])
-        .current_dir(dir)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .output()
+    let runner = GitRunner::new();
+    runner
+        .run_raw(&["rev-parse", "--show-prefix"], Some(dir))
         .await
-        .map_err(|e| ProjectRouteError::Internal(format!("git rev-parse failed: {e}")))?;
-    if !output.status.success() {
-        return Err(ProjectRouteError::Internal(
-            "git rev-parse --show-prefix failed".to_string(),
-        ));
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+        .map(|s| s.trim().to_string())
+        .map_err(|e| {
+            ProjectRouteError::Internal(format!("git rev-parse --show-prefix failed: {e}"))
+        })
 }
 
 /// Strip the `git rev-parse --show-prefix` prefix (e.g. `pkg/`) from a

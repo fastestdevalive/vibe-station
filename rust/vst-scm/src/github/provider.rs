@@ -2,7 +2,7 @@
 
 use std::{
     collections::HashMap,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -31,11 +31,11 @@ pub type GithubAccountSource =
 
 pub struct GithubProvider {
     github_account_cache: Arc<AccountCache>,
-    /// Injected credential source; `None` runs `gh_path`.
+    /// Injected credential source; `None` runs `gh_path` (or `tool_program("gh")`).
     github_accounts: Option<GithubAccountSource>,
     github_fetcher: GithubFetcher,
     last_401_relist: Mutex<Option<std::time::Instant>>,
-    gh_path: PathBuf,
+    gh_path: Option<PathBuf>,
 }
 
 impl GithubProvider {
@@ -45,7 +45,7 @@ impl GithubProvider {
             github_accounts: None,
             github_fetcher: default_github_fetcher(base.into()),
             last_401_relist: Mutex::new(None),
-            gh_path: PathBuf::from("gh"),
+            gh_path: None,
         }
     }
 
@@ -53,7 +53,7 @@ impl GithubProvider {
     /// CLI check (tests).
     #[must_use]
     pub fn with_gh_path(mut self, path: impl Into<PathBuf>) -> Self {
-        self.gh_path = path.into();
+        self.gh_path = Some(path.into());
         self
     }
 
@@ -180,7 +180,8 @@ impl GithubProvider {
     /// Resolve afresh (the 401 relist cooldown is not touched). `gh` runs
     /// outside the cache lock, so a poll or a refresh never waits on doctor.
     async fn diagnose_github(&self) -> ForgeDiagnosis {
-        let cli = diagnose::check_cli(&self.gh_path).await;
+        let gh_path = resolve_gh_path(self.gh_path.as_ref());
+        let cli = diagnose::check_cli(&gh_path).await;
         let epoch = self.github_account_cache.epoch();
         let outcome = tokio::time::timeout(diagnose::RESOLVE_BUDGET, self.list_accounts())
             .await
@@ -267,12 +268,18 @@ impl GithubProvider {
     }
 }
 
-fn default_github_account_source(gh_path: PathBuf) -> GithubAccountSource {
+fn resolve_gh_path(override_path: Option<&PathBuf>) -> PathBuf {
+    override_path
+        .cloned()
+        .unwrap_or_else(|| PathBuf::from(vst_proc::path_lookup::tool_program("gh")))
+}
+
+fn default_github_account_source(gh_path: Option<PathBuf>) -> GithubAccountSource {
     Arc::new(move || {
-        let gh_path: PathBuf = gh_path.clone();
+        let gh_path = gh_path.clone();
         Box::pin(async move {
-            let gh_path: &Path = &gh_path;
-            super::list_accounts_with(gh_path, |key: &str| std::env::var(key).ok()).await
+            let resolved = resolve_gh_path(gh_path.as_ref());
+            super::list_accounts_with(&resolved, |key: &str| std::env::var(key).ok()).await
         })
     })
 }

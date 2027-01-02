@@ -8,7 +8,7 @@ use std::time::Duration;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
-use crate::git::{is_ancestor_with, GitError, GitRunner};
+use crate::git::{GitError, GitRunner};
 
 const CACHE_MAX: usize = 1024;
 const FANOUT_CONCURRENCY: usize = 2;
@@ -253,10 +253,28 @@ async fn resolve_main_sha(
 ) -> Result<Option<String>, GitError> {
     let origin = refs.get(&format!("refs/remotes/origin/{main_branch}"));
     let local = refs.get(&format!("refs/heads/{main_branch}"));
+    let common_dir = crate::ref_files::git_dirs(repo_path).map(|d| d.common_dir);
     Ok(match (origin, local) {
         (Some(o), Some(l)) if o != l => {
-            if !is_ancestor_with(runner, repo_path, l, o).await?
-                && is_ancestor_with(runner, repo_path, o, l).await?
+            if !crate::merge_base_cache::cached_is_ancestor(
+                runner,
+                common_dir.as_deref(),
+                repo_path,
+                l,
+                o,
+                &[],
+            )
+            .await?
+            .0 && crate::merge_base_cache::cached_is_ancestor(
+                runner,
+                common_dir.as_deref(),
+                repo_path,
+                o,
+                l,
+                &[],
+            )
+            .await?
+            .0
             {
                 Some(l.clone())
             } else {
@@ -405,14 +423,22 @@ async fn fill_facts(
     main: Option<&str>,
 ) -> Result<(), (&'static str, GitError)> {
     let repo = Some(repo_path);
+    let common_dir = crate::ref_files::git_dirs(repo_path).map(|d| d.common_dir);
     let merge_base = |other: &str| {
-        let args = ["merge-base", head, other].map(str::to_string);
+        let other = other.to_string();
+        let common_dir = common_dir.clone();
         async move {
-            let args: Vec<&str> = args.iter().map(String::as_str).collect();
-            runner
-                .run_optional(&args, repo)
-                .await
-                .map_err(|e| ("merge-base", e))
+            crate::merge_base_cache::cached_merge_base(
+                runner,
+                common_dir.as_deref(),
+                repo_path,
+                head,
+                &other,
+                &[],
+            )
+            .await
+            .map(|(sha, _)| sha)
+            .map_err(|e| ("merge-base", e))
         }
     };
 

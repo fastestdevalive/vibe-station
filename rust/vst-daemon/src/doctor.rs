@@ -149,7 +149,10 @@ fn tmux_missing_message(path: &str) -> String {
 /// Check git version is >= 2.20.
 pub fn check_git_version() -> DoctorCheck {
     let resolved_path = resolve_bin_path("git");
-    let output = match Command::new("git").arg("--version").output() {
+    let output = match Command::new(vst_proc::path_lookup::tool_program("git"))
+        .arg("--version")
+        .output()
+    {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).trim().to_string(),
         _ => {
             return DoctorCheck {

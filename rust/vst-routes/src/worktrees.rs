@@ -31,6 +31,8 @@ use std::time::Duration;
 
 use tokio::process::Command;
 
+use crate::flight::SharedFlight;
+use crate::untracked_numstat::count_untracked_numstat;
 use vst_agents::json_agent_chat::{start_json_create_turn, StartJsonCreateTurnOpts};
 use vst_agents::json_agent_registry::JsonAgentRegistry;
 use vst_agents::json_agent_session::JsonAgentSession;
@@ -42,7 +44,7 @@ use vst_git::branch_validator::{branch_exists_in_repo, validate_branch};
 use vst_git::git::{
     branch_exists, get_diff_stat_in_dir, list_commits_in_dir, parse_numstat_z, resolve_base_sha,
     resolve_parent_sha, resolve_submodule_dir, rev_parse, submodule_pin_at, worktree_remove,
-    DiffStat as GitDiffStat, PathNumstat, SubmoduleDirError,
+    DiffStat as GitDiffStat, GitRunner, PathNumstat, SubmoduleDirError,
 };
 use vst_git::naming::slugify_prompt;
 use vst_git::paths::Paths;
@@ -357,58 +359,13 @@ pub fn merge_numstat(
 }
 
 pub async fn run_numstat_cmd(wt_path: &Path, diff_args: &[&str]) -> HashMap<String, PathNumstat> {
-    let mut cmd = Command::new("git");
-    cmd.arg("diff")
-        .arg("--numstat")
-        .arg("-z")
-        .args(diff_args)
-        .current_dir(wt_path)
-        .env("GIT_TERMINAL_PROMPT", "0");
-    let output = match cmd.output().await {
-        Ok(o) => o,
-        Err(_) => return HashMap::new(),
-    };
-    if !output.status.success() && output.status.code() != Some(1) {
+    let mut args = vec!["diff", "--numstat", "-z"];
+    args.extend_from_slice(diff_args);
+    let runner = GitRunner::new();
+    let Ok(stdout) = runner.run_raw(&args, Some(wt_path)).await else {
         return HashMap::new();
-    }
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    parse_numstat_z(&stdout)
-}
-
-pub async fn untracked_numstat_cmd(wt_path: &Path, rel_path: &str) -> PathNumstat {
-    let mut cmd = Command::new("git");
-    cmd.args([
-        "diff",
-        "--no-index",
-        "--numstat",
-        "-z",
-        "--",
-        "/dev/null",
-        rel_path,
-    ])
-    .current_dir(wt_path)
-    .env("GIT_TERMINAL_PROMPT", "0");
-    let output = match cmd.output().await {
-        Ok(o) => o,
-        Err(_) => {
-            return PathNumstat {
-                insertions: None,
-                deletions: None,
-            }
-        }
     };
-    if !output.status.success() && output.status.code() != Some(1) {
-        return PathNumstat {
-            insertions: None,
-            deletions: None,
-        };
-    }
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let parsed = parse_numstat_z(&stdout);
-    parsed.get(rel_path).cloned().unwrap_or(PathNumstat {
-        insertions: None,
-        deletions: None,
-    })
+    parse_numstat_z(&stdout)
 }
 
 const BASE_FORK_POINT_ERROR: &str = "Could not resolve base branch fork point";
@@ -494,7 +451,7 @@ pub(crate) async fn resolve_submodule_dir_route(
 pub use crate::file_serving::{compute_etag, read_file_response, FileResponse, FileServingError};
 
 /// Worktree route errors mapped to HTTP status codes.
-#[derive(Debug, thiserror::Error)]
+#[derive(Clone, Debug, thiserror::Error)]
 pub enum WorktreeRouteError {
     #[error("Validation error: {0}")]
     Validation(String),
@@ -599,6 +556,16 @@ pub(crate) async fn discard_new_worktree(
         .await;
 }
 
+/// Key for sharing `changed-paths` computations across clients (excludes `dir`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct WorktreeChangedPathsKey {
+    wt_id: String,
+    scope: String,
+    sha: Option<String>,
+    submodule: Option<String>,
+    base: Option<String>,
+}
+
 /// WorktreeRoutes handle providing all 21 route implementations.
 #[derive(Clone)]
 pub struct WorktreeRoutes {
@@ -626,6 +593,8 @@ pub struct WorktreeRoutes {
     /// The accounts registry (multi-account, Decision 11). `None` = every
     /// session is the System login (tests).
     pub accounts: Option<vst_accounts::AccountsHandle>,
+    pub(crate) changed_paths_flight:
+        Arc<SharedFlight<WorktreeChangedPathsKey, Vec<ChangedPath>, WorktreeRouteError>>,
 }
 
 /// Closure shape supplying the in-memory diffstat snapshot.
@@ -662,6 +631,7 @@ impl WorktreeRoutes {
             scm,
             diffstats_fn: None,
             accounts: None,
+            changed_paths_flight: Arc::default(),
         }
     }
 
@@ -2133,7 +2103,7 @@ impl WorktreeRoutes {
         // reach git. Do not remove as "unused".
         resolve_inside_worktree(&git_dir, file_path)?;
 
-        let mut cmd = Command::new("git");
+        let mut cmd = Command::new(vst_proc::path_lookup::tool_program("git"));
         cmd.arg("-c")
             .arg("color.diff=false")
             .arg("-c")
@@ -2232,6 +2202,38 @@ impl WorktreeRoutes {
             .await
     }
 
+    async fn resolve_changed_paths_target(
+        &self,
+        wt_id: &str,
+        scope: &str,
+        submodule: Option<&str>,
+    ) -> Result<(ProjectRecord, WorktreeRecord, PathBuf, PathBuf), WorktreeRouteError> {
+        let project = self.find_project_for_worktree(wt_id).await?;
+        let worktree = project
+            .worktrees
+            .iter()
+            .find(|w| w.id == wt_id)
+            .cloned()
+            .ok_or_else(|| WorktreeRouteError::NotFound(format!("Worktree '{wt_id}' not found")))?;
+        let wt_path = self.paths.worktree_path(&project.id, wt_id);
+
+        // A `submodule` param switches the git working dir to that submodule's
+        // checkout; only `commit` scope is meaningful there (see `diff`).
+        let git_dir = match resolve_submodule_dir_route(&wt_path, submodule).await {
+            Ok(Some(sub)) => {
+                if scope != "commit" {
+                    return Err(WorktreeRouteError::Unprocessable(
+                        "submodule only supports scope=commit".to_string(),
+                    ));
+                }
+                sub
+            }
+            Ok(None) => wt_path.clone(),
+            Err(msg) => return Err(WorktreeRouteError::Unprocessable(msg)),
+        };
+        Ok((project, worktree, wt_path, git_dir))
+    }
+
     pub async fn changed_paths_in_dir(
         &self,
         wt_id: &str,
@@ -2241,34 +2243,36 @@ impl WorktreeRoutes {
         base: Option<&str>,
         dir: Option<&str>,
     ) -> Result<Vec<ChangedPath>, WorktreeRouteError> {
-        let project = self.find_project_for_worktree(wt_id).await?;
-        let worktree = project
-            .worktrees
-            .iter()
-            .find(|w| w.id == wt_id)
-            .ok_or_else(|| WorktreeRouteError::NotFound(format!("Worktree '{wt_id}' not found")))?;
-        let wt_path = self.paths.worktree_path(&project.id, wt_id);
         let scope = scope.unwrap_or("local");
-
-        // A `submodule` param switches the git working dir to that submodule's
-        // checkout; only `commit` scope is meaningful there (see `diff`).
-        let git_dir = match resolve_submodule_dir_route(&wt_path, submodule).await {
-            Ok(Some(dir)) => {
-                if scope != "commit" {
-                    return Err(WorktreeRouteError::Unprocessable(
-                        "submodule only supports scope=commit".to_string(),
-                    ));
-                }
-                dir
-            }
-            Ok(None) => wt_path.clone(),
-            Err(msg) => return Err(WorktreeRouteError::Unprocessable(msg)),
+        let valid_dir = if let Some(d) = dir.filter(|d| !d.is_empty()) {
+            let (_, _, _, git_dir) = self
+                .resolve_changed_paths_target(wt_id, scope, submodule)
+                .await?;
+            validate_route_dir(&git_dir, Some(d)).map_err(dir_err_to_worktree_route_error)?
+        } else {
+            String::new()
         };
-        let valid_dir =
-            validate_route_dir(&git_dir, dir).map_err(dir_err_to_worktree_route_error)?;
+
+        let key = WorktreeChangedPathsKey {
+            wt_id: wt_id.to_string(),
+            scope: scope.to_string(),
+            sha: sha.map(str::to_string),
+            submodule: submodule.map(str::to_string),
+            base: base.map(str::to_string),
+        };
         let mut out = self
-            .changed_paths_unfiltered(&project, worktree, &wt_path, &git_dir, scope, sha, base)
+            .changed_paths_flight
+            .run(key, || async move {
+                let (project, worktree, wt_path, git_dir) = self
+                    .resolve_changed_paths_target(wt_id, scope, submodule)
+                    .await?;
+                self.changed_paths_unfiltered(
+                    &project, &worktree, &wt_path, &git_dir, scope, sha, base,
+                )
+                .await
+            })
             .await?;
+
         filter_changed_paths_dir(&mut out, &valid_dir);
         Ok(out)
     }
@@ -2308,27 +2312,24 @@ impl WorktreeRoutes {
                     WorktreeRouteError::Unprocessable("Could not resolve commit sha".to_string())
                 })?;
 
-            let mut cmd = Command::new("git");
-            cmd.args([
-                "-c",
-                "core.quotepath=false",
-                "diff",
-                "-z",
-                "--name-status",
-                &parent_sha,
-                &resolved_sha,
-            ])
-            .current_dir(&git_dir)
-            .env("GIT_TERMINAL_PROMPT", "0");
-            let output = cmd.output().await.map_err(|e| {
-                WorktreeRouteError::Internal(format!("git diff --name-status failed: {e}"))
-            })?;
-            if !output.status.success() && output.status.code() != Some(1) {
-                return Err(WorktreeRouteError::Internal(
-                    "git diff --name-status failed".to_string(),
-                ));
-            }
-            let stdout = String::from_utf8_lossy(&output.stdout);
+            let runner = GitRunner::new();
+            let stdout = runner
+                .run_raw(
+                    &[
+                        "-c",
+                        "core.quotepath=false",
+                        "diff",
+                        "-z",
+                        "--name-status",
+                        &parent_sha,
+                        &resolved_sha,
+                    ],
+                    Some(&git_dir),
+                )
+                .await
+                .map_err(|e| {
+                    WorktreeRouteError::Internal(format!("git diff --name-status failed: {e}"))
+                })?;
             let entries = parse_branch_name_status(&stdout);
             let numstat = run_numstat_cmd(&git_dir, &[&parent_sha, &resolved_sha]).await;
             return Ok(merge_numstat(entries, numstat));
@@ -2344,54 +2345,45 @@ impl WorktreeRoutes {
             )
             .await?;
 
-            let mut cmd = Command::new("git");
-            cmd.args([
-                "-c",
-                "core.quotepath=false",
-                "diff",
-                "-z",
-                "--name-status",
-                &branch_base_sha,
-            ])
-            .current_dir(&git_dir)
-            .env("GIT_TERMINAL_PROMPT", "0");
-            let output = cmd.output().await.map_err(|e| {
-                WorktreeRouteError::Internal(format!("git diff --name-status failed: {e}"))
-            })?;
-            if !output.status.success() && output.status.code() != Some(1) {
-                return Err(WorktreeRouteError::Internal(
-                    "git diff --name-status failed".to_string(),
-                ));
-            }
-            let stdout = String::from_utf8_lossy(&output.stdout);
+            let runner = GitRunner::new();
+            let stdout = runner
+                .run_raw(
+                    &[
+                        "-c",
+                        "core.quotepath=false",
+                        "diff",
+                        "-z",
+                        "--name-status",
+                        &branch_base_sha,
+                    ],
+                    Some(&git_dir),
+                )
+                .await
+                .map_err(|e| {
+                    WorktreeRouteError::Internal(format!("git diff --name-status failed: {e}"))
+                })?;
             let entries = parse_branch_name_status(&stdout);
             let numstat = run_numstat_cmd(&git_dir, &[&branch_base_sha]).await;
             return Ok(merge_numstat(entries, numstat));
         }
 
-        // Local scope: git status -z -uall + git diff --numstat HEAD + untrackedNumstat
-        let mut cmd = Command::new("git");
-        cmd.args(["status", "--porcelain=v1", "-z", "-uall"])
-            .current_dir(&git_dir)
-            .env("GIT_TERMINAL_PROMPT", "0");
-        let output = cmd
-            .output()
+        // Local scope: git status -z -uall + git diff --numstat HEAD + in-process untracked numstat
+        let runner = GitRunner::new();
+        let stdout = runner
+            .run_raw(&["status", "--porcelain=v1", "-z", "-uall"], Some(&git_dir))
             .await
             .map_err(|e| WorktreeRouteError::Internal(format!("git status failed: {e}")))?;
-        if !output.status.success() {
-            return Err(WorktreeRouteError::Internal(
-                "git status failed".to_string(),
-            ));
-        }
-        let stdout = String::from_utf8_lossy(&output.stdout);
         let entries = parse_porcelain_z(&stdout);
         let mut numstat = run_numstat_cmd(&git_dir, &["HEAD"]).await;
 
-        for entry in &entries {
-            if entry.status == "?" && !numstat.contains_key(&entry.path) {
-                let stat = untracked_numstat_cmd(&git_dir, &entry.path).await;
-                numstat.insert(entry.path.clone(), stat);
-            }
+        let untracked_paths: Vec<String> = entries
+            .iter()
+            .filter(|e| e.status == "?" && !numstat.contains_key(&e.path))
+            .map(|e| e.path.clone())
+            .collect();
+        if !untracked_paths.is_empty() {
+            let counted = count_untracked_numstat(&git_dir, untracked_paths).await;
+            numstat.extend(counted);
         }
 
         let mut changed = merge_numstat(entries, numstat);
@@ -3046,7 +3038,7 @@ impl WorktreeRoutes {
     }
 
     async fn fetch_origin(&self, repo_path: &str, base_branch: &str) -> Result<(), ()> {
-        let mut cmd = Command::new("git");
+        let mut cmd = Command::new(vst_proc::path_lookup::tool_program("git"));
         cmd.args(["fetch", "origin", base_branch])
             .current_dir(repo_path)
             .env("GIT_TERMINAL_PROMPT", "0");
@@ -3068,7 +3060,7 @@ async fn git_diff_against(
     base: &str,
     pathspecs: &[String],
 ) -> std::io::Result<std::process::Output> {
-    let mut cmd = Command::new("git");
+    let mut cmd = Command::new(vst_proc::path_lookup::tool_program("git"));
     cmd.current_dir(root).args([
         "-c",
         "color.diff=false",
@@ -3090,7 +3082,7 @@ async fn git_diff_against(
 /// `--untracked-files=no` skips the untracked-file scan (the expensive part of
 /// a repo-wide `git status`) — the rename pairing is preserved.
 async fn find_rename_source(root: &Path, rel_path: &str) -> Option<String> {
-    let status_output = Command::new("git")
+    let status_output = Command::new(vst_proc::path_lookup::tool_program("git"))
         // Polled every ~2 s by the gutter: never take `index.lock` (an
         // agent's concurrent `git add`/`commit` would hit "index.lock exists").
         .args([
@@ -3183,7 +3175,7 @@ pub async fn compute_git_gutter_against(
     // treating it as "unborn" paints the whole file as added even when HEAD
     // exists. `rev-parse --verify` fails only when there is no HEAD to diff
     // against.
-    let head_check = Command::new("git")
+    let head_check = Command::new(vst_proc::path_lookup::tool_program("git"))
         .args(["rev-parse", "--verify", "-q", "HEAD"])
         .current_dir(root)
         .output()
@@ -3193,7 +3185,7 @@ pub async fn compute_git_gutter_against(
         // Only an unborn HEAD in a real repo means "everything is added". A
         // non-repo or an unreadable one (dubious ownership) fails `--git-dir`
         // too — that's an error, not a whole-file green gutter.
-        let git_dir = Command::new("git")
+        let git_dir = Command::new(vst_proc::path_lookup::tool_program("git"))
             .args(["rev-parse", "--git-dir"])
             .current_dir(root)
             .output()
@@ -3232,7 +3224,7 @@ pub async fn compute_git_gutter_against(
     // Empty diff: a tracked file at this path has no changes; an untracked
     // one is either brand-new or a rename target (checked below).
     if stdout_for_ambiguity_check.trim().is_empty() {
-        let check_tracked = Command::new("git")
+        let check_tracked = Command::new(vst_proc::path_lookup::tool_program("git"))
             .args(["ls-files", "--error-unmatch", "--", rel_path])
             .current_dir(root)
             .output()

@@ -85,7 +85,7 @@ pub async fn rg_search_with_globs(
     // explicit "." makes the target unambiguous regardless of stdin.
     argv.push(".".into());
 
-    let mut child = Command::new("rg")
+    let mut child = Command::new(vst_proc::path_lookup::tool_program("rg"))
         .args(&argv)
         .current_dir(root)
         .stdin(std::process::Stdio::null())

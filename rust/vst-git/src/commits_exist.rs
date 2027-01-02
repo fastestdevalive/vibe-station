@@ -44,7 +44,7 @@ pub async fn existing_commits(root: &Path, shas: &[String]) -> HashMap<String, S
 }
 
 async fn probe(root: &Path, wanted: &[&String]) -> Option<HashMap<String, String>> {
-    let mut child = tokio::process::Command::new("git")
+    let mut child = tokio::process::Command::new(vst_proc::path_lookup::tool_program("git"))
         .arg("-C")
         .arg(root)
         .args(["cat-file", "--batch-check"])
