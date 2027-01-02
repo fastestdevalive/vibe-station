@@ -1102,17 +1102,14 @@ export function LeftSidebar({
     const draft = draftOnScreenId ? useServerStore.getState().sessions.find((s) => s.id === draftOnScreenId) : undefined;
     const onScreen = (draft && draftBase(draft)) || parseBasePath(location.pathname, location.search);
     // The full screen, with a worktree on screen preselected. A folder opens a draft tab there instead.
-    const worktree =
-      onScreen?.kind === "worktree" && !onScreen.dir ? useServerStore.getState().worktrees.find((w) => w.id === onScreen.id) : undefined;
+    const onScreenWorktree =
+      onScreen?.kind === "worktree" ? useServerStore.getState().worktrees.find((w) => w.id === onScreen.id) : undefined;
+    const onScreenProjectId = onScreen?.kind === "project" ? onScreen.id : onScreenWorktree?.projectId;
+    const inFocus = !focusProject || onScreenProjectId === focusProject.id;
+    const worktree = onScreen?.dir ? undefined : onScreenWorktree;
     // A focused project wins over what is on screen, except a folder of that same project: it stays filled in.
-    const folder =
-      onScreen?.dir &&
-      (onScreen.kind === "project"
-        ? onScreen.id === focusProject?.id
-        : onScreen.kind === "worktree" &&
-          useServerStore.getState().worktrees.find((w) => w.id === onScreen.id)?.projectId === focusProject?.id);
-    const here = focusProject && !folder ? { kind: "project" as const, id: focusProject.id, dir: "" } : onScreen;
-    if (worktree && (!focusProject || worktree.projectId === focusProject.id)) {
+    const here = focusProject && !(onScreen?.dir && inFocus) ? { kind: "project" as const, id: focusProject.id, dir: "" } : onScreen;
+    if (worktree && inFocus) {
       void openNewAgentDraft(api, {
         base: { kind: "project", id: worktree.projectId, dir: "" },
         useWorktree: true,

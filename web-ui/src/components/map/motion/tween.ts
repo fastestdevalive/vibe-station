@@ -1,7 +1,7 @@
 /**
  * The one clock and curve for what moves on the map: the curve of a split finding its new size (`PANE_MOVE`), and its
- * duration unless the caller asks for a shorter one (the pane slide). Time is counted per painted frame, never more than 17 ms at once, so a slow frame (a chat
- * mounting) delays the motion and does not make it jump.
+ * duration unless the caller asks for a shorter one (the pane slide). Time is counted per painted frame, never more
+ * than 17 ms at once, so a slow frame (a chat mounting) delays the motion and does not make it jump.
  */
 import { cubicBezier, prefersReducedMotion } from "@/components/chat/motion/motionTokens";
 import { PANE_MOVE } from "@/lib/paneGlide";

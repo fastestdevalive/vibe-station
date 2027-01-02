@@ -464,17 +464,6 @@
 }
 
 /* The scrim is the one tint: the pane's own bar adds none. */
-/* The pane while it slides in: who is coming, left of the close button. */
-.map-pane__name {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: var(--font-size-sm);
-  color: var(--fg-primary);
-}
-
 :root[data-wallpaper="on"] .map-pane__fallback {
   background: transparent;
 }

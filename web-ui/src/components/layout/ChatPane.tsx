@@ -37,7 +37,7 @@ import { ChatOptionsButton } from "@/components/chat-options/ChatOptionsMenu";
 import { AgentBar } from "@/components/agent/AgentBar";
 import { SessionEndBanner } from "./SessionEndBanner";
 import { useModelMenu } from "@/hooks/useModelMenu";
-import { onFocusPane } from "@/lib/focusPane";
+import { onFocusPane, renameHasFocus } from "@/lib/focusPane";
 import { cliDisplayName } from "@/lib/cliNames";
 import { listPredecessors, resolveSupersededChain } from "@/lib/sessionVisibility";
 import { chatFontVars as buildChatFontVars } from "@/components/chat-options/chatFontVars";
@@ -694,7 +694,9 @@ export function ChatPane({ api, session, visible, focusOnMount = true, crumb }: 
     let raf = 0;
     const off = onFocusPane((key) => {
       if (key !== `agent:${sessionId}`) return;
-      raf = requestAnimationFrame(() => composerRef.current?.focus());
+      raf = requestAnimationFrame(() => {
+        if (!renameHasFocus()) composerRef.current?.focus();
+      });
     });
     return () => {
       off();
