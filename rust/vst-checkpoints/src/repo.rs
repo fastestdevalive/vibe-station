@@ -43,7 +43,7 @@ pub struct TreeChange {
 
 /// A `git` command that ignores whatever `GIT_*` the daemon inherited.
 pub(crate) fn clean_git() -> Command {
-    clean(Command::new("git"))
+    clean(Command::new(vst_proc::path_lookup::tool_program("git")))
 }
 
 fn clean(mut cmd: Command) -> Command {
@@ -308,8 +308,14 @@ impl CheckpointRepo {
 
     /// Drop unreferenced objects older than a day, at low priority.
     pub(crate) async fn gc(&self) -> Result<(), CheckpointError> {
-        let mut cmd = self.on_repo(clean(Command::new("nice")));
-        cmd.args(["git", "gc", "--quiet", "--prune=1.day.ago"]);
+        let mut cmd = self.on_repo(clean(Command::new(vst_proc::path_lookup::tool_program(
+            "nice",
+        ))));
+        cmd.arg(vst_proc::path_lookup::tool_program("git")).args([
+            "gc",
+            "--quiet",
+            "--prune=1.day.ago",
+        ]);
         let out = output(cmd, "gc", None, GC_TIMEOUT).await?;
         if !out.status.success() {
             return Err(failed("gc", &out.stderr));

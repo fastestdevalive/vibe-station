@@ -434,7 +434,7 @@ impl Tmux {
 
     /// The `tmux [-L socket] <args>` command, env inherited.
     fn command(&self, args: &[&str]) -> Command {
-        let mut cmd = Command::new("tmux");
+        let mut cmd = Command::new(crate::path_lookup::tool_program("tmux"));
         if let Some(sock) = &self.socket {
             cmd.arg("-L").arg(sock);
         }

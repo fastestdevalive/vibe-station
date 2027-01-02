@@ -1,7 +1,7 @@
 //! Shared SCM remote types and bounded `git remote get-url` probe.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use thiserror::Error;
@@ -251,7 +251,8 @@ impl RemoteClass {
 
 /// Shell out to `git remote get-url origin`, bounded and kill-on-drop.
 pub async fn get_remote_url(repo_path: &Path) -> Result<String, RemoteProbeError> {
-    get_remote_url_with(Path::new("git"), repo_path, REMOTE_TIMEOUT).await
+    let program = PathBuf::from(vst_proc::path_lookup::tool_program("git"));
+    get_remote_url_with(&program, repo_path, REMOTE_TIMEOUT).await
 }
 
 /// Testable `get_remote_url` with injectable program path and timeout.

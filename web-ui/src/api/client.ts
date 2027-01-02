@@ -1554,7 +1554,11 @@ export function createClientApi() {
       if (scope === "branch" && compareBase === "default") q.set("base", "default");
       if (dir) q.set("dir", dir);
       const url = `${fileBase(fileScope, worktreeId)}/changed-paths?${q}`;
-      return latestOnly(url, async () => parseJson<ChangedPathEntry[]>(await apiFetch(url)));
+      return latestOnly(
+        url,
+        async () => parseJson<ChangedPathEntry[]>(await apiFetch(url)),
+        { backoff: true },
+      );
     },
 
     /** Fetch the whole in-memory diffstat cache (GET /worktrees/diffstats). */

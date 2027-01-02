@@ -63,7 +63,7 @@ impl FileList {
         if let Some(forced) = *self.rg_forced.lock().unwrap() {
             return forced;
         }
-        match std::process::Command::new("rg")
+        match std::process::Command::new(vst_proc::path_lookup::tool_program("rg"))
             .arg("--version")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -108,7 +108,7 @@ impl FileList {
         let max = self.effective_max();
         // `kill_on_drop`: if this future is dropped mid-listing (e.g. the caller's
         // timeout fires), the rg child dies with it instead of lingering.
-        let mut child = tokio::process::Command::new("rg")
+        let mut child = tokio::process::Command::new(vst_proc::path_lookup::tool_program("rg"))
             .args([
                 "--files", "--hidden", "--glob", "!.git", "--glob", "!.git/**",
             ])

@@ -3608,6 +3608,7 @@ dependencies = [
  "thiserror 1.0.69",
  "tokio",
  "tracing",
+ "vst-proc",
  "vst-store",
  "vst-types",
 ]
@@ -3724,6 +3725,7 @@ dependencies = [
  "tower 0.5.3",
  "tracing",
  "uuid",
+ "vst-proc",
  "vst-types",
 ]
 
@@ -3971,6 +3973,7 @@ dependencies = [
  "thiserror 1.0.69",
  "tokio",
  "tracing",
+ "vst-proc",
  "vst-types",
 ]
 

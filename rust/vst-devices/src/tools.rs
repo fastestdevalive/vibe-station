@@ -18,14 +18,6 @@ pub fn is_executable(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
-fn on_path(name: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join(name))
-        .find(|p| is_executable(p))
-}
-
 fn sdk_roots() -> Vec<PathBuf> {
     let env = |name| std::env::var_os(name).map(PathBuf::from);
     let mut roots: Vec<PathBuf> = [env("ANDROID_HOME"), env("ANDROID_SDK_ROOT")]
@@ -42,12 +34,12 @@ fn sdk_roots() -> Vec<PathBuf> {
 
 /// `name`'s path, or `None` when it is not installed.
 pub fn find(name: &str) -> Option<PathBuf> {
-    let sdk_dir = match name {
-        "adb" => Some("platform-tools"),
-        "emulator" => Some("emulator"),
-        _ => None,
-    };
-    on_path(name).or_else(|| {
+    vst_proc::path_lookup::resolve_tool(name).or_else(|| {
+        let sdk_dir = match name {
+            "adb" => Some("platform-tools"),
+            "emulator" => Some("emulator"),
+            _ => None,
+        };
         let sdk = sdk_dir
             .into_iter()
             .flat_map(|d| sdk_roots().into_iter().map(move |r| r.join(d)));

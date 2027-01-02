@@ -56,7 +56,7 @@ fn base_arg(scope: DiffScope, base_sha: Option<&str>) -> Result<String, DiffText
 /// Run git with the shared flags. `diff` exits 1 for "differences found" with
 /// `--no-index`; `ok_codes` lists the accepted non-zero codes.
 async fn run(root: &Path, args: &[&str], ok_codes: &[i32]) -> Result<Vec<u8>, DiffTextError> {
-    let mut cmd = Command::new("git");
+    let mut cmd = Command::new(vst_proc::path_lookup::tool_program("git"));
     cmd.current_dir(root)
         .args(["-c", "color.diff=false", "-c", "core.quotepath=false"])
         .args(args)

@@ -76,15 +76,18 @@ pub const HEAVY_GIT_TIMEOUT: Duration = Duration::from_secs(600);
 /// without touching the process-global `PATH`.
 #[derive(Clone, Debug)]
 pub struct GitRunner {
-    program: String,
+    program: Option<std::ffi::OsString>,
     timeout: Duration,
 }
 
 impl GitRunner {
-    /// A runner for the `git` on `PATH`, with [`DEFAULT_GIT_TIMEOUT`].
+    /// A runner for the cached `git` on `PATH`, with [`DEFAULT_GIT_TIMEOUT`].
     #[must_use]
     pub fn new() -> Self {
-        Self::with_program("git")
+        Self {
+            program: None,
+            timeout: DEFAULT_GIT_TIMEOUT,
+        }
     }
 
     /// A runner pointed at a specific program path (test seam), with
@@ -92,7 +95,7 @@ impl GitRunner {
     #[must_use]
     pub fn with_program(program: impl Into<String>) -> Self {
         Self {
-            program: program.into(),
+            program: Some(std::ffi::OsString::from(program.into())),
             timeout: DEFAULT_GIT_TIMEOUT,
         }
     }
@@ -106,8 +109,10 @@ impl GitRunner {
 
     /// The program path this runner executes.
     #[must_use]
-    pub fn program(&self) -> &str {
-        &self.program
+    pub fn program(&self) -> std::ffi::OsString {
+        self.program
+            .clone()
+            .unwrap_or_else(|| vst_proc::path_lookup::tool_program("git"))
     }
 
     /// The per-exec timeout this runner applies.
@@ -201,7 +206,7 @@ impl GitRunner {
     ) -> GitResult<std::process::ExitStatus> {
         let run_fut = async {
             let _permit = short_git_semaphore().acquire().await;
-            let mut cmd = Command::new(&self.program);
+            let mut cmd = Command::new(self.program());
             cmd.args(args);
             // Dropping the future (timeout) drops the child, which SIGKILLs it.
             cmd.kill_on_drop(true);
@@ -229,8 +234,18 @@ impl GitRunner {
         args: &[&str],
         cwd: Option<&Path>,
     ) -> GitResult<Option<String>> {
+        self.run_optional_with_env(args, cwd, &[]).await
+    }
+
+    /// Like [`Self::run_optional`], with extra environment variables.
+    pub async fn run_optional_with_env(
+        &self,
+        args: &[&str],
+        cwd: Option<&Path>,
+        envs: &[(&str, &str)],
+    ) -> GitResult<Option<String>> {
         let out = self
-            .output(args, cwd, self.timeout, &[], ExecClass::Short)
+            .output(args, cwd, self.timeout, envs, ExecClass::Short)
             .await?;
         match out.status.code() {
             Some(0) => Ok(Some(
@@ -278,7 +293,7 @@ impl GitRunner {
                 ExecClass::Short => Some(short_git_semaphore().acquire().await),
                 ExecClass::Heavy => None,
             };
-            let mut cmd = Command::new(&self.program);
+            let mut cmd = Command::new(self.program());
             cmd.args(args);
             // Dropping the future (timeout) drops the child, which SIGKILLs it.
             cmd.kill_on_drop(true);
@@ -532,9 +547,28 @@ pub(crate) async fn is_ancestor_with(
     ancestor: &str,
     descendant: &str,
 ) -> GitResult<bool> {
+    is_ancestor_with_env(runner, repo_path, ancestor, descendant, &[]).await
+}
+
+/// [`is_ancestor_with`] with extra environment variables.
+pub(crate) async fn is_ancestor_with_env(
+    runner: &GitRunner,
+    repo_path: &Path,
+    ancestor: &str,
+    descendant: &str,
+    envs: &[(&str, &str)],
+) -> GitResult<bool> {
     let args = ["merge-base", "--is-ancestor", ancestor, descendant];
-    let status = runner.exit_status(&args, Some(repo_path)).await?;
-    match status.code() {
+    let out = runner
+        .output(
+            &args,
+            Some(repo_path),
+            runner.timeout(),
+            envs,
+            ExecClass::Short,
+        )
+        .await?;
+    match out.status.code() {
         Some(0) => Ok(true),
         Some(1) => Ok(false),
         code => Err(GitError::Command {
@@ -544,70 +578,7 @@ pub(crate) async fn is_ancestor_with(
     }
 }
 
-/// Resolve the *current* fork point between `HEAD` and `baseBranch`, preferring
-/// `origin/<baseBranch>` over the local `baseBranch`, falling back to
-/// `fallback_base_sha`. Returns `Ok(None)` if nothing resolves.
-pub async fn resolve_base_sha(
-    repo_path: &str,
-    base_branch: Option<&str>,
-    fallback_base_sha: Option<&str>,
-) -> GitResult<Option<String>> {
-    if let Some(base_branch) = base_branch {
-        let origin_merge_base = run_git(
-            &[
-                "-C",
-                repo_path,
-                "merge-base",
-                "HEAD",
-                &format!("origin/{base_branch}"),
-            ],
-            Some(Path::new(repo_path)),
-        )
-        .await
-        .ok();
-        let local_merge_base = run_git(
-            &["-C", repo_path, "merge-base", "HEAD", base_branch],
-            Some(Path::new(repo_path)),
-        )
-        .await
-        .ok();
-
-        match (origin_merge_base, local_merge_base) {
-            (Some(o), Some(l)) if o == l => return Ok(Some(o)),
-            (Some(o), Some(l)) => {
-                // The more-advanced fork point is the one that is NOT an
-                // ancestor of the other. Check both directions explicitly.
-                if let Ok(true) = is_ancestor(repo_path, &l, &o).await {
-                    return Ok(Some(o));
-                }
-                if let Ok(true) = is_ancestor(repo_path, &o, &l).await {
-                    return Ok(Some(l));
-                }
-                // Divergent histories with no ancestor relationship — fall
-                // back to origin defensively.
-                return Ok(Some(o));
-            }
-            (Some(o), None) => return Ok(Some(o)),
-            (None, Some(l)) => return Ok(Some(l)),
-            (None, None) => {}
-        }
-    }
-
-    if let Some(fallback) = fallback_base_sha {
-        // `cat-file -e` checks the object actually exists in the odb.
-        if run_git(
-            &["-C", repo_path, "cat-file", "-e", fallback],
-            Some(Path::new(repo_path)),
-        )
-        .await
-        .is_ok()
-        {
-            return Ok(Some(fallback.to_string()));
-        }
-    }
-
-    Ok(None)
-}
+pub use crate::merge_base_cache::resolve_base_sha;
 
 /// Summed insertions/deletions for the worktree sidebar's `+N -N` indicator.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -1344,7 +1315,7 @@ struct FetchState {
 pub struct GitService(Arc<GitServiceInner>);
 
 struct GitServiceInner {
-    git_bin: String,
+    git_bin: Option<String>,
     now: Clock,
     state: std::sync::Mutex<FetchState>,
 }
@@ -1356,16 +1327,23 @@ impl std::fmt::Debug for GitService {
 }
 
 impl GitService {
-    /// A service running real `git` with the system clock.
+    /// A service running cached `git` with the system clock.
     pub fn new() -> Self {
-        Self::with_deps("git".to_string(), real_clock())
+        GitService(Arc::new(GitServiceInner {
+            git_bin: None,
+            now: real_clock(),
+            state: std::sync::Mutex::new(FetchState {
+                in_flight: HashMap::new(),
+                cooldown_until: HashMap::new(),
+            }),
+        }))
     }
 
     /// Test seam: a service pointed at a specific git binary and clock.
     #[doc(hidden)]
     pub fn with_deps(git_bin: String, now: Clock) -> Self {
         GitService(Arc::new(GitServiceInner {
-            git_bin,
+            git_bin: Some(git_bin),
             now,
             state: std::sync::Mutex::new(FetchState {
                 in_flight: HashMap::new(),
@@ -1459,7 +1437,13 @@ impl GitService {
     }
 
     async fn run_fetch(&self, repo_path: &str, r#ref: &str, timeout_ms: u64) -> bool {
-        let mut cmd = Command::new(&self.0.git_bin);
+        let git_bin = self
+            .0
+            .git_bin
+            .as_ref()
+            .map(std::ffi::OsString::from)
+            .unwrap_or_else(|| vst_proc::path_lookup::tool_program("git"));
+        let mut cmd = Command::new(git_bin);
         cmd.args(["-C", repo_path, "fetch", "origin", r#ref]);
         cmd.current_dir(repo_path);
         // Dropping the future (timeout) drops the child, which SIGKILLs it.

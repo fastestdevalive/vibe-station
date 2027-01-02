@@ -83,7 +83,7 @@ pub async fn handle_session_input(conn: &WsConnection, store: &StoreHandle, msg:
 }
 
 fn run_tmux(_conn: &WsConnection, args: &[&str]) -> Result<(), String> {
-    let out = std::process::Command::new("tmux")
+    let out = std::process::Command::new(vst_proc::path_lookup::tool_program("tmux"))
         .args(args)
         .output()
         .map_err(|e| format!("Failed to send input: {e}"))?;

@@ -178,7 +178,7 @@ pub fn adopt_effective_path() {
         "[vst] daemon PATH extended from {} to {} dirs (tmux: {})",
         count(&current),
         count(&effective),
-        vst_proc::path_lookup::which("tmux")
+        vst_proc::path_lookup::resolve_tool("tmux")
             .map_or_else(|| "not found".to_string(), |p| p.display().to_string())
     );
 }

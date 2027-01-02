@@ -97,7 +97,7 @@ impl TmuxOutputStream {
     // subprocess to reply.
 
     async fn run_async(&self, args: &[&str]) -> Result<(), Error> {
-        let mut cmd = tokio::process::Command::new("tmux");
+        let mut cmd = tokio::process::Command::new(vst_proc::path_lookup::tool_program("tmux"));
         if let Some(sock) = &self.inner.socket {
             cmd.arg("-L").arg(sock);
         }
@@ -124,7 +124,7 @@ impl TmuxOutputStream {
     /// banner, and a resume can re-spawn a session that is actually still
     /// alive), while the second is a transient failure to talk to tmux.
     async fn probe_session(&self) -> SessionProbe {
-        let mut cmd = tokio::process::Command::new("tmux");
+        let mut cmd = tokio::process::Command::new(vst_proc::path_lookup::tool_program("tmux"));
         if let Some(sock) = &self.inner.socket {
             cmd.arg("-L").arg(sock);
         }
@@ -291,7 +291,8 @@ impl SessionStream for TmuxOutputStream {
                     })
                     .map_err(|e| Error::Stream(format!("openpty: {e}")))?;
 
-                let mut cmd = portable_pty::CommandBuilder::new("tmux");
+                let mut cmd =
+                    portable_pty::CommandBuilder::new(vst_proc::path_lookup::tool_program("tmux"));
                 let mut argv: Vec<String> = vec![];
                 if let Some(sock) = &socket {
                     argv.push("-L".to_string());

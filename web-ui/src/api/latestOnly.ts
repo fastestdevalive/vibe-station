@@ -18,15 +18,57 @@
  * A queued run always STARTS after the call that asked for it, so its result
  * is never older than the change that triggered the call — sharing the
  * in-flight request instead would hand back pre-change data.
+ *
+ * When `opts.backoff` is enabled (for `changed-paths`), a slow run (> 300 ms)
+ * sets a per-key cooldown (`min(elapsed * 2, 5000)` ms) so sustained churn
+ * backs off instead of hammering, while a single save after idle still runs
+ * immediately.
  */
+export interface LatestOnlyOptions {
+  backoff?: boolean;
+}
+
+const BACKOFF_THRESHOLD_MS = 300;
+const MAX_BACKOFF_MS = 5000;
+
 export function createLatestOnly() {
   type Slot = { queued: { promise: Promise<unknown>; start: () => void } | null };
   const slots = new Map<string, Slot>();
+  const cooldownUntil = new Map<string, number>();
 
-  async function exec<T>(key: string, slot: Slot, fn: () => Promise<T>): Promise<T> {
+  async function exec<T>(
+    key: string,
+    slot: Slot,
+    fn: () => Promise<T>,
+    backoff: boolean,
+  ): Promise<T> {
+    if (backoff) {
+      const until = cooldownUntil.get(key);
+      if (until !== undefined) {
+        const waitMs = until - Date.now();
+        if (waitMs > 0) {
+          await new Promise<void>((resolve) => setTimeout(resolve, waitMs));
+        }
+        cooldownUntil.delete(key);
+      }
+    }
+
+    const startedAt = Date.now();
+    let ok = false;
     try {
-      return await fn();
+      const res = await fn();
+      ok = true;
+      return res;
     } finally {
+      if (backoff && ok) {
+        const elapsed = Date.now() - startedAt;
+        if (elapsed > BACKOFF_THRESHOLD_MS) {
+          const delay = Math.min(elapsed * 2, MAX_BACKOFF_MS);
+          cooldownUntil.set(key, Date.now() + delay);
+        } else {
+          cooldownUntil.delete(key);
+        }
+      }
       const q = slot.queued;
       if (q) {
         slot.queued = null;
@@ -37,19 +79,24 @@ export function createLatestOnly() {
     }
   }
 
-  return function run<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  return function run<T>(
+    key: string,
+    fn: () => Promise<T>,
+    opts?: LatestOnlyOptions,
+  ): Promise<T> {
+    const backoff = opts?.backoff ?? false;
     const slot = slots.get(key);
     if (!slot) {
       const fresh: Slot = { queued: null };
       slots.set(key, fresh);
-      return exec(key, fresh, fn);
+      return exec(key, fresh, fn, backoff);
     }
     if (!slot.queued) {
       let start!: () => void;
       const gate = new Promise<void>((resolve) => {
         start = resolve;
       });
-      slot.queued = { promise: gate.then(() => exec(key, slot, fn)), start };
+      slot.queued = { promise: gate.then(() => exec(key, slot, fn, backoff)), start };
     }
     return slot.queued.promise as Promise<T>;
   };

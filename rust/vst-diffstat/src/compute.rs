@@ -22,10 +22,12 @@ use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
 
 use vst_git::git::{
-    diff_index_shortstat, diff_shortstat, git_version, is_ancestor, object_exists, rev_parse,
-    run_git_env, GitError, GitVersion,
+    diff_index_shortstat, diff_shortstat, git_version, object_exists, rev_parse, run_git_env,
+    GitError, GitRunner, GitVersion,
 };
+use vst_git::merge_base_cache::{cached_is_ancestor, cached_merge_base};
 use vst_git::parse_shortstat;
+use vst_git::ref_files::{git_dirs, is_sha, read_head_file, read_ref_file, GitDirs, RefLookup};
 use vst_types::rest::worktrees::DiffStatState;
 
 /// Tooltip shown for a `broken` worktree.
@@ -177,15 +179,6 @@ enum Candidate {
     BaseSha,
 }
 
-/// The resolved git directories of a worktree.
-pub(crate) struct GitDirs {
-    /// The worktree's private gitdir (`<common>/worktrees/<id>`), whose `HEAD`
-    /// points at the worktree's own branch.
-    pub(crate) gitdir: PathBuf,
-    /// The repository's shared gitdir (`<repo>/.git`) — holds `refs/`.
-    pub(crate) common_dir: PathBuf,
-}
-
 /// Per-worktree ref-choice cache + compute.
 pub struct DiffStatComputer {
     choices: Mutex<HashMap<String, ChoiceCache>>,
@@ -319,6 +312,46 @@ impl DiffStatComputer {
         outcome
     }
 
+    async fn merge_base(
+        &self,
+        dirs: &GitDirs,
+        worktree: &Path,
+        a: &str,
+        b: &str,
+    ) -> Result<Option<String>, GitError> {
+        let runner = GitRunner::new();
+        let (sha, hit) =
+            cached_merge_base(&runner, Some(&dirs.common_dir), worktree, a, b, &GIT_ENV).await?;
+        if !hit {
+            self.count();
+        }
+        Ok(sha)
+    }
+
+    async fn is_ancestor(
+        &self,
+        dirs: &GitDirs,
+        worktree: &Path,
+        ancestor: &str,
+        descendant: &str,
+    ) -> Result<bool, ()> {
+        let runner = GitRunner::new();
+        let (is_anc, hit) = cached_is_ancestor(
+            &runner,
+            Some(&dirs.common_dir),
+            worktree,
+            ancestor,
+            descendant,
+            &GIT_ENV,
+        )
+        .await
+        .map_err(|_| ())?;
+        if !hit {
+            self.count();
+        }
+        Ok(is_anc)
+    }
+
     fn count(&self) {
         self.execs.fetch_add(1, Ordering::Relaxed);
     }
@@ -380,25 +413,23 @@ impl DiffStatComputer {
             (Some(origin), Some(local)) if origin == local => (ChosenRef::Origin, None, None),
             (Some(origin), Some(local)) => {
                 // Descendant wins: the more advanced ref is the fork point.
-                self.count();
-                if is_ancestor(&worktree.to_string_lossy(), origin, local)
-                    .await
-                    .map_err(|_| ())?
-                {
+                if self.is_ancestor(dirs, worktree, origin, local).await? {
                     (ChosenRef::Local, None, None)
+                } else if self.is_ancestor(dirs, worktree, local, origin).await? {
+                    (ChosenRef::Origin, None, None)
                 } else {
-                    self.count();
-                    if is_ancestor(&worktree.to_string_lossy(), local, origin)
-                        .await
-                        .map_err(|_| ())?
-                    {
-                        (ChosenRef::Origin, None, None)
-                    } else {
-                        // Diverged: the pre-existing rule, which needs HEAD.
-                        let head_sha = self.read_head(dirs, worktree).await;
-                        let chosen = self.diverged_choice(worktree, base).await?;
-                        (chosen, head_sha, None)
-                    }
+                    // Diverged: the pre-existing rule, which needs HEAD.
+                    let head_sha = self.read_head(dirs, worktree).await;
+                    let chosen = self
+                        .diverged_choice(
+                            dirs,
+                            worktree,
+                            head_sha.as_deref(),
+                            origin.as_str(),
+                            local.as_str(),
+                        )
+                        .await?;
+                    (chosen, head_sha, None)
                 }
             }
         };
@@ -424,25 +455,44 @@ impl DiffStatComputer {
     /// `o = merge-base HEAD origin/<b>`, `l = merge-base HEAD <b>`; `l` an
     /// ancestor of `o` ⇒ origin, `o` an ancestor of `l` ⇒ local, otherwise
     /// origin.
-    async fn diverged_choice(&self, worktree: &Path, base: &str) -> Result<ChosenRef, ()> {
-        let wt = worktree.to_string_lossy();
-        self.count();
-        let origin_mb = merge_base(&wt, "HEAD", &format!("origin/{base}")).await?;
-        self.count();
-        let local_mb = merge_base(&wt, "HEAD", base).await?;
+    async fn merge_base_best_effort(
+        &self,
+        dirs: &GitDirs,
+        worktree: &Path,
+        a: &str,
+        b: &str,
+    ) -> Result<Option<String>, ()> {
+        match self.merge_base(dirs, worktree, a, b).await {
+            Ok(sha) => Ok(sha),
+            Err(e) if is_transient(&e) => Err(()),
+            Err(_) => Ok(None),
+        }
+    }
+
+    async fn diverged_choice(
+        &self,
+        dirs: &GitDirs,
+        worktree: &Path,
+        head_sha: Option<&str>,
+        origin_sha: &str,
+        local_sha: &str,
+    ) -> Result<ChosenRef, ()> {
+        let head_target = head_sha.unwrap_or("HEAD");
+        let origin_mb = self
+            .merge_base_best_effort(dirs, worktree, head_target, origin_sha)
+            .await?;
+        let local_mb = self
+            .merge_base_best_effort(dirs, worktree, head_target, local_sha)
+            .await?;
         match (origin_mb, local_mb) {
             (Some(origin), Some(local)) if origin == local => Ok(ChosenRef::Origin),
             (Some(origin), Some(local)) => {
-                self.count();
-                if is_ancestor(&wt, &local, &origin).await.map_err(|_| ())? {
+                if self.is_ancestor(dirs, worktree, &local, &origin).await? {
                     Ok(ChosenRef::Origin)
+                } else if self.is_ancestor(dirs, worktree, &origin, &local).await? {
+                    Ok(ChosenRef::Local)
                 } else {
-                    self.count();
-                    if is_ancestor(&wt, &origin, &local).await.map_err(|_| ())? {
-                        Ok(ChosenRef::Local)
-                    } else {
-                        Ok(ChosenRef::Origin)
-                    }
+                    Ok(ChosenRef::Origin)
                 }
             }
             (Some(_), None) => Ok(ChosenRef::Origin),
@@ -488,13 +538,17 @@ impl DiffStatComputer {
         }
 
         for (index, candidate) in candidates.into_iter().enumerate() {
-            let mut result = self.run_candidate(input, cache, &candidate, legacy).await;
+            let mut result = self
+                .run_candidate(input, dirs, cache, &candidate, legacy)
+                .await;
             if matches!(result, Err(Fail::CrissCross)) {
                 // Criss-cross history: `git merge-base <ref> HEAD` (git picks
                 // one) + a direct `diff-index --shortstat <sha>`, cached on the
                 // same key so the retry happens once per key change.
                 cache.criss_cross = true;
-                result = self.run_candidate(input, cache, &candidate, legacy).await;
+                result = self
+                    .run_candidate(input, dirs, cache, &candidate, legacy)
+                    .await;
             }
             match result {
                 Ok((insertions, deletions)) => {
@@ -533,17 +587,25 @@ impl DiffStatComputer {
     async fn run_candidate(
         &self,
         input: &ComputeInput,
+        dirs: &GitDirs,
         cache: &ChoiceCache,
         candidate: &Candidate,
         legacy: bool,
     ) -> Result<(u64, u64), Fail> {
         let wt = input.path.to_string_lossy();
+        let origin_ref = format!("origin/{}", input.base_branch);
         match candidate {
             Candidate::Ref(r) => {
+                let ref_sha = if r == &origin_ref {
+                    cache.origin_sha.as_deref()
+                } else {
+                    cache.local_sha.as_deref()
+                };
                 if legacy {
-                    self.legacy_diff(&wt, r).await
+                    self.legacy_diff(&input.path, &wt, dirs, r, ref_sha).await
                 } else if cache.criss_cross {
-                    self.criss_cross_diff(&wt, r).await
+                    self.criss_cross_diff(&input.path, &wt, dirs, r, ref_sha)
+                        .await
                 } else {
                     self.diff_index(&wt, r).await
                 }
@@ -577,19 +639,22 @@ impl DiffStatComputer {
     }
 
     /// Pre-2.30 fallback: `merge-base HEAD <ref>` + `git diff --shortstat`.
-    async fn legacy_diff(&self, wt: &str, r#ref: &str) -> Result<(u64, u64), Fail> {
-        self.count();
-        let sha = match run_git_env(
-            &["-C", wt, "merge-base", "HEAD", r#ref],
-            &GIT_ENV,
-            Some(Path::new(wt)),
-        )
-        .await
-        {
-            Ok(sha) if !sha.is_empty() => sha,
-            Ok(_) => return Err(Fail::Unavailable),
-            Err(e) => return Err(classify(e)),
-        };
+    async fn legacy_diff(
+        &self,
+        worktree: &Path,
+        wt: &str,
+        dirs: &GitDirs,
+        r#ref: &str,
+        ref_sha: Option<&str>,
+    ) -> Result<(u64, u64), Fail> {
+        let head_sha = self.read_head(dirs, worktree).await;
+        let head_target = head_sha.as_deref().unwrap_or("HEAD");
+        let ref_target = ref_sha.unwrap_or(r#ref);
+        let sha = self
+            .merge_base(dirs, worktree, head_target, ref_target)
+            .await
+            .map_err(classify)?
+            .ok_or(Fail::NoMergeBase)?;
         self.count();
         diff_shortstat(wt, &sha)
             .await
@@ -599,19 +664,22 @@ impl DiffStatComputer {
 
     /// Criss-cross fallback: `merge-base <ref> HEAD` + a direct diff against
     /// that SHA.
-    async fn criss_cross_diff(&self, wt: &str, r#ref: &str) -> Result<(u64, u64), Fail> {
-        self.count();
-        let sha = match run_git_env(
-            &["-C", wt, "merge-base", r#ref, "HEAD"],
-            &GIT_ENV,
-            Some(Path::new(wt)),
-        )
-        .await
-        {
-            Ok(sha) if !sha.is_empty() => sha,
-            Ok(_) => return Err(Fail::Unavailable),
-            Err(e) => return Err(classify(e)),
-        };
+    async fn criss_cross_diff(
+        &self,
+        worktree: &Path,
+        wt: &str,
+        dirs: &GitDirs,
+        r#ref: &str,
+        ref_sha: Option<&str>,
+    ) -> Result<(u64, u64), Fail> {
+        let head_sha = self.read_head(dirs, worktree).await;
+        let head_target = head_sha.as_deref().unwrap_or("HEAD");
+        let ref_target = ref_sha.unwrap_or(r#ref);
+        let sha = self
+            .merge_base(dirs, worktree, ref_target, head_target)
+            .await
+            .map_err(classify)?
+            .ok_or(Fail::NoMergeBase)?;
         self.diff_index_against(wt, &sha).await
     }
 
@@ -727,129 +795,4 @@ fn classify(error: GitError) -> Fail {
 /// A failure that says nothing about the repository (timeout / spawn error).
 fn is_transient(error: &GitError) -> bool {
     matches!(error, GitError::Io(_) | GitError::Timeout { .. })
-}
-
-/// `Ok(None)`: no merge base (definite). `Err`: timeout / spawn failure.
-async fn merge_base(repo: &str, a: &str, b: &str) -> Result<Option<String>, ()> {
-    match run_git_env(
-        &["-C", repo, "merge-base", a, b],
-        &GIT_ENV,
-        Some(Path::new(repo)),
-    )
-    .await
-    {
-        Ok(sha) => Ok(Some(sha).filter(|sha| !sha.is_empty())),
-        Err(e) if is_transient(&e) => Err(()),
-        Err(_) => Ok(None),
-    }
-}
-
-/// Resolve a worktree's gitdir + the repository's common gitdir from `.git`
-/// alone (no exec). `None` when `.git` is missing or points at a missing
-/// gitdir — a `broken` worktree (Decision 5).
-pub(crate) fn git_dirs(worktree: &Path) -> Option<GitDirs> {
-    let dot_git = worktree.join(".git");
-    let meta = std::fs::metadata(&dot_git).ok()?;
-    if meta.is_dir() {
-        return Some(GitDirs {
-            gitdir: dot_git.clone(),
-            common_dir: dot_git,
-        });
-    }
-    let text = std::fs::read_to_string(&dot_git).ok()?;
-    let target = text.trim().strip_prefix("gitdir:")?.trim().to_string();
-    if target.is_empty() {
-        return None;
-    }
-    let gitdir = PathBuf::from(&target);
-    let gitdir = if gitdir.is_absolute() {
-        gitdir
-    } else {
-        worktree.join(gitdir)
-    };
-    if !gitdir.exists() {
-        return None;
-    }
-    // A linked worktree's gitdir carries a `commondir` file (usually
-    // `../..`); a gitdir without one (a submodule checkout) is its own common
-    // dir. Absence of a ref is authoritative, so a wrong path is not allowed.
-    let common_dir = match std::fs::read_to_string(gitdir.join("commondir")) {
-        Ok(text) => {
-            let common = gitdir.join(text.trim());
-            if !common.exists() {
-                return None;
-            }
-            common
-        }
-        Err(_) => gitdir.clone(),
-    };
-    Some(GitDirs { gitdir, common_dir })
-}
-
-pub(crate) fn is_sha(text: &str) -> bool {
-    text.len() >= 7 && text.chars().all(|c| c.is_ascii_hexdigit())
-}
-
-/// Outcome of reading one ref straight from the ref files.
-pub(crate) enum RefLookup {
-    Found(String),
-    /// Definitely not there (no loose file, no `packed-refs` entry).
-    Absent,
-    /// Cannot be decided from files (reftable, symbolic ref, IO error): the
-    /// caller must ask git.
-    Unreadable,
-}
-
-/// Read one ref from `<common>/<name>`, then `<common>/packed-refs`.
-pub(crate) fn read_ref_file(common_dir: &Path, name: &str) -> RefLookup {
-    if common_dir.join("reftable").exists() {
-        return RefLookup::Unreadable;
-    }
-    match std::fs::read_to_string(common_dir.join(name)) {
-        Ok(text) => {
-            let text = text.trim();
-            return if is_sha(text) {
-                RefLookup::Found(text.to_string())
-            } else {
-                RefLookup::Unreadable
-            };
-        }
-        Err(e)
-            if matches!(
-                e.kind(),
-                std::io::ErrorKind::NotFound | std::io::ErrorKind::IsADirectory
-            ) => {}
-        Err(_) => return RefLookup::Unreadable,
-    }
-    let packed = match std::fs::read_to_string(common_dir.join("packed-refs")) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return RefLookup::Absent,
-        Err(_) => return RefLookup::Unreadable,
-    };
-    for line in packed.lines() {
-        if line.starts_with('#') || line.starts_with('^') {
-            continue;
-        }
-        let mut parts = line.split_whitespace();
-        let (Some(sha), Some(refname)) = (parts.next(), parts.next()) else {
-            continue;
-        };
-        if refname == name && is_sha(sha) {
-            return RefLookup::Found(sha.to_string());
-        }
-    }
-    RefLookup::Absent
-}
-
-/// Read `<gitdir>/HEAD` (a symbolic ref into the common dir, or a raw SHA).
-pub(crate) fn read_head_file(gitdir: &Path, common_dir: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(gitdir.join("HEAD")).ok()?;
-    let text = text.trim();
-    if let Some(refname) = text.strip_prefix("ref:") {
-        return match read_ref_file(common_dir, refname.trim()) {
-            RefLookup::Found(sha) => Some(sha),
-            RefLookup::Absent | RefLookup::Unreadable => None,
-        };
-    }
-    is_sha(text).then(|| text.to_string())
 }

@@ -41,7 +41,7 @@ pub async fn handle_session_resize(conn: &WsConnection, store: &StoreHandle, msg
             // round-trip here pins a shared tokio worker thread, and a worktree
             // switch fires one resize per mounted terminal at once. Awaited (not
             // fire-and-forget) so rapid resizes still apply in order.
-            let _ = tokio::process::Command::new("tmux")
+            let _ = tokio::process::Command::new(vst_proc::path_lookup::tool_program("tmux"))
                 .args([
                     "resize-window",
                     "-t",

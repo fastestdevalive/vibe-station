@@ -10,11 +10,10 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use vst_git::git::GitService;
-use vst_types::ServerEvent;
-
-use crate::compute::{git_dirs, read_head_file, read_ref_file, RefLookup};
 use crate::{unix_ms_now, BoxFuture, DiffStatPollerHandle, WorktreeMeta};
+use vst_git::git::GitService;
+use vst_git::ref_files::{git_dirs, read_head_file, read_ref_file, RefLookup};
+use vst_types::ServerEvent;
 
 /// Background fetch seam: `(repo_path, base_branch) -> fetched ok`. Tests
 /// replace it so no `git` process is spawned.
